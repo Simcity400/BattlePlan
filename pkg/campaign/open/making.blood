@@ -179,7 +179,10 @@ pub fn Campaign.missing(campaign: Campaign, read_others: bool = false) -> Missin
     if campaign.wants.holds_playback && campaign.wants.around is .Some(_) {
         missing.columns = campaign.columns_due(with_texts(columns_of(campaign.wants.shown), campaign.wants.texts))
     }
-    missing.newest = campaign.newest_due(missing.shown)
+    // The part of a log that has all rows of some countries takes a pass over the campaign; its first page doesn't wait for that either.
+    let logs = missing.shown.clone()
+    for own in campaign.wants.parts { if own.dataset.has_newest_by_country() && campaign.wants.newest.any({ ask => ask.dataset == own.dataset }) && !logs.contains(own.dataset) { logs.push(own.dataset) } }
+    missing.newest = campaign.newest_due(logs)
     missing.is_asked = campaign.wants.is_asked
     missing.histories = campaign.histories_due()
     missing.parts = campaign.parts_due()
@@ -1031,7 +1034,7 @@ priv fn Job.cargo(move job: Job, on: record.file.Recording, hours: record.hour.H
             let unpacker = on.container.unpacker()
             defer unpacker.close()
             let since = on.container.asked()
-            let read = facts.all.newest_battles(on, due.dataset, due.line, due.hour, due.battles, stop, mut unpacker) catch { why => fail unmade_of(due.line.stretches[due.line.stretches.len() - 1].run, why) }
+            let read = facts.all.newest_battles(on, due.dataset, due.line, due.hour, due.battles, stop, mut unpacker, due.asks) catch { why => fail unmade_of(due.line.stretches[due.line.stretches.len() - 1].run, why) }
             let .Some(parts) = move read else {
                 on.container.answered(since) catch { why => fail unread(why) }
                 return .Newest(.None, true, false, false)

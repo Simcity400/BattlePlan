@@ -9,7 +9,8 @@ namespace facts.all
 /// The end of a line of history. `hour`: up to which it goes. `from`: every row from this hour on is told. `runs`: the runs that have a part in it, with
 /// the hours of them that are told, and `found` for each of them its rows; in front of them, unless the whole line is told, one that stands for all
 /// earlier hours and says that nobody knows them yet.
-pub struct NewestLog { dataset: Dataset, line: u64, hour: i32, from: i32, is_all: bool, found: Vec<Found>, runs: Vec<facts.kit.RunHours> }
+/// `only`: the countries whose battles alone were looked for, by their slots in rising order; nobody else is told anything. None where it tells of everybody.
+pub struct NewestLog { dataset: Dataset, line: u64, hour: i32, from: i32, is_all: bool, found: Vec<Found>, runs: Vec<facts.kit.RunHours>, only: Vec<u32> = [] }
 /// So many moments or battles are looked for. A table shows some twenty of them at once.
 pub const NEWEST_MOMENTS: u64 = 40
 /// Of raids fewer: some campaigns see one in a month, and every one of them needs hours of its own.
@@ -27,6 +28,8 @@ pub const EARLIER_RAIDS_UNREAD: str = "Earlier raids are still being read"
 priv fn earlier_unread(dataset: Dataset) -> str { if dataset is .FeedMoments | .EventChoices { EARLIER_UNREAD } else if dataset is .Decisions { EARLIER_DECISIONS_UNREAD } else if dataset is .RaidLog { EARLIER_RAIDS_UNREAD } else if dataset is .ConstructionLog { EARLIER_PROJECTS_UNREAD } else { EARLIER_BATTLES_UNREAD } }
 /// Whether a dataset is a log whose newest rows are told before all of it is made.
 pub fn Dataset.has_newest_page(dataset: Dataset) -> bool { dataset is .FeedMoments | .EventChoices | .Decisions | .LandBattlesLog | .Naval(.BattlesLog) | .ConstructionLog | .RaidLog }
+/// Whether a job finds the newest rows of some countries without going through anybody else's, so that they stand long before the part that has all of them.
+pub fn Dataset.has_newest_by_country(dataset: Dataset) -> bool { dataset is .Naval(.BattlesLog) }
 /// The number of the run that stands for them. No run has it.
 const EARLIER: u32 = std.u32.MAX
 /// Whoever finds too few rows in so many hours leaves the page to the whole log, which is not much more work then: something in each of these hours may rest on hours before.
@@ -118,7 +121,8 @@ priv fn last_decisions_of_run(on: record.file.Recording, hours: facts.kit.RunHou
 }
 /// The findings behind the end of a log of battles, before its runs are put together, which is `Dataset.join_log` with the line from stretch `first` on.
 /// `found`: by the places of the runs in the recording. `taken_up`: the hour from which on the first of these runs was looked through, or the smallest number there is where these are all runs whole.
-pub struct NewestParts { pub found: Vec<Found>, pub first: u64, taken_up: i32 }
+/// `only`: as in `NewestLog`.
+pub struct NewestParts { pub found: Vec<Found>, pub first: u64, taken_up: i32, only: Vec<u32> = [] }
 /// Whether they are all that the line has: whoever can't make a page of them needn't look further back.
 pub fn NewestParts.is_all(parts: NewestParts) -> bool { parts.taken_up == std.i32.MIN }
 /// Where a run stands in its line. A log may begin with a later one than the line does (`runs_of`).
@@ -142,8 +146,11 @@ priv fn is_whole_better(on: record.file.Recording, line: record.hour.Line, runs:
     true
 }
 /// The same for a log of battles or of raids (`NewestParts.into_log`): so many hours that at least `battles` begin in them, or all hours of a line that has no more. Nothing when something is damaged.
-pub fn newest_battles(on: record.file.Recording, dataset: Dataset, line: record.hour.Line, hour: i32, battles: u64, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<NewestParts> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+///
+/// `asks`: the pages for which they are looked for. Where all of them ask only about some countries at sea, so many battles of theirs are looked for and no other is gone through; where that takes most of a run the page is left to a pass over all of it.
+pub fn newest_battles(on: record.file.Recording, dataset: Dataset, line: record.hour.Line, hour: i32, battles: u64, stop: record.write.Stop, mut unpacker: record.file.Unpacker, asks: [facts.kit.PageAsk] = []) -> Option<NewestParts> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let runs = runs_of(dataset, line, hour)
+    let only: Vec<u32> = if dataset.has_newest_by_country() { countries_of(asks) } else { [] }
     let is_land = dataset is .LandBattlesLog
     let by: facts.sweep.PastBy = if dataset is .RaidLog { facts.intelligence.RAID_BIRTHS } else if is_land { facts.land.BATTLE_BIRTHS } else { facts.naval.BATTLE_BIRTHS }
     if runs.is_empty() || (dataset is .RaidLog && is_whole_better(on, line, runs, hour, mut unpacker)?) { return .None }
@@ -154,28 +161,43 @@ pub fn newest_battles(on: record.file.Recording, dataset: Dataset, line: record.
         let place = place_of_run(found, runs[at].run)?
         let run: view record.file.Run = on.runs[place]
         let (first, last) = (run.directory.first, std.num.max(std.num.min(runs[at].last, hour), runs[at].from))
-        let before = facts.sweep.hour_before_births(on.container, run, by, last, left, mut unpacker) catch { why => if why.is_damage() { return .None } else { fail .Held(why) } }
+        let asked: Option<facts.sweep.CountriesAsked> = .None
+        let before: Option<i32> = if only.is_empty() { facts.sweep.hour_before_births(on.container, run, by, last, left, mut unpacker) catch { why => if why.is_damage() { return .None } else { fail .Held(why) } } } else {
+            let own = facts.naval.last_battles(on, run, only, reads_of(.NavalBattleLog), last, left, mut unpacker) catch { why => if why.is_damage() { return .None } else { fail .Held(why) } }
+            let .Some(theirs) = move own else { return .None }
+            asked = .Some(theirs.asked)
+            .Some(theirs.begins)
+        }
         // The first hours of a run are told with those before it.
         let begins = if before is .Some(own) && own > runs[at].from { own } else { first }
+        if asked is .Some(_) && (hour.to_i64() - begins.to_i64()) * 2 > hour.to_i64() - runs[0].first.to_i64() { return .None }
+        // Of hours that nobody has looked at yet.
+        if asked is .Some(_) && before is .Some(own) && begins < own {
+            let whole = facts.sweep.CountriesAsked.in_runs(on, [runs[at].run], only, reads_of(.NavalBattleLog), mut unpacker, .Some((begins, last))) catch { why => if why.is_damage() { return .None } else { fail .Held(why) } }
+            if whole is .None { return .None }
+            asked = whole
+        }
         let sweeps: Vec<AnySweep> = [if dataset is .RaidLog { AnySweep.Raids(Box.new(if begins > first { facts.intelligence.RaidSweep.of_last(begins) } else { facts.intelligence.RaidSweep.new() })) } else if is_land { Finding.LandBattles.begin(runs[at].run) } else { AnySweep.NavalBattles(Box.new(facts.naval.BattleSweep.of(runs[at].run, facts.naval.BattleParts { log: true }))) }]
+        if asked is .Some(own) { for sweep in mut sweeps { let _ = facts.sweep.Sweep.about(mut sweep, own) } }
         let narrow = if on.is_holding_epochs() { run.to_owned() } else { facts.sweep.narrowed(on.container, run, sweeps, (begins, last), mut unpacker) }
         if !facts.sweep.sweep_between(on, narrow, (begins, last), mut sweeps, stop, mut unpacker)? { return .None }
         for sweep in sweeps { if sweep is .Raids(own) && !own.view().is_sure() { return .None } }
         for sweep in move sweeps { found[place].take_swept(move sweep) }
-        if begins > first && !is_land && lent(found[place].naval_battles) is .Some(naval) {
-            // That a battle left no loss is only known where every result so far says which battle it came from.
-            let is_told = !naval.gone.any({ own => own.unharmed }) || (facts.naval.names_every_source(on.container, run, begins, mut unpacker) catch { why => if why.is_damage() { return .None } else { fail .Held(why) } })
-            if !is_told { return .None }
+        if begins > first && !is_land && std.mem.replace(mut found[place].naval_battles, .None) is .Some(own) {
+            let naval = move own
+            // That a battle left no loss is only known where every result so far says which battle it came from. Whoever goes through the whole run knows it of none behind the first that doesn't, so nobody is told it here either.
+            if naval.has_unharmed() && !(facts.naval.names_every_source(on.container, run, begins, mut unpacker) catch { why => if why.is_damage() { return .None } else { fail .Held(why) } }) { naval.forget_unharmed() }
+            found[place].naval_battles = .Some(move naval)
         }
-        if begins > first { return .Some(NewestParts { found: move found, first: stretch_of(line, runs[at].run), taken_up: begins }) }
+        if begins > first { return .Some(NewestParts { found: move found, first: stretch_of(line, runs[at].run), taken_up: begins, only }) }
         let own: u64 = if lent(found[place].land_battles) is .Some(land) { land.battles.len() } else if lent(found[place].naval_battles) is .Some(naval) { naval.lives.len() } else if lent(found[place].raids) is .Some(raids) { raids.keys_seen() } else { 0 }
         left = std.num.max(left.saturating_sub(own), 1)
     }
-    .Some(NewestParts { found: move found, first: stretch_of(line, runs[0].run), taken_up: std.i32.MIN })
+    .Some(NewestParts { found: move found, first: stretch_of(line, runs[0].run), taken_up: std.i32.MIN, only })
 }
 /// The newest battles or raids, now that the runs are put together. Nothing when too few of them are the whole log's own.
 pub fn NewestParts.into_log(move parts: NewestParts, dataset: Dataset, line: record.hour.Line, hour: i32) -> Option<NewestLog> needs { facts.kit.Content } {
-    let NewestParts { found, first, taken_up } = move parts
+    let NewestParts { found, first, taken_up, only } = move parts
     let all = runs_of(dataset, line, hour)
     let start = all.find_index({ own => own.run == line.stretches[first].run })?
     let runs: Vec<facts.kit.RunHours> = [facts.kit.RunHours { last: std.num.min(own.last, hour), ..own } for own in all.view_of()[start..]]
@@ -201,10 +223,10 @@ pub fn NewestParts.into_log(move parts: NewestParts, dataset: Dataset, line: rec
         }
         told.push(move one)
     }
-    if is_all { return .Some(NewestLog { dataset, line: line.id, hour, from: std.i32.MIN, is_all, found: move told, runs }) }
+    if is_all { return .Some(NewestLog { dataset, line: line.id, hour, from: std.i32.MIN, is_all, found: move told, runs, only }) }
     if from > runs[0].last { return .None }
     runs[0] = facts.kit.RunHours { first: from, from, ..runs[0] }
-    let newest = NewestLog { dataset, line: line.id, hour, from, is_all: false, found: [untold_in(dataset, all[0].first, from - 1)], runs: [facts.kit.RunHours { run: EARLIER, first: all[0].first, last: from - 1, from: all[0].first }] }
+    let newest = NewestLog { dataset, line: line.id, hour, from, is_all: false, found: [untold_in(dataset, all[0].first, from - 1)], runs: [facts.kit.RunHours { run: EARLIER, first: all[0].first, last: from - 1, from: all[0].first }], only }
     for own in move told { newest.found.push(move own) }
     newest.runs.append_copy(runs)
     if newest.count() < dataset.fewest_shown() { .None } else { .Some(move newest) }
@@ -306,9 +328,27 @@ priv fn NewestLog.moments(newest: NewestLog, filter: Option<facts.kit.Filter>, k
     marks.retain { mark => mark.hour >= from }
     facts.politics.FeedMoments.of(marks, kinds)
 }
+/// The countries that all of these pages ask about, by their slots in rising order. None where one of them asks about everybody, or nobody asks.
+priv fn countries_of(asks: [facts.kit.PageAsk]) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    for ask in asks {
+        let .Some(filter) = ask.filter else { return [] }
+        let .Some(own) = filter.countries() else { return [] }
+        slots.append_copy(own)
+    }
+    slots.sort()
+    slots.dedup()
+    slots
+}
+/// Whether it looked for the rows of all whom the page asks about.
+priv fn NewestLog.has_asked(newest: NewestLog, ask: facts.kit.PageAsk) -> bool {
+    if newest.only.is_empty() { return true }
+    let own = countries_of([ask.clone()])
+    !own.is_empty() && own.all({ slot => newest.only.contains(slot) })
+}
 /// Whether it can tell the page at an hour of a line. `ask`: what the page asks beside. Whoever looks for words, for older rows or for all of them waits for
 /// the whole. Also the rows of all its runs are only those behind the last load that isn't carried on (`runs_of`): an hour before it shows other runs.
-priv fn NewestLog.answers(newest: NewestLog, line: u64, hour: i32, ask: facts.kit.PageAsk) -> bool { newest.line == line && newest.from <= hour && newest.runs[0].begins() <= hour && hour <= newest.hour && is_first_page(ask) && (newest.dataset != .ConstructionLog || (ask.filter is .None && ask.limit <= PROJECTS_SHOWN)) }
+priv fn NewestLog.answers(newest: NewestLog, line: u64, hour: i32, ask: facts.kit.PageAsk) -> bool { newest.line == line && newest.from <= hour && newest.runs[0].begins() <= hour && hour <= newest.hour && is_first_page(ask) && newest.has_asked(ask) && (newest.dataset != .ConstructionLog || (ask.filter is .None && ask.limit <= PROJECTS_SHOWN)) }
 /// The newest rows that lie at hand for a page, if they can tell it.
 fn newest_for(found: [Found], dataset: Dataset, line: u64, hour: i32, ask: facts.kit.PageAsk) -> Option<view NewestLog> from { found } {
     for at in 0..found.len() { for own in 0..found[at].newest.len() { if found[at].newest[own].dataset == dataset && found[at].newest[own].answers(line, hour, ask) { return .Some(found[at].newest[own]) } } }

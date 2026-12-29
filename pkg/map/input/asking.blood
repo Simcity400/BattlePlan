@@ -355,7 +355,10 @@ fn LiveMap.ask_for_pictures(mut own: LiveMap, given: map.view.MapGiven) -> Optio
     if sprites.is_claimed() { return .None }
     let more = map.gui.sprites.Wanted.nothing()
     let has_designs = own.pictures.want_files(sprites.art, mut more)
-    if !has_designs && !sprites.is_asked() { return .None }
+    if !(own.at is .Film(_)) && given.world.has_basis() {
+        own.over[0].controls.want_files(mut own.over[0].question, given.world.with_windows(own.windows), sprites.art, mut more)
+    }
+    if !has_designs && more.fonts.is_empty() && more.textures.is_empty() && !sprites.is_asked() { return .None }
     let ticket = own.ticket(.Sprites)
     .Some(MapLane.Making.job(ticket, .Sprites { more: move more }))
 }

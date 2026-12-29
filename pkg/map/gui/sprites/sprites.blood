@@ -163,14 +163,13 @@ priv fn gather(given: map.world.LoadGiven, layers: content.layers.Layers, limit:
 /// The flags of the three sizes as the files have them, with the pictures of some that the first picture shows. Nothing of it lies on the card yet.
 pub struct FlagsRead { small: Flags, medium: Flags, large: Flags, overlay: Option<Vec<u8>>, first_small: FlagDelivery, first_medium: FlagDelivery }
 /// `countries`: by country the names of its flag (`map.view.FirstHour.flags`), of which the best that there is gets read, for small counters and for those from afar. Each is a file of its own.
-fn FlagsRead.of(basis: map.world.Basis, layers: content.layers.Layers, limit: u32, countries: [Vec<str>]) -> FlagsRead needs { content.Reading } fails { content.Failure } {
+fn FlagsRead.of(basis: map.world.Basis, layers: content.layers.Layers, limit: u32, countries: [Vec<str>]) -> FlagsRead needs { content.Reading, sys.process.Native } fails { content.Failure } {
     let rules = basis.rules_for(layers)
     let cells = [content.gui.flags.FlagSet.Small.cell(rules)?, content.gui.flags.FlagSet.Medium.cell(rules)?, content.gui.flags.FlagSet.Normal.cell(rules)?]
-    let (index_read, overlay) = scope {
-        let index_task = fork { try layers.kept_joined("flag-files", "1", { stack => .Ok(FlagIndex.read(stack)) }) }
-        let overlay = overlay_of(layers, cells[1])
-        (std.tasks.Task.join_ok(move index_task), overlay)
-    }
+    let (index_read, overlay) = map.world.beside(
+        { => try layers.kept_joined("flag-files", "1", { stack => .Ok(FlagIndex.read(stack)) }) }
+        { => overlay_of(layers, cells[1]) }
+    )
     let FlagIndex { small: small_index, medium: medium_index, large: large_index } = (move index_read)?
     let small = Flags.from_index(move small_index, .Small, cells[0], limit)?
     let medium = Flags.from_index(move medium_index, .Medium, cells[1], limit)?

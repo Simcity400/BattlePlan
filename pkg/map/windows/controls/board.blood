@@ -13,6 +13,8 @@ struct Board {
     version: u64
     /// When it was shown last.
     clock: Option<f32> = .None
+    /// The files of this window and its row template are in the map's art.
+    has_files: bool = false
 }
 
 /// Whether a point lies in one of these rectangles.

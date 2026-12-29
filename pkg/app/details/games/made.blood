@@ -45,28 +45,19 @@ fn GameFiles.with<T: ?Discard>(files: GameFiles, use: (FilesSeen) -> T) -> T {
 priv fn with_part<P: std.Portable + std.Shareable, T: ?Discard>(held: [std.sync.Shared<P>], use: (Option<view P>) -> T) -> T { if held.is_empty() { use(.None) } else { held[0].with { own => use(.Some(own)) } } }
 
 /// What windows are laid out and drawn with that the map has as well, the game's interface and its models: a share of the map's, or, where there is no map or it is drawn from other files, what was read for the windows alone.
-linear enum Drawings { OfMap(std.sync.Shared<map.world.Basis>), Own(std.sync.Shared<OwnDrawings>) }
+linear struct Drawings { held: std.sync.Shared<OwnDrawings>, is_of_map: bool }
 struct OwnDrawings { interface: map.gui.files.Interface, models: HeldModels, map_size: [u32; 2] }
 /// `models`: one, or none with the reason.
 @derive(Copy)
 struct DrawingsSeen { interface: view map.gui.files.Interface, models: [map.world.Models], no_models: view str, map_size: [u32; 2], is_of_map: bool }
 fn DrawingsSeen.roster(seen: DrawingsSeen) -> Result<view content.map.mesh.descriptors.Roster, view str> from { seen } { if seen.models.is_empty() { .Err(seen.no_models) } else { .Ok(seen.models[0].roster) } }
-fn Drawings.share(own: Drawings) -> Drawings { match own { .OfMap(basis) => .OfMap(basis.share()), .Own(held) => .Own(held.share()) } }
+fn Drawings.share(own: Drawings) -> Drawings { Drawings { held: own.held.share(), is_of_map: own.is_of_map } }
 fn Drawings.release(move own: Drawings) {
-    match move own {
-        .OfMap(basis) => basis.release_with { move left => left.close() }
-        .Own(held) => held.release()
-    }
+    let Drawings { held, .. } = move own
+    held.release()
 }
 fn Drawings.with<T: ?Discard>(own: Drawings, use: (DrawingsSeen) -> T) -> T {
-    match own {
-        .OfMap(held) => held.with { basis =>
-            let (models, no_models) = basis.shown_models()
-            let size = basis.size()
-            use(DrawingsSeen { interface: basis.interface, models, no_models, map_size: [size.width, size.height], is_of_map: true })
-        }
-        .Own(held) => held.with { read => use(DrawingsSeen { interface: read.interface, models: read.models.all, no_models: read.models.lost, map_size: read.map_size, is_of_map: false }) }
-    }
+    own.held.with { read => use(DrawingsSeen { interface: read.interface, models: read.models.all, no_models: read.models.lost, map_size: read.map_size, is_of_map: own.is_of_map }) }
 }
 /// One, or why there is none.
 struct HeldModels { all: Vec<map.world.Models> = [], lost: str = "" }
@@ -312,7 +303,7 @@ fn Stage.bytes(stage: Stage) -> u64 { if stage.hosts.is_empty() { 0 } else { sta
 const KEPT_BYTES: u64 = 134_217_728
 
 /// Whether it goes with the last window: it has more on the card than is kept, or it alone holds what the map had read.
-fn Stage.is_dear(stage: Stage, has_map: bool) -> bool { stage.bytes() > KEPT_BYTES || !has_map && stage.drawings is .OfMap(_) }
+fn Stage.is_dear(stage: Stage, has_map: bool) -> bool { stage.bytes() > KEPT_BYTES || !has_map && stage.drawings.is_of_map }
 /// The next piece of work for all windows together; none while there is nothing to do. The host's loan goes ahead of it on the lane.
 fn Stage.next_ask(mut stage: Stage) -> Option<GameAsk> needs { wgpu.Gpu } {
     if !stage.pens.lacked.is_empty() { return .Some(.Lacked(std.mem.replace(mut stage.pens.lacked, campaign.content.Lacked {}))) }

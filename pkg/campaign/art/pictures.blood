@@ -349,7 +349,7 @@ priv fn Known.prepare_files(mut known: Known, files: campaign.content.Files, mut
         let found = decode_of(files)
         if found.is_ok() || !stop.requested() { known.decode = .Some(found) }
     }
-    if wants_sprites && !known.has_sprites && !stop.requested() { known.read_sprites(files, stop) }
+    if wants_sprites && !known.has_sprites && !stop.requested() { known.read_sprites(files, own, stop) }
 }
 /// After a stop, keeps everything that was already read whole and forgets only failures or half-read state.
 fn Known.forget_half(mut known: Known) {
@@ -449,20 +449,23 @@ fn ShownOverlay.pick(overlay: ShownOverlay, recorded_file: Option<str>, name: st
 }
 
 /// Reads the compact sprite tables. Where a visual mod spoils those files the recorded ones count.
-priv fn Known.read_sprites(mut known: Known, files: campaign.content.Files, stop: content.layers.Stop) needs { campaign.content.Reading } {
+fn Known.read_sprites(mut known: Known, files: campaign.content.Files, own: campaign.content.Content, stop: content.layers.Stop) needs { campaign.content.Reading } {
     // Without files every picture says so by itself.
     let mounted = try files.art_layers()
     let .Ok(unstopped) = mounted else { return }
+    known.read_recorded(stop) { => own.lend({ lent => try CompactSprites.load(unstopped.stopped_by(stop).recorded_only(), if lent.sprites is .Ok(set) { .Some(set) } else { .None }) }) }
     known.read_sprites_in(unstopped, stop)
+}
+priv fn Known.read_recorded(mut known: Known, stop: content.layers.Stop, load: () -> Result<CompactSprites, content.Failure>) {
+    if !known.recorded_sprites.is_empty() || !known.no_sprites.is_empty() || stop.requested() { return }
+    match load() {
+        .Ok(set) => if !stop.requested() { known.recorded_sprites.push(set) }
+        .Err(failure) => if !stop.requested() { known.no_sprites = "$NO_ART${failure.why}" }
+    }
 }
 fn Known.read_sprites_in(mut known: Known, unstopped: content.layers.Layers, stop: content.layers.Stop) needs { campaign.content.Reading } {
     let layers = unstopped.stopped_by(stop)
-    if known.recorded_sprites.is_empty() && !stop.requested() {
-        match (try CompactSprites.load(layers.recorded_only())) {
-            .Ok(set) => if !stop.requested() { known.recorded_sprites.push(set) }
-            .Err(failure) => if !stop.requested() { known.no_sprites = "$NO_ART${failure.why}" }
-        }
-    }
+    known.read_recorded(stop) { => try CompactSprites.load(layers.recorded_only()) }
     let shown = layers.presentation()
     if shown.shows_visual_mods() && known.shown_sprites.is_empty() && known.shown_overlay.is_empty() && !stop.requested() {
         match (try ShownOverlay.build(layers, shown)) {

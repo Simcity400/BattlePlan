@@ -912,6 +912,7 @@ pub fn Board.without(board: Board, key: u64, list: Asked, at: u64) -> Option<vie
 pub fn Board.unannounced(board: Board, campaign: Campaign) -> Vec<facts.all.Dataset> { if board.untold.is_empty() { [] } else { campaign.unwanted(board.untold) } }
 /// All that its widgets ask, for `Campaign.want_seen`, and a number that is another one whenever it may be something else.
 pub fn Board.datasets(board: Board) -> Vec<facts.all.Dataset> { board.wanted.datasets() }
+pub fn Board.questions(board: Board) -> facts.all.Questions { board.wanted.clone() }
 pub fn Board.plans(board: Board) -> u64 { board.plans }
 /// What its widgets ask that a part of a finding can tell first, for `Campaign.want_parts`.
 pub fn Board.parts_asked(board: Board) -> [PartAsk] from { board } { board.parts.view_of() }

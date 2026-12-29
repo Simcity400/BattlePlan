@@ -11,6 +11,7 @@
 ///     SAYS|what is told|rows|digest                   every row, page and history at four hours, for two states of the source to be held against each other
 ///     CELL|what is told|hour|figures without the place of the row, or a span                   with `BATTLEPLAN_CELLS`; `BATTLEPLAN_WHOLE`: everything is made for everybody, as for a page that asks no country
 ///     WIDGETS|datasets with rows|that stand on the board|rows of them all        only these jump: pages of logs, histories and charts are not asked there
+///     NEWEST|dataset|whose|hour|processor ms until its first page stands|rows of it that are looked at|rows that the whole log has there otherwise|of how many the whole log has|by its newest rows alone       with `newest` for the datasets: the first page of the battles at sea as a page of the app gets it, against that of the whole log. The end is 1 when one differs, or when none was told by the newest rows
 /// A jump goes 24 hours on, then half a year back and forth. Every answer of the last one is held against a board that never stood anywhere else: `SAME|answers|differ`, and the end is 1 when one does.
 namespace parity_wave_cost
 
@@ -90,6 +91,7 @@ priv fn costs(path: str, slot: u32, steps: u64, said: str) needs { Asks } fails 
         provide { campaign.making.NothingRead } { live_and_copies(mut own, hand.recording, line, slot)? }
         return
     }
+    if said == "newest" { return newest_told(path, slot, steps)? }
     let datasets = chosen(said)?
     let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
     defer own.close()
@@ -104,6 +106,65 @@ priv fn costs(path: str, slot: u32, steps: u64, said: str) needs { Asks } fails 
         tell_all(own, line, questions)?
         jumped(own, line, last - 24 * (steps.to_i32() + 1), steps, questions)?
     }
+}
+
+/// The rows of a page from the newest on, as they are told, without how many there are in all.
+priv fn from_newest(page: facts.kit.Page, count: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for at in 0..std.num.min(count, page.rows.len()) { out.push("${page.total - page.rows[at].position} ${page.rows[at].born} ${without_place(figures(page.answer, page.rows[at].first.to_u64()))}") }
+    out
+}
+/// `of_eighths`: the hour lies so many eighths of the campaign before its end; from 8 on several hours and also everybody's battles.
+priv fn newest_told(path: str, slot: u32, of_eighths: u64) needs { Asks } fails { Failed } {
+    let (differ, told): (u64, u64) = (0, 0)
+    let (dataset, column) = (facts.all.Dataset.Naval(.BattlesLog), facts.naval.BATTLES_COUNTRY)
+    {
+        for is_of_one in [true, false] {
+            if !is_of_one && of_eighths < 8 { continue }
+            for part in [0i32, 1, 3] {
+                if of_eighths < 8 && part != of_eighths.to_i32() { continue }
+                let filter: Option<facts.kit.Filter> = if is_of_one { .Some(facts.kit.Filter.of_fighters(column, [slot.to_u64()])) } else { .None }
+                let (questions, stop) = (facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 256, filter } }] }, record.write.Stop.new())
+                let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, stop) catch { why => fail failed(why.text()) }
+                defer own.close()
+                let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("no history") }
+                own.show_line(line)
+                let (first, last) = (own.lines[line].stretches[0].first, own.lines[line].through())
+                let hour = last - (last - first) / 8 * part
+                let cpu = sys.process.process_ns()
+                provide { campaign.making.NothingRead } {
+                    own.begins_at(line, hour)
+                    own.want([dataset], [])
+                    let _ = own.want_newest(own.newest_asked(line, questions))
+                    let _ = own.want_parts(own.parts_asked(line, questions))
+                    let (missing, given) = (own.missing(), facts.all.Answers.nothing())
+                    let (early, spent): (Option<Vec<str>>, u64) = (.None, 0)
+                    loop {
+                        let made = campaign.open.make(own.recording, mut missing, stop) catch { why => fail failed("not made: ${why.text()}") }
+                        let .Some(piece) = move made else { break }
+                        say("PIECE|${ms(sys.process.process_ns() - cpu)}|${piece.told()}")?
+                        let _ = own.take(move piece)
+                        if early is .Some(_) { continue }
+                        own.answers(line, hour, questions, mut given) catch { why => fail failed(why.text()) }
+                        if given.pages[0].is_awaited || given.pages[0].page.rows.is_empty() { continue }
+                        spent = sys.process.process_ns() - cpu
+                        early = .Some(from_newest(given.pages[0].page, 40))
+                        if given.pages[0].by_newest { told += 1 }
+                        say("FIRST|${given.pages[0].page.total}|${given.pages[0].by_newest}|${given.pages[0].page.bounded}")?
+                    }
+                    own.answers(line, hour, questions, mut given) catch { why => fail failed(why.text()) }
+                    let whole = from_newest(given.pages[0].page, 40)
+                    let seen = early ?? []
+                    let wrong: u64 = if seen.len() == whole.len() { 0 } else { 1 }
+                    for at in 0..std.num.min(seen.len(), whole.len()) { if seen[at] != whole[at] { wrong += 1; if wrong < 3 { say("OTHER|${seen[at]}|${whole[at]}")? } } }
+                    differ += wrong
+                    say("NEWEST|${dataset.descriptor().name}|${if is_of_one { "one" } else { "all" }}|$hour|${ms(spent)}|${seen.len()}|$wrong|${given.pages[0].page.total}")?
+                }
+            }
+        }
+    }
+    if differ > 0 { fail failed("$differ rows are told otherwise by the newest rows") }
+    if told == 0 { fail failed("no page was told by the newest rows") }
 }
 
 /// As the app does it: what is wanted, what of it a part tells, and every piece taken in as it comes.
@@ -183,18 +244,25 @@ priv fn mixed(digest: u64, words: str) -> u64 {
 }
 priv fn why(missing: Option<value.missing.Missing>) -> str { if missing is .Some(own) { own.why.clone() } else { "whole" } }
 priv fn tell_all(own: campaign.open.Campaign, line: u64, questions: [facts.all.Questions]) needs { Asks, facts.kit.Content } fails { Failed } {
-    let (first, last) = (own.lines[line].stretches[0].first, own.lines[line].through())
+    let with_cells = std.sys.Env.var("BATTLEPLAN_CELLS") is .Some(_)
     for asked in questions {
-        let (given, rows, digest, name): (facts.all.Answers, u64, u64, str) = (facts.all.Answers.nothing(), 0, 7, asked.datasets()[0].descriptor().name.clone())
-        for part in [last, first + (last - first) / 7 * 6 + 5, first + (last - first) / 2 + 11, first + (last - first) / 9] {
-            if (try own.answers(line, part, asked, mut given)) is .Err(refused) { digest = mixed(digest, refused.text()); continue }
-            for one in given.of { digest = mixed(digest, why(one.answer.missing)); for row in 0..one.answer.keys.len() { rows += 1; digest = mixed(digest, figures(one.answer, row)) } }
-            for one in given.pages { digest = mixed(digest, "${one.page.total} ${why(one.page.answer.missing)}"); for row in 0..one.page.answer.keys.len() { rows += 1; digest = mixed(digest, figures(one.page.answer, row)) } }
-            for one in given.spans { digest = mixed(digest, "${one.spans.spans.len()} ${one.spans.gaps.len()} ${why(one.missing)}"); for span in one.spans.spans { digest = mixed(digest, "${span.key} ${span.id} ${span.start} ${span.end ?? -1} ${span.held_before} ${span.unseen}") }; rows += one.spans.spans.len() }
-        }
-        say("SAYS|$name|$rows|$digest")?
-        if std.sys.Env.var("BATTLEPLAN_CELLS") is .Some(_) { tell_cells(own, line, asked, name)? }
+        let name = asked.datasets()[0].descriptor().name.clone()
+        tell_one(own, line, asked, name)?
+        if with_cells { tell_cells(own, line, asked, name)? }
     }
+}
+priv fn tell_one(own: campaign.open.Campaign, line: u64, asked: facts.all.Questions, name: str) needs { Asks, facts.kit.Content } fails { Failed } {
+    let (first, last) = (own.lines[line].stretches[0].first, own.lines[line].through())
+    let given = facts.all.Answers.nothing()
+    let (rows, digest): (u64, u64) = (0, 7)
+    let hours: [i32; 4] = [last, first + (last - first) / 7 * 6 + 5, first + (last - first) / 2 + 11, first + (last - first) / 9]
+    for part in hours {
+        own.answers(line, part, asked, mut given) catch { why => { digest = mixed(digest, why.text()); continue } }
+        for one in given.of { digest = mixed(digest, why(one.answer.missing)); for row in 0..one.answer.keys.len() { rows += 1; digest = mixed(digest, figures(one.answer, row)) } }
+        for one in given.pages { digest = mixed(digest, "${one.page.total} ${why(one.page.answer.missing)}"); for row in 0..one.page.answer.keys.len() { rows += 1; digest = mixed(digest, figures(one.page.answer, row)) } }
+        for one in given.spans { digest = mixed(digest, "${one.spans.spans.len()} ${one.spans.gaps.len()} ${why(one.missing)}"); for span in one.spans.spans { digest = mixed(digest, "${span.key} ${span.id} ${span.start} ${span.end ?? -1} ${span.held_before} ${span.unseen}") }; rows += one.spans.spans.len() }
+    }
+    say("SAYS|$name|$rows|$digest")?
 }
 
 /// The same once more, a line for each row and each span, for whoever wants to know what differs. The place of a row in its log (the lower half of `RowKey.high`) is another one in the log of one country than in that of everybody.

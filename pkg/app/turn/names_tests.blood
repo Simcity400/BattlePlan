@@ -992,6 +992,64 @@ test "a window has made what it asks for, although the page brings all of it fur
         assert held == [true, true, true, true]
     }
 }
+test "the picture of an export has made what its widgets ask, whether they lie below the edge of the page or on no page" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file)?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making, plays) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>(), std.sync.Channel.unbounded<PlayTask>())
+        let held: Vec<bool> = []
+        provide { Playing(works, plays), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let (own, inbox) = (an_app_with_pages(), Inbox.new())
+            own.is_windowed = true
+            own.has_begun = true
+            let (token, place, _) = opened(mut own, works, orders, making, false, .None)
+            assert own.with_content(token)
+            own.names(token, own.own.held[0].campaign.lines[place].id)
+            let _ = own.act(.Go(.Analytics))
+            for _ in 0..6 { let _ = own.turn(Turn { seconds: 0.02, is_asked: true }, MapStill.none()); own.gets_hands(works); let _ = own.gets_played(plays, inbox) }
+            let role = ROLE
+            let whole = own.own.held[0].campaign.wants_shown().to_vec()
+            // One that the page has further down.
+            let seen = dash.page.datasets_of(own.kinds, own.state.pages().catalogue(), own.page.in_sight(), role, role)
+            let below: Vec<settings.pages.Placement> = [placement.clone() for placement in own.state.pages().placements() if !own.page.in_sight().contains(placement) && dash.page.datasets_of(own.kinds, own.state.pages().catalogue(), [placement.clone()], role, role).any({ dataset => !seen.contains(dataset) })]
+            // One whose data the page doesn't want at all.
+            let elsewhere: Vec<settings.pages.Placement> = []
+            for page in own.state.pages().document().pages {
+                let .Some(placements) = own.state.pages().placements_of(page.id) else { continue }
+                for placement in placements { if elsewhere.is_empty() && dash.page.datasets_of(own.kinds, own.state.pages().catalogue(), [placement.clone()], role, role).any({ dataset => !whole.contains(dataset) }) { elsewhere.push(placement.clone()) } }
+            }
+            assert !below.is_empty() && !elsewhere.is_empty()
+            let page = own.state.pages().shown().to_owned()
+            for chosen in [below[0].clone(), elsewhere[0].clone()] {
+                let asked = dash.page.datasets_of(own.kinds, own.state.pages().catalogue(), [chosen.clone()], role, role)
+                let before = own.wants_all(asked)
+                let _ = own.act(.ExportOf(.Page(page.clone())))
+                let tiles: Vec<settings.export.Tile> = [settings.export.Tile.of(chosen, .None)]
+                let _ = own.act(.Export(.Board(settings.export.Board.of_tiles(tiles))))
+                own.settles(plays, inbox)
+                let during = own.wants_all(asked)
+                // Over the map the export asks alone.
+                let _ = own.act(.Go(.Map))
+                own.settles(plays, inbox)
+                let over_map = own.wants_all(asked)
+                let _ = own.act(.Go(.Analytics))
+                let _ = own.act(.Export(.Dismiss))
+                own.settles(plays, inbox)
+                let is_closed = own.state.export().configuring() is .None
+                held.push(!before && during && over_map && is_closed && !own.wants_all(asked))
+            }
+            inbox.close()
+            own.close()
+        } }
+        host.close()
+        works.release()
+        orders.release()
+        plays.close_drain { move left => left.close() }
+        making.close_drain { move left => left.discard() }
+        assert held == [true, true]
+    }
+}
 
 test "only damage to the open revision is announced and a later reply keeps its warning once" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }

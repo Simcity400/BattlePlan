@@ -59,6 +59,31 @@ pub fn want_sprites(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { w
 /// The rest, for `Sprites.read_asked` after the first picture: the lists of modes, the search, the question.
 pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { want_windows(basis, [ALL_MODES_WINDOW, ASSIGN_WINDOW, MODE_ROW, FIND_WINDOW, FIND_ROW, QUESTION_WINDOW], [], town_icon(1), mut out) }
 
+/// Sprites ask for themselves when drawn. Fonts and texture files must be named explicitly, including those of the rows that the window waits for.
+priv fn Board.want_files(mut board: Board, world: map.world.World, art: map.gui.sprites.Art, mut out: map.gui.sprites.Wanted) {
+    if board.has_files { return }
+    let name = board.window.name()
+    let assets = map.gui.files.Assets.new()
+    let _ = assets.add_window(world.interface(), world.basis().texts, name)
+    if name == ASSIGN_WINDOW || name == ALL_MODES_WINDOW { let _ = assets.add_window(world.interface(), world.basis().texts, MODE_ROW) }
+    if name == FIND_WINDOW { let _ = assets.add_window(world.interface(), world.basis().texts, FIND_ROW) }
+    let map.gui.files.Assets { fonts, textures, .. } = move assets
+    let files = map.gui.sprites.Wanted { fonts, textures, ..map.gui.sprites.Wanted.nothing() }
+    board.has_files = art.has_all(files, world.interface().registry)
+    if !board.has_files { out.join(files) }
+}
+
+/// Only open controls need their files. A cancelled read leaves them wanted until they arrive.
+pub fn ControlsView.want_files(mut own: ControlsView, mut question: Confirmation, world: map.world.World, art: map.gui.sprites.Art, mut out: map.gui.sprites.Wanted) {
+    if !own.is_hidden {
+        for board in mut own.bar.root { board.want_files(world, art, mut out) }
+        for board in mut own.small.board { board.want_files(world, art, mut out) }
+    }
+    if own.is_open(.Modes) { for board in mut own.bar.modes { board.want_files(world, art, mut out) } }
+    if own.is_open(.Find) { for board in mut own.find.board { board.want_files(world, art, mut out) } }
+    if question.is_open() { for board in mut question.board { board.want_files(world, art, mut out) } }
+}
+
 // Map modes on the bar.
 
 /// The modes that the bar has while the player has chosen none, by slot.

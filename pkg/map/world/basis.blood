@@ -209,8 +209,6 @@ pub fn Basis.models(basis: Basis) -> view Models from { basis } fails { content.
     if basis.models.is_empty() { fail content.Failure.content(basis.no_models.clone()) }
     basis.models[0]
 }
-/// All of them, one or none here, and why there is none, for whoever is lent them for longer than a call.
-pub fn Basis.shown_models(basis: Basis) -> ([Models], view str) from { basis } { (basis.models, basis.no_models) }
 /// The recording's own models where a visual mod lies over them, for `Layers.artwork_item`.
 pub fn Basis.recorded_models(basis: Basis) -> Option<view Models> from { basis } { basis.models.get_view(1) }
 

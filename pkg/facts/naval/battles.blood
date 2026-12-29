@@ -335,6 +335,10 @@ pub fn NavalBattles.take_parts(mut found: NavalBattles, move more: NavalBattles,
     if parts.links { found.links = move links }
     if parts.details { found.details = move details }
 }
+/// Whether a battle is told to have ended without any loss.
+pub fn NavalBattles.has_unharmed(found: NavalBattles) -> bool { found.gone.any({ own => own.unharmed }) }
+/// They ended, and no more is known of it.
+pub fn NavalBattles.forget_unharmed(mut found: NavalBattles) { for own in mut found.gone { own.unharmed = false } }
 fn sides_bytes(sides: Vec<FoundCountries>) -> u64 {
     let bytes = facts.sweep.list_bytes(sides)
     for side in sides { bytes += facts.sweep.list_bytes(side.slots) }
@@ -405,8 +409,8 @@ pub fn BattleParts.without(parts: BattleParts, other: BattleParts) -> BattlePart
 /// Whether how the battles go is looked at.
 priv fn BattleParts.has_courses(parts: BattleParts) -> bool { parts.log || parts.details }
 /// Goes through a run for `NavalBattles`. All three logs look at a battle only when a row about it moved.
-/// `has_more`: another stretch of the run comes behind this one (`BattleSweep.begin_stretch`). `only`, `ships`: the combats that are looked at, and who fought in them where that is known; all where none is named. `given_sides`: so many of `found.sides` were given out already (`shed`).
-pub struct BattleSweep { parts: BattleParts, found: NavalBattles, sights: SightWatch, links: LinkWatch, details: DetailWatch, sides: SideBook, courses: CourseBook = CourseBook.nothing(), origins: Origins, lives: Vec<LiveRow>, is_lit: bool, only: Vec<u64> = [], ships: Vec<u64> = [], has_more: bool = false, given_sides: u64 = 0 }
+/// `has_more`: another stretch of the run comes behind this one (`BattleSweep.begin_stretch`). `only`, `ships`, `results`: the combats that are looked at, and who fought in them and what came of them where that is known; all where none is named. `given_sides`: so many of `found.sides` were given out already (`shed`).
+pub struct BattleSweep { parts: BattleParts, found: NavalBattles, sights: SightWatch, links: LinkWatch, details: DetailWatch, sides: SideBook, courses: CourseBook = CourseBook.nothing(), origins: Origins, lives: Vec<LiveRow>, is_lit: bool, only: Vec<u64> = [], ships: Vec<u64> = [], results: Vec<u64> = [], has_more: bool = false, given_sides: u64 = 0 }
 /// `run`: the number of the run, by which the changes of its rows are found.
 pub fn BattleSweep.new(run: u32) -> BattleSweep { BattleSweep.of(run, WHOLE_BATTLES) }
 pub fn BattleSweep.of(run: u32, parts: BattleParts) -> BattleSweep { BattleSweep { parts, found: NavalBattles.nothing(), sights: SightWatch.new(), links: LinkWatch.new(run), details: DetailWatch.new(run), sides: SideBook.nothing(), origins: Origins.nothing(), lives: [], is_lit: false } }
@@ -436,10 +440,16 @@ impl facts.sweep.Sweep for BattleSweep {
         sweep.only = if asked.combats.is_empty() { [0] } else { asked.combats.clone() }
         sweep.ships = [0]
         sweep.ships.append_copy(asked.ships)
+        // The other two logs also go by what a result is said to come from, whoever fought there.
+        if !sweep.parts.links && !sweep.parts.details {
+            sweep.results = [0]
+            sweep.results.append_copy(asked.results)
+        }
         true
     }
     fn only(sweep: BattleSweep) -> Vec<facts.kit.KeyRange> {
         let ranges = rows_about(sweep.only)
+        ranges.append_copy(rows_of_results(sweep.results))
         if sweep.parts.log { for ship in sweep.ships { ranges.push(facts.kit.SHIPS.between(record.file.Key { high: 0, low: ship }, record.file.Key { high: 0, low: ship })) } }
         ranges
     }
@@ -535,7 +545,7 @@ priv fn all_results(past: facts.sweep.Past, is_anew: bool) -> bool {
 }
 /// The results to look at in this hour, by their numbers: the rows of the table.
 fn BattleHour.result_rows(at: BattleHour, results: facts.kit.TableAt) -> Vec<u32> {
-    if at.all_results { return results.rows() }
+    if at.all_results { return results.named_rows() }
     let rows: Vec<u32> = []
     for result in at.results { if results.find(0, result) is .Some(row) { rows.push(row) } }
     rows

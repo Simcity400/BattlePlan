@@ -21,7 +21,7 @@ priv fn every_window(given: map.windows.organisation.OrganisationGiven, details:
     if policy is .Some(.Unspelled { token, .. }) { assert map.windows.host.word_of(given.frame, token) is .None }
     let named = try map.windows.host.subject_of("mio:17", map.windows.organisation.SUBJECT, "military industrial organisation")
     assert named is .Ok(_)
-    let files = map.windows.organisation.Organisations.read(sys.missing(), sys.missing(), sys.missing())
+    let files = map.windows.organisation.Organisations.of(sys.missing(), sys.missing(), sys.missing())
     assert files.traits is .Ok(_) && files.database is .Ok(_)
     assert first is .Ok(_) && second is .Ok(_)
     let open: Vec<AnyWindow> = [.Event(Box.new(event)), .Organisation(Box.new(organisation)), .Refusal(Box.new(map.windows.host.RefusalWindow.new()))]

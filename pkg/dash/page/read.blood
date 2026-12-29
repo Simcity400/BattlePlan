@@ -269,6 +269,12 @@ pub fn Page.has_asked(page: Page, role: settings.campaigns.Role) -> bool {
     let field: view Field = page.leaves[page.at].fields[at]
     !field.is_turned_to && field.away is .None
 }
+/// All questions that its widgets ask this campaign, for whoever asks the same campaign beside the page.
+pub fn Page.questions(page: Page, role: settings.campaigns.Role) -> Option<facts.all.Questions> {
+    if page.is_blank() { return .None }
+    let at = page.leaves[page.at].fields.find_index({ field => field.role == role })?
+    .Some(page.leaves[page.at].fields[at].board.questions())
+}
 /// What they ask about one country or one division that can be told before the findings of everybody are made, for `Campaign.want_parts`.
 pub fn Page.parts_asked(page: Page, role: settings.campaigns.Role) -> Vec<campaign.open.PartAsk> {
     if page.is_blank() { return [] }

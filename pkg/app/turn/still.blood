@@ -38,25 +38,13 @@ struct StillAsk {
 }
 /// What the program of the game that the recording was made with says, where a map asks for it. `program`, `cursors`, `folding`: one, or none with the reason.
 struct StillWords { rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, program: Vec<exe.auxiliary.Tables>, cursors: Vec<exe.cursors.CursorTable>, no_cursors: str, folding: Vec<exe.folding.Table>, no_folding: str }
-/// As it was read. A window's map keeps it in a `StillShared`.
+/// The map owns its mount for the life of the still files.
 linear struct StillBase { key: StillKey, basis: map.world.Basis, ask: map.world.LoadAsk, words: StillWords }
 fn StillBase.close(move base: StillBase, shaders: shade.Store) {
     base.basis.release_effects(shaders)
     let StillBase { basis, .. } = move base
     basis.close()
 }
-/// The still map of the window. The game's windows that stand by themselves are made with the same interface and models (`Inbox.lend_files`), so the basis goes when the last of all has let it go.
-linear struct StillShared { key: StillKey, basis: std.sync.Shared<map.world.Basis>, ask: map.world.LoadAsk, words: StillWords }
-fn StillShared.of(move read: StillBase) -> StillShared {
-    let StillBase { key, basis, ask, words } = move read
-    StillShared { key, basis: std.sync.Shared.new(move basis), ask, words }
-}
-fn StillShared.close(move base: StillShared, shaders: shade.Store) {
-    base.basis.with { basis => basis.release_effects(shaders) }
-    let StillShared { basis, .. } = move base
-    basis.release_with { move own => own.close() }
-}
-fn StillShared.has_changed(base: StillShared) -> bool { base.basis.with { basis => basis.mount.has_changed() } }
 /// What a load finds of the map before.
 @derive(Copy)
 struct StillHad { key: view StillKey, basis: view map.world.Basis }

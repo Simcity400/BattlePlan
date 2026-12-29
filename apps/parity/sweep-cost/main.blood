@@ -29,6 +29,9 @@ priv fn chosen(said: str) -> Vec<facts.all.Finding> fails { Failed } {
         return own
     }
     for name in said.split(",") {
+        // The parts of a finding have its name.
+        if name == "naval-battles.log" { own.push(.NavalBattleLog); continue }
+        if name == "land-battles.links" { own.push(.LandBattleLinks); continue }
         let .Some(at) = facts.all.FINDINGS.find_index({ held => facts.all.name_of(held) == name }) else { fail failed("no finding $name") }
         own.push(facts.all.FINDINGS[at])
     }

@@ -230,6 +230,14 @@ priv fn write_battles(path: str, finding: Finding, is_late: bool) needs { record
     let lives: facts.kit.Table = if is_land { facts.kit.LAND_BATTLES } else { facts.kit.NAVAL_BATTLES }
     let table = places.get_cloned(lives.id) ?? 0
     let going: Vec<(u64, i32, i32, u32)> = []
+    // At sea one country fights in two battles of three, the other in the rest.
+    if !is_land {
+        let links = places.get_cloned(facts.kit.COUNTRY_LINKS.id) ?? 0
+        for country in [11u64, 12] {
+            let row = writer.runs[at].states[links].born(record.file.Key { high: 0, low: country })?
+            writer.runs[at].states[links].set(row, facts.kit.COUNTRY_LINKS.field("canonical_slot").column, .Number(country.to_i64() - 6))?
+        }
+    }
     for hour in FIRST..FIRST + HOURS {
         if hour > FIRST && hour < FIRST + HOURS - 20 {
             let begin: Vec<(u64, i32)> = [(1000 + (hour - FIRST).to_u64(), hour + 5)]
@@ -239,6 +247,11 @@ priv fn write_battles(path: str, finding: Finding, is_late: bool) needs { record
                 let row = writer.runs[at].states[table].born(record.file.Key { high: 0, low: combat })?
                 writer.runs[at].states[table].set(row, lives.field(if is_land { "start_hour" } else { "first_hour" }).column, .Number(hour.to_i64()))?
                 going.push((combat, hour, last, row))
+                if !is_land {
+                    let members = places.get_cloned(facts.kit.NAVAL_COMBAT_PARTICIPANTS.id) ?? 0
+                    let member = writer.runs[at].states[members].born(record.file.Key { high: combat >> 31, low: combat << 33 })?
+                    for (name, value) in [("ship", combat.to_i64()), ("owner", if combat % 3 == 0 { 12i64 } else { 11 })] { writer.runs[at].states[members].set(member, facts.kit.NAVAL_COMBAT_PARTICIPANTS.field(name).column, .Number(value))? }
+                }
             }
         }
         for (combat, first, last, row) in going {
@@ -322,6 +335,45 @@ test "the first page of battles out of the end of a run is that of the whole log
             assert first.pages[0].page.rows.len() > 20 && first.pages[0].page.total == all.pages[0].page.total && !first.pages[0].page.bounded
             assert battles_from_newest(first.pages[0].page, 99) == battles_from_newest(all.pages[0].page, 99)
         }
+    }
+}
+priv fn battles_of(slot: u64) -> facts.kit.PageAsk { facts.kit.PageAsk { limit: 40, filter: .Some(facts.kit.Filter.of_fighters(facts.naval.BATTLES_COUNTRY, [slot])) } }
+test "the first page of one country's battles at sea is found without anybody else's, and tells nobody else's" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_battles("sea", .NavalBattles, false)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("sea", .Today, mut unpacker)?
+        defer on.close()
+        let (dataset, never, through) = (Dataset.Naval(.BattlesLog), record.write.Stop.new(), FIRST + HOURS - 1)
+        let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+        let span = RunSpan { first: FIRST, last: through, ends: true }
+        let whole: Vec<Found> = [find(on, on.runs[0], [.NavalBattles], never, mut unpacker)?.found.clone()]
+        dataset.join_log(mut whole, 0, span, .None)
+        let kept = record.hour.Kept.nothing()
+        for slot in [5u64, 6] {
+            let .Some(parts) = newest_battles(on, dataset, line, through, 50, never, mut unpacker, [battles_of(slot)])? else { assert false; return }
+            let looked_at: u64 = if lent(parts.found[0].naval_battles) is .Some(naval) { naval.lives.len() } else { 0 }
+            dataset.join_log(mut parts.found, 0, span, .None)
+            let .Some(newest) = NewestParts.into_log(move parts, dataset, line, through) else { assert false; return }
+            // Fifty of its own, and the long one that is on all the time where it is this country's.
+            assert !newest.is_all && looked_at >= 50 && looked_at < 60
+            let early = Found.nothing(0)
+            early.newest.push(newest)
+            let (all, first) = (Answers.nothing(), Answers.nothing())
+            let asked = [PageQuestion { dataset, ask: battles_of(slot) }]
+            pages(on, kept, whole, line, [], asked, through, mut all)?
+            pages(on, kept, [early.clone()], line, [], asked, through, mut first)?
+            let rows = [(row.born, first.pages[0].page.answer.figures[0].units[row.first.to_u64()]) for row in first.pages[0].page.rows]
+            assert rows.len() == 40 && rows == [(row.born, all.pages[0].page.answer.figures[0].units[row.first.to_u64()]) for row in all.pages[0].page.rows] && !first.pages[0].is_awaited
+            // Everybody's page and that of the other country wait for a log that has these.
+            for other in [PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 40 } }, PageQuestion { dataset, ask: battles_of(11 - slot) }] {
+                pages(on, kept, [early.clone()], line, [], [other.clone()], through, mut first)?
+                assert first.pages[0].is_awaited && first.pages[0].page.rows.is_empty()
+            }
+        }
+        // So many are most of what the country has: that is left to a pass over all of it.
+        assert newest_battles(on, dataset, line, through, 5_000, never, mut unpacker, [battles_of(5)])? is .None
     }
 }
 test "a battle of which the end of a run tells something new, though it began long before, leaves the page to the whole log" {

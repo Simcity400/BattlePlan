@@ -105,14 +105,11 @@ fn OpenedCard.equipped(move opened: OpenedCard, size: Option<window.Size> = .Non
             }
         }
     }
-    let (store_read, first_set) = scope {
-        let making = fork { try draw.card.Store.open(card, format) }
-        let set_first: Option<Fitted> = if !surfaces.is_empty() && offered is .Some(offer) && size is .Some(own) && own.width != 0 && own.height != 0 {
-            (try set_up(mut surfaces[0], card, offer, own, format, wanted)).ok()
-        } else { .None }
-        (std.tasks.Task.join_ok(move making), set_first)
-    }
-    first = first_set
+    let store_read = store_beside({ => try draw.card.Store.open(card, format) }, { =>
+        if !surfaces.is_empty() && offered is .Some(offer) && size is .Some(own) && own.width != 0 && own.height != 0 {
+            first = (try set_up(mut surfaces[0], card, offer, own, format, wanted)).ok()
+        }
+    })
     match move store_read {
         .Ok(store) => {
             let tools = CardKit { store: move store, format, first }
@@ -127,6 +124,14 @@ fn OpenedCard.equipped(move opened: OpenedCard, size: Option<window.Size> = .Non
             close_card(move card, move surfaces)
             .Err(fault.told())
         }
+    }
+}
+/// The card is lent through the callback. Only this task touches the surface, while the other makes the store.
+priv fn store_beside(make: () -> Result<draw.card.Store, wgpu.CardFault>, fit: () -> ()) -> Result<draw.card.Store, wgpu.CardFault> needs { std.tasks.Tasks } {
+    scope {
+        let making = fork { make() }
+        fit()
+        std.tasks.Task.join_ok(move making)
     }
 }
 fn drop_kit(move kit: CardKit) needs { wgpu.Gpu } {

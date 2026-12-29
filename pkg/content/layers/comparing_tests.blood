@@ -194,13 +194,18 @@ test "two mounts of one recording give the same files, until one of them has met
         errdefer { let _ = two.close() }
         let elsewhere = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/nobody", cache_dir: "$root/other", compares_later: true }
         let other = mount_recorded_with(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", elsewhere, .None, mut memory)?
-        let (are_same, is_other) = (one.gives_the_same(two) && two.gives_the_same(one), !one.gives_the_same(other))
+        let first = one.source_for_windows()
+        defer { first.close() }
+        let second = two.source_for_windows()
+        defer { second.close() }
+        let (are_same, is_other) = (first.gives_the_same(two) && second.gives_the_same(one), !first.gives_the_same(other))
         let _ = other.close()
         put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 2222 }")?
         let read = try all_ideas(two.layers())
         let has_met = two.has_changed()
-        let is_over = !one.gives_the_same(two) && !two.gives_the_same(one)
+        let is_over = !first.gives_the_same(two)
         let _ = two.close()
+        assert !second.gives_the_same(one)
         let _ = one.close()
         assert are_same && is_other
         assert read is .Err(_) && has_met && is_over

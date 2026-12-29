@@ -138,6 +138,28 @@ test "a page of one country goes further back only in a log that a job looks thr
         }
     }
 }
+test "the first page of one country's battles at sea is looked for beside the part that has all of them, and no more once that is there" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let (line, dataset) = (opened.first_line(), facts.all.Dataset.Naval(.BattlesLog))
+        let questions = facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 40, filter: .Some(facts.kit.Filter.of_fighters(facts.naval.BATTLES_COUNTRY, [5])) } }] }
+        opened.want([dataset], [])
+        let _ = opened.want_newest(opened.newest_of(line, questions))
+        assert opened.want_parts(opened.parts_of(line, questions))
+        let missing = opened.missing()
+        assert missing.shown.is_empty() && missing.parts.len() == 1 && missing.newest.len() == 1 && missing.newest[0].asks.len() == 1
+        let first = missing.to_fly(opened.recording)
+        assert aims_of(first)[0] == "newest" && aims_of(first).contains("part")
+        for job in first { missing.take_landed(job.fly(opened.recording, record.write.Stop.new()))? }
+        while missing.next_here(opened.recording, record.write.Stop.new())? is .Made(made) { let _ = opened.take(made) }
+        let _ = opened.want_parts(opened.parts_of(line, questions))
+        assert opened.missing().newest.is_empty() && opened.missing().parts.is_empty()
+    }
+}
 /// Which jobs may begin now.
 priv fn aims_of(jobs: [Job]) -> Vec<str> {
     [match job.what {

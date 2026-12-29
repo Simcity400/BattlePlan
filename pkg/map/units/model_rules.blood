@@ -58,7 +58,7 @@ priv struct KeptModelRules {
 }
 
 /// Keep a missing continent file for the choices which actually need to look up a state.
-fn ModelRules.load(layers: content.layers.Layers, basis: map.world.Basis, rules: content.defines_values.Defines, mut notes: Vec<str>) -> ModelRules needs { content.Reading } fails { content.Failure } {
+fn ModelRules.load(layers: content.layers.Layers, basis: map.world.Basis, rules: content.defines_values.Defines, mut notes: Vec<str>) -> ModelRules needs { content.Reading, sys.process.Native } fails { content.Failure } {
     let kept = if !layers.shows_visual_mods() || basis.art_rules.is_empty() {
         layers.kept_after("unit-model-rules", "1", ["rules", "names", "provinces", "land", "states"], { stack => try read_model_rules(stack, basis, rules) })?
     } else {
@@ -76,14 +76,14 @@ priv fn read_pools(layers: content.layers.Layers, files: content.script.terrain.
     (pools, own)
 }
 
-priv fn read_model_rules(layers: content.layers.Layers, basis: map.world.Basis, rules: content.defines_values.Defines) -> KeptModelRules needs { content.Reading } fails { content.Failure } {
-    let (units_res, pools_res, made_up, terrain_res) = scope {
-        let units_task = fork { try script.texts.sub_units.Content.read(layers, basis.names.equipment) }
-        let pools_task = fork { try read_pools(layers, basis.files, basis.names.names) }
-        let made_up = made_up_tags(layers)
-        let terrain_res = try terrain_names(layers, basis.files)
-        (std.tasks.Task.join_ok(move units_task), std.tasks.Task.join_ok(move pools_task), made_up, terrain_res)
-    }
+priv fn read_model_rules(layers: content.layers.Layers, basis: map.world.Basis, rules: content.defines_values.Defines) -> KeptModelRules needs { content.Reading, sys.process.Native } fails { content.Failure } {
+    let (units_res, (pools_res, (made_up, terrain_res))) = map.world.beside(
+        { => try script.texts.sub_units.Content.read(layers, basis.names.equipment) }
+        { => map.world.beside(
+            { => try read_pools(layers, basis.files, basis.names.names) }
+            { => (made_up_tags(layers), try terrain_names(layers, basis.files)) }
+        ) }
+    )
     let units = (move units_res)?
     let notes: Vec<str> = []
     if !units.dropped.is_empty() { notes.push("Sub-unit equipment needs the engine drops: ${std.text.join(units.dropped, "; ")}") }

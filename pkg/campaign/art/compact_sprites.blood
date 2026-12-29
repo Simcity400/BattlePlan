@@ -100,9 +100,12 @@ fn CompactSprites.build_in(layers: content.layers.Layers) -> CompactSprites need
     CompactSprites.from_files(files)?
 }
 
-fn CompactSprites.load(layers: content.layers.Layers) -> CompactSprites needs { campaign.content.Reading } fails { content.Failure } {
+/// `read`: the sprites of the same layers, if the page has read them for its names: hundreds of files are not taken apart once more.
+fn CompactSprites.load(layers: content.layers.Layers, read: Option<view content.graphics.gfx.SpriteSet> = .None) -> CompactSprites needs { campaign.content.Reading } fails { content.Failure } {
     let reach = content.layers.reach.of(layers)
-    let compact = layers.kept("art-compact-sprites", "1", { stack => try CompactSprites.build_in(stack) })?
+    let compact = if read is .Some(set) && set.is_whole() && !layers.shows_visual_mods() && layers.mount.has_read(content.graphics.gfx.PIECE) {
+        layers.kept_after("art-compact-of-sprites", "1", [content.graphics.gfx.PIECE], { _ => try CompactSprites.from_files(set.registry.files) })?
+    } else { layers.kept("art-compact-sprites", "1", { stack => try CompactSprites.build_in(stack) })? }
     layers.check_stop()?
     for refusal in compact.overlay_fallbacks { layers.note_overlay_refusal(refusal.clone()) }
     if !reach.is_empty() { compact.withhold(reach.catalogue(["interface", "gfx"])) }

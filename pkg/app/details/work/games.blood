@@ -237,21 +237,14 @@ priv fn first_sources(wanted: Vec<script.effects.Source>, own: campaign.content.
 }
 /// What the map has of the files that this window's campaign has, if it is drawn from the very same ones and in a size of the interface that is right for windows as well. One or none.
 priv fn WorkGiven.lent_drawings(given: WorkGiven, installation: u64) -> Vec<app.details.games.Drawings> {
-    let shares = given.map_files.with { mut held =>
-        let out = Vec.new_linear<std.sync.Shared<map.world.Basis>>()
-        for one in held { if one.installation == installation { out.push_linear(one.basis.share()) } }
+    let .Ok(mount) = try given.files.mount() else { return Vec.new_linear() }
+    given.map_files.with { mut held =>
+        let out = Vec.new_linear<app.details.games.Drawings>()
+        for one in held {
+            if one.installation == installation && one.source.gives_the_same(mount) { out.push_linear(one.drawings.share()) }
+        }
         out
     }
-    let lent = Vec.new_linear<app.details.games.Drawings>()
-    for one in move shares {
-        let is_right = match (try given.files.mount()) {
-            .Ok(mount) => one.with { basis => basis.mount.gives_the_same(mount) && basis.interface.guis().fits_viewport(map.windows.host.VIEWPORT) }
-            .Err(_) => false
-        }
-        let own = app.details.games.Drawings.OfMap(move one)
-        if is_right { lent.push_linear(move own) } else { own.release() }
-    }
-    lent
 }
 /// One, or none where the window needs none. It has no names yet (`named_hour`).
 priv fn first_tables(shown: Trial, given: WorkGiven, own: campaign.content.Content) -> Vec<app.details.games.GameHour> needs { record.file.Reading, std.tasks.Tasks, campaign.content.Reading, map.world.Loading } {
@@ -447,7 +440,7 @@ priv fn open_on(given: WorkGiven, held: campaign.content.Lent, layers: content.l
         let since = given.marks.begin()
         let read = try own_drawings(layers)
         given.marks.end(since, { => "window of the game: the interface and the models, for no map has them" })
-        match move read { .Ok(own) => app.details.games.Drawings.Own(std.sync.Shared.new(own)), .Err(failure) => return .Err(failure.why.clone()) }
+        match move read { .Ok(own) => app.details.games.Drawings { held: std.sync.Shared.new(own), is_of_map: false }, .Err(failure) => return .Err(failure.why.clone()) }
     }
     let uploads = map.base.Uploads.new(card)
     let host: Result<map.windows.host.Host, str> = drawings.with { seen => opened_with(given, seen, held, layers, card, mut uploads) }

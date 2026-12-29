@@ -8,22 +8,35 @@ namespace app.turn
 struct PageWants { placements: Vec<settings.pages.Placement>, on_page: settings.campaigns.Role, role: settings.campaigns.Role, datasets: Vec<facts.all.Dataset> }
 /// `widgets`, `presets`: what else decides which options a widget has. `made`: how many pages were worked out, for tests.
 /// `parts`: the parts of the game's files that the names of a dataset come of, which follow from the dataset alone.
-struct WantsKept { widgets: Option<settings.widgets.WidgetDefaults>, presets: Vec<settings.pages.PresetEntry>, pages: Vec<PageWants>, parts: Map<facts.all.Dataset, Vec<facts.kit.ContentPart>>, made: u64 }
+/// `exported`: those of the export that is being set up, one or none.
+struct WantsKept { widgets: Option<settings.widgets.WidgetDefaults>, presets: Vec<settings.pages.PresetEntry>, pages: Vec<PageWants>, exported: Vec<PageWants> = [], parts: Map<facts.all.Dataset, Vec<facts.kit.ContentPart>>, made: u64 }
 fn WantsKept.nothing() -> WantsKept { WantsKept { widgets: .None, presets: [], pages: [], parts: Map.new(), made: 0 } }
 
 /// Those of some widgets, in the order in which these stand.
 fn WantsKept.of(mut kept: WantsKept, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], on_page: settings.campaigns.Role, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
-    if kept.widgets != .Some(catalogue.widgets) || kept.presets != catalogue.presets {
-        kept.pages = []
-        kept.widgets = .Some(catalogue.widgets)
-        kept.presets = catalogue.presets.clone()
-    }
+    kept.go_by(catalogue)
     if kept.pages.find_index({ own => own.role == role && own.on_page == on_page && own.placements.view_of() == placements }) is .Some(at) {
         return kept.pages[at].datasets.clone()
     }
     kept.made += 1
     let datasets = dash.page.datasets_of(kinds, catalogue, placements, on_page, role)
     kept.pages.push(PageWants { placements: placements.to_vec(), on_page, role, datasets: datasets.clone() })
+    datasets
+}
+/// What was worked out with other settings of the widgets counts for nothing.
+priv fn WantsKept.go_by(mut kept: WantsKept, catalogue: settings.pages.Catalogue) {
+    if kept.widgets == .Some(catalogue.widgets) && kept.presets == catalogue.presets { return }
+    kept.pages = []
+    kept.exported = []
+    kept.widgets = .Some(catalogue.widgets)
+    kept.presets = catalogue.presets.clone()
+}
+/// What the widgets of an export rest on, which reads one campaign alone.
+fn WantsKept.of_export(mut kept: WantsKept, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
+    kept.go_by(catalogue)
+    if !kept.exported.is_empty() && kept.exported[0].role == role && kept.exported[0].placements.view_of() == placements { return kept.exported[0].datasets.clone() }
+    let datasets = dash.page.datasets_of(kinds, catalogue, placements, role, role)
+    kept.exported = [PageWants { placements: placements.to_vec(), on_page: role, role, datasets: datasets.clone() }]
     datasets
 }
 /// What the shown page rests on. A page that nobody has opened wants nothing.

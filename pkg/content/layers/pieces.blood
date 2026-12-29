@@ -296,6 +296,10 @@ priv fn Mount.remember(mount: Mount, name: str, rows: Vec<Answered>, before: Opt
     if before is .Some(more) { for row in more { all.push(row.clone()) } }
     mount.pieces.held.with { mut held => held.rests.insert(name.clone(), all.clone()) }
 }
+/// Whether a piece was read of this mount, so that another one can be made of it and kept (`Layers.kept_after`). Before the words of the program are known it is among those that wait for them.
+pub fn Mount.has_read(mount: Mount, name: str) -> bool {
+    mount.pieces.held.with { mut held => held.rests.contains(name) || held.deferred.any({ own => match own { .Piece { name: said, .. } => said == name, _ => false } }) }
+}
 /// What the things rest on that a piece is made of. None if nobody has read one of them.
 fn Mount.beside(mount: Mount, after: [str]) -> Option<Vec<Answered>> {
     let out: Vec<Answered> = []

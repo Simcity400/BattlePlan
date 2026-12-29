@@ -222,6 +222,8 @@ fn part_told(on: record.file.Recording, hours: record.hour.HoursShelf, due: Part
 }
 /// What of some questions at a line a part can tell and nothing tells yet, for whoever asks without a board.
 pub fn Campaign.parts_asked(campaign: Campaign, line: u64, questions: facts.all.Questions) -> Vec<PartAsk> { campaign.parts_of(line, questions) }
+/// The same of the first pages of logs, for `want_newest`.
+pub fn Campaign.newest_asked(campaign: Campaign, line: u64, questions: facts.all.Questions) -> Vec<NewestAsk> { campaign.newest_of(line, questions) }
 /// For whoever asks without a board.
 pub fn PartAsk.of(campaign: Campaign, line: u64, dataset: facts.all.Dataset, focus: facts.all.Focus) -> PartAsk { PartAsk { dataset, line: campaign.lines[line].id, focus: focus.clone() } }
 /// Whether a part tells a dataset for some, and the whole is not there yet.

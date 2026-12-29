@@ -92,8 +92,8 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
         if !more.is_empty() { a.want_more(at, more) }
         // A page that has asked nothing yet doesn't ask for everybody: whoever makes its findings waits for this word, and would go through the whole campaign for all countries in front of the one that is shown.
         if a.page.has_asked(role) {
-            let parts = a.page.parts_asked(role)
-            if a.own.held[at].campaign.want_newest(a.page.newest_asked(role)) { has_news = true }
+            let (parts, newest) = a.asked_in_part(at, asking.line)
+            if a.own.held[at].campaign.want_newest(newest) { has_news = true }
             if a.own.held[at].campaign.want_parts(parts) { has_news = true }
         }
         if has_news { a.own.held[at].make_missing() }
@@ -120,6 +120,15 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
             a.send_play(at, move job, ticket)
         }
     }
+}
+/// Which parts of findings and which first pages of logs would do for the page. Where an export is being set up its picture reads the same campaign: one of the two may ask about one country what the other asks about all.
+priv fn App.asked_in_part(a: App, at: u64, line: u64) -> (Vec<campaign.open.PartAsk>, Vec<campaign.open.NewestAsk>) {
+    let role = a.own.held[at].role
+    if a.state.export().configuring() is .Some(_) && a.own.films.studio.page() is .Some(picture) && picture.questions(role) is .Some(more) && a.page.questions(role) is .Some(own) {
+        let (all, _) = facts.all.joined([own, more])
+        return (a.own.held[at].campaign.parts_asked(line, all), a.own.held[at].campaign.newest_asked(line, all))
+    }
+    (a.page.parts_asked(role), a.page.newest_asked(role))
 }
 priv fn App.ask_search(mut a: App, at: u64) needs { Drawing } {
     let ticket = a.own.held[at].next_search

@@ -159,7 +159,7 @@ fn App.looking(a: App) -> Vec<u32> {
 linear struct StillLookups { events: content.events.LazyEvents, shown: record.hour.StateShelf }
 /// What stays from round to round, and from recording to recording as far as it fits. The pipelines stand beside it (`App.run_with_maps`): a load has some made while this is still that of the map before.
 linear struct StillKept {
-    base: Vec<StillShared>
+    base: Vec<StillBase>
     parts: map.world.Parts
     lookups: StillLookups
     benches: map.input.MapBenches
@@ -283,7 +283,7 @@ priv fn make_kernels(hands: std.sync.Channel<wgpu.Card>, signs: MapSigns, inbox:
 priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: StillKept, passes: shade.Passes, ask: StillAsk, signs: MapSigns) needs { Drawing } {
     let read = std.sync.Channel.unbounded<StillRead>()
     if still.base.is_empty() { load_beside(mut a, around, shades, .None, ask, signs, read) } else {
-        still.base[0].basis.with { basis => load_beside(mut a, around, shades, .Some(StillHad { key: still.base[0].key, basis }), ask, signs, read) }
+        load_beside(mut a, around, shades, .Some(StillHad { key: still.base[0].key, basis: still.base[0].basis }), ask, signs, read)
     }
     match move read.try_recv() {
         .Ok(came) => match move came {
@@ -299,7 +299,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
                     still.make_room(passes, shades.store)
                 }
                 still.forget_recording()
-                for one in move base { still.base.push_linear(StillShared.of(move one)) }
+                for one in move base { still.base.push_linear(move one) }
                 let own = move hours
                 a.own.maps.begin_anew_if_lost(signs.load)
                 if !a.exits && a.wants_load(signs.load) {
@@ -309,7 +309,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
                 a.close_live()
                 own.close()
                 // `StillKey` names what was asked for and not what the files held, so the next load would take these parts for its own.
-                if signs.has_changed() || (!still.base.is_empty() && still.base[0].has_changed()) { still.make_room(passes, shades.store) }
+                if signs.has_changed() || (!still.base.is_empty() && still.base[0].basis.mount.has_changed()) { still.make_room(passes, shades.store) }
             }
         }
         .Err(_) => {}
@@ -342,19 +342,18 @@ priv fn App.turns_until_read(mut a: App, around: Around, signs: MapSigns, load: 
 priv fn App.has_card_for_parts(a: App) -> bool { !a.own.screen.is_empty() || !a.own.maps.early.is_empty() }
 /// Each thing by itself, so that whoever changes the parts is seen to change nothing that is lent.
 priv fn App.rounds(
-    mut a: App, around: Around, shades: Shades, base: [StillShared], passes: shade.Passes, lookups: StillLookups, mut parts: map.world.Parts, mut benches: map.input.MapBenches
+    mut a: App, around: Around, shades: Shades, base: [StillBase], passes: shade.Passes, lookups: StillLookups, mut parts: map.world.Parts, mut benches: map.input.MapBenches
     mut left: Vec<map.input.MapJob>, mut notes: Vec<str>, mut hours: StillHours, signs: MapSigns,
 ) needs { Drawing } {
     a.turns_until_card(around, signs)
     if !a.has_card_for_parts() { return }
-    around.inbox.lend_files(base[0].key.installation, base[0].basis)
     a.own.maps.lends_files = true
-    base[0].basis.with { basis => a.rounds_on(around, shades, base[0], basis, passes, lookups, mut parts, mut benches, mut left, mut notes, mut hours, signs) }
+    a.rounds_on(around, shades, base[0], base[0].basis, passes, lookups, mut parts, mut benches, mut left, mut notes, mut hours, signs)
     a.own.maps.lends_files = false
     around.inbox.take_files_back()
 }
 priv fn App.rounds_on(
-    mut a: App, around: Around, shades: Shades, own: StillShared, basis: map.world.Basis, passes: shade.Passes, lookups: StillLookups, mut parts: map.world.Parts, mut benches: map.input.MapBenches
+    mut a: App, around: Around, shades: Shades, own: StillBase, basis: map.world.Basis, passes: shade.Passes, lookups: StillLookups, mut parts: map.world.Parts, mut benches: map.input.MapBenches
     mut left: Vec<map.input.MapJob>, mut notes: Vec<str>, mut hours: StillHours, signs: MapSigns,
 ) needs { Drawing } {
     let (hand, format) = if !a.own.screen.is_empty() { (a.own.screen[0].card.again(), a.own.screen[0].format) } else { (a.own.maps.early[0].card.again(), a.own.maps.early[0].format) }
@@ -372,7 +371,10 @@ priv fn App.rounds_on(
     let given = map.world.LoadGiven { basis, card: hand, shaders: shades.store, ask: own.ask, ahead: .Some(ahead), kernels: .Some(signs.kernels), beside: .Some(signs.ahead), marks: .Some(around.inbox.marks) }
     let raw = std.sync.Channel.unbounded<map.world.Arrival>()
     let with_ = RoundGiven { base: own, basis, load: given, passes, events: lookups.events, state: lookups.shown, first, shades }
-    a.rounds_beside(around, with_, mut parts, mut hours, mut benches, mut left, mut notes, signs, raw, { => read_all_parts(given, order, raw, signs, around.inbox) }, { => serve_sounds(signs, basis, around.inbox) })
+    a.rounds_beside(around, with_, mut parts, mut hours, mut benches, mut left, mut notes, signs, raw, { => read_all_parts(given, order, raw, signs, around.inbox) }, { =>
+        around.inbox.lend_files(own.key.installation, basis)
+        serve_sounds(signs, basis, around.inbox)
+    })
     raw.close_drain { move one => one.discard() }
     hand.close()
 }
@@ -482,7 +484,7 @@ fn pass_done(from_: std.sync.Channel<map.input.MapDone>, signs: MapSigns, inbox:
 
 /// What a round is lent that no round changes.
 @derive(Copy)
-struct RoundGiven { base: view StillShared, basis: view map.world.Basis, load: map.world.LoadGiven, passes: view shade.Passes, events: view content.events.LazyEvents, state: view record.hour.StateShelf, first: view Vec<map.world.Step>, shades: Shades }
+struct RoundGiven { base: view StillBase, basis: view map.world.Basis, load: map.world.LoadGiven, passes: view shade.Passes, events: view content.events.LazyEvents, state: view record.hour.StateShelf, first: view Vec<map.world.Step>, shades: Shades }
 /// What of the hours is read in this round.
 enum HoursStep { Newer(NewerAsk), Hold(map.view.HoldStep), Past(PastDue) }
 /// Somebody looks at this hour, and through these countries.

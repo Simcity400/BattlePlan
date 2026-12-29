@@ -88,7 +88,7 @@ fn Figures.ships(figures: Figures) -> Option<view ShipRules> from { figures } { 
 /// What one try to read them gives.
 priv struct FigureParts { defines: FigureDefines, rules: ModelRules, ships: Vec<ShipRules> }
 
-priv fn read_figures(models: map.world.Models, rules: content.defines_values.Defines, layers: content.layers.Layers, basis: map.world.Basis, mut notes: Vec<str>) -> FigureParts needs { content.Reading } fails { content.Failure } {
+priv fn read_figures(models: map.world.Models, rules: content.defines_values.Defines, layers: content.layers.Layers, basis: map.world.Basis, mut notes: Vec<str>) -> FigureParts needs { content.Reading, sys.process.Native } fails { content.Failure } {
     let chosen_by = ModelRules.load(layers, basis, rules, mut notes)?
     let ships = formations_of(layers, models, basis.recorded_models(), mut notes)
     FigureParts { defines: FigureDefines.read(rules)?, rules: chosen_by, ships }

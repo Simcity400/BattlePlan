@@ -67,11 +67,25 @@ priv fn App.begin_opening(mut a: App, role: settings.campaigns.Role, token: sett
     let needs_compare = !shown.is_empty() || !has_map
     Errands.send(.Campaign(Box.new(OpeningAsk { role, token, opening, follows, first: a.state.first_history(role), shown, has_map, needs_compare, places: a.resolving_later(), shows_hidden: a.state.settings().value().show_hidden, replacing, level: .Some(sys.process.standing()) })))
 }
-/// What the widgets of the page on the screen and the open windows rest on, and nothing else.
+/// What the widgets of the page on the screen, the open windows and the export that is being set up rest on, and nothing else.
 priv fn App.datasets(mut a: App, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
     let shown: Vec<facts.all.Dataset> = if a.state.page() is .Analytics { a.said.wants.of_shown(a.state.pages(), a.kinds, a.state.campaigns().shown_role() ?? role, role) } else { [] }
-    for dataset in a.window_datasets(role) { if !shown.contains(dataset) { shown.push(dataset) } }
+    for dataset in a.datasets_over(role) { if !shown.contains(dataset) { shown.push(dataset) } }
     shown
+}
+/// What lies over the page asks this campaign, wherever the page has the same: the open windows, and the picture of the export.
+priv fn App.datasets_over(mut a: App, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
+    let all = a.window_datasets(role)
+    let placements = a.placements_to_export(role)
+    if placements.is_empty() { return all }
+    for dataset in a.said.wants.of_export(a.kinds, a.state.pages().catalogue(), placements, role) { if !all.contains(dataset) { all.push(dataset) } }
+    all
+}
+/// The widgets of the export that is being set up out of this campaign. One may lie below the edge of the page, or on no page at all.
+priv fn App.placements_to_export(a: App, role: settings.campaigns.Role) -> Vec<settings.pages.Placement> {
+    let .Some(open) = a.state.export().configuring() else { return [] }
+    if open.job.bound_role(a.state.campaigns()) != .Some(role) { return [] }
+    [open.job.framed.board.tiles[at].placement.clone() for at in open.job.drawn()]
 }
 /// What the open windows ask this campaign.
 priv fn App.window_datasets(a: App, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
@@ -750,9 +764,10 @@ fn App.hear_of_room(mut a: App, is_short: bool) needs { Errands } {
 }
 /// Which findings the pages need. Worked out when the pages, the place or the shown campaign are others, and when a map that somebody waited for stands.
 priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
-    // Which windows are open, and whose.
+    // Which windows are open, and whose. The export may have other widgets whenever anything of the state is another.
+    let exporting: u64 = if a.state.export().configuring() is .Some(_) { a.state.changes() } else { 0 }
     let windows: Vec<(str, Option<u16>)> = [(window.endpoint.clone(), if window.shown.other is .Some(other) { .Some(other.number) } else { .None }) for window in a.state.details().windows()]
-    let key = draw.marks.Stamp.of((windows, ((a.state.pages().edition(), a.waits_for_map()), a.state.page() is .Analytics, (a.state.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }).number, a.state.pages().shown().text.clone()))).bits
+    let key = draw.marks.Stamp.of((windows, ((a.state.pages().edition(), a.waits_for_map(), exporting), a.state.page() is .Analytics, (a.state.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }).number, a.state.pages().shown().text.clone()))).bits
     if a.own.held[at].wants_at == .Some(key) { return }
     a.own.held[at].wants_at = .Some(key)
     // Without a window what is asked for once stays.
@@ -771,7 +786,7 @@ priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
     a.own.held[at].campaign.want(shown, [])
     // What was known of the widgets went with the list: also of a page that somebody comes back to and finds as it was.
     a.own.held[at].seen_at = .None
-    if has_page { let _ = a.own.held[at].campaign.want_seen(a.window_datasets(a.own.held[at].role)) }
+    if has_page { let _ = a.own.held[at].campaign.want_seen(a.datasets_over(a.own.held[at].role)) }
     throw_left(a.own.held[at].campaign.take_left())
     a.follow_lacking(at)
     a.own.held[at].is_settled = false
@@ -788,7 +803,7 @@ fn App.follow_sight(mut a: App, at: u64, has_read: bool) -> bool {
     }
     a.own.held[at].seen_at = .Some((sight, plans))
     let seen: Vec<facts.all.Dataset> = if has_read { a.page.datasets_asked(role) } else { a.said.wants.of(a.kinds, a.state.pages().catalogue(), a.page.in_sight(), a.state.campaigns().shown_role() ?? role, role) }
-    for dataset in a.window_datasets(role) { if !seen.contains(dataset) { seen.push(dataset) } }
+    for dataset in a.datasets_over(role) { if !seen.contains(dataset) { seen.push(dataset) } }
     let is_other = a.own.held[at].campaign.want_seen(seen)
     a.follow_lacking(at)
     is_other
