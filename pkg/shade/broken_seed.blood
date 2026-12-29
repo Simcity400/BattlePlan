@@ -1,0 +1,81 @@
+/// The glow is blurred out of a half-size copy of the scene. One pixel there that is no number becomes a black square of 34 pixels in the picture, so the copy takes black for it.
+/// The statement that reads the scene is found by its words. A file that reads it in another way, as a visual mod's may, runs as it is written.
+namespace shade
+
+priv const SEED: str = "gfx/FX/downsample.shader"
+priv const SCENE: str = "MainScene"
+
+fn without_broken_seed(program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique) -> Option<content.gui.pdxshader.program.Program> {
+    if program.effect != SEED || !std.text.eq_ignore_ascii_case(technique.name, "downsample") { return .None }
+    let at = std.slice.find_index(program.pixel.entries, { own => std.text.eq_ignore_ascii_case(own.name, technique.pixel) })?
+    let text = with_numbers_alone(program.pixel.entries[at].source.text)?
+    let edited = program.clone()
+    edited.pixel.entries[at].source.text = text
+    .Some(edited)
+}
+
+/// Behind the one declaration that takes a colour out of the scene: whatever is no number, or no finite one, is black. The scene's numbers have 16 bits and end at 65504.
+/// None where the scene is read more than once, elsewhere than in the function's own block, or by a macro.
+fn with_numbers_alone(text: str) -> Option<str> {
+    let words = code_words(text)?
+    let (found, depth): (Option<u64>, i64) = (.None, 0)
+    let (at, begun): (u64, u64) = (0, 0)
+    while at < words.len() {
+        let own = word_at(text, words, at)
+        if own == SCENE {
+            if found is .Some(_) || depth != 1 { return .None }
+            found = .Some(begun)
+        }
+        if own == "{" { depth += 1 }
+        if own == "}" { depth -= 1 }
+        if own == ";" || own == "{" || own == "}" { begun = at + 1 }
+        at += 1
+    }
+    let first = found?
+    let name = word_at(text, words, first + 1)
+    if word_at(text, words, first) != "float4" || word_at(text, words, first + 2) != "=" || !is_word(byte_at(std.bytes.of_str(name), 0)) { return .None }
+    let end = first + 3
+    while end < words.len() && word_at(text, words, end) != ";" { end += 1 }
+    if end == words.len() { return .None }
+    let place = words[end].end
+    .Some("${text[..place]}\nif ( !( dot( $name, $name ) < 1000000000000.0f ) ) { $name = float4( 0.0f, 0.0f, 0.0f, 0.0f ); }\n${text[place..]}")
+}
+
+priv fn word_at(text: str, words: Vec<ByteSpan>, at: u64) -> str { if at < words.len() { text[words[at].start..words[at].end].clone() } else { "" } }
+
+/// Words and single marks of the code, without comments and lines for the preprocessor. None: one of those lines names the scene, or a comment has no end.
+priv fn code_words(text: str) -> Option<Vec<ByteSpan>> {
+    let bytes = std.bytes.of_str(text)
+    let out: Vec<ByteSpan> = []
+    let (at, is_line_new): (u64, bool) = (0, true)
+    while at < bytes.len() {
+        let byte = bytes[at]
+        if ends_line(byte) || is_blank(byte) {
+            if ends_line(byte) { is_line_new = true }
+            at += 1
+            continue
+        }
+        let start = at
+        if byte == '/' && byte_at(bytes, at + 1) == '/' || byte == '#' && is_line_new {
+            while at < bytes.len() && !(ends_line(bytes[at]) && !goes_on(bytes, at)) { at += 1 }
+            if byte == '#' && text[start..at].contains(SCENE) { return .None }
+            continue
+        }
+        if byte == '/' && byte_at(bytes, at + 1) == '*' {
+            at += 2
+            while at < bytes.len() && !(bytes[at] == '*' && byte_at(bytes, at + 1) == '/') { at += 1 }
+            if at >= bytes.len() { return .None }
+            at += 2
+            continue
+        }
+        // Each single-byte mark must start and end at a UTF-8 character boundary.
+        if byte >= 0x80 { return .None }
+        is_line_new = false
+        at += 1
+        if is_word(byte) { while at < bytes.len() && is_word(bytes[at]) { at += 1 } }
+        out.push(ByteSpan { start, end: at })
+    }
+    .Some(out)
+}
+/// Whether a backslash stands before this line end.
+priv fn goes_on(bytes: [u8], at: u64) -> bool { at > 0 && (bytes[at - 1] == '\\' || at > 1 && bytes[at] == '\n' && bytes[at - 1] == '\r' && bytes[at - 2] == '\\') }

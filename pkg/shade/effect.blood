@@ -9,7 +9,7 @@ pub struct Effect {
     /// What holds for every shader of the map, and what the caller adds.
     pub globals: Vec<str>
     pub caller: Vec<str>
-    /// The program with a technique's empty work left out, by the technique's place.
+    /// The program with a technique's empty work left out, or with its seed of the glow kept to numbers, by the technique's place.
     priv edited: Vec<(u64, content.gui.pdxshader.program.Program)>
     /// The recording's own file, where a visual mod shows another one.
     priv recorded: Option<Box<Effect>>
@@ -24,7 +24,7 @@ fn Store.effect_of(store: Store, program: content.gui.pdxshader.program.Program,
             .Edited(own) => edited.push((at, own.view().to_owned()))
             // The file is drawn as it is written, so this is nothing for the player.
             .Unknown(why) => store.log(why)
-            .Other => ()
+            .Other => if without_broken_seed(program, program.techniques[at]) is .Some(own) { edited.push((at, own)) }
         }
     }
     Effect { program: program.clone(), number: store.next_effect(), globals: globals.clone(), caller: caller.clone(), edited, recorded, is_own }
