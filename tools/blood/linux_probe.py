@@ -1,6 +1,6 @@
 """Check the native game layout, the list of what each column reads, and link the Linux collector's C before a Blood build.
 
-    python3 tools/blood/linux_probe.py      Linux, with Clang and binutils
+    python3 tools/blood/linux_probe.py      Linux, with GCC and binutils
 """
 from collections import defaultdict
 from pathlib import Path
@@ -76,7 +76,7 @@ def check(root, tree, out):
             continue
         includes = [f"-I{path}" for path in inputs["include_dirs"]]
         target = out / f"{name}.o"
-        subprocess.run(["clang", "-fPIC", "-nostdlib", "-r", *inputs["c_flags"], *includes,
+        subprocess.run(["gcc", "-fPIC", "-nostdlib", "-r", *inputs["c_flags"], *includes,
                         *sources, "-o", target], cwd=folder, check=True)
         objects.append(target)
 
