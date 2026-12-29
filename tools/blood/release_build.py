@@ -10,6 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "tools"))
 
+import blood
 import glibc
 import join
 import libs
@@ -58,6 +59,10 @@ def build(target, out, kit, xwin):
         subprocess.run(command, check=True, env=dict(os.environ, BLOOD_NO_RELR="1"))
         if resource:
             stamp.finish(path, resource, made)
+        collectors = {"collector.dll": "collector", "libbattleplan_collector.so": "linux-collector"}
+        allowed = blood.KEEPS_WIDE.get(collectors.get(filename), ())
+        if blood.wide_instructions(path, allowed):
+            raise SystemExit(f"{filename} failed the CPU compatibility check")
         if glibc.check_file(path, require_elf=target == "linux"):
             raise SystemExit(f"{filename} failed the runtime compatibility check")
         return path
