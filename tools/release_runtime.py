@@ -10,6 +10,7 @@ import ctypes as c
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -142,10 +143,21 @@ def main():
     parser.add_argument("--sudo-bwrap", action="store_true",
                         help="Have sudo create the namespaces on hosted runners and run the guest with the caller’s IDs")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as folder:
-        for root, version in prepare(Path(folder)):
+    with tempfile.TemporaryDirectory(dir="/tmp" if args.sudo_bwrap else None) as folder:
+        work = Path(folder)
+        image = args.image.resolve()
+        if args.sudo_bwrap:
+            # Host root maps to the guest UID. It needs search access through both temporary
+            # directories, and the runner's own directories may be private.
+            work.chmod(0o711)
+            image = work / "BattlePlan.AppImage"
+            shutil.copyfile(args.image, image)
+            image.chmod(0o755)
+        for root, version in prepare(work):
+            if args.sudo_bwrap:
+                root.parent.chmod(0o711)
             print(f"Checking {root.name} on glibc {version}", flush=True)
-            exercise(root, version, args.deb.resolve(), args.image.resolve(), args.sudo_bwrap)
+            exercise(root, version, args.deb.resolve(), image, args.sudo_bwrap)
 
 
 if __name__ == "__main__":
