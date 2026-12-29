@@ -202,6 +202,18 @@ class Runners(unittest.TestCase):
                 said = dict(line.split("=", 1) for line in Path(folder, "output").read_text(encoding="utf-8").splitlines())
             self.assertEqual(([leg["name"] for leg in json.loads(said["run"])], said["held"], said["base"]), (names, held, "base"))
 
+    def test_windows_builds_are_planned_once_and_start_execution_independently(self):
+        ctx, decisions, _ = self.planned(["pkg/core/a.blood"])
+        ctx.pipeline.groups["blood"]["target"] = "windows"
+        with tempfile.TemporaryDirectory() as folder:
+            args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False,
+                                      draft=False, tested=False, github_output=Path(folder, "output"))
+            with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ci.changes(args), 0)
+            output = dict(line.split("=", 1) for line in args.github_output.read_text(encoding="utf-8").splitlines())
+        self.assertEqual([leg["name"] for leg in json.loads(output["run"])], ["lint 1/1"])
+        self.assertEqual([leg["name"] for leg in json.loads(output["windows"])], ["test 1/2", "test 2/2"])
+
     def test_windows_runs_the_staged_tests_once_without_a_second_build(self):
         job = next(job for job in ci.load_pipeline(PIPELINE).jobs if job.name == "test")
         programs = str(ci.check_support.workspace(ROOT) / "build" / "release")
@@ -324,19 +336,22 @@ class Repository(unittest.TestCase):
         jobs = workflow()["jobs"]
         self.assertEqual(jobs["windows"]["runs-on"], "windows-latest")
         self.assertEqual(jobs["windows"]["strategy"]["matrix"]["include"], "${{ fromJSON(needs.changes.outputs.windows) }}")
-        self.assertIn("run", jobs["windows"]["needs"])
-        saved = next(step["with"] for step in jobs["run"]["steps"] if step.get("if") == "matrix.stage")
+        self.assertEqual(jobs["windows"]["needs"], ["changes", "stage"])
+        self.assertEqual(jobs["stage"]["strategy"]["matrix"], jobs["windows"]["strategy"]["matrix"])
+        self.assertEqual(jobs["stage"]["steps"], jobs["run"]["steps"])
+        saved = next(step["with"] for step in jobs["stage"]["steps"] if step.get("if") == "matrix.stage")
         taken = next(step["with"] for step in jobs["windows"]["steps"] if step.get("with", {}).get("path") == "build/release")
         self.assertEqual((saved["path"], saved.get("name"), saved.get("key")), (taken["path"], taken.get("name"), taken.get("key")))
         self.assertIn("matrix.artifact", str(saved))
+        self.assertEqual(jobs["windows"]["steps"][1].get("uses"), "./.github/actions/windows-vulkan")
         self.assertIn("--phase execute", jobs["windows"]["steps"][-1]["run"])
         self.assertFalse(any(step.get("uses") == "./.github/actions/blood" for step in jobs["windows"]["steps"]))
 
     def test_the_workflow_makes_each_runner_ready_with_what_the_plan_says(self):
         jobs = workflow()["jobs"]
-        self.assertEqual(set(jobs) - {"kit"}, {"changes", "run", "windows", "check", "nightly"})
+        self.assertEqual(set(jobs) - {"kit"}, {"changes", "run", "stage", "windows", "check", "nightly"})
         self.assertEqual((jobs["run"]["runs-on"], jobs["run"]["strategy"]["matrix"]["include"]), ("${{ matrix.runs_on }}", "${{ fromJSON(needs.changes.outputs.run) }}"))
-        self.assertEqual(sorted(jobs["check"]["needs"]), ["changes", "run", "windows"])
+        self.assertEqual(sorted(jobs["check"]["needs"]), ["changes", "run", "stage", "windows"])
         named = set(re.findall(r"matrix\.(\w+)", json.dumps(jobs["run"])))
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
         self.assertEqual(named - set(ci.leg(pipeline, "linux", "x", pipeline.jobs[:1])), set())
@@ -350,14 +365,17 @@ class Repository(unittest.TestCase):
     def test_the_check_passes_only_when_every_planned_runner_did(self):
         script = workflow()["jobs"]["check"]["steps"][0]["run"]
 
-        def check(changes="success", held="false", run="skipped", runners="[]", windows="skipped", programs="[]"):
-            return subprocess.run([bash(), "-e", "-c", script], env=dict(os.environ, CHANGES=changes, HELD=held, RUN=run, RUNNERS=runners, WINDOWS=windows, PROGRAMS=programs), capture_output=True).returncode
+        def check(changes="success", held="false", run="skipped", runners="[]", stage="skipped", windows="skipped", programs="[]"):
+            return subprocess.run([bash(), "-e", "-c", script], env=dict(os.environ, CHANGES=changes, HELD=held, RUN=run, RUNNERS=runners, STAGE=stage, WINDOWS=windows, PROGRAMS=programs), capture_output=True).returncode
 
         planned = '[{"name":"x"}]'
         self.assertEqual([check(), check(run="success", runners=planned)], [0, 0])
-        self.assertEqual(check(run="success", runners=planned, windows="success", programs=planned), 0)
+        self.assertEqual(check(run="success", runners=planned, stage="success", windows="success", programs=planned), 0)
+        self.assertEqual(check(stage="success", windows="success", programs=planned), 0)
+        self.assertNotEqual(check(stage="success"), 0)
         for state in ("failure", "skipped", "cancelled"):
-            self.assertNotEqual(check(run="success", runners=planned, windows=state, programs=planned), 0)
+            self.assertNotEqual(check(run="success", runners=planned, stage="success", windows=state, programs=planned), 0)
+            self.assertNotEqual(check(run="success", runners=planned, stage=state, windows="success", programs=planned), 0)
         for wrong in ({"run": "failure", "runners": planned}, {"run": "skipped", "runners": planned}, {"run": "success"}, {"runners": ""}, {"held": "true"}, {"changes": "failure"}):
             with self.subTest(wrong=wrong):
                 self.assertEqual(check(**wrong), 1)

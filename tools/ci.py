@@ -495,8 +495,9 @@ def changes(args):
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as out:
             windows = [leg for leg in legs if leg["stage"]]
+            local = [leg for leg in legs if not leg["stage"]]
             out.write(f"windows={json.dumps(windows, separators=(',', ':'))}\n")
-            out.write(f"run={json.dumps(legs, separators=(',', ':'))}\nheld={'true' if held else 'false'}\nbase={base}\n")
+            out.write(f"run={json.dumps(local, separators=(',', ':'))}\nheld={'true' if held else 'false'}\nbase={base}\n")
     return 0
 
 

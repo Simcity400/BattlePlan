@@ -128,7 +128,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.run) }}
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && 2 || 0 }}
@@ -180,8 +180,20 @@ jobs:
           key: ci-windows-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.artifact }}
           enableCrossOsArchive: true
 
+  stage:
+    needs: [changes, kit]
+    if: always() && !cancelled() && needs.changes.result == 'success' && (needs.kit.result == 'success' || needs.kit.result == 'skipped') && needs.changes.outputs.windows != '[]'
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.windows) }}
+    steps: *build_steps
+
   windows:
-    needs: [changes, run]
+    needs: [changes, stage]
     if: always() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.windows != '[]'
     name: Execute ${{ matrix.name }}
     runs-on: windows-latest
@@ -195,6 +207,7 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && 2 || 0 }}
           persist-credentials: false
+      - uses: ./.github/actions/windows-vulkan
       - if: needs.changes.outputs.exact != ''
         shell: bash
         env:
@@ -221,7 +234,7 @@ jobs:
         run: python tools/ci.py job --phase execute --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" $EXACT $EVERYTHING ${SHARD:+--shard "$SHARD"}
 
   check:
-    needs: [changes, run, windows]
+    needs: [changes, run, stage, windows]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -231,6 +244,7 @@ jobs:
           HELD: ${{ needs.changes.outputs.held }}
           RUN: ${{ needs.run.result }}
           RUNNERS: ${{ needs.changes.outputs.run }}
+          STAGE: ${{ needs.stage.result }}
           WINDOWS: ${{ needs.windows.result }}
           PROGRAMS: ${{ needs.changes.outputs.windows }}
         run: |
@@ -243,9 +257,9 @@ jobs:
             *) [ "$RUN" = success ] || { echo "A planned runner did not pass"; exit 1; } ;;
           esac
           case "$PROGRAMS" in
-            '[]') [ "$WINDOWS" = skipped ] || exit 1 ;;
+            '[]') [ "$STAGE" = skipped ] && [ "$WINDOWS" = skipped ] || exit 1 ;;
             '') echo "Missing Windows plan"; exit 1 ;;
-            *) [ "$WINDOWS" = success ] || { echo "Windows execution failed or missing"; exit 1; } ;;
+            *) [ "$STAGE" = success ] && [ "$WINDOWS" = success ] || { echo "Windows build or execution failed or missing"; exit 1; } ;;
           esac
       - if: needs.changes.outputs.mark != ''
         shell: bash
