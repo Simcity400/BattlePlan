@@ -238,7 +238,7 @@ priv fn formation_called(formations: facts.kit.Answer, names: facts.kit.Names, k
             if name is .Absent { gap, reason } && gap != .Pending { if gap == .NotRecorded { why = reason.clone() } } else { return name.clone() }
         }
     }
-    if (try value.Text.of(instead)) is .Ok(text) { .Part { value: text, reason: why, bound: .Partial } } else { value.not_recorded(why) }
+    if (try value.Text.of(instead)) is .Ok(text) { .Known(text) } else { value.not_recorded(why) }
 }
 
 /// A commander of the arrows, with what the game ranks him by.

@@ -11,8 +11,77 @@ fn Entries.nothing() -> Entries { Entries { of: [], places: Map.new() } }
 fn Entries.place(entries: Entries, line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<u64> { entries.places.get_cloned(EntryKey { line, stretch, dataset }) }
 
 /// What the work at the joins goes by. It borrows only, so it can be done beside the task that draws. `found`: by the places of the runs in
-/// the recording. `loads`: what is known already of the hours of loads.
-struct Ground { on: view record.file.Recording, kept: view record.hour.Kept, lines: view Vec<record.hour.Line>, found: view Vec<facts.all.Found>, loads: Vec<LoadTold> = [] }
+/// the recording. `loads`: what is known already of the hours of loads. `hours`: where those lie at which a run is left, for all who work out something at the same joins now, and `together` what all of them look at there.
+struct Ground { on: view record.file.Recording, kept: view record.hour.Kept, lines: view Vec<record.hour.Line>, found: view Vec<facts.all.Found>, loads: Vec<LoadTold> = [], hours: Option<view record.hour.HoursShelf> = .None, together: Vec<record.hour.Wish> = [], load_together: Vec<record.hour.Wish> = [], which: facts.kit.Which = .All }
+priv fn wishes_of_fields(fields: [facts.kit.Field]) -> Vec<record.hour.Wish> {
+    [record.hour.Wish { table: .Recorded(table.table), fields: [record.file.Field.Value(field.column) for field in table.fields], rows: .All } for table in facts.kit.wanted(fields)]
+}
+priv fn checks_in(datasets: [facts.all.Dataset]) -> Vec<Check> {
+    let checks: Vec<Check> = []
+    for dataset in datasets {
+        if !dataset.carry().takes_load_hour() { continue }
+        let .Some(all) = checks_of(dataset.descriptor().name) else { continue }
+        for check in all { if !checks.contains(check) { checks.push(check) } }
+    }
+    checks
+}
+/// What these datasets look at in an hour in which a run is left (`Ground.together`), uniting join handovers and load-hour checks so the hour is read once for all of them.
+fn wishes_at_joins(datasets: [facts.all.Dataset], has_loads: bool) -> Vec<record.hour.Wish> {
+    let (fields, count): (Vec<facts.kit.Field>, u64) = ([], 0)
+    for dataset in datasets { if dataset.carry() != .Nothing && dataset.hands_on_tables() { count += 1; fields.append_move(dataset.handed_on_reads()) } }
+    if has_loads {
+        for check in checks_in(datasets) {
+            count += 1
+            for table in check.tables() { for field in table.every_field() { fields.push(field) } }
+        }
+    }
+    if count < 2 { return [] }
+    wishes_of_fields(fields)
+}
+/// What load-hour checks look at in the neighboring hours (`hour - 1` of the parent and `hour` of the child), shared across checks of the same wave.
+fn wishes_at_loads(datasets: [facts.all.Dataset]) -> Vec<record.hour.Wish> {
+    let checks = checks_in(datasets)
+    if checks.len() < 2 { return [] }
+    let fields: Vec<facts.kit.Field> = []
+    for check in checks { for table in check.tables() { for field in table.every_field() { fields.push(field) } } }
+    wishes_of_fields(fields)
+}
+priv fn wish_for_table(wishes: [record.hour.Wish], table: facts.kit.Wanted) -> record.hour.Wish {
+    let id = record.file.TableId.Recorded(table.table)
+    if wishes.find_index({ own => own.table == id }) is .Some(at) && table.fields.all({ field => wishes[at].fields.contains(.Value(field.column)) }) {
+        return wishes[at].clone()
+    }
+    record.hour.Wish { table: id, fields: [record.file.Field.Value(field.column) for field in table.fields], rows: .All }
+}
+priv fn Ground.tables_with(ground: Ground, wanted: [facts.kit.Wanted], at: record.file.RunHour, wishes: [record.hour.Wish]) -> facts.kit.Tables needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(hours) = ground.hours else { return facts.kit.read_tables(ground.on, ground.kept, wanted, at)?.0 }
+    if wishes.is_empty() || wanted.is_empty() { return facts.kit.read_tables(ground.on, ground.kept, wanted, at)?.0 }
+    if wanted.len() == 1 {
+        let single = wish_for_table(wishes, wanted[0])
+        let read = hours.look(ground.on, at, [single]) { kept => try facts.kit.read_tables(ground.on, kept, wanted, at) }
+        let (tables, _) = (move read)?
+        return tables
+    }
+    let each = std.tasks.par_map(wanted) { table =>
+        let single = wish_for_table(wishes, table)
+        let one = [table.clone()]
+        hours.look(ground.on, at, [single]) { kept => try facts.kit.read_tables(ground.on, kept, one, at) }
+    }
+    let parts: Vec<facts.kit.Tables> = Vec.with_capacity(wanted.len())
+    for one in move each {
+        match move one {
+            .Ok((tables, _)) => parts.push(move tables)
+            .Err(why) => fail why
+        }
+    }
+    facts.kit.Tables.merge(at, move parts, wanted)
+}
+fn Ground.tables_at(ground: Ground, wanted: [facts.kit.Wanted], at: record.file.RunHour) -> facts.kit.Tables needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    ground.tables_with(wanted, at, ground.together)?
+}
+fn Ground.load_tables_at(ground: Ground, wanted: [facts.kit.Wanted], at: record.file.RunHour, is_load_hour: bool) -> facts.kit.Tables needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    ground.tables_with(wanted, at, if is_load_hour { ground.together } else { ground.load_together })?
+}
 
 /// The tables at the hours at which a line leaves a run. All datasets that are made ready together rest on them, so they are
 /// read once. `unsure`: the datasets among them for which one of the tables could not be read.
@@ -21,22 +90,23 @@ struct Ground { on: view record.file.Recording, kept: view record.hour.Kept, lin
 struct Leaving { wanted: Vec<facts.kit.Wanted>, read: Vec<(record.file.RunHour, facts.kit.Tables)>, unsure: Vec<facts.all.Dataset>, ahead: Vec<(u64, record.file.RunHour)> = [], seen: Vec<(facts.all.Dataset, Vec<facts.kit.Wanted>)> = [] }
 fn Leaving.nothing(datasets: [facts.all.Dataset]) -> Leaving {
     let fields: Vec<facts.kit.Field> = []
-    for dataset in datasets { if dataset.carry() != .Nothing { for field in dataset.reads() { fields.push(field) } } }
+    for dataset in datasets { if dataset.carry() != .Nothing && dataset.hands_on_tables() { for field in dataset.handed_on_reads() { fields.push(field) } } }
     Leaving { wanted: facts.kit.wanted(fields), read: [], unsure: [] }
 }
 priv fn Leaving.tables(mut leaving: Leaving, ground: Ground, at: record.file.RunHour) -> u64 needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
     if leaving.read.find_index({ held => held.0 == at }) is .Some(place) { return place }
     let hours: Vec<record.file.RunHour> = [at]
-    for (_, hour) in leaving.ahead { if hours.len() < std.tasks.Tasks.width() && !hours.contains(hour) && !leaving.read.any({ held => held.0 == hour }) { hours.push(hour) } }
+    let limit: u64 = if ground.hours is .Some(_) && !ground.together.is_empty() { std.num.min(std.tasks.Tasks.width(), 2) } else { std.tasks.Tasks.width() }
+    for (_, hour) in leaving.ahead { if hours.len() < limit && !hours.contains(hour) && !leaving.read.any({ held => held.0 == hour }) { hours.push(hour) } }
     let wanted: view Vec<facts.kit.Wanted> = leaving.wanted
-    let read = std.tasks.par_map(hours) { hour => try facts.kit.read_tables(ground.on, ground.kept, wanted.view_of(), hour) }
+    let read = std.tasks.par_map(hours) { hour => try ground.tables_at(wanted.view_of(), hour) }
     let (place, next): (u64, u64) = (leaving.read.len(), 0)
     for one in move read {
         let hour = hours[next]
         next += 1
         match move one {
             .Ok(own) => {
-                let (tables, _) = move own
+                let tables = move own
                 if tables.unread is .Some(why) {
                     if hour == at { fail NotOpened.Run { run: at.run, why: why.clone() } }
                     continue
@@ -58,38 +128,117 @@ priv fn Leaving.let_go(mut leaving: Leaving, stretch: u64) {
 /// Shows the tables of an hour to a dataset: what is damaged in the columns of another does not touch it.
 priv fn Leaving.turn_to(mut leaving: Leaving, place: u64, dataset: facts.all.Dataset) {
     let at = leaving.seen.find_index({ own => own.0 == dataset }) ?? leaving.seen.len()
-    if at == leaving.seen.len() { leaving.seen.push((dataset, facts.kit.wanted(dataset.reads()))) }
+    if at == leaving.seen.len() { leaving.seen.push((dataset, facts.kit.wanted(dataset.handed_on_reads()))) }
     leaving.read[place].1.turn_to(leaving.seen[at].1)
 }
 /// Whether all of some tables are whole in one of the hours.
 priv fn Leaving.holds(leaving: Leaving, place: u64, tables: [facts.kit.Table]) -> bool { tables.all({ table => leaving.read[place].1.at(table).complete() }) }
 /// Notes when a table that the dataset needs could not be read in one of the hours.
 priv fn Leaving.doubt(mut leaving: Leaving, dataset: facts.all.Dataset, place: u64) {
-    if leaving.read[place].1.lacks(dataset.reads()) && !leaving.unsure.contains(dataset) { leaving.unsure.push(dataset) }
+    if leaving.read[place].1.lacks(dataset.handed_on_reads()) && !leaving.unsure.contains(dataset) { leaving.unsure.push(dataset) }
 }
 
-/// Works out what every line brings into each of its runs, and returns the datasets for which a table could not be read at a join.
-fn Ground.enter(ground: Ground, datasets: [facts.all.Dataset], mut out: Entries) -> Vec<facts.all.Dataset> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
-    let leaving = Leaving.nothing(datasets)
-    leaving.ahead = ground.hours_left(datasets)?
+priv struct Entered { entries: Entries, is_unsure: bool }
+/// Works out what every line brings into each of its runs for one canonical dataset.
+priv fn Ground.enter_one(ground: Ground, canon: facts.all.Dataset, stop: record.write.Stop) -> Entered needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
+    if stop.is_asked() { fail Unmade.Stopped }
+    let out = Entries.nothing()
+    let leaving = Leaving.nothing([canon])
+    leaving.ahead = ground.hours_left([canon]) catch { why => fail Unmade.At(why) }
     let number: u64 = 0
     for line in 0..ground.lines.len() {
+        let line_id = ground.lines[line].id
         for stretch in 0..ground.lines[line].stretches.len() {
+            if stop.is_asked() { fail Unmade.Stopped }
             let twin = twin_of(ground.lines.view_of(), line, stretch)
-            for dataset in datasets {
-                let same: Option<u64> = if twin is .Some(other) { out.place(ground.lines[other].id, stretch, dataset) } else { .None }
-                let place = if same is .Some(held) { held } else {
-                    let entry = ground.entry_made(out, line, stretch, dataset, mut leaving)?
-                    out.of.push(move entry)
-                    out.of.len() - 1
-                }
-                out.places.insert(EntryKey { line: ground.lines[line].id, stretch, dataset }, place)
+            let same: Option<u64> = if twin is .Some(other) { out.place(ground.lines[other].id, stretch, canon) } else { .None }
+            let place = if same is .Some(held) { held } else {
+                let entry = ground.entry_made(out, line, stretch, canon, mut leaving) catch { why => fail Unmade.At(why) }
+                out.of.push(move entry)
+                out.of.len() - 1
             }
+            out.places.insert(EntryKey { line: line_id, stretch, dataset: canon }, place)
             leaving.let_go(number)
             number += 1
         }
     }
     let Leaving { unsure, .. } = move leaving
+    Entered { entries: move out, is_unsure: !unsure.is_empty() }
+}
+priv fn Ground.enter_plain(ground: Ground, canon: facts.all.Dataset, stop: record.write.Stop) -> Entered needs { record.file.Reading, std.tasks.Tasks } fails { Unmade } {
+    provide { NoNames } { ground.enter_one(canon, stop)? }
+}
+
+priv fn enter_canon(dataset: facts.all.Dataset, war_superset: Option<facts.all.Dataset>) -> facts.all.Dataset {
+    // Only the combat log needs its shared load month removed. Its totals must be carried separately.
+    if dataset is .EquipmentLost { source: .CombatLog } { return dataset }
+    if dataset is .AirLossCauses | .AirLossRegions { return .AirLosses }
+    if dataset is .WarParticipants && war_superset is .Some(sup) { return sup }
+    dataset.entry_of()
+}
+priv fn needs_content_at_join(canon: facts.all.Dataset) -> bool {
+    match canon {
+        .CasualtyTotals | .CasualtyPairs | .ProducedModels | .ProductionSpending { .. } | .ProductionLines | .ConstructionSpending
+            | .DivisionChoices | .LeaderChoices | .LeaderCareer | .Scoreboard | .MenLostMonthTotals { .. } | .EquipmentLossesMonths { .. } => false
+        _ => canon.descriptor().needs_content
+    }
+}
+
+/// Works out what every line brings into each of its runs, and returns the datasets for which a table could not be read at a join.
+fn Ground.enter(ground: Ground, datasets: [facts.all.Dataset], stop: record.write.Stop, mut out: Entries) -> Vec<facts.all.Dataset> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
+    if stop.is_asked() { fail Unmade.Stopped }
+    let war_superset: Option<facts.all.Dataset> = if datasets.any({ own => own == .WarLabels }) { .Some(.WarLabels) } else if datasets.any({ own => own == .WarContributions }) { .Some(.WarContributions) } else { .None }
+    let (plain, naming): (Vec<facts.all.Dataset>, Vec<facts.all.Dataset>) = ([], [])
+    for dataset in datasets {
+        let canon = enter_canon(dataset, war_superset)
+        if needs_content_at_join(canon) {
+            if !naming.contains(canon) { naming.push(canon) }
+        } else {
+            if !plain.contains(canon) { plain.push(canon) }
+        }
+    }
+    if plain.is_empty() && naming.is_empty() { return [] }
+    let ordered: Vec<facts.all.Dataset> = []
+    let results: Vec<Result<Entered, Unmade>> = []
+    if !plain.is_empty() {
+        let done: Vec<Result<Entered, Unmade>> = if plain.len() == 1 {
+            [try ground.enter_plain(plain[0], stop)]
+        } else {
+            std.tasks.par_map(plain) { canon => try ground.enter_plain(canon, stop) }
+        }
+        for canon in plain { ordered.push(canon) }
+        for one in move done { results.push(move one) }
+    }
+    for canon in naming {
+        ordered.push(canon)
+        results.push(try ground.enter_one(canon, stop))
+    }
+    let unsure: Vec<facts.all.Dataset> = []
+    let next: u64 = 0
+    for one in move results {
+        let canon = ordered[next]
+        next += 1
+        let Entered { entries: sub, is_unsure } = match move one { .Ok(got) => move got, .Err(why) => fail why }
+        let base = out.of.len()
+        let Entries { of, places } = move sub
+        for entry in move of { out.of.push(move entry) }
+        for line in 0..ground.lines.len() {
+            let line_id = ground.lines[line].id
+            for stretch in 0..ground.lines[line].stretches.len() {
+                if places.get_cloned(EntryKey { line: line_id, stretch, dataset: canon }) is .Some(place) {
+                    let mapped = base + place
+                    for dataset in datasets {
+                        if enter_canon(dataset, war_superset) == canon { out.places.insert(EntryKey { line: line_id, stretch, dataset }, mapped) }
+                    }
+                }
+            }
+        }
+        if is_unsure {
+            for dataset in datasets {
+                if enter_canon(dataset, war_superset) == canon && dataset.hands_on_tables() && !unsure.contains(dataset) { unsure.push(dataset) }
+            }
+        }
+    }
     unsure
 }
 /// The hours at which the lines leave their runs, as far as one of the datasets takes something along from there, with the number of each stretch in the order in which `enter` goes.
@@ -103,7 +252,7 @@ priv fn Ground.hours_left(ground: Ground, datasets: [facts.all.Dataset]) -> Vec<
             if stretch == 0 || twin_of(ground.lines.view_of(), line, stretch) is .Some(_) { continue }
             let .Some(parent) = ground.on.run(held.stretches[stretch - 1].run) else { continue }
             for dataset in datasets {
-                if dataset.carry() == .Nothing { continue }
+                if dataset.carry() == .Nothing || !dataset.hands_on_tables() { continue }
                 let .Over(over) = passage(dataset.carry(), held, stretch, parent.directory, ground.is_unbroken(held, stretch, dataset)?) else { continue }
                 if !hours.contains((own, over.at)) { hours.push((own, over.at)) }
             }
@@ -126,22 +275,24 @@ fn came_the_same_way(a: record.hour.Line, b: record.hour.Line, stretch: u64) -> 
 }
 
 /// Puts together the logs whose rows go on from run to run. A run has one way in, so it does not matter which line comes first, nor which of the datasets that go by the same log is asked for.
-fn join_logs(on: record.file.Recording, kept: record.hour.Kept, lines: Vec<record.hour.Line>, datasets: [facts.all.Dataset], loads: Vec<LoadTold>, mut found: Vec<facts.all.Found>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
+fn join_logs(on: record.file.Recording, kept: record.hour.Kept, lines: Vec<record.hour.Line>, datasets: [facts.all.Dataset], loads: Vec<LoadTold>, stop: record.write.Stop, mut found: Vec<facts.all.Found>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
     let logs: Vec<facts.all.Dataset> = []
     for dataset in datasets { let own = dataset.joined_by(); if own.is_joined() && !logs.contains(own) { logs.push(own) } }
     for dataset in logs {
         let done: Vec<u32> = []
         for line in 0..lines.len() {
             for stretch in 0..lines[line].stretches.len() {
+                if stop.is_asked() { fail Unmade.Stopped }
                 let run = lines[line].stretches[stretch].run
                 if done.contains(run) { continue }
                 done.push(run)
                 let .Some(place) = facts.all.place_of_run(found, run) else { continue }
-                let from = way_into(Ground { on, kept, lines, found, loads: loads.clone() }, line, stretch, dataset)?
+                let from = way_into(Ground { on, kept, lines, found, loads: loads.clone() }, line, stretch, dataset) catch { why => fail Unmade.At(why) }
                 let own: view record.file.RunDirectory = on.runs[place].directory
                 dataset.join_log(mut found, place, facts.all.RunSpan { first: own.first, last: own.through, ends: own.finished }, from)
             }
         }
+        dataset.drop_log_ends(mut found)
     }
 }
 /// The same for a part of a line, in the job that read it: only the logs that need none of the game's files. `found`: by the places of the runs in the recording.
@@ -156,6 +307,7 @@ fn join_logs_alone(on: record.file.Recording, line: record.hour.Line, datasets: 
             let run: view record.file.RunDirectory = on.runs[place].directory
             own.join_alone(mut found, place, facts.all.RunSpan { first: run.first, last: run.through, ends: run.finished }, from)
         }
+        own.drop_log_ends(mut found)
     }
 }
 /// How a line goes on from the run before the one at `stretch`, or nothing when its rows end there.
@@ -169,7 +321,7 @@ priv fn way_into(ground: Ground, line: u64, stretch: u64, dataset: facts.all.Dat
     .Some(facts.all.GoesOn { before, hours: facts.all.RunSpan { first: parent.first, last: over.at.hour, ends: parent.finished && over.at.hour == parent.through }, seam, shown: held.stretches[stretch - 1].last })
 }
 /// Looks at the hours of loads that the datasets ask for and that nobody has looked at yet, side by side: first what each of them looks at first, then the rest of those for which that said yes.
-fn Ground.look_at_loads(ground: Ground, datasets: [facts.all.Dataset]) -> Vec<LoadTold> needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
+fn Ground.look_at_loads(ground: Ground, datasets: [facts.all.Dataset], stop: record.write.Stop) -> Vec<LoadTold> needs { record.file.Reading, std.tasks.Tasks } fails { Unmade } {
     let asked: Vec<(record.hour.Join, [Check; 3])> = []
     for dataset in datasets {
         if !dataset.carry().takes_load_hour() { continue }
@@ -178,6 +330,7 @@ fn Ground.look_at_loads(ground: Ground, datasets: [facts.all.Dataset]) -> Vec<Lo
     }
     let (known, before) = (ground.loads.clone(), ground.loads.len())
     loop {
+        if stop.is_asked() { fail Unmade.Stopped }
         let due: Vec<(record.hour.Join, Check)> = []
         for (join, checks) in asked {
             for check in checks {
@@ -194,7 +347,7 @@ fn Ground.look_at_loads(ground: Ground, datasets: [facts.all.Dataset]) -> Vec<Lo
             let (join, check) = due[next]
             next += 1
             // What could not be read is not noted, for a note stays as long as the campaign is open.
-            match move one { .Ok(goes_on) => known.push(LoadTold { join, check, goes_on }), .Err(why) => fail NotOpened.Run { run: join.child, why } }
+            match move one { .Ok(goes_on) => known.push(LoadTold { join, check, goes_on }), .Err(why) => fail Unmade.At(NotOpened.Run { run: join.child, why }) }
         }
     }
     known.view_of()[before..].to_vec()
@@ -269,29 +422,64 @@ fn can_hand_over(parent: record.file.RunDirectory, seam: facts.kit.Seam, join: r
 /// other what the line has of it.
 fn own_from(carry: facts.all.Carry, here: record.hour.Stretch) -> i32 { if carry is .Carried { .. } { here.began } else { here.first } }
 
+priv fn Ground.begins(ground: Ground, dataset: facts.all.Dataset, run: u32, from: i32, lost: bool) -> facts.all.Entry needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
+    let initial = dataset.begins(run, from, lost, ground.found.view_of())
+    if dataset != .AirLosses { return initial }
+    let facts.all.Entry { brought, .. } = move initial
+    facts.all.Entry { brought: ground.air_history(move brought, run, .None, .None)?, lost }
+}
+
+/// The opening history and the parent's last day are only needed once per join.
+priv fn Ground.air_history(ground: Ground, move brought: facts.all.Brought, into: u32, at: Option<record.file.RunHour>, last: Option<view facts.kit.Tables>) -> facts.all.Brought needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
+    let .Some(run) = ground.on.run(into) else { return brought }
+    let first = record.file.RunHour { run: into, hour: run.directory.first }
+    let days = Leaving { wanted: facts.kit.wanted(facts.air.opening_reads()), read: [], unsure: [] }
+    let read = days.tables(ground, first)?
+    let earlier: Option<u64> = .None
+    if at is .Some(parent) && ground.on.run(parent.run) is .Some(old) {
+        let size = game.time.HOURS_PER_DAY.to_i64()
+        let midnight = game.number.div_euclid(parent.hour.to_i64(), size) * size
+        let start = std.num.max(old.directory.first.to_i64(), midnight - 1).to_i32()
+        if start.to_i64() < midnight { days.wanted = facts.kit.wanted(facts.air.air_losses_reads()) }
+        earlier = .Some(days.tables(ground, record.file.RunHour { run: parent.run, hour: start })?)
+    }
+    match move brought {
+        .AirLosses(held) => {
+            let before: Option<facts.air.LastDay> = .None
+            if earlier is .Some(place) && last is .Some(left) {
+                before = .Some(facts.air.LastDay { base: days.read[place].1, last: left })
+            }
+            let entry = held.take()
+            .AirLosses(Box.new(entry.with_history(days.read[read].1, before)))
+        }
+        other => move other
+    }
+}
+
 /// What a line brings into its run at `stretch`, for any dataset. How runs follow each other is known here alone; what a
 /// dataset makes of it stands in `facts.all`. `entries`: those of its earlier runs among them.
 fn Ground.entry_made(ground: Ground, entries: Entries, line: u64, stretch: u64, dataset: facts.all.Dataset, mut leaving: Leaving) -> facts.all.Entry needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
     let held: view record.hour.Line = ground.lines[line]
     let run = held.stretches[stretch].run
     let own = own_from(dataset.carry(), held.stretches[stretch])
-    if stretch == 0 { return dataset.begins(run, own, false, ground.found.view_of()) }
-    let .Some(parent) = ground.on.run(held.stretches[stretch - 1].run) else { return dataset.begins(run, own, true, ground.found.view_of()) }
+    if stretch == 0 { return ground.begins(dataset, run, own, false)? }
+    let .Some(parent) = ground.on.run(held.stretches[stretch - 1].run) else { return ground.begins(dataset, run, own, true)? }
     let over = match passage(dataset.carry(), held, stretch, parent.directory, ground.is_unbroken(held, stretch, dataset)?) {
-        .Anew { lost } => return dataset.begins(run, own, lost, ground.found.view_of())
+        .Anew { lost } => return ground.begins(dataset, run, own, lost)?
         .Over(over) => over
     }
-    let .Some(before) = entries.place(held.id, stretch - 1, dataset) else { return dataset.begins(run, own, true, ground.found.view_of()) }
-    if entries.of[before].lost { return dataset.begins(run, own, true, ground.found.view_of()) }
+    let .Some(before) = entries.place(held.id, stretch - 1, dataset) else { return ground.begins(dataset, run, own, true)? }
+    if entries.of[before].lost { return ground.begins(dataset, run, own, true)? }
     let brought = ground.handed_on(dataset, over, run, parent.directory, entries.of[before].brought, mut leaving)?
     match move brought {
         .Some(more) => facts.all.Entry { brought: move more, lost: false }
-        .None => dataset.begins(run, own, true, ground.found.view_of())
+        .None => ground.begins(dataset, run, own, true)?
     }
 }
 /// What a dataset hands over in the hour that is taken over. If the tables that hold its count are not whole then, it is looked
-/// up in the last hour in which they are, and the hours since are told as not counted.
+/// up in the last hour in which they are whole.
 fn Ground.handed_on(ground: Ground, dataset: facts.all.Dataset, over: facts.kit.Handover, into: u32, parent: record.file.RunDirectory, before: facts.all.Brought, mut leaving: Leaving) -> Option<facts.all.Brought> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
+    if !dataset.hands_on_tables() { return dataset.handed_on(facts.kit.Tables.none(), over, into, before, ground.found.view_of(), ground.which) }
     let place = leaving.tables(ground, over.at)?
     leaving.doubt(dataset, place)
     leaving.turn_to(place, dataset)
@@ -304,9 +492,56 @@ fn Ground.handed_on(ground: Ground, dataset: facts.all.Dataset, over: facts.kit.
         leaving.doubt(dataset, there)
         leaving.turn_to(there, dataset)
         // The directory may call a table whole that cannot be read.
-        if leaving.holds(there, counted) { return dataset.handed_on(leaving.read[there].1, earlier, into, before, ground.found.view_of()) }
+        if leaving.holds(there, counted) { return ground.carried(dataset, leaving.read[there].1, earlier, into, before)? }
     }
-    dataset.handed_on(leaving.read[place].1, over, into, before, ground.found.view_of())
+    ground.carried(dataset, leaving.read[place].1, over, into, before)?
+}
+/// Only a whole combat-log reading can identify the army and month already counted.
+/// The new world may need another hour to supply it. Step between changes in coverage.
+fn log_boundary(run: record.file.RunDirectory, hour: i32, entering: bool) -> i32 {
+    let ids: Vec<u16> = [facts.kit.COMBAT_LOG_EQUIPMENT.id, facts.kit.COUNTRY_LINKS.id, facts.kit.TAG_HOLDERS.id]
+    if run.table(.Recorded(facts.kit.COMBAT_LOG_DROPPED.id)) is .Some(_) { ids.push(facts.kit.COMBAT_LOG_DROPPED.id) }
+    if !entering { return facts.kit.last_whole_hour(run, ids, hour) ?? hour }
+    let next = hour
+    loop {
+        let start = next
+        for id in ids {
+            let .Some(table) = run.table(.Recorded(id)) else { return hour }
+            if table.standing_at(next) is .Complete { continue }
+            let before = next
+            for one in table.standings {
+                if one.from > next && one.standing is .Complete { next = one.from; break }
+            }
+            if next == before || next > run.through { return hour }
+        }
+        if next == start { return next }
+    }
+}
+
+/// A combat log repeats months already included in the parent. Only these two boundary hours need
+/// the detailed army rows. Other loss sources have their own continuity rules.
+priv fn Ground.carried(ground: Ground, dataset: facts.all.Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, into: u32, before: facts.all.Brought) -> Option<facts.all.Brought> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
+    let answer = dataset.handed_on(tables, over, into, before, ground.found.view_of(), ground.which)
+    if dataset == .AirLosses {
+        let .Some(brought) = move answer else { return .None }
+        return .Some(ground.air_history(move brought, into, .Some(over.at), .Some(tables))?)
+    }
+    let .EquipmentLost { source: .CombatLog } = dataset else { return answer }
+    let .Some(run) = ground.on.run(into) else { return answer }
+    let .Some(parent) = ground.on.run(over.at.run) else { return answer }
+    let last = record.file.RunHour { run: over.at.run, hour: log_boundary(parent.directory, over.at.hour, false) }
+    let first = record.file.RunHour { run: into, hour: log_boundary(run.directory, run.directory.first, true) }
+    let logs = Leaving { wanted: facts.kit.wanted(facts.production.log_at_load_reads()), read: [], unsure: [] }
+    let left = logs.tables(ground, last)?
+    let came = logs.tables(ground, first)?
+    match move answer {
+        .Some(.EquipmentLost(held)) => {
+            let totals = held.take()
+            totals.except_shared_log(logs.read[left].1, logs.read[came].1, run.directory.first)
+            .Some(.EquipmentLost(Box.new(move totals)))
+        }
+        other => move other
+    }
 }
 /// The same way into the next run, but as of an earlier hour: what happened between the two is not known.
 fn from_earlier(over: facts.kit.Handover, hour: i32) -> facts.kit.Handover {

@@ -1,0 +1,42 @@
+how = """
+A page asks the recording in one wave (29 December 2026). Branch blood/one-wave on version 40's head f3e1104983.
+campaign/open/wave.blood: each group of datasets that share a finding, a look at a load or their tables is one job, from the bytes in the file to what the runs hand on. campaign/making gives as many of them out at once as there are
+threads; what nothing has to be read for goes first, and there is one lane for all. facts/all/answers.blood reads the tables of figures and names for every hour of the page side by side, also for what is still being made; over a jump the tables of the same run
+go on and only what says something else there is read. record/hour/hours_shelf.blood: the hours in which a line leaves its runs are read once for all datasets of a page, and not at all for those that hand on what was found.
+
+  parity_wave_cost RECORDING SLOT STEPS DATASETS|seed:N:COUNT        what any datasets cost the recording alone: the first look with its waterfall, jumps, every row, page and history as a digest. No game's files, no charts, no texts
+
+  parity_spain_pages RECORDING GAME USER CACHE - shows HOURS        every word of every widget of the built-in pages, at so many hours; two programs are held against each other line by line
+  parity_spain_pages RECORDING GAME USER CACHE - tour-read PAGE|saved FILE        a cold first look, with what the pages need of the game's files read before: what is timed is what the recording costs
+"""
+folders = ["pkg/campaign/open", "pkg/campaign/making", "pkg/facts/all", "pkg/facts/kit", "apps/parity/spain-pages"]
+
+[[case]]
+name = "every-word"
+kind = "digests"
+what = "version 37 against b1a83b2bba of this branch, uk8, loads8 and fixture8 with findings and leaves: 2,660 widgets at 14 hours, 0 differ"
+
+[[case]]
+name = "wrong-values"
+kind = "test"
+what = "wave_tests against four planted faults: datasets of one finding told apart, the tables of one hour under another, a run's finding under the other run, damage that nobody notes. Each is found by the test that is meant for it"
+
+[[case]]
+name = "wave"
+kind = "test"
+what = "wave_tests: what goes together, first things first, a page that is turned meanwhile, a finding that the file names and can't give, hours of their own in any order; 163 tests of campaign.open and campaign.making pass on version 40"
+
+[[case]]
+name = "wave-cost"
+kind = "digests"
+what = "version 40 (f3e1104983) against this branch, Country's 37 datasets and two pages drawn by a seed, decades-loads-found and uk8 with leaves, 8 and 4 threads: 73 datasets of pages held 1,898 times against each other at four hours, 0 differ; after 36 jumps every answer is what a board says that never stood elsewhere"
+
+[[case]]
+name = "jumps-and-joins"
+kind = "test"
+what = "wave_tests: after a jump within a run the page goes on although nothing can be read of the file any more, the tables of an hour are found wherever it stood among the hours, a dataset that hands on what was found reads no table at a load. state_tests: an hour that several ask is read once and nobody loses it while he looks. Four planted slips are found, each by the test meant for it"
+
+[[case]]
+name = "every-word-40"
+kind = "digests"
+what = "version 40 against this branch, loads8 and uk8 with findings and leaves: 760 widgets of the built-in pages at two hours each, all words as one digest, 0 differ. Whether names of countries stood in them the digests do not say"

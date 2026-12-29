@@ -207,7 +207,7 @@ priv fn read_held(path: str, campaign: str, own: record.records.Session, handed:
 }
 
 fn unread(refused: record.file.Refused) -> Unread {
-    let is_new_file = !(refused is .Unopened { .. } | .Unreadable { .. } | .CutShort | .Superseded { .. } | .NoRevision | .NotSaved)
+    let is_new_file = !(refused is .Unopened { .. } | .Unreadable { .. } | .CutShort | .NoMemory | .Superseded { .. } | .NoRevision | .NotSaved)
     // Behind a session whose hours are still being added its writer may lay the file out anew while we read.
     Unread { why: refused.named_text(), is_new_file, may_retry: refused is .Unopened { .. } | .Superseded { .. } }
 }

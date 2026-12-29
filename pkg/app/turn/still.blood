@@ -74,7 +74,7 @@ fn read_newer(ask: NewerAsk, held: map.view.Held, fits: |u64| -> bool) -> NewerH
         .Err(_) => .Not { needs_memory: false }
         .Ok(hand) => {
             let (news, anew): (Vec<map.view.HeldNews>, Vec<map.view.Held>) = ([], [])
-            if held.can_follow() {
+            if !held.is_holding_deferred() && held.can_follow() {
                 let read = held.read_if(hand.recording, .Runs, fits)
                 if read.is_nothing() {
                     hand.close()
@@ -82,7 +82,8 @@ fn read_newer(ask: NewerAsk, held: map.view.Held, fits: |u64| -> bool) -> NewerH
                 }
                 news.push(read)
             } else {
-                // A rewrite can check more than one allocation. Remember the actual refusal.
+                // Bring only the shown hour while paused. An unfinished plan also needs
+                // the new file to replace the old one. Keep the reason for any refusal.
                 let short = std.sync.Atomic.new(false)
                 let next = held.anew(hand.recording, moment_near(ask.line, ask.hour)) { bytes =>
                     let enough = fits(bytes)
@@ -209,8 +210,16 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
 priv fn base_for(ask: StillAsk, on: record.file.Recording, had: [StillBase], shaders: shade.Store, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>, stop: content.layers.Stop) -> Vec<StillBase> needs { StillReading } fails { content.Failure } {
     map_folders_ok(ask.places)?
     let memory = content.layers.Memory.new()
-    let last: str = ""
-    for _ in 0..TRIES {
+    let attempt: u32 = 0
+    loop {
+        if stop.requested() { fail content.Failure { cause: .Stopped, why: "stopped" } }
+        if attempt > 0 {
+            for _ in 0u32..5 {
+                if stop.requested() { fail content.Failure { cause: .Stopped, why: "stopped" } }
+                let _ = try std.tasks.sleep(std.time.millis(10))
+            }
+        }
+        attempt = attempt.saturating_add(1)
         if ahead is .Some(own) { own.forget() }
         let unpacker = on.container.unpacker()
         let packed = try pack_of(on, mut unpacker)
@@ -257,10 +266,9 @@ priv fn base_for(ask: StillAsk, on: record.file.Recording, had: [StillBase], sha
                 return move out
             }
             .Failed(failure) => fail failure
-            .Changed(why) => last = why
+            .Changed(why) => if attempt >= TRIES { fail content.Failure.invalid(why) }
         }
     }
-    fail content.Failure.content(last)
 }
 priv fn one_pack(move held: Vec<content.layers.Pack>) -> Option<content.layers.Pack> {
     if held.is_empty() { return no_pack(move held) }

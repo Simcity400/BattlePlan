@@ -44,6 +44,16 @@ fn LandBattles.part_then(found: LandBattles, at: u64, part: u64) -> i64 {
     let place = if found.crowd.stands.is_empty() { at } else { found.crowd.stands[at].to_u64() }
     if place < found.changes.len() { found.changes.part(place, part) } else { facts.kit.Parted.part(found.crowd.more[place - found.changes.len()], part) }
 }
+fn LandBattles.parts_then(found: LandBattles, part: u64) -> Vec<i64> {
+    if found.crowd.stands.is_empty() { return found.changes.values_of(part, found.log.amended.len()) }
+    let own = found.changes.values_of(part, found.changes.len())
+    let out: Vec<i64> = Vec.with_capacity(found.log.amended.len())
+    for at in 0..found.log.amended.len() {
+        let place = found.crowd.stands[at].to_u64()
+        out.push(if place < own.len() { own[place] } else { facts.kit.Parted.part(found.crowd.more[place - own.len()], part) })
+    }
+    out
+}
 /// Which row of the run a battle is that is held.
 fn LandBattles.row_of(found: LandBattles, at: u64) -> u32 { if found.crowd.own.is_empty() { at.to_u32() } else { found.crowd.own[at] } }
 /// Where a row of the run is held, if it is.

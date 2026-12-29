@@ -18,8 +18,6 @@ pub struct LayerGiven {
     priv asked_scripts: Option<HourScripts>
     priv asked_campaign: Option<script.triggers.Given>
     priv raids: Option<view map.raids.RaidMemory>
-    /// The hour whose raids are shown when those of this one are not known yet (`map.view.Held.raids_at`).
-    pub raids_at: Option<record.file.RunHour>
     priv offers: Option<view map.raids.RaidOffers>
     priv eye: Heights
     priv in_view: Ground
@@ -329,7 +327,6 @@ pub struct Scene {
     /// The same facts with a world that has read nothing (`script.triggers.World.of_held(0, [])`): made once for the campaign.
     pub campaign: Option<script.triggers.Given> = .None
     pub raid_memory: Option<view map.raids.RaidMemory> = .None
-    pub raids_at: Option<record.file.RunHour> = .None
     /// They say themselves for which hour and country they hold.
     pub raid_offers: Option<view map.raids.RaidOffers> = .None
     /// The view can request missing hour columns from the reader while it moves.
@@ -352,7 +349,7 @@ priv fn Scene.version_of_offers(scene: Scene) -> u64 { if scene.raid_offers is .
 
 /// What a layer of a wave is given.
 fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers, parts: u64 = 0) -> LayerGiven from { scene, chosen, used, earlier } {
-    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, asked_scripts: scene.scripts, asked_campaign: scene.campaign, raids: scene.raid_memory, raids_at: scene.raids_at, offers: scene.raid_offers, eye: scene.camera, in_view: scene.ground, keeps_choices: scene.later, is_ahead: scene.is_ahead, parts, judges: scene.version_of_scripts() << 1 | (if scene.has_campaign() { 1 } else { 0 }), used, earlier }
+    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, asked_scripts: scene.scripts, asked_campaign: scene.campaign, raids: scene.raid_memory, offers: scene.raid_offers, eye: scene.camera, in_view: scene.ground, keeps_choices: scene.later, is_ahead: scene.is_ahead, parts, judges: scene.version_of_scripts() << 1 | (if scene.has_campaign() { 1 } else { 0 }), used, earlier }
 }
 
 priv fn refused(layer: Layer, why: str) -> map.hour.Withheld { map.hour.Withheld { why: "The ${layer.name()} layer is refused: $why" } }

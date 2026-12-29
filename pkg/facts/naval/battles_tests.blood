@@ -76,6 +76,39 @@ test "the links are told without the ships, the planes and the losses, which cha
     assert !facts.sweep.Sweep.reads(BattleSweep.of(0, BattleParts { details: true })).any({ field => field.table == facts.kit.SHIPS.id })
 }
 
+priv fn retained_result(reads: [facts.kit.Field], more: bool) -> Vec<facts.kit.TableAt> {
+    let tables = battle_tables(reads, 3, 10)
+    for table in mut tables {
+        if table.table == facts.kit.NAVAL_RESULT_OBSERVATIONS.id || table.table == facts.kit.NAVAL_RESULT_SOURCES.id {
+            table = there_if(table, false)
+        }
+    }
+    let empty: record.tables.domains.land.NavalResultShip = record.rows.Value.zero()
+    let first: record.tables.domains.land.NavalResultSideDetails = record.rows.Value.zero()
+    let second = first.clone()
+    first.ships.push(record.tables.domains.land.NavalResultShip { member: 1, ..empty.clone() })
+    second.ships.push(record.tables.domains.land.NavalResultShip { member: 2, build_cost_ic: 700_000, sunk_by: [1], ..empty.clone() })
+    second.ships.push(record.tables.domains.land.NavalResultShip { member: 3, is_convoy: 1, sunk_by: [2], ..empty.clone() })
+    if more { second.ships.push(record.tables.domains.land.NavalResultShip { member: 4, ..empty }) }
+    let sides = facts.kit.NAVAL_COMBAT_RESULT_DETAILS.field("sides")
+    tables.push(facts.kit.made_table([sides], .Complete, [(facts.kit.key(0, 300), [celled([first, second])])]))
+    tables
+}
+test "an opening naval result counts copied ships and convoys without a live observation" {
+    let sweep = BattleSweep.new(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    go_through(mut sweep, [(20, retained_result(reads, false)), (21, retained_result(reads, true))], 21)
+    let found = sweep.found()
+    let log = battles_log(found, BattleSpan { run: 0, first: 20, last: 21 }, OpenBattles.nothing())
+    assert log.rows.len() == 1 && log.rows[0].date == 14
+    assert log.rows[0].ships == [.Some(1), .Some(1)] && log.rows[0].convoys == [.Some(0), .Some(1)]
+    assert log.rows[0].sunk == [.Some(0), .Some(1)] && log.rows[0].convoys_sunk == [.Some(0), .Some(1)]
+    assert log.rows[0].ic == [.Some(0), .Some(700_000)]
+    assert log.changes.len() == 1 && log.changes[0].ships[1] == .Some(2)
+    assert found.details.courses.len() == 2 && found.details.courses[1].ships == log.changes[0].ships
+    assert found.details.courses[1].ic == log.rows[0].ic && found.details.courses[1].convoys_sunk == log.rows[0].convoys_sunk
+}
+
 test "a battle is one row from its beginning to its result" {
     let found = whole_battle()
     assert found.lives == [LiveBattle { combat: 88, first_hour: 10 }] && [sight.hour for sight in found.live] == [10i32, 12] && NavalBattles.is_sound(found, 9, 20)
@@ -90,8 +123,8 @@ test "a battle is one row from its beginning to its result" {
     now.change(log, 1)
     let _ = now.put(0, mut answer)
     assert answer.figures[BATTLES_ATTACKER].units == [1, 1] && answer.figures[BATTLES_DEFENDER].units == [2, 2] && answer.figures[BATTLES_DEFENDER_CONVOYS].units == [1, 1]
-    // While it goes on its losses are a lower bound.
-    assert answer.figure(BATTLES_DEFENDER_SUNK, 0) is .Part { bound, .. } && bound == .AtLeast && answer.figure(BATTLES_DEFENDER_SUNK, 1) is .Known(_)
+    // During a battle the log shows losses to date.
+    assert answer.figure(BATTLES_DEFENDER_SUNK, 0) is .Known(_) && answer.figure(BATTLES_DEFENDER_SUNK, 1) is .Known(_)
     assert answer.figures[BATTLES_DEFENDER_IC].units == [700_000, 700_000] && answer.figures[BATTLES_ATTACKER_IC].units == [0, 0]
     assert battle_status(answer, 0) == .Ongoing && battle_status(answer, 1) == .AttackerWon && battle_key_of(answer, 1) == .Some(game.model.battle_link.NavalBattleKey.Live { combat: 88, first_hour: 10 })
 }

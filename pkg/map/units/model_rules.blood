@@ -35,22 +35,26 @@ struct ModelRules {
     /// By unit the archetypes that it needs and how many of each.
     needs: Vec<Vec<(u32, i64)>>
     pools: content.graphics.equipment_graphics.Content
-    continents: content.graphics.equipment_graphics.context.Content
-    camouflage: CamouflageRules
+    continents: Result<content.graphics.equipment_graphics.context.Content, content.Failure>
+    camouflage: Camouflage
     /// The tags of the countries that the game makes up in a campaign, or why nobody knows them.
     made_up: Result<std.BTreeSet<str>, str>
     /// By province the name of its terrain.
     terrain: std.BTreeMap<u32, str>
 }
 
-/// Reads all of it. Without any of it no unit has a model, as in the Rust app.
+/// Keep a missing continent file for the choices which actually need to look up a state.
 fn ModelRules.load(layers: content.layers.Layers, basis: map.world.Basis, rules: content.defines_values.Defines, mut notes: Vec<str>) -> ModelRules needs { content.Reading } fails { content.Failure } {
     let units = script.texts.sub_units.Content.read(layers, basis.names.equipment)?
     if !units.dropped.is_empty() { notes.push("Sub-unit equipment needs the engine drops: ${std.text.join(units.dropped, "; ")}") }
     let names = content.graphics.equipment_graphics.Names.read(layers, basis.files, mut notes)?
     let pools = content.graphics.equipment_graphics.Content.load(layers, names, .Some(basis.names.names))?
-    let continents = content.graphics.equipment_graphics.context.Content.load(layers, basis.files, basis.provinces.definitions, rules, basis.names.names)?
-    let camouflage = CamouflageRules.load(layers, rules)?
+    let continents = layers.artwork("unit model continents") { stack =>
+        let defines: view content.defines_values.Defines = if stack.shows_visual_mods() { rules } else { basis.drawing_rules() }
+        try content.graphics.equipment_graphics.context.Content.load(stack, basis.files, basis.provinces.definitions, defines, basis.names.names)
+    }
+    let art: Option<view content.defines_values.Defines> = if layers.shows_visual_mods() { basis.art_rules.get_view(0) } else { .None }
+    let camouflage = Camouflage.load(layers, art, basis.drawing_rules())
     let (arms, needs) = (arms_of(units), needs_of(units))
     for unit in 0..needs.len() { for need in needs[unit] {
         let at = need.0.to_u64()
@@ -116,13 +120,24 @@ priv fn needs_of(units: script.texts.sub_units.Content) -> Vec<Vec<(u32, i64)>> 
 fn Arm.is_modular(arm: Arm, modular: u64) -> bool { arm.has_slots && arm.category & modular != 0 }
 
 /// What troops wear for snow or sand, and when it shows.
+/// The category is recorded directly now. Older recordings need the first threshold.
+/// Only a division with a category can need the file and the second threshold.
+struct Camouflage {
+    show_at: Result<i64, content.Failure>
+    show_in_state: Result<i64, content.Failure>
+    categories: Result<CamouflageRules, content.Failure>
+}
+fn Camouflage.load(layers: content.layers.Layers, art: Option<view content.defines_values.Defines>, rules: content.defines_values.Defines) -> Camouflage needs { content.Reading } {
+    let show_at = layers.graphics_define("division camouflage", art, rules, { own => try own.fixed5("NGraphics", "ACCLIMATIZATION_CAMO_SHOW_AT") })
+    let show_in_state = layers.graphics_define("state camouflage", art, rules, { own => try own.fixed5("NGraphics", "ACCLIMATIZATION_CAMO_SHOW_WHEN_IN_STATE") })
+    let categories = layers.artwork("camouflage categories") { stack => try CamouflageRules.load(stack) }
+    Camouflage { show_at, show_in_state, categories }
+}
+
 struct CamouflageRules {
     keys: content.tables.table_access.TokenKeys
     names: Vec<str>
     kinds: Vec<CamouflageKind>
-    /// How far they have grown used to it, and how much of their state must look so.
-    show_at: i64
-    show_in_state: i64
 }
 struct CamouflageKind {
     /// Snow, or the name of a terrain. The first that holds names the model.
@@ -132,15 +147,15 @@ struct CamouflageKind {
 
 priv const CAMOUFLAGE_FILE: str = "common/acclimatation.txt"
 
-fn CamouflageRules.load(layers: content.layers.Layers, rules: content.defines_values.Defines) -> CamouflageRules needs { content.Reading } fails { content.Failure } {
+fn CamouflageRules.load(layers: content.layers.Layers) -> CamouflageRules needs { content.Reading } fails { content.Failure } {
     for path in layers.listed(CAMOUFLAGE_FILE, "")? {
         if !content.parser.same_word(path, CAMOUFLAGE_FILE) { continue }
-        return CamouflageRules.parse(layers.read(path)?, rules.fixed5("NGraphics", "ACCLIMATIZATION_CAMO_SHOW_AT")?, rules.fixed5("NGraphics", "ACCLIMATIZATION_CAMO_SHOW_WHEN_IN_STATE")?)?
+        return CamouflageRules.parse(layers.read(path)?)?
     }
     fail content.Failure.invalid("missing matching common/acclimatation.txt")
 }
 
-fn CamouflageRules.parse(bytes: [u8], show_at: i64, show_in_state: i64) -> CamouflageRules fails { content.Failure } {
+fn CamouflageRules.parse(bytes: [u8]) -> CamouflageRules fails { content.Failure } {
     let (names, kinds): (Vec<str>, Vec<CamouflageKind>) = ([], [])
     let document = content.parser.parse(bytes)?
     for item in document.items {
@@ -155,7 +170,7 @@ fn CamouflageRules.parse(bytes: [u8], show_at: i64, show_in_state: i64) -> Camou
         names.push(name)
         kinds.push(kind)
     }
-    CamouflageRules { keys: content.tables.table_access.TokenKeys.new(names), names, kinds, show_at, show_in_state }
+    CamouflageRules { keys: content.tables.table_access.TokenKeys.new(names), names, kinds }
 }
 priv fn conditions_of(field: content.parser.Item, mut out: Vec<str>) fails { content.Failure } {
     let .Some(entries) = field.value.items() else { fail content.Failure.invalid("acclimatization camouflage condition is not a list") }

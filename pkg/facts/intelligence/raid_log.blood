@@ -42,9 +42,9 @@ const PREPARING_LOST: i32 = -2
 /// What a row says from its birth on, or from a change on. Places in the words of the log: `why` of a state that is not told, `nobody` of a
 /// victim that has no slot, `word` of the type, `place` of where it is.
 @derive(Copy, Eq)
-struct RaidSaid { date: i32, state: RaidState, why: Option<u32>, preparation: i32, victim: Option<u32>, nobody: Option<u32>, word: Option<u32>, place: Option<u32> }
+struct RaidSaid { choices: RaidChoices = RaidChoices {}, date: i32, state: RaidState, why: Option<u32>, preparation: i32, victim: Option<u32>, nobody: Option<u32>, word: Option<u32>, place: Option<u32> }
 impl facts.kit.Parted for RaidSaid {
-    fn parts() -> u64 { 8 }
+    fn parts() -> u64 { 11 }
     fn part(x: RaidSaid, at: u64) -> i64 {
         match at {
             0 => x.date.to_i64()
@@ -54,12 +54,14 @@ impl facts.kit.Parted for RaidSaid {
             4 => (x.victim ?? 0).to_i64()
             5 => (x.nobody ?? 0).to_i64()
             6 => (x.word ?? 0).to_i64()
-            _ => (x.place ?? 0).to_i64()
+            7 => (x.place ?? 0).to_i64()
+            _ => x.choices.part(at - 8)
         }
     }
     fn of(numbers: [i64]) -> RaidSaid {
         let flags = numbers[1]
         RaidSaid {
+            choices: RaidChoices.of(numbers[8..])
             date: numbers[0].to_i32(), state: std.arena.Ordinal.of((flags >> 5).to_u64()), preparation: numbers[2].to_i32(), why: if flags & 1 != 0 { .Some(numbers[3].to_u32()) } else { .None }
             victim: if flags & 2 != 0 { .Some(numbers[4].to_u32()) } else { .None }, nobody: if flags & 4 != 0 { .Some(numbers[5].to_u32()) } else { .None }
             word: if flags & 8 != 0 { .Some(numbers[6].to_u32()) } else { .None }, place: if flags & 16 != 0 { .Some(numbers[7].to_u32()) } else { .None }
@@ -68,6 +70,8 @@ impl facts.kit.Parted for RaidSaid {
 }
 /// The rows of a run, each with its raider, and what the run did to those of the runs before it. `changes`: one for each of `log.amended`. `end`: how things stood in its last hour.
 pub struct RaidLog { pub log: facts.kit.LogRows, rows: Vec<(u32, RaidSaid)>, changes: facts.kit.HeldList<RaidSaid>, words: Vec<str>, start: OpenRaids, end: Option<(i32, OpenRaids)> = .None }
+/// Releases the cached end-of-run state once all runs of the log have been joined.
+pub fn RaidLog.drop_end(mut log: RaidLog) { log.end = .None }
 pub fn RaidLog.memory(log: RaidLog) -> u64 {
     let going = log.start.memory() + (if facts.all.lent(log.end) is .Some(end) { end.1.memory() } else { 0 })
     facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + log.changes.memory() + words_bytes(log.words) + going
@@ -187,7 +191,7 @@ priv fn OpenRaids.go_blind(mut open: OpenRaids, mut making: RaidMaking, hour: i3
     for own in places {
         let at = own.to_u64()
         if open.going[at].has_ended { continue }
-        let said = RaidSaid { state: .Untold, why, ..open.going[at].said }
+        let said = RaidSaid { state: .Untold, why, choices: RaidChoices {}, ..open.going[at].said }
         open.amend(mut making, at, said, hour)
         open.going[at].went_blind = true
     }
@@ -214,7 +218,7 @@ priv fn OpenRaids.follow(mut open: OpenRaids, mut making: RaidMaking, hour: i32,
     if held is .Some(place) {
         let at = place.to_u64()
         let was = open.going[at].said
-        let said = RaidSaid { state, why, preparation, ..was }
+        let said = RaidSaid { state, why, preparation, choices: now.choices, ..was }
         if is_over && !open.going[at].has_ended { said.date = now.ended ?? hour }
         // A word that cannot be read any more doesn't take the place of one that could.
         if now.word is .Some(text) && texts[text.to_u64()].len() > 0 && texts[text.to_u64()][0] == '=' { said.word = word }
@@ -233,7 +237,7 @@ priv fn OpenRaids.follow(mut open: OpenRaids, mut making: RaidMaking, hour: i32,
         open.going[at].went_blind = false
         return
     }
-    let said = RaidSaid { date: if is_over { now.ended ?? hour } else { hour }, state, why, preparation, victim: now.victim, nobody, word, place: where_it_is }
+    let said = RaidSaid { choices: now.choices, date: if is_over { now.ended ?? hour } else { hour }, state, why, preparation, victim: now.victim, nobody, word, place: where_it_is }
     let row = making.book.born(hour, open.next)
     open.next += 1
     let under: Vec<u32> = [now.raider]
@@ -261,6 +265,9 @@ pub const RAID_RAIDER: u64 = 1
 pub const RAID_VICTIM: u64 = 2
 pub const RAID_PREPARATION: u64 = 3
 pub const RAID_COUNTRY: u64 = 4
+pub const RAID_RISK: u64 = 5
+pub const RAID_AUTO: u64 = 6
+pub const RAID_THRESHOLD: u64 = 7
 /// The texts: the type, the place and how it stands. The ids of a row are what they are made from.
 pub const RAID_TYPE: u64 = 0
 pub const RAID_PLACE: u64 = 1
@@ -300,6 +307,9 @@ pub fn RaidNow.put(now: RaidNow, log: RaidLog, run: u32, mut answer: facts.kit.A
     answer.push(RAID_VICTIM, if said.victim is .Some(slot) { .Known(slot.to_i64()) } else if said.nobody is .Some(why) { facts.kit.Figure.missing(now.words[why.to_u64()]) } else { facts.kit.Figure.missing(AGAINST_NOBODY) })
     answer.push(RAID_PREPARATION, if said.preparation == NO_PREPARING { .None { remark: .NotApplicable, why: NOT_PREPARING.clone(), label: true } } else if said.preparation == PREPARING_LOST { facts.kit.Figure.missing(HOURS_NOT_RECORDED) } else { .Known(said.preparation.to_i64()) })
     answer.push(RAID_COUNTRY, .Nothing)
+    answer.push(RAID_RISK, raid_choice(said.choices.risk, "Raid risk was not recorded"))
+    answer.push(RAID_AUTO, raid_choice(said.choices.automatic, "Automatic launch was not recorded"))
+    answer.push(RAID_THRESHOLD, raid_choice(said.choices.threshold, "Launch threshold was not recorded"))
     let word = now.word_id(said.word, mut answer)
     answer.ids.push(word)
     let place = now.word_id(said.place, mut answer)
@@ -307,6 +317,9 @@ pub fn RaidNow.put(now: RaidNow, log: RaidLog, run: u32, mut answer: facts.kit.A
     let state: facts.kit.NameId = if said.why is .Some(why) { .Said(answer.say(.NotRecorded, value.Reason.of(now.words[why.to_u64()]))) } else { .Number(std.arena.Ordinal.index(said.state)) }
     answer.ids.push(state)
     1
+}
+priv fn raid_choice(number: Option<i32>, why: str) -> facts.kit.Figure {
+    if number is .Some(value) { .Known(value.to_i64()) } else { facts.kit.Figure.missing(why) }
 }
 /// How the raid of a row stands. It costs no name.
 pub fn raid_state(answer: facts.kit.Answer, row: u64) -> RaidState {
@@ -334,7 +347,6 @@ priv fn raid_type(told: str) -> value.Value<value.Text> needs { facts.kit.Conten
         .Word(word) => {
             let name = facts.kit.text_of("raid_type_$word")
             match name {
-                .Part { reason, .. } => facts.shared.partial_text(word, reason.text().to_owned())
                 .Absent { gap, reason } => if gap == .NotApplicable { facts.shared.partial_text(word, reason.text().to_owned()) } else { name }
                 _ => name
             }
@@ -352,9 +364,8 @@ priv fn raid_place(told: str) -> value.Value<value.Text> needs { facts.kit.Conte
 
 pub fn raid_log_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
-        name: "intelligence.raid-log", version: 7, choices: "", shape: .Log, title: "Raid log", needs_content: true
+        name: "intelligence.raid-log", version: 8, choices: "", shape: .Log, title: "Raid log", needs_content: true
         key: "One occurrence for every raid episode observed in Raids, across a load too by the game's raid id, which the save keeps; a change of raider or backwards phase starts a new episode"
-        missing: "An hour where Raids is not complete, or that no session recorded, is dark and placed as a gap; raids open while Raids is blind become not recorded until seen again or closed as outcome not recorded; a raid open when a session joins the one before it goes on in its own episode when the joining session reads the same raid, and ends with its outcome not recorded when it does not; raids open across hours no session recorded begin again after them"
         columns: [
             facts.all.Column { key: "date", label: "Date", kind: .Figure, meaning: "The raid's current milestone game hour: first seen while active, end hour when ended, or disappearance hour when no longer seen" }
             facts.all.Column { key: "raid-type", label: "Raid", kind: .Text, meaning: "The raid type's localised name from RaidTargets.raid_type, LexicalTokens and raid_type_<spelling> in recorded names; partial or not recorded naming why" }
@@ -364,6 +375,9 @@ pub fn raid_log_descriptor() -> facts.all.Descriptor {
             facts.all.Column { key: "preparation", label: "Preparation", kind: .Figure, unit: "Hours", meaning: "Recorded preparation hours while preparing or ready to launch; not applicable once under way or ended; not recorded when absent" }
             facts.all.Column { key: "status", label: "Status", kind: .Text, meaning: "Assembling, Preparing, Ready To Launch, In Progress, Succeeded, Critical Success, Limited Success, Failed, Cancelled, or not recorded naming why" }
             facts.all.Column { key: "country", label: "country", kind: .Figure, is_indexed: true, meaning: "The raider and target country holder slots known when the raid was born: the indexed column a view filters on" }
+            facts.all.Column { key: "risk", label: "Risk", kind: .Figure, meaning: "The risk setting chosen on the raid, missing if the recording lacks the choice" }
+            facts.all.Column { key: "auto-launch", label: "Automatic launch", kind: .Figure, meaning: "Whether to launch automatically, 0 for off and 1 for on, missing if the recording lacks the choice" }
+            facts.all.Column { key: "launch-threshold", label: "Launch threshold", kind: .Figure, meaning: "Success threshold selected for automatic launch, missing if the recording lacks the choice" }
         ]
     }
 }

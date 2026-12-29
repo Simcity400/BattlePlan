@@ -131,7 +131,7 @@ random_user_sequences_end_settled_with_every_document_as_the_app_holds_it | shel
 in_edit_mode_the_wheel_over_a_widget_scrolls_the_page | pages | path | pages/edit-wheel | waits for ours
 a_widget_held_at_the_bottom_edge_scrolls_the_page_and_stays_under_the_pointer | pages | path | pages/drag-to-edge | waits for ours
 a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_escape_cancels | pages | path | pages/drag | waits for ours
-dragging_by_the_title_swaps_matching_widgets_and_undo_restores_the_row | pages | path | pages/swap | waits for ours
+dragging_by_the_title_swaps_matching_widgets_and_undo_restores_the_row | pages | path | pages/swap | passes ours
 the_entire_widget_header_drags_and_its_buttons_still_take_clicks | pages | path | pages/header-drags | waits for ours
 editing_a_wrapped_page_keeps_the_visible_grid_and_respects_the_resize_minimum | pages | path | pages/edit-narrow | waits for ours
 the_first_widget_and_its_settings_actions_have_a_complete_focus_ring | widgets-menus | path | widgets-menus/focus-ring | waits for ours
@@ -268,8 +268,8 @@ help_a_bad_argument_and_data_reach_the_console_they_were_started_from | commands
 a_data_argument_that_is_not_unicode_is_refused_by_name | commands | path | commands/as-a-program | passes Rust
 data_output_into_a_closed_pipe_ends_without_a_panic | commands | path | commands/as-a-program | passes Rust
 a_second_battleplan_hands_its_recording_to_the_running_one_and_exits | shell | path | shell/second-launch | waits for ours
-a_launch_while_the_running_one_closes_asks_again_until_it_is_taken | shell | path | shell/asked-while-closing | waits for ours
-a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_is | shell | path | shell/asked-while-closing | waits for ours
+a_launch_while_the_running_one_closes_asks_again_until_it_is_taken | shell | path | shell/asked-while-closing | passes ours
+a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_is | shell | path | shell/asked-while-closing | passes ours
 the_tree_a_new_reader_is_given_is_whole_after_a_pass_that_left_out_what_had_not_changed | spoken | unit | X2: the tree a screen reader is told | -
 a_program_that_starts_reading_the_window_during_playback_does_not_end_battleplan | spoken | path | spoken/window-is-read | passes Rust
 a_profile_held_without_an_endpoint_refuses_by_name | shell | path | shell/second-instance | passes Rust
@@ -724,7 +724,7 @@ reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_comman
 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | waits for ours
 the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | waits for ours
 
-[# asked by no Rust test] 120
+[# asked by no Rust test] 139
 map-modes/chosen-again | map-modes | script | map-modes/chosen-again | waits for ours
 naval-simulator/four-commands | naval-simulator | script | naval-simulator/four-commands | passes Rust
 naval-simulator/page-stop-search | naval-simulator | script | naval-simulator/page-stop-search | passes Rust
@@ -751,6 +751,8 @@ commands/dev-refusals | commands | script | commands/dev-refusals | passes Rust
 commands/dev-tools | commands | script | commands/dev-tools | passes Rust
 commands/every-dataset-of-a-war | commands | script | commands/every-dataset-of-a-war | passes Rust
 commands/hidden-map | commands | script | commands/hidden-map | passes Rust
+commands/hidden-map-memory | commands | script | commands/hidden-map-memory | passes ours
+commands/hidden-map-raids | commands | script | commands/hidden-map-raids | passes ours
 commands/numbers | commands | script | commands/numbers | waits for ours
 commands/record-refused | commands | script | commands/record-refused | waits for ours
 commands/session-map | commands | script | commands/session-map | waits for ours
@@ -780,6 +782,7 @@ data-states/every-dataset-of-old-ones | data-states | script | data-states/every
 data-states/formats | data-states | script | data-states/formats | passes Rust
 data-states/save-upgrade | data-states | script | data-states/save-upgrade | waits for ours
 data-states/session-starts-twice | data-states | script | data-states/session-starts-twice | waits for ours
+data-states/trade-without-prices | data-states | script | data-states/trade-without-prices | waits for ours
 export/cancel-map | export | script | export/cancel-map | waits for ours
 export/compare-files | export | script | export/compare-files | waits for ours
 export/film-across-load | export | script | export/film-across-load | waits for ours
@@ -809,6 +812,8 @@ map-controls/rebound-keys | map-controls | script | map-controls/rebound-keys | 
 map-modes/strikes-and-explosions | map-modes | script | map-modes/strikes-and-explosions | waits for made
 map-switches/tooltip | map-switches | script | map-switches/tooltip | passes Rust
 pages/added-views | pages | script | pages/added-views | passes Rust
+pages/delete-twin | pages | script | pages/delete-twin | passes ours
+pages/losses-and-battles | pages | script | pages/losses-and-battles | waits for ours
 pages/picker-preset | pages | script | pages/picker-preset | passes Rust
 pages/presets-industry-and-countries | pages | script | pages/presets-industry-and-countries | passes Rust
 pages/presets-wartime | pages | script | pages/presets-wartime | passes Rust
@@ -823,6 +828,7 @@ settings/remove-image | settings | script | settings/remove-image | passes Rust
 settings/two-shortcuts | settings | script | settings/two-shortcuts | passes both
 settings/widget-defaults | settings | script | settings/widget-defaults | passes both
 shell/agents-window | shell | script | shell/agents-window | waits for ours
+shell/first-tab | shell | script | shell/first-tab | passes ours
 shell/hidden-page-idle | shell | script | shell/hidden-page-idle | passes ours
 shell/key-search-focus | shell | script | shell/key-search-focus | passes ours
 shell/user-active | shell | script | shell/user-active | waits for ours
@@ -837,12 +843,15 @@ widgets-bars/folded-sections | widgets-bars | script | widgets-bars/folded-secti
 widgets-bars/wars-to-choose | widgets-bars | script | widgets-bars/wars-to-choose | passes Rust
 widgets-menus/collect | widgets-menus | script | widgets-menus/collect | passes Rust
 widgets-menus/menu-keys | widgets-menus | script | widgets-menus/menu-keys | passes ours
+widgets-menus/quiet-undo | widgets-menus | script | widgets-menus/quiet-undo | waits for ours
+widgets-menus/second-picture | widgets-menus | script | widgets-menus/second-picture | waits for ours
 widgets-menus/use-default | widgets-menus | script | widgets-menus/use-default | passes Rust
 widgets-shares/ring-by-hand | widgets-shares | script | widgets-shares/ring-by-hand | passes Rust
 widgets-shares/three-forms | widgets-shares | script | widgets-shares/three-forms | waits for ours
 widgets-tables/compared-templates | widgets-tables | script | widgets-tables/compared-templates | passes Rust
 widgets-tables/every-view-of-a-war | widgets-tables | script | widgets-tables/every-view-of-a-war | passes Rust
 widgets-tables/fewer-columns | widgets-tables | script | widgets-tables/fewer-columns | passes Rust
+widgets-tables/first-expansion | widgets-tables | script | widgets-tables/first-expansion | waits for ours
 widgets-tables/figures-germany | widgets-tables | script | widgets-tables/figures-germany | passes Rust
 widgets-tables/figures-ireland | widgets-tables | script | widgets-tables/figures-ireland | passes both
 widgets-tables/logs-in-order | widgets-tables | script | widgets-tables/logs-in-order | passes Rust

@@ -112,13 +112,11 @@ struct Leaf {
     held: Option<settings.pages.PlacementId> = .None
     is_arranged: bool = false
     lays_beside: bool = false
-    /// `Page.visits` when it was shown last, 0 for one that was only made ready, none once its pictures have been given back (`Page.let_go_of_one`). `is_readied`: it is made ready while something else is shown (ready.blood), until it is seen.
+    /// `Page.visits` when it was shown last, none once its pictures have been given back (`Page.let_go_of_one`).
     seen: Option<u64> = .None
-    is_readied: bool = false
 }
 
-/// The pages of a window. Pages that were shown before keep their sheets, their answers and what was opened in them, and so do those that were made ready before anybody has seen them (ready.blood): whoever turns to one has all of it
-/// in the next picture. They end with the campaign, with `clear`, or one by one where there is no memory for them (`let_go_of_one`).
+/// The pages of a window. Pages that were shown before keep their sheets, their answers and what was opened in them. Nothing is made for a page that nobody has opened. They end with the campaign, with `clear`, or one by one where there is no memory for them (`let_go_of_one`).
 pub struct Page {
     /// The shown one is at `at`, unless there is none.
     leaves: Vec<Leaf> = []
@@ -132,8 +130,6 @@ pub struct Page {
     visits: u64 = 0
     /// The next `build` belongs to the same turn as the last one (`fit_rows`).
     builds_again: bool = false
-    /// The next `send` also takes one page that was made ready to the card.
-    sends_ready: bool = false
     left: campaign.open.Left = campaign.open.Left {}
     stands: Vec<Stand> = []
     nobody: views.shared.World
@@ -196,8 +192,6 @@ pub fn Page.show(mut page: Page, shown: Shown, cx: widget.core.Cx) {
     if page.expand_keys != shown.expand_keys { page.expand_keys = shown.expand_keys.clone() }
     let least = cx.styles.chrome.stack_least_height
     let own = page.at
-    // It is seen, whatever was shown before it: a map as well. From here on nobody gives its pictures out in slices.
-    page.leaves[own].is_readied = false
     let is_other = !page.leaves[own].holds(shown)
     if is_other { page.leaves[own].arrange(shown, least, mut page.gone) }
     if is_turned && !shares { page.counted.generation += 1 } else if is_other { page.counted.arranged += 1 }
@@ -224,7 +218,7 @@ priv fn Page.turn_to(mut page: Page, known: Option<u64>, shown: Shown) {
     page.hovered = .None
     page.visits += 1
     page.at = page.leaf_at(known, shown)
-    for field in mut page.leaves[page.at].fields { field.is_turned_to = true }
+    page.leaves[page.at].turn_to()
     page.leaves[page.at].seen = .Some(page.visits)
 }
 /// The place of a page among those that are kept, at the end for a new one.
@@ -233,7 +227,7 @@ fn Page.leaf_at(mut page: Page, known: Option<u64>, shown: Shown) -> u64 {
     page.leaves.push(Leaf { place: shown.place.to_owned(), icons: std.BTreeMap.new(), widgets: shown.catalogue.widgets, presets: 0, role: shown.role, seen: .Some(0) })
     page.leaves.len() - 1
 }
-/// Gives back what a page holds that nobody sees, the one that was shown longest ago first and those that never were before all others. Whether there was one that isn't still at work.
+/// Gives back what a page holds that nobody sees, the one that was shown longest ago first. Whether there was one that isn't still at work.
 pub fn Page.let_go_of_one(mut page: Page) -> bool {
     let oldest: Option<(u64, u64)> = .None
     for n in 0..page.leaves.len() {
@@ -244,7 +238,6 @@ pub fn Page.let_go_of_one(mut page: Page) -> bool {
     }
     let .Some((at, _)) = oldest else { return false }
     page.rest_leaf(at)
-    page.leaves[at].is_readied = false
     true
 }
 /// Gives back the sheets, models and answers of a page that is not shown.
@@ -286,6 +279,7 @@ priv fn Page.carry(mut page: Page, previous: u64, shown: Shown) {
 }
 /// The pointer and the keyboard have left the widget with its page.
 fn Tile.let_go(mut tile: Tile) {
+    tile.date_from(.None)
     tile.bodies.spare = []
     if move std.mem.replace(mut tile.made, .None) is .Some(own) { tile.made = .Some(own.without_spares()) }
     if tile.is_out() { tile.late.leaves = true; return }
@@ -498,7 +492,6 @@ pub fn Page.send(mut page: Page, mut store: draw.card.Store, card: wgpu.Card, mu
     for id in page.gone { store.remove(id) }
     page.gone.clear()
     if page.is_blank() { return refused }
-    if std.mem.replace(mut page.sends_ready, false) { page.send_ready(mut store, card, mut ring, mut frame, text)? }
     let unheld: Vec<glyph.InkedGlyph> = []
     let known_glyphs = text.glyph_count()
     for tile in page.leaves[page.at].tiles {
@@ -521,7 +514,7 @@ pub fn Page.send(mut page: Page, mut store: draw.card.Store, card: wgpu.Card, mu
         }
         let .Some(id) = tile.sheet else { continue }
         store.place(id, placement)
-        if tile.is_hidden || tile.is_out() { continue }
+        if tile.is_hidden || tile.is_out() && !(tile.stands_empty && tile.on_card.is_past) { continue }
         let sent: Result<(), draw.card.Refused> = .Ok(())
         let has_table = false
         for table in mut tile.bodies.tables { has_table = true; sent = put(mut store, card, mut ring, mut frame, id, mut table.widget.kept.sheet, text)? }
@@ -531,7 +524,7 @@ pub fn Page.send(mut page: Page, mut store: draw.card.Store, card: wgpu.Card, mu
             // It is told as new the next time.
             for table in mut tile.bodies.tables { table.widget.forget() }
             tile.bodies.widget.forget()
-        }
+        } else { tile.on_card = if tile.is_out() { SheetSays { of: tile.says().of, claims_none: true } } else { tile.laid } }
     }
     refused
 }
@@ -546,7 +539,8 @@ fn put(mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut fra
 priv fn undrawn(title: str, why: str) -> str { "The “$title” widget couldn’t be drawn: $why." }
 
 priv fn sheet_step(tile: Tile, cut: draw.Area, behind: draw.card.Behind, mut steps: Vec<draw.card.Step>) {
-    if tile.is_hidden { return }
+    // What the card has of it is from before somebody turned to its page, for another hour, and doesn't say so: it is away to be laid out, or the card has refused the new one.
+    if tile.is_hidden || tile.on_card.is_past { return }
     let .Some(id) = tile.sheet else { return }
     steps.push(.Sheet { id, cut, behind })
 }

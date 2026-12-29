@@ -603,7 +603,7 @@ test "raids that are found stand beside what is still being worked out" {
     let past = HeldPast.new()
     let (before, begun) = (past.raids.version, past.raids.begun)
     past.take_found(.Raids(map.raids.RaidMemory.of_quiet_hours(3, 1_010, 1_010)))
-    assert past.raids.knows(at) && past.raids.version > before && past.raids.begun == begun && !past.marks.knows(at) && past.raids_at(at, .None, true) == .Some(at)
+    assert past.raids.knows(at) && past.raids.version > before && past.raids.begun == begun && !past.marks.knows(at)
     past.take_found(.Nothing)
     assert past.raids.knows(at)
 }
@@ -747,35 +747,22 @@ test "behind a load the hours of the run that goes on are worked out before the 
     }
 }
 
-test "raids of an hour that nobody knows yet are those of the last one that a playing hand had, and none behind a jump" {
-    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
-        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
-        defer writer.close()
-        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
-        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
-        write_quiet_hours(mut writer, run, (1_000, 1_040))?
-        let unpacker = record.file.Unpacker.open()
-        defer unpacker.close()
-        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
-        defer on.close()
-        on.hold_epochs()
-        let at = record.file.RunHour { run: 3, hour: 1_010 }
-        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at, read_from: 1_000 })
-        held.past.raids = map.raids.RaidMemory.of_quiet_hours(3, 1_005, 1_010)
-        let later = record.file.RunHour { hour: 1_030, ..at }
-        assert held.raids_at(at, .None, true) == .Some(at) && held.raids_at(later, .Some(at), false) == .Some(at)
-        assert held.raids_at(later, .Some(at), true) is .None && held.raids_at(later, .None, false) is .None
-        // Somebody has worked out hours that no picture has shown: the newest of them before the shown one stand in for it, never one behind it.
-        held.past.raids.take_in(map.raids.RaidMemory.of_quiet_hours(3, 1_020, 1_025), held.past.raids.begun())
-        held.past.raids.take_in(map.raids.RaidMemory.of_quiet_hours(3, 1_033, 1_035), held.past.raids.begun())
-        assert held.raids_at(later, .Some(at), false) == .Some(record.file.RunHour { hour: 1_025, ..at }) && held.raids_at(record.file.RunHour { hour: 1_015, ..at }, .Some(at), false) == .Some(at)
-        assert held.raids_at(record.file.RunHour { hour: 1_034, ..at }, .Some(at), false) == .Some(record.file.RunHour { hour: 1_034, ..at })
-        // Behind a load the raids of the run before stand in until some of this one are known.
-        let other = record.file.RunHour { run: 4, hour: 1_030 }
-        assert held.raids_at(other, .Some(at), false) == .Some(at)
-        held.past.raids.take_in(map.raids.RaidMemory.of_quiet_hours(4, 1_026, 1_028), held.past.raids.begun())
-        assert held.raids_at(other, .Some(at), false) == .Some(record.file.RunHour { run: 4, hour: 1_028 })
-    }
+test "the hour reported for raids is the one the layer actually finished" {
+    let slot = HourSlot.new(map.hour.History.nothing())
+    assert slot.raids_shown() is .None
+    let scripts = map.layers.run.LayerSlot.of(.Scripts, map.layers.run.LayerOut.of(.Scripts), 0)
+    let at = record.file.RunHour { run: 3, hour: 1_010 }
+    scripts.version = 1
+    scripts.stands = .Some(.At(map.hour.Moment { at, read_from: 1_000 }))
+    scripts.out.scripts[0].raid_icons.waits = true
+    let wave = map.layers.run.Layer.Scripts.wave()
+    slot.layers.waves[wave].push(scripts)
+    assert slot.raids_shown() is .None
+    // Only offers are missing now. The recorded raids belong to the layer's run and hour.
+    slot.layers.waves[wave][0].out.scripts[0].raid_icons.is_known = true
+    assert slot.raids_shown() == .Some(at)
+    slot.layers.waves[wave][0].stands = .Some(.Gap { hour: 1_011 })
+    assert slot.raids_shown() is .None
 }
 
 test "battles are followed to the last hour of a recording that grows, and once more after each save" {
@@ -1607,7 +1594,12 @@ test "live recording: hours that were read while the recorder laid the file anew
             assert held.take(held.read_if(on, step) { _ => true }) is .Some(_) && turns < 100
             turns += 1
         }
-        assert !held.can_follow() && !held.is_stuck()
+        assert !held.can_follow() && !held.is_stuck() && !held.may_read_newer()
+        held.defer_holding()
+        assert held.may_read_newer()
+        let first_only = held.anew(on, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_039 }, read_from: 1_000 }, { _ => true })
+        assert first_only is .Some(quiet) && quiet.is_holding_deferred() && quiet.next() is .None && quiet.ahead == 0
+        held.resume_holding()
         write_busy_hours(mut writer, run, (1_040, 1_064))?
         assert lay_anew(mut writer, "r")?
         // Its next piece lies elsewhere by now. No table is given up for that.
@@ -1918,36 +1910,118 @@ test "a jump through NextHour reads unpacked far near-only columns straight from
         next.make_room(Source { on, held, line })
         // Without a jump, a far hour whose near-only columns are not in memory returns false.
         assert !next.slot.go_ahead(Source { on, held, line }, there, HourAsk { jumps: false, ..ask }, CUTOFFS, [], false)
-        // A moving hand passes through the same hour without starting a file read.
         let shown = moment_in(run, run.first)
         slot.shown = .Some(ShownHour { line: line.id, hour: run.first, viewer: .None })
         let soon = std.perf.now_ns() + 1_000_000_000
         held.tell_at(moment_in(run, run.through - 3).at, shown.at, near, false, false, soon)
         let lane = NextLane.new()
         let source = Source { on, held, line }
-        // At the next cold hour a hand still moving must see progress, even if it has gone on again before the answer.
+        // A hand that goes on through hours which nobody holds sees every one that it asks for, even if it has gone on again before the answer.
         for step in 1..3i32 {
             let at = moment_in(run, run.through - 3 + step)
             held.tell_at(at.at, shown.at, near, false, false, soon + step.to_u64() * 10_000_000)
             assert held.is_passing()
             let plays = Plays { speed: 0.0, position: at.at.hour.to_f64(), is_sought: true }
-            let pull = HourAsk { is_pulled: true, plays: .Some(plays), ..ask }
+            let pull = HourAsk { plays: .Some(plays), ..ask }
             let .Some(job) = lane.asks(slot, source, pull, false, 0) else { assert false; return }
             job.make_room(source)
-            job.is_made = job.slot.go_ahead(source, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.may_pass)
-            assert job.is_made == (step == 2)
-            assert (job.slot.pair.shown.read_from_file() > 0) == job.is_made
+            job.is_made = job.slot.go_ahead(source, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.is_awaited())
+            assert job.is_made
+            // A picture sleeps for this one, so it gets every thread there is; an hour of a play leaves them to the pictures.
+            assert job.is_awaited() && !job.slot.scene_beside(source, pull, job.is_awaited()).is_ahead && job.slot.scene_beside(source, pull, false).is_ahead
+            assert job.slot.pair.shown.read_from_file() > 0
             lane.receive(move job)
+            assert lane.goal(.Some(shown), line.id, slot.rooms, at, plays) == .Come(at)
         }
-        held.tell_at(there.at, shown.at, near, false, false, soon + 30_000_000)
-        let hand = Plays { speed: 0.0, position: there.at.hour.to_f64(), is_sought: true }
-        assert held.is_passing() && lane.goal(.Some(shown), line.id, slot.rooms, there, hand) == .Come(moment_in(run, run.through - 1))
         held.stop_passing()
         // Behind a jump, NextHour reads the missing near-only columns from the file on the first try instead of spinning.
         assert next.slot.go_ahead(Source { on, held, line }, there, ask, CUTOFFS, [], false)
         assert next.slot.pair.shown.moment() == .Some(there) && next.slot.pair.shown.has(next.slot.every) && next.slot.pair.shown.read_from_file() > 0
         let cells: u64 = 0
         assert next.slot.pair.shown.differences(held.history, on, next.slot.every, mut cells).is_empty() && cells > 0
+    }
+}
+
+test "a play that begins behind a jump into hours that nobody was near goes on at once, and what fills the memory comes before all else" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        write_far_and_near_recording("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, near, parts) = (shown_options("default"), at_height(100.0f32), map.world.Parts.nothing())
+        let usual = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
+        let (held, first) = Held.at_first_with(on, options, at_height(1800.0f32), CUTOFFS, usual, moment_in(run, run.first))
+        held.holds_around = .Some(200)
+        let _ = held_whole(mut held, on)
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let slot = HourSlot.new(held.history)
+        slot.begin_with(first, held.history)
+        // The jump has opened its own hour, 3,000 hours further on, and time plays from there: a beat of 10 ms.
+        let hand = run.first + 3_000
+        slot.shown = .Some(ShownHour { line: line.id, hour: hand, viewer: .None })
+        let ask = HourAsk { options, camera: near, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
+        slot.choose_under(held, ask, CUTOFFS, false)
+        go_to(mut slot.pair, Source { on, held, line }, hand, .Ok(moment_in(run, hand)), slot.every)?
+        let (lane, came, position) = (NextLane.new(), 0u64, hand.to_f64())
+        for picture in 0..20u64 {
+            let source = Source { on, held, line }
+            let plays = Plays { speed: 100.0, position: position + picture.to_f64() }
+            let playing = HourAsk { plays: .Some(plays), ..ask }
+            lane.follow(plays)
+            lane.reads_from = 0
+            let job = lane.asks(slot, source, playing, false, 0)
+            if move job is .Some(next) {
+                assert next.fills
+                next.make_room(source)
+                next.is_made = next.slot.go_ahead(source, next.at, HourAsk { fills: next.fills, ..playing }, CUTOFFS, next.without, next.lacks_own, next.is_awaited())
+                next.is_read = next.slot.was_read
+                assert next.is_made && next.is_read
+                let cells: u64 = 0
+                assert next.slot.pair.shown.moment() == .Some(next.at) && next.slot.pair.shown.differences(held.history, on, next.slot.every, mut cells).is_empty() && cells > 0
+                came += 1
+                lane.receive(move next)
+                lane.lay_back()
+            }
+        }
+        assert came >= 10 && lane.lacks
+        // The picture says that its hours are missing. What the hours before tell of them would come first otherwise, and take the threads.
+        let there = moment_in(run, hand + 20).at
+        held.tell(there, there, near, true, false)
+        let ask_past = PastAsk { countries: [], at: .Some(there), moves: .Plays, speed: 100.0 }
+        assert held.lacks_first(on, [ask_past]) == .Some(0)
+        for owes in [true, false] { assert held.due(on, [ask_past], owes) == .Some(HeldDue.Step(.Columns)) && held.due_now(on, [ask_past], false, owes) == .Some(HeldDue.Step(.Columns)) }
+        held.tell(there, there, near, false, false)
+        assert held.due_now(on, [ask_past], false) == .Some(HeldDue.Past(0))
+    }
+}
+
+test "a picture that lacks its hour between two steps doesn't end the one that comes" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        write_far_and_near_recording("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let near = at_height(100.0f32)
+        let (held, _) = Held.at_first(on, shown_options("default"), near, CUTOFFS, moment_in(run, run.first))
+        for _ in 0..3u64 { if held.next() is .Some(step) { let _ = held.take(held.read(on, step)) } }
+        // A play: hour behind hour, each a beat behind the one before.
+        let now = std.perf.now_ns() + 1_000_000_000
+        held.tell_at(moment_in(run, run.first + 300).at, moment_in(run, run.first).at, near, true, false, now)
+        // The jump itself has ended what was at hand, and that was taken in.
+        held.is_missed.store(false, .Release)
+        for step in 1..5i32 { held.tell_at(moment_in(run, run.first + 300 + step).at, moment_in(run, run.first).at, near, true, false, now + step.to_u64() * 10_000_000) }
+        assert held.stride.load(.Acquire) > 0 && !held.is_missed.load(.Acquire)
+        // One that is at work, for longer than it was to take, ends.
+        held.begun_at.store(now, .Release)
+        held.tell_at(moment_in(run, run.first + 306).at, moment_in(run, run.first).at, near, true, false, now + 90_000_000)
+        assert held.is_missed.load(.Acquire)
     }
 }
 
@@ -2100,5 +2174,36 @@ test "a 40-picture drag that stops with a lent state shelf finishes battle marks
         assert !news.is_left_out() && held.take(news) is .Some(_) && held.past.marks.knows(there(stop_hour))
         // StateShelf was lent but never asked to build a whole-hour state (makes: false), keeping cancellation sub-millisecond.
         assert !shelf.has(on, there(stop_hour))
+    }
+}
+
+test "deferred holding serves shown-hour past work without starting steps or future lookahead until resumed" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.PoolTasks, sys.process.Native } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_040))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: there(1_010), read_from: 1_000 })
+        let none: Vec<u32> = []
+        let ask = PastAsk { countries: none, at: .Some(there(1_010)), moves: .Rests, speed: 24.0 }
+        assert held.next() == .Some(.Ahead) && held.awaits_columns() && held.awaits_runs()
+        held.defer_holding()
+        assert held.is_holding_deferred() && held.next() is .None && !held.awaits_columns() && !held.awaits_runs()
+        assert held.due(on, [ask], true) == .Some(HeldDue.Past(0))
+        assert held.due_now(on, [ask], true, true) == .Some(HeldDue.Past(0))
+        let news = held.read_past(on, ask, std.perf.now_ns() + 250_000_000)
+        assert held.take(news) is .Some(_) && held.past.marks.knows(there(1_010))
+        // Once the shown hour is complete, deferred holding does not scan future hours ahead.
+        assert !held.lacks_past(on, ask) && held.due(on, [ask], false) is .None && held.due_now(on, [ask], false, false) is .None
+        held.resume_holding()
+        assert !held.is_holding_deferred() && held.next() == .Some(.Ahead) && held.awaits_columns() && held.lacks_past(on, ask)
+        held.defer_holding()
+        assert held.is_holding_deferred() && held.next() is .None && !held.lacks_past(on, ask)
     }
 }

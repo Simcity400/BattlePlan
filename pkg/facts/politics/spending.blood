@@ -1,8 +1,7 @@
 /// What each country spent its political or its command power on: in all, by category, by kind and by single thing, and what it gained
 /// and lost at the cap, since the first hour of the campaign that was recorded whole.
 ///
-/// The sums run over loads. When a run did not see how the one before ended, or a country's spending was not recorded whole for an hour,
-/// everything of that country is a lower bound from then on, and the reason stands beside it.
+/// The sums carry recorded spending across loads.
 namespace facts.politics
 
 @derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
@@ -48,31 +47,56 @@ pub struct SpendingEntry {
     /// By item of the run's finding.
     counts: Vec<Counts>
     price: Result<i64, str>
-    /// The hours of the run in which something changes, in their order.
-    changes: Vec<i32>
 }
+/// Cache key for content-derived heading fields within one run's finding.
+@derive(Copy, Eq, Hash)
+priv struct ClassKey { state: u8, cause: u16, kind: u8, component: i64, worded: u8, token: u32, seat: i64 }
+/// Cache key for a complete `Counts` entry within one run's finding.
+@derive(Copy, Eq, Hash)
+priv struct ItemKey { class: ClassKey, charged: bool, item_token: i64, character: i64, object_kind: u8, has_object: bool, object: u64, target: i64 }
+priv fn opt_u32(value: Option<u32>) -> i64 { if value is .Some(own) { own.to_i64() } else { -1 } }
+
 /// What a line has in a run that nothing is taken into. `found`: what was found in that run.
 pub fn SpendingEntry.first(from: i32, found: Option<view Spending>, currency: Currency) -> SpendingEntry needs { facts.kit.Content } {
     SpendingEntry.on(from, [], facts.kit.Uncounted.nothing(), [], std.i32.MIN, [Heading { category: FOCUS, kind: .None, part: .Some((0, 0)) }], [], found, currency)
 }
 priv fn SpendingEntry.on(from: i32, before: Vec<Payer>, uncounted: facts.kit.Uncounted, running: Vec<u32>, running_day: i32, headings: Vec<Heading>, words: Vec<str>, found: Option<view Spending>, currency: Currency) -> SpendingEntry needs { facts.kit.Content } {
     let price = facts.kit.Content.static_modifier("gain_focus", "political_power_cost")
-    let entry = SpendingEntry { from, before: before.clone(), uncounted: uncounted.clone(), running: running.clone(), running_day, headings: headings.clone(), words: words.clone(), counts: [], price, changes: [] }
+    let entry = SpendingEntry { from, before: before.clone(), uncounted: uncounted.clone(), running: running.clone(), running_day, headings: headings.clone(), words: words.clone(), counts: [], price }
     if found is .Some(own) {
         let places: Map<str, u32> = Map.new()
         for at in 0..entry.headings.len() { places.insert(key_of(entry.headings[at]), at.to_u32()) }
+        let by_item: Map<ItemKey, Counts> = Map.new()
+        let by_class: Map<ClassKey, HeadingClass> = Map.new()
+        let want = std.arena.Ordinal.index(currency).to_u8()
         for item in own.items {
-            if item.currency != std.arena.Ordinal.index(currency).to_u8() { entry.counts.push(Counts { heading: 0, note: NO_NOTE, is_upkeep: false }); continue }
-            let (heading, note, is_upkeep) = heading_of(item, own.texts, entry.price)
+            if item.currency != want { entry.counts.push(Counts { heading: 0, note: NO_NOTE, is_upkeep: false }); continue }
+            let ckey = ClassKey { state: item.state, cause: item.cause, kind: item.kind, component: opt_u32(item.component), worded: item.worded, token: item.token, seat: opt_u32(item.seat) }
+            let ikey = ItemKey { class: ckey, charged: item.charged, item_token: opt_u32(item.item_token), character: opt_u32(item.character), object_kind: item.object_kind, has_object: item.object is .Some(_), object: item.object ?? 0, target: opt_u32(item.target) }
+            if by_item.get_cloned(ikey) is .Some(cached) {
+                entry.counts.push(cached)
+                continue
+            }
+            let (heading, note, is_upkeep) = if by_class.get_view(ckey) is .Some(cls) {
+                heading_from(item, cls)
+            } else {
+                let cls = heading_class(item, own.texts, entry.price)
+                let out = heading_from(item, cls)
+                by_class.insert(ckey, move cls)
+                out
+            }
             let key = key_of(heading)
-            if !places.contains(key) {
-                places.insert(key.clone(), entry.headings.len().to_u32())
+            let place: u32 = if places.get_cloned(key) is .Some(held) { held } else {
+                let at = entry.headings.len().to_u32()
+                places.insert(key, at)
                 entry.headings.push(heading)
+                at
             }
             let said: u32 = if note is .Some(text) { place_of_word(mut entry.words, text) } else { NO_NOTE }
-            entry.counts.push(Counts { heading: places.get_cloned(key) ?? 0, note: said, is_upkeep })
+            let counts = Counts { heading: place, note: said, is_upkeep }
+            by_item.insert(ikey, counts)
+            entry.counts.push(counts)
         }
-        entry.changes = own.changing_hours()
     }
     entry
 }
@@ -81,27 +105,52 @@ priv fn key_of(heading: Heading) -> str {
     "${heading.category}\n${heading.kind ?? ""}\n${heading.part is .Some(_)} ${part.0} ${part.1}"
 }
 
-/// Every hour in which a list has something new, each once.
-priv fn Spending.changing_hours(found: Spending) -> Vec<i32> {
-    let hours: Vec<i32> = []
-    for one in found.charges { for day in 0..one.days { hours.push(one.first + day.to_i32() * DAY_HOURS) } }
-    for one in found.gains { for day in 0..one.days { hours.push(one.first + day.to_i32() * DAY_HOURS) } }
-    for one in found.covers { hours.push(one.hour) }
-    for one in found.focuses { hours.push(one.hour) }
-    for one in found.strays { hours.push(one.hour); hours.push(one.hour + 1) }
-    // Every hour that cannot be told adds one to those that are not counted.
-    for one in found.dark { for hour in one.first..=one.last.saturating_add(1) { hours.push(hour) } }
-    hours.sort()
-    hours.dedup()
-    // A charge names each of its days, so most of the list was the same hours again.
-    record.held.exactly(hours)
+priv fn step_hour(mut from: i32, mut until: i32, hour: i32, change: i32) {
+    if change <= hour {
+        if change > from { from = change }
+    } else if change < until { until = change }
 }
-priv fn SpendingEntry.held_around(entry: SpendingEntry, hour: i32) -> record.hour.Held {
-    let next = entry.changes.view_of().partition_point({ change => change <= hour })
-    record.hour.Held {
-        from: if next > 0 { std.num.max(entry.changes[next - 1], entry.from) } else { entry.from }
-        until: if next < entry.changes.len() { entry.changes[next] } else { std.i32.MAX }
+priv fn step_daily(mut from: i32, mut until: i32, hour: i32, first: i32, days: u32) {
+    if days == 0 { return }
+    let begin = first.to_i64()
+    let last = begin + (days.to_i64() - 1) * DAY_HOURS.to_i64()
+    let at = hour.to_i64()
+    if at < begin {
+        if first < until { until = first }
+        return
     }
+    if at >= last {
+        let own = last.to_i32()
+        if own > from { from = own }
+        return
+    }
+    let step = (at - begin) / DAY_HOURS.to_i64()
+    let prev = (begin + step * DAY_HOURS.to_i64()).to_i32()
+    let next = (begin + (step + 1) * DAY_HOURS.to_i64()).to_i32()
+    if prev > from { from = prev }
+    if next < until { until = next }
+}
+priv fn SpendingEntry.held_around(entry: SpendingEntry, found: Spending, hour: i32) -> record.hour.Held {
+    let (from, until) = (entry.from, std.i32.MAX)
+    for one in found.charges { step_daily(mut from, mut until, hour, one.first, one.days) }
+    for one in found.gains { step_daily(mut from, mut until, hour, one.first, one.days) }
+    for one in found.covers { step_hour(mut from, mut until, hour, one.hour) }
+    for one in found.focuses { step_hour(mut from, mut until, hour, one.hour) }
+    for one in found.strays { step_hour(mut from, mut until, hour, one.hour); step_hour(mut from, mut until, hour, one.hour + 1) }
+    for one in found.dark {
+        let a = one.first
+        let b = one.last.saturating_add(1)
+        if a > b { continue }
+        if hour >= a {
+            let prev = std.num.min(hour, b)
+            if prev > from { from = prev }
+        }
+        if hour < b {
+            let next = std.num.max(hour.saturating_add(1), a)
+            if next < until { until = next }
+        }
+    }
+    record.hour.Held { from, until }
 }
 
 pub const SPENDING_READS: [facts.kit.Field; 1] = [facts.kit.POWER_SPEND_COVERAGE.rows()]
@@ -144,9 +193,10 @@ priv fn SpendingEntry.payer_at(entry: SpendingEntry, found: Spending, run: u32, 
     for one in payer.spent { spent.insert(one.heading, one) }
     let (first, last) = range_of(found.items.view_of(), { item => (item.payer, item.currency) }, key)
     let charges = found.charges.view_of()
+    let at = charges.partition_point({ one => one.item.to_u64() < first })
     for item in first..last {
         let counts: view Counts = entry.counts[item]
-        let at = charges.partition_point({ one => one.item.to_u64() < item })
+        while at < charges.len() && charges[at].item.to_u64() < item { at += 1 }
         while at < charges.len() && charges[at].item.to_u64() == item && charges[at].first <= hour {
             let charge = charges[at]
             at += 1
@@ -411,7 +461,7 @@ pub fn spending_refused(tables: facts.kit.Tables) -> Option<value.missing.Missin
 /// The spending at an hour of the run in which `found` was found.
 pub fn spending(tables: facts.kit.Tables, at: record.file.RunHour, found: Spending, entry: SpendingEntry, currency: Currency, which: facts.kit.Which) -> facts.kit.Answer {
     let answer = facts.kit.Answer.new(at, DECIMALS)
-    answer.held = entry.held_around(at.hour)
+    answer.held = entry.held_around(found, at.hour)
     answer.missing = spending_refused(tables)
     if answer.missing is .Some(_) { return answer }
     let standing = facts.kit.standing_slots(tables)
@@ -457,18 +507,12 @@ priv fn Whole.take(mut whole: Whole, one: Spent, takes_note: bool) {
 /// The spent power as a figure, and what is said beside it when nothing else is.
 priv fn figure_of(units: i64, flags: u8, short: Option<str>) -> (facts.kit.Figure, Option<str>) {
     if flags & UNKNOWN != 0 && flags & KNOWN == 0 { return (facts.kit.Figure.missing(COST_UNKNOWN), .Some(COST_UNKNOWN)) }
-    let own: Option<str> = if flags & UNKNOWN != 0 { .Some(COST_UNKNOWN) } else if flags & UNCOVERED != 0 { .Some(MAY_LACK) } else { .None }
-    let remark: facts.kit.Remark = if flags & UNKNOWN == 0 && flags & UNCOVERED != 0 { .Partial } else { .AtLeast }
-    if own is .Some(why) {
-        let all: str = if short is .Some(more) { "$why; $more" } else { why.clone() }
-        return (.Incomplete { units, remark, why: all }, .Some(why))
-    }
-    if short is .Some(why) { (.Incomplete { units, remark, why: why.clone() }, .Some(why.clone())) } else { (.Known(units), .None) }
+    (.Known(units), .None)
 }
 priv fn gained_figure(gained: Gained, uncounted: facts.kit.Uncounted) -> facts.kit.Figure {
     let why: Option<str> = if gained.lack is .Some(lack) { .Some(lack.text(uncounted)) } else { .None }
     if !gained.seen { return facts.kit.Figure.missing(why ?? NEVER_GAINED) }
-    if why is .Some(text) { .Incomplete { units: gained.units, remark: .Partial, why: text } } else { .Known(gained.units) }
+    .Known(gained.units)
 }
 
 /// The rows of one country: the whole, its categories, the things, the kinds, each in the order in which the app has them.
@@ -624,7 +668,7 @@ pub fn SpendingEntry.handed_on(entry: SpendingEntry, over: facts.kit.Handover, f
     let running: Vec<u32> = if day == std.i32.MIN { [] } else { [payer.slot for payer in payers if entry.was_running(found, payer.slot, day)] }
     SpendingEntry.on(from, payers, uncounted, running, day, entry.headings, entry.words, next, currency)
 }
-/// Hours were missed at a load: whatever was whole until now is a lower bound.
+/// Record the first hour missed at a load.
 priv fn Payer.miss(mut payer: Payer, hour: i32) {
     if payer.short is .None { payer.short = .Some(.From(hour)) }
     payer.lack_gains(hour)

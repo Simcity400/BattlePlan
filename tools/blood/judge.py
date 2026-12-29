@@ -82,6 +82,7 @@ def used(path, look):
     found = {name: blood.sha256(source) if source.is_file() else None for name, source in sources.items()}
     if look:
         kept = path.with_name(f"{path.stem}.kept.json")
+        found["kept/pictures.toml"] = tree(e2e.DECISIONS)
         found[e2e.MAP_REPORT.name] = tree(e2e.MAP_REPORT)
         found["kept"] = read(kept).get("looks", {}).get(look) if kept.is_file() else None
         found["pictures"] = tree(inputs.home() / "pictures" / inputs.named()["pictures"]["kept"] / path.parent.name / path.stem / look)
@@ -241,9 +242,9 @@ def judge_picture(program, path, name, look, out, result, seconds, sown=None):
     def progress(count):
         result["passed"] = count
 
-    options = argparse.Namespace(confirm=False, marks=False, program="blood")
+    options = argparse.Namespace(confirm=False, marks=False, program="blood" if asks.OURS_DECIDES else "rust")
     e2e.SOWN = sown
-    e2e.against(script, program, None, look, target, out, options, was, progress=progress, seconds=seconds, say=lambda line: None)
+    e2e.against(script, program, None, look, target, out, options, was, case=name, progress=progress, seconds=seconds, say=lambda line: None)
 
 
 def collection_info():

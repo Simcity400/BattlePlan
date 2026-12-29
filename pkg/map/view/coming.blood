@@ -23,8 +23,9 @@ struct Coming {
 fn View.awaits_options(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn) -> bool needs { SlotWork } {
     let is_other = view_.shown is .Some(_) && view_.on_screen.len() == 1 && view_.on_screen[0] != asked.options
     let moment = try map.hour.Moment.of(source.line, asked.hour)
+    let served = view_.asks_held && !source.held.is_holding_deferred()
     // In a gap no layer has anything to show, whatever is switched on.
-    if !is_other || moment is .Err(_) || asked.pace is .Film { .. } || (!view_.asks_held && !source.held.awaits_columns()) {
+    if !is_other || moment is .Err(_) || asked.pace is .Film { .. } || (!served && !source.held.awaits_columns()) {
         view_.coming.clear()
         return false
     }
@@ -42,7 +43,7 @@ fn View.awaits_options(mut view_: View, given: MapGiven, source: Source, asked: 
         for own in move gone { view_.slot.take_coming(source.held.history, move own) }
         return false
     }
-    if view_.asks_held { source.held.tell_options(asked.options) }
+    if served { source.held.tell_options(asked.options) }
     true
 }
 

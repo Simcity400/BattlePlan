@@ -35,7 +35,6 @@ priv fn put_party(on: views.shared.Ground, answer: facts.kit.Answer, row: u64, s
                 let who = on.world.who(whole_of(slot).to_u32())
                 party.push(widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() })
             }
-            .Part { reason, .. } => party.push(widget.table.Who { name: value.not_recorded(reason) })
             .Absent { gap, reason } => party.push(widget.table.Who { name: .Absent { gap, reason: reason.clone() } })
         }
     }
@@ -158,6 +157,9 @@ fn raid_log(options: views.shared.Options, on: views.shared.Ground, mut work: vi
     let state = table.statuses("status", "Status")
     let raid = table.words("raid", "Raid")
     let preparation = table.words("preparation", "Preparation")
+    let risk = table.words("risk", "Risk")
+    let automatic = table.words("auto-launch", "Automatic launch")
+    let threshold = table.words("launch-threshold", "Launch threshold")
     table.spec.title = .Some("Raid log")
     for place in 0..rows.len() {
         let row = rows[place].first.to_u64()
@@ -170,6 +172,9 @@ fn raid_log(options: views.shared.Options, on: views.shared.Ground, mut work: vi
         line.put(state, raid_status(own, views.shared.text_at(names, facts.intelligence.RAID_STATUS, place, NOT_TEXT)))
         line.put(where_it_is, widget.table.Words { text: views.shared.text_at(names, facts.intelligence.RAID_PLACE, place, NOT_TEXT) })
         line.put(preparation, widget.table.Words { text: raid_preparation(answer.figure(facts.intelligence.RAID_PREPARATION, row), own is .Prepared) })
+        line.put(risk, widget.table.Words { text: raid_choice(answer.figure(facts.intelligence.RAID_RISK, row), ["Low", "Medium", "High"]) })
+        line.put(automatic, widget.table.Words { text: raid_choice(answer.figure(facts.intelligence.RAID_AUTO, row), ["Off", "On"]) })
+        line.put(threshold, widget.table.Words { text: raid_choice(answer.figure(facts.intelligence.RAID_THRESHOLD, row), ["Very low", "Low", "Medium", "High", "Very high"]) })
         if own is .Unseen { line.info.tips.push(day_line("No longer seen", when)) }
         table.push(move line)
     }
@@ -188,6 +193,15 @@ priv fn raid_status(state: facts.intelligence.RaidState, word: value.Value<value
     widget.table.Status { word: word.clone(), mark, tone }
 }
 /// How long a raid has been preparing: in days from one day on.
+fn raid_choice(number: value.Value<value.number.Fixed>, names: [str]) -> value.Value<value.Text> {
+    if number is .Absent { gap, reason } { return .Absent { gap, reason: reason.clone() } }
+    if number.figure() is .Some(own) {
+        let at = whole_of(own)
+        if at >= 0 && at.to_u64() < names.len() { return fixed_words(names[at.to_u64()]) }
+    }
+    value.not_recorded(value.Reason.of("Unknown raid setting"))
+}
+
 fn raid_preparation(hours: value.Value<value.number.Fixed>, is_ready: bool) -> value.Value<value.Text> {
     if hours is .Absent { gap, reason } { return .Absent { gap, reason: reason.clone() } }
     let count = if hours.figure() is .Some(own) { whole_of(own) } else { 0 }

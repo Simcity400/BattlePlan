@@ -260,6 +260,27 @@ test "what was paid in a reading that was not whole is not told as a price" {
     assert price(true) == (0u8, 2_500_000i64, "") && price(false) == (2u8, 0i64, "Political power cost was not recorded")
 }
 
+/// The caller repeats the read. A copy inside take_gains is just as costly
+/// as one next to the call. The earlier hour belongs to another payment.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn past_gains(mut sweep: SpendingSweep, past: facts.sweep.Past) {
+    for _ in 0..3 { sweep.take_gains(past) }
+}
+
+test "repeated reads borrow the gain rows across calls" {
+    let sweep = SpendingSweep.new()
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let earlier = (START - 1).to_u64()
+    let payer = facts.kit.key((5u64 << 8) | (earlier >> 24), (earlier & 0xff_ffff) << 40)
+    let gains = filled(facts.kit.POWER_SPEND_GAINS, reads, [(payer, [(GAINED, count(100)), (GAIN_DAYS, count(1))])])
+    let tables = facts.kit.standing(START, reads, [two_holders(true), gains]).held.clone()
+    let past = facts.sweep.Past.starting_for(sweep, tables)
+    past.becomes(START, START, tables)
+    assert past.moves(facts.kit.POWER_SPEND_GAINS).touched == [0u32]
+    past_gains(mut sweep, past)
+    assert sweep.found().gains.is_empty()
+}
+
 /// The flags of a payment, as the recorder's log has it.
 priv fn paid(unknown: i64, uncovered: i64) -> u8 {
     let sweep = SpendingSweep.new()
@@ -279,8 +300,8 @@ priv fn paid(unknown: i64, uncovered: i64) -> u8 {
 test "a sum says that payments may be missing, or that some of its costs were not recorded" {
     assert paid(0, 0) == KNOWN && paid(0, 1) == KNOWN | UNCOVERED && paid(1, 0) == KNOWN | UNKNOWN
     assert figure_of(100, KNOWN, .None).0 is .Known(whole) && whole == 100
-    assert figure_of(100, KNOWN | UNCOVERED, .None).0 is .Incomplete { units, remark, why } && units == 100 && remark == .Partial && why == MAY_LACK
-    assert figure_of(100, KNOWN | UNKNOWN | UNCOVERED, .None).0 is .Incomplete { units: least, remark: how, why: words } && least == 100 && how == .AtLeast && words == COST_UNKNOWN
+    assert figure_of(100, KNOWN | UNCOVERED, .None).0 is .Known(100)
+    assert figure_of(100, KNOWN | UNKNOWN | UNCOVERED, .None).0 is .Known(100)
 }
 
 test "a focus refund after a rate change cannot silently increase spending and gains" {

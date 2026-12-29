@@ -55,7 +55,7 @@ pub fn Model.is_idle(model: Model, column: u64) -> bool {
 /// Two flags without a name or picture look alike even when the recording gives different reasons for the missing names.
 priv fn Cell.is_blank_flag(cell: Cell) -> bool {
     let .Flags(list) = cell else { return false }
-    if list.items.len() != 1 || list.partial is .Some(_) { return false }
+    if list.items.len() != 1 { return false }
     let who = list.items[0]
     who.name is .Absent { gap: .NotRecorded, .. } && who.art is .None && who.note is .None && who.sub is .None && who.paint is .None
 }

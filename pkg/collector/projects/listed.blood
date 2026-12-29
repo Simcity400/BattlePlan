@@ -85,6 +85,8 @@ fn tell_kept<T, R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut held
     held.vouch([changes])
     told
 }
+/// The same for whoever has asked before that the table stands (`Rows.stands`) and that `changes` is what it was: nobody needs to make a row or put them together.
+fn carried<R>(mut held: collector.projection.Rows<R>, changes: u64, table: record.tables.Table, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<R> { if held.carried(stretch.at(table, at.hour), [changes]) is .Some(on) { .Same { on } } else { .Unavailable("nothing stands that ${table.name()} could be told behind") } }
 /// Whether the countries are others than in the hour before. The pieces of this unit's pictures are read with what the capture knows of them (`engine.memory.Known`), so that not each reads and checks them again, and that stands in no log. So all pieces rest on it, and are forgotten when this says yes. Once an
 /// hour, before the first piece. Where the capture knows nobody, the readers look for themselves, and then it is in their logs.
 fn is_other(mut roster: collector.economy.Roster, game: u64) -> bool needs { engine.memory.Known } {

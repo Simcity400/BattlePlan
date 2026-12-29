@@ -40,9 +40,9 @@ pub fn HourColumns.finish_by_state(mut out: HourColumns, on: record.file.Recordi
 priv const COLUMNS_ON_ONE_THREAD: u64 = 128
 
 /// The hour that was begun out of the memory: on this thread where it lies open, and on all where its eras have to be opened first.
-priv fn History.at_once(history: History, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn History.at_once(history: History, chosen: Chosen, shares: bool, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
     let is_open = if out.moment() is .Some(moment) { history.lies_open(moment.at) } else { true }
-    if is_open || chosen.columns.len() <= COLUMNS_ON_ONE_THREAD { history.at(chosen, mut out) } else { history.at_beside(chosen, mut out) }
+    if is_open && !shares || chosen.columns.len() <= COLUMNS_ON_ONE_THREAD { history.at(chosen, mut out) } else { history.at_beside(chosen, mut out) }
 }
 
 /// The values of the hour that is shown and room for the next one.
@@ -76,18 +76,18 @@ pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near
 }
 
 /// The same out of the memory alone, for a picture that must not wait for the file. Answers whether it went: it stays where it is as long as the memory lacks one of the chosen columns at that hour
-/// that is still to come (`HourColumns.has_what_comes`). Of the hour that is shown it reads what the memory has got since, and what is lacking is left (`HourColumns.has`).
-pub fn Pair.go_held(mut pair: Pair, on: record.file.Recording, history: History, moment: Moment, chosen: Chosen) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+/// that is still to come (`HourColumns.has_what_comes`). `shares`: whoever draws waits for it, so all threads read, also what lies open. Of the hour that is shown it reads what the memory has got since, and what is lacking is left (`HourColumns.has`).
+pub fn Pair.go_held(mut pair: Pair, on: record.file.Recording, history: History, moment: Moment, chosen: Chosen, shares: bool = false) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     if pair.shown.moment() == .Some(moment) {
         if !pair.shown.has_all(history, chosen) {
-            history.at_once(chosen, mut pair.shown)
+            history.at_once(chosen, shares, mut pair.shown)
             pair.shown.take_held_logs(on, history, chosen)
         }
         return true
     }
     pair.spare.learn(pair.shown, moment.at.run)
     pair.spare.begin(moment)
-    history.at_once(chosen, mut pair.spare)
+    history.at_once(chosen, shares, mut pair.spare)
     pair.spare.take_held_logs(on, history, chosen)
     if !pair.spare.has_what_comes(on, history, chosen) { return false }
     pair.swap()

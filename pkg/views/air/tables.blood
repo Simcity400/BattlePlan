@@ -95,7 +95,7 @@ fn aircraft_list(planes: [value.Value<value.Text>]) -> value.Value<value.Text> {
     if kinds.len() > AIRCRAFT_LISTED { said.push(widget.core.more_label(kinds.len() - AIRCRAFT_LISTED)) }
     let listed = value.Text.of(std.text.join(said, " \u{b7} ")) catch { value.Blank {} => return value.not_recorded(value.Reason.of(NO_ACE)) }
     let why: Option<value.Reason> = if missing is .Some(_) { missing } else { in_part }
-    if why is .Some(reason) { .Part { value: listed, reason: reason.clone(), bound: .Partial } } else { .Known(listed) }
+    .Known(listed)
 }
 
 priv const NO_REGION_READ: str = "Not recorded for this region at this hour"

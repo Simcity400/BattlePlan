@@ -87,6 +87,7 @@ linear struct Painter {
     priv whole: draw.marks.Rect
     priv styled: Styled
     page: dash.page.Page
+    drawn: Set<u32> = Set.new()
     priv pictured: dash.page.Pictured
     /// None or one: who was who, for the names and flags of the headers.
     priv countries: Vec<dash.countries.Countries>
@@ -292,7 +293,7 @@ priv fn Painter.read_page(mut painter: Painter, given: PaintGiven, hour: i32, po
     if turned is .Rewritten { return .Refused(REWRITTEN) }
     let waiting = painter.page.waiting()
     if !waiting.is_empty() { return .Waits("the figures of ${painter.titles(waiting)}") }
-    let failed = painter.page.failed()
+    let failed = painter.page.failed(mut painter.drawn)
     if !failed.is_empty() { return .Refused(std.text.join(failed, "; ")) }
     let pictures = painter.page.waiting_for_art()
     if !pictures.is_empty() { return .Lacks("the pictures of ${painter.titles(pictures)}") }

@@ -356,7 +356,7 @@ priv fn compare(page: facts.kit.Page, seen: facts.kit.Names, right: facts.kit.Na
 }
 priv fn is_untold(text: Option<value.Value<value.Text>>) -> bool {
     match text {
-        .Some(.Absent { reason, .. }) | .Some(.Part { reason, .. }) => facts.rules.is_not_yet(reason.text())
+        .Some(.Absent { reason, .. }) => facts.rules.is_not_yet(reason.text())
         _ => false
     }
 }

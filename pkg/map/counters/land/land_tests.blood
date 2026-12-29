@@ -769,3 +769,20 @@ test "the number of an element leads back to it" {
     }
     assert spot_of(interface, LAND_WINDOW, 99) is .None && spot_of(interface, "nothing", 0) is .None
 }
+
+test "kept HQ portraits round-trip identically" {
+    let aliases: Map<str, Vec<u32>> = Map.new()
+    aliases.insert("gfx/leaders/ger/portrait.dds", [0u32])
+    let refused: std.BTreeSet<str> = std.BTreeSet.new()
+    let _ = refused.insert("GFX_bad")
+    let ground = PortraitsGround {
+        tokens: [PictureRef { path: "gfx/leaders/GER/portrait.dds", frames: 1, name: b"GFX_portrait".to_vec() }]
+        aliases, refused, notes: ["HQ portraits: 1 character tokens"]
+    }
+    let bytes = content.kept.kept_bytes(ground)
+    let back: PortraitsGround = content.kept.kept_value(bytes)?
+    assert back == ground
+    let notes: Vec<str> = []
+    let portraits = Portraits.from_ground(move back, mut notes)
+    assert portraits.tokens.len() == 1 && portraits.aliases.get_cloned("gfx/leaders/ger/portrait.dds") == .Some([0u32]) && portraits.refused.contains("GFX_bad") && notes == ["HQ portraits: 1 character tokens"]
+}

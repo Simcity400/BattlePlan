@@ -6,7 +6,6 @@ priv const PART_UNRECORDED: str = "Not recorded at some of these hours."
 priv const PART_ABSENT: str = "Absent at some of these hours."
 priv const NONE_RECORDED: str = "Not recorded at any of these hours."
 priv const NONE_HELD: str = "Absent at all of these hours."
-priv const PART_PARTIAL: str = "Some readings in these hours are partial."
 priv const PLOTTED: str = "The chart holds only the plotted position of these hours, not their recorded values."
 priv const PARTLY_ABSENT: str = "Absent where recorded; not recorded at some of these hours."
 priv const PARTLY_MISSING: str = "Listed without a recorded value at some of these hours; not recorded at some of these hours."
@@ -34,7 +33,6 @@ priv fn held_text(c: TimeChart, sum: value.series.Summary, exact: Option<(value.
         let words: Vec<str> = []
         if partly || is_missing { words.push(PART_UNRECORDED.clone()) }
         if !partly && is_absent { words.push(PART_ABSENT.clone()) }
-        if sum.is_partial() { words.push(PART_PARTIAL.clone()) }
         if exact is .None { words.push(PLOTTED.clone()) }
         if !words.is_empty() { value.missing.met_here(std.text.join(words, " "), .None, .None) }
         let range = a_range(low.exact, high.exact)

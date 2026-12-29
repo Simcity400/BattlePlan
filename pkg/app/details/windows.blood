@@ -48,6 +48,8 @@ pub linear struct DetailWindows {
     pins: Vec<Pinning>
     tickets: u64
     scale: f32
+    /// Whether whoever works beside the frames can have a hand on the card (`lend_card`). Without one no host is asked for.
+    has_card: bool = true
     within: draw.marks.Rect
     is_shown: bool
     is_reduced: bool
@@ -166,7 +168,7 @@ fn DetailWindows.find(windows: DetailWindows, id: settings.details.DetailId) -> 
     .None
 }
 /// The window that waits for the work with this ticket.
-priv fn DetailWindows.waits_for(windows: DetailWindows, ticket: u64) -> Option<u64> {
+fn DetailWindows.waits_for(windows: DetailWindows, ticket: u64) -> Option<u64> {
     for at in 0..windows.open.len() { if windows.open[at].ticket == ticket { return .Some(at) } }
     .None
 }
@@ -839,12 +841,18 @@ pub fn DetailWindows.open(mut windows: DetailWindows, open: widget.family.Open, 
 
 // Work beside the frames: jobs.blood has the whole way.
 
+/// Before the first card has come, and behind one that was lost, the host of the game's windows waits for the next.
+pub fn DetailWindows.lend_card(mut windows: DetailWindows, is_lent: bool) { windows.has_card = is_lent }
 /// The next piece of work that nobody has taken yet; ask until there is none. What a window no longer shows is not asked for, and a second hour waits until the first came,
 /// so a drag asks only for where it is. 0.1 us when there is nothing.
 pub fn DetailWindows.next_job(mut windows: DetailWindows, other: Option<settings.campaigns.Role>) -> Option<Job> needs { wgpu.Gpu } {
     if windows.next_stage_job(other) is .Some(job) { return .Some(job) }
     for at in 0..windows.open.len() {
         if windows.open[at].shown.other != other { continue }
+        if windows.open[at].is_game() {
+            if windows.next_hour_job(at) is .Some(job) { return .Some(job) }
+            continue
+        }
         if windows.open[at].next_job(mut windows.tickets) is .Some(job) { return .Some(job) }
     }
     .None
@@ -857,34 +865,37 @@ pub fn DetailWindows.wants(windows: DetailWindows, ticket: u64) -> bool {
 pub fn DetailWindows.take(mut windows: DetailWindows, move done: Done, mut card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let Done { question, told, hours, battle, goes_on, game } = move done
     let ticket = question.ticket
-    if windows.stage_waiting(ticket) is .Some(i) && windows.stages[i].shown == question.shown && question.hour == 0 {
+    if windows.stage_waiting(ticket) is .Some(i) && windows.stages[i].shown == question.shown {
         windows.stages[i].ticket = 0
+        let whose = windows.waits_for(ticket)
         let fault: Option<wgpu.CardFault> = .None
-        for piece in move game {
+        let (hours, shared) = (Vec.new_linear<app.details.games.GameDone>(), Vec.new_linear<app.details.games.GameDone>())
+        for piece in move game { piece.sort(mut hours, mut shared) }
+        for piece in move hours { if whose is .Some(at) { windows.open[at].take_game(move piece) } else { piece.discard() } }
+        for piece in move shared {
             let taken = try app.details.games.take_in(mut windows.stages[i].ready, move piece, mut card, mut windows.unsaid)
             match move taken { .Ok(lost) => if lost is .Some(_) && !windows.stages[i].is_ready() { windows.stages[i].lost = lost }, .Err(own) => { fault = .Some(own) } }
+        }
+        if whose is .Some(at) {
+            windows.open[at].ticket = 0
+            if windows.open[at].is_game() { windows.open[at].games[0].is_answered() }
         }
         if move fault is .Some(own) { fail own }
         return
     }
-    if windows.waits_for(ticket) is .Some(at) && windows.open[at].accepts(question) {
-        if windows.open[at].is_game() {
-            windows.open[at].ticket = 0
-            for piece in move game { windows.open[at].take_game(move piece) }
-            return
-        }
+    if windows.waits_for(ticket) is .Some(at) && !windows.open[at].is_game() && windows.open[at].accepts(question) {
         for own in move battle { windows.open[at].take_battle(move own, goes_on) }
         if windows.open[at].battles.is_empty() { windows.open[at].take(move told) } else { for piece in move hours { windows.open[at].take_hours(move piece) } }
     }
     for one in move game { one.discard() }
 }
 /// Whether something is asked for that `next_job` hands out, so that the next turn comes at once.
-priv fn DetailWindows.has_wishes(windows: DetailWindows) -> bool {
+fn DetailWindows.has_wishes(windows: DetailWindows) -> bool {
     for held in windows.open {
         if !held.is_game() { continue }
         let .Some(i) = windows.stage_of(held.shown) else { return windows.is_shown }
-        if windows.stages[i].has_wishes() { return windows.is_shown }
-        if held.ticket == 0 && !held.games[0].at_target() { return true }
+        if windows.stages[i].has_wishes() && (windows.has_card || windows.stages[i].is_ready()) { return windows.is_shown }
+        if held.ticket == 0 && windows.stages[i].ticket == 0 && windows.stages[i].lost is .None && !held.games[0].at_target() { return true }
     }
     false
 }

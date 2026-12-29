@@ -5,7 +5,7 @@ namespace facts.all
 /// Whether a dataset has something of that kind.
 pub fn Dataset.is_joined(dataset: Dataset) -> bool {
     match dataset {
-        .EventChoices | .Decisions | .LandBattlesLog | .ServiceRecord | .OperationsLog | .RaidLog | .LicenceTotals | .MarketLedger | .TradeTotals | .Naval(.BattlesLog) | .Naval(.SinkingsLog) | .ConstructionLog => true
+        .EventChoices | .Decisions | .LandBattlesLog | .ServiceRecord | .OperationsLog | .RaidLog | .LicenceTotals | .MarketLedger | .ThreatEvents | .TradeTotals | .Naval(.BattlesLog) | .Naval(.SinkingsLog) | .ConstructionLog => true
         _ => false
     }
 }
@@ -29,6 +29,7 @@ pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool {
         .RaidLog => found.raid_log is .Some(_)
         .LicenceTotals => found.licence_priced is .Some(_)
         .MarketLedger => found.deal_log is .Some(_)
+        .ThreatEvents => found.threat_log is .Some(_)
         .TradeTotals => found.trade_priced is .Some(_)
         .Naval(.BattlesLog) => found.battles_log is .Some(_)
         .Naval(.SinkingsLog) => found.sinkings_log is .Some(_)
@@ -47,13 +48,14 @@ pub struct RunSpan { pub first: i32, pub last: i32, pub ends: bool }
 pub struct GoesOn { pub before: u64, pub hours: RunSpan, pub seam: facts.kit.Seam, pub shown: i32 }
 
 /// Whether that needs none of the game's files, so that it can be done where they are not at hand (`join_alone`).
-pub fn Dataset.joins_alone(dataset: Dataset) -> bool { dataset is .OperationsLog | .RaidLog | .MarketLedger | .Naval(.BattlesLog) | .Naval(.SinkingsLog) }
+pub fn Dataset.joins_alone(dataset: Dataset) -> bool { dataset is .OperationsLog | .RaidLog | .MarketLedger | .ThreatEvents | .Naval(.BattlesLog) | .Naval(.SinkingsLog) }
 /// `join_log` for such a one.
 pub fn Dataset.join_alone(dataset: Dataset, mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) {
     match dataset {
         .OperationsLog => { let log = joined_operations(found, place, hours, from); found[place].operation_log = move log }
         .RaidLog => { let log = joined_raids(found, place, hours, from); found[place].raid_log = move log }
         .MarketLedger => { let log = joined_deals(found, place, hours, from); found[place].deal_log = move log }
+        .ThreatEvents => { let log = facts.world.joined_threats(found, place, hours, from); found[place].threat_log = move log }
         .Naval(.BattlesLog) => { let log = joined_battles(found, place, hours, from); found[place].battles_log = move log }
         .Naval(.SinkingsLog) => { let log = joined_sinkings(found, place, hours, from); found[place].sinkings_log = move log }
         _ => ()
@@ -102,6 +104,42 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
         _ => ()
     }
 }
+/// Releases cached end-of-run replay states once all runs of a log have been joined.
+pub fn Dataset.drop_log_ends(dataset: Dataset, mut found: Vec<Found>) {
+    match dataset {
+        .EventChoices => for at in 0..found.len() {
+            match std.mem.replace(mut found[at].choice_log, .None) {
+                .Some(held) => { let log = move held; log.drop_end(); found[at].choice_log = .Some(move log) }
+                .None => ()
+            }
+        }
+        .OperationsLog => for at in 0..found.len() {
+            match std.mem.replace(mut found[at].operation_log, .None) {
+                .Some(held) => { let log = move held; log.drop_end(); found[at].operation_log = .Some(move log) }
+                .None => ()
+            }
+        }
+        .RaidLog => for at in 0..found.len() {
+            match std.mem.replace(mut found[at].raid_log, .None) {
+                .Some(held) => { let log = move held; log.drop_end(); found[at].raid_log = .Some(move log) }
+                .None => ()
+            }
+        }
+        .MarketLedger => for at in 0..found.len() {
+            match std.mem.replace(mut found[at].deal_log, .None) {
+                .Some(held) => { let log = move held; log.drop_end(); found[at].deal_log = .Some(move log) }
+                .None => ()
+            }
+        }
+        .Naval(.BattlesLog) => for at in 0..found.len() {
+            match std.mem.replace(mut found[at].battles_log, .None) {
+                .Some(held) => { let log = move held; log.drop_end(); found[at].battles_log = .Some(move log) }
+                .None => ()
+            }
+        }
+        _ => ()
+    }
+}
 priv fn joined_choices(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.politics.ChoiceLog> needs { facts.kit.Content } {
     let .Some(events) = lent(found[place].choices) else { return .None }
     let start = facts.politics.Waiting.nothing()
@@ -112,11 +150,11 @@ priv fn joined_choices(found: [Found], place: u64, hours: RunSpan, from: Option<
     }
     .Some(facts.politics.choice_log(events, facts.politics.ChoiceSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start))
 }
-/// A run that begins after hours that nobody recorded begins its deals anew from their terms, as the Rust app has it.
+/// The game's contract id survives a gap. Use the balance held at the next opening.
 priv fn joined_deals(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.economy.DealLog> {
     let .Some(deals) = lent(found[place].deals) else { return .None }
     let start = facts.economy.Dealing.nothing()
-    if from is .Some(way) && hours.first <= way.hours.last.saturating_add(1) && lent(found[way.before].deals) is .Some(earlier) && lent(found[way.before].deal_log) is .Some(log) {
+    if from is .Some(way) && lent(found[way.before].deals) is .Some(earlier) && lent(found[way.before].deal_log) is .Some(log) {
         start = facts.economy.deals_at(earlier, log, facts.economy.DealSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last })
         start.joins(way.seam)
     }

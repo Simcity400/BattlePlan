@@ -137,6 +137,7 @@ pub fn Board.take_lines(mut board: Board, campaign: Campaign, move drawn: DrawnL
     }
     if left == 0 && state.state == board.drawing.away.sent_for { board.drawing.away.is_away = false }
     if !state.holds(campaign, lines.dataset) || board.line == 0 { return false }
+    board.given.drawn.due.retain { due => !lines.answers_due(due.question, board.line, due.hour) }
     board.drawing.drawn.push(move lines)
     board.is_due = true
     true

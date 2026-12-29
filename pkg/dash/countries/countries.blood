@@ -182,12 +182,7 @@ priv fn named(tag: str, slot: u32, look: facts.rules.Identity) -> Country {
     match look.name {
         .Known(text) => {
             let name = game.text.trim(text.text()).to_owned()
-            if !name.is_empty() { own.name = .Some(name) }
-        }
-        .Part { value, reason, .. } => {
-            let name = game.text.trim(value.text()).to_owned()
             if !name.is_empty() && name != letters_of(tag) { own.name = .Some(name) }
-            own.name_missing = .Some(reason.text().to_owned())
         }
         .Absent { reason, .. } => own.name_missing = .Some(reason.text().to_owned())
     }

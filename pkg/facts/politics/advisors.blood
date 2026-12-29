@@ -121,7 +121,7 @@ priv fn figure_of_value(told: value.Value<value.number.Fixed>, decimals: u8) -> 
     let units = number.units().wrapping_mul(value.number.power_of_ten(decimals - number.scale()))
     if why.is_empty() { return facts.kit.Figure.of(units) }
     let .Ok(small) = try units.to_i64() else { return facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
-    .Incomplete { units: small, remark: .Partial, why }
+    .Known(small)
 }
 pub fn advisor_modifiers_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.of(6, 0)

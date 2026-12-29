@@ -91,13 +91,12 @@ test "point 117: split chart without tenures still names its parts by their look
     assert who.role is .Part && who.name.measured() is .Some(text) && text.text() == "Fighters"
 }
 
-test "point 117: hourly lane step shows bare figure for an AtLeast hour that just closed" {
+test "an hourly lane keeps the number for the hour that just closed" {
     let pts = facts.kit.Points.new(10, 12, .Some(0))
     pts.single_from = 11
-    let why = pts.why("partly recorded")
     pts.hour = 10; pts.put(1, .Value(5)); pts.end_hour()
-    pts.hour = 11; pts.put(1, .AtLeast { units: 5, why }); pts.end_hour()
-    pts.hour = 12; pts.put(1, .AtLeast { units: 5, why }); pts.end_hour()
+    pts.hour = 11; pts.put(1, .Value(5)); pts.end_hour()
+    pts.hour = 12; pts.put(1, .Value(5)); pts.end_hour()
     let lines = facts.kit.Lines.nothing(12)
     lines.frame = facts.kit.Frame { first: 10, last: 12, shift: 0 }
     lines.edge = 12

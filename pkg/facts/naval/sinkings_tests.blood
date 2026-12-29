@@ -76,9 +76,9 @@ test "a run notes each ship that the list gains, and the hours that nobody could
     assert [(dark.first, dark.last) for dark in found.dark] == [(13i32, 14i32)] && found.dark_at(12) is .None && found.dark_at(14) is .Some(_)
     assert NavalSinkings.is_sound(found, 10, 20) && !NavalSinkings.is_sound(found, 11, 20)
     assert found.places == [SunkPlace { slot: 2, ids: [12] }, SunkPlace { slot: 1, ids: [11] }]
-    // What the run met in its first hour counts for nothing.
-    assert found.classes(.Lost, std.i32.MIN, 14) == [ClassCount { holder: holder_of(2, 12), token: 7, count: 1 }]
-    assert found.classes(.SunkBy, 12, 20) == [ClassCount { holder: holder_of(1, 11), token: 7, count: 1 }]
+    let entry = LossesEntry.first().with_ships(.Some(found))
+    assert entry.ships.classes(.Lost, .Running, 14) == [ClassCount { holder: holder_of(2, 12), token: 7, count: 2 }]
+    assert entry.ships.classes(.SunkBy, .Running, 20) == [ClassCount { holder: holder_of(1, 11), token: 7, count: 3 }]
     assert found.held(12).from == 12 && found.held(12).until == 13 && found.held(16).from == 15
 }
 

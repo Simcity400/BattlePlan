@@ -124,7 +124,6 @@ test "a reason is told once, however many rows have it, and another remark or wo
         (Figure.missing("Not counted"), .NotRecorded, value.Reason.of("Not counted"))
         (.None { remark: .NotApplicable, why: "Not counted", label: false }, .NotApplicable, value.Reason.of("Not counted"))
         (.None { remark: .NotRecorded, why: "Not counted", label: true }, .NotRecorded, value.Reason.label("Not counted")?)
-        (.Incomplete { units: 7, remark: .NotRecorded, why: "Not counted" }, .NotRecorded, value.Reason.of("Not counted"))
         (Figure.missing(" "), .NotRecorded, value.Reason.of(" "))
         (.None { remark: .NotRecorded, why: "", label: true }, .NotRecorded, value.Reason.of(""))
     ]
@@ -173,6 +172,26 @@ priv fn called_under(made: MadeRuns, runs: [RunHours], hour: i32, filter: Filter
     all
 }
 priv fn under(row: u32, value: u64, since: i32) -> Chosen { Chosen { column: 2, value, row, since } }
+/// The filter misses every row, so there is no result buffer to pay for.
+/// Charge the whole search, including the reads of the later runs.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn no_later_rows(source: MadeRuns, runs: [RunHours], filter: Filter) -> bool {
+    for hour in 11i32..=15 {
+        if !chosen_rows(source, runs, 0, hour, filter).is_empty() { return false }
+    }
+    true
+}
+
+test "repeated reads borrow the later runs of a filtered log" {
+    let (first, later) = (LogRows.nothing(), LogRows.nothing())
+    first.born.push(Birth { hour: 5, id: 12 })
+    later.chosen_before.push(ChosenBefore { run: 4, row: 0, column: 2, value: 1, since: 11 })
+    let source = MadeRuns { logs: [first, later] }
+    let runs = [RunHours { run: 4, first: 0, last: 9, from: 0 }, RunHours { run: 6, first: 10, last: 20, from: 10 }]
+    assert no_later_rows(source, runs, Filter.of(2, [2]))
+    assert chosen_rows(source, runs, 0, 11, Filter.of(2, [1])) == [0u32]
+}
+
 test "a row is called the same out of a country's rows alone as out of everybody's, and in every hour, whoever comes under the filter later" {
     let (first, second) = (LogRows.nothing(), LogRows.nothing())
     for (hour, id) in [(5i32, 0u64), (5, 1), (5, 2), (5, 3), (9, 4), (9, 5), (9, 6)] { first.born.push(Birth { hour, id }) }

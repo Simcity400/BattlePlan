@@ -20,6 +20,8 @@ struct Losses {
     is_whole: bool
     is_forced: bool
     is_owed: bool
+    /// Whether `walk_uncarried` omitted carried closed months from `rows` in this hour.
+    omitted: bool
     selection: collector.workers.owners.Selection
     visits: Map<u32, Visit>
     sealed: engine.land.SealedMonths
@@ -32,7 +34,7 @@ struct Losses {
 }
 fn Losses.new() -> Losses {
     Losses {
-        hour: 0, is_whole: true, is_forced: true, is_owed: false, selection: collector.workers.owners.Selection.staggered(0, true), visits: Map.new(), sealed: engine.land.SealedMonths.new(), finals: [], rows: [], outcome: .Rows(0)
+        hour: 0, is_whole: true, is_forced: true, is_owed: false, omitted: false, selection: collector.workers.owners.Selection.staggered(0, true), visits: Map.new(), sealed: engine.land.SealedMonths.new(), finals: [], rows: [], outcome: .Rows(0)
         found: .None, keys: collector.projection.Keys.new()
     }
 }
@@ -72,22 +74,37 @@ fn Losses.reads(mut losses: Losses, game: u64) needs { engine.memory.Game } {
         losses.finals[i].told = .Some(losses.hour)
     }
     losses.outcome = .Rows(losses.rows.len())
-    // Whoever has rows counts as an owner that was read.
+    // Whoever has rows (or carried closed months) counts as an owner that was read.
     let prints = collector.workers.owners.Prints.new()
     for i in 0..losses.rows.len() { if i == 0 || losses.rows[i].country != losses.rows[i - 1].country { losses.selection.scan(mut prints, losses.rows[i].country, .Some(0)) } }
+    let carried = losses.sealed.carried()
+    for i in 0..carried.len() { if i == 0 || carried[i].country != carried[i - 1].country { losses.selection.scan(mut prints, carried[i].country, .Some(0)) } }
 }
 priv fn Losses.walk(mut losses: Losses, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let hour = losses.hour
     if !losses.is_whole && game_hour_of_day(hour) == PRUNE_HOUR { engine.land.CombatLogManager.countries_with_deleted_groups(game) { country => losses.selection.select(country) }? }
+    let omit_carried = !losses.is_whole && !losses.finals.any({ one => one.told.is_none() })
+    losses.omitted = omit_carried
     let (visits, sealed, rows) = (std.mem.take(mut losses.visits), std.mem.replace(mut losses.sealed, engine.land.SealedMonths.new()), std.mem.take(mut losses.rows))
-    let read = try engine.land.CombatLogManager.walk(game, { country =>
-        if losses.selection.contains(country) {
-            let before = visits.lookup(country) ?? Visit { whole: NEVER, last: NEVER }
-            let is_whole = losses.is_forced || needs_all(before.whole, hour)
-            visits.insert(country, Visit { whole: if is_whole { hour } else { before.whole }, last: hour })
-            .Some(is_whole)
-        } else { .None }
-    }, mut sealed, mut rows)
+    let read = if omit_carried {
+        try engine.land.CombatLogManager.walk_uncarried(game, { country =>
+            if losses.selection.contains(country) {
+                let before = visits.lookup(country) ?? Visit { whole: NEVER, last: NEVER }
+                let is_whole = losses.is_forced || needs_all(before.whole, hour)
+                visits.insert(country, Visit { whole: if is_whole { hour } else { before.whole }, last: hour })
+                .Some(is_whole)
+            } else { .None }
+        }, mut sealed, mut rows)
+    } else {
+        try engine.land.CombatLogManager.walk(game, { country =>
+            if losses.selection.contains(country) {
+                let before = visits.lookup(country) ?? Visit { whole: NEVER, last: NEVER }
+                let is_whole = losses.is_forced || needs_all(before.whole, hour)
+                visits.insert(country, Visit { whole: if is_whole { hour } else { before.whole }, last: hour })
+                .Some(is_whole)
+            } else { .None }
+        }, mut sealed, mut rows)
+    }
     // A country whose turn it was and that has no log any more is forgotten.
     let gone: Vec<u32> = []
     let (countries, last): ([u32], [Visit]) = (visits.keys_view(), visits.values_view())
@@ -103,6 +120,7 @@ priv fn Losses.walk(mut losses: Losses, game: u64) needs { engine.memory.Game } 
     if read.is_err() {
         losses.visits.clear()
         losses.sealed.clear()
+        losses.omitted = false
     }
     read?
 }
@@ -114,13 +132,51 @@ fn Losses.tell(mut losses: Losses, moment: collector.projection.Moment) -> colle
     if why.is_none() && !losses.is_whole && !losses.keys.stands(moment) { why = .Some("combat log equipment is read whole in the next hour") }
     losses.is_owed = why.is_some()
     if why is .Some(reason) { return losses.keys.missed(.CombatLogEquipment, moment, true, reason) }
-    let rows: Vec<record.tables.domains.economy.CombatLogEquipmentRow> = Vec.with_capacity(losses.rows.len())
-    for row in losses.rows { rows.push(record.tables.domains.economy.CombatLogEquipmentRow { country: row.country, group: row.group, kind: row.kind, month: row.month, variant: row.variant, date: row.date, amount_raw: row.amount_raw }) }
-    if losses.is_whole { return losses.keys.tell_whole(moment, .Rows(rows.len()), move rows) }
-    let covers: Vec<collector.projection.Range> = []
-    for owner in owners_in(losses.keys.all()) { if losses.selection.contains(owner) { covers.push(collector.projection.Range.from_owner<record.tables.domains.economy.CombatLogEquipmentRow>(owner)) } }
-    for owner in losses.selection.owners() { covers.push(collector.projection.Range.from_owner<record.tables.domains.economy.CombatLogEquipmentRow>(owner)) }
-    losses.keys.tell(moment, covers, move rows)
+    if losses.is_whole { return losses.keys.tell_whole(moment, .Rows(losses.rows.len()), [equipment_row(row) for row in losses.rows]) }
+    // Closed months that were carried over stay untouched in the projection: punch their key ranges out of each selected country's cover.
+    let owners: Vec<u32> = []
+    for owner in owners_in(losses.keys.all()) { if losses.selection.contains(owner) { owners.push(owner) } }
+    for owner in losses.selection.owners() { owners.push(owner) }
+    owners.sort()
+    owners.dedup()
+    let covers = if losses.omitted { covers_without(owners, losses.sealed.carried()) } else { covers_without(owners, []) }
+    let told = losses.keys.tell(moment, covers, [equipment_row(row) for row in losses.rows])
+    if told is .Unavailable(_) { losses.is_owed = true }
+    told
+}
+/// The key range of one carried closed month `(country, group, kind, month)`.
+priv fn month_range(one: engine.land.CarriedMonth) -> collector.projection.Range {
+    let first = uint.U128.from_u64(one.country.to_u64()).shl(88)
+        .bit_or(uint.U128.from_u64(one.group.to_u64()).shl(56))
+        .bit_or(uint.U128.from_u64(one.kind.to_u64()).shl(48))
+        .bit_or(uint.U128.from_u64(one.month.to_u64()).shl(32))
+    collector.projection.Range { first, last: first.bit_or(uint.U128.from_u64(0xffff_ffff)) }
+}
+/// The selected countries' key ranges minus the carried closed months, rising and disjoint. `owners` rises without duplicates.
+fn covers_without(owners: [u32], carried: [engine.land.CarriedMonth]) -> Vec<collector.projection.Range> {
+    if carried.is_empty() { return [collector.projection.Range.from_owner<record.tables.domains.economy.CombatLogEquipmentRow>(owner) for owner in owners] }
+    let holes = carried.to_vec()
+    holes.sort_by { a, b => a.country.cmp(b.country).then(a.group.cmp(b.group)).then(a.kind.cmp(b.kind)).then(a.month.cmp(b.month)) }
+    let covers: Vec<collector.projection.Range> = Vec.with_capacity(owners.len() + holes.len())
+    let h: u64 = 0
+    for owner in owners {
+        let range = collector.projection.Range.from_owner<record.tables.domains.economy.CombatLogEquipmentRow>(owner)
+        let cursor = range.first
+        let done = false
+        while h < holes.len() && holes[h].country < owner { h += 1 }
+        while h < holes.len() && holes[h].country == owner {
+            let hole = month_range(holes[h])
+            h += 1
+            if done || hole.last.lt(cursor) { continue }
+            if cursor.lt(hole.first) { covers.push(collector.projection.Range { first: cursor, last: hole.first.wrapping_sub(uint.U128.ONE) }) }
+            if hole.last == range.last { done = true } else { cursor = hole.last.wrapping_add(uint.U128.ONE) }
+        }
+        if !done && !range.last.lt(cursor) { covers.push(collector.projection.Range { first: cursor, last: range.last }) }
+    }
+    covers
+}
+priv fn equipment_row(row: engine.land.CombatLogManagerRow) -> record.tables.domains.economy.CombatLogEquipmentRow {
+    record.tables.domains.economy.CombatLogEquipmentRow { country: row.country, group: row.group, kind: row.kind, month: row.month, variant: row.variant, date: row.date, amount_raw: row.amount_raw }
 }
 /// The countries that have rows. The keys rise, so whole countries are leapt over.
 priv fn owners_in(keys: [uint.U128]) -> Vec<u32> {

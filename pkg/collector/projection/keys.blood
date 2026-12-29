@@ -70,6 +70,32 @@ pub fn Keys.tell_masked<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: 
         record.rows.put_in_order(mut rows, move order)
         is_covered = rises(given)
     }
+    let compared: Option<Others> = if is_covered { keys.compare(covers, given) } else { .None }
+    let .Some(Others { gone, new }) = move compared else {
+        keys.forget()
+        return .Unavailable(NOT_COVERED)
+    }
+    if !kept.is_empty() && !new.is_empty() {
+        let row: u64 = 0
+        for key in new {
+            while given[row] != key { row += 1 }
+            if kept[row] == 0 { continue }
+            keys.forget()
+            return .Unavailable(NOT_COVERED)
+        }
+    }
+    take_out(mut keys.keys, gone)
+    put_in(mut keys.keys, new)
+    keys.last.is_told(at)
+    if rows.is_empty() && gone.is_empty() { return .Same { on } }
+    if !kept.any({ one => one != 0 }) { kept = [] }
+    .Changed { on, rows, gone, kept }
+}
+
+/// The keys that only the last hour has, and those that only this one has.
+priv struct Others { gone: Vec<uint.U128>, new: Vec<uint.U128> }
+/// `given` are all keys there are now in `covers`, rising. `.None` when one of them lies in none of these.
+priv fn Keys.compare(keys: Keys, covers: [Range], given: [uint.U128]) -> Option<Others> {
     let (gone, new): (Vec<uint.U128>, Vec<uint.U128>) = ([], [])
     let row: u64 = 0
     let old: u64 = 0
@@ -78,17 +104,14 @@ pub fn Keys.tell_masked<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: 
     for i in 0..count {
         let part = if parts.is_empty() { covers[i] } else { parts[i] }
         old = first_from(keys.keys, old, part.first)
-        if row < given.len() && given[row].lt(part.first) { is_covered = false }
+        if row < given.len() && given[row].lt(part.first) { return .None }
         // Both lists rise, and what only one of them has is new or gone.
         while row < given.len() && !part.last.lt(given[row]) {
             while old < keys.keys.len() && keys.keys[old].lt(given[row]) {
                 gone.push(keys.keys[old])
                 old += 1
             }
-            if old < keys.keys.len() && keys.keys[old] == given[row] { old += 1 } else {
-                new.push(given[row])
-                if !kept.is_empty() && kept[row] != 0 { is_covered = false }
-            }
+            if old < keys.keys.len() && keys.keys[old] == given[row] { old += 1 } else { new.push(given[row]) }
             row += 1
         }
         while old < keys.keys.len() && !part.last.lt(keys.keys[old]) {
@@ -96,16 +119,7 @@ pub fn Keys.tell_masked<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: 
             old += 1
         }
     }
-    if !is_covered || row < given.len() {
-        keys.forget()
-        return .Unavailable(NOT_COVERED)
-    }
-    take_out(mut keys.keys, gone)
-    put_in(mut keys.keys, new)
-    keys.last.is_told(at)
-    if rows.is_empty() && gone.is_empty() { return .Same { on } }
-    if !kept.any({ one => one != 0 }) { kept = [] }
-    .Changed { on, rows, gone, kept }
+    if row < given.len() { .None } else { .Some(Others { gone: move gone, new: move new }) }
 }
 
 /// The first place from `from` on whose key is not below `key`. The parts rise, so the next one mostly lies near.

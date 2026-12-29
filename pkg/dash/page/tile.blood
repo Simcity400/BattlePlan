@@ -23,6 +23,10 @@ fn Exact.hour(exact: Exact) -> Option<i32> {
         .Given(hour) => .Some(hour)
     }
 }
+/// What a sheet says of its widget: the hour of its picture and for which others that is right, what was chosen on the widget and of which body it is, and whether it claims no hour, for it names its own or shows that nothing is there yet.
+/// `is_past`: since the page was turned to, it is known to be of another hour, country or campaign, or nobody has looked yet (`Leaf.judge`).
+@derive(Copy)
+struct SheetSays { hour: Option<i32> = .None, right_for: record.hour.Held = record.hour.Held { from: 1, until: 0 }, of: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, claims_none: bool = false, is_past: bool = false }
 /// The choices that produced the picture still on screen. Another choice while reading compares against this same picture.
 struct Showing { placement: settings.pages.Placement, frame: widget.core.Frame, followed: Option<str>, changes: Vec<widget.core.Changing> = [] }
 struct Tile {
@@ -95,6 +99,10 @@ struct Tile {
     made: Option<views.shared.Made> = .None
     is_ahead: bool = false
     shown_hour: Option<i32> = .None
+    /// The hours for which the picture is right as it is, where the half that made it is elsewhere (`Tile.is_of`).
+    right_for: record.hour.Held = record.hour.Held { from: 1, until: 0 }
+    /// The hour in which its page was turned to, until something stands there that is right for it or later: a picture of an earlier hour says which one that is (`Tile.date_older`).
+    turned_at: Option<i32> = .None
     next_hour: Option<i32> = .None
     /// The next hour shows the same, so nothing moves.
     is_next_same: bool = true
@@ -121,6 +129,9 @@ struct Tile {
     /// Its options are to be worked out again although nothing about its campaign is new.
     wants_options: bool = false
     sheet: Option<draw.card.SheetId> = .None
+    /// What the sheet of its body says, or will say once it is back from being laid out, and what the one on the card does. What the widget itself has been told may be newer than both.
+    laid: SheetSays = SheetSays {}
+    on_card: SheetSays = SheetSays {}
     /// How often its sheet became another one.
     changed: u64 = 0
     fault: Option<str> = .None
@@ -140,6 +151,8 @@ struct Tile {
     /// The number of the job with which its body is away to be laid out (laid.blood); `bodies` only stands in for it then. What it has to be told when it is back, how much time has passed since it went, in seconds, and what a reader has heard of it.
     laying: Option<u64> = .None
     late: ToTell = ToTell {}
+    /// While it is away its own empty form is on the card in its place (`Tile.stand_empty`).
+    stands_empty: bool = false
     missed: f32 = 0.0f32
     spoken_as: u64 = 0
     /// The same of the last turn, 0 where it kept its sheet. For reports.
@@ -378,7 +391,7 @@ fn Tile.compose(mut tile: Tile, of: HeadOf) {
         // What turns says that something is being read; the words stay those of the time it will show.
         if tile.given.body is .Held { since } { time = .Held { hour: since } } else if own is .Reading { spinner: true, .. } { time = .Live { playing: tile.is_playing }; busy = true }
         let is_dated = if sibling is .Some(to) { to.hour is .Some(_) } else { false }
-        if !is_dated { head.time = .Some(widget.core.TimeChip { time, is_static: tile.has_one_time }) }
+        if !is_dated { head.time = .Some(widget.core.TimeChip { time, is_static: tile.has_one_time, is_dated: tile.turned_at is .Some(_) }) }
     }
     if tile.given.body is .Held { .. } && !tile.before.is_empty() && !is_picture {
         head = tile.before[0].frame.clone()

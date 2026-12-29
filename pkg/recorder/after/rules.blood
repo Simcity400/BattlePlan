@@ -9,7 +9,7 @@ pub fn wants_rules(on: record.file.Recording) -> bool needs { record.file.Readin
     let wants = false
     for at in 0..on.runs.len() {
         if !on.runs[at].directory.finished { continue }
-        if !has_looks(on, at, mut unpacker) && !record.looks.are_in_parts(on.container, on.runs[at].directory) && !missing.contains(no_looks(on, at)) {
+        if !has_looks(on, at, mut unpacker) && !record.looks.are_in_parts(on.container, on.runs[at].directory) && !missing.contains(no_looks(on, at)) && !missing.contains(no_look_parts(on, at)) {
             wants = true
             break
         }

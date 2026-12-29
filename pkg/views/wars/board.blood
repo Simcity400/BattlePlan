@@ -209,7 +209,6 @@ fn transfers_table(options: views.shared.Options, on: views.shared.Ground, mut w
     let keys = views.shared.Work.keys(on, mut work, 0, every)?
     let answer = work.answer(0)?
     let refused: str = if answer.population.refused is .Some(why) { why.text().to_owned() } else { "" }
-    let is_partial = refused == PEACE_IN_PART
     let transfers: i64 = 0
     let rows: Vec<TransferRow> = []
     let chosen = options.countries(views.shared.COUNTRIES)
@@ -219,12 +218,9 @@ fn transfers_table(options: views.shared.Options, on: views.shared.Ground, mut w
         if tag.is_empty() { tag = views.shared.tag_part(keys[row]).to_owned() }
         let gained = whole_at(answer, facts.wars.TRANSFERS_GAINED, row)
         if gained is .Some(count) { if count > 0 { transfers += count } }
-        if answer.figure(facts.wars.TRANSFERS_GAINED, row) is .Part { .. } { is_partial = true }
         if chosen.is_empty() || chosen.any({ own => own == tag }) || tag == follow { rows.push(TransferRow { row, key: keys[row].clone(), tag, net: whole_at(answer, facts.wars.TRANSFERS_NET, row), gained }) }
     }
-    if is_partial { rows.sort_by({ a, b => std.Ord.cmp(a.key, b.key) }) } else {
-        rows.sort_by({ a, b => more_first(a.net, b.net).then(more_first(a.gained, b.gained)).then(std.Ord.cmp(a.tag, b.tag)).then(std.Ord.cmp(a.key, b.key)) })
-    }
+    rows.sort_by({ a, b => more_first(a.net, b.net).then(more_first(a.gained, b.gained)).then(std.Ord.cmp(a.tag, b.tag)).then(std.Ord.cmp(a.key, b.key)) })
 
     let table = widget.table.Builder.new(on.hour())
     let absent: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(NO_TRANSFER_FIGURE))
@@ -245,10 +241,8 @@ fn transfers_table(options: views.shared.Options, on: views.shared.Ground, mut w
     table.columns[points.at].widest = ["+9,999"]
     table.fill(points, absent)
     table.spec.bars = .All
-    if is_partial { table.spec.order = .Product } else {
-        table.sort(net, .Descending)
-        table.spec.order = .ProductTies
-    }
+    table.sort(net, .Descending)
+    table.spec.order = .ProductTies
     if !refused.is_empty() { table.warn(refused) }
     if chosen.is_empty() { table.spec.top = options.count(views.shared.TOP) }
     if !follow.is_empty() {
@@ -268,7 +262,7 @@ fn transfers_table(options: views.shared.Options, on: views.shared.Ground, mut w
         table.push(move line)
     }
     if transfers > 0 { table.spec.end_note = .Some(value.format.counted(transfers, "Transfer", "Transfers")) }
-    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: if is_partial { "No Transfers Observed" } else { "No Territory Transfers Yet" } }) }
+    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Territory Transfers Yet" }) }
     views.shared.built(move table)?
 }
 priv fn transfer_column(key: str, label: str, short: str, tone: widget.table.Tone, priority: u16, absent: value.Value<value.number.Fixed>, mut table: widget.table.Builder) -> widget.table.Col<widget.table.Figure> {

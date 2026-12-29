@@ -205,3 +205,166 @@ test "the events of a lost frame come again, count once and let their notes go o
         assert log.pages.is_empty() && again.equipment is .Whole(rows) && rows.len() == 1 && rows[0].country == 29
     }
 }
+
+priv const LOSS_VTABLE: exe.Rva = exe.Rva { at: 0x29d9ef0 }
+priv const LOSS_REASON: u64 = 0x8
+priv const LOSS_DATE: u64 = 0x18
+priv const LOSS_POOL: u64 = 0x28
+priv const GROUP_KIND_0: u64 = 0x38
+priv const LOG_OCT: i32 = 60_827_868
+priv const LOG_NOV: i32 = 60_827_979
+/// Two countries (4 and 5), each with one army that has one closed month and two active months of losses.
+priv fn two_logged_countries(amount_a: i64, amount_b: i64) -> engine.memory.Image {
+    let made = collector.sorties.Made.new()
+    let world = collector.sorties.GAME
+    made.zeros(world, 0x1000)
+    made.global(exe.Rva { at: engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + game.values.native.orders_group.REFERENCE_TYPE.to_u64() * 8 }, 0)
+    made.i32(world + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, 1)
+    let managers = world + 0x2000
+    made.longs(world + engine.world.GameState.COMBAT_LOGS.offset, managers, [0, world + 0x3000, world + 0x4000])
+    let dates: [i32; 3] = [LOG_OCT - 24 * 31, LOG_OCT, LOG_NOV]
+    for c in 0u64..2 {
+        let country = (c + 4).to_u32()
+        let base = world + 0x3000 + c * 0x1000
+        let mgr = base
+        let grp_list = base + 0x100
+        let grp = base + 0x200
+        let month_list = base + 0x300
+        made.object(mgr, 0x28, engine.land.CombatLogManager.VTABLE_RVA)
+        made.u32(mgr + engine.land.CombatLogManager.COUNTRY.offset, country)
+        made.longs(mgr + engine.land.CombatLogManager.GROUPS.offset, grp_list, [grp])
+        made.object(grp, engine.land.CombatLogOrdersGroups.SIZE, engine.land.CombatLogOrdersGroups.VTABLE_RVA)
+        made.u64(grp + engine.land.CombatLogOrdersGroups.GROUP.offset, ((country.to_u64() * 10) << 32) | game.values.native.orders_group.REFERENCE_TYPE.to_u64())
+        let m_ptrs: Vec<u64> = []
+        for m in 0u64..3 {
+            let loss = base + 0x400 + m * 0x100
+            let variant = loss + 0x80
+            let entry = loss + 0xa0
+            m_ptrs.push(loss)
+            made.object(loss, 0x68, LOSS_VTABLE)
+            made.i32(loss + LOSS_REASON, 0)
+            made.i32(loss + LOSS_DATE, dates[m])
+            made.object(loss + LOSS_POOL, 0x40, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+            made.header(loss + LOSS_POOL + engine.equipment.EquipmentVariantPool.ITEMS.offset, entry, 1)
+            made.object(variant, 0x10, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+            made.u64(variant + 8, ((100 + c * 10 + m) << 32) | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64())
+            made.u64(entry, variant)
+            let amount = if m == 2 { if c == 0 { amount_a } else { amount_b } } else { (m.to_i64() + 1) * 100_000 }
+            made.i64(entry + 8, amount)
+        }
+        made.longs(grp + GROUP_KIND_0, month_list, m_ptrs)
+    }
+    made.image()
+}
+
+test "a refused staggered hour of CombatLogEquipment brings every country and sealed month back whole" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        let log = CombatLog.new()
+        let stretch = collector.sorties.since(LOG_NOV)
+        let hooks = Hooks { prune: .None, writers: .None }
+        let table: Map<uint.U128, record.tables.domains.economy.CombatLogEquipmentRow> = Map.new()
+        let first = collector.projection.At { game: collector.sorties.GAME, world: 1, hour: LOG_NOV, look: 1, is_forced: true }
+        provide { engine.memory.Memory.Recorded(two_logged_countries(500_000, 600_000)) } { log.walk(first, [], hooks) }
+        let told = log.tell(first, stretch)
+        assert told.equipment is .Whole(rows) && rows.len() == 6 && collector.sorties.take_in(told.equipment, mut table)
+        log.settled()
+        let hour = LOG_NOV + 1
+        let refused_at: i32 = 0
+        while hour < LOG_NOV + 30 {
+            let at = collector.projection.At { game: collector.sorties.GAME, world: 1, hour, look: (hour - LOG_NOV + 1).to_u32(), is_forced: false }
+            provide { engine.memory.Memory.Recorded(two_logged_countries(550_000, 650_000)) } { log.walk(at, [], hooks) }
+            let step = log.tell(at, stretch)
+            assert collector.sorties.take_in(step.equipment, mut table)
+            log.settled()
+            if !log.selection().is_whole && !log.selection().read_owners().is_empty() {
+                assert step.equipment is .Changed { rows, .. } && rows.len() == 2
+                refused_at = hour
+                break
+            }
+            hour += 1
+        }
+        assert refused_at != 0
+        stretch.refuse(.CombatLogEquipment, refused_at)
+        log.refused()
+        let next = collector.projection.At { game: collector.sorties.GAME, world: 1, hour: refused_at + 1, look: 40, is_forced: false }
+        let plain = CombatLog.new()
+        provide { engine.memory.Memory.Recorded(two_logged_countries(700_000, 800_000)) } {
+            log.walk(next, [], hooks)
+            plain.walk(collector.projection.At { is_forced: true, ..next }, [], hooks)
+        }
+        let recovered = log.tell(next, stretch)
+        let all = plain.tell(next, collector.sorties.since(next.hour))
+        assert log.selection().is_whole && recovered.equipment is .Whole(rows) && rows.len() == 6
+        assert collector.sorties.take_in(recovered.equipment, mut table) && collector.sorties.has_all(table, collector.sorties.rows_of(all.equipment))
+        log.settled()
+        // Without `log.refused()` the next hour refuses to tell a partial update, and the one after it tells everything whole.
+        stretch.refuse(.CombatLogEquipment, next.hour)
+        let missed_at = collector.projection.At { game: collector.sorties.GAME, world: 1, hour: next.hour + 1, look: 41, is_forced: false }
+        provide { engine.memory.Memory.Recorded(two_logged_countries(900_000, 950_000)) } { log.walk(missed_at, [], hooks) }
+        let missed = log.tell(missed_at, stretch)
+        assert missed.equipment is .Unavailable(_)
+        log.settled()
+        let healed_at = collector.projection.At { game: collector.sorties.GAME, world: 1, hour: next.hour + 2, look: 42, is_forced: false }
+        let fresh = CombatLog.new()
+        provide { engine.memory.Memory.Recorded(two_logged_countries(900_000, 950_000)) } {
+            log.walk(healed_at, [], hooks)
+            fresh.walk(collector.projection.At { is_forced: true, ..healed_at }, [], hooks)
+        }
+        let healed = log.tell(healed_at, stretch)
+        let expected = fresh.tell(healed_at, collector.sorties.since(healed_at.hour))
+        assert log.selection().is_whole && healed.equipment is .Whole(rows) && rows.len() == 6
+        assert collector.sorties.take_in(healed.equipment, mut table) && collector.sorties.has_all(table, collector.sorties.rows_of(expected.equipment))
+        log.settled()
+    }
+}
+
+priv fn carried_month(country: u32, group: u32, kind: u8, month: u16) -> engine.land.CarriedMonth { engine.land.CarriedMonth { country, group, kind, month } }
+priv fn owner_cover(owner: u32) -> collector.projection.Range { collector.projection.Range.from_owner<record.tables.domains.economy.CombatLogEquipmentRow>(owner) }
+
+test "carried closed months punch sorted disjoint holes out of owner covers, including boundaries and adjacent months" {
+    assert covers_without([2, 5], []) == [owner_cover(2), owner_cover(5)]
+    // Adjacent months fuse into one hole; lower and upper boundaries of an owner do not wrap; an unselected country is ignored.
+    let holes = [
+        carried_month(1, 0, 0, 0)
+        carried_month(1, 7, 2, 11)
+        carried_month(1, 7, 2, 10)
+        carried_month(1, std.u32.MAX, std.u8.MAX, std.u16.MAX)
+        carried_month(3, 1, 0, 5)
+    ]
+    let covers = covers_without([1, 2], holes)
+    let first_hole = month_range(carried_month(1, 0, 0, 0))
+    let adj_lo = month_range(carried_month(1, 7, 2, 10))
+    let adj_hi = month_range(carried_month(1, 7, 2, 11))
+    let last_hole = month_range(carried_month(1, std.u32.MAX, std.u8.MAX, std.u16.MAX))
+    assert covers == [
+        collector.projection.Range { first: first_hole.last.wrapping_add(uint.U128.ONE), last: adj_lo.first.wrapping_sub(uint.U128.ONE) }
+        collector.projection.Range { first: adj_hi.last.wrapping_add(uint.U128.ONE), last: last_hole.first.wrapping_sub(uint.U128.ONE) }
+        owner_cover(2)
+    ]
+    for i in 0..covers.len() {
+        assert !covers[i].last.lt(covers[i].first)
+        if i > 0 { assert covers[i - 1].last.lt(covers[i].first) }
+    }
+}
+
+test "a staggered hour with both carried closed months and a pruned army's final rows tells them without dropping the table" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Collected() } {
+        let log = CombatLog.new()
+        let stretch = collector.sorties.since(LOG_NOV)
+        let hooks = Hooks { prune: .None, writers: .None }
+        let table: Map<uint.U128, record.tables.domains.economy.CombatLogEquipmentRow> = Map.new()
+        let first = collector.projection.At { game: collector.sorties.GAME, world: 1, hour: LOG_NOV, look: 1, is_forced: true }
+        provide { engine.memory.Memory.Recorded(two_logged_countries(500_000, 600_000)) } { log.walk(first, [], hooks) }
+        assert collector.sorties.take_in(log.tell(first, stretch).equipment, mut table) && table.len() == 6
+        log.settled()
+        // On country 4's staggered turn (LOG_NOV + 1), a pruned army of country 4 arrives while country 4 also has a carried closed month.
+        let pruned = engine.land.CombatLogManagerRow { country: 4, group: 99, kind: 0, month: game.time.month_bucket(LOG_NOV).to_u16(), variant: 777, date: LOG_NOV, amount_raw: 123_000 }
+        provide { engine.memory.Memory.Recorded(empty_world()) } { tell_last_rows([pruned], true) }
+        let last_event = told_event(1, collector.observe.events.notes.Told.taken()[0])
+        let next = collector.projection.At { game: collector.sorties.GAME, world: 1, hour: LOG_NOV + 1, look: 2, is_forced: false }
+        provide { engine.memory.Memory.Recorded(two_logged_countries(550_000, 650_000)) } { log.walk(next, [last_event], hooks) }
+        let told = log.tell(next, stretch)
+        assert told.equipment is .Changed { .. } && collector.sorties.take_in(told.equipment, mut table) && table.len() == 7
+        log.settled()
+    }
+}

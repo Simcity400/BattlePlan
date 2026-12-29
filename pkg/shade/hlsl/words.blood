@@ -14,10 +14,10 @@ struct Names {
 }
 
 /// Words that mean something to the reader, by the numbers that they always have.
-const WORDS: [str; 49] = [
+const WORDS: [str; 50] = [
     "define", "undef", "ifdef", "ifndef", "if", "elif", "else", "endif", "line", "defined", "pragma", "error", "include", "warning"
     "struct", "cbuffer", "static", "const", "in", "out", "inout", "uniform", "register", "return", "for", "while", "do", "switch", "break", "continue", "discard"
-    "true", "false", "void", "main", "SamplerState", "Texture2D", "TextureCube", "Sample", "SampleLevel", "SampleBias", "extern", "precise", "row_major", "column_major", "case", "default", "sampler", "float4"
+    "true", "false", "void", "main", "SamplerState", "Texture2D", "TextureCube", "Sample", "SampleLevel", "SampleBias", "extern", "precise", "row_major", "column_major", "case", "default", "sampler", "float4", "Load"
 ]
 const W_DEFINE: u32 = 1
 const W_UNDEF: u32 = 2
@@ -54,6 +54,7 @@ const W_SAMPLE: u32 = 39
 const W_SAMPLE_LEVEL: u32 = 40
 const W_SAMPLE_BIAS: u32 = 41
 const W_FLOAT4: u32 = 49
+const W_LOAD: u32 = 50
 
 fn Names.new() -> Names {
     let names = Names { slots: Vec.filled(2048, 0u32) }

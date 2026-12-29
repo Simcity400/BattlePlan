@@ -141,7 +141,7 @@ pub fn repairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
         push_whole_row(mut answer, slot, beside, mut whys)
         whole.push(mut answer, REPAIRED_IC, mut whys)
         let words = PartWords.new()
-        for node in tree.nodes(0) {
+        for node in tree.nodes() {
             push_part_row(mut answer, slot, node, mut words)
             node.sum.amount().push(mut answer, REPAIRED_IC, mut whys)
         }
@@ -177,7 +177,7 @@ priv fn repaired(sum: game.number.Wide, why: u16) -> Amount {
         (sum.wrapping_mul(wide(2_000_000)).wrapping_add(half).checked_div(wide(4_800_000)) ?? sum).wrapping_mul(wide(100))
     }
     // What rounds to nothing is nothing, whatever is missing beside it.
-    if why == 0 || units == game.number.Wide.ZERO { Amount.known(units) } else { Amount { units, told: .Partial, why } }
+    Amount.known(units)
 }
 /// See `part_names`. Keys: `facts.shared.parts_row_key`.
 pub fn repairs_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { part_names(tables, desk, answer, rows, true) }

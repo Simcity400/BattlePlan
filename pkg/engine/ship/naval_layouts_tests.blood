@@ -12,6 +12,7 @@ priv const HANGAR: u64 = 0x6000
 priv const LAURELS: u64 = 0x6400
 priv const BLUEPRINT: u64 = 0x6800
 priv const FLAK: u64 = 0x7000
+priv const CARRIER_MEMBER: u64 = 0x7800
 priv const SORTIE: u64 = 0x8000
 priv const SORTIE_POOL: u64 = 0x9000
 priv const SORTIE_KIND: u64 = 0x9800
@@ -61,6 +62,11 @@ priv fn at_battle(shift: u64) -> MadeGame {
     made.put_u64(STARBOARD, NavalCombatant.VTABLE_RVA.at)
     made.put_u64(STARBOARD + 0x700 + engine.parts.FexGroup.SIDE.offset, STARBOARD)
 
+    made.put_u64(CARRIER_MEMBER, engine.army.FexMember.VTABLE_RVA.at)
+    made.put_u64(CARRIER_MEMBER + engine.army.FexMember.GROUP.offset, STARBOARD + 0x700)
+    made.put_u64(CARRIER_MEMBER + engine.army.FexMember.SHIP_HANDLE.offset, HULL_ID)
+    made.put_u32(CARRIER_MEMBER + engine.army.FexMember.OWNER.offset, 1)
+
     made.put_u64(HANGAR, engine.parts.AirBase.VTABLE_RVA.at)
     made.put_u64(HANGAR + engine.parts.AirBase.HANDLE.offset, HANGAR_ID)
     made.put_i32(HANGAR + engine.parts.AirBase.CAPACITY.offset, 60)
@@ -92,23 +98,13 @@ priv fn at_battle(shift: u64) -> MadeGame {
     made
 }
 
-priv fn blank_member() -> NavalMemberDetailsRow {
-    NavalMemberDetailsRow {
-        native_group: STARBOARD + 0x700, member: NavalCombatantRow { combat: 0, side: 0, battle_slot: 0, ship: HULL_ID, owner: 1, state: 0 }
-        convoy: 0, subunit_index: 0, formation_type: 0, build_cost_ic: 0, cached_strength_ratio: 0, pride: 0, is_convoy: 0, name: [], type_name: [], sprite: [], sunk_by: []
-        variant: 0, arrival_hours: 0, received_criticals: 0, evacuation_state: 0, detection_state: 0, escape_progress: 0
-        last_target: engine.equipment.LastTargetInfoRow {}, received_damage: [0, 0, 0, 0, 0, 0]
-    }
-}
-
 test "1.20.2: the readers of sea battles find what moved in ships, wings, definitions and designs, and in the builds before it where it was" {
     for is_moved in [false, true] {
         let shift: u64 = if is_moved { 8 } else { 0 }
         let made = at_battle(shift)
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_moved }), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-            let row = blank_member()
             let buffers = DetailBuffers.new()
-            read_live_ship(HULL, STARBOARD + 0x700, LEDGER, mut row, mut buffers)?
+            let row = member_details(CARRIER_MEMBER, STARBOARD + 0x700, ENGAGEMENT, 0, LEDGER, mut buffers)?
             assert row.strength == 101 && row.organisation == 202 && row.formation_flags == 0x80
             let context = row.weapon_context.clone()
             assert context.subunit == 7 && context.formation_flags == 0x80 && context.weapon_bases[4] == 5_005 && context.air_base == HANGAR_ID && context.air_base_maximum == 60

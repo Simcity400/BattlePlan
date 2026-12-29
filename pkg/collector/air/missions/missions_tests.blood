@@ -286,13 +286,73 @@ test "without missions every table says what it lacks" {
         missions.each_picture({ mut picture => picture.begins_alone() })
         missions.read(collector.sorties.hour_of(5), .Nobody, false, mut withheld, mut times)
         missions.ask_crews([], mut withheld, mut times)
-        let told = missions.tell(collector.sorties.hour_of(5), collector.sorties.since(5), .None, .None)
+        let told = missions.tell(collector.sorties.hour_of(5), collector.sorties.since(5), .None, .None, .None)
         assert collector.sorties.why_of(told.missions) == NO_WINGS && collector.sorties.why_of(told.witnesses) == NO_CENSUS && collector.sorties.why_of(told.crews) == NO_CENSUS
         assert collector.sorties.why_of(told.patrols) == "country array unreadable or invalid" && collector.sorties.why_of(told.transfers) == "Air transfers lack the complete wing census"
         assert collector.sorties.why_of(told.sorties.missions) == NO_WITNESSES
         missions.each_picture({ mut picture => picture.begins_alone() })
         missions.read(collector.sorties.hour_of(6), .Wings([]), false, mut withheld, mut times)
-        let told = missions.tell(collector.sorties.hour_of(6), collector.sorties.since(5), .None, .None)
+        let told = missions.tell(collector.sorties.hour_of(6), collector.sorties.since(5), .None, .None, .None)
         assert collector.sorties.why_of(told.missions) == "country array unreadable or invalid" && collector.sorties.why_of(told.transfers) == NO_TRANSFER_BASES
     }
+}
+
+/// A look: what is told of the crews by part is what all of them put together say.
+test "look: the crews that are told by part are those that are put together whole" {
+    let missions = Missions.new()
+    let stretch = collector.sorties.since(1)
+    let table: Map<uint.U128, record.tables.domains.air.AirGroundCrewRow> = Map.new()
+    // By country (4) and region (3): the crews on duty, the supply, and whether crews are at work.
+    let crews: Vec<u64> = Vec.filled(12, 0)
+    let needs_of: Vec<u64> = Vec.filled(12, 0)
+    let work: Vec<u64> = Vec.filled(12, 0)
+    let last: Vec<engine.raids.MapAirSupplySummary> = []
+    let seed: u64 = 77
+    let (parts, still, lost, gone): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let knows = false
+    for hour in 1i32..3000 {
+        for _ in 0i32..hour % 3 {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+            let (i, value) = ((seed >> 34) % 12, (seed >> 50) % 4)
+            match (seed >> 44) % 3 {
+                0 => crews[i] = value
+                1 => needs_of[i] = value
+                _ => work[i] = value
+            }
+        }
+        let alone: Vec<record.tables.domains.air.AirGroundCrewRow> = []
+        let supply: Vec<engine.raids.MapAirSupplySummary> = []
+        let at_work: Vec<((u64, u64), Option<u8>)> = []
+        for i in 0u64..12 {
+            let (slot, area) = ((i / 3 + 1).to_u32(), (i % 3 + 1).to_u32())
+            let (country, sky) = (0x9000 - (i / 3) * 0x100, 0x5000 + (i % 3) * 0x100)
+            if crews[i] != 0 { alone.push(record.tables.domains.air.AirGroundCrewRow.without_supply(slot, area, if crews[i] == 1 { .None } else { .Some(crews[i].to_u32() - 2) })) }
+            if needs_of[i] != 0 { supply.push(engine.raids.MapAirSupplySummary { country_pointer: country, region_pointer: sky, country: slot, area, needed: needs_of[i].to_i64() }) }
+            at_work.push(((country, sky), if work[i] == 0 { .None } else { .Some((work[i] - 1).to_u8()) }))
+        }
+        at_work.sort_by { a, b => a.0.0.cmp(b.0.0).then(a.0.1.cmp(b.0.1)) }
+        let moved: Vec<u32> = [slot for slot in 1u32..5 if [row for row in supply if row.country == slot] != [row for row in last if row.country == slot]]
+        std.mem.swap(mut missions.at_work, mut missions.were_at_work)
+        missions.at_work = move at_work
+        let has_supply = hour % 50 != 49
+        let is_read = hour % 37 != 36
+        if hour % 97 == 96 { stretch.refuse(.AirGroundCrews, hour - 1) }
+        let read: Result<Vec<record.tables.domains.air.AirGroundCrewRow>, engine.memory.Refused> = if is_read { .Ok(alone.clone()) } else { refusal("torn") }
+        let summaries: Option<[engine.raids.MapAirSupplySummary]> = if has_supply { .Some(supply.view_of()) } else { .None }
+        let slots: Option<[u32]> = if has_supply && knows { .Some(moved.view_of()) } else { .None }
+        let told = missions.tell_crews(collector.sorties.hour_of(hour), stretch, move read, summaries, slots)
+        knows = has_supply
+        if told is .Changed { gone: keys, .. } {
+            parts += 1
+            gone += keys.len()
+        }
+        if told is .Same { .. } { still += 1 }
+        assert collector.sorties.take_in(told, mut table) == is_read
+        if !is_read { lost += 1 } else {
+            let all = if has_supply { with_supply(alone, supply, { country, area => crews_at(missions.at_work, country, area) }) } else { alone.clone() }
+            assert collector.sorties.has_all(table, all)
+        }
+        last = move supply
+    }
+    assert parts > 1000 && still > 500 && lost > 50 && gone > 100
 }

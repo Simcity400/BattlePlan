@@ -134,13 +134,20 @@ priv fn Parts.awaited(parts: Parts, since: Option<i32>) -> (Vec<app.agent.Awaite
             .Shown => {}
         }
     }
+    let is_blank = parts.picture_is_blank(since, mut out)
+    // A page without widgets can still have a window reading its data.
+    for why in parts.windows { out.push(app.agent.Awaited { title: "Window", reason: .Some(why.clone()) }) }
+    (out, is_blank)
+}
+/// Adds the pending parts of the picture and says whether the underlying view is blank.
+priv fn Parts.picture_is_blank(parts: Parts, since: Option<i32>, mut out: Vec<app.agent.Awaited>) -> bool {
     let (is_on_map, is_on_page) = (parts.app.page() is .Map, parts.app.page() is .Analytics)
     if is_on_map {
-        if !parts.map.is_open && !parts.map.is_loading { return (out, true) }
+        if !parts.map.is_open && !parts.map.is_loading { return true }
         if !parts.map_standing(since).is_settled() { out.push(app.agent.Awaited { title: "Map" }) }
         if parts.map.is_loading { out.push(app.agent.Awaited { title: "Map", reason: .Some("the map is still loading ${std.text.join(parts.map.loading.clone(), ", ")}") }) }
     } else if is_on_page {
-        let .Some(page) = parts.page else { return (out, true) }
+        let .Some(page) = parts.page else { return true }
         let (count, is_updating): (u64, bool) = (0, false)
         for own in page.widgets() {
             if own.is_hidden { continue }
@@ -148,12 +155,11 @@ priv fn Parts.awaited(parts: Parts, since: Option<i32>) -> (Vec<app.agent.Awaite
             if page.at(own.placement) is .Some(at) && page.body(at) is .Some(body) && body is .UpdatingAnalytics { .. } { is_updating = true }
             if !parts.standing(page, own, since).is_settled() { out.push(app.agent.Awaited { widget: own.placement.number, title: own.title.clone() }) }
         }
-        if count == 0 { return (out, true) }
+        if count == 0 { return true }
         if is_updating { out.push(app.agent.Awaited { title: "Analytics", reason: .Some(ANALYTICS_UPDATING) }) }
     }
     if parts.is_updating && parts.moving.is_opening { out.push(app.agent.Awaited { title: "Analytics", reason: .Some(ANALYTICS_UPDATING) }) }
-    for why in parts.windows { out.push(app.agent.Awaited { title: "Window", reason: .Some(why.clone()) }) }
-    (out, false)
+    false
 }
 const ANALYTICS_UPDATING: str = "BattlePlan is bringing this recording's analytics up to date in the background."
 fn Parts.map_standing(parts: Parts, since: Option<i32>) -> app.agent.Standing {

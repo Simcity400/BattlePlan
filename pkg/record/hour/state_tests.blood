@@ -95,3 +95,56 @@ test "a state is made once for all who ask for its hour, and nobody makes one wh
         assert shelf.look(on, at, false) { kept => kept.state.is_empty() }
     }
 }
+test "several who ask the same hours for tables of their own read each hour once, and nobody loses one while he looks at it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = state_opened()?
+        defer on.close()
+        let (wishes, at, shelf) = (all_of(on), record.file.RunHour { run: on.runs[0].directory.run, hour: 123 }, HoursShelf.new())
+        defer shelf.close()
+        let own = [Wish { table: wishes[0].table, fields: [wishes[0].fields[0]], rows: .All }]
+        let plain = read(on, Kept.nothing(), own, [at])
+        let first = shelf.look(on, at, wishes) { kept => read(on, kept, own, [at]) }
+        assert are_alike(first[0], plain[0]) && plain[0].len() > 0
+        // Nothing of the file can be read any more, and nobody needs it for this hour.
+        let own_file = std.sys.Fs.open("r", .ReadWrite)?
+        let wiped = try std.sys.Fs.write_at(own_file, 0, Vec.zeroed_u8(file.len()))
+        std.sys.Fs.close(own_file)?
+        assert wiped is .Ok(_)
+        assert !read(on, Kept.nothing(), own, [record.file.RunHour { run: at.run, hour: 124 }])[0].standing.has_values()
+        let (again, held) = shelf.look(on, at, own) { kept =>
+            shelf.clear()
+            (read(on, kept, own, [at]), shelf.held())
+        }
+        assert are_alike(again[0], plain[0]) && held == 1 && shelf.held() == 1
+        shelf.clear()
+        assert shelf.held() == 0
+        // One that has less than is asked is not taken for it.
+        let _ = shelf.look(on, at, own) { kept => kept.state_bytes() }
+        let _ = shelf.look(on, at, wishes) { kept => kept.state_bytes() }
+        assert shelf.held() == 2
+    }
+}
+
+test "a neighbouring hour in HoursShelf reuses unchanged planes from its sibling without reading them from disk" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = state_opened()?
+        defer on.close()
+        let (wishes, run, shelf) = (all_of(on), on.runs[0].directory.run, HoursShelf.new())
+        defer shelf.close()
+        let h1 = record.file.RunHour { run, hour: 123 }
+        let h2 = record.file.RunHour { run, hour: 124 }
+        let plain1 = read(on, Kept.nothing(), wishes, [h1])
+        let plain2 = read(on, Kept.nothing(), wishes, [h2])
+        let got1 = shelf.look(on, h1, wishes) { kept => read(on, kept, wishes, [h1]) }
+        let got2 = shelf.look(on, h2, wishes) { kept => read(on, kept, wishes, [h2]) }
+        for i in 0..wishes.len() {
+            assert are_alike(got1[i], plain1[i])
+            assert are_alike(got2[i], plain2[i])
+        }
+        assert shelf.held() == 2
+    }
+}

@@ -339,11 +339,18 @@ pub fn Roster.unreadable_attachment(roster: Roster, root: str) -> Option<(str, s
 }
 /// Why an entity cannot be shown as the game shows it, if so.
 pub fn Roster.refused_declaration(roster: Roster, entity: str) -> Option<str> {
-    let above: Vec<str> = []
-    roster.refused_below(roster.lookup(), entity, mut above)
+    let (above, sound): (Vec<str>, Map<str, u64>) = ([], Map.new())
+    if roster.refused_below(roster.lookup(), entity, mut above, mut sound) is .Some(why) { return .Some(why) }
+    let bodies = sound.get_cloned(entity) ?? 1
+    if bodies > MOST_BODIES { .Some("it stands with all that is attached to it for more than $MOST_BODIES entities") } else { .None }
 }
-priv fn Roster.refused_below(roster: Roster, descriptors: DescriptorView, entity: str, mut above: Vec<str>) -> Option<str> {
+/// How many entities one can stand for. Two that are attached twice each, thirty deep, are a thousand million; the game makes every one of them and has no number of its own.
+pub const MOST_BODIES: u64 = 4_096
+/// `above`: those that it is attached to. `sound`: how many entities each stands for that was found without a fault, up to one more than `MOST_BODIES`; it is not gone through again.
+priv fn Roster.refused_below(roster: Roster, descriptors: DescriptorView, entity: str, mut above: Vec<str>, mut sound: Map<str, u64>) -> Option<str> {
     if above.contains(entity) { return .Some("attachment cycle through $entity") }
+    if sound.contains(entity) { return .None }
+    if above.len() > MOST_BODIES { return .Some("it hangs more than $MOST_BODIES entities one below the other") }
     if roster.unreadable(entity) is .Some(flaw) { return .Some("it $flaw") }
     let .Some(inherited) = descriptors.inherit(entity) else { return .None }
     let slow: Option<str> = .None
@@ -370,10 +377,28 @@ priv fn Roster.refused_below(roster: Roster, descriptors: DescriptorView, entity
     }
     above.push(entity.clone())
     let children: Vec<str> = [own.entity.clone() for own in inherited.attachments]
+    let bodies: u64 = 1
     for child in children {
-        let below = roster.refused_below(descriptors, child, mut above)
+        let below = roster.refused_below(descriptors, child, mut above, mut sound)
         if below is .Some(reason) { return .Some("its attached entity $child is refused: $reason") }
+        bodies = std.num.min(bodies + (sound.get_cloned(child) ?? 1), MOST_BODIES + 1)
     }
     above.truncate(above.len() - 1)
+    let _ = sound.insert(entity.clone(), bodies)
     .None
+}
+/// How many entities one stands for with all that is attached to it, up to one more than `MOST_BODIES`. One in a circle counts once.
+pub fn DescriptorView.bodies(descriptors: DescriptorView, entity: str) -> u64 {
+    let (above, known): (Vec<str>, Map<str, u64>) = ([], Map.new())
+    descriptors.bodies_below(entity, mut above, mut known)
+}
+priv fn DescriptorView.bodies_below(descriptors: DescriptorView, entity: str, mut above: Vec<str>, mut known: Map<str, u64>) -> u64 {
+    if known.get_cloned(entity) is .Some(own) { return own }
+    if above.len() > MOST_BODIES || above.contains(entity) { return 1 }
+    above.push(entity.clone())
+    let bodies: u64 = 1
+    if descriptors.attached(entity) is .Some(links) { for link in links { bodies = std.num.min(bodies + descriptors.bodies_below(link.entity, mut above, mut known), MOST_BODIES + 1) } }
+    above.truncate(above.len() - 1)
+    let _ = known.insert(entity.clone(), bodies)
+    bodies
 }

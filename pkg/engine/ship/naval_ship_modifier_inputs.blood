@@ -89,10 +89,11 @@ priv fn influence_sources(wrapper: u64, index: u32, each: (Source) -> () fails E
     let influence = naval(the<AttachedOfficer>(wrapper), OFFICER_INFLUENCE)?
     if influence == 0 { return }
     let reference = naval(the<Influence>(influence), INFLUENCE_CHARACTER)?
-    let .Some(found) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return }
+    let resolver = engine.equipment.ScopedResolver.new()
+    let .Some(found) = resolver.resolve(reference)? else { return }
     let character = the<TaskForceMission>(found)
     let leader = naval(character, TaskForceMission.CHARACTER_UNIT_LEADER)?
-    if leader == 0 { leader = engine.equipment.ReferenceRegistry.resolve(naval(character, TaskForceMission.CHARACTER_UNIT_LEADER_REFERENCE)?)? ?? 0 }
+    if leader == 0 { leader = resolver.resolve(naval(character, TaskForceMission.CHARACTER_UNIT_LEADER_REFERENCE)?)? ?? 0 }
     if leader == 0 || naval(the<TaskForceMission>(leader), TaskForceMission.UNIT_LEADER_KIND)? != NAVY_LEADER { return }
     let scope: u8 = 12
     for offset in TaskForceMission.UNIT_LEADER_SOURCES {
@@ -409,7 +410,8 @@ priv fn country_of(game: u64, id: u32, mut memo: SourceMemo) -> u64 needs { engi
 priv fn leader_of(fleet: u64, mut memo: SourceMemo) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if fleet == 0 { return 0 }
     if memo.leaders.lookup(fleet) is .Some(leader) { return leader }
-    let leader = engine.equipment.ReferenceRegistry.resolve(naval(the<Fleet>(fleet), Fleet.LEADER)?)? ?? 0
+    let resolver = engine.equipment.ScopedResolver.new()
+    let leader = resolver.resolve(naval(the<Fleet>(fleet), Fleet.LEADER)?)? ?? 0
     let _ = memo.leaders.insert(fleet, leader)
     leader
 }

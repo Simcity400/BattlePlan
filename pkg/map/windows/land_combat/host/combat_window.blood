@@ -274,6 +274,7 @@ pub fn CombatWindow.resized(mut own: CombatWindow) {
     own.pending.clear()
 }
 pub fn CombatWindow.is_open(own: CombatWindow) -> bool { own.selection is .Some(_) }
+pub fn CombatWindow.shown_selection(own: CombatWindow) -> Option<map.reads.combat.Selection> { own.selection }
 /// A press on what the last picture had at `path` and `rect`. True: the window took it.
 pub fn CombatWindow.click(mut own: CombatWindow, path: str, rect: [f32; 4]) -> bool {
     if own.selection is .Some(.AirRegion(_)) && own.drawn.air_controls.find_index({ control => control.path == path }) is .Some(at) {

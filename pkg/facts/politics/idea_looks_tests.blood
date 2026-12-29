@@ -89,7 +89,7 @@ test "unknown country appearance and an absent advisor have reasons beside their
         let idea = facts.rules.Idea { name_key: .Ok(.None), place: .Ok(facts.rules.IdeaPlace { law: false, slot: "seat" }) }
         assert idea_name_of("advisor_1", idea, .Some(country.clone()), 2).0 == text_in_part("advisor_1", "Country appearance is unavailable (missing appearance)")
         assert name_of_idea("advisor_1", country) == text_in_part("advisor_1", "missing appearance")
-        assert script_name("advisor_1", .None, AdvisorSeen.nothing(), .None, 2).0 is .Part { value: words, .. } && words.text() == "advisor_1"
+        assert script_name("advisor_1", .None, AdvisorSeen.nothing(), .None, 2).0 is .Known(words) && words.text() == "advisor_1"
     }
 }
 
@@ -128,8 +128,8 @@ test "no focus, idea or character is called by its key while the script that nam
         assert advisor_look("advisor_1", "seat", seen, country, 9).name is .Absent { gap: .Pending, .. }
     }
     provide { ScriptedNames("no such scripted text") } {
-        assert focus_names(answer, [0]).texts[0][0] is .Some(.Part { value: name, .. }) && name.text() == "royal_ordinance_focus"
-        assert advisor_look("advisor_1", "seat", seen, country, 9).name is .Part { value: name, .. } && name.text() == "made_character"
+        assert focus_names(answer, [0]).texts[0][0] is .Some(.Known(name)) && name.text() == "royal_ordinance_focus"
+        assert advisor_look("advisor_1", "seat", seen, country, 9).name is .Known(name) && name.text() == "made_character"
     }
 }
 

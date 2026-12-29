@@ -36,10 +36,14 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
     let is_again = std.mem.replace(mut page.builds_again, false)
     for tile in mut tiles {
         // It is being laid out: what stands there of it stays, and it goes on when it is back.
-        if tile.is_out() { tile.missed += moment.dt; continue }
-        // It is back. Dear as it is it would go out again for whatever is new by now, and nobody would ever see what it brought: so that goes to the card in this turn, and the rest waits for the next one.
+        if tile.is_out() {
+            tile.missed += moment.dt
+            if tile.on_card.is_past && !tile.is_hidden { tile.stand_empty(HeadOf { is_editing: head.is_editing, is_expanded: expanded == .Some(tile.id), exported: head.exported }, cx, design) }
+            continue
+        }
+        // It is back. Dear as it is it would go out again for whatever is new by now, and nobody would ever see what it brought: so that goes to the card in this turn, and the rest waits for the next one. Not what was laid out for an hour before its page was turned to.
         let is_back = tile.bodies.holds_back() && (is_again || !tile.bodies.has_stood())
-        if is_back && page.lays_beside && !moment.is_exact && !tile.is_hidden && tile.is_overtaken(cx) {
+        if is_back && page.lays_beside && !moment.is_exact && !tile.is_hidden && tile.turned_at is .None && !tile.laid.is_past && tile.is_overtaken(cx) {
             if tile.fits(spent) { spent += tile.cost } else {
                 tile.stand(moment, cx, mut did, mut page.changes)
                 page.next_in = .Some(0.0)
@@ -73,11 +77,13 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
         tile.bodies.set_playing(moment.is_playing)
         tile.bodies.set_playback(if tile.drawn.time is .Follow { .None } else { .Some(moment.hour()) })
         let own_fades = if is_still { draw.marks.Fades.NONE } else { fades }
-        if page.lays_beside && !moment.is_exact && !is_back && tile.goes_out(cx, mut spent) {
+        // What was laid out for an hour before its page was turned to is seen by nobody: that goes out once more, and not into this turn.
+        if page.lays_beside && !moment.is_exact && (!is_back || tile.laid.is_past) && tile.goes_out(cx, mut spent) {
             page.lay_ticket += 1
             // The time that passes until it is back counts for what moves on it.
             tile.missed = time.dt
             page.lays.push(tile.set_out(page.lay_ticket, own_fades, cx))
+            if tile.on_card.is_past { tile.stand_empty(HeadOf { is_editing: head.is_editing, is_expanded: expanded == .Some(tile.id), exported: head.exported }, cx, design) }
             continue
         }
         let (clock, built, from) = (std.time.Timer.start(), did.built, tile.laid_from(cx))
@@ -177,6 +183,7 @@ fn Tile.rebuild(mut tile: Tile, fades: draw.marks.Fades, cx: widget.core.Cx, des
             did.built += 1
         }
     }
+    tile.laid = tile.says()
 }
 /// Builds the widget if it is due and moves it on. What rests under the pointer may be something else then, and the family hears of it.
 fn Tile.renew(mut tile: Tile, time: widget.core.FrameTime, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design, mut did: Did, mut changes: Vec<settings.app.WidgetChange>) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {

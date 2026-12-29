@@ -89,7 +89,7 @@ test "rows sorted by one figure stand as they do when each two are compared" {
             let units = below(mut state, 9).to_i64() - 4
             answer.push(column, match below(mut state, 6) {
                 0 => facts.kit.Figure.missing("It was not read")
-                1 => .Incomplete { units, remark: .AtLeast, why: "Some were not read" }
+                1 => .Known(units)
                 2 => .Nothing
                 3 => .Known(if units > 0 { std.i64.MAX } else { std.i64.MIN })
                 _ => .Known(units)

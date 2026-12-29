@@ -17,8 +17,7 @@ struct HeldContract {
     pointer: u64
     since: u64
     row: record.tables.domains.economy.MarketContractTermsRow
-    /// How much had been delivered when it was read last, and what it costs in all.
-    delivered: record.tables.domains.economy.MarketPool
+    /// Cost of the complete order, for the final reading when the contract leaves.
     cost: i64
     /// The look at which its variables were read last.
     looked: u32
@@ -241,8 +240,8 @@ priv fn Books.finish_contract(mut books: Books, event: record.tables.domains.eco
     if event.occurrence < books.contracts.all[at].since { return }
     let next = record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }
     if has_delivered { next = contract_total(books.contracts.all[at].row.equipment, progress, if has_cost { cost } else { books.contracts.all[at].cost }) }
-    increments(books.contracts.all[at].delivered.items, next.items, event, CONTRACT_DELIVERED, mut events)
-    books.contracts.all[at].delivered = next
+    increments(books.contracts.all[at].row.delivered.items, next.items, event, CONTRACT_DELIVERED, mut events)
+    books.contracts.all[at].row.delivered = next
 }
 /// Everything about the country's market is read again. Its contracts and agreements stay.
 priv fn Books.reset_country(mut books: Books, country: u32) {

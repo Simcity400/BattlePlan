@@ -323,7 +323,7 @@ priv fn factions_named(desk: facts.shared.Desk, recipe: str) -> value.Value<valu
         if lack is .None && name.reason() is .Some(why) { lack = .Some(why.to_owned()) }
     }
     let joined = try value.Text.of(std.text.join(parts, " / "))
-    if lack is .Some(why) { if joined is .Ok(text) { .Part { value: text.clone(), reason: why.clone(), bound: .Partial } } else { value.not_recorded(why) } } else if joined is .Ok(text) { .Known(text.clone()) } else { value.not_recorded(value.Reason.of("Side has no recorded name")) }
+    if lack is .Some(why) { if joined is .Ok(text) { .Known(text.clone()) } else { value.not_recorded(why) } } else if joined is .Ok(text) { .Known(text.clone()) } else { value.not_recorded(value.Reason.of("Side has no recorded name")) }
 }
 /// The name of the side's first country, "and allies" behind it when others stand beside, and its colour.
 priv fn push_country_side(desk: facts.shared.Desk, recipe: str, hour: i32, mut names: facts.kit.Names) needs { facts.kit.Content } {

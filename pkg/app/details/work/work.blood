@@ -39,6 +39,10 @@ pub struct WorkGiven {
     pub stop: view content.layers.Stop
     pub recording_stop: view record.write.Stop
     pub shaders: view shade.Store
+    /// One or none: a hand on the card, for the host of the game's windows.
+    pub cards: view sys.turns.One<Vec<wgpu.Card>>
+    /// For whoever measures.
+    pub marks: view sys.marks.Marks
 }
 
 /// Does the next piece of a job; nothing when all of it is done or `stop` was asked. It never fails: why something is not there, stands in the window or in the report.
@@ -50,14 +54,14 @@ pub struct WorkGiven {
 /// until the interface files are kept with the content; an hour some milliseconds; pictures milliseconds, a large drawn model 5 to 30.
 ///
 /// `own` is read into. Send a share of it on when it holds more parts than before, for the windows of divisions ask through the layer of `facts.kit.Content`.
-pub fn run(mut bench: Bench, mut job: app.details.Job, given: WorkGiven, mut own: campaign.content.Content) -> Option<app.details.Done> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, campaign.content.Reading, map.world.Loading } {
+pub fn run(mut bench: Bench, mut job: app.details.Job, given: WorkGiven, mut own: campaign.content.Content) -> Option<app.details.Done> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, campaign.content.Reading, map.world.Loading, sys.maths.C64 } {
     if job.is_done || given.stop.requested() { return .None }
     if !job.battle.is_empty() { return job.read_battle(given.recording, given.kept, given.recording_stop) }
     if !job.wants_files { return run_hours(mut job, given.recording, given.kept, given.stop) }
     job.is_done = true
     if !job.game.is_empty() {
         let ask = job.game.pop() catch { std.NotFound {} => return .None }
-        return if move bench.work_for_games(move ask, given, mut own) is .Some(done) { .Some(app.details.Done.of_game(job.question, move done)) } else { .None }
+        return if move bench.work_for_games(move ask, given, mut own) is .Some(done) { .Some(app.details.Done.of_games(job.question, move done)) } else { .None }
     }
     let told = match job.kind {
         .Navy => bench.navy(job.subject, job.question.hour, given)

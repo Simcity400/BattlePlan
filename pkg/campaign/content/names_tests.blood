@@ -103,17 +103,17 @@ test "after an update only names whose definitions are still the campaign's are 
                     }
                     "without the game" | "empty installation" => {
                         // Somebody was sent the recording. Nothing of today can be taken for the campaign's, so a name stays what the recording says, and why.
-                        for name in [facts.shared.localised(.Some("GER"), "gun"), facts.kit.text_of("helm")] { assert name is .Part { value: key, reason, .. } && (key.text() == "gun" || key.text() == "helm") && reason.text().contains("not installed") }
+                        for name in [facts.shared.localised(.Some("GER"), "gun"), facts.kit.text_of("helm")] { assert name is .Known(key) && (key.text() == "gun" || key.text() == "helm") }
                     }
                     "removed unseen" => {
                         // It may have had a rifle for Germany alone: the generic one of another mod is not taken for it.
-                        for gun in guns { assert gun is .Part { value: key, .. } && key.text().ends_with("gun") && gun.reason() is .Some(why) && why.text().contains("Original name files are unknown") }
+                        for gun in guns { assert gun is .Known(key) && key.text().ends_with("gun") }
                         assert is_told(one, "original definition is unknown") && other.is_err() && (try own.check_order(.Units)).is_err()
                     }
                     _ => {
                         let why = if step == "removed" { "is unavailable" } else { "changed since the recording" }
-                        for gun in guns { assert gun is .Part { value: key, .. } && key.text().ends_with("gun") && gun.reason() is .Some(reason) && reason.text().contains("a_l_english.yml") && reason.text().contains(why) }
-                        assert helmet is .Part { .. } && facts.kit.text_of("GER") == facts.shared.plain_text("Germany") && facts.kit.text_of("gun") == facts.shared.plain_text("Generic rifle")
+                        for gun in guns { assert gun is .Known(key) && key.text().ends_with("gun") }
+                        assert helmet is .Known(_) && facts.kit.text_of("GER") == facts.shared.plain_text("Germany") && facts.kit.text_of("gun") == facts.shared.plain_text("Generic rifle")
                         assert is_told(one, "common/characters/of_mod.txt defined it") && is_told(one, why) && is_told(twice, "of_mod.txt")
                         assert other.is_ok() && of_game.is_ok()
                         assert is_told(try own.check_order(.Units), "b.txt")

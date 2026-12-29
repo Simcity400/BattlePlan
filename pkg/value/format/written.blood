@@ -25,7 +25,7 @@ priv fn absent(gap: value.Gap) -> Formatted {
 
 pub fn format_value(recorded: value.Value<value.number.Fixed>, format: Format, options: Options) -> Formatted needs { value.missing.Met } fails { Error } {
     match recorded {
-        .Known(x) | .Part { value: x, .. } => {
+        .Known(x) => {
             if !x.is_zero() { return written(x, format, options.compact)? }
             let shown = format_shown(x, format)?
             figure(.Zero, shown.clone(), shown.clone(), shown)
@@ -54,7 +54,7 @@ priv fn is_drawn_whole(x: value.number.Fixed, format: Format) -> bool {
 }
 pub fn format_share_value(recorded: value.Value<value.number.Ratio>, options: Options) -> Formatted needs { value.missing.Met } fails { Error } {
     match recorded {
-        .Known(x) | .Part { value: x, .. } => if x.is_zero() { figure(.Zero, "0%", "0%", "0%") } else { written_share(x)? }
+        .Known(x) => if x.is_zero() { figure(.Zero, "0%", "0%", "0%") } else { written_share(x)? }
         .Absent { gap, .. } => absent(gap)
     }
 }
@@ -67,7 +67,7 @@ priv fn written_share(x: value.number.Ratio) -> Formatted fails { Error } {
 }
 pub fn format_text(recorded: value.Value<value.Text>, options: Options) -> Formatted needs { value.missing.Met } {
     match recorded {
-        .Known(x) | .Part { value: x, .. } => plain("${x.text()}")
+        .Known(x) => plain("${x.text()}")
         .Absent { gap, .. } => absent(gap)
     }
 }

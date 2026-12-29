@@ -74,6 +74,38 @@ test "whoever slows the time down sees units go on and catch up, and none leaps"
     } }
 }
 
+test "the same division and its counter cross fifteen hours a second together and settle at pause" {
+    provide { sys.maths.C } {
+        let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+        let turn = turn_of(options_of("default"), .Jumps, camera_at(2816.0f32, 80.0f32), nobody)
+        let (held, glides, shown) = (GlideHead {}, map.reads.routes.Glides.new(), map.units.UnitsShown.new())
+        let unit = map.base.Unit.Division(1)
+        let (ticks, last) = (6000u32, 100.0f32)
+        for picture in 0..210u32 {
+            let speed: u32 = if picture < 60 { 14 } else if picture < 120 { 15 } else if picture < 180 { 24 } else { 0 }
+            ticks += speed
+            let hour = (ticks / 60).to_i32()
+            let pace: Pace = if speed == 0 { .Stands } else { .Runs(speed.to_f64()) }
+            let now = ViewTurn { pace, hour, fraction: (ticks % 60).to_f32() / 60.0f32, ..turn }
+            let head = held.take(now, 1.0f32 / 60.0f32)
+            glides.begin(map.reads.routes.GlideFrame { time: picture.to_f32() / 60.0f32, hour, head, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: picture == 0 })
+            // The recorded route advances one map unit per hour.
+            let place = [hour.to_f32(), 0.0f32, 0.0f32]
+            if !glides.knows(unit, hour) {
+                glides.follow(unit, hour, hour.to_u32(), 0, .None, place, .None, .None, 4096.0)
+                shown.take([], [map.units.UnitPlace { unit, position: map.reads.routes.Position.still(place), rotation: 0.0, scale: 1.0 }], [], .None, false)
+            }
+            shown.glide(mut glides)
+            let figure = if shown.glide_of(unit) is .Some(moved) { moved.at } else { place }
+            let .Some(spot) = glides.spot(unit, true) else { assert false; return }
+            assert figure == spot.counter && figure[0] >= last
+            if picture >= 60 { assert figure[0] - last <= 0.401f32 }
+            last = figure[0]
+        }
+        assert last == 153.0f32
+    }
+}
+
 test "construction follows the moving clock and is whole with reduced motion" {
     let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let options = options_of("default")

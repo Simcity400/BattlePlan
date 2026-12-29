@@ -138,6 +138,32 @@ test "a desk that somebody waits at is not idle" {
     assert desk.shut_if_idle() && desk.is_shut() && !desk.shut_if_idle()
     desk.close()
 }
+test "a session hears requests until stop, with or without an idle deadline" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        for idle in [0u64, 60 * SECOND] {
+            let desk = Desk.new(NOWHERE)
+            let bell = std.sync.Channel.unbounded<bool>()
+            desk.wake_with(bell.sink())
+            desk.rest(std.sys.Clock.now())
+            assert desk.begin(.Command, "agent") && desk.hears(bell, idle)
+            desk.finish(std.sys.Clock.now())
+            assert desk.hears(bell, idle)
+            scope {
+                let waits = fork { desk.hears(bell, idle) }
+                desk.shut()
+                assert !waits.join_ok()
+            }
+            desk.close()
+            bell.release()
+        }
+        let desk = Desk.new(NOWHERE)
+        let bell = std.sync.Channel.unbounded<bool>()
+        desk.wake_with(bell.sink())
+        assert !desk.hears(bell, 1) && desk.is_shut()
+        desk.close()
+        bell.release()
+    }
+}
 test "only the first bell is kept" {
     let bell = std.sync.Channel.unbounded<bool>()
     let desk = Desk.new(NOWHERE)

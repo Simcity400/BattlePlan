@@ -17,6 +17,18 @@ test "every layer is built behind the ones it needs" {
     }
 }
 
+test "groups of layers that are built beside each other read nothing of one another, and none is larger than it must be" {
+    for at in 0..LAYER_COUNT {
+        let layer = Layer.of(at)
+        for needed in layer.after() { if needed is .Some(before) && before != .Viewer { assert before.group() == layer.group() } }
+        // Whoever shares a group is needed by another one of it, or needs one.
+        for other in 0..LAYER_COUNT { if other != at && Layer.of(other).group() == layer.group() { assert layer.after().any({ own => own is .Some(one) && one != .Viewer }) || std.slice.any(Vec.from_fn(LAYER_COUNT) { own => Layer.of(own) }, { own => own.after().any({ needed => needed == .Some(layer) }) }) } }
+    }
+    // The dear ones that nobody waits for each stand alone, and railways hold up nothing but the trains.
+    for alone in [Layer.Orders, .Aircraft, .Names, .Labels, .Snow, .Viewer] { for at in 0..LAYER_COUNT { assert Layer.of(at) == alone || Layer.of(at).group() != alone.group() } }
+    assert Layer.Rails.group() == Layer.Trains.group() && Layer.Rails.group() != Layer.Vision.group() && Layer.Political.group() != Layer.Vision.group()
+}
+
 priv const LIMITS: Limits = Limits {
     counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
     bases: 900.0f32, map_objects: 1100.0f32, buildings: 350.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32

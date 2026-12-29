@@ -20,7 +20,7 @@ pub enum RaidAsk {
 /// a list that are not there any more. `whose`: the hour and the country that the picture shows: offers and a list of another hour have no card. An entry of intelligence needs no such step: `RaidAsk.Intel(hit.subject)`.
 ///
 /// ```blood
-/// if canvas.raid_at(batch, point) is .Some(hit) && map.raids.RaidAsk.of(hit, offers, .Some(whose), shown.details) is .Some(ask) { let card = ask.make(mut room, given) }
+/// if map.raids.RaidAsk.of(hit, offers, .Some(whose), shown.details) is .Some(ask) { let card = ask.make(mut room, given) }
 /// ```
 pub fn RaidAsk.of(hit: RaidHit, offers: RaidOffers, whose: Option<OffersFor>, details: Option<view RaidDetails>) -> Option<RaidAsk> {
     if !hit.is_supported { return .None }

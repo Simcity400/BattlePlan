@@ -71,7 +71,7 @@ pub struct WarOverview {
 pub fn WarOverview.nothing() -> WarOverview { WarOverview { relations: [], groups: [], sights: [], scenes: [], again: [], notes: [], shares: [], falls: [], dark: [], reasons: [], texts: [] } }
 impl facts.sweep.Lasting for WarOverview {
     fn name() -> str { "war-overview" }
-    fn version() -> u32 { 2 }
+    fn version() -> u32 { 3 }
     fn is_sound(found: WarOverview, first: i32, through: i32) -> bool {
         let (relations, groups, sights, shares, texts) = (found.relations.len(), found.groups.len(), found.sights.len(), found.shares.len(), found.texts.len())
         let scenes: Vec<i32> = [scene.hour for scene in found.scenes]
@@ -154,14 +154,22 @@ fn WarOverview.next_lit(found: WarOverview, hour: i32) -> i32 {
 struct Roster { sights: Vec<u32>, viewpoint: Vec<u32>, opposing: Vec<u32>, first: Vec<u32>, second: Vec<u32>, shown: Option<u32>, participants: u32, outside: u32 }
 /// `sights`: those of the war, `scene`: all of the scene, because the game's own group for a merged war may be any of them.
 fn WarOverview.roster(found: WarOverview, sights: [u32], scene: [u32]) -> Roster {
+    if sights.len() == 1 {
+        let group: view FoundGroup = found.group_of(sights[0])
+        let everybody: Set<u32> = Set.new()
+        for slot in group.first { let _ = everybody.insert(slot) }
+        for slot in group.second { let _ = everybody.insert(slot) }
+        return Roster {
+            sights: sights.to_vec(), viewpoint: group.first.clone(), opposing: group.second.clone()
+            first: group.first.clone(), second: group.second.clone(), shown: .Some(sights[0]), participants: everybody.len().to_u32(), outside: 0
+        }
+    }
     let own: Vec<game.model.war_overview.Sides<u32>> = [found.sides_of(sight) for sight in sights]
     let merged = game.model.war_overview.merge_sides(own)
     let shown: Option<u32> = .None
-    if own.len() == 1 { shown = .Some(sights[0]) } else {
-        let native: Vec<game.model.war_overview.Sides<u32>> = [found.sides_of(sight) for sight in scene]
-        let place = game.model.war_overview.contribution_group(merged, native) ?? (native.find_index({ sides => sides == merged }) ?? native.len())
-        if place < native.len() { shown = .Some(scene[place]) }
-    }
+    let native: Vec<game.model.war_overview.Sides<u32>> = [found.sides_of(sight) for sight in scene]
+    let place = game.model.war_overview.contribution_group(merged, native) ?? (native.find_index({ sides => sides == merged }) ?? native.len())
+    if place < native.len() { shown = .Some(scene[place]) }
     let everybody: Set<u32> = Set.new()
     for slot in merged.first { let _ = everybody.insert(slot) }
     for slot in merged.second { let _ = everybody.insert(slot) }
@@ -177,16 +185,6 @@ fn WarOverview.viewpoint_attacks(found: WarOverview, sight: u32) -> Option<bool>
     let own = found.sights[sight.to_u64()]
     if own.named is .None { return .None }
     .Some(found.groups[own.group.to_u64()].first.contains(own.instigator))
-}
-/// The groups of a scene as the wars are told by them.
-fn WarOverview.seen_groups(found: WarOverview, scene: FoundScene) -> Vec<game.model.war_overview.SeenGroup<WarRelation>> {
-    let groups: Vec<game.model.war_overview.SeenGroup<WarRelation>> = []
-    for place in scene.sights {
-        let sight = found.sights[place.to_u64()]
-        let relations: Vec<WarRelation> = [found.relations[at.to_u64()] for at in found.groups[sight.group.to_u64()].relations]
-        groups.push(game.model.war_overview.SeenGroup { relations, representative: if sight.named is .Some(at) { .Some(found.relations[at.to_u64()]) } else { .None } })
-    }
-    groups
 }
 
 /// The tables on which it rests who fights whom, and in which view.

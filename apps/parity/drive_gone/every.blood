@@ -68,12 +68,15 @@ priv fn hours_of(line: record.hour.Line) -> [i32; 3] {
     let (first, last) = (line.stretches[0].first, line.through())
     [std.num.min(first + 30, last), first + (last - first) / 2, last]
 }
-/// Does what is not done yet, as the app does between its frames. True when something was refused.
-priv fn Sitting.go_on(mut sitting: Sitting) -> bool needs { Asking } {
-    let was_refused = false
+priv fn Sitting.want_page(mut sitting: Sitting) {
     let wanted = PAGE.to_vec()
     for chart in CHARTS { if !wanted.contains(chart) { wanted.push(chart) } }
     sitting.campaign.want(wanted, [])
+}
+/// Does what is not done yet, as the app does between its frames. True when something was refused.
+priv fn Sitting.go_on(mut sitting: Sitting) -> bool needs { Asking } {
+    let was_refused = false
+    sitting.want_page()
     let never = record.write.Stop.new()
     let missing = match move std.mem.replace(mut sitting.pending, .None) {
         .Some(retry) => move retry
@@ -204,6 +207,54 @@ fn every_question(path: str, each: i64, from: i64) -> u8 needs { record.file.Rea
         }
         say("questions up to $nth, every $each from $from: ${refused + unnoticed} failed once, $refused refused and asked again, $unnoticed read another way or asked again by the next question, $wrong wrong")
         if wrong > 0 || refused == 0 { 1 } else { 0 }
+    }
+}
+
+/// The drive disappears, one piece comes back and it disappears again. Keep the
+/// same reader through both failures, including any gap in the requested hours.
+fn twice(path: str, gap: Option<i32>) -> u8 needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+    provide { NoContent } {
+        let right = {
+            let .Some(own) = Sitting.begin(path) else { say("control did not open"); return 1 }
+            defer own.close()
+            if own.go_on() { say("control refused"); return 1 }
+            own.told()
+        }
+        let .Some(sitting) = Sitting.begin(path) else { say("trial did not open"); return 1 }
+        defer sitting.close()
+        sitting.want_page()
+        let missing = sitting.campaign.missing()
+        let never = record.write.Stop.new()
+        let (refused, recovered, taken): (u64, u64, u64) = (0, 0, 0)
+        loop {
+            let interrupt = refused < 2 && refused == recovered
+            let left = Shared.new_atomic<i64>(if interrupt { 0 } else { -1 })
+            let result = provide { FailsOnce(left) } { try campaign.open.make(sitting.campaign.recording, mut missing, never) }
+            let failed = interrupt && Shared.with(left, { own => own.load(.Acquire) }) < 0
+            Shared.release_atomic(move left)
+            match move result {
+                .Err(why) => {
+                    if !failed { say("unexpected refusal"); return 1 }
+                    sitting.campaign.could_not(why)
+                    refused += 1
+                    say("refusal $refused after $taken pieces")
+                }
+                .Ok(.Some(made)) => {
+                    if failed || !sitting.campaign.take(move made) { say("failed read hidden or piece rejected"); return 1 }
+                    taken += 1
+                    if refused > recovered { recovered += 1 }
+                }
+                .Ok(.None) => break
+            }
+        }
+        sitting.pending = .Some(move missing)
+        if recovered != 2 || sitting.go_on() { say("incomplete retry"); return 1 }
+        let told = sitting.told()
+        if gap is .Some(hour) && !right.contains("@0 $hour gap ") { say("missing expected gap at $hour"); return 1 }
+        for line in right.split("\n") { if line.contains(" gap ") { say(line) } }
+        say("$refused refused, $recovered recovered, $taken pieces, ${told.len()} bytes, fresh equal ${told == right}")
+        if told != right { say(difference(right, told)); return 1 }
+        0
     }
 }
 

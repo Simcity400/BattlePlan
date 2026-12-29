@@ -122,7 +122,7 @@ priv fn Hand.carry_out(mut hand: Hand, move ask: window.Ask) needs { window.Syst
         .ToFront(id) => {
             if hand.find(id) is .Some(at) {
                 let handle = hand.windows[at].handle
-                if window.sdl.Sdl.flags(handle) & window.sdl.MINIMIZED != 0 { let _ = window.sdl.Sdl.restore(handle) }
+                if (window.sdl.Sdl.flags(handle) & window.sdl.MINIMIZED != 0) || (windows && window.win32.Win32.iconic(hand.windows[at].native) != 0) { let _ = window.sdl.Sdl.restore(handle) }
                 if windows { window.win32.force_to_front(hand.windows[at].native) } else { let _ = window.sdl.Sdl.raise(handle) }
             }
         }

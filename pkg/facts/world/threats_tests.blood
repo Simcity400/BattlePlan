@@ -19,15 +19,62 @@ priv fn threats_through(hours: [(i32, facts.kit.TableAt)]) -> Threats {
 priv fn page_row(found: Threats, row: u32) -> facts.kit.Answer {
     let changes: Vec<facts.kit.LogChange> = [facts.kit.LogChange { run: 0, at: at.to_u32() } for at in 0..found.log.amended.len() if found.log.amended[at].row == row]
     let answer = facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 100 }, [0, 0, 5, 0, 0])
-    let _ = put_threat(found, facts.kit.LogRowAt { run: 0, row, changes }, mut answer)
+    let readings = [(found.log.amended[change.at.to_u64()].hour, found.changes[change.at.to_u64()]) for change in changes]
+    let _ = put_threat(found, facts.kit.LogRowAt { run: 0, row, changes }, row, readings, mut answer)
     answer
+}
+
+test "a load amends both matching threat sources from the chosen hour and closes a missing one" {
+    let one = source(1, 11, 12, 500, 5, "War")
+    let two = source(2, 11, 12, 600, 5, "War")
+    let first = facts.all.Found.nothing(3)
+    let both = sources(.Complete, [one.clone(), two.clone()])
+    first.threats = .Some(threats_through([(10, both.clone()), (14, facts.kit.without(facts.kit.without(both.clone(), 1), 0))]))
+    let resumed = facts.all.Found.nothing(4)
+    resumed.threats = .Some(threats_through([(20, sources(.Complete, [source(1, 11, 12, 400, 5, "War"), two])), (21, facts.kit.without(both, 1))]))
+    let all: Vec<facts.all.Found> = [first, resumed]
+    let events = facts.all.Dataset.ThreatEvents
+    let hours = facts.all.RunSpan { first: 10, last: 12, ends: false }
+    let way = facts.all.GoesOn { before: 0, hours, shown: 12, seam: facts.kit.Seam { last: 12, first: 20, handed: 12 } }
+    events.join_alone(mut all, 0, hours, .None)
+    events.join_alone(mut all, 1, facts.all.RunSpan { first: 20, last: 21, ends: true }, .Some(way))
+    let .Some(log) = events.log_rows(all[1]) else { assert false; return }
+    assert log.born.is_empty()
+    assert log.amended == [facts.kit.Amended { run: 3, row: 0, hour: 20 }, facts.kit.Amended { run: 3, row: 0, hour: 21 }, facts.kit.Amended { run: 3, row: 1, hour: 21 }]
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 4, hour: 20 }, [0, 0, 5, 0, 0])
+    let row = facts.kit.LogRowAt { run: 0, row: 0, changes: [facts.kit.LogChange { run: 1, at: 0 }] }
+    let _ = events.put_log_row(all, [0, 1], row, mut answer)
+    assert answer.figures[THREAT_ADDED].units == [400]
+}
+
+test "a threat survives a whole run missing for two different reasons" {
+    let terms = [source(1, 11, 12, 500, 5, "War")]
+    let first = facts.all.Found.nothing(3)
+    first.threats = .Some(threats_through([(10, sources(.Complete, terms))]))
+    let middle = facts.all.Found.nothing(4)
+    middle.threats = .Some(threats_through([(11, sources(.InPart, [])), (12, sources(.NotRecorded, []))]))
+    let last = facts.all.Found.nothing(5)
+    last.threats = .Some(threats_through([(13, sources(.Complete, terms))]))
+    let all: Vec<facts.all.Found> = [first, middle, last]
+    let events = facts.all.Dataset.ThreatEvents
+    let seen = facts.all.RunSpan { first: 10, last: 10, ends: false }
+    let gap = facts.all.RunSpan { first: 11, last: 12, ends: false }
+    let before = facts.all.GoesOn { before: 0, hours: seen, shown: 10, seam: facts.kit.Seam { last: 10, first: 11, handed: 10 } }
+    let after = facts.all.GoesOn { before: 1, hours: gap, shown: 12, seam: facts.kit.Seam { last: 12, first: 13, handed: 12 } }
+    events.join_alone(mut all, 0, seen, .None)
+    events.join_alone(mut all, 1, gap, .Some(before))
+    events.join_alone(mut all, 2, facts.all.RunSpan { first: 13, last: 13, ends: true }, .Some(after))
+    let .Some(dark) = events.log_rows(all[1]) else { assert false; return }
+    assert dark.dark.len() == 2
+    let .Some(log) = events.log_rows(all[2]) else { assert false; return }
+    assert log.born.is_empty() && log.amended.is_empty()
 }
 
 test "a source is born, becomes another one and leaves the list" {
     let first = [source(1, 11, 12, 500, 20, "War"), source(2, 11, 0, 300, 8, "War")]
     let second = [source(1, 11, 12, 700, 20, "War"), source(2, 11, 0, 300, 8, "War")]
     let found = threats_through([(10, sources(.Complete, first)), (12, sources(.Complete, second)), (15, facts.kit.without(sources(.Complete, second), 1))])
-    assert found.threats.len() == 2 && found.threats[0] == (FoundThreat { side: .Held, slot: 1, against: .Held, target: 2, created: .Some(20), added: .Some(500), words: found.threats[0].words })
+    assert found.threats.len() == 2 && found.threats[0] == (FoundThreat { side: .Held, slot: 1, against: .Held, target: 2, created: .Some(20), added: .Some(500), words: found.threats[0].words, country: 11, second: 12, place: 0 })
     assert found.threats[1].against == .Nobody && [(chosen.value, chosen.row) for chosen in found.log.chosen] == [(1, 0), (1, 1)]
     assert found.log.amended == [facts.kit.Amended { run: 3, row: 0, hour: 12 }, facts.kit.Amended { run: 3, row: 1, hour: 15 }]
     assert found.changes == [ThreatChange { added: .Some(700), until: .None, unseen_from: .None }, ThreatChange { added: .Some(300), until: .Some(14), unseen_from: .None }]
@@ -56,6 +103,6 @@ test "codes for colours, flags and pictures leave a text" {
     bytes.push_bytes(std.bytes.of_str("GFX_war|2 declared war "))
     assert without_codes(bytes.view_of()) is .Known(text) && text.text() == "Germanydeclared war"
     assert without_codes(std.bytes.of_str("Krieg \u{fc}ber Polen")) is .Known(plain) && plain.text() == "Krieg \u{fc}ber Polen"
-    assert without_codes([65u8, 0x07]) is .Part { value: odd, reason, .. } && odd.text() == "A" && reason.text() == ODD_THREAT
+    assert without_codes([65u8, 0x07]) is .Known(odd) && odd.text() == "A"
     assert without_codes([0x11u8, 89]) is .Absent { reason: blank, .. } && blank.text() == BLANK_THREAT && without_codes([0xffu8]) is .Absent { .. }
 }

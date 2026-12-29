@@ -220,7 +220,7 @@ pub fn Air.tell(mut air: Air, at: collector.projection.At, stretch: collector.pr
     let standing: Option<[engine.air.AirBaseRow]> = if are_known { .Some(sources.view_of()) } else { .None }
     let supply = std.mem.replace(mut air.supply, collector.air.supply.Supply.new())
     supply.lay_rows()
-    let missions = times.timed(.AirRegionalMissions, { mut _times => air.flights.missions.tell(at, stretch, standing, supply.rows()) })
+    let missions = times.timed(.AirRegionalMissions, { mut _times => air.flights.missions.tell(at, stretch, standing, supply.rows(), supply.moved()) })
     air.supply = move supply
     let scores = if rests.has(.Scores) { collector.air.scores.Told.untold() } else { times.timed(.CountryGameScoreInputs, { mut _times => air.countries.tell(at, stretch, mode, is_scored) }) }
     air.withheld.add(air.flights.missions.withheld())

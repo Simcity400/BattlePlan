@@ -23,6 +23,7 @@ const FOCUS_COUNT: facts.kit.Field = facts.kit.FOCUS.field("completed_count")
 const DONE_TOKEN: facts.kit.Field = facts.kit.COMPLETED_FOCUSES.field("token")
 priv const FOCUS_COLUMNS: [facts.kit.Field; 6] = [FOCUS_CURRENT, FOCUS_CONTINUOUS, FOCUS_RAW, FOCUS_IS_PAUSED, FOCUS_COUNT, DONE_TOKEN]
 pub fn focus_reads() -> Vec<facts.kit.Field> { with_countries(FOCUS_COLUMNS) }
+pub fn focus_handed_on_reads() -> Vec<facts.kit.Field> { [facts.kit.TAG_HOLDERS.rows(), FOCUS_CURRENT, FOCUS_RAW, FOCUS_COUNT, DONE_TOKEN] }
 
 /// The word in a column that may say that there is none: nothing when that was not recorded, `.Some(.None)` when the game had none.
 fn focus_word(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Option<str>> {
@@ -40,6 +41,17 @@ fn completed_of(tables: facts.kit.Tables, country: u32, count: Option<i64>) -> O
         words.push(std.text.from_utf8_lossy(bytes))
     }
     if count == .Some(words.len().to_i64()) { .Some(words) } else { .None }
+}
+/// Whether a country's completed focus list is complete at this hour, without allocating its token strings.
+fn has_all_completed(tables: facts.kit.Tables, country: u32, count: Option<i64>) -> bool {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COMPLETED_FOCUSES)
+    let seen: u64 = 0
+    for row in rows_of_country(table, country) {
+        let .Some(bytes) = table.bytes(DONE_TOKEN, row) else { continue }
+        if bytes.is_empty() || table.key(row).low.to_u32().to_u64() != seen { return false }
+        seen += 1
+    }
+    count == .Some(seen.to_i64())
 }
 
 pub fn focus_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {

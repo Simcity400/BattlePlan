@@ -43,7 +43,8 @@ priv const BATTLE_READS: [facts.kit.Field; 14] = [
     SOURCE_HOUR, SOURCE_RESULT, SOURCE_COMBAT, SOURCE_CREATED, LINK_SLOT
 ]
 /// What tells how a battle goes: the ships in it, what was lost and who won. The cells of a battle's planes and the losses of its ships change nearly every hour.
-priv const COURSE_READS: [facts.kit.Field; 7] = [MEMBER_SHIP, MEMBER_STATE, MEMBER_VARIANT, COMBAT_SIDES, VARIANT_COST, RESULT_PORT_STRIKE, RESULT_WINNER]
+priv const RESULT_SIDES: facts.kit.Field = facts.kit.NAVAL_COMBAT_RESULT_DETAILS.field("sides")
+priv const COURSE_READS: [facts.kit.Field; 8] = [MEMBER_SHIP, MEMBER_STATE, MEMBER_VARIANT, COMBAT_SIDES, VARIANT_COST, RESULT_PORT_STRIKE, RESULT_WINNER, RESULT_SIDES]
 /// Those of both sides.
 priv const SIDED_READS: [[facts.kit.Field; 2]; 6] = [BATTLE_SUNK, BATTLE_CONVOYS_SUNK, SEEN_SHIPS, SEEN_CONVOYS, SEEN_SUNK, SEEN_CONVOYS_SUNK]
 
@@ -217,8 +218,7 @@ pub struct RosterSight { pub hour: i32, pub battle: u32, pub roster: u32, pub co
 /// The battle is no longer among those that go on. `unharmed`: everybody in it is still there, and it left no result.
 @derive(Copy, Eq, record.rows.Value)
 pub struct LiveGone { pub hour: i32, pub battle: u32, pub unharmed: bool }
-/// What an hour says of a result, whenever that is something new. `combat`: the battle that it belongs to with its first hour, or 0. `is_seen`:
-/// the recorder saw that battle, and the counts are its own.
+/// What an hour says of a result. A copied result can supply the counts even when the battle was never observed.
 @derive(Copy, Eq, record.rows.Value)
 pub struct ResultSight {
     pub hour: i32
@@ -229,7 +229,8 @@ pub struct ResultSight {
     pub status: u8
     pub combat: u64
     pub first_hour: i32
-    pub is_seen: bool
+    pub has_counts: bool
+    pub copied_ic: Option<[Option<i64>; 2]>
     pub ships: [Option<u32>; 2]
     pub convoys: [Option<u32>; 2]
     pub sunk: [Option<u32>; 2]
@@ -270,7 +271,7 @@ fn NavalBattles.nothing() -> NavalBattles {
 }
 impl facts.sweep.Lasting for NavalBattles {
     fn name() -> str { "naval-battles" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 2 }
     fn is_sound(found: NavalBattles, first: i32, through: i32) -> bool {
         let hours: [Vec<i32>; 6] = [
             [own.hour for own in found.live], [own.hour for own in found.fallen], [own.hour for own in found.rosters], [own.hour for own in found.gone]
@@ -449,7 +450,8 @@ impl facts.sweep.Sweep for BattleSweep {
         sweep.is_lit = dark is .None
         if !sweep.is_lit { return }
         sweep.follow(past, is_anew)
-        let at = BattleHour { hour: past.hour, is_first: past.whole, is_anew, lives: sweep.lives.clone(), moved: moved_combats(past), results: moved_results(past), all_results: all_results(past, is_anew) }
+        let courses = sweep.parts.has_courses()
+        let at = BattleHour { hour: past.hour, is_first: past.whole, is_anew, lives: sweep.lives.clone(), moved: moved_combats(past), results: moved_results(past, courses), all_results: all_results(past, is_anew) || (courses && past.moves(facts.kit.NAVAL_COMBAT_RESULT_DETAILS).stood) }
         if sweep.parts.has_courses() { sweep.sides.follow(past, is_anew) }
         let crowds = CrowdBook.nothing()
         if sweep.parts.log { sweep.sights.hour(past, at, sweep.origins, mut crowds, mut sweep.sides, mut sweep.found) }
@@ -507,8 +509,9 @@ priv fn moved_combats(past: facts.sweep.Past) -> Vec<u64> {
     moved.dedup()
     moved
 }
-priv fn moved_results(past: facts.sweep.Past) -> Vec<u64> {
+priv fn moved_results(past: facts.sweep.Past, courses: bool = false) -> Vec<u64> {
     let moved = moved_keys(past, facts.kit.NAVAL_RESULTS)
+    if courses { for result in moved_keys(past, facts.kit.NAVAL_COMBAT_RESULT_DETAILS) { moved.push(result) } }
     for result in moved_keys(past, facts.kit.NAVAL_RESULT_OBSERVATIONS) { moved.push(result) }
     let countries: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_COUNTRIES)
     for row in past.moves(facts.kit.NAVAL_RESULT_COUNTRIES).all() { moved.push(result_of_country(countries.key(row))) }
@@ -723,6 +726,37 @@ priv fn first_hour_of(tables: facts.kit.Tables, origins: Origins) -> FirstHour {
     let going: Option<Vec<u64>> = if combats.complete() { .Some([combats.key(row).low for row in combats.named_rows()]) } else { .None }
     FirstHour { hour: tables.hour, ships: afloat, combats: going, sources: origins.told(tables) }
 }
+/// A saved result owns a copy of each participant. The game counts a loss by
+/// the nonempty sunk-by field, including for convoys (140d48000).
+fn copied_course(tables: facts.kit.Tables, result: u64, status: u8) -> Option<FoundCourse> {
+    let details: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_RESULT_DETAILS)
+    if !details.complete() { return .None }
+    let row = details.find(0, result)?
+    let read: Option<[record.tables.domains.land.NavalResultSideDetails; 2]> = facts.kit.decoded(details, RESULT_SIDES, row)
+    let .Some(sides) = move read else { return .None }
+    let zeros: [Option<u32>; 2] = [.Some(0), .Some(0)]
+    let course = FoundCourse { status, resulted: true, ships: zeros, convoys: zeros, sunk: zeros, convoys_sunk: zeros, ic: [.Some(0), .Some(0)] }
+    for side in 0..2u64 {
+        let (ships, convoys, sunk, convoys_sunk) = (0u32, 0u32, 0u32, 0u32)
+        for ship in sides[side].ships {
+            if ship.is_convoy != 0 {
+                convoys += 1
+                if !ship.sunk_by.is_empty() { convoys_sunk += 1 }
+            } else {
+                ships += 1
+                if !ship.sunk_by.is_empty() {
+                    sunk += 1
+                    if course.ic[side] is .Some(sum) { course.ic[side] = (try sum.checked_add(ship.build_cost_ic)).ok() }
+                }
+            }
+        }
+        course.ships[side] = .Some(ships)
+        course.convoys[side] = .Some(convoys)
+        course.sunk[side] = .Some(sunk)
+        course.convoys_sunk[side] = .Some(convoys_sunk)
+    }
+    .Some(course)
+}
 priv fn SightWatch.see_results(mut watch: SightWatch, past: facts.sweep.Past, at: BattleHour, mut found: NavalBattles) {
     let results: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULTS)
     let gone: Vec<u64> = []
@@ -740,11 +774,14 @@ priv fn SightWatch.see_results(mut watch: SightWatch, past: facts.sweep.Past, at
         let (attackers, defenders) = (side_place(mut found.sides, its_attackers), side_place(mut found.sides, its_defenders))
         let sight = ResultSight {
             hour: at.hour, result, result_hour, province: number_u32(results, RESULT_PROVINCE, row), port_strike: is_port_strike(results, row), status: winner_of(results, row)
-            combat: 0, first_hour: 0, is_seen: false, ships: [.None, .None], convoys: [.None, .None], sunk: [.None, .None], convoys_sunk: [.None, .None], sides: [attackers, defenders]
+            combat: 0, first_hour: 0, has_counts: false, copied_ic: .None, ships: [.None, .None], convoys: [.None, .None], sunk: [.None, .None], convoys_sunk: [.None, .None], sides: [attackers, defenders]
         }
         if observation_of(past.tables, result) is .Some(own) {
-            sight = ResultSight { is_seen: true, ships: pair_in(seen, SEEN_SHIPS, own), convoys: pair_in(seen, SEEN_CONVOYS, own), sunk: pair_in(seen, SEEN_SUNK, own), convoys_sunk: pair_in(seen, SEEN_CONVOYS_SUNK, own), ..sight }
+            sight = ResultSight { has_counts: true, ships: pair_in(seen, SEEN_SHIPS, own), convoys: pair_in(seen, SEEN_CONVOYS, own), sunk: pair_in(seen, SEEN_SUNK, own), convoys_sunk: pair_in(seen, SEEN_CONVOYS_SUNK, own), ..sight }
             if handle_in(seen, SEEN_COMBAT, own) is .Some(combat) && seen.small_number(SEEN_BEGAN, own) is .Some(first_hour) && first_hour <= result_hour { sight = ResultSight { combat, first_hour, ..sight } }
+        }
+        if copied_course(past.tables, result, sight.status) is .Some(course) {
+            sight = ResultSight { has_counts: true, copied_ic: .Some(course.ic), ships: course.ships, convoys: course.convoys, sunk: course.sunk, convoys_sunk: course.convoys_sunk, ..sight }
         }
         let is_same = if watch.results.get_cloned(result) is .Some(last) { ResultSight { hour: at.hour, ..last } == sight } else { false }
         if is_same { continue }

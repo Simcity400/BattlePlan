@@ -98,7 +98,6 @@ fn spending_table_for(answer: facts.kit.Answer, move rows: Vec<u64>, move names:
         if whole is .Absent { gap: .NotRecorded, reason } { fail views.shared.not_recorded(reason.text().to_owned()) }
         table.spec.empty = .Some(match whole {
             .Absent { reason, .. } => widget.table.NoRows { message: reason.text().to_owned(), is_unavailable: true }
-            .Part { .. } => widget.table.NoRows { message: composition ?? "No Spending Recorded" }
             .Known(_) => widget.table.NoRows { message: composition ?? "Nothing Spent Yet" }
         })
         return views.shared.built(move table)?
@@ -185,7 +184,7 @@ fn share_of_spending(part: value.Value<value.number.Fixed>, whole: value.Value<v
     let .Some(units) = millionths else { return value.not_recorded(value.Reason.of(NO_WHOLE)) }
     let share: Option<value.number.Fixed> = try value.number.Fixed.from_i64(units, 6)
     let .Some(told) = share else { return value.not_recorded(value.Reason.of(NO_WHOLE)) }
-    if whole.reason() is .Some(_) || part.reason() is .Some(_) { value.part(told, value.Reason.of("A share of the spending counted, not of all spending"), .Partial) } else { .Known(told) }
+    .Known(told)
 }
 /// Rounded, in 128 bits: points times a million do not fit into 64.
 priv fn millionths_of(part: i64, whole: i64) -> i64 fails { std.Overflow } {

@@ -7,6 +7,8 @@ namespace facts.production
 priv const BUILT_TOTAL: facts.kit.Field = facts.kit.CONSTRUCTION_SPEND.field("total")
 priv const BUILT_UNKNOWN: facts.kit.Field = facts.kit.CONSTRUCTION_SPEND.field("unknown")
 pub fn construction_reads() -> Vec<facts.kit.Field> { with_holders([BUILT_TOTAL, BUILT_UNKNOWN]) }
+/// What `ConstructionTotals.handed_on` reads at a join hour.
+pub fn construction_handed_on_reads() -> Vec<facts.kit.Field> { [BUILT_TOTAL, BUILT_UNKNOWN, facts.kit.TAG_HOLDERS.rows()] }
 pub fn construction_name_reads() -> Vec<facts.kit.Field> { with_holders([facts.shared.LITERAL]) }
 
 /// The place of its only figure, the IC.
@@ -76,7 +78,7 @@ pub fn construction(tables: facts.kit.Tables, desk: facts.shared.Desk, at: recor
         push_whole_row(mut answer, slot, beside, mut whys)
         whole.push(mut answer, BUILT_IC, mut whys)
         let words = PartWords.new()
-        for node in tree.nodes(bound) {
+        for node in tree.nodes() {
             push_part_row(mut answer, slot, node, mut words)
             node.sum.amount().push(mut answer, BUILT_IC, mut whys)
         }
@@ -118,7 +120,7 @@ priv fn put_buildings(lines: [BuiltLine], mut tree: PartTree, mut whys: Whys) ->
     }
     sums.sort_by_key { sum => (sum.repair, sum.railway, sum.token) }
     for sum in sums {
-        let amount: Amount = if sum.missing { Amount { units: sum.units, told: if sum.measured { .AtLeast } else { .Missing }, why: whys.of(BUILT_NOT_RECORDED) } } else if sum.unknown { Amount { units: sum.units, told: .AtLeast, why: whys.of(BUILT_IN_PART) } } else { Amount.known(sum.units) }
+        let amount = if sum.missing && !sum.measured { Amount.missing(whys.of(BUILT_NOT_RECORDED)) } else { Amount.known(sum.units) }
         if amount.told == .Known && amount.units == game.number.Wide.ZERO { continue }
         let building = if sum.railway { fixed_part(RAILWAY_PART) } else if sum.token == record.tables.derived.TagHolderRow.NONE { fixed_part(NO_BUILDING_PART) } else { PartId { code: BUILDING_CODE | sum.token.to_u64(), name: BUILDING_MARK | sum.token.to_u64() } }
         tree.add([fixed_part(if sum.repair { BUILDING_REPAIRS_PART } else { NEW_BUILDINGS_PART }), building, NO_PART], amount)

@@ -53,9 +53,63 @@ pub struct ConvoysShown {
     priv radius: Option<f32>
     priv ways: Vec<SailedLine>
     priv convoys: Vec<SailingConvoy>
+    priv berths: Berths
     priv last: Option<f32>
 }
-pub fn ConvoysShown.new() -> ConvoysShown { ConvoysShown { lines: [], points: [], ship: .None, defines: .None, is_out: false, radius: .None, ways: [], convoys: [], last: .None } }
+pub fn ConvoysShown.new() -> ConvoysShown { ConvoysShown { lines: [], points: [], ship: .None, defines: .None, is_out: false, radius: .None, ways: [], convoys: [], berths: Berths {}, last: .None } }
+
+/// Which ships are out, by the square of the sea that they are in, so that one that sets out looks at those beside it and not at all.
+struct Berths {
+    side: f32 = 1.0
+    /// By a square's number the first ship in it, and by a ship the next one in its square.
+    first: Vec<u32> = []
+    next: Vec<u32> = []
+}
+priv const NO_SHIP: u32 = 0xffff_ffff
+/// For so many ships that keep `apart` from one another.
+fn Berths.of(ships: u64, apart: f32) -> Berths {
+    let squares: u64 = 16
+    while squares < ships * 2 { squares *= 2 }
+    // A hair wider, so that a ship just near enough is never two squares away.
+    Berths { side: apart.max(0.001f32) * 1.001f32, first: Vec.filled(squares, NO_SHIP), next: Vec.filled(ships, NO_SHIP) }
+}
+priv fn Berths.square(berths: Berths, at: [f32; 3]) -> [i32; 2] { [(at[0] / berths.side).floor().to_i32(), (at[2] / berths.side).floor().to_i32()] }
+priv fn Berths.number(berths: Berths, square: [i32; 2]) -> u64 { ((square[0].to_u32().wrapping_mul(0x9e37_79b9) ^ square[1].to_u32().wrapping_mul(0x85eb_ca6b)) >> 7).to_u64() & (berths.first.len() - 1) }
+fn Berths.enter(mut berths: Berths, ship: u64, at: [f32; 3]) {
+    let number = berths.number(berths.square(at))
+    berths.next[ship] = berths.first[number]
+    berths.first[number] = ship.to_u32()
+}
+fn Berths.leave(mut berths: Berths, ship: u64, at: [f32; 3]) {
+    let number = berths.number(berths.square(at))
+    if berths.first[number] == ship.to_u32() {
+        berths.first[number] = berths.next[ship]
+        return
+    }
+    let before = berths.first[number]
+    while before != NO_SHIP {
+        let own = berths.next[before.to_u64()]
+        if own == ship.to_u32() {
+            berths.next[before.to_u64()] = berths.next[ship]
+            return
+        }
+        before = own
+    }
+}
+/// Whether `is_near` says so of a ship in the nine squares about a place.
+fn Berths.any(berths: Berths, at: [f32; 3], is_near: (u64) -> bool) -> bool {
+    let own = berths.square(at)
+    for across in [-1i32, 0, 1] { for down in [-1i32, 0, 1] {
+        let ship = berths.first[berths.number([own[0].wrapping_add(across), own[1].wrapping_add(down)])]
+        while ship != NO_SHIP {
+            if is_near(ship.to_u64()) { return true }
+            ship = berths.next[ship.to_u64()]
+        }
+    } }
+    false
+}
+/// How many ships a map shows; more are refused by name. The number is ours: the game makes an entity for each one, whatever their number, and ends when it has no memory left.
+const MOST_SHIPS: u64 = 100_000
 
 /// Takes the lines of an hour. With the same lines and convoys as before every ship sails on. Under 5 us then.
 pub fn ConvoysShown.take(mut shown: ConvoysShown, routes: TradeRoutes, defines: ConvoyDefines) {
@@ -93,22 +147,21 @@ priv fn SailedLine.pose(way: SailedLine, segment: u64, distance: f32, heights: m
 }
 
 /// Whether a convoy would lie in another one that is out.
-priv fn ConvoysShown.collides(shown: ConvoysShown, at: u64) -> bool {
+fn ConvoysShown.collides(shown: ConvoysShown, at: u64) -> bool {
     let radius = shown.radius ?? 0.0f32
     let own = shown.convoys[at].position
     let near = (radius + radius) * (radius + radius)
-    for other in 0..shown.convoys.len() {
-        if other == at || !shown.convoys[other].is_active { continue }
+    shown.berths.any(own) { other =>
         let place = shown.convoys[other].position
         let (dx, dy, dz) = (own[0] - place[0], own[1] - place[1], own[2] - place[2])
-        if dx * dx + dy * dy + dz * dz < near { return true }
+        other != at && dx * dx + dy * dy + dz * dz < near
     }
-    false
 }
 
 /// Puts the ships on their lines, where they do not lie in one another: five tries each, the others wait in port.
-priv fn ConvoysShown.go_out(mut shown: ConvoysShown, defines: ConvoyDefines, start: ConvoyStart, time: f32, heights: map.base.HeightField) {
+fn ConvoysShown.go_out(mut shown: ConvoysShown, defines: ConvoyDefines, start: ConvoyStart, time: f32, heights: map.base.HeightField) {
     shown.is_out = true
+    let ships: Vec<u32> = []
     for number in 0..shown.lines.len() {
         let line = shown.lines[number]
         let (first, end) = line.points.range()
@@ -120,9 +173,14 @@ priv fn ConvoysShown.go_out(mut shown: ConvoysShown, defines: ConvoyDefines, sta
         }
         for at in 1..std.num.max(way.points.len(), 1) { way.lengths.push(map.view.ribbons.span(way.points[at - 1], way.points[at])) }
         shown.ways.push(move way)
-        if shown.radius is .None || line.points.count < 2 { continue }
-        for convoy in 0..line.count { shown.set_out(number, convoy, heights) }
+        ships.push(if shown.radius is .Some(_) && line.points.count >= 2 { line.count } else { 0 })
     }
+    let all: u64 = 0
+    for own in ships { all += own.to_u64() }
+    if all > MOST_SHIPS { return }
+    let radius = shown.radius ?? 0.0f32
+    shown.berths = Berths.of(all, radius + radius)
+    for number in 0..ships.len() { for convoy in 0..ships[number] { shown.set_out(number, convoy, heights) } }
 }
 priv fn ConvoysShown.set_out(mut shown: ConvoysShown, line: u64, number: u32, heights: map.base.HeightField) {
     let at = shown.convoys.len()
@@ -139,6 +197,7 @@ priv fn ConvoysShown.set_out(mut shown: ConvoysShown, line: u64, number: u32, he
         shown.convoys[at].facing = facing
         if !shown.collides(at) {
             shown.convoys[at].is_active = true
+            shown.berths.enter(at, position)
             return
         }
     }
@@ -156,7 +215,7 @@ priv fn ConvoysShown.stand(mut shown: ConvoysShown, at: u64, heights: map.base.H
     shown.convoys[at].facing = facing
 }
 /// Moves one convoy on.
-priv fn ConvoysShown.sail(mut shown: ConvoysShown, at: u64, delta: f32, defines: ConvoyDefines, heights: map.base.HeightField) {
+fn ConvoysShown.sail(mut shown: ConvoysShown, at: u64, delta: f32, defines: ConvoyDefines, heights: map.base.HeightField) {
     let line = shown.convoys[at].line.to_u64()
     if !shown.convoys[at].is_active {
         shown.convoys[at].sleep = shown.convoys[at].sleep - delta
@@ -164,20 +223,30 @@ priv fn ConvoysShown.sail(mut shown: ConvoysShown, at: u64, delta: f32, defines:
         shown.convoys[at].segment = 0
         shown.convoys[at].distance = 0.0
         shown.stand(at, heights)
-        if shown.collides(at) { shown.rest(at, defines) } else { shown.convoys[at].is_active = true }
+        if shown.collides(at) { shown.rest(at, defines) } else {
+            shown.convoys[at].is_active = true
+            shown.berths.enter(at, shown.convoys[at].position)
+        }
         return
     }
+    let before = shown.convoys[at].position
     shown.convoys[at].distance = shown.convoys[at].distance + delta * defines.speed
     while shown.convoys[at].distance > shown.ways[line].lengths[shown.convoys[at].segment] {
         shown.convoys[at].distance = shown.convoys[at].distance - shown.ways[line].lengths[shown.convoys[at].segment]
         shown.convoys[at].segment = shown.convoys[at].segment + 1
         if shown.convoys[at].segment == shown.ways[line].lengths.len() {
             shown.convoys[at].is_active = false
+            shown.berths.leave(at, before)
             shown.rest(at, defines)
             return
         }
     }
     shown.stand(at, heights)
+    let now = shown.convoys[at].position
+    if shown.berths.square(now) != shown.berths.square(before) {
+        shown.berths.leave(at, before)
+        shown.berths.enter(at, now)
+    }
 }
 
 priv const CONVOY_SEED: u32 = 0x7472_6164
@@ -197,6 +266,7 @@ pub fn ConvoysShown.advance(mut shown: ConvoysShown, stock: Stock, defines: Conv
     if radius is .None { tally(mut refused, "convoy entity ${stock.name(ship)}: creation-time bounding sphere unavailable", all) }
     shown.radius = radius
     if !shown.is_out { shown.go_out(defines, start, time, heights) }
+    if all > MOST_SHIPS { tally(mut refused, "convoys: NDefines.NGraphics.TRADE_ROUTE_NUM_CONVOYS_SCALE_FACTOR and TRADE_ROUTE_MAX_NUM_CONVOYS ask for more than the $MOST_SHIPS ships that a map can show", all) }
     tally(mut refused, FRESH_TOLD, all)
     let delta: f32 = if shown.last is .Some(before) { (time - before).max(0.0f32) } else { 0.0 }
     shown.last = .Some(time)

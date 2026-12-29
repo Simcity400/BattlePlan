@@ -38,8 +38,6 @@ priv fn branch_of(cause: str, category: str) -> Option<Lost> {
     let branch: Lost = match own { .Air => .Air, .Land | .Armor => .Land, .CapitalShips | .ScreenShips | .OtherShips => .Naval }
     .Some(branch)
 }
-/// "1,200 lost units have no recorded production cost; the total counts only priced units"
-fn unpriced(units: str) -> str { "$units lost units have no recorded production cost; the total counts only priced units" }
 
 /// Asks the losses of the country, as question 0.
 fn ask_losses(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
@@ -98,8 +96,6 @@ fn equipment_losses(options: views.shared.Options, on: views.shared.Ground, form
     }
     let groups: Vec<LostGroup> = []
     let causes: Vec<str> = []
-    let without_price = value.number.Fixed.ZERO
-    let bound: value.Bound = .AtLeast
     let missing: Option<value.Reason> = .None
     for place in 0..rows.len() {
         let row = rows[place].to_u64()
@@ -127,9 +123,6 @@ fn equipment_losses(options: views.shared.Options, on: views.shared.Ground, form
         }
         if !lost.takes(branch) { continue }
         let amount = if by_units { lost_units.clone() } else { views.shared.figure_at(answer, facts.production.LOST_IC, row, NO_LOSSES) }
-        if !by_units {
-            if amount.is_absent() { without_price = (try without_price.checked_add(units)).ok() ?? without_price } else if amount is .Part { bound: .Partial, .. } { bound = .Partial }
-        }
         let kind_name: str = if is_convoy { CONVOY.clone() } else { called.get_cloned(above) ?? kind.clone() }
         let art = names.arts[facts.shared.PART_ART][place].clone()
 
@@ -172,12 +165,7 @@ fn equipment_losses(options: views.shared.Options, on: views.shared.Ground, form
     groups.sort_by_key { group => (group.place, group.key.clone()) }
     let parts: Vec<views.shared.TreePart> = [group.whole() for group in groups]
     let total = lost_sum(parts)
-    let whole = total.clone()
-    if total.figure() is .Some(x) && !without_price.is_zero() {
-        whole = bounded(x, value.Reason.of(unpriced(whole_number(without_price))), bound)
-    } else if missing is .Some(why) && total is .Known(x) {
-        whole = if parts.is_empty() { value.not_recorded(why) } else { bounded(x, why, .AtLeast) }
-    }
+    let whole = if parts.is_empty() && missing is .Some(why) { value.not_recorded(why) } else { total }
     let tree = production_tree(if by_units { .Integer } else { .Number(value.format.NumberFormat { decimals: 0 }) }, whole, move parts, lost.nothing())
     if !by_units { tree.count_label = .Some(("Units", .Some(AVERAGE_COST.clone()))) }
     let look = views.shared.BreakdownLook {

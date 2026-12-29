@@ -159,7 +159,6 @@ fn Light.renumbered(light: Light, numbers: [u32]) -> Light {
 fn Reading.renumbered(reading: Reading, numbers: [u32]) -> Reading {
     match reading {
         .Missing(reason) => .Missing(numbers[reason.to_u64()])
-        .AtLeast { units, why } => .AtLeast { units, why: numbers[why.to_u64()] }
         _ => reading
     }
 }

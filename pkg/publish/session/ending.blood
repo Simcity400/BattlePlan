@@ -246,8 +246,9 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
     }
     let named: Named = .Ended { through: held.game_saved, heard: held.heard_whole(), renames: held.is_early }
     let (deferred, gave_up) = (std.mem.take(mut held.deferred), held.gave_up)
+    let closed = gave_up && held.fault == .Recording
     held.close()
-    if placed is .Ok(_) { placed = try end_locked(places, campaign, is_saved, own, naming, named, admissions, witness, mut ended) }
+    if placed is .Ok(_) && !closed { placed = try end_locked(places, campaign, is_saved, own, naming, named, admissions, witness, mut ended) }
     if !gave_up && placed is .Err(_) && (try recording_for(own, places.recordings, campaign)) is .Ok(.Some(path)) { gave_up = is_beyond_use(path) && has_kept(places.campaign(campaign)) }
     if gave_up && placed is .Err(publish.Failed { why }) {
         // Nothing more can be written into this recording, and nothing of the session is left that would have to go into it.
@@ -255,7 +256,7 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
         ended.recording = .None
         placed = .Ok(())
     }
-    if placed is .Ok(_) { placed = try retire_after_publication(places.campaign(campaign), deferred) }
+    if placed is .Ok(_) { placed = try retire_after_publication(places.campaign(campaign), deferred, closed) }
     lock.release()
     lent.pace.count(.Write, since)
     placed?
@@ -270,11 +271,12 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
 }
 
 /// Runs under the names lock. A failed move or flush leaves both the journals and the writing note for a retry.
-priv fn retire_after_publication(folder: str, deferred: [(u32, u32, bool)]) needs { publish.Outside } fails { publish.Failed } {
+priv fn retire_after_publication(folder: str, deferred: [(u32, u32, bool)], closed: bool) needs { publish.Outside } fails { publish.Failed } {
     for (capture, through, is_doubted) in deferred {
         let journal = record.journal.Journal.open(folder, capture, false)
         defer journal.close()
-        if is_doubted { journal.doubt(std.u32.MAX) }
+        // If a later capture found damage, even the earlier segments may be the only copy.
+        if closed || is_doubted { journal.doubt(std.u32.MAX) }
         if journal.finish(through) catch { why => fail failure(folder, why.text()) } { say("$folder: segments whose hours the recording may lack are kept there") }
     }
 }

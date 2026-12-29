@@ -95,7 +95,7 @@ test "a step in which a month ends holds all that dockyards repaired in it" {
 
 test "months that are over are told back as they were, and those of some countries are looked for by halves" {
     let rows: Vec<ShownMonth> = []
-    for slot in [0u32, 3, 4, 900] { for month in 23_200i32..23_250 { for part in [0u8, 4, WHOLE_MONTH] { rows.push(ShownMonth { slot, month, part, units: if part == 0 { 0 } else { std.i64.MAX - month.to_i64() }, why: if month % 7 == 0 { 2 } else { 0 }, told: if part == 4 { .Missing } else if month % 2 == 0 { .AtLeast } else { .Known } }) } } }
+    for slot in [0u32, 3, 4, 900] { for month in 23_200i32..23_250 { for part in [0u8, 4, WHOLE_MONTH] { rows.push(ShownMonth { slot, month, part, units: if part == 0 { 0 } else { std.i64.MAX - month.to_i64() }, why: if month % 7 == 0 { 2 } else { 0 }, told: if part == 4 { .Missing } else { .Known } }) } } }
     let entry = MonthsShown { shown: facts.kit.HeldList.of(rows), ..MonthsShown.first(0) }
     assert entry.shown_of(.All) == rows && entry.shown_of(.Keys([])) == rows
     let asked: [Vec<u32>; 6] = [[0], [3], [900], [1], [0, 4], [3, 5, 900, 901]]
@@ -105,3 +105,69 @@ test "months that are over are told back as they were, and those of some countri
     }
     assert entry.shown.has(SHOWN_MONTH, 23_249) && !entry.shown.has(SHOWN_MONTH, 23_250)
 }
+
+test "lazy months handed on over multiple runs agree between all countries and a single slot" {
+    let m0 = game.time.month_index(60_000_000)
+    let m1 = m0 + 1
+    let m2 = m0 + 2
+    let (h0_first, h0_last) = (game.time.month_first_hour(m0), game.time.month_last_hour(m0))
+    let (h1_first, h1_last) = (game.time.month_first_hour(m1), game.time.month_last_hour(m1))
+    let h1_mid = h1_first + 240
+    let (h2_first, h2_mid) = (game.time.month_first_hour(m2), game.time.month_first_hour(m2) + 120)
+
+    // Run 0 covers all of m0 and the first 10 days of m1, ending at h1_mid.
+    let s0 = SpentMonths.nothing()
+    s0.counting = [FoundCounting { hour: h0_first, how: FROM_ZERO, since: .Some(h0_first) }]
+    s0.ends = [FoundMonthEnd { hour: h0_last, is_last: true, same_places: false, places: [FoundPlace { slot: 5, country: 11 }], unknown: 0 }]
+    s0.repairing = [FoundRepairing { country: 11, first: h0_first, last: h1_mid, known: true }]
+    s0.repair_rates = [FoundRepairRate { country: 11, first: h0_first, rate: 100_000, before: 0 }]
+
+    // Run 1 loads mid-month at h1_mid + 1 and runs through the end of m1 (h1_last).
+    let s1 = SpentMonths.nothing()
+    s1.counting = [FoundCounting { hour: h1_mid + 1, how: FROM_ZERO, since: .Some(h1_mid + 1) }]
+    s1.ends = [FoundMonthEnd { hour: h1_last, is_last: true, same_places: false, places: [FoundPlace { slot: 5, country: 11 }], unknown: 0 }]
+    s1.repairing = [FoundRepairing { country: 11, first: h1_mid + 1, last: h1_last, known: true }]
+    s1.repair_rates = [FoundRepairRate { country: 11, first: h1_mid + 1, rate: 200_000, before: 0 }]
+
+    // Run 2 loads at h2_first and runs through h2_mid.
+    let s2 = SpentMonths.nothing()
+    s2.counting = [FoundCounting { hour: h2_first, how: FROM_ZERO, since: .Some(h2_first) }]
+    s2.repairing = [FoundRepairing { country: 11, first: h2_first, last: h2_mid, known: true }]
+    s2.repair_rates = [FoundRepairRate { country: 11, first: h2_first, rate: 50_000, before: 0 }]
+
+    let f0 = facts.all.Found.nothing(0); f0.spent_months = .Some(s0)
+    let f1 = facts.all.Found.nothing(1); f1.spent_months = .Some(s1)
+    let f2 = facts.all.Found.nothing(2); f2.spent_months = .Some(s2)
+    let all_found: Vec<facts.all.Found> = [move f0, move f1, move f2]
+
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let .Some(m0_found) = facts.all.lent(all_found[0].spent_months) else { assert false; return }
+        let .Some(m1_found) = facts.all.lent(all_found[1].spent_months) else { assert false; return }
+        let .Some(m2_found) = facts.all.lent(all_found[2].spent_months) else { assert false; return }
+        let e0 = MonthsShown.first(h0_first)
+        let over0 = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: h1_mid }, counted_from: h1_mid + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: h1_mid, first: h1_mid + 1, handed: h1_mid }), is_reread: false }
+        let e1 = e0.handed_on(quiet_tables(h1_mid), over0, m0_found, .Dockyards)
+        let over1 = facts.kit.Handover { at: record.file.RunHour { run: 1, hour: h1_last }, counted_from: h2_first, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: h1_last, first: h2_first, handed: h1_last }), is_reread: false }
+        let e2 = e1.handed_on(quiet_tables(h1_last), over1, m1_found, .Dockyards)
+
+        assert e2.prior.len() == 2
+        assert e2.shown.len() == 0
+        let at = record.file.RunHour { run: 2, hour: h2_mid }
+        let ans_all = month_totals(quiet_tables(h2_mid), at, all_found.view_of(), m2_found, e2, .Dockyards, .All)
+        let ans_five = month_totals(quiet_tables(h2_mid), at, all_found.view_of(), m2_found, e2, .Dockyards, facts.kit.Which.countries([5]))
+        let ans_other = month_totals(quiet_tables(h2_mid), at, all_found.view_of(), m2_found, e2, .Dockyards, facts.kit.Which.countries([99]))
+        assert ans_all.keys == ans_five.keys
+        assert ans_all.figures[MONTH_AMOUNT].units == ans_five.figures[MONTH_AMOUNT].units
+        assert ans_other.keys.is_empty()
+        // Three months (m0, m1 split across runs 0+1, m2), each having Repair + Whole = 2 rows.
+        assert ans_all.keys.len() == 6
+        let want_m0 = ((h0_last - h0_first + 1).to_i64() * 100_000 + 12) / 24
+        let want_m1 = ((h1_mid - h1_first + 1).to_i64() * 100_000 + (h1_last - h1_mid).to_i64() * 200_000 + 12) / 24
+        let want_m2 = ((h2_mid - h2_first + 1).to_i64() * 50_000 + 12) / 24
+        assert month_of_key(ans_all.keys[0]) == m0 && month_part(ans_all.keys[0]) == .Some(.Repair) && ans_all.figures[MONTH_AMOUNT].units[0] == want_m0 && month_part(ans_all.keys[1]) is .None
+        assert month_of_key(ans_all.keys[2]) == m1 && month_part(ans_all.keys[2]) == .Some(.Repair) && ans_all.figures[MONTH_AMOUNT].units[2] == want_m1 && month_part(ans_all.keys[3]) is .None
+        assert month_of_key(ans_all.keys[4]) == m2 && month_part(ans_all.keys[4]) == .Some(.Repair) && ans_all.figures[MONTH_AMOUNT].units[4] == want_m2 && month_part(ans_all.keys[5]) is .None
+    }
+}
+
+priv fn quiet_tables(hour: i32) -> facts.kit.Tables { facts.kit.Tables { hour, held: quiet_world(hour), unread: .None } }

@@ -351,7 +351,7 @@ pub fn Text.face_file(text: Text, face: FaceId) -> FaceFile {
     text.state.with_mutex { mut state => FaceFile { name: state.faces.faces[face.at.to_u64()].name.clone(), index: state.faces.faces[face.at.to_u64()].index, size: state.faces.file(face.at).len(), place: state.faces.faces[face.at.to_u64()].place.clone() } }
 }
 /// Works with what the lock guards, for the folder `hint`, which reads the same files. Nobody else can lay out text meanwhile.
-pub fn Text.with_state<R>(text: Text, work: (mut State) -> R from { work }) -> R { text.state.with_mutex(work) }
+pub fn Text.with_state<R>(text: Text, work: (mut State) -> R from { work }) -> R { text.state.with_mutex { mut state => work(mut state) } }
 /// The face that draws a glyph.
 pub fn GlyphKey.face_id(key: GlyphKey) -> FaceId { FaceId { at: key.face } }
 

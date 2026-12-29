@@ -132,9 +132,17 @@ test "sealed months are kept, the last ones and what was recovered are read agai
     let log = new_log([(9u32, move three)])
     let sealed = SealedMonths.new()
     let first = rows_of(log.made, { _ => .Some(true) }, mut sealed)?
-    assert first.len() == 4
+    assert first.len() == 4 && sealed.carried().len() == 0
     let again = rows_of(log.made, { _ => .Some(false) }, mut sealed)?
-    assert again == first && sealed.take_differences().len() == 0
+    // Of the three months of one kind the first is closed, and it alone wasn't read.
+    let expected_carried = [CarriedMonth { country: 7, group: 9, kind: 0, month: game.time.month_bucket(OCTOBER - 24 * 31).to_u16() }]
+    assert again == first && sealed.take_differences().len() == 0 && sealed.carried() == expected_carried
+    // `walk_uncarried` leaves carried closed months out of `rows` while still naming them in `carried()`.
+    let uncarried: Vec<CombatLogManagerRow> = []
+    provide { engine.memory.Memory.Recorded(log.made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        CombatLogManager.walk_uncarried(LOGGED_STATE, { _ => .Some(false) }, mut sealed, mut uncarried)?
+    }
+    assert uncarried.view_of() == first[1..] && sealed.carried() == expected_carried
     // A country that nobody has read before is read whole, also when only the last months were asked for.
     sealed.forget(7)
     assert rows_of(log.made, { _ => .Some(false) }, mut sealed)? == first
@@ -153,7 +161,7 @@ test "a sealed month that changes all the same shows only when everything is rea
     assert amounts_of(four_months([1, 1, 1, 1]), false, mut sealed)? == [1i64, 1, 1, 1].to_vec()
     let changed = four_months([2, 3, 4, 5])
     assert amounts_of(changed, false, mut sealed)? == [1i64, 3, 4, 5].to_vec() && sealed.take_differences().len() == 0
-    assert amounts_of(changed, true, mut sealed)? == [2i64, 3, 4, 5].to_vec()
+    assert amounts_of(changed, true, mut sealed)? == [2i64, 3, 4, 5].to_vec() && sealed.carried().len() == 0
     assert sealed.take_differences() == [SealedDifference { country: 7, group: 9, kind: 0, date: OCTOBER - 24 * 31 }].to_vec()
     // What the whole reading found is what is kept from then on.
     assert amounts_of(four_months([6, 6, 6, 6]), false, mut sealed)? == [2i64, 6, 6, 6].to_vec() && sealed.take_differences().len() == 0

@@ -163,12 +163,12 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
 priv fn read_models(layers: content.layers.Layers) -> Vec<Models> needs { Loading } fails { content.Failure } {
     let shown = layers.presentation()
     let models: Vec<Models> = []
-    models.push(models_of(shown)?)
-    if shown.without_overlays() is .Some(recorded) { models.push(models_of(recorded)?) }
+    models.push(Models.read(shown)?)
+    if shown.without_overlays() is .Some(recorded) { models.push(Models.read(recorded)?) }
     models
 }
 /// The names of pictures belong to no file that is read, so their list is made every time, beside the rest: no reader takes longer than these two.
-priv fn models_of(layers: content.layers.Layers) -> Models needs { Loading } fails { content.Failure } {
+pub fn Models.read(layers: content.layers.Layers) -> Models needs { Loading } fails { content.Failure } {
     let (textures, roster) = beside({ => try content.map.mesh.descriptors.TextureIndex.read(layers) }, { => try layers.kept_joined("models", "2", { stack => try content.map.mesh.descriptors.Roster.read(stack) }) })
     Models { roster: (move roster)?, textures: (move textures)? }
 }

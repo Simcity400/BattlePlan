@@ -71,6 +71,104 @@ fn section_at(on: record.file.Recording, run: u64) -> Option<record.file.Extent>
     if on.container.root.named.find_index({ held => held.name == name }) is .Some(at) { .Some(on.container.root.named[at].extent) } else { .None }
 }
 
+/// The looks that the recording holds for a run at one hour alone: avoids building full-run traces or eras for the other hours.
+pub fn held_at_hour(on: record.file.Recording, run: u64, hour: i32, looks: [Look], rules: Rules, mut unpacker: record.file.Unpacker) -> Option<Vec<record.file.Plane>> needs { record.file.Reading } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    if !directory.finished || hour < directory.first || hour > directory.through { return .None }
+    let read = try on.container.named(section_of(directory.run), mut unpacker)
+    let .Ok(.Some(raw)) = read else { return .None }
+    let decoded = try decode_at_hour(raw, directory, hour, looks, rules)
+    if move decoded is .Ok(planes) { planes } else { .None }
+}
+
+/// Decodes only the requested `looks` at `hour` directly from a stored looks section.
+fn decode_at_hour(raw: [u8], directory: record.file.RunDirectory, hour: i32, looks: [Look], rules: Rules) -> Option<Vec<record.file.Plane>> fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    if c.varint()? != VERSION { return .None }
+    for number in rules.numbers() { if c.zigzag()? != number { return .None } }
+    if c.zigzag()? != directory.first.to_i64() || c.zigzag()? != directory.through.to_i64() { return .None }
+    let needed: [bool; 5] = [false, false, false, false, false]
+    for look in looks { needed[look.place()] = true }
+    let by_look: Vec<Option<record.file.Plane>> = [.None, .None, .None, .None, .None]
+    for look in LOOKS {
+        let own = c.blob()?
+        if !needed[look.place()] { continue }
+        let rows = if directory.table(.Recorded(look.table().id())) is .Some(table) { table.rows() } else { 0 }
+        by_look[look.place()] = .Some(read_trace_at(own, directory.first, directory.through, rows, hour)?)
+    }
+    c.finish(WHAT)?
+    let out: Vec<record.file.Plane> = Vec.with_capacity(looks.len())
+    for look in looks {
+        let .Some(plane) = by_look[look.place()] else { fail wrong("missing decoded look") }
+        out.push(plane.clone())
+    }
+    .Some(out)
+}
+
+/// Decodes a single hour from a stored trace without allocating full-run change arrays or eras.
+priv fn read_trace_at(raw: [u8], first: i32, through: i32, whole: u64, hour: i32) -> record.file.Plane fails { record.file.Refused } {
+    let c = record.file.Cursor.over(raw)
+    let kind: record.file.ColumnKind = if c.u8()? == 1 { .Bytes } else { .Number }
+    let cells = record.file.CellBook.new()
+    let count = c.count()?
+    for cell in 1..count {
+        let state = STATES[(c.u8()? & 3).to_u64()]
+        let made = if state == .Value && kind == .Bytes { cells.text(c.blob()?)? } else if state == .Value { cells.value(c.zigzag()?) } else { cells.empty(state, c.zigzag()?) }
+        if made.to_u64() != cell { fail wrong("hold a cell twice") }
+    }
+    let rows = c.count()?
+    if rows != whole { fail wrong("have another number of rows than their table") }
+    let state: Vec<u32> = Vec.with_capacity(rows)
+    let next: u32 = 1
+    for _ in 0..rows {
+        let cell = c.count32()?
+        if cell.to_u64() >= cells.len() { fail wrong("name a cell that is not there") }
+        state.push(cell)
+        next = next_cell(next, cell)?
+    }
+    let ends: [(u64, u64); 3] = [(0, 0), (0, 0), (0, 0)]
+    for part in 0..3u64 {
+        let bytes = c.count()?
+        ends[part] = (c.position(), c.position() + bytes)
+        c.skip(bytes)?
+    }
+    c.finish(WHAT)?
+    if hour > first {
+        let at_rows = record.file.Cursor.over(raw[ends[0].0..ends[0].1])
+        let at_hours = record.file.Cursor.over(raw[ends[1].0..ends[1].1])
+        let at_cells = record.file.Cursor.over(raw[ends[2].0..ends[2].1])
+        let (row, last, target): (u64, u64, u64) = (0, (through.to_i64() - first.to_i64()).to_u64(), (hour.to_i64() - first.to_i64()).to_u64())
+        for _ in 0..at_rows.count()? {
+            row += at_rows.count()?
+            if row >= rows { fail wrong("name a row that is not there") }
+            let ch_hour: u64 = 0
+            for _ in 0..at_rows.count()? {
+                let step = at_hours.varint()?
+                if step == 0 || step > last - ch_hour { fail wrong("hold a change out of its hours") }
+                ch_hour += step
+                let cell = at_cells.count32()?
+                if cell.to_u64() >= cells.len() { fail wrong("name a cell that is not there") }
+                if ch_hour <= target { state[row] = cell }
+                next = next_cell(next, cell)?
+            }
+        }
+        if next.to_u64() != cells.len() { fail wrong("have a cell that no row holds") }
+        for part in [at_rows, at_hours, at_cells] { part.finish(WHAT)? }
+    }
+    plane_from_cells(kind, cells, state)?
+}
+
+/// Materializes one hour's cells from a `CellBook` and per-row cell indices.
+fn plane_from_cells(kind: record.file.ColumnKind, cells: record.file.CellBook, state: [u32]) -> record.file.Plane fails { record.file.Refused } {
+    let out = record.file.Plane.with_capacity(kind, state.len())
+    for row in 0..state.len() {
+        let cell = state[row].to_u64()
+        let st = cells.states[cell]
+        if kind == .Bytes && st == .Value { out.put_bytes(row, cells.bytes(cell))? } else { out.clear(row, st, cells.numbers[cell]) }
+    }
+    out
+}
+
 /// The looks that the recording holds for a run: none when it has none, or ones of other rules, or for other hours, and none that can't
 /// be read, because they can always be worked out again. A run that goes on has none that count.
 pub fn held_for(on: record.file.Recording, run: u64, rules: Rules, mut unpacker: record.file.Unpacker) -> Option<Looks> needs { record.file.Reading } {

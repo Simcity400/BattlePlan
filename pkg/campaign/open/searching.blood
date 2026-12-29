@@ -68,8 +68,8 @@ pub fn Board.search_job(mut board: Board, campaign: Campaign, may_go_ahead: bool
     let due = wanted
     let line: view record.hour.Line = campaign.lines[campaign.lines.find_index({ own => own.id == due.line })?]
     let dataset = due.question.dataset
-    // Its log is being made for the page. Whoever searched it now would work it out a second time beside that.
-    if !board.searching.logs.contains(dataset) && (campaign.wants.shown.contains(dataset) || campaign.wants.others.contains(dataset)) && campaign.has_to_make(dataset) { return .None }
+    // Its log is being made whole for the page. Whoever searched it now would work it out a second time beside that.
+    if !board.searching.logs.contains(dataset) && campaign.wants.shown.contains(dataset) && !campaign.is_shown_in_part(dataset) && campaign.has_to_make(dataset) { return .None }
     let missing: Vec<Missing> = []
     if !board.searching.logs.contains(dataset) {
         missing.push(campaign.missing_of([dataset], []))
@@ -199,11 +199,11 @@ pub fn Searcher.rest(mut searcher: Searcher, mut left: Left) {
     left.kept.push(std.mem.replace(mut searcher.kept, record.hour.Kept.nothing()))
     searcher.near = .None
 }
-/// Holds the columns of its logs near the hour whose names come next, for whoever names rows ahead. A search that somebody waits for reads what lies elsewhere from the file.
+/// Holds the columns of its logs behind the hour whose names come next, for whoever names rows ahead. A search that somebody waits for reads what lies elsewhere from the file.
 priv fn Searcher.hold(mut searcher: Searcher, on: record.file.Recording, line: record.hour.Line, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
-    if searcher.near is .Some(held) && held.0 == line.id && (held.1.to_i64() - hour.to_i64()).abs() <= HELD_AROUND.to_i64() / 2 { return }
+    if searcher.near is .Some(held) && held.0 == line.id && hour <= held.1 && (held.1.to_i64() - hour.to_i64()) <= HELD_AROUND.to_i64() / 2 { return }
     let columns = columns_of(searcher.ready)
-    searcher.kept.hold(on, columns, hours_near(line, hour))
+    searcher.kept.hold(on, columns, hours_near(line, hour, .Backward, .None))
     searcher.near = .Some((line.id, hour))
 }
 /// `goes_on`: whether one that only names rows ahead may go on, asked every few rows.

@@ -295,7 +295,6 @@ priv fn composed(made: Composition) -> Option<str> {
     match made {
         .Exact => .None
         .Dark => .Some("The recording is dark for part of these hours.")
-        .Partial => .Some("A contributor's reading in these hours is partial.")
         .Missing => .Some("A contributor has no recorded value at some of these hours.")
         .Negative => .Some("A contributor is negative, so no share can be drawn.")
         .Nothing => .Some("The total is zero, so no share can be drawn.")

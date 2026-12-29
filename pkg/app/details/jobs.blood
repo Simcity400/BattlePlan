@@ -26,19 +26,19 @@ pub fn Job.again(job: Job) -> Job {
 /// Whether it needs the game's files, so that only the task that holds them can do it (`campaign.content.Files`). All others need nothing but a hand on the
 /// recording, and any task will do.
 pub fn Job.needs_files(job: Job) -> bool { job.wants_files }
+/// What it does, for the marks of a journey: none where nobody has to tell it from others.
+pub fn Job.said(job: Job) -> str { if job.game.is_empty() { "" } else { job.game[0].said() } }
 /// What it tells of the campaign's logs, whose names need parts of the game's files.
 pub fn Job.datasets(job: Job) -> Vec<facts.all.Dataset> { if job.battle.is_empty() { [] } else { battle_datasets(job.kind) } }
 /// Preparing the host also reads campaign content needed by the windows on the frame thread.
-pub fn Job.prepares_game(job: Job) -> bool { !job.game.is_empty() && job.game[0] is .Prepare }
+pub fn Job.prepares_game(job: Job) -> bool { !job.game.is_empty() && job.game[0] is .Begin { .. } }
 
 /// What came of a piece of work. The hours of a long battle come in several, each with the hours that are new. It may hold pictures on the card, so it is taken or
-/// thrown away. `told`: for a window of facts, one or none. `battle`: what the recording says of a battle, one or none; `goes_on`: its hours follow from the same work. `hours`: of a battle, one or none. `game`: for windows of the game, one or none.
+/// thrown away. `told`: for a window of facts, one or none. `battle`: what the recording says of a battle, one or none; `goes_on`: its hours follow from the same work. `hours`: of a battle, one or none. `game`: for windows of the game, everything that one piece of work has brought, in the order in which it is taken in.
 pub linear struct Done { pub question: Question, told: Vec<Told>, hours: Vec<HoursPiece>, battle: Vec<BattleTold> = [], goes_on: bool = false, game: Vec<app.details.games.GameDone> }
 /// What a window of facts is to say.
 fn Done.of(question: Question, move told: Told) -> Done { Done { question: question.clone(), told: [move told], hours: [], game: Vec.new_linear<app.details.games.GameDone>() } }
-fn Done.of_game(question: Question, move own: app.details.games.GameDone) -> Done {
-    let game = Vec.new_linear<app.details.games.GameDone>()
-    game.push_linear(move own)
+fn Done.of_games(question: Question, move game: Vec<app.details.games.GameDone>) -> Done {
     Done { question: question.clone(), told: [], hours: [], game }
 }
 pub fn Done.discard(move done: Done) needs { wgpu.Gpu } {
@@ -63,18 +63,18 @@ fn Held.next_job(mut h: Held, mut tickets: u64) -> Option<Job> {
         h.sent_for = .Some(h.hour)
         return .Some(Job { question: h.question(h.hour), wants_files: false, kind: h.kind, subject: h.subject.clone(), walk: std.mem.replace(mut h.walk, []) })
     }
-    if h.is_game() && h.ticket == 0 && h.games[0].next_hour() is .Some(own) {
-        tickets += 1
-        h.ticket = tickets
-        h.sent_for = .Some(h.games[0].state.hour)
-        return .Some(Job { question: h.question(h.games[0].state.hour), wants_files: true, kind: h.kind, subject: h.subject.clone(), game: [move own] })
-    }
     if !h.kind.is_told_beside() || h.ticket != 0 || h.sent_for == .Some(h.hour) { return .None }
     tickets += 1
     h.ticket = tickets
     h.sent_for = .Some(h.hour)
     h.waits = true
     .Some(Job { question: h.question(h.hour), wants_files: true, kind: h.kind, subject: h.subject.clone() })
+}
+/// A piece of work for a window of the game, which waits for it with the stage.
+fn Held.game_job(mut h: Held, ticket: u64, move ask: app.details.games.GameAsk) -> Job {
+    h.ticket = ticket
+    h.sent_for = .Some(h.games[0].state.hour)
+    Job { question: h.question(h.games[0].state.hour), wants_files: true, kind: h.kind, subject: h.subject.clone(), game: [move ask] }
 }
 /// While a clock advances, the reply still belongs to the hour that was sent.
 fn Held.accepts(h: Held, question: Question) -> bool {

@@ -39,7 +39,6 @@ fn country_or_why(on: views.shared.Ground, answer: facts.kit.Answer, row: u64, c
     if answer.is_nothing(column, row) { return .None }
     match answer.figure(column, row) {
         .Known(slot) => if whole_of(slot) is .Some(own) { .Some(flag_held(on, own.to_u32(), born)) } else { .None }
-        .Part { reason, .. } => .Some(widget.table.Who { name: value.not_recorded(reason) })
         .Absent { gap, reason } => if gap == .NotRecorded { .Some(widget.table.Who { name: value.not_recorded(reason) }) } else { .None }
     }
 }
@@ -208,7 +207,7 @@ fn battle_title(place: value.Value<value.Text>, number: i64) -> value.Value<valu
     let .Some(name) = text_in(place) else { return place.clone() }
     if number <= 0 { return place.clone() }
     let .Some(title) = own_text(if number == 1 { "Battle of $name" } else { "${ordinal(number)} Battle of $name" }) else { return place.clone() }
-    if place is .Part { reason, bound, .. } { .Part { value: title, reason: reason.clone(), bound } } else { .Known(title) }
+    .Known(title)
 }
 /// How a battle stands. With a chosen country on one side it says whether that one won.
 fn battle_result(state: facts.land.BattleState, word: value.Value<value.Text>, attacks: bool, defends: bool) -> widget.table.Status {

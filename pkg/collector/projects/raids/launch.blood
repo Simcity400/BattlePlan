@@ -10,14 +10,14 @@ pub struct RaidLaunchTables {
 }
 /// What decides whether a country may start a raid.
 ///
-/// **A kept picture.** One piece is what all countries rest on (`engine.air.LaunchRoots`), and each country has two: what lies in its stockpile, and its modifiers, its command power, its reserved convoys and its aces.
+/// **A kept picture.** One piece is what all countries rest on (`engine.air.LaunchRoots`), and each country has three: what lies in its stockpile, what its convoys are reserved for, and its modifiers, its command power and its aces.
 ///
 /// **What vouches.** For the air sites of a country `collector.observe.changes.raids.AIR_SITES`, by its number. For which kinds of equipment are aircraft, `content`.
 pub struct RaidLaunch {
-    priv countries: collector.projection.Rows<record.tables.domains.projects.RaidCountryInputRow>
-    priv stockpiles: collector.projection.Rows<record.tables.domains.economy.StockpileArchetypeRow>
-    priv aces: collector.projection.Rows<record.tables.domains.projects.AceRangeInputRow>
-    priv command_power: collector.projection.Rows<record.tables.domains.politics.CountryCommandPowerRow>
+    priv countries: collector.projection.Keys
+    priv stockpiles: collector.projection.Keys
+    priv aces: collector.projection.Keys
+    priv command_power: collector.projection.Keys
     priv air_sites: collector.sorties.Part
     priv selection: collector.workers.owners.Selection
     priv prints: collector.workers.owners.Prints
@@ -35,17 +35,20 @@ pub struct RaidLaunch {
     priv known: Vec<engine.air.LaunchCountry>
     /// Where the bytes of each stockpile lie in the game and in its piece.
     priv stocks: Vec<Option<(engine.air.LaunchStockPlace, u64)>>
-    /// Counts the hours in which anything but the air sites was another.
-    priv changes: u64
+    /// The countries of whom the hour has read something else than before, by table, and whether that is said of none, because the countries themselves are others.
+    priv moved: MovedLaunch
+    priv is_anew: bool
     /// How the reading of the hour went. `.None`: there was none.
     priv went: Option<Result<(), engine.memory.Refused>>
     pub withheld: collector.memory.Withheld
 }
+/// By the places in the list of countries, rising.
+priv struct MovedLaunch { countries: Vec<u64> = [], stockpiles: Vec<u64> = [], aces: Vec<u64> = [], command_power: Vec<u64> = [] }
 pub fn RaidLaunch.new() -> RaidLaunch {
     RaidLaunch {
-        countries: collector.projection.Rows.new(), stockpiles: collector.projection.Rows.new(), aces: collector.projection.Rows.new(), command_power: collector.projection.Rows.new(), air_sites: collector.sorties.Part.new()
+        countries: collector.projection.Keys.new(), stockpiles: collector.projection.Keys.new(), aces: collector.projection.Keys.new(), command_power: collector.projection.Keys.new(), air_sites: collector.sorties.Part.new()
         selection: collector.workers.owners.Selection.hooked(0, false), prints: collector.workers.owners.Prints.new(), planes: engine.air.VolunteerAir.new(), planes_since: .None, stands: .None, told: .None
-        picture: collector.raw.Picture.new("RaidCountryInputs, StockpileArchetypes, AceRangeInputs, CountryCommandPower"), game: 0, roster: collector.economy.Roster.nobody(), roots: .None, known: [], stocks: [], changes: 0, went: .None, withheld: collector.memory.Withheld.nothing()
+        picture: collector.raw.Picture.new("RaidCountryInputs, StockpileArchetypes, AceRangeInputs, CountryCommandPower"), game: 0, roster: collector.economy.Roster.nobody(), roots: .None, known: [], stocks: [], moved: MovedLaunch {}, is_anew: true, went: .None, withheld: collector.memory.Withheld.nothing()
     }
 }
 pub fn RaidLaunch.each_picture(mut launch: RaidLaunch, visit: (mut collector.raw.Picture) -> ()) { visit(mut launch.picture) }
@@ -53,6 +56,7 @@ pub fn RaidLaunch.each_picture(mut launch: RaidLaunch, visit: (mut collector.raw
 pub fn RaidLaunch.read(mut launch: RaidLaunch, at: collector.projection.At, content: collector.timing.Watch) needs { collector.core.Reading } {
     let table: record.tables.Table = .RaidCountryInputs
     launch.went = .None
+    launch.moved = MovedLaunch {}
     launch.selection = collector.workers.owners.Selection.hooked(at.hour, at.is_forced || launch.air_sites.wants_all())
     if !table.should_walk(at.hour, at.is_forced) { return launch.drop_all() }
     let since = launch.planes_since ?? at.look
@@ -78,10 +82,13 @@ priv fn RaidLaunch.drop_all(mut launch: RaidLaunch) {
     launch.roots = .None
     launch.known.clear()
     launch.stocks.clear()
+    launch.moved = MovedLaunch {}
+    launch.is_anew = true
 }
-/// The keys: this one, and for each country its place and its place behind `STOCKS`.
+/// The keys: this one, and for each country its place and its places behind `STOCKS` and `CONVOYS`.
 priv const ROOTS: u64 = 1 << 40
 priv const STOCKS: u64 = 1 << 32
+priv const CONVOYS: u64 = 2 << 32
 priv const LAUNCH: u32 = 1
 priv fn RaidLaunch.look(mut launch: RaidLaunch, has_new_kinds: bool) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
     if look_at_roots(mut launch.picture, launch.game)? is .Some(roots) {
@@ -91,7 +98,6 @@ priv fn RaidLaunch.look(mut launch: RaidLaunch, has_new_kinds: bool) needs { eng
             let _ = look_at_roots(mut launch.picture, launch.game)?
         }
         launch.roots = .Some(move roots)
-        launch.changes += 1
     }
     // Out of the way while the picture changes. If this fails, nothing stands anyway.
     let .Some(roots) = std.mem.replace(mut launch.roots, .None) else { return }
@@ -99,18 +105,30 @@ priv fn RaidLaunch.look(mut launch: RaidLaunch, has_new_kinds: bool) needs { eng
     while launch.known.len() < roots.len() {
         let nothing: engine.memory.Refused = engine.memory.Refused { why: "country was not read" }
         launch.stocks.push(.None)
-        launch.known.push(engine.air.LaunchCountry { stock: .Err(nothing.clone()), inputs: .Err(nothing), sites: .None, planes: .None })
+        launch.known.push(engine.air.LaunchCountry { stock: .Err(nothing.clone()), inputs: .Err(nothing.clone()), reservations: .Err(nothing), sites: .None, planes: .None })
     }
     for place in 0..roots.len() {
-        if look_at_inputs(mut launch.picture, roots, place, mut launch.known[place]) != .Same { launch.changes += 1 }
-        if look_at_stock(mut launch.picture, roots, place, mut launch.stocks[place], mut launch.known[place].stock) != .Same || has_new_kinds {
-            launch.changes += 1
+        // The game writes much of it anew that says what it said, and a stockpile grows by less than a whole piece.
+        let are_alike = look_at_inputs(mut launch.picture, roots, place, mut launch.known[place].inputs)
+        if !are_alike[1] { launch.moved.command_power.push(place) }
+        if !are_alike[2] { launch.moved.aces.push(place) }
+        let has_other_planes = false
+        let has_other_convoys = look_at_convoys(mut launch.picture, roots, place, mut launch.known[place].reservations)
+        let refusal: Option<engine.memory.Refused> = .None
+        if look_at_stock(mut launch.picture, roots, place, mut launch.stocks[place], mut refusal) != .Same || has_new_kinds {
+            let (stock, planes): (Result<engine.air.LaunchStock, engine.memory.Refused>, Option<i32>) = (.Err(refusal ?? engine.memory.Refused { why: "country was not read" }), .None)
             if launch.stocks[place] is .Some((found, at)) {
                 let bytes = launch.picture.bytes(STOCKS + place)?
-                launch.known[place].stock = .Ok(roots.stock_in(place, found, bytes[at..at + found.length]))
+                stock = .Ok(roots.stock_in(place, found, bytes[at..at + found.length]))
             }
-            launch.known[place].planes = if launch.known[place].stock is .Ok(stock) { launch.planes.count(stock) } else { .None }
+            if stock is .Ok(stored) { planes = launch.planes.count(stored) }
+            has_other_planes = launch.known[place].planes != planes
+            let is_alike = if launch.known[place].stock is .Ok(before) && stock is .Ok(now) { before.is_alike(now) } else { false }
+            if !is_alike { launch.moved.stockpiles.push(place) }
+            launch.known[place].stock = move stock
+            launch.known[place].planes = planes
         }
+        if !are_alike[0] || has_other_planes || has_other_convoys { launch.moved.countries.push(place) }
         launch.known[place].sites = if launch.selection.contains(roots.slot(place)) { .Some(roots.sites_of(place)) } else { .None }
     }
     launch.roots = .Some(move roots)
@@ -129,17 +147,36 @@ priv fn look_at_roots(mut picture: collector.raw.Picture, game: u64) -> Option<e
     for one in move read { return .Some((move one)?) }
     .None
 }
-priv fn look_at_inputs(mut picture: collector.raw.Picture, roots: engine.air.LaunchRoots, place: u64, mut own: engine.air.LaunchCountry) -> collector.raw.Seen needs { engine.memory.Game } {
-    picture.piece(place) { mut log =>
+/// Whether they come to the same row, the same command power and the same aces.
+priv fn look_at_inputs(mut picture: collector.raw.Picture, roots: engine.air.LaunchRoots, place: u64, mut own: Result<engine.air.LaunchInputs, engine.memory.Refused>) -> [bool; 3] needs { engine.memory.Game } {
+    let are_alike: [bool; 3] = [true; 3]
+    let _ = picture.piece(place) { mut log =>
         provide { engine.memory.Memory.Noting() } {
-            own.inputs = roots.inputs_of(place)
+            let now = roots.inputs_of(place)
+            are_alike = if own is .Ok(before) && now is .Ok(new) { before.are_alike(new) } else { [false; 3] }
+            own = move now
             collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
         }
-        if own.inputs.is_err() { log.fail_tables(LAUNCH) }
+        if own.is_err() { log.fail_tables(LAUNCH) }
     }
+    are_alike
 }
-/// Of a stockpile the places are looked at and the amounts only copied, for these are others in every hour in which a factory works. `refusal` is only written when it can't be read.
-priv fn look_at_stock(mut picture: collector.raw.Picture, roots: engine.air.LaunchRoots, place: u64, mut stock: Option<(engine.air.LaunchStockPlace, u64)>, mut refusal: Result<engine.air.LaunchStock, engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
+/// Whether they are others than before.
+priv fn look_at_convoys(mut picture: collector.raw.Picture, roots: engine.air.LaunchRoots, place: u64, mut own: Result<Vec<u32>, engine.memory.Refused>) -> bool needs { engine.memory.Game } {
+    let is_other = false
+    let _ = picture.piece(CONVOYS + place) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            let now = roots.reservations_of(place)
+            is_other = now != own
+            own = move now
+            collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
+        }
+        if own.is_err() { log.fail_tables(LAUNCH) }
+    }
+    is_other
+}
+/// Of a stockpile the places are looked at and the amounts only copied, for these are others in every hour in which a factory works. `refusal` says why it can't be read.
+priv fn look_at_stock(mut picture: collector.raw.Picture, roots: engine.air.LaunchRoots, place: u64, mut stock: Option<(engine.air.LaunchStockPlace, u64)>, mut refusal: Option<engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
     picture.piece(STOCKS + place) { mut log =>
         stock = .None
         let read: Vec<Result<engine.air.LaunchStockPlace, engine.memory.Refused>> = []
@@ -151,10 +188,10 @@ priv fn look_at_stock(mut picture: collector.raw.Picture, roots: engine.air.Laun
             match one {
                 .Ok(found) => {
                     if log.take(found.data, found.length, LAUNCH) is .Some(at) { stock = .Some((found, at)) }
-                    else { refusal = .Err(engine.memory.Refused { why: engine.air.LaunchRoots.NO_STOCK }) }
+                    else { refusal = .Some(engine.memory.Refused { why: engine.air.LaunchRoots.NO_STOCK }) }
                 }
                 .Err(refused) => {
-                    refusal = .Err(refused.clone())
+                    refusal = .Some(refused.clone())
                     log.fail_tables(LAUNCH)
                 }
             }
@@ -176,16 +213,63 @@ priv fn RaidLaunch.choose(mut launch: RaidLaunch, roots: engine.air.LaunchRoots)
 pub fn RaidLaunch.tell(mut launch: RaidLaunch, at: collector.projection.At, stretch: collector.projection.Stretch) -> RaidLaunchTables {
     let ended = std.mem.replace(mut launch.went, .None)
     let .Some(went) = ended else { return RaidLaunchTables { countries: .NotRead, stockpiles: .NotRead, air_sites: .NotRead, aces: .NotRead, command_power: .NotRead } }
+    if went is .Ok(_) && !launch.is_anew && !launch.known.any({ own => !own.is_whole() }) { if engine.air.RaidLaunchInputs.join_sites(launch.known) is .Some(sites) { return launch.tell_moved(at, stretch, sites) } }
     let found = engine.air.RaidLaunchInputsRows {}
     let walk = if went is .Err(refused) { engine.air.RaidLaunchInputsWalk.refused(refused.why) } else { engine.air.RaidLaunchInputs.join(launch.known, mut found) }
-    let air_sites = launch.tell_sites(at, stretch, walk.sites, found.sites)
+    // As long as a stockpile can't be read no country says how many planes it has, and with it all of them say so again.
+    launch.is_anew = launch.known.any({ own => !own.is_whole() })
     RaidLaunchTables {
-        countries: collector.projects.tell_kept(mut launch.countries, launch.changes, .RaidCountryInputs, at, stretch, walk.countries, found.countries) { one => input_row(one, found.reservations) }
-        stockpiles: collector.projects.tell_kept(mut launch.stockpiles, launch.changes, .StockpileArchetypes, at, stretch, walk.archetypes, found.archetypes) { one => record.tables.domains.economy.StockpileArchetypeRow { canonical_slot: one.canonical_slot, archetype: one.archetype, units: one.units } }
-        air_sites
-        aces: collector.projects.tell_kept(mut launch.aces, launch.changes, .AceRangeInputs, at, stretch, walk.aces, found.aces) { one => ace_row(one) }
-        command_power: collector.projects.tell_kept(mut launch.command_power, launch.changes, .CountryCommandPower, at, stretch, walk.command_power, found.command_power) { one => power_row(one) }
+        air_sites: launch.tell_sites(at, stretch, walk.sites, found.sites)
+        countries: tell_all(mut launch.countries, .RaidCountryInputs, at, stretch, walk.countries, [input_row(one, found.reservations) for one in found.countries])
+        stockpiles: tell_all(mut launch.stockpiles, .StockpileArchetypes, at, stretch, walk.archetypes, [archetype_row(one) for one in found.archetypes])
+        aces: tell_all(mut launch.aces, .AceRangeInputs, at, stretch, walk.aces, [ace_row(one) for one in found.aces])
+        command_power: tell_all(mut launch.command_power, .CountryCommandPower, at, stretch, walk.command_power, [power_row(one) for one in found.command_power])
     }
+}
+priv fn tell_all<R: record.rows.Row>(mut keys: collector.projection.Keys, table: record.tables.Table, at: collector.projection.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, move rows: Vec<R>) -> collector.projection.Told<R> {
+    let moment = stretch.at(table, at.hour)
+    if outcome is .Unavailable(why) { keys.missed(table, moment, at.is_forced, why) } else { keys.tell_whole(moment, outcome, move rows) }
+}
+/// Tells of each table the countries of whom something else was read, and all of them of one that the recording doesn't have as it was told last.
+priv fn RaidLaunch.tell_moved(mut launch: RaidLaunch, at: collector.projection.At, stretch: collector.projection.Stretch, sites: [engine.air.SiteRow]) -> RaidLaunchTables {
+    let moved = std.mem.replace(mut launch.moved, MovedLaunch {})
+    let air_sites = launch.tell_sites(at, stretch, .Rows(sites.len()), sites)
+    let moments = [stretch.at(.RaidCountryInputs, at.hour), stretch.at(.StockpileArchetypes, at.hour), stretch.at(.AceRangeInputs, at.hour), stretch.at(.CountryCommandPower, at.hour)]
+    let countries = launch.rows_of(if launch.countries.stands(moments[0]) { moved.countries } else { launch.everybody() })
+    let stockpiles = launch.rows_of(if launch.stockpiles.stands(moments[1]) { moved.stockpiles } else { launch.everybody() })
+    let aces = launch.rows_of(if launch.aces.stands(moments[2]) { moved.aces } else { launch.everybody() })
+    let power = launch.rows_of(if launch.command_power.stands(moments[3]) { moved.command_power } else { launch.everybody() })
+    let slots = launch.slots()
+    RaidLaunchTables {
+        countries: tell_part(mut launch.countries, moments[0], covers_of<record.tables.domains.projects.RaidCountryInputRow>(slots, moved.countries), [input_row(one, countries.reservations) for one in countries.countries])
+        stockpiles: tell_part(mut launch.stockpiles, moments[1], covers_of<record.tables.domains.economy.StockpileArchetypeRow>(slots, moved.stockpiles), [archetype_row(one) for one in stockpiles.archetypes])
+        air_sites
+        aces: tell_part(mut launch.aces, moments[2], covers_of<record.tables.domains.projects.AceRangeInputRow>(slots, moved.aces), [ace_row(one) for one in aces.aces])
+        command_power: tell_part(mut launch.command_power, moments[3], covers_of<record.tables.domains.politics.CountryCommandPowerRow>(slots, moved.command_power), [power_row(one) for one in power.command_power])
+    }
+}
+priv fn RaidLaunch.everybody(launch: RaidLaunch) -> Vec<u64> { [place for place in 0..launch.known.len()] }
+/// `rows` are all there are when the table doesn't stand.
+priv fn tell_part<R: record.rows.Row>(mut keys: collector.projection.Keys, moment: collector.projection.Moment, covers: [collector.projection.Range], move rows: Vec<R>) -> collector.projection.Told<R> {
+    if keys.stands(moment) { return keys.tell(moment, covers, move rows) }
+    let count = rows.len()
+    keys.tell_whole(moment, .Rows(count), move rows)
+}
+priv fn RaidLaunch.slots(launch: RaidLaunch) -> Vec<u32> { if launch.roots is .Some(roots) { [roots.slot(place) for place in 0..roots.len()] } else { [] } }
+priv fn covers_of<R: record.rows.Row>(slots: [u32], places: [u64]) -> Vec<collector.projection.Range> { [collector.projection.Range.from_owner<R>(slots[place]) for place in places] }
+/// All that is known of the countries at these places.
+priv fn RaidLaunch.rows_of(launch: RaidLaunch, places: [u64]) -> engine.air.RaidLaunchInputsRows {
+    let all = engine.air.RaidLaunchInputsRows {}
+    for place in places {
+        let one = engine.air.RaidLaunchInputsRows {}
+        let _ = engine.air.RaidLaunchInputs.join(launch.known[place..place + 1], mut one)
+        for row in one.countries { all.countries.push(engine.air.RaidLaunchInputsCountryRow { reservations_start: row.reservations_start + all.reservations.len(), ..row }) }
+        all.reservations.append_copy(one.reservations)
+        all.command_power.append_copy(one.command_power)
+        all.archetypes.append_copy(one.archetypes)
+        all.aces.append_copy(one.aces)
+    }
+    all
 }
 priv fn RaidLaunch.tell_sites(mut launch: RaidLaunch, at: collector.projection.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, sites: [engine.air.SiteRow]) -> collector.projection.Told<record.tables.domains.projects.RaidAirSiteRow> {
     if outcome is .Unavailable(why) { return launch.air_sites.missed(.RaidAirSites, at, stretch, why) }
@@ -223,6 +307,7 @@ priv fn input_row(one: engine.air.RaidLaunchInputsCountryRow, reservations: [u32
         volunteer_stockpile_planes: .Value(one.volunteer_stockpile_planes)
     }
 }
+priv fn archetype_row(one: engine.air.ArchetypeRow) -> record.tables.domains.economy.StockpileArchetypeRow { record.tables.domains.economy.StockpileArchetypeRow { canonical_slot: one.canonical_slot, archetype: one.archetype, units: one.units } }
 priv fn power_row(one: engine.air.CommandPowerRow) -> record.tables.domains.politics.CountryCommandPowerRow {
     record.tables.domains.politics.CountryCommandPowerRow {
         canonical_slot: one.canonical_slot

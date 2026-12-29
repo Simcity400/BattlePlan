@@ -228,12 +228,13 @@ pub fn CardRoom.make(mut room: CardRoom, given: CardGiven, ask: Ask) -> Card nee
 pub fn CardRoom.went_through(room: CardRoom) -> Vec<str> { room.found.went_through() }
 /// A card out of the rows that its own text asks for. None: it asks for something that can't be read, and whole tables say why.
 priv fn CardRoom.found_card(mut room: CardRoom, given: CardGiven, ask: Ask) -> Option<map.base.Tooltip> needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    let wanted = record.derive.gathered(ask.reads())
+    let wanted = record.derive.gathered(ask.reads(false))
     room.writings = 0
     let kind = ask.label()
     let asks = FoundAsk { kind, wanted, is_same: FoundFor.is_own(room.found_for, ask) }
     room.found.begin(given.on, given.kept, given.moment, asks, ask.of_units(), ask.units())
     room.found_for = .Some(.Own(ask.clone()))
+    if ask.searches(room.found.rows.frame) { return .None }
     room.found_names = CountryWords.new()
     if ask.wants_scripts() && !map.base.gives_way(given.way) { room.scripts.tune(given) }
     let tells_weather = ask is .Province { card, .. } && card is .Location { .. }
@@ -375,7 +376,7 @@ pub fn CardRoom.make_of_tables(mut room: CardRoom, given: CardGiven, ask: Ask) -
     let held = room.fill(given.on, given.kept, given.moment, ask.reads())
     let rosters = if ask is .Province { province, card, .. } && card is .Location { .. } { rosters_for(given, room.rows, province) } else { AirRosters.nothing() }
     let given = if given.rosters.is_unread() { CardGiven { rosters, ..given } } else { given }
-    if ask.wants_scripts() && !map.base.gives_way(given.way) { room.scripts.tune(given) }
+    if (ask.wants_scripts() || ask.searches(room.rows.frame)) && !map.base.gives_way(given.way) { room.scripts.tune(given) }
     if ask is .Province { card, .. } && card is .Location { .. } && !map.base.gives_way(given.way) { room.temperatures.bring(RowsGiven { world: given.world, frame: room.rows.frame, links: room.rows.links }, given.moment.at.run, given.way) }
     if map.base.gives_way(given.way) { return Card { tip: map.base.Tooltip.default(), held: record.hour.Held.at(given.moment.at.hour) } }
     let tip = room.written(given, ask)
@@ -418,7 +419,7 @@ priv fn card_text(room: CardRoom, rows: HourRows, given: CardGiven, ask: Ask, mu
         out.refuse("hover card", why_of(ready) ?? "")
         return out
     }
-    if !ask.wants_ways() { return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
+    if !ask.searches(rows.frame) { return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
     let land = ways_of(given.world) catch { _ => return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
     let scripts = desk.triggers() catch { _ => return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
     let moves = map.reads.moves.Moves.read(desk.frame(), desk.links(), scripts, land) catch { _ => return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }

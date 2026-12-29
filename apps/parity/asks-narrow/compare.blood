@@ -372,7 +372,6 @@ priv fn cells(answer: facts.kit.Answer, names: facts.kit.Names, row: u64, named:
         if answer.is_nothing(at, row) { out.push("-"); continue }
         out.push(match answer.figure(at, row) {
             .Known(units) => "$units"
-            .Part { value: units, reason, bound } => "${if bound == .Partial { "about" } else { "at least" }} $units: ${reason.text()}"
             .Absent { gap, reason } => "${if gap == .NotRecorded { "unknown" } else { "none" }}: ${reason.text()}"
         })
     }
@@ -381,7 +380,6 @@ priv fn cells(answer: facts.kit.Answer, names: facts.kit.Names, row: u64, named:
             .None => "-"
             .Some(text) => match text {
                 .Known(own) => own.text().to_owned()
-                .Part { value: own, reason, .. } => "${own.text()} (${reason.text()})"
                 .Absent { reason, .. } => "no text: ${reason.text()}"
             }
         })

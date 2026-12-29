@@ -39,6 +39,17 @@ pub fn DetailWindows.fill_games(mut windows: DetailWindows, given: Given, other:
 pub fn DetailWindows.see_games(mut windows: DetailWindows, given: Given, router: ui.route.Router, now: f64, mut wishes: Vec<app.bars.Wish>) {
     if given.is_shown && windows.has_games() { windows.see(given, router, now, mut wishes) }
 }
+/// Whether a game window has just become seen or resized and should finish its frame before building.
+pub fn DetailWindows.games_on_their_way(windows: DetailWindows, app: settings.app.App) -> bool {
+    if !windows.is_shown { return false }
+    for held in windows.open {
+        if !held.is_game() { continue }
+        let .Some(window) = app.details().window(held.id) else { continue }
+        if window.seen != held.is_seen { return true }
+        if pixels_of(window.rect, windows.scale) != held.rect { return true }
+    }
+    false
+}
 priv fn DetailWindows.fill_each(mut windows: DetailWindows, other: Option<settings.campaigns.Role>, desk: app.details.games.Desk, turn: FillGiven, mut pens: app.details.games.Pens, mut panels: Vec<app.details.games.GamePanels>, mut ring: wgpu.Ring, mut frame: draw.Frame, mut wishes: Vec<app.bars.Wish>) needs { wgpu.Gpu, sys.maths.C, sys.maths.C64, facts.kit.Content, value.missing.Met } fails { wgpu.CardFault } {
     for held in mut windows.open {
         if !held.is_game() || held.shown.other != other { continue }
@@ -64,10 +75,12 @@ priv fn panels_of(id: settings.details.DetailId, desk: app.details.games.Desk, t
 priv fn Held.write_game(mut h: Held, desk: app.details.games.Desk, window: settings.details.Window, turn: FillGiven, mut pens: app.details.games.Pens, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C, sys.maths.C64, facts.kit.Content, value.missing.Met } {
     h.rect = pixels_of(window.rect, turn.look.scale)
     let had_size = h.games[0].composition() is .Some(_)
+    h.games[0].expect_scale(turn.look.scale)
     let place = (window.rect, turn.given.app.details().viewport(), turn.look.scale)
     // Also when the app's window has another size or lies on another screen.
     let is_moved_out = h.games[0].fitted_for != .Some(place)
-    if h.games[0].renew(desk, mut pens, turn.changes) || !had_size || is_moved_out {
+    let renewed = h.games[0].renew(desk, mut pens, turn.changes)
+    if h.games[0].composition() is .Some(_) && (renewed || !had_size || is_moved_out) {
         h.games[0].fitted_for = .Some(place)
         h.fit_game(window, turn.given.app.details(), turn.look.scale, mut wishes)
         let _ = h.games[0].renew(desk, mut pens, turn.changes)
@@ -99,11 +112,12 @@ priv fn Held.point_at(mut h: Held, desk: app.details.games.Desk, turn: FillGiven
     true
 }
 /// The pointer in the window's own measures. `focused`: the region with the ring of the keyboard; `scale`: pixels of the screen for one of the app's.
-priv fn pointer_over(g: app.details.games.GameHeld, rect: draw.marks.Rect, focused: Option<u64>, room: draw.marks.Rect, scale: f32, now: u64) -> map.windows.host.PointerNow {
+fn pointer_over(g: app.details.games.GameHeld, rect: draw.marks.Rect, focused: Option<u64>, room: draw.marks.Rect, scale: f32, now: u64) -> map.windows.host.PointerNow {
     let own = g.spread.scale
-    let corner = [rect.x0 + g.spread.corner.x - room.x0 * scale, rect.y0 + g.spread.corner.y - room.y0 * scale]
+    let screen = room_pixels(room, scale)
+    let corner = [rect.x0 + g.spread.corner.x - screen.x0, rect.y0 + g.spread.corner.y - screen.y0]
     let at: Option<[f32; 2]> = if g.at is .Some(place) { .Some(g.inside(place)) } else { .None }
-    map.windows.host.PointerNow { at, is_down: g.is_held, focused, origin: [corner[0] / own, corner[1] / own], screen: [room.width() * scale / own, room.height() * scale / own], now }
+    map.windows.host.PointerNow { at, is_down: g.is_held, focused, origin: [corner[0] / own, corner[1] / own], screen: [screen.width() / own, screen.height() / own], now }
 }
 /// Gives the card what is new of the window and of its tooltip.
 priv fn Held.show_game(mut h: Held, desk: app.details.games.Desk, turn: FillGiven, mut panels: app.details.games.GamePanels, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
@@ -198,6 +212,7 @@ priv fn DetailWindows.needs_tidy(windows: DetailWindows, state: settings.app.App
     for stage in windows.stages {
         if stage.is_stale || !stage.shown.matches(state.campaigns().shown_in(state.role_for(stage.shown.reads()))) { return true }
         if stage.ready.is_empty() { continue }
+        if stage.ready[0].lane_closed { return true }
         for panel in stage.ready[0].panels { if windows.find(panel.id) is .None { return true } }
         if !windows.uses_stage(stage.shown) && stage.ready[0].bytes() > app.details.games.KEPT_BYTES { return true }
     }
@@ -217,7 +232,7 @@ priv fn DetailWindows.release_unused(mut windows: DetailWindows, state: settings
     let old = std.mem.replace(mut windows.stages, Vec.new_linear<GameStage>())
     for stage in move old {
         let role = state.role_for(stage.shown.reads())
-        if stage.is_stale || !stage.shown.matches(state.campaigns().shown_in(role)) {
+        if stage.is_stale || !stage.shown.matches(state.campaigns().shown_in(role)) || (!stage.ready.is_empty() && stage.ready[0].lane_closed) {
             stage.close()
             continue
         }
@@ -247,14 +262,35 @@ fn DetailWindows.close_stage(mut windows: DetailWindows) needs { wgpu.Gpu } {
         held.games[0].begin_anew()
     } }
 }
+/// The first job for a stage that isn't there: with the window that was opened last, for that is the one that somebody waits for.
+priv fn DetailWindows.next_begin(mut windows: DetailWindows, i: u64, other: Option<settings.campaigns.Role>) -> Option<Job> {
+    let found: Option<u64> = .None
+    for at in 0..windows.open.len() { if windows.open[at].is_game() && windows.open[at].ticket == 0 && windows.open[at].shown == windows.stages[i].shown && windows.open[at].shown.other == other { found = .Some(at) } }
+    let .Some(at) = found else { return .None }
+    windows.open[at].games[0].find_needs()
+    windows.open[at].games[0].expect_scale(windows.scale)
+    windows.tickets += 1
+    windows.stages[i].ticket = windows.tickets
+    let ask = windows.open[at].games[0].begin()
+    .Some(windows.open[at].game_job(windows.tickets, move ask))
+}
+/// The hour of a window, once the stage has nothing else to do: the task beside the frames is lent the host for it.
+fn DetailWindows.next_hour_job(mut windows: DetailWindows, at: u64) -> Option<Job> needs { wgpu.Gpu } {
+    let .Some(i) = windows.stage_of(windows.open[at].shown) else { return .None }
+    if windows.open[at].ticket != 0 || windows.stages[i].ticket != 0 || windows.stages[i].lost is .Some(_) || !windows.stages[i].is_ready() || windows.open[at].games[0].at_target() { return .None }
+    windows.open[at].games[0].expect_scale(windows.scale)
+    if !windows.stages[i].ready[0].hand_host() { return .None }
+    let .Some(ask) = windows.open[at].games[0].next_hour() else { return .None }
+    windows.tickets += 1
+    windows.stages[i].ticket = windows.tickets
+    .Some(windows.open[at].game_job(windows.tickets, move ask))
+}
 fn DetailWindows.next_stage_job(mut windows: DetailWindows, other: Option<settings.campaigns.Role>) -> Option<Job> needs { wgpu.Gpu } {
     if !windows.is_shown { return .None }
     let i = windows.stage_for(other)?
     if windows.stages[i].ticket != 0 || windows.stages[i].lost is .Some(_) { return .None }
-    let ask: Option<app.details.games.GameAsk> = if windows.stages[i].ready.is_empty() { .Some(.Prepare) } else if !windows.stages[i].is_ready() {
-        .Some(.Open)
-    } else { windows.stages[i].ready[0].next_ask() }
-    let .Some(own) = move ask else { return .None }
+    if !windows.stages[i].is_ready() { return if windows.has_card { windows.next_begin(i, other) } else { .None } }
+    let .Some(own) = windows.stages[i].ready[0].next_ask() else { return .None }
     windows.tickets += 1
     windows.stages[i].ticket = windows.tickets
     let question = Question { ticket: windows.tickets, shown: windows.stages[i].shown.clone(), hour: 0 }

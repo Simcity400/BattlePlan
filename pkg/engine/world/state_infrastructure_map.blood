@@ -201,79 +201,6 @@ pub fn StateBuildingPlans.read() -> StateBuildingPlans needs { engine.memory.Gam
     StateBuildingPlans { database, plans, provinces }
 }
 
-/// The window (1417e86b0) subtracts conversions to the opposite factory
-/// from the source kind. Only a queue that changes a slot needs an entry.
-priv const CONVERSION_PAIR: [u64; 2] = [0x3c0, 0x3c8]
-@derive(Copy, Eq)
-pub struct SlotQueue { pub kind: u32, pub occupied: i16, pub converting: i16 }
-
-/// 141e47fa0 sums 141166c70 for every shared building before the visible
-/// slots deduct conversions to the other factory type.
-@derive(Eq)
-pub struct SlotQueues { pub planned: i32, pub entries: Vec<SlotQueue> }
-
-pub fn StateBuildingPlans.slot_queues(plans: StateBuildingPlans, state: u64) -> SlotQueues needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let status = state.wrapping_add(State.BUILDING_STATUS.offset)
-    let planned = 0i32
-    let queues: Vec<SlotQueue> = []
-    let pair = [operand<u64>(plans.database, CONVERSION_PAIR[0])?, operand<u64>(plans.database, CONVERSION_PAIR[1])?]
-    let converting: [i16; 2] = [0, 0]
-    let entries: Vec<(u64, SlotQueue, bool)> = []
-    visit_buildings(status) { building, definition =>
-        if operand<u8>(definition, SHARES_SLOTS)? == 0 { return }
-        let (added, converted) = construction_at(building)?
-        if definition == pair[0] { converting[1] = converted }
-        if definition == pair[1] { converting[0] = converted }
-        let occupied = operand<i16>(building, Building.LEVEL.offset)?.wrapping_add(added).wrapping_add(converted)
-        planned = planned.wrapping_add(occupied.to_i32())
-        let kind = operand<u32>(definition, engine.parts.BuildingTemplate.TYPE_ID.offset)?
-        entries.push((definition, SlotQueue { kind, occupied, converting: converted }, added != 0))
-    }?
-    for (definition, entry, adding) in entries {
-        let removed = if definition == pair[0] { converting[0] } else if definition == pair[1] { converting[1] } else { 0i16 }
-        if adding || entry.converting != 0 || removed != 0 {
-            queues.push(SlotQueue { occupied: std.num.max(entry.occupied.to_i32() - removed.to_i32(), 0).to_i16(), ..entry })
-        }
-    }
-    SlotQueues { planned, entries: move queues }
-}
-
-/// State rows show the construction maximum (141e4a1a0). In a province only
-/// the status country sees it. Other viewers see the current limit (141e49a00).
-@derive(Eq, Copy)
-pub struct StateBuildingLimit { pub kind: u32, pub bonus: i16, pub current: i32, pub maximum: i32 }
-@derive(Eq)
-pub struct StateBuildingLimits { pub country: u32, pub limits: Vec<StateBuildingLimit> }
-
-fn StateInfrastructureMapCache.select_plan(mut cache: StateInfrastructureMapCache, plan: InfrastructurePlan) {
-    cache.plan.clear()
-    cache.plan.push(plan.clone())
-    cache.categories.clear()
-    cache.technologies.clear()
-}
-
-fn StateInfrastructureMapProof.limit(proof: StateInfrastructureMapProof) -> StateBuildingLimit {
-    let bonus = if proof.queue is .Some(queue) { std.bytes.load_u16_le(queue, 32).to_i16() } else { 0i16 }
-    StateBuildingLimit { kind: proof.value.building_type, bonus, current: proof.current, maximum: proof.value.maximum }
-}
-
-pub fn StateBuildingPlans.at(plans: StateBuildingPlans, game: u64, state: u64) -> StateBuildingLimits needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let status = state.wrapping_add(State.BUILDING_STATUS.offset)
-    let raw = operand<u32>(status, ProvinceBuildings.COUNTRY.offset)?
-    let country = if raw.to_i32() > 0 { raw } else { operand<u32>(state, State.CONTROLLER.offset)? }
-    // This cache belongs to one state. Each state must visit its own dependencies for the next hour's comparison.
-    let cache = StateInfrastructureMapCache.new()
-    cache.game = game
-    let limits: Vec<StateBuildingLimit> = []
-    for plan in plans.plans {
-        cache.select_plan(plan)
-        let read = try cache.fresh(state)
-        let .Ok((_, proof)) = read else { continue }
-        limits.push(proof.limit())
-    }
-    StateBuildingLimits { country, limits }
-}
-
 /// The building database, and the kind.
 priv fn locate_plan() -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let database = some(pointer_at_site(engine.parts.BuildingDatabase.SINGLETON_RVA), NO_OPERAND)?
@@ -335,7 +262,6 @@ pub struct StateInfrastructureMapProof {
     priv category: u64
     priv fort: Option<i32>
     priv technology: Option<i32>
-    priv current: i32
     priv value: StateInfrastructureMapInfrastructure
 }
 pub fn StateInfrastructureMapProof.value(proof: StateInfrastructureMapProof) -> StateInfrastructureMapInfrastructure { proof.value }
@@ -480,10 +406,6 @@ pub fn StateInfrastructureMapCache.quiet(mut cache: StateInfrastructureMapCache,
 
 /// Works out the value of a state that was not marked, from its queue and what the hour shares.
 pub fn StateInfrastructureMapCache.carried(mut cache: StateInfrastructureMapCache, state: u64, held: StateInfrastructureMapHeld) -> StateInfrastructureMapProof needs { engine.memory.Game } fails { engine.memory.Refused } {
-    cache.proof_at(state, held, .None)?
-}
-
-fn StateInfrastructureMapCache.proof_at(mut cache: StateInfrastructureMapCache, state: u64, held: StateInfrastructureMapHeld, province: Option<PanelProvince>) -> StateInfrastructureMapProof needs { engine.memory.Game } fails { engine.memory.Refused } {
     if cache.plan.is_empty() { fail engine.memory.Refused { why: NO_KIND } }
     let status = state.wrapping_add(State.BUILDING_STATUS.offset)
     let queue: Option<[u8; 34]> = .None
@@ -503,13 +425,7 @@ fn StateInfrastructureMapCache.proof_at(mut cache: StateInfrastructureMapCache, 
     let level = held.level.to_i32()
     let aggregate = held.level.wrapping_add(new_levels).wrapping_add(converted).to_i32()
     let category = operand<u64>(state, State.CATEGORY.offset)?
-    let base = cache.category(category)?
-    if province is .Some(here) {
-        let terrain = cache.terrain_limit(state, here)?
-        base = std.num.min(base, terrain)
-    }
-    let current = std.num.min(cache.plan[0].maximum, base.wrapping_add(bonus))
-    let maximum = current
+    let maximum = std.num.min(cache.plan[0].maximum, cache.category(category)?.wrapping_add(bonus))
     let fort: Option<i32> = .None
     let technology: Option<i32> = .None
     if held.has_country { maximum = std.i32.MAX }
@@ -530,21 +446,15 @@ fn StateInfrastructureMapCache.proof_at(mut cache: StateInfrastructureMapCache, 
     else {
         if cache.plan[0].state_maximum > 0 {
             let used = if cache.plan[0].group != exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition) { group_levels(cache.plan[0], state, status)? }
-                else if province.is_some() { grouped_levels(status, cache.plan[0].definition, cache.plan[0].group)? }
                 else { level.wrapping_add(new_levels.to_i32()) }
             maximum = std.num.min(maximum, aggregate.wrapping_add(std.num.max(cache.plan[0].state_maximum.wrapping_add(bonus).wrapping_sub(used), 0)))
-        }
-        if province is .Some(here) {
-            let used = if cache.plan[0].group == exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition) { level.wrapping_add(new_levels.to_i32()) }
-                else { grouped_levels(here.status, cache.plan[0].definition, cache.plan[0].group)? }
-            maximum = std.num.min(maximum, aggregate.wrapping_add(std.num.max(cache.plan[0].province_maximum.wrapping_add(bonus).wrapping_sub(used), 0)))
         }
         if cache.plan[0].shares_slots {
             cache.ask_countries()?
             maximum = std.num.min(maximum, aggregate.wrapping_add(free_slots(cache.game, state, cache.countries[0])?))
         }
     }
-    StateInfrastructureMapProof { queue, category, fort, technology, current, value: StateInfrastructureMapInfrastructure { building_type: kind, level, maximum } }
+    StateInfrastructureMapProof { queue, category, fort, technology, value: StateInfrastructureMapInfrastructure { building_type: kind, level, maximum } }
 }
 /// Whether a building that rules out infrastructure stands in a state or is being built there.
 priv fn is_excluded(plan: InfrastructurePlan, status: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {

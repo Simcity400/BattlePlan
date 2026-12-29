@@ -15,7 +15,8 @@ priv const WHOLE_HEALTH: i64 = 10_000_000
 priv const MAX_LEVEL: str = "the building's current maximum level is not recorded"
 priv const ENABLED: str = "state view building pictures' enabled state: the observed country's construction permissions are not recorded"
 priv const BUILDING_TOOLTIP: str = "state view building tooltip: its full construction conditions are not recorded"
-priv const GRIDS: [str; 5] = ["state_building_entries", "state_shared_slot_building_entries", "province_building_entries", "province_custom_icon_building_entries", "building_modifiers_icon"]
+const SHARED_GRID: str = "state_shared_slot_building_entries"
+priv const GRIDS: [str; 5] = ["state_building_entries", SHARED_GRID, "province_building_entries", "province_custom_icon_building_entries", "building_modifiers_icon"]
 
 // Rules on plain numbers
 
@@ -99,21 +100,39 @@ fn energy_usage(inputs: record.tables.domains.economy.StateBuildingInputRow, con
     }
 }
 
-/// One slot of the row of shared slots: a level of a building by its place among the kinds, or nothing.
+/// Slots that look alike, one behind the other: levels of a building by its place among the kinds, from level `index` on, or nothing.
 @derive(Copy, Eq)
-enum SharedSlot { Level { kind: u64, index: i16 }, Empty { unlocked: bool } }
-/// Fills the slots level by level. `levels` has one for each kind that shares them, in the order of the files, 0 where nothing stands.
-fn slot_fill(levels: [i16], unlocked: i32, most: i32) -> Vec<SharedSlot> {
+enum SharedSlot { Level { kind: u64, index: i16, count: u64 }, Empty { unlocked: bool, count: u64 } }
+/// No slot past the largest of the state's grids can be shown.
+fn Sheet.shared_grid_size(sheet: Sheet, most: i32) -> i32 {
+    if most <= 0 { return 0 }
+    let room = 0u64
+    for at in 0..sheet.names.len() {
+        if sheet.names[at] != SHARED_GRID { continue }
+        room = std.num.max(room, sheet.grid_room(at, most.to_u64()))
+    }
+    room.to_i32()
+}
+
+/// Fills the slots level by level. `levels` has one for each kind that shares them, in the order of the files, 0 where nothing stands; `ends` the levels of each kind behind which the next one looks otherwise.
+fn slot_fill(levels: [i16], ends: [[i32; 4]], unlocked: i32, most: i32) -> Vec<SharedSlot> {
     let slots: Vec<SharedSlot> = []
     let room = std.num.max(most, 0).to_u64()
+    let filled: u64 = 0
     for kind in 0..levels.len() {
         let index = 1i32
-        while index <= levels[kind].to_i32() && slots.len() < room {
-            slots.push(.Level { kind, index: index.to_i16() })
-            index += 1
+        while index <= levels[kind].to_i32() && filled < room {
+            let last = levels[kind].to_i32()
+            for end in ends[kind] { if end >= index { last = std.num.min(last, end) } }
+            let count = std.num.min((last - index + 1).to_u64(), room - filled)
+            slots.push(.Level { kind, index: index.to_i16(), count })
+            filled += count
+            index = last + 1
         }
     }
-    while slots.len() < room { slots.push(.Empty { unlocked: slots.len().to_i64() < unlocked.to_i64() }) }
+    let open = std.num.min(room, std.num.max(filled, std.num.max(unlocked, 0).to_u64()))
+    if filled < open { slots.push(.Empty { unlocked: true, count: open - filled }) }
+    if open < room { slots.push(.Empty { unlocked: false, count: room - open }) }
     slots
 }
 /// How whole one level of a building is.
@@ -275,11 +294,7 @@ fn Facts.show_buildings(facts: Facts, mut out: map.windows.land_combat.host.Bind
     }
     let is_refused = false
     let state = try standing_in(facts.frame(), .StateBuildings, facts.state.id)
-    let shared = try yard.shared_rows(mut out, state)
-    match shared {
-        .Ok(rows) => fill_grid(mut out, facts.sheet, "state_shared_slot_building_entries", SHARED_SLOT, rows)
-        .Err(refusal) => withhold_named(mut out, facts.sheet, ["state_shared_slot_building_entries"], "state view shared slot buildings: ${refusal.why}")
-    }
+    yard.bind_shared(mut out, state) catch { content.Refused { why } => withhold_named(mut out, facts.sheet, [SHARED_GRID], "state view shared slot buildings: $why") }
     let railway = try facts.railway()
     let own = try yard.state_rows(mut out, state, railway)
     match own {
@@ -470,7 +485,7 @@ priv fn Facts.railway_capacity(facts: Facts) -> str fails { content.Refused } {
 @derive(Copy)
 priv struct SlotSight { sees: bool, enabled: bool, sees_status: view Result<bool, content.Refused> }
 
-priv fn Yard.shared_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindings, state: Result<Standing, content.Refused>) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
+priv fn Yard.bind_shared(yard: Yard, mut out: map.windows.land_combat.host.Bindings, state: Result<Standing, content.Refused>) fails { content.Refused } {
     let standing = read_of(state)?
     let facts = yard.facts
     let most = map.cards.lent(part_of(facts.desk.world)?.shared_slots)?.to_owned()
@@ -478,6 +493,7 @@ priv fn Yard.shared_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     let shared: Vec<view content.names.buildings.BuildingType> = []
     let levels: Vec<i16> = []
     let converting: Vec<i16> = []
+    let ends: Vec<[i32; 4]> = []
     let queues = queue_entries(facts.state.slot_queues)?
     for name in yard.types.declaration_order {
         let kind = yard.kind(name)?
@@ -487,6 +503,8 @@ priv fn Yard.shared_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindi
         shared.push(kind)
         levels.push(occupied)
         converting.push(conversions)
+        let (level, healthy): (i32, i32) = if row is .Some(own) { (own.level.to_i32(), own.healthy_level.to_i32()) } else { (0, 0) }
+        ends.push([healthy, healthy + 1, level, level + conversions.to_i32()])
     }
     if queues.is_none() { yard.check_queue(shared)? }
     let controller = facts.slot(facts.state.controller)?
@@ -504,13 +522,23 @@ priv fn Yard.shared_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     let sees_status: Result<bool, content.Refused> = (try facts.desk.vision.seen.shares_vision_proven(whose)).map_err({ move unknown => map.cards.refused(unknown.clause()) })
     let sight = SlotSight { sees, enabled: controller == facts.ours(), sees_status }
     let rows: Vec<map.windows.land_combat.host.Values> = []
+    let copies: Vec<u64> = []
     let empty = if sees { try facts.slot_hover(true) } else { try facts.factory_estimate(queues, controller) }
-    for slot in slot_fill(levels, unlocked, most) {
-        if sees && slot is .Level { kind, index } {
-            if standing.of(shared[kind].name) is .Some(row) { rows.push(yard.level_row(mut out, shared[kind], row, index, converting[kind], sight)) }
-        } else { rows.push(empty_row(mut out, slot == SharedSlot.Empty { unlocked: true }, sight, empty)) }
+    for slot in slot_fill(levels, ends, unlocked, facts.sheet.shared_grid_size(most)) {
+        if slot is .Empty { unlocked, count } {
+            rows.push(empty_row(mut out, unlocked, sight, empty))
+            copies.push(count)
+        } else if slot is .Level { kind, index, count } {
+            if !sees {
+                rows.push(empty_row(mut out, false, sight, empty))
+                copies.push(count)
+            } else if standing.of(shared[kind].name) is .Some(row) {
+                rows.push(yard.level_row(mut out, shared[kind], row, index, converting[kind], sight))
+                copies.push(count)
+            }
+        }
     }
-    rows
+    fill_repeated_grid(mut out, facts.sheet, SHARED_GRID, SHARED_SLOT, rows, .Some(std.num.max(most, 0).to_u64()), copies)
 }
 fn queue_entries(recorded: record.rows.Recorded<Option<record.tables.domains.world.SlotQueues>>) -> Option<view record.tables.domains.world.SlotQueues> from { recorded } fails { content.Refused } {
     match recorded {

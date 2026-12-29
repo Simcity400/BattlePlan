@@ -278,6 +278,19 @@ fn Writer.sampled(mut w: Writer, node: Node) -> Got fails { Refused } {
     let shape = w.m.type_at(picture.ty)
     let name = w.tree.source.names.text(node.word)
     if shape.shape != .Picture { fail w.refusal(line, "$name of ${w.type_text(picture.ty)}") }
+    if node.word == W_LOAD && picture.ty == FLAT_PICTURE && node.c == 1 {
+        // Texture2D.Load takes an int3. OpImageFetch has separate operands for the texel and its mip level.
+        let image = w.read(picture)
+        let place = w.expression(w.tree.listed(node)[0])?
+        let triple = w.m.vector(SIGNED, 3)
+        let location = w.convert(place, triple, false, line)?
+        let pair = w.m.vector(SIGNED, 2)
+        let texel = w.put(SHUFFLE, pair, [location.id, location.id], [0, 1])
+        let level = w.put(EXTRACT, SIGNED, [location.id], [2])
+        let colour = w.m.vector(REAL, 4)
+        let id = w.put(FETCH, colour, [image.id, texel, level], [2])
+        return Got { id, ty: colour }
+    }
     let takes: u32 = if node.word == W_SAMPLE { 2 } else if node.word == W_SAMPLE_LEVEL || node.word == W_SAMPLE_BIAS { 3 } else { 0 }
     if takes == 0 || node.c != takes { fail w.refusal(line, "$name with ${node.c} values, which isn't known") }
     if node.word != W_SAMPLE_LEVEL && !w.is_pixel { fail w.refusal(line, "$name outside of a pixel shader") }

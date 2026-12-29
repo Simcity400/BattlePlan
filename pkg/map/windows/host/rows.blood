@@ -254,7 +254,7 @@ fn Form.row_element(form: Form, at: u64, path: str) -> Option<view map.gui.files
     .Some(window.element(find_path(window, path)?))
 }
 /// Has a window of the files made ready, or asks for its pictures, so that nobody waits twice.
-fn Form.want_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) { if given.interface.number(name) is .Some(number) { let _ = try form.kit.window_of(given, number) } }
+pub fn Form.want_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) { if given.interface.number(name) is .Some(number) { let _ = try form.kit.window_of(given, number) } }
 priv fn Form.size_of_row(form: Form, at: u64) -> [i32; 2] { if form.rows[at].form.is_laid { form.rows[at].form.instance[0].laid.layout.size } else { [0, 0] } }
 /// Rows in the slots of a grid, each as large as its window is by the files.
 priv fn Form.place_slots(mut form: Form, spot: map.gui.files.Spot, holder: map.gui.files.Holder, first: u64, asks: [RowAsk], which: Vec<u64>) {

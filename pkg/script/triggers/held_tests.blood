@@ -92,7 +92,7 @@ test "a war asked through the state owner keeps the missing table's reason and t
         state: row.state, owner: row.owner, controller: row.controller, ..blank<record.tables.domains.world.ProvinceRow>(0, row.id)
     } for row in sample.provinces]
     let held = [table_of(sample.states)?, table_of(provinces)?, table_of(sample.country_links)?, table_of(sample.countries)?,
-        table_of(sample.country_counter_inputs)?, table_of(sample.reserved_country_naming)?, table_of(sample.war_relations)?]
+        table_of(recorded_counts(sample.country_counter_inputs))?, table_of(sample.reserved_country_naming)?, table_of(sample.war_relations)?]
     let whole = World.of_held(NOW, held)
     assert asked_of(whole, facts, question, .State(2)) == "yes"
     let lost = record.derive.Held.without(.WarRelations, .Unavailable { reason: "war history missing" })

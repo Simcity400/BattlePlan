@@ -12,9 +12,9 @@ pub enum ShownTime {
     /// `spinner`: turning, without words.
     Reading { hour: i32, spinner: bool }
 }
-/// `is_static`: it only says the time, a click does nothing.
+/// `is_static`: it only says the time, a click does nothing. `is_dated`: an earlier hour that is held is named at once (`Frame.shown_with`).
 @derive(Copy, Eq)
-pub struct TimeChip { pub time: ShownTime, pub is_static: bool = false }
+pub struct TimeChip { pub time: ShownTime, pub is_static: bool = false, pub is_dated: bool = false }
 
 pub const LIVE: str = "Live"
 pub const WHOLE_CAMPAIGN: str = "Whole campaign"

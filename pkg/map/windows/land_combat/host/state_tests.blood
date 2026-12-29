@@ -6,6 +6,9 @@ priv fn refused(why: str) -> content.Refused { content.Refused { why: why.clone(
 test "what is said of elements goes by their paths, and a change leaves the rest" {
     let values = Values.new()
     for path in ["b", "a/c", "a"] { values.set_text(path, "text of $path") }
+    let checked = Widget { checked: .Some(true) }
+    let last = checked.look()
+    assert last.fits(checked) && !last.fits(Widget { checked: .Some(false) }) && !last.fits(Widget {})
     values.hide("a")
     values.set_frame("a", 3)
     values.set_hover("b", .Some(" one \n"), .Some("\t"))
@@ -224,6 +227,118 @@ test "a window that was read before all pictures were there is read once more wh
     assert !window.lacks(now, all) && window.show(on_screen(6)) == .Fresh && window.title() == .Some("Late") && window.show(on_screen(7)) == .Kept
     // Parts that arrive count before pictures: with a new part these are counted from the start.
     assert all.is_behind(StillStamp { parts: 3, art: 0 }) && !StillStamp { parts: 3, art: 0 }.is_behind(all) && !all.is_behind(all)
+}
+
+/// A state with an open grid of slots of a size in a container that can be moved, and another grid beside it.
+priv fn slot_bench(slot: str, row: str) -> map.windows.host.Bench fails { content.Failure } {
+    map.windows.host.Bench.of("
+        containerWindowType = { name = state size = { width = 150 height = 60 }
+            containerWindowType = { name = inner size = { width = 150 height = 60 }
+                gridboxType = { name = buildings size = { width = 40 height = 60 } slotsize = $slot format = UPPER_LEFT max_slots_horizontal = 32767 add_horizontal = yes }
+                gridboxType = { name = pairs size = { width = 40 height = 60 } slotsize = $slot format = UPPER_LEFT max_slots_horizontal = 2 add_horizontal = yes }
+                gridboxType = { name = neighbour position = { x = 50 y = 0 } size = { width = 20 height = 15 } slotsize = { width = 20 height = 15 } }
+            }
+        }
+        containerWindowType = { name = slot $row
+            iconType = { name = border spriteType = GFX_plain }
+        }")?
+}
+priv fn slot_values(grid: str, repeats: [u64]) -> Values {
+    let values = Values.new()
+    values.change("inner/$grid", { mut own =>
+        own.entry_template = .Some("slot")
+        for repeat in repeats { own.entries.push(Entry { values: Values.new(), repeat }) }
+    })
+    values.change("inner/neighbour", { mut own =>
+        own.entry_template = .Some("slot")
+        own.entries = [Entry { values: Values.new() }]
+    })
+    values
+}
+
+test "a grid with a million slots has those about the screen, also after it has gone on" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = slot_bench("{ width = 20 height = 15 }", "size = { width = 20 height = 15 }")?
+        let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([150, 60]) }
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let walk = map.gui.files.Walk.new()
+        let window = BoundWindow.new(given, "state", [150, 60], mut walk)?
+        let now = Presented { given, tick: map.gui.files.Tick { time: 1.0, dt: 0.0 }, version: 1, art_stamp: 0, flag_stamp: 0 }
+        let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        let _ = window.present(now, slot_values("pairs", [1, 999_999]), [], mut walk, mut refused)
+        assert refused.is_empty() && window.root.places.len() == 2 && window.root.places[0].rows.len() == 1
+        let rows = window.root.places[1].rows.clone()
+        // The screen is four lines high. Once more that much lies below it, and the last line tells how far the grid reaches.
+        assert rows.len() == 18 && rows[0].at == [0, 0] && rows[1].at == [20, 0] && rows[15].at == [20, 105] && rows[17].at == [20, 499_999 * 15]
+        // A little farther nothing is made anew; a long way down there are the slots that lie there, and the first row stays what it was.
+        for (down, first, count) in [(-30i32, 2u64, 18u64), (-15 * 1_000, 1_992, 28), (0, 2, 18)] {
+            window.with_instance({ mut instance, own => if own.named_path("inner") is .Some(spot) { instance.set_position(own, spot, [0, down]) } })
+            let _ = window.present(now, slot_values("pairs", [1, 999_999]), [], mut walk, mut refused)
+            let rows = window.root.places[1].rows.clone()
+            assert refused.is_empty() && rows.len() == count && window.root.rows[rows[0].piece].key == 0 && window.root.rows[rows[2].piece].key == first && rows[2].at == [0, (first / 2).to_i32() * 15]
+            assert window.root.seats.len() == count + 1
+        }
+    }
+}
+
+test "columns that all stand on one place scroll with their lines, and so do slots of a pixel" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        for (slot, row, count) in [("{ width = 0 height = 15 }", "size = { width = 20 height = 15 }", 28u64), ("{ width = 1 height = 1 }", "size = { width = 1 height = 1 }", 364u64)] {
+            let bench = slot_bench(slot, row)?
+            let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([150, 60]) }
+            let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+            let walk = map.gui.files.Walk.new()
+            let window = BoundWindow.new(given, "state", [150, 60], mut walk)?
+            let now = Presented { given, tick: map.gui.files.Tick { time: 1.0, dt: 0.0 }, version: 1, art_stamp: 0, flag_stamp: 0 }
+            let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+            window.with_instance({ mut instance, own => if own.named_path("inner") is .Some(spot) { instance.set_position(own, spot, [0, -15_000]) } })
+            let _ = window.present(now, slot_values("pairs", [1, 999_999]), [], mut walk, mut refused)
+            let rows = window.root.places[1].rows.clone()
+            assert refused.is_empty() && rows.len() == count
+            // The first line behind the corner's stands a screen above the window's edge.
+            assert rows[2].at[1] == 14_940
+        }
+    }
+}
+
+test "slots that fill the screen are shown even where a screen more on each side would be too many" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = slot_bench("{ width = 1 height = 1 }", "size = { width = 1 height = 1 }")?
+        let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([150, 60]) }
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let walk = map.gui.files.Walk.new()
+        let window = BoundWindow.new(given, "state", [150, 60], mut walk)?
+        let now = Presented { given, tick: map.gui.files.Tick { time: 1.0, dt: 0.0 }, version: 1, art_stamp: 0, flag_stamp: 0 }
+        let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        let _ = window.present(now, slot_values("buildings", [1, 2_147_483_646]), [], mut walk, mut refused)
+        // One for every pixel, the end of the first line, and the last slot, which is alone in its line.
+        assert refused.is_empty() && window.root.places[0].rows.len() == 150 * 60 + 2
+    }
+}
+
+test "a grid whose slots lie on the screen by the million is refused by name, and the one beside it stands" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        for (slot, row, repeats, shown) in [
+            // Every one of these windows covers the whole screen.
+            ("{ width = 1 height = 1 }", "position = { x = -32766 y = -32766 } size = { width = 32767 height = 32767 }", [8u64, 1_073_676_281u64], 1_073_676_289u64)
+            ("{ width = 1 height = 0 }", "size = { width = 1 height = 1 }", [1u64, 2_147_483_646u64], 9_830_850u64)
+            ("{ width = 0 height = 0 }", "size = { width = 1 height = 1 }", [1u64, 2_147_483_646u64], 2_147_483_647u64)
+        ] {
+            let bench = slot_bench(slot, row)?
+            let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([150, 60]) }
+            let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+            let walk = map.gui.files.Walk.new()
+            let window = BoundWindow.new(given, "state", [150, 60], mut walk)?
+            let now = Presented { given, tick: map.gui.files.Tick { time: 1.0, dt: 0.0 }, version: 1, art_stamp: 0, flag_stamp: 0 }
+            let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+            let _ = window.present(now, slot_values("buildings", repeats), [], mut walk, mut refused)
+            let count = repeats[0] + repeats[1]
+            let line = "Combat GUI inner/buildings: asks for $count slots, of which $shown lie on the screen: more than the 10666 that a window can show"
+            assert refused.get_cloned(line) == .Some(1u64)
+            // The grid has no row, and its neighbour has its own.
+            assert window.root.rows.len() == 1 && window.root.seats.len() == 1
+        }
+    }
 }
 
 test "the state owner list fits windowType flags into the width set for the controller" {

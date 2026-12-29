@@ -239,7 +239,7 @@ test "tables that are read hour after hour are read ahead, and tell what a read 
         assert ahead > hours.len() * wishes.len() / 2
         // Another run begins anew.
         assert told_as_read(mut own, on, wishes, record.file.RunHour { run: 2, hour: 9_793 })
-        assert own.tables.all({ held => held.ahead.is_empty() && held.keys.is_empty() })
+        assert own.tables.all({ held => held.ahead.is_empty() })
     }
 }
 

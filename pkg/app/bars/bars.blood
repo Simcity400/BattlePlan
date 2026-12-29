@@ -373,6 +373,10 @@ pub fn Bars.show(mut bars: Bars, given: Given, look: Look, router: ui.route.Rout
     bars.wants_name = !bars.has_modal && bars.is_naming && bars.laid.room(.PageName) is .Some(_) && !router.has_keys(draw.acts.BarAct.PageName.key())
     bars.find_map_ring(given, router)
 }
+/// A new page's field can take the keyboard as soon as the sidebar has laid it out.
+pub fn Bars.take_name_focus(mut bars: Bars) -> Option<draw.marks.Key> {
+    if std.mem.replace(mut bars.wants_name, false) { .Some(draw.acts.BarAct.PageName.key()) } else { .None }
+}
 /// The page whose plate glides in the sidebar: the one that is shown, while a campaign is open.
 fn Bars.gliding_page(bars: Bars) -> Option<u64> { if bars.model.is_open { bars.model.current } else { .None } }
 /// How large the window is, in points.

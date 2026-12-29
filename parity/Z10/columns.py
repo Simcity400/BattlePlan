@@ -16,10 +16,13 @@ OUT, NAMES = PKG / "facts" / "kit" / "table_columns.blood", PKG / "record" / "ta
 
 
 ADDED = {
+    "IntelligenceAgencies": [("completed_operations", "OptionalI64")],
+    "MarketContractTerms": [("delivered", "Opaque")],
     "Divisions": [("standing_turn", "OptionalU32"), ("figure_clock", "Opaque")],
     "States": [("controller_weights", "Opaque"), ("building_limits", "Opaque"), ("province_limits", "Opaque"), ("slot_queues", "Opaque")],
     "RailwayGunCounterInputs": [("range_index", "OptionalI64")],
     "StateBuildingInputs": [("energy_sources", "Opaque"), ("slot_sources", "Opaque"), ("slot_category", "Opaque"), ("resource_sources", "Opaque"), ("population_sources", "Opaque")],
+    "Raids": [("risk", "OptionalI32"), ("auto_launch", "OptionalU32"), ("launch_threshold", "OptionalI32")],
     "NuclearStrikes": [("impact_order", "U64")],
     "MapEvents": [("bombardment_order", "Opaque")],
 }

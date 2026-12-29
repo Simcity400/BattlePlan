@@ -7,6 +7,8 @@ pub struct WorkedOut {
     tables: Vec<record.write.FoundTable>
     /// The name of a section and its body.
     looks: Vec<(str, Vec<u8>)>
+    /// Tail parts appended to existing part logs of runs that have ended.
+    parts: Vec<record.write.TailPart> = []
     /// What nobody can make of a run, because something in it is damaged, and what the recording noted before (`record.write.missing`). The next pass doesn't sweep the run for it again.
     missing: Vec<record.write.LeftOut>
     /// Whether anything of that is new.
@@ -14,14 +16,14 @@ pub struct WorkedOut {
 }
 
 /// Whether there is nothing to write.
-pub fn WorkedOut.is_empty(worked: WorkedOut) -> bool { worked.tables.is_empty() && worked.looks.is_empty() && !worked.has_notes }
+pub fn WorkedOut.is_empty(worked: WorkedOut) -> bool { worked.tables.is_empty() && worked.looks.is_empty() && worked.parts.is_empty() && !worked.has_notes }
 
 /// What a `publish.live.Claim` puts into the recording. All findings and looks together take no more than `record.write.MOST_GROWN`
 /// hundredths of the rest; the findings that save an opening least time a byte are left out, and the recording says which. A
 /// recording that was saved to its end stays saved.
 pub fn WorkedOut.added(move worked: WorkedOut) -> publish.live.Added {
-    let WorkedOut { tables, looks, missing, .. } = move worked
-    publish.live.Added { found: tables, named: looks, missing, keeps_date: true, ..publish.live.Added.nothing() }
+    let WorkedOut { tables, looks, parts, missing, .. } = move worked
+    publish.live.Added { found: tables, named: looks, parts, missing, keeps_date: true, ..publish.live.Added.nothing() }
 }
 
 /// Works out what the runs lack that have ended. It only reads. Without `rules` no looks are made. Fails with `.Stopped` soon after
@@ -62,9 +64,15 @@ priv fn work_out_lacking(on: record.file.Recording, rules: Option<record.looks.R
             for table in move made { worked.tables.push(move table) }
         }
         let .Some(own) = rules else { continue }
-        if worked.missing.contains(no_looks(on, at)) || record.looks.are_in_parts(on.container, on.runs[at].directory) || record.looks.held_for(on, at, own, mut unpacker) is .Some(_) { continue }
-        let looks = record.looks.work_out(on, at, own, stop)?
-        if looks.is_whole() { worked.looks.push((record.looks.section_of(looks.run), looks.encode(own))) } else { worked.note(no_looks(on, at)) }
+        if worked.missing.contains(no_looks(on, at)) || worked.missing.contains(no_look_parts(on, at)) || record.looks.are_in_parts(on.container, on.runs[at].directory) || record.looks.held_for(on, at, own, mut unpacker) is .Some(_) { continue }
+        match record.looks.finish_parts(on, at, own, stop)? {
+            .Finished(part) => worked.parts.push(move part)
+            .Incomplete => worked.note(no_look_parts(on, at))
+            .NeedAll => {
+                let looks = record.looks.work_out(on, at, own, stop)?
+                if looks.is_whole() { worked.looks.push((record.looks.section_of(looks.run), looks.encode(own))) } else { worked.note(no_looks(on, at)) }
+            }
+        }
     }
     worked
 }
@@ -101,3 +109,5 @@ fn no_leaves(on: record.file.Recording, at: u64, finding: facts.all.Finding) -> 
 }
 /// The note that a run's looks can't be made.
 fn no_looks(on: record.file.Recording, at: u64) -> record.write.LeftOut { record.write.LeftOut { run: on.runs[at].directory.run, name: record.looks.section_of(on.runs[at].directory.run), version: record.looks.VERSION.to_u32() } }
+/// The note that a run's split looks tail can't be made or had no room.
+fn no_look_parts(on: record.file.Recording, at: u64) -> record.write.LeftOut { record.write.LeftOut { run: on.runs[at].directory.run, name: record.looks.PARTS_NAME.clone(), version: record.looks.VERSION.to_u32() } }

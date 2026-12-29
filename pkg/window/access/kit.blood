@@ -11,7 +11,7 @@ pub struct Asked { pub action: u8, pub tree: [u8; 16], pub node: u64, pub has_da
 /// Trees, nodes and adapters are addresses.
 pub shareable extern service Kit {
     fn node(role: u8) -> u64 = "accesskit_node_new"
-    fn set_bounds(node: u64, area: Box) = "accesskit_node_set_bounds"
+    fn set_bounds(node: u64, move area: Box) = "accesskit_node_set_bounds"
     fn set_label(node: u64, text: std.ffi.CStr) = "accesskit_node_set_label"
     fn set_value(node: u64, text: std.ffi.CStr) = "accesskit_node_set_value"
     fn set_placeholder(node: u64, text: std.ffi.CStr) = "accesskit_node_set_placeholder"
@@ -29,7 +29,7 @@ pub shareable extern service Kit {
     fn set_position(node: u64, position: u64) = "accesskit_node_set_position_in_set"
     fn set_count(node: u64, count: u64) = "accesskit_node_set_size_of_set"
     fn set_text_direction(node: u64, direction: u8) = "accesskit_node_set_text_direction"
-    fn set_text_selection(node: u64, selection: TextSelection) = "accesskit_node_set_text_selection"
+    fn set_text_selection(node: u64, move selection: TextSelection) = "accesskit_node_set_text_selection"
     fn set_character_lengths(node: u64, count: u64, @ptr lengths: [u8]) = "accesskit_node_set_character_lengths"
     fn set_character_positions(node: u64, count: u64, @ptr positions: [f32]) = "accesskit_node_set_character_positions"
     fn set_character_widths(node: u64, count: u64, @ptr widths: [f32]) = "accesskit_node_set_character_widths"
@@ -57,7 +57,7 @@ pub shareable extern service Kit {
     fn free_linux_adapter(adapter: u64) = "accesskit_unix_adapter_free"
     fn update_linux(adapter: u64, give: std.ffi.CFn<u64>, user: u64) = "accesskit_unix_adapter_update_if_active"
     fn focus_linux(adapter: u64, on: bool) = "accesskit_unix_adapter_update_window_focus_state"
-    fn bounds_linux(adapter: u64, outer: Box, inner: Box) = "accesskit_unix_adapter_set_root_window_bounds"
+    fn bounds_linux(adapter: u64, move outer: Box, move inner: Box) = "accesskit_unix_adapter_set_root_window_bounds"
 }
 
 /// Lets readers see a window. It must happen before the window is shown for the first time. `id` comes back in what they ask.

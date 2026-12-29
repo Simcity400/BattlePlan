@@ -20,13 +20,15 @@ struct Raids {
     priv table: engine.raids.ScoredRows
     priv is_whole: bool
     priv changed: Vec<u32>
+    /// The places in the table of the rows that the hour has read. `.None`: rows have come or gone.
+    priv renewed: Option<Vec<u32>>
     /// Which countries have anything in a region, by its place, as the walk over it has found: the others have no row there.
     priv some: Vec<Vec<u32>>
     /// How the reading of the hour went. `.None`: there was none.
     priv went: Option<Result<(), engine.memory.Refused>>
     priv held: collector.projection.Held<RaidNote>
 }
-fn Raids.new() -> Raids { Raids { picture: collector.raw.Picture.in_turns("RaidAirScores"), roots: .None, stamp: .None, table: engine.raids.ScoredRows.new(), is_whole: false, changed: [], some: [], went: .None, held: collector.projection.Held.new() } }
+fn Raids.new() -> Raids { Raids { picture: collector.raw.Picture.in_turns("RaidAirScores"), roots: .None, stamp: .None, table: engine.raids.ScoredRows.new(), is_whole: false, changed: [], renewed: .None, some: [], went: .None, held: collector.projection.Held.new() } }
 fn Raids.each_picture(mut raids: Raids, visit: (mut collector.raw.Picture) -> ()) { visit(mut raids.picture) }
 
 /// The key of the piece on which all others rest. The others have the place of their region.
@@ -119,6 +121,8 @@ priv fn walk_score(mut log: collector.raw.Log, score: u64) needs { engine.memory
 
 /// Brings the rows to the hour, from the copies. How many there are.
 fn Raids.take_rows(mut raids: Raids) -> u64 fails { engine.memory.Refused } {
+    let was_whole = raids.is_whole
+    raids.renewed = .None
     if !raids.is_whole { raids.table = engine.raids.ScoredRows.new() }
     let .Some(roots) = raids.roots else { return 0 }
     let read: Vec<engine.raids.ScoredRow> = []
@@ -127,7 +131,8 @@ fn Raids.take_rows(mut raids: Raids) -> u64 fails { engine.memory.Refused } {
         let log = raids.picture.open(slot.to_u64())?
         provide { engine.memory.Memory.Kept(log) } { roots.read_region(slot, raids.some[slot.to_u64()], mut read)? }
     }
-    raids.table.put(raids.changed, move read)
+    let renewed = raids.table.put(raids.changed, move read)
+    if was_whole { raids.renewed = move renewed }
     raids.is_whole = true
     raids.table.rows.len()
 }
@@ -148,6 +153,12 @@ fn Raids.tell(mut raids: Raids, moment: collector.projection.Moment) -> collecto
     }
     raids.changed.clear()
     let held = std.mem.replace(mut raids.held, collector.projection.Held.new())
+    // Of all other rows nobody has read anything.
+    if end is .Rows(count) && std.mem.replace(mut raids.renewed, .None) is .Some(places) {
+        let others: Vec<bool> = Vec.filled(count, false)
+        for place in places { others[place.to_u64()] = true }
+        held.expects(.Some(others))
+    }
     let nothing: Vec<engine.raids.ScoredRow> = []
     let told = held.tell_noted(moment, end, if raids.is_whole { raids.table.rows } else { nothing }, { one, mut words =>
         let row = one.row

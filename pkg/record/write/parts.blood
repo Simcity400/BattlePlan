@@ -8,6 +8,8 @@ namespace record.write
 pub struct FoundName { pub name: str, pub version: u32 }
 /// `number`: its place among the parts of the finding, from 0. `leaves`: in the place of `bytes`, for a log whose name begins with `LEAVES`.
 pub struct FoundPart { pub finding: u32, pub number: u64, pub is_last: bool, pub bytes: Vec<u8>, pub leaves: Vec<LeafRow> = [] }
+/// A single tail part appended after a run has ended to an existing log of parts, leaving every earlier block untouched on disk.
+pub struct TailPart { pub run: u32, pub name: str, pub version: u32, pub hour: i32, pub bytes: Vec<u8> }
 
 /// How the names of the logs begin whose rows are the whole steps of a chart (`facts.all.step_tables`).
 pub const STEPS: str = "finding.steps-"
@@ -51,6 +53,44 @@ priv fn Writer.take_part(mut writer: Writer, at: u64, name: str, part: FoundPart
 priv fn LogTable.take_part(mut log: LogTable, hour: i32, part: FoundPart, mut waiting: Vec<Waiting>) fails { NotWritten } {
     let _ = log.born(hour, record.file.Key { high: 0, low: if part.is_last { LAST_PART } else { 0 } }, [.Bytes(part.bytes)])?
     log.flush(mut waiting)?
+}
+
+/// Appends one tail part to an existing part log of a finished run without rewriting any earlier block.
+pub fn Writer.append_part(mut writer: Writer, part: TailPart) needs { Writing } fails { NotWritten } {
+    writer.file.usable()?
+    let .Some(at) = writer.finished.find_index({ held => held.run == part.run }) else { fail .Misused { why: "run ${part.run} is not there or has not ended" } }
+    if part.hour < writer.finished[at].first || part.hour > writer.finished[at].through { fail .Misused { why: "tail part of ${part.name} has hour ${part.hour} outside run ${part.run}" } }
+    let .Some(form_id) = writer.forms.find_index({ form => form.derived && form.name == part.name && form.version == part.version }) else { fail .Misused { why: "${part.name} v${part.version} is not declared" } }
+    let .Some(dir_extent) = writer.finished[at].directory else { fail .Misused { why: "run ${part.run} has no directory" } }
+    let unpacker = record.file.Unpacker.open()
+    let read = try writer.read(dir_extent, mut unpacker)
+    unpacker.close()
+    let raw_dir = (move read)?
+    let directory = record.file.RunDirectory.decode(raw_dir, .Compact) catch { why => fail .Held(why) }
+    let .Some(table_at) = directory.tables.find_index({ table => table.table == .Form(form_id.to_u16()) }) else { fail .Misused { why: "${part.name} is not in run ${part.run}" } }
+    if directory.tables[table_at].shape != .Log || !directory.tables[table_at].amendments.is_empty() || directory.tables[table_at].columns.len() != 1 || directory.tables[table_at].columns[0].kind != .Bytes {
+        fail .Misused { why: "${part.name} in run ${part.run} is not a byte log" }
+    }
+    let blocks = directory.tables[table_at].log_blocks.view_of()
+    let first_row: u64 = 0
+    if !blocks.is_empty() {
+        let last_block = blocks[blocks.len() - 1]
+        if part.hour < last_block.last { fail .Misused { why: "tail part of ${part.name} goes back from hour ${last_block.last} to ${part.hour}" } }
+        first_row = last_block.first_row + last_block.rows.to_u64()
+    }
+    let rows = new_log_rows(first_row, [.Bytes])
+    add_log_row(mut rows, part.hour, record.file.Key { high: 0, low: 0 }, [.Bytes(part.bytes)]) catch { why => fail .Held(why) }
+    let pressed = writer.presses.press(.Final, encode_log_rows(rows))?
+    let done = try writer.store_tail_part(at, mut directory, table_at, first_row, part.hour, pressed)
+    writer.or_shut(move done)?
+}
+
+priv fn Writer.store_tail_part(mut writer: Writer, at: u64, mut directory: record.file.RunDirectory, table_at: u64, first_row: u64, hour: i32, pressed: Pressed) needs { Writing } fails { NotWritten } {
+    let extent = writer.file.store(pressed)?
+    directory.tables[table_at].log_blocks.push(record.file.LogBlock { first_row, rows: 1, first: hour, last: hour, section: record.file.SectionRef { extent, slot: .None } })
+    let dir_extent = writer.put(.Live, encode_run_directory(directory))?
+    writer.finished[at].directory = .Some(dir_extent)
+    writer.is_list_old = true
 }
 
 /// A restart must reproduce both the contents and the cuts of the earlier writer's parts. Keep only a check per part while it catches up.

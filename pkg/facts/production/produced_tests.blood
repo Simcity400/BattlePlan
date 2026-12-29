@@ -67,3 +67,51 @@ test "what was produced is told line by line as each hour alone tells it, whiche
         }
     }
 }
+
+priv fn of_design_token(country: u32, design: u64, purpose: u64, units: i64, spent: i64, token: u32) -> (record.file.Key, Vec<facts.kit.Made>) {
+    let variant = (design << 32) | 7
+    (facts.kit.key((country.to_u64() << 8) | (variant >> 56), (variant << 8) | purpose), [.Number(units), .Number(0), .Number(spent), .Number(0), .Number(token.to_i64())])
+}
+
+priv fn handed_on_hour(hour: i32, designs: [(record.file.Key, Vec<facts.kit.Made>)]) -> facts.kit.Tables {
+    let words: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, GUN.to_u64()), [facts.kit.text("gun")]), (facts.kit.key(0, SHIP.to_u64()), [facts.kit.text("ship")]), (facts.kit.key(0, LATER.to_u64()), [facts.kit.text("cannon")])]
+    facts.kit.standing(hour, produced_models_handed_on_reads(), [
+        facts.kit.made_table([facts.shared.LITERAL], .Complete, words)
+        facts.kit.made_table([MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, TOTAL_REASON, TOTAL_ARCHETYPE], .Complete, designs)
+        facts.kit.made_table([ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT], .Complete, [(facts.kit.key(0, 0), [.Number(0), .Number(1), .Number(0)]), (facts.kit.key(11, (3u64 << 32) | 7), [.Number(0), .Number(1), .Number(0)])])
+        facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("GER")]), (facts.kit.holder(1, 6, 12), [facts.kit.text("ITA")])])
+    ])
+}
+
+test "ModelTotals.handed_on compacts design and word pools with no duplicates or orphans across 100 loads" {
+    let totals = ModelTotals.nothing()
+    let total_design_spellings: u64 = 0
+    let total_word_spellings: u64 = 0
+    for load in 0..100u32 {
+        let hour = 10 + load.to_i32() * 10
+        let token = if load < 50 { GUN } else { SHIP }
+        let designs: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [of_design_token(11, 1, 0, 2, 20, token)]
+        // A second design exists only in load 0 and must survive all 99 subsequent handovers while sharing the pool.
+        if load == 0 { designs.push(of_design_token(12, 2, 0, 3, 30, LATER)) }
+        let tables = handed_on_hour(hour, designs)
+        let over = facts.kit.Handover { at: record.file.RunHour { run: load, hour }, counted_from: hour + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: hour, first: hour + 1, handed: hour }) }
+        totals = totals.handed_on(tables, over)
+        // Country 11 has 1 design + 1 rocket site, country 12 has 1 carried design -> 3 looks, at most 3 distinct design spellings and 2 distinct type words (never growing with load count).
+        assert totals.looks.len() == 3
+        assert totals.kept_designs.len() <= 3
+        assert totals.kept_words.len() == 2
+        if load < 50 {
+            assert totals.kept_words.contains("gun") && totals.kept_words.contains("cannon") && !totals.kept_words.contains("ship")
+        } else {
+            // Once load 50 overwrites country 11's design with SHIP, "gun" is orphaned and dropped immediately.
+            assert totals.kept_words.contains("ship") && totals.kept_words.contains("cannon") && !totals.kept_words.contains("gun")
+        }
+        total_design_spellings += totals.kept_designs.len()
+        total_word_spellings += totals.kept_words.len()
+    }
+    // Across 100 stretches total retained words is 200 (2 per stretch), never quadratic (5,050+).
+    assert total_word_spellings == 200 && total_design_spellings <= 300
+    // Carried look for country 12 (only seen in load 0) still resolves its word cleanly after 100 loads.
+    let .Some(carried) = totals.kept_look([12u32], 1u8, (2u64 << 32) | 7) else { assert false; return }
+    assert totals.kept_word(carried) == .Some("cannon")
+}

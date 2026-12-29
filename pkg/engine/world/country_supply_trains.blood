@@ -121,11 +121,13 @@ priv const FULFILLMENT_SCALE: i64 = 10_000_000_000
 priv const FOREIGN_SOURCE_STRIDE: u64 = 0x78
 priv const FOREIGN_SOURCE_COUNTRIES: u64 = 0x58
 
-/// A hub or a naval base in a province that its country controls.
+/// A hub or a naval base in a province that its country controls. `actors` is the list of whom the country has set it for, if it has settings of its own (`is_set`), and `overrides` what the node itself says; `.None` when the list isn't sound, which counts only once somebody
+/// asks for it.
 @derive(Copy)
-priv struct MotorizedNode { province: i32, kind: i32, address: u64 }
-/// The nodes of a country, and the settings of its hubs with a copy of them, which is empty when there is none.
-priv struct CountryNodes { nodes: Vec<MotorizedNode>, settings: engine.memory.List, copy: Vec<u8> }
+priv struct MotorizedNode { is_set: bool, actors: Option<engine.memory.List>, overrides: Option<engine.memory.List> }
+priv struct CountryNodes { nodes: Vec<MotorizedNode> }
+/// The settings of a country's hubs with a copy of them, which is empty when there is none.
+priv struct HubSettings { settings: engine.memory.List, copy: Vec<u8> }
 
 /// Adds up how many trucks countries need. What it reads of a country serves for all that use its supply.
 priv struct TruckDemand {
@@ -173,7 +175,7 @@ priv fn TruckDemand.required(mut demand: TruckDemand, systems: CountrySupplySyst
         let place = demand.places.lookup(country.canonical_slot) ?? demand.read_country(systems, context, country)?
         for k in 0..demand.countries[place].nodes.len() {
             let node = demand.countries[place].nodes[k]
-            let of_hub = hub_level(systems, demand.countries[place], node, slot)?
+            let of_hub = hub_level(systems, node, slot)?
             let factor = level_factor(node_level(node, slot, of_hub)?)?
             let cost = factor.checked_mul(context.cost) catch { std.Overflow {} => refused<i64>("supply truck cost overflow")? }
             needed = needed.checked_add(cost / 100_000) catch { std.Overflow {} => refused<i64>("supply required trucks overflow")? }
@@ -199,8 +201,8 @@ priv fn level_factor(level: u8) -> i64 fails { engine.memory.Refused } {
     }
 }
 
-/// The province and the kind of a node, which belong together: one read copies both.
-priv const NODE_SHAPE: engine.memory.Shape<engine.parts.SupplyNode> = engine.memory.Shape.new([engine.memory.Part { from: engine.parts.SupplyNode.PROVINCE.offset, length: 8 }])
+/// The province and the kind of a node, which belong together, so that one read copies both, and its own list of levels.
+priv const NODE_SHAPE: engine.memory.Shape<engine.parts.SupplyNode> = engine.memory.Shape.new([engine.memory.Part { from: engine.parts.SupplyNode.PROVINCE.offset, length: 8 }, engine.memory.Part { from: engine.parts.SupplyNode.MOTORIZATION_OVERRIDES.offset, length: 16 }])
 priv const CONTROLLED_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([Province.TABLE.part(), Province.ID.part(), Province.CONTROLLER.part()])
 
 /// Reads the hubs and naval bases of a country, and answers its place in `countries`.
@@ -213,6 +215,7 @@ priv fn TruckDemand.read_country(mut demand: TruckDemand, systems: CountrySupply
     let copy: Vec<u8> = []
     // Without the copy the settings are read one by one.
     let _ = try engine.memory.push_bytes(settings.data, settings.count.to_u64() * engine.parts.SupplyNodeRecord.STRIDE, mut copy, "")
+    let hubs = HubSettings { settings, copy: move copy }
     let nodes: Vec<MotorizedNode> = []
     let first: u64 = 0
     while first < list.count.to_u64() {
@@ -225,12 +228,15 @@ priv fn TruckDemand.read_country(mut demand: TruckDemand, systems: CountrySupply
             let kind = some(records.read(i, engine.parts.SupplyNode.KIND), why)?
             if !is_motorized(kind) { continue }
             let controller = demand.controller(context, province)?
-            if systems.same_country(controller, country.id)? { nodes.push(MotorizedNode { province, kind: kind.to_i32(), address: records.object(i).address }) }
+            if !systems.same_country(controller, country.id)? { continue }
+            let overrides: Option<engine.memory.List> = if records.bytes(i, engine.parts.SupplyNode.MOTORIZATION_OVERRIDES.offset, 16) is .Some(header) { engine.memory.List.from_header(header, 8) } else { .None }
+            let (is_set, actors) = hubs.actors_of(province, kind.to_i32())?
+            nodes.push(MotorizedNode { is_set, actors, overrides })
         }
         first += count
     }
     let place = demand.countries.len()
-    demand.countries.push(CountryNodes { nodes: move nodes, settings, copy: move copy })
+    demand.countries.push(CountryNodes { nodes: move nodes })
     demand.places.insert(country.canonical_slot, place)
     place
 }
@@ -264,23 +270,40 @@ priv fn TruckDemand.controller(mut demand: TruckDemand, context: TruckContext, p
 }
 
 /// The province and the kind of a hub's settings, from the copy or from the memory.
-priv fn CountryNodes.setting(country: CountryNodes, at: u64) -> (i32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn HubSettings.setting(country: HubSettings, at: u64) -> (i32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let from = at * engine.parts.SupplyNodeRecord.STRIDE
     let key = if country.copy.is_empty() { some(engine.memory.read<u64>(country.settings.data.wrapping_add(from)), "supply hub settings key unreadable")? } else { std.bytes.load_u64_le(country.copy, from) }
     (key.to_u32().to_i32(), (key >> 32).to_u32().to_i32())
 }
-/// How motorized a country has set a hub for the country in `slot`. The settings are sorted by province and kind, and
-/// each by the slot of the country they are for.
-priv fn hub_level(systems: CountrySupplySystemWorldReader, country: CountryNodes, node: MotorizedNode, slot: u32) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Whether a country has set a hub, and the list of whom it has set it for. The settings are sorted by province and kind.
+priv fn HubSettings.actors_of(country: HubSettings, province: i32, kind: i32) -> (bool, Option<engine.memory.List>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let count = country.settings.count.to_u64()
     let at = lower_bound(count) { i =>
         let key = country.setting(i)?
-        key.0 < node.province || (key.0 == node.province && key.1 < node.kind)
+        key.0 < province || (key.0 == province && key.1 < kind)
     }?
-    if at == count || country.setting(at)? != (node.province, node.kind) { return 0 }
+    if at == count || country.setting(at)? != (province, kind) { return (false, .None) }
     let from = at * engine.parts.SupplyNodeRecord.STRIDE + engine.parts.SupplyNodeRecord.MOTORIZATION_DATA.offset
-    let header = if country.copy.is_empty() { engine.memory.List.read(country.settings.data.wrapping_add(from), engine.parts.HubMotorizationEntry.STRIDE) } else { engine.memory.List.from_header(country.copy.view_of()[from..from + 16], engine.parts.HubMotorizationEntry.STRIDE) }
-    let actors = some(header, "supply hub motorization array unreadable")?
+    (true, if country.copy.is_empty() { engine.memory.List.read(country.settings.data.wrapping_add(from), engine.parts.HubMotorizationEntry.STRIDE) } else { engine.memory.List.from_header(country.copy.view_of()[from..from + 16], engine.parts.HubMotorizationEntry.STRIDE) })
+}
+/// So many entries of such a list are copied in one go. Most have fewer.
+priv const ACTORS_AT_ONCE: u64 = 32
+/// How motorized a country has set a hub for the country in `slot`. The list is sorted by the slots of the countries.
+priv fn hub_level(systems: CountrySupplySystemWorldReader, node: MotorizedNode, slot: u32) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !node.is_set { return 0 }
+    let actors = some(node.actors, "supply hub motorization array unreadable")?
+    let stride = engine.parts.HubMotorizationEntry.STRIDE
+    let entries: [u8; 256] = [0; 256]
+    let length = actors.count.to_u64() * stride
+    if actors.count == 0 { return 0 }
+    if actors.count.to_u64() <= ACTORS_AT_ONCE && engine.memory.read_bytes(actors.data, mut entries[..length]) {
+        let place = lower_bound(actors.count.to_u64()) { i =>
+            let own = slot_of(systems, std.bytes.load_u32_le(entries, i * stride))?
+            own < slot
+        }?
+        if place == actors.count.to_u64() || slot_of(systems, std.bytes.load_u32_le(entries, place * stride))? != slot { return 0 }
+        return entries[place * stride + engine.parts.HubMotorizationEntry.LEVEL.offset]
+    }
     let place = lower_bound(actors.count.to_u64()) { i =>
         let own = actor_slot(systems, actors, i)?
         own < slot
@@ -289,12 +312,12 @@ priv fn hub_level(systems: CountrySupplySystemWorldReader, country: CountryNodes
     some(engine.memory.read<u8>(actors.data.wrapping_add(place * engine.parts.HubMotorizationEntry.STRIDE + engine.parts.HubMotorizationEntry.LEVEL.offset)), "supply hub motorization entry unreadable")?
 }
 priv fn actor_slot(systems: CountrySupplySystemWorldReader, actors: engine.memory.List, at: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let raw = some(engine.memory.read<u32>(actors.data.wrapping_add(at * engine.parts.HubMotorizationEntry.STRIDE)), "supply hub motorization actor unreadable")?
-    some(systems.canonical_slot(raw)?, "supply hub motorization actor unresolved")?
+    slot_of(systems, some(engine.memory.read<u32>(actors.data.wrapping_add(at * engine.parts.HubMotorizationEntry.STRIDE)), "supply hub motorization actor unreadable")?)?
 }
+priv fn slot_of(systems: CountrySupplySystemWorldReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { some(systems.canonical_slot(raw)?, "supply hub motorization actor unresolved")? }
 /// The same for the node itself, which may have a level of its own for a country.
 priv fn node_level(node: MotorizedNode, slot: u32, of_hub: u8) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let overrides = some(engine.memory.Object<engine.parts.SupplyNode> { address: node.address }.list(engine.parts.SupplyNode.MOTORIZATION_OVERRIDES, 8), "supply node motorization override array unreadable")?
+    let overrides = some(node.overrides, "supply node motorization override array unreadable")?
     for i in 0..overrides.count {
         let entry = some(engine.memory.read<u64>(overrides.element(i, 8) ?? 0), "supply node motorization override unreadable")?
         if entry.to_u32() == slot { return (entry >> 32).to_u8() }

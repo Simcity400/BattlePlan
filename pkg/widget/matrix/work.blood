@@ -80,7 +80,6 @@ priv fn next_of(own: Matrix, next: Matrix) -> NextCx {
 priv fn feed_figure(figure: value.Value<value.number.Fixed>, mut d: draw.marks.Digest) {
     match figure {
         .Known(x) => { d.u8(0); feed_number(x, mut d) }
-        .Part { value: x, bound, .. } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); feed_number(x, mut d) }
         .Absent { gap, .. } => d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 })
     }
 }
@@ -95,7 +94,6 @@ priv fn feed_entry(entry: Entry, mut d: draw.marks.Digest) { match entry { .Figu
 priv fn feed_name(name: value.Value<value.Text>, mut d: draw.marks.Digest) {
     match name {
         .Known(text) => { d.u8(0); d.text(text.text()) }
-        .Part { value: text, bound, .. } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); d.text(text.text()) }
         .Absent { gap, .. } => d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 })
     }
 }

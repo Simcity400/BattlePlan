@@ -154,6 +154,22 @@ test "a camera at rest is its own, and one that moves a little keeps what was ch
     }
 }
 
+test "the fleet across the four province map projects behind the eye over province one" {
+    provide { sys.maths.C } {
+        // map-world has 32 by 32 quarters, minimum height 23 and camera_tilt 70.
+        let map = MapSize { width: 64, height: 64 }
+        let rules = MapDefines { tilt_lead: 21.0f32, heights: [23.0f32, 410.0f32], ..DEFINES }
+        let camera = Placement.over([15.0f32, 47.0f32], 23.0f32).on(map, rules)
+        let viewport: [u32; 2] = [1280, 720]
+        let sea = [47.0f32, WATER_HEIGHT, 15.0f32]
+        let matrix = camera.view_projection(viewport)
+        let w = sea[1] * matrix[1][3] + sea[0] * matrix[0][3] + sea[2] * matrix[2][3] + matrix[3][3]
+        assert w < 0.0f32
+        assert Admission.new(camera, viewport).admits([32.0f32, 0.0f32, 64.0f32, 32.0f32])
+        assert camera.project_map_icon_with(matrix, sea, [1280, 720]) is .Some(_)
+    }
+}
+
 test "the province under a pixel, and what a camera admits" {
     provide { sys.maths.C } {
         let small = MapSize { width: 64, height: 32 }
@@ -193,6 +209,28 @@ test "slopes keep their length in every smaller size" {
         // Halfway between up and east.
         assert levels[2].texels[..3] == [218u8, 128u8, 218u8]
     }
+}
+
+test "the counters' small pictures share a sheet that a card takes, and a file's number of frames is only counted" {
+    assert fitting_sheet([[64, 64], [200, 32], [16, 16]], 16_384) == [true, true, true] && fitting_sheet([], 16_384).is_empty()
+    // Two that are no trouble each: one as wide as a card, one as high. Without the wide one the others stand side by side.
+    assert fitting_sheet([[16_384, 4], [4, 16_384], [8, 8]], 16_384) == [false, true, true]
+    assert fitting_sheet([[16_384, 4]], 16_384) == [true] && fitting_sheet([[16_385, 4], [4, 4]], 16_384) == [false, true]
+    // The reader's case: 1,024 names on two files.
+    let sizes: Vec<[u32; 2]> = [if at % 2 == 0 { [4_096u32, 4] } else { [4u32, 4_096] } for at in 0..1_024u64]
+    let many = fitting_sheet(sizes, 16_384)
+    let (count, wide, high): (u32, u32, u32) = (0, 0, 0)
+    for at in 0..1_024u64 { if many[at] {
+        count += 1
+        if at % 2 == 0 { wide = 4_096 } else { high = 4_096 }
+    } }
+    let across = cells_across(count)
+    assert count > 0 && across[0] * std.num.max(wide, 4) <= 16_384 && across[1] * std.num.max(high, 4) <= 16_384
+    let atlas = TypeAtlas {
+        size: [100, 50], cells: [TypeCells { first: 0, corner: [0.0, 0.0], size: [10.0, 5.0], step: [10.0, 0.0] }, TypeCells { first: 2_147_483_647, corner: [50.0, 0.0], size: [20.0, 25.0], step: [0.0, 25.0] }]
+        count: 2_147_483_649, icons: std.BTreeMap.new(), declared: std.BTreeSet.new(), uncertain: false
+    }
+    assert atlas.len() == 2_147_483_649 && atlas.uv(1) == [0.1f32, 0.0, 0.2, 0.1] && atlas.uv(2_147_483_648) == [0.5f32, 0.5, 0.7, 1.0] && atlas.frame_size(2_147_483_646) == [10.0, 5.0] && atlas.frame_size(2_147_483_647) == [20.0, 25.0]
 }
 
 test "a picture that no card takes is refused by name" {
@@ -261,4 +299,20 @@ test "the piece of the map below a picture holds what the picture shows, and ser
         camera.pose = .Free(Free.new(0.6f32, -0.05f32, Lens.MAP))
         assert Footing.of(camera.view_projection(SCREEN), 5.0f32, 30.0f32) is .None
     }
+}
+
+test "a kept counter type atlas round-trips identically" {
+    let icons: std.BTreeMap<str, TypeSheet> = std.BTreeMap.new()
+    icons.insert("GFX_unit_infantry_icon_medium_white", TypeSheet { first: 0, frames: 2, texture: [2, 1], grid: [2, 1] })
+    let declared: std.BTreeSet<str> = std.BTreeSet.new()
+    let _ = declared.insert("GFX_unit_infantry_icon_medium_white")
+    let read = TypeAtlasRead {
+        atlas: TypeAtlas { size: [2, 1], count: 2, cells: [TypeCells { first: 0, corner: [0.0, 0.0], size: [1.0, 1.0], step: [1.0, 0.0] }], icons, declared, uncertain: false }
+        picture: content.image.Rgba { width: 2, height: 1, pixels: [1, 2, 3, 4, 5, 6, 7, 8] }
+        warnings: ["sample warning"]
+    }
+    let bytes = content.kept.kept_bytes(read)
+    let back: TypeAtlasRead = content.kept.kept_value(bytes)?
+    assert back == read
+    assert back.atlas.len() == 2 && back.atlas.uv(1) == [0.5f32, 0.0, 1.0, 1.0]
 }

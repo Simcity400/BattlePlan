@@ -71,6 +71,21 @@ struct GameHeld {
 }
 fn GameHeld.of(kind: app.details.Kind, subject: str, hour: i32, unlocked_only: bool) -> GameHeld { GameHeld { state: State.of(kind, subject, hour, unlocked_only), pointing: map.windows.host.Pointing.new() } }
 
+/// The window as the task beside the frames writes it for itself.
+fn GameHeld.trial(state: State, scale: f32, tables: Vec<record.tables.Table>) -> GameHeld { GameHeld { state: state.clone(), scale, tables: tables.clone(), pointing: map.windows.host.Pointing.new() } }
+/// Its first hour, for which it hasn't asked itself.
+fn GameHeld.take_first(mut g: GameHeld, move own: GameHour) {
+    g.asked = .Some(own.of)
+    g.take_hour(move own)
+}
+/// For the marks of a journey.
+fn GameHeld.scripts_look_at(g: GameHeld) -> str { if g.hours.is_empty() { "" } else { std.text.join([table.name() for table in g.hours[0].shown().looked_at()], ", ") } }
+/// What is left of it for the window itself: its hour, one or none, and the tables that its effects have asked for.
+fn GameHeld.into_hour(move g: GameHeld) -> (Vec<GameHour>, Vec<record.tables.Table>) {
+    let GameHeld { hours, tables, .. } = move g
+    (hours, tables)
+}
+
 // What is shown
 
 /// The form that counts: its own, or the popup with the reason. Nothing before it was written, and where neither can be shown.
@@ -159,8 +174,16 @@ fn GameHeld.next_hour(mut g: GameHeld) -> Option<GameAsk> {
     g.asked = .Some(own)
     let before: Option<Box<GameHour>> = .None
     if std.slice.find_index(g.hours, { hour => hour.of.what == own.what }) is .Some(at) && (try g.hours.remove(at)) is .Ok(held) { before = .Some(Box.new(held)) }
-    .Some(.Hour { of: own, seen: g.state.asked_view(1.0), tables: g.tables.clone(), before })
+    .Some(.Hour { of: own, state: g.state.clone(), scale: g.scale, tables: g.tables.clone(), before })
 }
+/// The same where there is nothing yet that a window could be drawn with: the first one is read with it.
+fn GameHeld.begin(mut g: GameHeld) -> GameAsk {
+    let of: Option<HourAsked> = if g.at_target() { .None } else { g.needs }
+    g.asked = of
+    .Begin { of, state: g.state.clone(), scale: g.scale, tables: g.tables.clone() }
+}
+/// The answer has come, with an hour or without one.
+fn GameHeld.is_answered(mut g: GameHeld) { g.asked = .None }
 fn GameHeld.take_hour(mut g: GameHeld, move own: GameHour) {
     if g.asked != .Some(own.of) { return }
     g.asked = .None
@@ -175,8 +198,9 @@ fn GameHeld.take_hour(mut g: GameHeld, move own: GameHour) {
 /// The same as it comes from the task beside the frames.
 fn GameHeld.take_done(mut g: GameHeld, move piece: GameDone) needs { wgpu.Gpu } {
     match move piece {
-        .Hour(own) => {
+        .Hour { own, tables } => {
             let held = own
+            if g.asked == .Some(held.view().of) { g.tables = tables }
             g.take_hour(held.take())
         }
         other => other.discard()
@@ -194,6 +218,8 @@ fn GameHeld.put_waits(g: GameHeld, is_out: bool, runs_on: bool, mut out: Vec<str
 
 // Its size
 
+/// Until it was written once it goes by the pixels of a point. Models are drawn as large as they are shown, so whoever reads them ahead of that has to know it.
+fn GameHeld.expect_scale(mut g: GameHeld, density: f32) { if g.written is .None && g.composition() is .None && density > 0.0 { g.scale = density } }
 /// The size and the place that the app's window needs for it, in points, and the scale at which it is written then. `place`: where it is to stand, its own place or that of the window that it
 /// comes instead of. `density`: pixels of a point.
 fn GameHeld.fit(mut g: GameHeld, place: settings.details.Area, room: Option<settings.details.Area>, density: f32) -> settings.details.Area {
@@ -308,6 +334,9 @@ fn GameHeld.back(mut g: GameHeld) -> bool {
 }
 /// What the pointer rests on is tried out. True: the window is to be written once more.
 fn GameHeld.try_out(mut g: GameHeld, focused: Option<u64>) -> bool {
+    // A preview can replace the controls while its pictures arrive. Keep the
+    // view that received the press until the release has been hit-tested.
+    if g.is_held { return false }
     let over = g.pointing.over()
     let state = std.mem.replace(mut g.state, State.of(g.state.kind, "", 0, false))
     let is_other = state.look_at(g.regions(), over, focused)

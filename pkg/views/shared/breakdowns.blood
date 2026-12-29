@@ -199,16 +199,13 @@ pub fn ic_of_hours(units: game.number.Wide) -> value.Value<value.number.Fixed> {
     if millionths is .Some(own) { if (try value.number.Fixed.from_wide(own, 6)) is .Ok(x) { return .Known(x) } }
     value.not_recorded(value.Reason.of(TOTAL_TOO_LARGE))
 }
-/// The same between two hours: the later total less the earlier. A lower bound where either is one.
+/// The difference between the two recorded totals.
 pub fn ic_between(end: value.Value<value.number.Fixed>, start: Option<value.Value<value.number.Fixed>>) -> value.Value<value.number.Fixed> {
     let .Some(from) = start else { return end.clone() }
     let .Some(now) = end.figure() else { return end.clone() }
     let .Some(then) = from.figure() else { return value.not_recorded(value.Reason.of(NO_RANGE_START)) }
     let left: Option<value.number.Fixed> = (try now.checked_sub(then)).ok()
     let .Some(x) = left else { return value.not_recorded(value.Reason.of(TOTAL_TOO_LARGE)) }
-    if x.is_zero() && !(end is .Part { .. }) && !(from is .Part { .. }) { return .Known(value.number.Fixed.ZERO) }
-    if end is .Part { reason, .. } { return .Part { value: x, reason: reason.clone(), bound: .Partial } }
-    if from is .Part { reason, .. } { return .Part { value: x, reason: reason.clone(), bound: .Partial } }
     .Known(x)
 }
 priv const TOTAL_TOO_LARGE: str = "The total is too large to show"

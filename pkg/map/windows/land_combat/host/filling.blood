@@ -10,8 +10,19 @@ struct Fitting { layout: NavalLayout, size: [i32; 2], is_escaping: bool }
 
 /// Where a row has its values: among the entries of a widget, the groups that were handed in, the divisions, the ships or the tactics. It stands as long as the window's version.
 @derive(Copy, Eq)
-enum RowAt { Entry(u64, u64), Given(u64, u64), Division(u64, u64), Ship(u64), Tactic(u64) }
-struct GroupAt { path: str, rows: Vec<RowAt> }
+enum RowAt { Entry(u64, u64), Repeated(u64, u64, Slotted), Given(u64, u64), Division(u64, u64), Ship(u64), Tactic(u64) }
+/// A slot that repeats a row: its place among all slots of its grid, which names it, then its column and row.
+@derive(Copy, Eq)
+struct Slotted { index: u64, slot: [i32; 2] }
+struct GroupAt {
+    path: str
+    rows: Vec<RowAt>
+    /// None: every slot has its row.
+    cut: Option<Cut> = .None
+}
+/// Of a grid with more slots than `MOST_ROWS` only those about the screen have rows. They are true until its holder has another clip, or lies farther from where it lay than `slack`.
+@derive(Copy)
+struct Cut { grid: map.gui.files.Spot, logical: [i32; 2], clip: Option<[i32; 4]>, slack: [i32; 2] }
 
 /// Everything that a window shows, lent for one picture. A row of a window is one with nothing but its values.
 @derive(Copy)
@@ -36,7 +47,7 @@ fn Lent.values(all: Lent, at: RowAt) -> view Values from { all } {
     all.own.widget_at(first).entry_at(second).lent()
 }
 /// The list that a row stands in, where there are several, and its place there.
-priv fn RowAt.places(at: RowAt) -> (u64, u64) { match at { .Entry(first, second) | .Given(first, second) | .Division(first, second) => (first, second), .Ship(second) | .Tactic(second) => (0, second) } }
+priv fn RowAt.places(at: RowAt) -> (u64, u64) { match at { .Entry(first, second) | .Repeated(first, second, _) | .Given(first, second) | .Division(first, second) => (first, second), .Ship(second) | .Tactic(second) => (0, second) } }
 // Each lends one step: the compiler refuses to lend through two lists at once.
 priv fn Values.widget_at(values: Values, at: u64) -> view Widget from { values } { values.widgets[at] }
 priv fn Widget.entry_at(widget: Widget, at: u64) -> view Entry from { widget } { widget.entries[at] }
@@ -67,6 +78,7 @@ priv fn Entry.template_view(entry: Entry) -> Option<view str> from { entry } { m
 priv fn Widget.template_view(widget: Widget) -> Option<view str> from { widget } { match widget.entry_template { .Some(own) => .Some(own), .None => .None } }
 /// Names a row from hour to hour, so that its clocks go on.
 fn Lent.key(all: Lent, at: RowAt) -> u64 {
+    if at is .Repeated(_, _, own) { return own.index }
     let (first, second) = at.places()
     if at is .Given(_, _) && all.groups is .Some(groups) { return groups[first].rows[second].key }
     if at is .Division(_, _) && all.battle is .Some(bindings) { return bindings.entries[first][second].unit }
@@ -152,11 +164,12 @@ fn Piece.fill(mut piece: Piece, kit: Kit, all: Lent, mut walk: map.gui.files.Wal
     let (named, around): (Vec<u32>, Vec<str>) = ([], [])
     let groups = all.rows()
     for index in 0..groups.len() {
-        let group: view GroupAt = groups[index]
-        let .Some(spot) = window.named_path(group.path) else {
-            piece.tell_path(group.path, "bound holder is absent from the native window")
+        let .Some(spot) = window.named_path(groups[index].path) else {
+            piece.tell_path(groups[index].path, "bound holder is absent from the native window")
             continue
         }
+        piece.spread(kit, all, spot, mut groups[index])
+        let group: view GroupAt = groups[index]
         named.push(spot.at)
         if piece.place_rows(kit, all, group.path, index, group.rows, spot, mut use_, mut walk) { note_around(window, spot, group.path, mut around) }
     }
@@ -191,6 +204,12 @@ priv fn note_around(window: map.gui.files.Window, spot: map.gui.files.Spot, path
 }
 priv fn Piece.tell_path(mut piece: Piece, path: str, why: str) { map.gui.sprites.count_note(mut piece.told, gui_line(path, why), 1) }
 
+priv const EXCESS_ENTRY: str = "entry exceeds the authored grid slots"
+/// A binding can already know how many entries will never have a place.
+pub fn Bindings.excess_grid_entries(mut out: Bindings, path: str, count: u64) {
+    map.gui.sprites.count_note(mut out.refused, gui_line(path, EXCESS_ENTRY), count)
+}
+
 /// Whether a path leads into something that is hidden (Rust: `hidden_path`).
 priv fn Piece.is_hidden(piece: Piece, window: map.gui.files.Window, values: Values, path: str) -> bool {
     let bytes: [u8] = path
@@ -210,6 +229,138 @@ fn holder_of(instance: map.gui.files.Instance, path: map.gui.files.Spot) -> Opti
     .None
 }
 
+/// A grid with more slots than this has rows only about the screen, and one that would still have more there is refused. The game makes a window for each slot whatever their number (0x1417e55c0) and ends when it has no
+/// memory left, so it gives no number for a grid. This is the one that it has for the rectangles of a single sprite.
+priv const MOST_ROWS: u64 = map.gui.files.SPRITE_TILES
+
+/// Gives a grid whose entries repeat a row for each of its slots.
+priv fn Piece.spread(mut piece: Piece, kit: Kit, all: Lent, spot: map.gui.files.Spot, mut group: GroupAt) {
+    if group.rows.is_empty() { return }
+    let .Entry(widget, _) = group.rows[0] else { return }
+    let entries: [Entry] = all.own.widgets[widget].entries[..]
+    if !entries.any({ own => own.repeat != 1 }) { return }
+    let count: u64 = 0
+    for own in entries { count += own.repeat }
+    let first = group.rows[0]
+    group.rows.clear()
+    if count == 0 { return }
+    let element: view map.gui.files.Element = kit.templates[piece.template].window.element(spot)
+    let .Some(grid) = element.grid() else { return piece.tell_path(group.path, "has entries that repeat, and is a ${element.kind.keyword()}, not a native grid") }
+    let slots = Slots.of(grid, count)
+    if count <= MOST_ROWS {
+        let every: Vec<u64> = Vec.from_fn(count) { index => index }
+        put_slots(mut group.rows, entries, widget, slots, every)
+        return
+    }
+    let .Some(holder) = holder_of(piece.instance, spot) else { return }
+    let .Some(template) = kit.template_of(all, first) else { return piece.tell_path(group.path, kit.why_missing(all.template(first).to_owned())) }
+    let window: view map.gui.files.Window = kit.templates[template].window
+    let viewport = piece.instance.viewport()
+    let own = try window.frame(window.root(), viewport)
+    let .Ok(frame) = own else {
+        if own is .Err(refused) { piece.tell_path(group.path, refused.detail) }
+        return
+    }
+    let lies = try map.gui.files.GridPositioner.new(grid, holder.content, holder.position, element.path)
+    let .Ok(positioner) = lies else {
+        if lies is .Err(missing) { piece.tell_path(group.path, missing.why) }
+        return
+    }
+    // Once more the screen on each side: a row may paint beyond its own size, and a window may be drawn smaller, or stand beside its place.
+    let clip = map.gui.files.intersect(holder.clip, [0, 0, viewport[0], viewport[1]])
+    let slack = [std.num.max(clip[2] - clip[0], 0), std.num.max(clip[3] - clip[1], 0)]
+    let zero = positioner.place_slot(grid, [0, 0], frame.at)
+    // The columns of a grid that is filled from its left or right side lie one below the other.
+    let is_turned = content.gui.native.GridFormat.from_value(grid.format) is .Left | .Right
+    let ranges: [[(u64, u64); 2]; 2] = [[(0, 0); 2]; 2]
+    let reach: [u64; 2] = [0; 2]
+    for way in 0u64..2 {
+        let is_column = (way == 0) == slots.goes_right
+        let axis: u64 = if is_column == is_turned { 1 } else { 0 }
+        let step = positioner.place_slot(grid, if is_column { [1, 0] } else { [0, 1] }, frame.at)[axis].to_i64() - zero[axis].to_i64()
+        reach[way] = slots_within(if way == 0 { slots.along } else { slots.lines }, zero[axis].to_i64(), step, frame.size[axis].to_i64())
+        let from = holder.logical[axis].to_i64() + positioner.origin[axis].to_i64() + zero[axis].to_i64()
+        for wide in 0u64..2 {
+            let more = slack[axis].to_i64() * wide.to_i64()
+            ranges[wide][way] = if slack[0] == 0 || slack[1] == 0 { (0, 0) } else { slots_between(reach[way], from, step, frame.size[axis].to_i64(), clip[axis].to_i64() - more, clip[axis + 2].to_i64() + more) }
+        }
+    }
+    let shown = [std.num.min(count, held_by(ranges[0])), std.num.min(count, held_by(ranges[1]))]
+    if shown[0] > MOST_ROWS {
+        piece.tell_path(group.path, "asks for $count slots, of which ${shown[0]} lie on the screen: more than the $MOST_ROWS that a window can show")
+        return
+    }
+    let is_wide = shown[1] <= MOST_ROWS
+    group.cut = .Some(Cut { grid: spot, logical: holder.logical, clip: holder.clip, slack: if is_wide { slack } else { [0, 0] } })
+    let own = if is_wide { ranges[1] } else { ranges[0] }
+    put_slots(mut group.rows, entries, widget, slots, slots.shown(reach, own[0], own[1]))
+}
+priv fn held_by(ranges: [(u64, u64); 2]) -> u64 { (ranges[0].1 - ranges[0].0) * (ranges[1].1 - ranges[1].0) }
+
+/// How the slots of a grid follow one another: how many stand in a line before the next one begins, and how many lines there are.
+@derive(Copy, Eq)
+struct Slots { count: u64, along: u64, lines: u64, goes_right: bool }
+/// `count` is not 0.
+fn Slots.of(grid: content.gui.native.Grid, count: u64) -> Slots {
+    let most = if grid.add_horizontal { grid.max_slots[0] } else { grid.max_slots[1] }
+    let along = if most > 0 { std.num.min(count, most.to_u64()) } else { count }
+    Slots { count, along, lines: (count - 1) / along + 1, goes_right: grid.add_horizontal }
+}
+priv fn Slots.at(slots: Slots, index: u64) -> [i32; 2] {
+    let (along, line) = ((index % slots.along).to_i32(), (index / slots.along).to_i32())
+    if slots.goes_right { [along, line] } else { [line, along] }
+}
+/// The slots in these stretches of the lines, and those at the corners of the whole grid: by them it measures how far it reaches, and so how far it scrolls. `reach`: how many slots of a line, and how many lines, have a place.
+fn Slots.shown(slots: Slots, reach: [u64; 2], along: (u64, u64), lines: (u64, u64)) -> Vec<u64> {
+    let last = slots.count - 1
+    let below = (reach[1] - 1) * slots.along
+    let out: Vec<u64> = [0, reach[0] - 1, below, std.num.min(below + reach[0] - 1, last)]
+    if along.0 < along.1 { for line in lines.0..lines.1 { for at in along.0..along.1 { if line * slots.along + at <= last { out.push(line * slots.along + at) } } } }
+    out.sort()
+    out.dedup()
+    out
+}
+/// How many of `count` slots have a place, for the game counts places in 32 bits and one farther out comes round at the other end. At least one.
+fn slots_within(count: u64, first: i64, step: i64, size: i64) -> u64 {
+    if step == 0 { return count }
+    let room = if step > 0 { std.i32.MAX.to_i64() - first - std.num.max(size, 0i64) } else { first - std.i32.MIN.to_i64() }
+    let by = if step > 0 { step } else { -step }
+    std.num.min(count, std.num.max(room / by, 0i64).to_u64() + 1)
+}
+/// Which of `count` slots cover something between two places: the first of them, and the one behind the last. `first` is where the first slot begins.
+fn slots_between(count: u64, first: i64, step: i64, size: i64, low: i64, high: i64) -> (u64, u64) {
+    if high <= low { return (0, 0) }
+    // Those that do not move lie one upon another: all are there, or none.
+    if step == 0 { return if first < high && first + size > low { (0, count) } else { (0, 0) } }
+    let (before, until) = if step > 0 { (low - size - first, high - 1 - first) } else { (first - high, first + size - low - 1) }
+    let by = if step > 0 { step } else { -step }
+    let from = std.num.min(std.num.max(game.number.div_euclid(before, by) + 1, 0i64), count.to_i64())
+    let to = std.num.min(std.num.max(game.number.div_euclid(until, by) + 1, from), count.to_i64())
+    (from.to_u64(), to.to_u64())
+}
+/// Rows for slots in rising order.
+priv fn put_slots(mut rows: Vec<RowAt>, entries: [Entry], widget: u64, slots: Slots, shown: [u64]) {
+    let (entry, behind) = (0u64, entries[0].repeat)
+    for index in shown {
+        while index >= behind {
+            entry += 1
+            behind += entries[entry].repeat
+        }
+        rows.push(.Repeated(widget, entry, Slotted { index, slot: slots.at(index) }))
+    }
+}
+
+/// Whether a grid that has rows only about the screen has gone from where it was filled.
+fn Piece.has_strayed(piece: Piece) -> bool {
+    for group in piece.groups {
+        let .Some(cut) = group.cut else { continue }
+        let .Some(now) = holder_of(piece.instance, cut.grid) else { continue }
+        if now.clip != cut.clip { return true }
+        for axis in 0u64..2 { if (now.logical[axis].to_i64() - cut.logical[axis].to_i64()).abs() > cut.slack[axis].to_i64() / 2 { return true } }
+    }
+    false
+}
+
 /// Makes the rows of one grid, list or place, and gives them their places. True when they have them, also when there are none.
 priv fn Piece.place_rows(mut piece: Piece, kit: Kit, all: Lent, path: str, group: u64, rows: [RowAt], spot: map.gui.files.Spot, mut use_: Vec<u8>, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C } {
     let window: view map.gui.files.Window = kit.templates[piece.template].window
@@ -219,6 +370,8 @@ priv fn Piece.place_rows(mut piece: Piece, kit: Kit, all: Lent, path: str, group
         return false
     }
     let made: Vec<MadeRow> = Vec.with_capacity(rows.len())
+    // The rows mostly come as they came the last time, so each is looked for behind the one before it. Those that are made now are taken.
+    let (held, next) = (piece.rows.len(), 0u64)
     let way: Option<Placement> = .None
     for at in 0..rows.len() {
         let row = rows[at]
@@ -231,7 +384,8 @@ priv fn Piece.place_rows(mut piece: Piece, kit: Kit, all: Lent, path: str, group
             piece.tell_path(path, kit.why_missing(all.template(row).to_owned()))
             continue
         }
-        let .Some(own) = piece.row_for(kit, template, grid.known, all.key(row), path, mut use_, mut walk) else { continue }
+        let .Some(own) = piece.row_for(kit, template, grid.known, all.key(row), path, (next, held), mut use_, mut walk) else { continue }
+        next = own + 1
         let size = piece.rows[own].write_row(kit, all.values(row), all.naval(row), mut walk)
         if way is .None { way = .Some(placement) }
         made.push(MadeRow { row: at, piece: own, template, size })
@@ -266,9 +420,11 @@ fn Kit.why_missing(kit: Kit, name: str) -> str {
 }
 fn absent_window(name: str) -> str { "the content stack declares no $name template" }
 
-/// The piece of a row: that of the last time, so that its clocks go on, or a new one.
-priv fn Piece.row_for(mut piece: Piece, kit: Kit, template: u64, grid: map.gui.files.Spot, key: u64, path: str, mut use_: Vec<u8>, mut walk: map.gui.files.Walk) -> Option<u64> {
-    for at in 0..piece.rows.len() {
+/// The piece of a row: that of the last time, so that its clocks go on, or a new one. `among`: which of the old ones is looked at first, and how many there are.
+priv fn Piece.row_for(mut piece: Piece, kit: Kit, template: u64, grid: map.gui.files.Spot, key: u64, path: str, among: (u64, u64), mut use_: Vec<u8>, mut walk: map.gui.files.Walk) -> Option<u64> {
+    let (next, held) = among
+    for step in 0..held {
+        let at = (next + step) % held
         let own: view Piece = piece.rows[at]
         if use_[at] == IDLE && own.key == key && own.grid == grid && own.template == template {
             use_[at] = TAKEN
@@ -332,7 +488,11 @@ priv fn Piece.place_in_grid(
             .Err(refused) => return piece.unplaced(own.name, refused.all)
         }
     } else {
-        let items = [map.gui.files.GridItem { at: frame.at, size: frame.size, slot: .None } for frame in frames]
+        let items: Vec<map.gui.files.GridItem> = Vec.with_capacity(made.len())
+        for at in 0..made.len() {
+            let slot: Option<[i32; 2]> = if rows[made[at].row] is .Repeated(_, _, own_slot) { .Some(own_slot.slot) } else { .None }
+            items.push(map.gui.files.GridItem { at: frames[at].at, size: frames[at].size, slot })
+        }
         match move (try piece.instance.finalize_grid(own.window, holder, items)) {
             .Ok(done) => laid = done
             .Err(refused) => return piece.unplaced(own.name, refused.all)
@@ -349,7 +509,7 @@ priv fn Piece.place_in_grid(
             if done is .Err(missing) { piece.tell_path(grid.path, missing.why) }
         }
     }
-    for at in 0..made.len() { if at < laid.items.len() { out.push(PlacedRow { row: made[at].row, piece: made[at].piece, at: laid.place(at) }) } else { piece.tell_path(path, "entry exceeds the authored grid slots") } }
+    for at in 0..made.len() { if at < laid.items.len() { out.push(PlacedRow { row: made[at].row, piece: made[at].piece, at: laid.place(at) }) } else { piece.tell_path(path, EXCESS_ENTRY) } }
     true
 }
 priv fn size_of(all: Lent, rows: [RowAt], made: MadeRow) -> [i32; 2] {

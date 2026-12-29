@@ -9,7 +9,7 @@ an empty cache folder (`cold`), the others what the program itself left there. T
     set         one dataset at an hour: world.countries
     jump        the same at another hour (the half, then the end)
     page        nine datasets that Economy and Army ask for, at the end
-    log         the last fifty battles
+    log         up to fifty battles across the recording
     chart       political power of the whole campaign, a value a month
 Replies are kept beside OUT, so that two programs' answers can be compared. A command that takes longer than LIMIT seconds (280) is ended and says so."""
 import json
@@ -85,7 +85,7 @@ def measure(out, rounds, programs, recordings):
         commands = {
             "open": ["recording", "info", path], "set early": [*read, "world.countries", "--hour", str(early)], "jump half": [*read, "world.countries", "--hour", str(half)],
             "jump end": [*read, "world.countries", "--hour", str(last)], **{f"page {one}": [*read, one, "--hour", str(last)] for one in PAGE},
-            "log": [*read, "land.battles-log", "--hour", str(last), "--limit", "50"],
+            "log": [*read, "land.battles-log", "--from", str(first), "--to", str(last), "--limit", "50"],
             "chart": [*read, "politics.political-power", "--from", str(first), "--to", str(last), "--every", "720", "--limit", "0"],
         }
         for what, words in commands.items():
@@ -93,7 +93,12 @@ def measure(out, rounds, programs, recordings):
                 for name, exe in programs if turn % 2 == 0 else programs[::-1]:
                     if turn == 0 and what == "open":
                         shutil.rmtree(homes[name] / "cache", ignore_errors=True)
-                    told = ask(name, exe, words, homes[name], homes[name] / f"{short}-{what.replace(' ', '-')}.json")
+                    answer = homes[name] / f"{short}-{what.replace(' ', '-')}.json"
+                    told = ask(name, exe, words, homes[name], answer)
+                    if what == "log" and told["exit"] == 0:
+                        log = json.loads(answer.read_text(encoding="utf-8"))["result"]
+                        if log["count"] <= 0 or not log["occurrences"]:
+                            raise ValueError(f"{name} returned an empty battle log for {short}")
                     told |= {"recording": short, "hours": last - first + 1, "what": what, "program": name, "turn": turn}
                     with open(out, "a", encoding="utf-8") as file:
                         file.write(json.dumps(told) + "\n")

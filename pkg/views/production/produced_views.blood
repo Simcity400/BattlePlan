@@ -393,7 +393,7 @@ priv fn lacks_totals(lines: facts.kit.Lines) -> bool {
     for at in 0..lines.open.len() {
         let part = lines.open[at].key.to_u32()
         if part != facts.production.EVERY_TYPE && part != facts.production.MILITARY_TYPES && part != facts.production.DOCKYARD_TYPES { continue }
-        // As in Window.values_at, only measured values and lower bounds establish a total.
+        // As in Window.values_at, only measured values establish a total.
         if lines.reading(at, lines.frame.last) is .Absent | .Missing(_) { continue }
         if part == facts.production.EVERY_TYPE { has_whole = true } else { has_totals = true }
     }

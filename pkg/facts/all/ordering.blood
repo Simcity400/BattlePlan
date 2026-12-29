@@ -1,19 +1,12 @@
 /// The rows of an answer in another order, including rows outside the visible page.
 namespace facts.all
 
-/// Compares two figures of a column. Rows without one come last in both directions; an incomplete figure counts as it stands.
-priv fn compare_figures(figures: facts.kit.Figures, sayings: [facts.kit.Saying], a: u64, b: u64, direction: value.Direction) -> Ordering {
-    let (known, other) = (has_figure(figures, sayings, a), has_figure(figures, sayings, b))
+/// Compares two figures of a column. Rows without one come last in both directions.
+priv fn compare_figures(figures: facts.kit.Figures, a: u64, b: u64, direction: value.Direction) -> Ordering {
+    let (known, other) = (figures.said[a] == 0, figures.said[b] == 0)
     if !known || !other { return if known { .Less } else if other { .Greater } else { .Equal } }
     let order = if figures.large.is_empty() { std.Ord.cmp(figures.units[a], figures.units[b]) } else { std.Ord.cmp(figures.fixed(a), figures.fixed(b)) }
     if direction == .Descending { order.reverse() } else { order }
-}
-priv fn has_figure(figures: facts.kit.Figures, sayings: [facts.kit.Saying], row: u64) -> bool {
-    let said = figures.said[row]
-    if said == 0 { return true }
-    if said == facts.kit.NOTHING { return false }
-    let remark = sayings[said.to_u64() - 1].remark
-    remark == .Partial || remark == .AtLeast
 }
 
 /// Whether two rows are equal in all that they are sorted by. `texts`: by place in `sort.by`, the texts of all rows where it is one.
@@ -21,7 +14,7 @@ struct Sorting { by: Vec<facts.kit.SortBy>, direction: value.Direction, texts: V
 fn Sorting.compare(sorting: Sorting, answer: facts.kit.Answer, a: u64, b: u64) -> Ordering {
     for at in 0..sorting.by.len() {
         let order: Ordering = match sorting.by[at] {
-            .Figure(column) => compare_figures(answer.figures[column], answer.sayings, a, b, sorting.direction)
+            .Figure(column) => compare_figures(answer.figures[column], a, b, sorting.direction)
             .Text(_) => sorting.texts[at][a].compare(sorting.texts[at][b], sorting.direction)
         }
         if !(order is .Equal) { return order }
@@ -39,7 +32,7 @@ fn by_one_figure(answer: facts.kit.Answer, sort: facts.kit.Sort) -> Option<Vec<u
     for row in 0..answer.keys.len() {
         // Without its sign a number is as far from the lowest as before.
         let rank = figures.units[row].wrapping_sub(std.i64.MIN).to_u64()
-        if has_figure(figures, answer.sayings, row) { known.push(FigureRow { rank: if sort.direction == .Descending { ~rank } else { rank }, row: row.to_u32() }) } else { none.push(row.to_u32()) }
+        if figures.said[row] == 0 { known.push(FigureRow { rank: if sort.direction == .Descending { ~rank } else { rank }, row: row.to_u32() }) } else { none.push(row.to_u32()) }
     }
     known.sort_by_key { own => own.rank }
     let rows: Vec<u32> = [own.row for own in known]

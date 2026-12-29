@@ -1,0 +1,89 @@
+/// A seeded sequence of page changes and seeks. The app owns the turns and the card,
+/// while the speed gate chooses the changes and tallies the pictures actually drawn.
+namespace app.turn
+
+struct StormWalk {
+    run: gate.Storm
+    started: CpuReading
+    changed: CpuReading
+    pace: DragPace
+    peak: PeakMemory
+}
+
+priv fn App.storm_stands(a: App) -> gate.Stands {
+    let look = a.pictured_look()
+    gate.Stands {
+        drawn: a.counted.frames, location: a.state.page(), sample: a.state.sample()
+        page: if a.is_page_shown() { .Some(a.state.pages().shown().to_owned()) } else { .None }
+        extent: if a.state.campaigns().shown() is .Some(shown) { .Some(shown.branch.extent) } else { .None }
+        visible: (look.visible ?? 0).to_u32(), pending: (look.pending ?? 0).to_u32(), refused: look.failed
+    }
+}
+
+fn App.measure_storm(mut a: App, given: std.json.Value, asked: app.agent.Turn, around: Around, still: MapStill, mut done: app.agent.Seen) needs { Drawing } fails { agent.Failure } {
+    let name = game.json.text_at(given, "name") ?? "storm"
+    let first = a.clock.measures.storm.is_none()
+    let walk = if move std.mem.replace(mut a.clock.measures.storm, .None) is .Some(saved) {
+        saved
+    } else {
+        let run = gate.Storm.open(given) catch { fault => fail agent.Failure.usage("measure.storm", fault.why) }
+        let started = CpuReading.now()
+        let (_, peak) = a.clock.measures.take_watch(name, started.at, sys.process.memory())
+        StormWalk { run, started, changed: started, pace: DragPace.new(started.at), peak }
+    }
+    let next: Option<settings.app.AppEvent> = .None
+    loop {
+        let dt = if first { 0.0 } else { walk.pace.wait_woken(around.inbox) }
+        let turn = a.take_in(around.inbox, still)
+        turn.seconds = dt
+        turn.is_clock_held = asked.is_clock_held && !a.is_windowed
+        if first {
+            for event in asked.events {
+                if a.act(event) is .Refused(why) { fail agent.Failure.refused("app.refused", why) }
+            }
+            let zoom = settings.choices.interface_zoom(a.state.interface_scale())
+            for event in asked.input { turn.input.push(as_the_window(event, zoom)) }
+            for request in asked.reader { turn.reader.push(request.clone()) }
+            turn.events.push(.Playback(.Pause))
+            turn.input.push(.Left)
+        }
+        if move std.mem.replace(mut next, .None) is .Some(change) { turn.events.push(move change) }
+        let _ = a.turn(move turn, still)
+        around.closing.follow(mut a)
+        a.after(around.inbox, still)
+        let sample = sys.process.memory()
+        walk.peak.observe(sample)
+        a.clock.measures.observe(sample)
+        if first {
+            first = false
+            walk.changed = CpuReading.now()
+            walk.pace = DragPace.new(walk.changed.at)
+            continue
+        }
+        let stands = a.storm_stands()
+        if walk.run.shown(stands) { a.wait_presented()? }
+        let end = CpuReading.now()
+        let wall = end.at.saturating_sub(walk.changed.at)
+        let cpu = end.frame_ns.saturating_sub(walk.changed.frame_ns)
+        let step = walk.run.after(stands, end.at, wall, cpu) catch { fault => fail agent.Failure.failed("measure.storm", fault.why) }
+        match move step {
+            .Wait => if a.leaves_round(still) {
+                a.clock.measures.storm = .Some(move walk)
+                done.is_settling = true
+                return
+            }
+            .Change(event) => {
+                next = .Some(move event)
+                walk.changed = CpuReading.now()
+                walk.pace = DragPace.new(walk.changed.at)
+            }
+            .Done(entry) => {
+                let held = a.holds()
+                entry.push(("cpu", end.since(walk.started)))
+                entry.push(("memory", measure_memory_json(sample, walk.peak, held, a.own.held.len())))
+                a.clock.measures.record(name, game.json.object(move entry))
+                return
+            }
+        }
+    }
+}

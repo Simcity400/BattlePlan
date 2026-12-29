@@ -1,0 +1,77 @@
+namespace parity_m2
+
+test "a stale figure loses its removed first member before judging stack splits" {
+    let (even, glides) = (Even.new(), map.reads.routes.Glides.new())
+    let (lost, here, next) = (map.base.Unit.Division(1), map.base.Unit.Division(2), map.base.Unit.Division(3))
+    even.standing = [lost, here, next]
+    even.figures = [
+        map.units.DrawnFigure { lead: here, province: 4637, at: [0.0f32; 3], first: 0, count: 2 }
+        map.units.DrawnFigure { lead: next, province: 522, at: [1.0f32; 3], first: 2, count: 1 }
+    ]
+    for hour in [60817656i32, 60817657, 60817656] {
+        glides.begin(map.reads.routes.GlideFrame { time: 0.0, hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: false })
+        if hour == 60817657 { glides.note_absent(lost, hour) }
+        even.list_drawn(glides)
+        assert even.drawn.len() == 2 && even.drawn[0].lead == here
+        if hour == 60817657 {
+            assert even.units == [here, next] && even.drawn[0].count == 1 && even.drawn[1].first == 1
+        } else {
+            assert even.units == [lost, here, next] && even.drawn[0].count == 2 && even.drawn[1].first == 2
+        }
+    }
+}
+
+test "a counter reversing towards a different staying member is caught after the leader changes" {
+    provide { sys.maths.C } {
+        // Division 11 has left. 13 stays still while 12 goes from 10 to 30.
+        let wanted = map.hour.Wanted.nothing()
+        wanted.add(map.hour.column(.Divisions, "province"))
+        let history = map.hour.History.nothing()
+        let columns = map.hour.HourColumns.of(history, wanted)
+        let news = map.hour.RowsNews.nothing()
+        let added: Map<record.file.Key, u32> = Map.new()
+        news.add(columns.tables[0].own_rows, 1, [], .Ok([row_key(11), row_key(12), row_key(13)]), mut added)
+        columns.tables[0].own_rows.take(news, [])
+        columns.tables[0].is_own = true
+        columns.tables[0].has_rows = true
+        columns.begin(map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1200 }, read_from: 1000 })
+        columns.tables[0].is_read = true
+        columns.tables[0].standing = .Complete
+        for at in 0..3u64 { columns.columns[at].is_read = true }
+        columns.columns[0].form = .Plane
+        columns.columns[2].form = .Plane
+        columns.columns[2].plane = record.file.Plane.with_capacity(.Number, 3)
+        for row in 0..3u64 {
+            columns.columns[0].plane.put_number(row, 1)
+            columns.columns[2].plane.put_number(row, if row == 0 { 99 } else { 42 })
+        }
+        let rows = columns.look(history)
+        let even = Even.new()
+        even.before = 1199
+        even.hour = 1200
+        even.flights.push(EvenIn { flight: "planted" })
+        even.counted = [.Division(11), .Division(12), .Division(13)]
+        let left = RowPlace { hour: 1199, at: [10.0, 0.0, 0.0], counter: [10.0, 0.0, 0.0] }
+        even.places.insert(.Division(12), [left, RowPlace { hour: 1200, at: [30.0, 0.0, 0.0], counter: [30.0, 0.0, 0.0] }])
+        even.places.insert(.Division(13), [left, RowPlace { hour: 1200, ..left }])
+        let glides = map.reads.routes.Glides.new()
+        even.counters = [map.counters.land.DrawnStack { province: 42, first: 0, count: 3, lead: .Division(13), at: left.at }]
+        even.list_drawn(glides)
+        even.judge(even.drawn[0], rows, 1199.5, 4096.0, mut glides)
+        even.counters[0].lead = .Division(12)
+        even.counters[0].at = [25.0, 0.0, 0.0]
+        even.list_drawn(glides)
+        even.judge(even.drawn[0], rows, 1199.75, 4096.0, mut glides)
+        assert even.flights[0].looks == 2 && even.flights[0].far == 0 && even.flights[0].wrong == 0
+        // At 1199.875 the leader should be at 27.5. The old leader is still at 10.
+        even.counters[0].at = left.at
+        even.list_drawn(glides)
+        even.judge(even.drawn[0], rows, 1199.875, 4096.0, mut glides)
+        assert even.flights[0].far == 1 && even.flights[0].farthest == 17.5f32
+        assert even.flights[0].worst.contains("from division 12")
+        even.counters[0].lead = .Division(11)
+        even.list_drawn(glides)
+        even.judge(even.drawn[0], rows, 1199.875, 4096.0, mut glides)
+        assert even.flights[0].wrong == 1 && even.flights[0].unsure == 0
+    }
+}

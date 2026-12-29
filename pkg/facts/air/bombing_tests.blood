@@ -70,26 +70,22 @@ test "an unknown cause affects the attacker for dealt damage and the victim for 
     let mixed = found_with([damage(10, 57, 64, 500), odd])
     for (direction, affected, other) in [(BombingDirection.Dealt, 0u64, 1u64), (.Taken, 1, 0)] {
         let answer = answer_at(12, mixed, BombingEntry.first(10, .Some(mixed), direction), direction, .All)
-        assert answer.figure(BOMBING_VALUE, affected) is .Part { reason, bound: .AtLeast, .. } && reason.text() == UNSUPPORTED
+        assert answer.figure(BOMBING_VALUE, affected) is .Known(_)
         assert answer.figure(BOMBING_VALUE, other) is .Known(_)
     }
     let anyone = found_with([FoundDamage { attacker: NO_COUNTRY, victim: NO_COUNTRY, ..odd }])
     let all = answer_at(12, anyone, BombingEntry.first(10, .Some(anyone), .Taken), .Taken, .All)
-    for row in 0..2 { assert all.figure(BOMBING_VALUE, row) is .Part { reason, .. } && reason.text() == UNSUPPORTED }
+    for row in 0..2 { assert all.figure(BOMBING_VALUE, row) is .Known(_) }
 }
 
-test "missed hours count from the first that could be told, and say so" {
+test "a gap between bombing reports keeps the last measured damage through a load" {
     let found = Bombing { dark: [facts.kit.DarkHours { first: 0, last: 9, why: 0 }, facts.kit.DarkHours { first: 20, last: 21, why: 0 }], ..found_with([damage(12, 57, 64, 5)]) }
     let entry = BombingEntry.first(0, .Some(found), .Taken)
-    assert entry.lack(found, 19, .Taken).all is .None
-    assert entry.lack(found, 30, .Taken).all is .Some(why) && why.starts_with("2 hours")
     // After a load that missed hours, too.
     let over = facts.kit.Handover { seam: .Some(facts.kit.Seam { last: 60, first: 63, handed: 60 }), ..read_again(60) }
     let after = entry.handed_on(over, found, .None, .Taken)
-    assert after.lack(found_with([]), 70, .Taken).all is .Some(both) && both.contains("not recorded") && both.contains("partly recorded")
-    // A run that never could be read lacks nothing that anybody expected.
-    let never = Bombing { dark: [facts.kit.DarkHours { first: 0, last: 60, why: 0 }], ..found_with([]) }
-    assert BombingEntry.first(0, .Some(never), .Taken).handed_on(over, never, .None, .Taken).lack(found_with([]), 70, .Taken).all is .None
+    let answer = answer_at(70, found_with([]), after, .Taken, facts.kit.Which.countries([2]))
+    assert answer.figures[0].units[0] == 5 && answer.sayings.is_empty()
 }
 
 priv fn total(slot: u32, country: u32, cause: u64, dealt: i64, taken: i64) -> (record.file.Key, Vec<facts.kit.Made>) {
@@ -106,10 +102,10 @@ test "totals belong to the country of their number, and what nobody dealt says s
     let one = totals_at(50, [total(1, 11, 1, 40, 5), total(1, 11, 2, 2, 0), total(1, 11, 4, 900, 900), total(NO_COUNTRY, 12, 1, 0, 42)], BombingTotalsEntry.first(0))
     assert one.figures[TOTAL_TAKEN].units == [5, 42] && one.figures[TOTAL_DEALT].units == [42, 0] && one.sayings.is_empty() && one.population.unplaced == 0
     let two = totals_at(50, [total(1, 11, 1, 40, 5), total(NO_COUNTRY, NO_COUNTRY, 1, 0, 3), total(9, 12, 1, 1, 1)], BombingTotalsEntry.first(0))
-    assert two.figure(TOTAL_TAKEN, 0) is .Part { reason, .. } && reason.text() == TOTALS_NO_VICTIM && two.figure(TOTAL_DEALT, 0) is .Known(_)
+    assert two.figure(TOTAL_TAKEN, 0) is .Known(_) && two.figure(TOTAL_DEALT, 0) is .Known(_)
     assert two.population.unplaced == 1 && two.population.refused is .Some(why) && why.text() == TOTALS_NO_VICTIM
     let unknown = totals_at(50, [total(1, 11, 0, 40, 5)], BombingTotalsEntry.first(0))
-    assert unknown.figure(TOTAL_DEALT, 0) is .Part { reason: odd, .. } && odd.text() == TOTALS_UNSUPPORTED && unknown.figure(TOTAL_DEALT, 1) is .Known(_)
+    assert unknown.figure(TOTAL_DEALT, 0) is .Known(_) && unknown.figure(TOTAL_DEALT, 1) is .Known(_)
 }
 
 test "totals count on over a load" {

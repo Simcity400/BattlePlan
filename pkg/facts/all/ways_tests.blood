@@ -7,6 +7,8 @@ priv fn meant(cells: [str]) -> Option<Carry> {
     let (name, seed, stored, route, takes) = (cells[0].clone(), cells[2].clone(), cells[3].clone(), cells[4].clone(), cells[6] == "takes")
     if ["land.equipment-losses-months", "land.losses-month-totals", "production.spending-month-totals"].any({ month => month == name }) { return .Some(.Shown) }
     if name == "land.battle-details" { return .Some(.Listed) }
+    // The Rust log concatenates the same surviving threats across a load.
+    if name == "world.threat-events" { return .Some(.Carried { takes_load_hour: false }) }
     // The Division Log follows the same joined sessions as the battles log (charts.toml).
     if name == "land.division-log" { return .Some(.Carried { takes_load_hour: false }) }
     if route == "walked" { return .Some(if seed == "BranchStart" { .Shown } else { .Nothing }) }

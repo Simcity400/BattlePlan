@@ -9,7 +9,6 @@ pub fn Value.compare<T: std.Ord>(a: Value<T>, b: Value<T>, direction: Direction)
     if a.is_absent() || b.is_absent() { return std.Ord.cmp(a.is_absent(), b.is_absent()) }
     let order: Ordering = match a {
         .Known(x) => against(x, b)
-        .Part { value: x, .. } => against(x, b)
         .Absent { .. } => .Equal
     }
     match direction { .Ascending => order, .Descending => order.reverse() }
@@ -17,7 +16,6 @@ pub fn Value.compare<T: std.Ord>(a: Value<T>, b: Value<T>, direction: Direction)
 priv fn against<T: std.Ord>(x: T, b: Value<T>) -> Ordering {
     match b {
         .Known(y) => std.Ord.cmp(x, y)
-        .Part { value: y, .. } => std.Ord.cmp(x, y)
         .Absent { .. } => .Equal
     }
 }

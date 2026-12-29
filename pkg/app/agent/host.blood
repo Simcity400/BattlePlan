@@ -9,7 +9,7 @@
 ///     scope {
 ///         fork { hosted.listen() }
 ///         fork { work(hosted.desk(), version) }
-///         // the task that draws, until hosted.is_over() or the app wants to leave; then
+///         while hosted.hears(bell) { inbox.ring() }
 ///         hosted.stop()                                                                     // both tasks return
 ///     }
 ///     hosted.end(0)
@@ -357,18 +357,26 @@ pub fn Hosted.listen(hosted: Hosted) needs { Outside } {
     if accept_all(move listener, hosted.desk, false, .None) is .Some(why) {
         std.sys.Stdio.eprintln("$CLI_NAME $HOST: the control pipe stopped accepting requests: $why")
         hosted.is_lost.store(true, std.sync.Ordering.Release)
-        // The task that draws looks at `is_over`.
         hosted.desk.shut()
     }
 }
-/// Whether somebody ended it, nothing was asked for `idle_minutes`, or its pipe is gone. A look at a number, for every frame. A session that has been idle for so long is shut by
-/// this question, unless somebody is just calling.
-pub fn Hosted.is_over(hosted: Hosted, now: u64) -> bool {
-    if hosted.desk.is_shut() { return true }
-    let idle = hosted.hosting.idle_minutes.saturating_mul(60 * SECOND)
-    if idle == 0 || now.saturating_sub(hosted.desk.rested()) < idle { return false }
-    if hosted.desk.shut_if_idle() { return true }
-    hosted.desk.rest(now)
+/// The desk rings for both requests and shutdown. Forward requests to the drawing
+/// task and stop as soon as the desk closes, even when it has no idle deadline.
+pub fn Hosted.hears(hosted: Hosted, bell: std.sync.Channel<bool>) -> bool needs { std.sys.Clock } {
+    hosted.desk.hears(bell, hosted.hosting.idle_minutes.saturating_mul(60 * SECOND))
+}
+fn Desk.hears(desk: Desk, bell: std.sync.Channel<bool>, idle: u64) -> bool needs { std.sys.Clock } {
+    while !desk.is_shut() {
+        if idle == 0 { return (try bell.recv()) is .Ok(_) && !desk.is_shut() }
+        let now = std.sys.Clock.now()
+        let passed = now.saturating_sub(desk.rested())
+        if passed < idle {
+            if bell.recv_timeout(idle - passed) is .Ok(_) { return !desk.is_shut() }
+        } else {
+            if desk.shut_if_idle() { return false }
+            desk.rest(now)
+        }
+    }
     false
 }
 /// Ends `listen` and `work`: whoever still calls hears that the session closes. After this the tasks can be joined.
@@ -376,22 +384,27 @@ pub fn Hosted.stop(hosted: Hosted) needs { Outside } {
     hosted.desk.shut()
     if move hosted.stopper.try_recv() is .Ok(stopper) { stopper.stop() }
 }
-/// After the app has closed and both tasks have returned. Takes the run's folder away unless it is to be kept or `exit` is not 0, and gives the exit code back.
-pub fn Hosted.end(move hosted: Hosted, exit: u8) -> u8 needs { Outside } {
-    let Hosted { hosting, held, desk, listener, stopper, is_lost } = move hosted
-    let keeps = desk.keeps()
-    desk.close()
-    listener.close_drain { move own => own.close() }
-    stopper.close_drain { move own => own.close() }
+/// Once all replies and writes are done, let go of the session before waiting on the graphics driver.
+pub fn Hosted.finish_run(hosted: Hosted, exit: u8) -> u8 needs { Outside } {
     let code = exit
-    if Atomic.into_inner(move is_lost) && exit == 0 { code = (NotHosted { why: "the session ended because no request could reach it" }).told() }
-    held.close_drain { move own =>
-        if code == 0 && !keeps {
-            if (try own.discard_run(hosting.run)) is .Err(refused) {
-                let folder = agent.sessions.folder(hosting.agent, hosting.id)
+    if hosted.is_lost.load(std.sync.Ordering.Acquire) && exit == 0 { code = (NotHosted { why: "the session ended because no request could reach it" }).told() }
+    if move hosted.held.try_recv() is .Ok(own) {
+        if code == 0 && !hosted.desk.keeps() {
+            if (try own.discard_run(hosted.hosting.run)) is .Err(refused) {
+                let folder = agent.sessions.folder(hosted.hosting.agent, hosted.hosting.id)
                 code = (NotHosted { why: "Couldn't clean up the session folder: ${at_path(folder, refused)}" }).told()
             }
         } else { own.release() }
     }
+    code
+}
+/// On an early exit or after the app has closed and both tasks have returned.
+pub fn Hosted.end(move hosted: Hosted, exit: u8) -> u8 needs { Outside } {
+    let code = hosted.finish_run(exit)
+    let Hosted { held, desk, listener, stopper, .. } = move hosted
+    desk.close()
+    listener.close_drain { move own => own.close() }
+    stopper.close_drain { move own => own.close() }
+    held.close_drain { move own => own.release() }
     code
 }

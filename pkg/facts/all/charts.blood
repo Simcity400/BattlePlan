@@ -80,13 +80,13 @@ pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found],
     for place in 0..questions.len() {
         if place == out.charts.len() { out.charts.push(GivenLines { dataset: questions[place].dataset, reach: questions[place].reach, lists: [], which: .All, line: 0, lines: facts.kit.Lines.nothing(hour) }) }
         let at = questions[place].hour ?? hour
-        let is_back = out.drawn.is_beside && out.take_drawn(place, questions[place], line.id)
-        if !is_back && out.charts[place].holds(questions[place], line.id, at) {
+        if out.charts[place].holds(questions[place], line.id, at) {
             out.charts[place].lines.hour = at
             out.charts[place].is_new = false
             out.charts[place].is_waiting = false
             continue
         }
+        let is_back = out.drawn.is_beside && out.take_drawn(place, questions, line.id, at, hour)
         let ground = ChartGround { on, kept, found, entries, of_line, line, halt: .None }
         let source = ChartSource.of(on, questions[place], brought[place])
         let plan = ground.plan(source, at, is_back, mut out.charts[place])
@@ -115,12 +115,29 @@ pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found],
     }
     out.drawn.drawn.clear()
 }
-/// Puts lines that somebody drew under a question, if they are of it. They may be of an earlier hour: then they are gone on from.
-priv fn Answers.take_drawn(mut out: Answers, place: u64, question: LinesQuestion, line: u64) -> bool {
-    let .Some(at) = out.drawn.drawn.find_index({ own => own.draws(question, line) && own.reach == question.reach }) else { return false }
+/// Puts lines that somebody drew under a question, if they are of it. Prefers an exact hour match when two copies of one chart stand at different hours; otherwise an earlier hour is gone on from without taking an exact match owed to a later question.
+priv fn Answers.take_drawn(mut out: Answers, place: u64, questions: [LinesQuestion], line: u64, hour: i32, page_hour: i32) -> bool {
+    let question: view LinesQuestion = questions[place]
+    let found = out.drawn.drawn.find_index({ own => own.answers_due(question, line, hour) })
+    let chosen = if found is .Some(_) {
+        found
+    } else {
+        out.drawn.drawn.find_index({ own =>
+            own.draws(question, line) && own.reach == question.reach && !is_exact_for_later(out.charts, questions, place + 1, line, page_hour, own)
+        })
+    }
+    let .Some(at) = chosen else { return false }
     let .Some(own) = out.drawn.drawn.try_remove(at) else { return false }
     out.charts[place] = move own
     true
+}
+priv fn is_exact_for_later(charts: [GivenLines], questions: [LinesQuestion], from: u64, line: u64, page_hour: i32, own: GivenLines) -> bool {
+    for other in from..questions.len() {
+        let other_at = questions[other].hour ?? page_hour
+        if other < charts.len() && charts[other].holds(questions[other], line, other_at) { continue }
+        if own.answers_due(questions[other], line, other_at) { return true }
+    }
+    false
 }
 /// What a question has to begin with, for whoever draws the rest beside the frames.
 pub fn Answers.lines_to_go_on(out: Answers, due: LinesDue, line: u64) -> GivenLines {
@@ -275,6 +292,10 @@ priv fn finish(place: u64, plan: Plan, hour: i32, line: record.hour.Line, pieces
 }
 /// Whether these are lines of a question, at whatever reach.
 fn GivenLines.draws(given: GivenLines, question: LinesQuestion, line: u64) -> bool { given.dataset == question.dataset && given.line == line && given.lists == question.lists && given.which == question.which && given.parts == question.parts }
+/// Whether these lines answer a queued chart of this question, reach and hour on `line`, so it is not asked again before `lay_drawn` takes them in.
+pub fn GivenLines.answers_due(given: GivenLines, question: LinesQuestion, line: u64, hour: i32) -> bool {
+    given.draws(question, line) && given.reach == question.reach && (given.lines.held.holds(hour) || given.lines.hour == hour)
+}
 /// Whether it answers this question as well.
 fn GivenLines.holds(given: GivenLines, question: LinesQuestion, line: u64, hour: i32) -> bool {
     given.lines.version > 0 && given.draws(question, line) && given.reach == question.reach && given.lines.held.holds(hour)

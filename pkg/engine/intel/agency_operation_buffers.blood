@@ -155,6 +155,7 @@ priv fn offer_duration(countries: engine.country.CountryReader, viewer: u32, def
 
 /// What a country has done before: a table by operation, and in each place one by target.
 priv const DONE_DATA: u64 = 0x38
+priv const DONE_COUNT: u64 = 0x40
 priv const DONE_MASK: u64 = 0x44
 priv const DONE_OVERFLOW: u64 = 0x48
 priv const DONE_STRIDE: u64 = 0x30
@@ -162,11 +163,57 @@ priv const DONE_PROBE: u64 = 4
 priv const DONE_OPERATION: u64 = 8
 priv const DONE_TARGETS: u64 = 0x10
 priv const TARGETS_DATA: u64 = 8
+priv const TARGETS_LENGTH: u64 = 0x10
 priv const TARGETS_MASK: u64 = 0x14
 priv const TARGETS_OVERFLOW: u64 = 0x18
 priv const TARGETS_STRIDE: u64 = 12
 priv const TARGETS_COUNTRY: u64 = 4
 priv const TARGETS_COUNT: u64 = 8
+
+/// The repeat counters saved by the operation manager, by operation and by target.
+/// Count each occupied cell once, even for a definition whose price uses all targets.
+pub fn CountryOperationManager.completed(country: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = object<engine.country.Country>(country).expect(engine.country.Country.OPERATION_MANAGER, BUFFER_FIELD)?
+    if manager == 0 || value_at<u64>(manager.wrapping_add(OPERATION_MANAGER_OWNER), BUFFER_FIELD)? != country { return refused("operation manager owner mismatch")? }
+    let count = value_at<u32>(manager.wrapping_add(DONE_COUNT), BUFFER_FIELD)?
+    if count == 0 { return 0 }
+    let data = value_at<u64>(manager.wrapping_add(DONE_DATA), BUFFER_FIELD)?
+    let mask = value_at<u32>(manager.wrapping_add(DONE_MASK), BUFFER_FIELD)?
+    let slots = history_slots(mask, value_at<u8>(manager.wrapping_add(DONE_OVERFLOW), BUFFER_FIELD)?)?
+    if data == 0 || count.to_u64() > slots || slots * DONE_STRIDE > std.u64.MAX - data { return refused("operation history size invalid")? }
+    let total: i64 = 0
+    let found: u64 = 0
+    for i in 0..slots {
+        let entry = data + i * DONE_STRIDE
+        let probe = value_at<u8>(entry + DONE_PROBE, BUFFER_FIELD)?
+        if probe == 0 { continue }
+        if probe == 255 { return refused("operation history sentinel inside table")? }
+        found += 1
+        total += targets_completed(entry + DONE_TARGETS)?
+    }
+    if found != count.to_u64() { return refused("operation history count mismatch")? }
+    total
+}
+priv fn targets_completed(targets: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let count = value_at<u32>(targets + TARGETS_LENGTH, BUFFER_FIELD)?
+    if count == 0 { return 0 }
+    let data = value_at<u64>(targets + TARGETS_DATA, BUFFER_FIELD)?
+    let mask = value_at<u32>(targets + TARGETS_MASK, BUFFER_FIELD)?
+    let slots = history_slots(mask, value_at<u8>(targets + TARGETS_OVERFLOW, BUFFER_FIELD)?)?
+    if data == 0 || count.to_u64() > slots || slots * TARGETS_STRIDE > std.u64.MAX - data { return refused("operation target history size invalid")? }
+    let total: i64 = 0
+    let found: u64 = 0
+    for i in 0..slots {
+        let entry = data + i * TARGETS_STRIDE
+        let probe = value_at<u8>(entry, BUFFER_FIELD)?
+        if probe == 0 { continue }
+        if probe == 255 { return refused("operation target history sentinel inside table")? }
+        found += 1
+        total += value_at<i32>(entry + TARGETS_COUNT, BUFFER_FIELD)?.to_i64()
+    }
+    if found != count.to_u64() { return refused("operation target history count mismatch")? }
+    total
+}
 
 /// How often a country has finished an operation: against `country`, or against all when the operation counts them so.
 priv fn completed_count(countries: engine.country.CountryReader, manager: u64, definition: u64, token: u32, country: u32) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {

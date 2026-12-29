@@ -129,6 +129,52 @@ test "after play makes only the looks of the run without parts" {
     }
 }
 
+test "after play finishes the uncovered tail of split map looks so reopen recomputes nothing" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let stop = record.write.Stop.new()
+        let tail_hours: i32 = 50
+        write_recording("base", record.looks.PART_HOURS, .Saved, false)?
+        let base = record.file.Recording.open_runs("base", .Today, mut unpacker)?
+        defer base.close()
+        let part = record.looks.part_from(base, 0, FIRST, RULES, stop)?
+        assert part.is_some()
+        {
+            let fd = std.sys.Fs.open("partial", .ReadWriteCreateNew)?
+            let writer = record.write.hours.HourWriter.create(move fd, record.write.LIVE_RULES, record.write.hours.RECORDING, [])?
+            defer writer.close()
+            writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+            let names = [record.write.FoundName { name: record.looks.PARTS_NAME.clone(), version: record.looks.VERSION.to_u32() }]
+            let _ = writer.file.declare_parts(0, names)?
+            for hour in FIRST..FIRST + record.looks.PART_HOURS + tail_hours { writer.file.end_hour(0, hour)? }
+            writer.file.put_parts(0, names, [record.write.FoundPart { finding: 0, number: 0, is_last: false, bytes: part ?? [] }])?
+            writer.finish_run(state(true))?
+        }
+        let on = record.file.Recording.open_runs("partial", .Today, mut unpacker)?
+        defer on.close()
+        assert !record.looks.are_in_parts(on.container, on.runs[0].directory) && wants_rules(on)
+        let worked = work_out(on, .Some(RULES), stop)?
+        assert worked.parts.len() == 1 && worked.parts[0].name == record.looks.PARTS_NAME && worked.parts[0].hour == FIRST + record.looks.PART_HOURS + tail_hours - 1 && worked.looks.is_empty()
+        {
+            let container = record.file.Container.open("partial", .Today)?
+            defer container.close()
+            let writer = record.write.Writer.resume(std.sys.Fs.open("partial", .ReadWrite)?, container, record.write.LIVE_RULES)?
+            defer writer.close()
+            writer.append_part(worked.parts[0])?
+            writer.commit()?
+        }
+        let reopened = record.file.Recording.open_runs("partial", .Today, mut unpacker)?
+        defer reopened.close()
+        assert record.looks.are_in_parts(reopened.container, reopened.runs[0].directory) && !wants_rules(reopened)
+        assert record.looks.parts_until(reopened.container, reopened.runs[0].directory) == .Some((2, FIRST + record.looks.PART_HOURS + tail_hours))
+        let again = work_out(reopened, .Some(RULES), stop)?
+        assert again.parts.is_empty() && again.looks.is_empty()
+        let stored = record.looks.of_run(reopened, 0, RULES, stop, mut unpacker)?
+        assert stored.first == FIRST && stored.through == FIRST + record.looks.PART_HOURS + tail_hours - 1 && stored.is_whole()
+    }
+}
+
 test "what a run lacks is worked out once it has ended" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_recording("a", 200, .Saved, false)?

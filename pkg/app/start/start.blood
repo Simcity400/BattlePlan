@@ -165,11 +165,11 @@ priv fn run_app(args: Args, program: str, made: update.Made) needs { Program } f
     if !args.is_headless { sys.process.hasten(true) }
     let name = update.app_name(made)
     if !args.is_headless && update.install.refused_during_setup(name) { return }
-    if !args.is_headless { update.install.repair_registration(program, made) }
     let folders = args.folders()
     let config = folders.config() catch { sys.process.NoFolder { why } => fail app.base.NotBegun { why } }
     if args.is_headless { return run_script(args, folders, made)? }
     let .Some(owner) = move own_or_hand_over(args, config)? else { return }
+    update.install.repair_registration(program, made)
     let began = try run_owned(args, folders, program, made, owner)
     owner.close()
     if began is .Err(why) { fail why.clone() }
@@ -192,13 +192,12 @@ priv fn own_or_hand_over(args: Args, config: str) -> Option<app.agent.instance.O
     let unclear: Option<(u32, str)> = .None
     loop {
         let why: str = ""
-        match move (try app.agent.instance.claim(config)) {
-            .Ok(.Some(owner)) => return .Some(owner)
-            .Ok(.None) => {
-                let left = end.saturating_sub(std.sys.Clock.now())
-                let owner = app.agent.instance.window_at(config, left)
-                let pid: Option<u32> = if owner is .Some(own) { .Some(own.pid) } else { .None }
-                if !has_knocked && owner is .Some(own) && own.closing_by_hand {
+        let left = end.saturating_sub(std.sys.Clock.now())
+        match move (try app.agent.instance.claim_or_window(config, left)) {
+            .Ok(.Owned(owner)) => return .Some(owner)
+            .Ok(.Running(own)) => {
+                let pid: Option<u32> = .Some(own.pid)
+                if !has_knocked && own.closing_by_hand {
                     end = launch_deadline(began, std.sys.Clock.now())
                     why = app.agent.instance.CLOSING.clone()
                 } else if unclear is .Some(asked) && pid == .Some(asked.0) { why = asked.1.clone() } else {
@@ -394,7 +393,8 @@ priv fn run_beside(running: Running, folders: sys.process.Folders, places: app.b
 priv fn drain_wrong(from: std.sync.Channel<str>, mut into: Vec<str>) { while from.try_recv() is .Ok(why) { into.push(why) } }
 priv const IDENTIFIER: str = "org.battleplan.app"
 priv fn card_ask() -> wgpu.CardAsk needs { std.sys.Env } {
-    wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), std.sys.Env.var("WGPU_POWER_PREF"))
+    let ask = wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), std.sys.Env.var("WGPU_POWER_PREF"))
+    wgpu.CardAsk { timed: app.turn.is_unpaced(), ..ask }
 }
 
 /// How long an update that is being put in place is waited for where no window says so, in nanoseconds. As in the Rust app.
@@ -483,7 +483,7 @@ priv fn drive(driver: Driver, running: Running, desk: app.agent.Desk) -> Result<
             provide { app.agent.script.Guarded(running.closing.exit(), running.faults, ground) } { try app.agent.script.play(script, wanted, desk, running.faults) }
         }
         .Session(hosted) => {
-            while !hosted.is_over(std.sys.Clock.now()) { let _ = try std.tasks.sleep(std.time.millis(100)) }
+            while hosted.hears(running.bell) { running.inbox.ring() }
             hosted.stop()
             .Ok(())
         }
@@ -505,6 +505,7 @@ priv fn without_window(args: Args, grounds: Grounds, move card: Option<wgpu.Card
     let door = app.agent.instance.Door.new(running.bell.sink())
     desk.wake_with(running.bell.sink())
     let is_done = std.sync.Atomic.new(false)
+    let replies = Awaited.new()
     let begins = Begins { args: args.clone(), aside, size, scale: args.scale ?? 1.0, made: made.clone(), prepared: prepared.clone() }
     if move card is .Some(own) {
         running.artwork.take_card(.Some(own.again()))
@@ -512,31 +513,49 @@ priv fn without_window(args: Args, grounds: Grounds, move card: Option<wgpu.Card
     } else { let _ = running.cards.send(.Open(.None)) }
     let wrong = provide { Updating(running.closing.link(), args.data.clone(), std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(update.Made { releases: .None, ..made.clone() }, places)) } { scope {
         let tasks: view Awaited = running.tasks
-        let draws = fork { run_hidden(running, begins, desk, door, is_done) }
         let cards = tasks.one(fork { app.turn.keep_cards(card_ask(), recalled_pipelines(places.data), running.artwork, running.cards, running.inbox); tasks.ended() })
         let hands_out = tasks.one(fork { running.beside.run(running.inbox, running.given(.None)); tasks.ended() })
         let played = tasks.one(fork { app.turn.keep_installed(running.installed, running.inbox, app.base.Installed.new(places, made.version), running.shades(), running.simulator, running.ends); tasks.ended() })
         let watch = tasks.one(fork { app.turn.keep_watch(running.folders, running.inbox); tasks.ended() })
         let sounds = tasks.one(fork { play_sound(running); tasks.ended() })
         let closer = tasks.one(fork { running.closing.serve(running.inbox); tasks.ended() })
-        let rings = tasks.one(fork { running.inbox.pass_on(running.bell); tasks.ended() })
         let marks = tasks.one(fork { running.inbox.marks.follow(); tasks.ended() })
         // Those of a session, which answer whoever calls until it is over.
         let serves = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         if driver is .Session(hosted) {
-            serves.push_linear(tasks.one(fork { hosted.listen(); tasks.ended() }))
-            serves.push_linear(tasks.one(fork { app.agent.work(hosted.desk(), made.version); tasks.ended() }))
+            serves.push_linear(replies.one(fork { hosted.listen(); replies.ended() }))
+            serves.push_linear(replies.one(fork { app.agent.work(hosted.desk(), made.version); replies.ended() }))
+            // The session can answer at its pipe before anybody asks for a turn.
+            // A stop or idle expiry here needs no settings, fonts or first frame.
+            if hosted.hears(running.bell) { running.inbox.ring() }
+            else { is_done.store(true, std.sync.Ordering.Release) }
+        } else {
+            serves.push_linear(tasks.one(fork { running.inbox.pass_on(running.bell); tasks.ended() }))
         }
+        let draws = fork { run_hidden(running, begins, desk, door, is_done) }
         let done = drive(driver, running, desk)
+        app.base.reached("stop heard")
         is_done.store(true, std.sync.Ordering.Release)
         desk.shut()
-        let wrong = draws.join_ok()
+        running.inbox.ring()
+        running.stop_reads()
+        // A session owns this process. Wait for its saves and the last answers on
+        // the pipe. Returning the card and freeing the app can take seconds.
+        let wrong = (try running.saved.recv()).ok() ?? []
         if done is .Err(refused) { wrong.push(refused.why.clone()) }
         running.stop()
+        if driver is .Session(hosted) {
+            app.base.reached("session saved")
+            if replies.hang_for_reply() { end_here(running, wrong, true) }
+            if wrong.is_empty() && !running.is_saving() {
+                app.base.reached("session answered")
+                app.agent.end_at_once(hosted.finish_run(0))
+            }
+        }
+        draws.join_ok()
         if running.hangs(Patience {}) { end_here(running, wrong, true) }
         for one in move serves { std.tasks.Task.join_ok(move one) }
         closer.join_ok()
-        rings.join_ok()
         marks.join_ok()
         hands_out.join_ok()
         cards.join_ok()

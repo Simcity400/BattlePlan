@@ -4,7 +4,6 @@ namespace views.air
 priv const MOVED: str = "The chosen country changed within these hours; a finer zoom shows each hour."
 priv const SHARE_OUT_OF_RANGE: str = "The recorded air superiority share is outside 0 to 100%."
 priv const NAME_UNKNOWN: str = "This air region's name is not known at the shown date"
-priv const PARTIAL_STEP: str = "Some readings in these hours are partial; a finer zoom shows each hour."
 priv const UNREASONED: str = "The recording gives no reason."
 priv const NO_AIR_ACTIVITY: str = "No Air Activity"
 priv const TIMELINE_TITLE: str = "Air Superiority"
@@ -16,14 +15,7 @@ fn share_tile(stretch: views.shared.Stretch) -> Option<widget.lanes.Tile> {
     let .Some(units) = stretch.units else { return if stretch.why is .Some(why) { .Some(.Level(value.not_recorded(reason_of(why)))) } else { .None } }
     if units < 0 || units > 10_000 { return .Some(.Level(value.not_recorded(value.Reason.of(SHARE_OUT_OF_RANGE)))) }
     let share = value.number.Fixed.from_i64(units, 2) catch { _ => return .Some(.Level(value.not_recorded(value.Reason.of(SHARE_OUT_OF_RANGE)))) }
-    .Some(.Level(in_part(share, stretch)))
-}
-/// A figure of a stretch with what is said of it.
-priv fn in_part(x: value.number.Fixed, stretch: views.shared.Stretch) -> value.Value<value.number.Fixed> {
-    if stretch.mixed is .Some(why) { return .Part { value: x, reason: reason_of(why), bound: .Partial } }
-    if stretch.why is .Some(why) { return .Part { value: x, reason: reason_of(why), bound: if stretch.is_bound { .AtLeast } else { .Partial } } }
-    // A whole step has no reason of its own for a bound in one of its hours.
-    if stretch.is_bound { .Part { value: x, reason: value.Reason.of(PARTIAL_STEP), bound: .Partial } } else { .Known(x) }
+    .Some(.Level(.Known(share)))
 }
 
 /// The keys of lines from one number to before another. `Lines.stepped` goes through all of them for it.
@@ -137,23 +129,21 @@ fn viewpoint_timeline(options: views.shared.Options, on: views.shared.Ground, mu
 
 /// What a side's line says at an hour: its score, perhaps only in part, or why there is none.
 @derive(Eq)
-enum SideReading { Score { units: i64, why: Option<value.Reason> }, Missing(value.Reason) }
+enum SideReading { Score(i64), Missing(value.Reason) }
 fn side_reading(stretch: views.shared.Stretch) -> Option<SideReading> {
     let .Some(units) = stretch.units else { return if stretch.why is .Some(why) { .Some(.Missing(reason_of(why))) } else { .None } }
-    let why: Option<value.Reason> = .None
-    if stretch.mixed is .Some(own) { why = .Some(reason_of(own)) } else if stretch.why is .Some(own) { why = .Some(reason_of(own)) } else if stretch.is_bound { why = .Some(value.Reason.of(PARTIAL_STEP)) }
-    .Some(.Score { units, why })
+    .Some(.Score(units))
 }
 /// How the sides over a region share all scores, in ten-thousandths that add up to the whole: what is lost in rounding goes to those that lost
 /// the most. `readings`: by the sides' numbers, in rising order. Nothing where nobody has a score.
 fn sides_tile(readings: [(u64, SideReading)]) -> Option<widget.lanes.Tile> {
     let whole: i64 = 10_000
-    let scores: Vec<(u64, i64, Option<value.Reason>)> = []
+    let scores: Vec<(u64, i64)> = []
     let total: i64 = 0
     for own in readings {
         match own.1 {
             .Missing(why) => return .Some(.Level(value.not_recorded(why)))
-            .Score { units, why } => if units > 0 { scores.push((own.0, units, why.clone())); total = total.saturating_add(units) }
+            .Score(units) => if units > 0 { scores.push((own.0, units)); total = total.saturating_add(units) }
         }
     }
     if total <= 0 { return .None }
@@ -179,7 +169,7 @@ fn sides_tile(readings: [(u64, SideReading)]) -> Option<widget.lanes.Tile> {
     let parts: Vec<(str, value.Value<value.number.Fixed>)> = []
     for at in 0..scores.len() {
         let share = value.number.Fixed.from_i64(units[at], 4) catch { _ => continue }
-        parts.push(("${scores[at].0}", if scores[at].2 is .Some(why) { .Part { value: share, reason: why.clone(), bound: .Partial } } else { .Known(share) }))
+        parts.push(("${scores[at].0}", .Known(share)))
     }
     .Some(.Parts(parts))
 }

@@ -454,7 +454,7 @@ pub fn Model.scales(model: Model, columns: [u64], shown: Option<Vec<bool>>) -> V
             let cell = model.rows[row].cells[columns[i]]
             if cell is .Figure(own) { if own.view().bar is .Some(_) { complete[i] = false; continue } }
             let .Some(amount) = cell.figure() else { continue }
-            if amount is .Part { .. } | .Absent { gap: .NotRecorded | .Pending, .. } { complete[i] = false }
+            if amount is .Absent { gap: .NotRecorded | .Pending, .. } { complete[i] = false }
             let .Some(x) = amount.figure() else { continue }
             let is_signed = model.columns[columns[i]].kind is .TwoWay | .Shaded
             if !is_signed && x.is_negative() { continue }

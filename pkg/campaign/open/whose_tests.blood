@@ -82,7 +82,18 @@ test "a country's rows are told out of its leaf, though the whole finding lies a
                 if !step.ends_with("0: ") && !steps.contains(step) { steps.push(step) }
             }
             let rows = "6: 5/180-0 4/166-0 3/152-0 2/138-0"
-            assert std.text.join(steps, ", ") == (if is_cut { "part $rows, whole $rows" } else { "whole $rows" })
+            assert std.text.join(steps, ", ") == (if is_cut { "part $rows" } else { "whole $rows" })
+            if is_cut {
+                assert !own.is_made(CHANGES)
+                let other = own.parts_asked(0, page_of(6))
+                assert other.len() == 1 && own.want_parts(other)
+                let more = own.missing()
+                loop {
+                    let piece = make(own.recording, mut more, record.write.Stop.new()) catch { why => { assert why.text() == ""; return } }
+                    let .Some(made) = move piece else { break }
+                    let _ = own.take(move made)
+                }
+            }
             assert first_rows(own, 6) == "6: 5/180-0 4/166-0 3/152-0 2/138-0"
         }
     }
@@ -153,9 +164,10 @@ priv fn told_first(path: str, dataset: facts.all.Dataset, filter: facts.kit.Filt
         if page.rows.is_empty() { continue }
         let words: Vec<str> = [if own.is_made(dataset) { "whole" } else { "leaf" }, "${own.lines[line].stretches.len()} runs:"]
         for row in page.rows {
-            for at in 0..std.num.min(page.answer.figures.len(), 7) {
+            let count = if dataset == .RaidLog { page.answer.figures.len() } else { std.num.min(page.answer.figures.len(), 7) }
+            for at in 0..count {
                 if page.answer.is_nothing(at, row.first.to_u64()) { continue }
-                words.push(match page.answer.figure(at, row.first.to_u64()) { .Known(units) => "$units", .Part { value: units, .. } => "$units+", .Absent { .. } => "-" })
+                words.push(match page.answer.figure(at, row.first.to_u64()) { .Known(units) => "$units", .Absent { .. } => "-" })
             }
         }
         return std.text.join(words, " ")
@@ -185,12 +197,13 @@ test "a country that came into or left a battle or a raid over a session that co
             between.log.reasons.push(std.bytes.of_str("Battles are not told"))
             // Country 7 has left the battle by the third run.
             assert write_three("battles-$way", [facts.sweep.table_of(seen_battle(110, 2, 400, [5, 6, 7]), 0, 1)?, facts.sweep.table_of(between, 1, 1)?, facts.sweep.table_of(seen_battle(202, 3, 900, [5, 6]), 2, 1)?], .LandBattles, is_cut)?
-            for slot in [6u64, 7] { assert told_first("battles-$way", .LandBattlesLog, facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, [slot])) == "$way 3 runs: 110 900 901 0.09+ 0.0901+ 3 3" }
+            for slot in [6u64, 7] { assert told_first("battles-$way", .LandBattlesLog, facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, [slot])) == "$way 3 runs: 110 900 901 0.09 0.0901 3 3" }
             // Raid 8 turns from country 6 to 7, and raid 9 from 5 to 8, that had nothing to do with it before.
             let first = seen_raids([seen_raid(120, 8, 5, 6), seen_raid(130, 9, 4, 5)], [])
             let dark = seen_raids([], [facts.kit.DarkHours { first: 201, last: 201, why: 1 }])
             assert write_three("raids-$way", [facts.sweep.table_of(first, 0, 1)?, facts.sweep.table_of(dark, 1, 1)?, facts.sweep.table_of(seen_raids([seen_raid(202, 8, 5, 7), seen_raid(202, 9, 4, 8)], []), 2, 1)?], .Raids, is_cut)?
-            for (slot, expected) in [(6u64, "120 5 7 -"), (7, "120 5 7 -"), (8, "130 4 8 -")] { assert told_first("raids-$way", .RaidLog, facts.kit.Filter.of_countries(facts.intelligence.RAID_COUNTRY_COLUMN, [slot])) == "$way 3 runs: $expected" }
+            // Older runs have neither preparation nor any of the three raid settings.
+            for (slot, expected) in [(6u64, "120 5 7 - - - -"), (7, "120 5 7 - - - -"), (8, "130 4 8 - - - -")] { assert told_first("raids-$way", .RaidLog, facts.kit.Filter.of_countries(facts.intelligence.RAID_COUNTRY_COLUMN, [slot])) == "$way 3 runs: $expected" }
         }
     }
 }

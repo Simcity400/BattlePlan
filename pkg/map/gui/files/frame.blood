@@ -113,7 +113,9 @@ fn frame_from_extent(container: content.gui.native.Container, parent: Option<[i3
     Frame { at, size, content_at: [sides[0], sides[1]], content_size: [size[0] - sides[0] - sides[2], size[1] - sides[1] - sides[3]] }
 }
 
-/// The tiles of a sprite whose corners keep their size, in the order in which the game draws them.
+/// How many rectangles the game makes of one sprite: its room is 64,000 corner points, six for each, and what comes after the last that fits is left out (0x1423d8b60, called by 0x1423d8f70).
+pub const SPRITE_TILES: u64 = 10_666
+/// The tiles of a sprite whose corners keep their size, in the order in which the game draws them. A size, a border or a picture that asks for more ends where the game's room ends.
 @overflow(wrap)
 fn cornered_quads(size: [i32; 2], border: [i32; 2], texture: [i32; 2], frames: i32, frame: i32, tiling: bool, origin: [f32; 2], mut out: Vec<Tile>) {
     let (w, h, bx, by) = (size[0], size[1], border[0], border[1])
@@ -128,6 +130,7 @@ fn cornered_quads(size: [i32; 2], border: [i32; 2], texture: [i32; 2], frames: i
     let (tw, th) = (texture[0] - 2 * bx, texture[1] - 2 * by)
     let nx = if tw != 0 { (w - 2 * bx) / tw } else { 0 }
     let ny = if th != 0 { (h - 2 * by) / th } else { 0 }
+    let full = out.len() + SPRITE_TILES
     out.push(quad(origin, 0, bx, 0, by, [u0, 0.0, u0 + bu, bv]))
     out.push(quad(origin, w - bx, w, 0, by, [u1 - bu, 0.0, u1, bv]))
     out.push(quad(origin, w - bx, w, h - by, h, [u1 - bu, 1.0f32 - bv, u1, 1.0]))
@@ -136,6 +139,7 @@ fn cornered_quads(size: [i32; 2], border: [i32; 2], texture: [i32; 2], frames: i
     for _ in 0..std.num.max(nx, 0) {
         out.push(quad(origin, x, x + tw, 0, by, [u0 + bu, 0.0, u1 - eu, bv]))
         out.push(quad(origin, x, x + tw, h - by, h, [u0 + bu, 1.0f32 - bv, u1 - eu, 1.0]))
+        if out.len() >= full { return }
         x += tw
     }
     let rest = w - bx - x
@@ -143,11 +147,13 @@ fn cornered_quads(size: [i32; 2], border: [i32; 2], texture: [i32; 2], frames: i
         let end = (rest + bx).to_f32() / tex_w
         out.push(quad(origin, x, w - bx, 0, by, [u0 + bu, 0.0, end, bv]))
         out.push(quad(origin, x, w - bx, h - by, h, [u0 + bu, 1.0f32 - bv, end, 1.0]))
+        if out.len() >= full { return }
     }
     let y = by
     for _ in 0..std.num.max(ny, 0) {
         out.push(quad(origin, 0, bx, y, y + th, [u0, bv, u0 + bu, 1.0f32 - ev]))
         out.push(quad(origin, w - bx, w, y, y + th, [u1 - bu, bv, u1, 1.0f32 - ev]))
+        if out.len() >= full { return }
         y += th
     }
     let left = h - by - y
@@ -155,6 +161,7 @@ fn cornered_quads(size: [i32; 2], border: [i32; 2], texture: [i32; 2], frames: i
         let end = (left + by).to_f32() / tex_h
         out.push(quad(origin, 0, bx, y, h - by, [u0, bv, u0 + bu, end]))
         out.push(quad(origin, w - bx, w, y, h - by, [u1 - bu, bv, u1, end]))
+        if out.len() >= full { return }
     }
     if !tiling {
         if w - 2 * bx > 0 && h - 2 * by > 0 { out.push(quad(origin, bx, w - bx, by, h - by, [u0 + bu, bv, u1 - bu, 1.0f32 - bv])) }
@@ -162,21 +169,23 @@ fn cornered_quads(size: [i32; 2], border: [i32; 2], texture: [i32; 2], frames: i
     }
     let row = by
     for _ in 0..std.num.max(ny, 0) {
-        put_row(origin, w, bx, tw, nx, tex_w, row, row + th, [u0 + bu, bv, u1 - eu, 1.0f32 - ev], mut out)
+        put_row(origin, w, bx, tw, nx, tex_w, row, row + th, [u0 + bu, bv, u1 - eu, 1.0f32 - ev], full, mut out)
+        if out.len() >= full { return }
         row += th
     }
-    if h - by - row != 0 { put_row(origin, w, bx, tw, nx, tex_w, row, h - by, [u0 + bu, bv, u1 - eu, (h - by - row + by).to_f32() / tex_h], mut out) }
+    if h - by - row != 0 { put_row(origin, w, bx, tw, nx, tex_w, row, h - by, [u0 + bu, bv, u1 - eu, (h - by - row + by).to_f32() / tex_h], full, mut out) }
 }
 @overflow(wrap)
 priv fn quad(origin: [f32; 2], x0: i32, x1: i32, y0: i32, y1: i32, uv: [f32; 4]) -> Tile { Tile { rect: [origin[0] + x0.to_f32(), origin[1] + y0.to_f32(), (x1 - x0).to_f32(), (y1 - y0).to_f32()], uv } }
 @overflow(wrap)
-priv fn put_row(origin: [f32; 2], w: i32, bx: i32, tw: i32, nx: i32, tex_w: f32, y0: i32, y1: i32, uv: [f32; 4], mut out: Vec<Tile>) {
+priv fn put_row(origin: [f32; 2], w: i32, bx: i32, tw: i32, nx: i32, tex_w: f32, y0: i32, y1: i32, uv: [f32; 4], full: u64, mut out: Vec<Tile>) {
     let x = bx
     for _ in 0..std.num.max(nx, 0) {
+        if out.len() >= full { return }
         out.push(quad(origin, x, x + tw, y0, y1, uv))
         x += tw
     }
-    if w - bx - x != 0 { out.push(quad(origin, x, w - bx, y0, y1, [uv[0], uv[1], (w - bx - x + bx).to_f32() / tex_w, uv[3]])) }
+    if w - bx - x != 0 && out.len() < full { out.push(quad(origin, x, w - bx, y0, y1, [uv[0], uv[1], (w - bx - x + bx).to_f32() / tex_w, uv[3]])) }
 }
 
 /// Where the windows of a grid lie. `items` count from `origin`; `relaid` is where the grid begins once it has grown around them.

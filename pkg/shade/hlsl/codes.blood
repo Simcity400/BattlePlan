@@ -19,6 +19,7 @@ const COPY: u32 = 83
 const SAMPLED_IMAGE: u32 = 86
 const SAMPLE: u32 = 87
 const SAMPLE_EXPLICIT: u32 = 88
+const FETCH: u32 = 95
 const REAL_TO_UNSIGNED: u32 = 109
 const REAL_TO_SIGNED: u32 = 110
 const SIGNED_TO_REAL: u32 = 111

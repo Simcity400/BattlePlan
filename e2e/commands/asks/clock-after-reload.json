@@ -14,7 +14,7 @@
     "it.readings[0].notes is None or it.readings[0].notes.refused is None",
     "len(it.readings[0].rows) == 5 and [row[3] for row in it.readings[0].rows[:3]] == [30, 28, 25] and [row[3] for row in it.readings[0].rows[3:]] == [15, 10]"],
   [["data", "read", "$(nothing_lost)", "players.clock", "--branch", "1", "--hour", "4"], "it.readings[0].rows[0][7] == 'Complete'"],
-  [["data", "read", "$(one_lost)", "players.clock", "--branch", "1", "--hour", "4"], "it.readings[0].rows[0][7] == 'Incomplete'"],
+  [["data", "read", "$(one_lost)", "players.clock", "--branch", "1", "--hour", "4"], "it.readings[0].rows[0][7] is None"],
   [["data", "read", "$(joined)", "players.clock", "--branch", "1", "--hour", "1"], "it.readings[0].rows[0][2] == 20"],
   [["data", "read", "$(joined)", "players.clock", "--branch", "1", "--hour", "2"], "it.readings[0].rows[0][2:] == [30, 22, 8, 1, 0, 'Complete']"],
   [["data", "read", "$(joined)", "players.clock-changes", "--branch", "1", "--hour", "2"], "[row[3] for row in it.readings[0].rows] == [18, 10]"]

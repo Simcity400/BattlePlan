@@ -338,7 +338,6 @@ priv fn words_of(lines: facts.kit.Lines, question: facts.all.LinesQuestion, is_p
                 .Absent => {}
                 .Value(units) => words.push("${lines.open[line].key} at $hour ${units + moved}")
                 .Missing(why) => words.push("${lines.open[line].key} at $hour missing ${reason(lines, why)}")
-                .AtLeast { units, why } => words.push("${lines.open[line].key} at $hour $units at least ${reason(lines, why)}")
             }
         }
     }
@@ -390,7 +389,6 @@ priv fn standing_at(lines: facts.kit.Lines, hour: i32, is_planted: bool) -> Vec<
             .Absent => continue
             .Value(units) => "${units + moved}"
             .Missing(why) => "missing ${reason(lines, why)}"
-            .AtLeast { units, why } => "$units at least ${reason(lines, why)}"
         }
         held.push((lines.open[line].key, what))
     }

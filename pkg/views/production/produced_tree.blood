@@ -184,14 +184,12 @@ fn ProducedScope.can_rework(scope: ProducedScope, node: Node) -> bool {
 /// Everything at the node in one figure.
 fn ProducedScope.whole(scope: ProducedScope, node: Node) -> value.Value<value.number.Fixed> {
     let sum = CountSum.NOTHING
-    let missed: Option<value.Reason> = .None
     for leaf in scope.produced.leaves {
         if !scope.holds(node, leaf) { continue }
-        if missed is .None { missed = scope.produced.countries[leaf.country.to_u64()].missed.clone() }
         if !scope.counts(leaf) || !scope.takes(leaf.country) { continue }
         if !scope.by_units { sum.add_ic(leaf) } else if leaf.is_new { sum.add_units(leaf) }
     }
-    sum.value(scope.produced, if scope.by_units { 0 } else { 5 }, missed)
+    sum.value(scope.produced, if scope.by_units { 0 } else { 5 })
 }
 /// The parts of a node and how much IC is in each, in the order in which they are shown.
 fn ProducedScope.children(scope: ProducedScope, node: Node) -> Vec<(Node, i64)> {
@@ -318,10 +316,9 @@ priv fn ProducedScope.tally(scope: ProducedScope, node: Node, cells: [Node], row
     let out: Vec<ProducedFigures> = []
     for at in 0..rows.len() {
         let sum: view ProducedSums = sums[at]
-        let missed = own.countries[rows[at].to_u64()].missed.clone()
         out.push(ProducedFigures {
-            country: rows[at], total: sum.total.value(own, 5, missed), units: sum.units.value(own, 0, missed), new: sum.new.value(own, 5, missed), reworked: sum.reworked.value(own, 5, missed)
-            parts: [part.value(own, decimals, missed) for part in sum.parts], main_design: if sum.main is .Some(main) { .Some(main.0) } else { .None }
+            country: rows[at], total: sum.total.value(own, 5), units: sum.units.value(own, 0), new: sum.new.value(own, 5), reworked: sum.reworked.value(own, 5)
+            parts: [part.value(own, decimals) for part in sum.parts], main_design: if sum.main is .Some(main) { .Some(main.0) } else { .None }
         })
     }
     out
@@ -358,7 +355,7 @@ priv fn ProducedScope.designs_at(scope: ProducedScope, node: Node, rows: [u32]) 
     for row in 0..figures.len() {
         let end = if row + 1 < firsts.len() { firsts[row + 1] } else { parts.len() }
         let cells: Vec<value.Value<value.number.Fixed>> = [nothing.clone() for _ in parts]
-        for at in firsts[row]..end { if parts[at].design is .Some(design) { if sums[design.to_u64()] is .Some(sum) { cells[at] = sum.value(own, decimals, .None) } } }
+        for at in firsts[row]..end { if parts[at].design is .Some(design) { if sums[design.to_u64()] is .Some(sum) { cells[at] = sum.value(own, decimals) } } }
         figures[row].parts = cells
     }
     ProducedLevel { node, parts, rows: figures, opened: .None }

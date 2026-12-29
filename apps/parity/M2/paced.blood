@@ -14,22 +14,23 @@ fn wait_for_hour(given: map.view.MapGiven, source: map.view.Source, hour: i32, m
     let (.Some(asks), .Some(made)) = (beside.asks, beside.made) else { return }
     let begun = std.perf.now_ns()
     let wish = map.view.AskedHour { line: source.line.id, seek: 0, hour, pace: .Jumps }
-    let is_asked = false
+    let (is_asked, pays): (bool, Option<bool>) = (false, .None)
     loop {
         if !is_asked && move view_.asks_sought(given, source, wish, log.away) is .Some(next) {
             let _ = asks.send(move next)
             log.away += 1
             is_asked = true
+            pays = .None
         }
         if !view_.awaits_sought() { break }
-        let left = log.paced[0].to_beat(std.perf.now_ns())
-        let room = if log.paced[0].fixed is .Some(own) { left.saturating_sub(own) } else { view_.sought_room(left) }
+        if pays is .None { pays = .Some(view_.pays_to_wait(begun, hour, is_asked)) }
+        let room = if log.paced[0].fixed is .Some(own) { log.paced[0].to_beat(std.perf.now_ns()).saturating_sub(own) } else { view_.sought_room(begun, log.paced[0].beat, pays == .Some(true)) }
         if room == 0 { break }
         let .Ok(next) = move made.recv_timeout(room) else { break }
         view_.next.receive(move next)
         log.away -= 1
     }
-    view_.goes_on(true)
+    view_.goes_on()
     let now = std.perf.now_ns()
     log.paced[0].waited = now - begun
     log.paced[0].went_on = now

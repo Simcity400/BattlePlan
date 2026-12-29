@@ -14,6 +14,7 @@ priv const ROW_TAIL: u64 = 1 + 40 + 32
 /// What tells one state of a file from another: its length, where it lies, and when it was written and last changed in any way.
 @derive(Copy, Eq)
 priv struct FileStamp { length: u64, volume: u64, identity: u64, modified: u64, changed: u64 }
+fn same_content_stamp(a: FileStamp, b: FileStamp) -> bool { a.length == b.length && a.volume == b.volume && a.identity == b.identity && a.modified == b.modified }
 priv fn stamp_in(state: sys.files.State) -> FileStamp { FileStamp { length: state.length, volume: state.volume, identity: state.identity, modified: state.modified, changed: state.changed } }
 
 /// How much of the content had to be read to know its digests.

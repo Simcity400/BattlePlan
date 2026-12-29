@@ -268,8 +268,7 @@ priv fn goal_kind(tables: facts.kit.Tables, id: facts.kit.NameId, actor: value.V
     let filled = facts.shared.text_with(word, [facts.rules.Fill { name: "ACTOR", with: .Text(own.text().to_owned()) }, facts.rules.Fill { name: "TARGET", with: .Text(other.text().to_owned()) }])
     // A name of which only a part is known makes the whole one that.
     let .Known(text) = filled else { return filled }
-    let unsure: Option<value.Reason> = if actor is .Part { reason, .. } { .Some(reason.clone()) } else if target is .Part { reason, .. } { .Some(reason.clone()) } else { .None }
-    if unsure is .Some(reason) { .Part { value: text.clone(), reason, bound: .Partial } } else { filled }
+    filled
 }
 /// What a goal is after, in words, with the first reason why one of them is not known.
 priv fn aims_text(tables: facts.kit.Tables, desk: facts.shared.Desk, spelled: str, hour: i32) -> value.Value<value.Text> needs { facts.kit.Content } {
@@ -284,7 +283,7 @@ priv fn aims_text(tables: facts.kit.Tables, desk: facts.shared.Desk, spelled: st
     }
     let text = std.text.join(shown, " \u{b7} ")
     let .Ok(own) = try value.Text.of(text) else { return value.not_recorded(why ?? value.Reason.of(GOAL_NOT_RECORDED)) }
-    if why is .Some(reason) { .Part { value: own, reason, bound: .Partial } } else { .Known(own) }
+    .Known(own)
 }
 /// `GER#1/goal/0`, `GER#1/justify/0`.
 pub fn war_goals_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {

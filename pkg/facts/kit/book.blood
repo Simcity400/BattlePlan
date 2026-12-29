@@ -67,7 +67,6 @@ priv fn reason_mark(reason: value.Reason, kind: u64) -> u64 { text_mark(reason.t
 priv fn value_mark(own: value.Value<value.Text>) -> u64 {
     match own {
         .Known(text) => text_mark(text.text(), 2)
-        .Part { value: text, reason, bound } => std.hash.wymix(text_mark(text.text(), 3), reason_mark(reason, if bound == .Partial { 4 } else { 5 }))
         .Absent { gap, reason } => reason_mark(reason, match gap { .Pending => 8, .NotRecorded => 9, .NotApplicable => 10 })
     }
 }

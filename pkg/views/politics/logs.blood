@@ -243,7 +243,7 @@ priv fn spent_words(answer: facts.kit.Answer, row: u64) -> value.Value<value.Tex
     if shown.is_empty() { return if lacks.is_empty() { value.not_applicable(none ?? value.Reason.of(facts.politics.NOT_AN_OCCURRENCE)) } else { value.not_recorded(value.Reason.of(std.text.join(lacks, "; "))) } }
     let text = own_words(std.text.join(shown, ", "))
     if lacks.is_empty() { return text }
-    if text is .Known(own) { .Part { value: own.clone(), reason: value.Reason.of(std.text.join(lacks, "; ")), bound: .Partial } } else { text }
+    text
 }
 priv fn amount_words(amount: value.number.Fixed) -> Option<str> {
     let shown: Option<str> = try value.format.format_shown(amount, .Amount)
@@ -335,7 +335,7 @@ fn stand_words(stand: ChoiceStand, option: value.Value<value.Text>) -> value.Val
 /// "B · We shall see", and the letter alone where the words of the option are not known.
 fn lettered(letter: value.Value<value.Text>, option: value.Value<value.Text>) -> value.Value<value.Text> {
     let .Known(own) = letter else { return option.clone() }
-    if option is .Absent { gap: .NotRecorded, reason } { return .Part { value: own.clone(), reason: reason.clone(), bound: .Partial } }
+    if option is .Absent { gap: .NotRecorded, reason } { return .Known(own.clone()) }
     if option.measured() is .Some(words) { value.relabelled(option, "${own.text()} · ${words.text()}") } else { option.clone() }
 }
 /// "12 Mar 1938 · in 4 days"

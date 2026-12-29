@@ -183,3 +183,49 @@ test "a country's turn asks the game for no more than its hubs and trains, wheth
         assert turns >= 6
     }
 }
+
+test "a refused staggered hour of SupplyNodes tells every hub whole on the next hour and goes on by part" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        let supply = Supply.new()
+        let stretch = collector.sorties.since(0)
+        let table: Map<uint.U128, record.tables.domains.land.SupplyNodeRow> = Map.new()
+        let first = collector.sorties.hour_of(30)
+        provide { engine.memory.Memory.Recorded(supplied_world(1).image()) } { supply.read(first) }
+        let told = supply.tell(first, stretch)
+        assert told.nodes is .Whole(rows) && rows.len() == 2 * HUBS && collector.sorties.take_in(told.nodes, mut table)
+        supply.settled()
+        let hour = first.hour + 1
+        let refused_at: i32 = 0
+        while hour < first.hour + 30 {
+            let at = collector.sorties.hour_of(hour)
+            provide { engine.memory.Memory.Recorded(supplied_world(2).image()) } { supply.read(at) }
+            let step = supply.tell(at, stretch)
+            assert collector.sorties.take_in(step.nodes, mut table)
+            supply.settled()
+            if !supply.selection().is_whole && !supply.selection().read_owners().is_empty() {
+                assert step.nodes is .Changed { .. }
+                refused_at = hour
+                break
+            }
+            hour += 1
+        }
+        assert refused_at != 0
+        stretch.refuse(.SupplyNodes, refused_at)
+        supply.refused()
+        let next = collector.sorties.hour_of(refused_at + 1)
+        let plain = Supply.new()
+        provide { engine.memory.Memory.Recorded(supplied_world(3).image()) } {
+            supply.read(next)
+            plain.read(next)
+        }
+        let recovered = supply.tell(next, stretch)
+        let whole = plain.tell(next, collector.sorties.since(0))
+        assert supply.selection().is_whole && recovered.nodes is .Whole(rows) && rows.len() == 2 * HUBS
+        assert collector.sorties.take_in(recovered.nodes, mut table) && collector.sorties.has_all(table, collector.sorties.rows_of(whole.nodes))
+        supply.settled()
+        let again = collector.sorties.hour_of(refused_at + 2)
+        provide { engine.memory.Memory.Recorded(supplied_world(4).image()) } { supply.read(again) }
+        let after = supply.tell(again, stretch)
+        assert !supply.selection().is_whole && collector.sorties.take_in(after.nodes, mut table)
+    }
+}

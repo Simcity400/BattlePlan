@@ -1,4 +1,4 @@
-/// Sums, differences and shares of recorded figures, which carry on what was missing in their parts.
+/// Sums, differences and shares of recorded figures.
 namespace value
 
 /// What can be compared with nothing.
@@ -9,7 +9,6 @@ impl Figure for value.number.Ratio { fn sign(x: value.number.Ratio) -> i32 { x.s
 pub fn Value.kind<T: Figure>(value: Value<T>) -> Kind {
     match value {
         .Known(known) => if Figure.sign(known) == 0 { .Zero } else { .Known }
-        .Part { bound, .. } => match bound { .Partial => .Partial, .AtLeast => .AtLeast }
         .Absent { gap, .. } => match gap { .Pending => .Pending, .NotRecorded => .NotRecorded, .NotApplicable => .NotApplicable }
     }
 }
@@ -21,49 +20,29 @@ pub fn Value.is_below_zero<T: Figure>(value: Value<T>) -> bool { value.sign() ==
 priv fn Value.sign<T: Figure>(value: Value<T>) -> Option<i32> {
     match value {
         .Known(x) => .Some(Figure.sign(x))
-        .Part { value: x, .. } => .Some(Figure.sign(x))
         .Absent { .. } => .None
     }
 }
 
-/// What was missing among the parts of a figure. Of each kind the first reason stays.
+/// A pending input makes the result wait. Otherwise only the recorded figures contribute.
 @derive(Eq)
-priv struct Gaps { pending: Option<Reason> = .None, missing: Option<Reason> = .None, partial: Option<Reason> = .None, at_least: Option<Reason> = .None, absent: Option<(Gap, Reason)> = .None }
+priv struct Gaps { absent: Option<(Gap, Reason)> = .None }
 priv fn Gaps.note<T>(mut gaps: Gaps, value: Value<T>) {
-    match value {
-        .Known(_) => {}
-        .Part { reason, bound, .. } => match bound {
-            .Partial => keep_first(mut gaps.partial, reason)
-            .AtLeast => keep_first(mut gaps.at_least, reason)
-        }
-        .Absent { gap, reason } => {
-            if gap is .Pending { keep_first(mut gaps.pending, reason) }
-            if gap is .NotRecorded { keep_first(mut gaps.missing, reason) }
-            let earlier = if gaps.absent is .Some(held) { gap < held.0 } else { true }
-            if earlier { gaps.absent = .Some((gap, reason.clone())) }
-        }
-    }
+    let .Absent { gap, reason } = value else { return }
+    if gaps.absent is .Some(held) && held.0 <= gap { return }
+    gaps.absent = .Some((gap, reason.clone()))
 }
-priv fn keep_first(mut slot: Option<Reason>, reason: Reason) { if slot is .None { slot = .Some(reason.clone()) } }
-/// The figure made of those parts; `.None` stands for no part with a figure.
 priv fn Gaps.finish<T: std.Copy>(gaps: Gaps, figure: Option<T>) -> Option<Value<T>> {
-    if gaps.pending is .Some(reason) { return .Some(pending(reason)) }
-    let .Some(x) = figure.clone() else {
-        let .Some(absent) = gaps.absent else { return .None }
-        return .Some(.Absent { gap: absent.0, reason: absent.1.clone() })
+    if gaps.absent is .Some((gap, reason)) && (gap == .Pending || figure.is_none()) {
+        return .Some(.Absent { gap, reason: reason.clone() })
     }
-    if gaps.missing is .Some(reason) { return .Some(part(x, reason, .Partial)) }
-    if gaps.partial is .Some(reason) { return .Some(part(x, reason, .Partial)) }
-    if gaps.at_least is .Some(reason) { return .Some(part(x, reason, .AtLeast)) }
-    .Some(.Known(x))
+    if figure is .Some(x) { .Some(.Known(x.clone())) } else { .None }
 }
 
-/// Adds up figures one by one. A part that is missing makes the sum incomplete, one that is still being read makes all of it
-/// wait.
 @derive(Eq)
 pub struct Sum { priv gaps: Gaps = Gaps {}, priv total: Option<value.number.Fixed> = .None }
 pub fn Sum.add(mut sum: Sum, part: Value<value.number.Fixed>) fails { std.Overflow } {
-    if sum.gaps.pending is .Some(_) { return }
+    if sum.gaps.absent is .Some((.Pending, _)) { return }
     sum.gaps.note(part)
     let .Some(more) = part.measured() else { return }
     let before = sum.total ?? value.number.Fixed.ZERO
@@ -98,18 +77,10 @@ priv fn missing_of<A, B, T>(a: Value<A>, b: Value<B>) -> Option<Value<T>> {
     }
     if b is .Absent { gap, reason } { .Some(.Absent { gap, reason: reason.clone() }) } else { .None }
 }
-/// A figure made of two others, as incomplete as they are. `stays_least`: more of the first makes more of the whole.
-priv fn joined<A, B, T: std.Copy>(figure: T, a: Value<A>, b: Value<B>, stays_least: bool) -> Value<T> {
-    if a is .Part { reason, bound, .. } {
-        let least = bound is .AtLeast && stays_least && !(b is .Part { .. })
-        return part(figure, reason, if least { .AtLeast } else { .Partial })
-    }
-    if b is .Part { reason, .. } { part(figure, reason, .Partial) } else { .Known(figure.clone()) }
-}
 pub fn difference(a: Value<value.number.Fixed>, b: Value<value.number.Fixed>) -> Value<value.number.Fixed> fails { std.Overflow } {
     if missing_of<value.number.Fixed, value.number.Fixed, value.number.Fixed>(a, b) is .Some(missing) { return missing }
     let (x, y) = (figure_of(a), figure_of(b))
-    joined(x.checked_sub(y)?, a, b, true)
+    .Known(x.checked_sub(y)?)
 }
 /// `part` of `whole`.
 pub fn share(part: Value<value.number.Fixed>, whole: Value<value.number.Fixed>) -> Value<value.number.Ratio> fails { std.Overflow } { divided(part, whole, "The total is zero.")? }
@@ -118,9 +89,9 @@ priv fn divided(a: Value<value.number.Fixed>, b: Value<value.number.Fixed>, by_n
     if missing_of<value.number.Fixed, value.number.Fixed, value.number.Ratio>(a, b) is .Some(missing) { return missing }
     let below = figure_of(b)
     let .Some(quotient) = value.number.Ratio.of(figure_of(a), below)? else {
-        return if b is .Part { reason, .. } { not_recorded(reason) } else { not_applicable(Reason.of(by_nothing)) }
+        return not_applicable(Reason.of(by_nothing))
     }
-    joined(quotient, a, b, !below.is_negative())
+    .Known(quotient)
 }
 /// Only for a value that is known not to be absent.
 priv fn figure_of(held: Value<value.number.Fixed>) -> value.number.Fixed { held.figure() ?? value.number.Fixed.ZERO }

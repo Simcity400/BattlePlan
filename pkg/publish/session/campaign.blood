@@ -188,19 +188,26 @@ priv fn captures_in(folder: str) -> Vec<u32> needs { publish.Outside } fails { p
 
 /// Once the recorder has retired the earlier segments, a power cut can leave no file at all naming
 /// the open capture. Finish it from the recording's cursor before going on to a later capture.
-priv fn Campaign.next_capture(campaign: Campaign, places: Places, is_over: bool) -> Option<u32> needs { publish.Outside } fails { publish.Failed } {
+priv fn Campaign.next_capture(mut campaign: Campaign, places: Places, is_over: bool) -> Option<u32> needs { publish.Outside } fails { publish.Failed } {
     let folder = places.campaign(campaign.name)
     let captures = captures_in(folder)?
     let next: Option<u32> = if captures.find_index({ capture => !campaign.done.contains(capture) }) is .Some(at) { .Some(captures[at]) } else { .None }
+    if campaign.gave_up && campaign.fault == .Recording { return next }
     // A retired capture can reappear after a power cut. Skipping it says nothing about the
     // latest cursor. Only finishing a capture we wrote ourselves proves that cursor is closed.
     if campaign.heard.written.count > 0 && campaign.done.contains(campaign.capture) { return next }
     if next == .Some(0) || (next.is_none() && !is_over) || !is_file(sys.files.join(folder, WRITING_FILE)) { return next }
     let .Some(path) = recording_for(campaign.own_place(), places.recordings, campaign.name)? else { return next }
-    let read = try records_of(path)
-    // Whoever set the journal apart was stopped before the session could say so.
-    if read.is_err() && next.is_none() && is_beyond_use(path) && has_kept(folder) { return next }
-    let records = read?
+    let records = read_history(path) catch { why => {
+        // A stop after setting the journal apart can leave a readable root but
+        // a broken link in the recorder's history. Keep the original diagnosis.
+        if next.is_some() || !why.is_damage() || !has_kept(folder) { fail failure(path, why.text()) }
+        let concern = publish.live.Concern.Closed { folder: folder.clone() }
+        campaign.tell_concern("${concern.text()} $path: ${why.text()}")
+        campaign.fault = .Recording
+        campaign.gave_up = true
+        return .None
+    } }
     if records.cursors.is_empty() { return next }
     let last = records.cursors[records.cursors.len() - 1]
     if last.finished || campaign.done.contains(last.capture) || last.source != source_of(places.session)? { return next }

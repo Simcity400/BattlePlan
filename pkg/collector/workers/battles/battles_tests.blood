@@ -133,3 +133,18 @@ test "an hour whose battles can't be read leaves no tree to the next one" {
     renew(mut battles.trees, [COUNTRY_2], true)
     assert battles.trees.kept == 0 && battles.trees.read == 1 && battles.trees.rows[0].nodes.is_none()
 }
+
+test "timed telling answers the same tables and clocks each of them" {
+    provide { std.sys.Clock.Live } {
+        let plain = two_divisions()
+        let timed = two_divisions()
+        let times = collector.timing.TableTimes.new()
+        let a = plain.tell(since(5), 5) { one => one.stats.division == 101 }
+        let b = timed.tell_timed(since(5), 5, mut times) { one => one.stats.division == 101 }
+        assert a.details == b.details && a.divisions == b.divisions && a.modifiers == b.modifiers && a.sides == b.sides && a.division_modifiers == b.division_modifiers && a.trees == b.trees
+        let taken = times.take()
+        for table in [record.tables.Table.LandCombatDetails, .LandCombatDivisions, .LandCombatModifiers, .LandCombatSides, .LandCombatDivisionModifiers, .ReserveModifierTrees] {
+            assert taken[std.arena.Ordinal.index<record.tables.Table>(table)] > 0
+        }
+    }
+}

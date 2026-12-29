@@ -255,22 +255,13 @@ priv fn read_conversion(tables: facts.kit.Tables, row: u32, mut texts: Vec<Vec<u
     }
 }
 
-/// Since when a line was counted, in all runs, and whether it was so from its creation or from the campaign's beginning.
-@derive(Copy, Eq)
-struct LineStart { line: u64, since: i32, is_whole: bool }
-/// What the runs before this one converted, by the hour in which each count began, line and place, and since when every line that they
-/// counted was counted, whatever it made.
-pub struct ConversionTotals { made: Vec<Conversion>, lines: Vec<LineStart>, texts: Vec<Vec<u8>>, uncounted: facts.kit.Uncounted }
-pub fn ConversionTotals.nothing() -> ConversionTotals { ConversionTotals { made: [], lines: [], texts: [], uncounted: facts.kit.Uncounted.nothing() } }
+pub struct ConversionTotals { made: Vec<Conversion>, texts: Vec<Vec<u8>> }
+pub fn ConversionTotals.nothing() -> ConversionTotals { ConversionTotals { made: [], texts: [] } }
 /// `found`: what was found in the run that is left.
 pub fn ConversionTotals.handed_on(before: ConversionTotals, tables: facts.kit.Tables, over: facts.kit.Handover, found: ConversionsFound) -> ConversionTotals needs { facts.kit.Content } {
     let texts = before.texts.clone()
     let made = before.runs_at(tables, found, over.at.hour, mut texts)
-    let start = facts.kit.campaign_start(tables)
-    let lines = before.starts_at(found.starts, over.at.hour, start)
-    let uncounted = before.uncounted.clone()
-    let _ = uncounted.taken_over(over, false)
-    ConversionTotals { made, lines, texts, uncounted }
+    ConversionTotals { made, texts }
 }
 /// Every conversion that was read by an hour, as it was read last.
 priv fn ConversionTotals.runs_at(before: ConversionTotals, tables: facts.kit.Tables, found: ConversionsFound, hour: i32, mut texts: Vec<Vec<u8>>) -> Vec<Conversion> {
@@ -298,36 +289,11 @@ priv fn ConversionTotals.runs_at(before: ConversionTotals, tables: facts.kit.Tab
     runs.for_each { _, run => all.push(run) }
     all
 }
-/// Every line that was counted by an hour of the run that is left, by its number. The earliest count of a line wins, and of the same hour the
-/// one that was read first.
-fn ConversionTotals.starts_at(before: ConversionTotals, starts: [FoundLineStart], hour: i32, start: Option<i32>) -> Vec<LineStart> {
-    let all: Vec<LineStart> = before.lines.clone()
-    for one in starts {
-        if one.hour > hour { break }
-        all.push(LineStart { line: one.line, since: one.since, is_whole: one.observed || (start is .Some(began) && one.since <= began) })
-    }
-    all.sort_by_key { one => (one.line, one.since) }
-    let lines: Vec<LineStart> = []
-    for one in all { if lines.is_empty() || lines[lines.len() - 1].line != one.line { lines.push(one) } }
-    lines
-}
-/// The first count of a line that anybody read, of all it did. The earliest one wins, and of the same hour the one read first.
-priv fn ConversionTotals.line_start(before: ConversionTotals, tables: facts.kit.Tables, found: ConversionsFound, hour: i32, run: Conversion, start: Option<i32>) -> LineStart {
-    let earliest = LineStart { line: run.line, since: std.i32.MAX, is_whole: false }
-    let at = before.lines.view_of().partition_point({ one => one.line < run.line })
-    if at < before.lines.len() && before.lines[at].line == run.line { earliest = before.lines[at] }
-    let own: Vec<(i32, bool)> = [(one.since, one.observed) for one in found.lines if one.line == run.line && one.hour <= hour]
-    let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
-    if output.complete() { for row in rows_of_line(output, run.line) { if output.small_number(OUTPUT_SINCE, row) is .Some(since) { own.push((since, (output.number(OUTPUT_OBSERVED, row) ?? 0) != 0)) } } }
-    for (since, observed) in own { if since < earliest.since { earliest = LineStart { line: run.line, since, is_whole: observed || (start is .Some(began) && since <= began) } } }
-    if earliest.since == std.i32.MAX { LineStart { line: run.line, since: run.first, is_whole: false } } else { earliest }
-}
-
 pub fn conversions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.COUNTRY_LINKS]) }
 
 /// What a line converted from one source, over all of its counts.
 @derive(Copy)
-priv struct ConversionSum { units: Option<game.number.Wide>, spent: Option<game.number.Wide>, is_exact: bool, since: i32, ended: bool, ended_at: Option<i32>, why: u32, some: Conversion }
+priv struct ConversionSum { units: Option<game.number.Wide>, spent: Option<game.number.Wide>, is_exact: bool, ended: bool, why: u32 }
 priv fn summed(total: Option<game.number.Wide>, own: Option<i64>) -> Option<game.number.Wide> {
     let (.Some(held), .Some(more)) = (total, own) else { return .None }
     .Some(held.wrapping_add(wide(more)))
@@ -351,13 +317,11 @@ pub fn conversions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record
         let now = current.get_cloned(run.line)
         if now is .None || (now is .Some(held) && run.latest > held.0) { current.insert(run.line, (run.latest, run.state, run.source)) }
         let key = ((slot, run.design), (run.line, run.state, run.source))
-        let sum = sums.get_cloned(key) ?? ConversionSum { units: .Some(game.number.Wide.ZERO), spent: .Some(game.number.Wide.ZERO), is_exact: true, since: run.first, ended: false, ended_at: .None, why: 0, some: run }
+        let sum = sums.get_cloned(key) ?? ConversionSum { units: .Some(game.number.Wide.ZERO), spent: .Some(game.number.Wide.ZERO), is_exact: true, ended: false, why: 0 }
         sum.units = summed(sum.units, run.units)
         sum.spent = summed(sum.spent, run.spent)
         sum.is_exact = sum.is_exact && run.is_exact
-        sum.since = std.num.min(sum.since, run.first)
         sum.ended = run.ended
-        sum.ended_at = run.ended_at
         if sum.why == 0 { sum.why = run.why }
         sums.insert(key, sum)
     }
@@ -368,7 +332,6 @@ pub fn conversions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record
     answer.population.unplaced = unplaced.len().to_u32()
     if !whys.is_empty() { answer.population.refused = .Some(value.Reason.of(std.text.join(whys, "; "))) }
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
-    let start = facts.kit.campaign_start(tables)
     let rows: Vec<(((u32, u64), (u64, u8, u64)), ConversionSum)> = []
     sums.for_each { key, sum => rows.push((key.clone(), sum.clone())) }
     for (key, sum) in rows {
@@ -376,13 +339,9 @@ pub fn conversions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record
         let (line, state, source) = key.1
         let own = conversion_row_key(slot, design, line, state, source)
         if !which.takes(.Some(slot), own) { continue }
-        let counted = before.line_start(tables, found, at.hour, Conversion { first: sum.since, ..sum.some }, start)
-        let bound: Option<str> = if counted.is_whole { before.uncounted.within(counted.since, if sum.ended { sum.ended_at ?? std.i32.MAX } else { std.i32.MAX }) } else { .Some(conversions_since(counted.since)) }
-        let said: u16 = if bound is .Some(why) { answer.say(.AtLeast, value.Reason.of(why)) } else { 0 }
         answer.keys.push(own)
-        // Nothing is nothing, whatever was not counted before: only an amount is said to be a lower bound.
-        if sum.spent is .Some(units) { answer.push_wide(CONVERTED_IC, units, if units == game.number.Wide.ZERO { 0 } else { said }) } else { answer.push(CONVERTED_IC, facts.kit.Figure.missing(SPENDING_NOT_RECORDED)) }
-        if sum.is_exact && sum.units is .Some(units) { answer.push_wide(CONVERTED_UNITS, units, if units == game.number.Wide.ZERO { 0 } else { said }) } else { answer.push(CONVERTED_UNITS, .None { remark: .NotRecorded, why: INEXACT_OUTPUT, label: true }) }
+        if sum.spent is .Some(units) { answer.push_wide(CONVERTED_IC, units, 0) } else { answer.push(CONVERTED_IC, facts.kit.Figure.missing(SPENDING_NOT_RECORDED)) }
+        if sum.is_exact && sum.units is .Some(units) { answer.push_wide(CONVERTED_UNITS, units, 0) } else { answer.push(CONVERTED_UNITS, .None { remark: .NotRecorded, why: INEXACT_OUTPUT, label: true }) }
         let is_current = current.get_cloned(line) is .Some(held) && held.1 == state && held.2 == source
         answer.push(CONVERTING_FACTORIES, if sum.ended { .None { remark: .NotApplicable, why: LINE_ENDED } } else if !is_current { .None { remark: .NotApplicable, why: EARLIER_SOURCE } } else { factories_on(tables, line) })
         answer.ids.push(.Number(slot.to_u64()))
@@ -408,9 +367,6 @@ priv fn factories_on(tables: facts.kit.Tables, line: u64) -> facts.kit.Figure {
     let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
     if lines.find(0, line) is .Some(row) { if lines.number(LINE_FACTORIES, row) is .Some(count) { return .Known(count) } }
     if lines.complete() { .None { remark: .NotApplicable, why: LINE_ENDED } } else { facts.kit.Figure.missing(lines.refusal().why) }
-}
-priv fn conversions_since(hour: i32) -> str {
-    if game.time.game_date(hour) is .Some(_) { "Counted since ${value.date.format_day(hour)}; earlier conversions were not recorded" } else { "Counted since hour $hour; earlier conversions were not recorded" }
 }
 /// The slot, and 96 bits into which design, line and source are stirred: all of them together need more than a key has.
 priv fn conversion_row_key(slot: u32, design: u64, line: u64, state: u8, source: u64) -> facts.kit.RowKey {

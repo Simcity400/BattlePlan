@@ -187,7 +187,7 @@ fn summary_words(medals: value.Value<value.number.Fixed>, killed: value.Value<va
     let why = std.text.join(missing, "; ")
     if parts.is_empty() { return no_words(why) }
     let .Some(text) = own_text(std.text.join(parts, " · ")) else { return no_words("Summary figures could not be formatted") }
-    if missing.is_empty() { .Known(text) } else { .Part { value: text, reason: value.Reason.of(why), bound: .Partial } }
+    .Known(text)
 }
 /// `words`: one of them, many, and their heading.
 priv fn count_words(figure: value.Value<value.number.Fixed>, words: (str, str, str), mut parts: Vec<str>, mut missing: Vec<str>) {

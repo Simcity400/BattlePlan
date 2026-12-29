@@ -140,6 +140,12 @@ fn Piece.show(mut piece: Piece, kit: Kit, all: Lent, scrolls: [ScrollStep], inpu
         }
     }
     if input is .Some(_) { piece.hear(kit, mut heard) }
+    if piece.is_fresh && piece.has_strayed() {
+        piece.fill(kit, all, mut walk)
+        if piece.is_failed { return .None }
+        // The rows have other numbers now, and nobody presses one in the picture in which its grid goes by half a screen.
+        pointing.clear()
+    }
     let is_changed = piece.seat_rows(kit, all, input, pointing, mut walk, mut heard)
     piece.is_laid = true
     .Some(is_changed || !was_laid)

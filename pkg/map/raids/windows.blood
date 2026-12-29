@@ -95,26 +95,8 @@ pub fn RaidCanvas.begin(mut canvas: RaidCanvas) {
     if !canvas.notes.is_empty() { canvas.notes = std.BTreeMap.new() }
 }
 
-/// The topmost part of a window of raids under the pointer, also when the camera has moved since it was laid out (`Batch.hit`). A search
-/// through the hits, 5 ns each: only when the pointer moved.
-pub fn RaidCanvas.raid_at(canvas: RaidCanvas, batch: map.gui.sprites.Batch, point: [f32; 2]) -> Option<RaidHit> {
-    let best: Option<Topmost> = .None
-    for at in 0..canvas.raids.len() {
-        let hit = canvas.raids[at]
-        if batch.hit(.Raids, hit.layer, point) is .Some((seen, rank)) && hit.contains(seen) { best = above(best, Topmost { at, rank, layer: hit.layer }) }
-    }
-    if best is .Some(top) { .Some(canvas.raids[top.at]) } else { .None }
-}
-/// The same for the entries of the icons of intelligence. `art` tells which texels of a picture can be hit.
-pub fn RaidCanvas.intel_at(canvas: RaidCanvas, batch: map.gui.sprites.Batch, art: map.gui.sprites.WindowArt, point: [f32; 2]) -> Option<IntelHit> {
-    let best: Option<Topmost> = .None
-    for at in 0..canvas.intel.len() {
-        let hit = canvas.intel[at]
-        if batch.hit(.Intel, hit.layer, point) is .Some((seen, rank)) && canvas.is_in_shapes(hit, art, seen) { best = above(best, Topmost { at, rank, layer: hit.layer }) }
-    }
-    if best is .Some(top) { .Some(canvas.intel[top.at]) } else { .None }
-}
-fn RaidCanvas.is_in_shapes<P: map.gui.files.Pictures>(canvas: RaidCanvas, hit: IntelHit, art: P, point: [f32; 2]) -> bool {
+/// As for other icons, give the point in the window's own coordinates. Art decides which texels answer.
+pub fn RaidCanvas.is_in_shapes<P: map.gui.files.Pictures>(canvas: RaidCanvas, hit: IntelHit, art: P, point: [f32; 2]) -> bool {
     for at in hit.shapes.from.to_u64()..hit.shapes.to.to_u64() { if canvas.shapes[at].contains(art, point) { return true } }
     false
 }
@@ -130,11 +112,4 @@ pub fn RaidCanvas.bounds_of(canvas: RaidCanvas, hit: IntelHit) -> [f32; 4] {
         } else { rect })
     }
     out ?? [0.0f32, 0.0f32, 0.0f32, 0.0f32]
-}
-
-/// The hit that lies above all others so far: that of the nearer icon, then of the higher layer, and of equal ones the later.
-@derive(Copy, Eq)
-struct Topmost { at: u64, rank: u32, layer: u64 }
-fn above(best: Option<Topmost>, own: Topmost) -> Option<Topmost> {
-    if best is .Some(held) && (held.rank > own.rank || held.rank == own.rank && held.layer > own.layer) { best } else { .Some(own) }
 }

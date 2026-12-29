@@ -1,11 +1,12 @@
 namespace facts.intelligence
 
-const AGENCY_COLUMNS: [facts.kit.Field; 14] = [
+const AGENCY_COLUMNS: [facts.kit.Field; 15] = [
     AGENCY_CREATED, AGENCY_OWN_NAME, DEFENSE_RAW, ACTIVE_COUNT, MOST_COUNT, WORK_PROGRESS, WORK_TOKEN, WORK_BRANCH_TOKEN, WORK_LEVEL, WORK_STATUS, WORK_TIME, WORK_FACTORY_USE, WORK_FACTORIES, WORK_SHARED
+    facts.kit.INTELLIGENCE_AGENCIES.field("completed_operations")
 ]
 /// An agency that did 10 days of an upgrade that needs five factories, of which it has two.
 priv fn agency_cells(created: i64, name: str, status: i64) -> Vec<facts.kit.Made> {
-    [number(created), facts.kit.text(name), number(250_000), number(2), number(4), number(1_000_000), number(31), number(32), number(3), number(status), number(-10_000), number(500_000), number(2), number(0)]
+    [number(created), facts.kit.text(name), number(250_000), number(2), number(4), number(1_000_000), number(31), number(32), number(3), number(status), number(-10_000), number(500_000), number(2), number(0), if created == 1 { number(7) } else { .Unrecorded }]
 }
 priv fn agency_tables(stand: facts.kit.Stand) -> facts.kit.Tables {
     let own = facts.kit.made_table(AGENCY_COLUMNS, stand, [(facts.kit.key(0, 7), agency_cells(1, "Abwehr", IDENTIFIED)), (facts.kit.key(0, 9), agency_cells(0, "", 1)), (facts.kit.key(0, 77), agency_cells(1, "Nobody's", 1))])
@@ -20,6 +21,7 @@ test "an agency shows its levels, its work and the days that are left" {
         let answer = agencies(tables, desk, at(50))
         assert answer.keys == [facts.kit.RowKey { high: 1, low: 0 }, facts.kit.RowKey { high: 3, low: 0 }] && answer.population.unplaced == 1
         assert is_created(answer, 0) && !is_created(answer, 1)
+        assert said(answer, AGENCY_OPERATIONS, 0) == "7" && answer.figure(AGENCY_OPERATIONS, 1) is .Absent { .. }
         // 60 days, a tenth shorter; two of five factories do two fifths of a day's work, so the 44 days that are left take 110.
         assert [said(answer, column, 0) for column in AGENCY_LEVELS..=AGENCY_WORK_LEFT] == ["3", "2", "4", "2.5", "3", "10", "54", "110"]
         // A list with a hole says nothing of the levels, and an agency that is not there does no work.

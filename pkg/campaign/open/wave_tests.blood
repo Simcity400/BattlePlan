@@ -6,8 +6,8 @@ test "datasets that share a finding, a look at a load or their tables are told t
     let groups = in_groups([.PeaceLog, lost, .Factories, .MenLostMonths, .LandBattlesLog], true)
     assert groups == [[facts.all.Dataset.PeaceLog].to_vec(), [lost, .MenLostMonths].to_vec(), [facts.all.Dataset.Factories].to_vec(), [facts.all.Dataset.LandBattlesLog].to_vec()].to_vec()
     // The third goes by a finding of each of the two before it.
-    let (losses, sinkings, both): (facts.all.Dataset, facts.all.Dataset, facts.all.Dataset) = (.Naval(.Losses { period: .Running }), .Naval(.SinkingsLog), .Naval(.SunkClasses { side: .Lost, period: .Running }))
-    assert losses.findings() == [.NavalCounts] && sinkings.findings() == [.NavalSinkings] && both.findings() == [.NavalCounts, .NavalSinkings]
+    let (losses, sinkings, both): (facts.all.Dataset, facts.all.Dataset, facts.all.Dataset) = (.EquipmentLost { source: .Destruction }, .Naval(.SinkingsLog), .Naval(.SunkClasses { side: .Lost, period: .Running }))
+    assert losses.findings() == [.ShipsLost, .NavalCounts] && sinkings.findings() == [.NavalSinkings] && both.findings() == [.NavalCounts, .NavalSinkings]
     assert in_groups([losses, sinkings], false).len() == 2 && in_groups([losses, sinkings, both], false).len() == 1
     // What a load says only matters where there is one.
     assert in_groups([.ProducedModels, .ProductionLines], true).len() == 1 && in_groups([.ProducedModels, .ProductionLines], false).len() == 2
@@ -72,7 +72,8 @@ test "every dataset that the recording can tell comes by a job of its own, over 
         let missing = own.missing()
         assert missing.next_here(own.recording, never)? is .Looked
         let jobs = missing.to_fly(own.recording)
-        assert told_by_jobs(jobs) == [[lost].to_vec(), [facts.all.Dataset.PeaceLog].to_vec(), [facts.all.Dataset.ProductionLines].to_vec()].to_vec()
+        let told = told_by_jobs(jobs)
+        assert told.len() == 3 && told.contains([lost].to_vec()) && told.contains([facts.all.Dataset.PeaceLog].to_vec()) && told.contains([facts.all.Dataset.ProductionLines].to_vec())
         assert !jobs.any({ job => job.told().contains("a sweep of men-lost") || job.told().contains("a sweep of peace-deals") })
         // They are given out once, and whoever gives them out has nothing to do for them himself.
         assert missing.to_fly(own.recording).is_empty() && missing.next_here(own.recording, never)? is .Nothing
@@ -128,6 +129,7 @@ test "a finding that the recording names and can't give is swept, and nothing is
         assert told_by_jobs(more).is_empty() && [job.told() for job in more if job.told().starts_with("a sweep of men-lost")].len() == 1
         assert [job.told() for job in more if job.told() == "findings out of the recording: men-lost"].len() == 1
         for job in more { missing.take_landed(job.fly(own.recording, never))? }
+        for job in missing.to_fly(own.recording) { missing.take_landed(job.fly(own.recording, never))? }
         while missing.next_here(own.recording, never)? is .Made(made) { assert own.take(made.clone()) }
         assert own.readiness(lost) is .Ready
     }
@@ -182,5 +184,198 @@ test "widgets with hours of their own are told in one turn, in whatever order th
         assert own.turn_in_time(line, PageHour { hour: 1_445 }, begun, mut board) == .Answered
         while board.is_behind() { let _ = own.turn_in_time(line, PageHour { hour: 1_445 }, begun, mut board) }
         assert board.waiting().is_empty() && tells_alone(own, line, mut board, [(4, 1_440), (5, 1_390), (2, 1_424), (3, 1_445)])?
+    }
+}
+/// Whether what the board says of a question is what a campaign on a file of its own says when that hour is asked alone.
+priv fn tells_as(whole: Campaign, line: u64, board: Board, key: u64, hour: i32) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused, NoAnswer } {
+    let .Some(places) = board.place(key) else { return false }
+    let (given, alone): (view facts.all.Given, facts.all.Answers) = (board.given.of[places.rows[0]], facts.all.Answers.nothing())
+    whole.answers(line, hour, facts.all.Questions { rows: [facts.all.Question { dataset: given.dataset, which: given.which.clone() }] }, mut alone)?
+    given.answer.at.hour == hour && !given.answer.keys.is_empty() && given.answer.missing is .None && same_rows(given.answer, alone.of[0].answer)
+}
+/// Nothing can be read of the file any more, by those who have it open either: a file that is written anew under its name would leave them the old one.
+priv fn wipe(path: str) needs { std.sys.Fs } {
+    let length: u64 = if (try std.sys.Fs.read(path)) is .Ok(bytes) { bytes.len() } else { 0 }
+    let is_over = false
+    if (try std.sys.Fs.open(path, .ReadWrite)) is .Ok(file) {
+        is_over = (try std.sys.Fs.write_at(file, 0, Vec.zeroed_u8(length))) is .Ok(_)
+        let _ = try std.sys.Fs.close(file)
+    }
+    assert length > 0 && is_over
+}
+/// Whether somebody who holds nothing yet is told nothing of the hour.
+priv fn is_lost(own: Campaign, line: u64, hour: i32) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let alone = facts.all.Answers.nothing()
+    let told = try own.answers(line, hour, facts.all.Questions { rows: [facts.all.Question { dataset: .Countries, which: .All }] }, mut alone)
+    told is .Err(_) || alone.of[0].answer.keys.is_empty()
+}
+/// Asked of the holder of one slot alone.
+priv fn of_one(move ask: WidgetAsk, slot: u32) -> WidgetAsk {
+    let own = ask
+    own.questions.rows[0].which = facts.kit.Which.countries([slot])
+    own
+}
+test "a jump of the page reads only what says something else there, and nothing for a widget that can't be told yet" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        for path in ["held", "bare"] { write_losses(path)? }
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let own = waved_from("held", mut unpacker)?
+        defer own.close()
+        let whole = waved_from("bare", mut unpacker)?
+        defer whole.close()
+        let line = own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        own.show_line(line)
+        own.want([.Countries], [])
+        own.prepare([.Countries])?
+        whole.prepare([.Countries])?
+        let (board, begun) = (Board.nothing(), std.time.Timer.start())
+        board.lines_beside()
+        board.ask([asks_holders(1, .Follow)])
+        assert own.turn_in_time(line, PageHour { hour: 1_385 }, begun, mut board) == .Answered
+        while board.is_behind() { let _ = own.turn_in_time(line, PageHour { hour: 1_385 }, begun, mut board) }
+        let there = board.given.tables_held()
+        // Who holds which tag says the same in all hours of the run, so the page goes on without the file. Both questions are new ones, which no answer of before tells.
+        wipe("held")
+        assert is_lost(own, line, 1_410)
+        board.ask([of_one(asks_holders(1, .Follow), 5), of_one(asks_holders(2, .Follow), 6), asks_lost(3, .Follow)])
+        assert own.turn_in_time(line, PageHour { hour: 1_410 }, begun, mut board) == .Answered
+        while board.is_behind() { let _ = own.turn_in_time(line, PageHour { hour: 1_410 }, begun, mut board) }
+        assert board.waiting() == [3u64]
+        assert tells_as(whole, line, board, 1, 1_410)? && tells_as(whole, line, board, 2, 1_410)?
+        assert board.given.tables_held() == there
+    }
+}
+test "the tables of an hour are found again wherever it stood among the hours of the page" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        for path in ["held", "bare"] { write_losses(path)? }
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let own = waved_from("held", mut unpacker)?
+        defer own.close()
+        let whole = waved_from("bare", mut unpacker)?
+        defer whole.close()
+        let line = own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        let page: Vec<facts.all.Dataset> = [.Countries, .MenLostMonthTotals { split: .Source }]
+        own.show_line(line)
+        own.want(page, [])
+        own.prepare(page)?
+        whole.prepare(page)?
+        let (board, begun, now) = (Board.nothing(), std.time.Timer.start(), PageHour { hour: 1_445 })
+        board.lines_beside()
+        board.ask([asks_lost(1, .Pin(1_385)), asks_holders(2, .Pin(1_400))])
+        assert own.turn_in_time(line, now, begun, mut board) == .Answered
+        while board.is_behind() { let _ = own.turn_in_time(line, now, begun, mut board) }
+        wipe("held")
+        // What was lost is another number in every hour, and that of the first one stands there still.
+        board.ask([asks_holders(3, .Pin(1_412)), of_one(asks_lost(4, .Pin(1_385)), 5)])
+        assert own.turn_in_time(line, now, begun, mut board) == .Answered
+        while board.is_behind() { let _ = own.turn_in_time(line, now, begun, mut board) }
+        assert board.waiting().is_empty() && tells_as(whole, line, board, 3, 1_412)?
+        assert tells_as(whole, line, board, 4, 1_385)?
+    }
+}
+test "a dataset that hands on what was found reads no table at a load, and what costs nothing goes before what has to be read" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        write_held([.MenLost])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let own = waved_from("held", mut unpacker)?
+        defer own.close()
+        own.show_line(own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9)
+        own.want([.MenLostMonths, .Countries, .Score], [])
+        let _ = own.want_newest([])
+        let missing = own.missing()
+        assert missing.next_here(own.recording, record.write.Stop.new())? is .Looked
+        assert told_by_jobs(missing.to_fly(own.recording)) == [[facts.all.Dataset.Countries, .Score].to_vec(), [facts.all.Dataset.MenLostMonths].to_vec()].to_vec()
+        own.prepare([.MenLostMonths])?
+        wipe("held")
+        let entries = Entries.nothing()
+        let ground = Ground { on: own.recording, kept: own.kept, lines: own.lines, found: own.found }
+        assert ground.enter([.MenLostMonths], record.write.Stop.new(), mut entries)?.is_empty() && !entries.of.any({ entry => entry.lost })
+        // What counts in tables can't be told without them.
+        let without: Vec<str> = [dataset.descriptor().name.clone() for dataset in facts.all.every_dataset() if !dataset.hands_on_tables() && !dataset.counted_in().is_empty()]
+        assert without.is_empty()
+    }
+}
+test "datasets sharing a deduplicated entry survive change_to and forgetting one of them" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        write_held([.MenLost])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let mil: facts.all.Dataset = .ProductionSpending { scope: .Military, refits: false }
+        let nav: facts.all.Dataset = .ProductionSpending { scope: .Dockyards, refits: false }
+        let own = waved_from("held", mut unpacker)?
+        defer own.close()
+        own.want([mil, nav], [])
+        own.prepare([mil, nav])?
+        let line = own.lines[0].id
+        assert own.entry(line, 0, mil) == own.entry(line, 0, nav)
+        // Moving to a fresh Campaign with the same history keeps the shared entry alive for both scopes.
+        let next = waved_from("held", mut unpacker)?
+        let old = own.change_to(move next)
+        defer old.close()
+        let (.Some(p_mil), .Some(p_nav)) = (own.entry(line, 0, mil), own.entry(line, 0, nav)) else { assert false; return }
+        assert p_mil == p_nav && !own.entries[p_mil].lost && own.entries[p_mil].brought is .ProductionSpent(_)
+        // Forgetting one scope leaves the shared entry intact for the other.
+        own.forget([mil])
+        assert !own.is_made(mil) && own.is_made(nav)
+        assert !own.entries[p_nav].lost && own.entries[p_nav].brought is .ProductionSpent(_)
+        own.forget([nav])
+        assert own.entries[p_nav].lost && own.entries[p_nav].brought is .Nothing
+    }
+}
+test "every dataset's handed_on_reads names valid columns covering counted_in, and politics.focus joins across a load" {
+    let all = facts.all.every_dataset()
+    for dataset in all {
+        let fields = dataset.handed_on_reads()
+        for table in dataset.counted_in() { assert fields.any({ field => field.table == table.id }) }
+    }
+    assert !wishes_at_joins(all, true).is_empty()
+    let _ = Leaving.nothing(all)
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        write_held([.Focuses])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let own = waved_from("held", mut unpacker)?
+        defer own.close()
+        let line = own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        let focus: facts.all.Dataset = .Politics(.Focus)
+        let wishes = wishes_at_joins([focus, .ProductionLines], false)
+        assert !wishes.is_empty()
+        own.show_line(line)
+        own.want([focus], [])
+        own.prepare([focus])?
+        assert own.is_ready(focus) && own.entry(own.lines[line].id, 1, focus) is .Some(_)
+    }
+}
+test "per-table HoursShelf reads only asked tables and Ground.enter shares WarParticipants with WarLabels" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        write_held([.WarOverview])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let own = waved_from("held", mut unpacker)?
+        defer own.close()
+        let line = own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        let page: Vec<facts.all.Dataset> = [.WarParticipants, .WarLabels, .Scoreboard, .ProducedModels]
+        own.show_line(line)
+        own.want(page, [])
+        own.prepare(page)?
+        let id = own.lines[line].id
+        assert own.entry(id, 0, .WarParticipants) == own.entry(id, 0, .WarLabels)
+        assert own.entry(id, 1, .WarParticipants) == own.entry(id, 1, .WarLabels)
+        // Per-table HoursShelf caches each table independently instead of pulling all wave tables together.
+        let hours = record.hour.HoursShelf.new()
+        defer hours.close()
+        let at = record.file.RunHour { run: own.recording.runs[0].directory.run, hour: own.recording.runs[0].directory.first }
+        let wishes = wishes_at_joins([.Scoreboard, .ProducedModels], false)
+        assert wishes.len() > 1
+        let ground = Ground { on: own.recording, kept: own.kept, lines: own.lines, found: own.found, hours: .Some(hours), together: wishes }
+        let score_wanted = facts.kit.wanted(facts.all.Dataset.Scoreboard.handed_on_reads())
+        let _ = ground.tables_at(score_wanted, at)?
+        assert hours.held() == score_wanted.len()
+        let model_wanted = facts.kit.wanted(facts.all.Dataset.ProducedModels.handed_on_reads())
+        let merged = ground.tables_at(model_wanted, at)?
+        assert merged.hour == at.hour && hours.held() >= model_wanted.len()
     }
 }

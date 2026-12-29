@@ -255,7 +255,7 @@ test "point 108a: incomplete DivisionKills at load keeps active divisions last w
     let desk1011 = facts.shared.Desk.of(tables1011, SEEN_DESK, at1011)
     provide { facts.kit.Plain(.Ok(12)) } {
         let own = division_choices(tables1011, desk1011, at1011, [run_seen(0, run0), run_seen(1, run1)], run1, entry1, .All)
-        assert own.figure(SEEN_KILLS, 0) is .Part { value: men, bound: .AtLeast, .. } && men.trunc() == game.number.Wide.from_i64(5)
+        assert own.figure(SEEN_KILLS, 0) is .Known(men) && men.trunc() == game.number.Wide.from_i64(5)
     }
 }
 

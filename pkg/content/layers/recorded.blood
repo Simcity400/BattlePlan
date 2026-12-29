@@ -535,14 +535,7 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
             broken = broken || of_game
             continue
         }
-        let descriptor: Option<(str, [u8; 32])> = .None
-        if layers[index].descriptor is .Some(path) { seen.file(path) }
-        if layers[index].descriptor is .Some(path) && (try whole_file(path)) is .Ok(bytes) {
-            layers[index].descriptor_read = .Some(std.crypto.sha256(bytes))
-            layers[index].descriptor_digest = layers[index].descriptor_read
-            if layers[index].role == .Mod && (try portable_of(bytes)) is .Ok(digest) { layers[index].descriptor_digest = .Some(digest) }
-            descriptor = .Some((last_name(path), layers[index].descriptor_digest ?? [0u8; 32]))
-        }
+        let descriptor = layers[index].read_descriptor(mut seen)
         let digested = try digest_layer(mut layers[index], mut book, mut seen, stop)
         going_on(stop)?
         match digested {
@@ -567,6 +560,90 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
     if home is .Some(at) && !broken { check_hash(mut changed, "Game", "vanilla", game_hash(mut layers, at, builtin, own_descriptors), identity.vanilla_hash) } else { compared = false }
     compared
 }
+priv fn Layer.read_descriptor(mut layer: Layer, mut seen: Seen) -> Option<(str, [u8; 32])> needs { content.Reading } {
+    let .Some(path) = layer.descriptor else { return .None }
+    seen.file(path)
+    let .Ok(bytes) = try whole_file(path) else { return .None }
+    let read = std.crypto.sha256(bytes)
+    layer.descriptor_read = .Some(read)
+    let digest = if layer.role == .Mod { (try portable_of(bytes)).ok() ?? read } else { read }
+    layer.descriptor_digest = .Some(digest)
+    .Some((last_name(path), digest))
+}
+
+/// The warning for a changed installation is independent of rebuilding the names and the map.
+/// Only the full comparison can vouch for the definitions. A single watch can update just its own mod.
+pub struct ModCheck {
+    pub id: str
+    priv path: str
+    priv recorded: [u8; 32]
+    priv installed: Result<[u8; 32], str>
+}
+
+priv fn Layer.check_mod(layer: Layer, stop: Stop) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+    let fresh = new_layer(.Mod, layer.id.clone(), layer.source.clone())
+    fresh.descriptor = layer.descriptor.clone()
+    let seen = Seen.new()
+    let shelf = Shelf {}
+    inventory_layer(mut fresh, false, mut seen, mut shelf, .Some(stop))?
+    if fresh.read_descriptor(mut seen) is .None && fresh.descriptor is .Some(_) { fail content.Failure.invalid("the descriptor cannot be read") }
+    let memory = Memory.new()
+    let book = open_book("", "", mut memory)
+    digest_layer(mut fresh, mut book, mut seen, .Some(stop))?
+}
+
+pub fn Mount.check_mods(mount: Mount, folder: (str, bool), stop: Stop) -> Vec<ModCheck> needs { content.Reading } {
+    mount.check_matching(stop) { layer =>
+        let path = layer.path()
+        let source = if folder.1 { lies_below(path, folder.0) } else { folder_above(path) == folder.0 }
+        source || layer.descriptor is .Some(place) && folder_above(place) == folder.0
+    }
+}
+/// A write before the folder watch was armed can be seen only by the installation check.
+pub fn Mount.check_missed_mods(mount: Mount, told: Set<str>, stop: Stop) -> Vec<ModCheck> needs { content.Reading } {
+    let changed = mount.standing.held.with { mut held =>
+        let paths = held.stale.clone()
+        for path in held.doubted { paths.push(path.clone()) }
+        paths
+    }
+    if changed.is_empty() { return [] }
+    mount.check_matching(stop) { layer =>
+        !told.contains(layer.id) && layer.changed_under(changed)
+    }
+}
+priv fn Layer.changed_under(layer: Layer, paths: [str]) -> bool {
+    let source = layer.path()
+    paths.any({ path => lies_below(path, source) || layer.descriptor is .Some(file) && path == file })
+}
+priv fn Mount.check_matching(mount: Mount, stop: Stop, changed: (Layer) -> bool) -> Vec<ModCheck> needs { content.Reading } {
+    let checks: Vec<ModCheck> = []
+    let .Some(own) = mount.recording else { return checks }
+    for layer in mount.layers {
+        if layer.role != .Mod || layer.facts != .Installed || layer.art_unmounted is .Some(_) || !changed(layer) { continue }
+        let path = layer.path()
+        for one in own.identity.mods {
+            if !same_mod_id(one.id, layer.id) { continue }
+            let installed: Result<[u8; 32], str> = match (try layer.check_mod(stop)) {
+                .Ok(digest) => .Ok(digest)
+                .Err(failure) => if failure.cause == .Stopped { return [] } else { .Err(failure.why.clone()) }
+            }
+            checks.push(ModCheck { id: layer.id.clone(), path: path.clone(), recorded: one.hash, installed })
+        }
+    }
+    checks
+}
+
+pub fn Mount.hear_mod(mount: Mount, check: ModCheck) -> bool {
+    if !mount.layers.any({ layer => layer.role == .Mod && layer.id == check.id && layer.path() == check.path }) { return false }
+    let .Some(own) = mount.recording else { return false }
+    if !own.identity.mods.any({ one => same_mod_id(one.id, check.id) && one.hash == check.recorded }) { return false }
+    mount.standing.held.with { mut held =>
+        held.mods.retain({ prior => prior.id != check.id })
+        held.mods.push(check.clone())
+    }
+    true
+}
+
 priv fn below_name(folder: str, path: [u8]) -> Vec<u8> {
     let out = std.bytes.of_str("$folder/")
     for byte in path { out.push(byte) }

@@ -25,10 +25,18 @@ struct Timed { unit: u64, province: u32, steps: u32, timing: Timing }
 // Divisions
 
 fn Desk.terms(desk: Desk) -> record.derive.movement.HourTerms from { desk } fails { content.Refused } { (record.derive.movement.HourTerms.read(desk.frame(), desk.cards.modifier_names) catch { record.Invalid { why } => fail content.Refused { why } }) }
-/// When a division arrives: ours at the end of its way, another at the next province.
-fn Desk.division_remaining(desk: Desk, division: u64, ours: bool) -> i64 fails { content.Refused } {
+/// The counter searches from here to the last province for our unit, or to the next one for a visible foreign unit.
+/// CUnitCounterItem (141962000) calls ForwardCachedPathCost (140c53fa0). The game's previous hover cache is not recorded.
+fn counter_goal(path: [u32], ours: bool) -> u32 {
+    if path.is_empty() { 0 } else if ours { path[path.len() - 1] } else { path[0] }
+}
+fn Desk.division_remaining(desk: Desk, moves: Option<view map.reads.moves.Moves>, movement: record.tables.domains.land.DivisionMovementRow, ours: bool) -> i64 fails { content.Refused } {
+    let .Some(rules) = moves else { fail refused("fresh counter ETA movement content is unavailable") }
+    let goal = counter_goal(movement.path, ours)
+    if goal == 0 { fail refused("fresh division ETA ordinary route endpoint is unavailable") }
     let terms = desk.terms()?
-    told(try map.base.sight.arrival(terms, timing_of(desk.given.world)?, lent(desk.cards.units)?, division, ours))?
+    let preview = desk.division_preview(rules, terms, movement.division, goal, false)?
+    answered(preview.duration)?
 }
 /// The timing of each of some divisions. A division without a way costs nothing.
 fn Desk.division_timings(desk: Desk, divisions: [u64]) -> Vec<Timing> {
@@ -176,7 +184,7 @@ priv fn Desk.check_route_tables(desk: Desk) fails { content.Refused } { for tabl
 fn Desk.gun_remaining(desk: Desk, moves: map.reads.moves.Moves, handle: u64, ours: bool) -> i64 fails { content.Refused } {
     let gun = desk.gun(handle)?
     let path = gun.ordinary_path.view_of()
-    let goal = if path.is_empty() { 0u32 } else if ours { path[path.len() - 1] } else { path[0] }
+    let goal = counter_goal(path, ours)
     if goal == 0 { fail refused("fresh railway ETA ordinary route endpoint is unavailable") }
     let preview = desk.gun_preview(moves, handle, goal, false)?
     answered(preview.duration)?

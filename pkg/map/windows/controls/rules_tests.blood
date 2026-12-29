@@ -202,8 +202,14 @@ test "a click on a result sends the camera and closes the search" {
     assert box.is_open && box.is_typing() && box.is_reading() && box.wants(at, 3)
     box.take_index(move index)
     assert !box.wants(record.file.RunHour { hour: 19, ..at }, 3) && box.wants(record.file.RunHour { hour: 20, ..at }, 3) && box.wants(record.file.RunHour { run: 2, ..at }, 3) && box.wants(at, 4)
-    box.field.insert("ger", 1.0)
+    box.is_opening = false
+    assert box.is_reading()
     box.search()
+    assert !box.is_reading()
+    box.field.insert("ger", 1.0)
+    assert box.is_reading()
+    box.search()
+    assert !box.is_reading()
     assert box.results.len() == 2 && box.results[0].name == "Germany"
     box.press(.Result(5))
     assert box.is_open && !box.is_going()

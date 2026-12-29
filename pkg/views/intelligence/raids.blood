@@ -66,7 +66,7 @@ fn other_launched(launched: value.Value<value.number.Fixed>, succeeded: value.Va
     if launched.figure() is .Some(all) { if succeeded.figure() is .Some(some) {
         let rest = all.checked_sub(some) catch { std.Overflow {} => return value.not_recorded(value.Reason.of(UNSUBTRACTED)) }
         let left = if rest.is_negative() { value.number.Fixed.ZERO } else { rest }
-        return if why is .Some(reason) { value.part(left, reason, .Partial) } else { .Known(left) }
+        return .Known(left)
     } }
     value.not_recorded(if why is .Some(reason) { reason } else { value.Reason.of(UNSUBTRACTED) })
 }

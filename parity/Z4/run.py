@@ -770,7 +770,7 @@ def sites():
 def remembered(program):
     """The small reader of the first game runs, on the memory of real games that Z6 recorded, against today's recording of the
     same runs: Z4_TRACES names the folder with one folder for each run."""
-    from recordings import audit
+    from z4_recordings import audit
     runs = [(trace, made) for trace in sorted(Path(os.environ.get("Z4_TRACES") or WORK / "none").glob("*/*.trace")) for made in trace.parent.glob("rec_out/*.battleplan")]
     if not runs:
         print("NOT RUN the small reader on the memory of a real game: Z4_TRACES names no folder with traces")

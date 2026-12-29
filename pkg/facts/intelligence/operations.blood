@@ -236,10 +236,17 @@ pub struct OperationLog {
     words: Vec<str>
     /// How things stood when the run began.
     start: OpenOperations
+    /// How things stood at the end of the run while runs are being joined.
+    end: Option<(i32, OpenOperations)> = .None
+}
+/// Releases the cached end-of-run state once all runs of the log have been joined.
+pub fn OperationLog.drop_end(mut log: OperationLog) { log.end = .None }
+priv fn OpenOperations.memory(open: OpenOperations) -> u64 {
+    open.open.len() * std.mem.size_of<(u64, GoingOn)>() + open.told.len() * std.mem.size_of<record.file.Key>() + words_bytes(open.words)
 }
 pub fn OperationLog.memory(log: OperationLog) -> u64 {
-    let going = log.start.open.len() * std.mem.size_of<(u64, GoingOn)>() + log.start.told.len() * std.mem.size_of<record.file.Key>()
-    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + words_bytes(log.words) + going + words_bytes(log.start.words)
+    let end_bytes: u64 = if facts.all.lent(log.end) is .Some(end) { end.1.memory() } else { 0 }
+    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + words_bytes(log.words) + log.start.memory() + end_bytes
 }
 /// The bytes of the words of a log.
 fn words_bytes(words: Vec<str>) -> u64 {
@@ -277,11 +284,12 @@ priv struct OperationMaking { run: u32, book: facts.sweep.LogBook, rows: Vec<Ope
 /// The rows of a run, which begins as `start` says. Once for each run when a recording is opened, never in a frame.
 pub fn operation_log(found: OperationEvents, run: u32, hours: facts.all.RunSpan, move start: OpenOperations) -> OperationLog {
     let begun = start.twin()
-    let (log, _) = replay_operations(found, run, hours, move start)
-    OperationLog { start: move begun, ..log }
+    let (log, open) = replay_operations(found, run, hours, move start)
+    OperationLog { start: move begun, end: .Some((hours.last, move open)), ..log }
 }
 /// How things stood at the end of these hours of a run.
 pub fn operations_at(found: OperationEvents, log: OperationLog, run: u32, hours: facts.all.RunSpan) -> OpenOperations {
+    if facts.all.lent(log.end) is .Some(end) && end.0 == hours.last { return end.1.twin() }
     let (_, open) = replay_operations(found, run, hours, log.start.twin())
     open
 }
@@ -622,7 +630,6 @@ pub fn operations_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "intelligence.operations-log", version: 7, choices: "", shape: .Log, title: "Espionage operations", needs_content: true
         key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions, amended as its preparation, execution, completion or disappearance is recorded, across a load too by the game's operation id, which the save keeps"
-        missing: "An hour where Operations is not complete, or that no session recorded, is dark and placed as a gap; open operations become not recorded while Operations is blind and record Outcome not recorded if they vanish without a complete OperationCompletions record; an operation open when a session joins the one before it goes on in its own episode when the joining session's first complete read of Operations holds the same id, and its status and outcome become not recorded, naming the load, when it does not; operations open across hours no session recorded begin again after them"
         columns: [
             facts.all.Column { key: "date", label: "Date", kind: .Figure, meaning: "The game hour of the operation's current milestone: first seen while preparing, execution start while running, completion hour when completed, or disappearance hour when ended" }
             facts.all.Column { key: "operation", label: "Operation", kind: .Text, meaning: "The operation's name from Operations/OperationCompletions definition_token, LexicalTokens, content operation definitions and localisation; partial or not recorded naming why" }

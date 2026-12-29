@@ -799,6 +799,13 @@ priv fn FillPlan.read_sections(plan: FillPlan, order: FillOrder, history: Histor
             break
         }
         let made = record.held.eras_until(on, wanted, plan.lists.lists, plan.pace.readers, stop)
+        // A wave owns complete sections. Keep this whole wave queued if any
+        // reader lost its buffer, including siblings it had already decoded.
+        if made.any({ answer => answer is .Some(.Err(.NoMemory)) }) {
+            piece.is_put_off = true
+            for i in wave_from..taken.len() { missed.push(taken[i]) }
+            break
+        }
         let is_read = [one is .Some(_) for one in made]
         // A section is read as a whole or not at all. Those that are left stay the next ones.
         let (place, stopped): (u64, bool) = (0, false)
@@ -905,7 +912,7 @@ priv fn FillPlan.read_looks(plan: FillPlan, history: History, on: record.file.Re
     let read = try record.looks.of_hours_if(on, run, begins, ends, rules, record.write.Stop.new(), mut unpacker, .Some(plan.keys), fits)
     unpacker.close()
     let told: Result<record.looks.Looks, record.write.NotWritten> = match move read {
-        .Ok(.None) => {
+        .Ok(.None) | .Err(.Held(.NoMemory)) => {
             piece.is_put_off = true
             return out
         }

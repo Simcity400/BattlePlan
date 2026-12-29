@@ -190,6 +190,24 @@ test "looks come back out of their section as they were" {
     // Looks of other settings, or of a run that has other hours by now, are none.
     assert decode(raw, directory, Rules { supply_low: 35_001, ..SOME_RULES })? is .None
     assert decode(raw, directory, Rules { organisation_die: 5, ..SOME_RULES })? is .None
+    // Direct single-hour decode matches full decode + plane_at across first, mid and last hours for every look.
+    for hour in [0i32, 4, 9, 60, 129] {
+        let .Some(direct) = decode_at_hour(raw, directory, hour, LOOKS, SOME_RULES)? else { assert false; return }
+        assert direct.len() == LOOKS.len()
+        for idx in 0..LOOKS.len() {
+            let look = LOOKS[idx]
+            let full = plane_at(back.trace(look), look, hour)?
+            assert direct[idx].kind == full.kind && direct[idx].len() == full.len()
+            for row in 0..full.len() {
+                assert direct[idx].state(row) == full.state(row)
+                if full.kind == .Bytes && full.state(row) == .Value {
+                    assert direct[idx].bytes(row) == full.bytes(row)
+                } else {
+                    assert direct[idx].numbers[row] == full.numbers[row]
+                }
+            }
+        }
+    }
     directory.through = 130
     assert decode(raw, directory, SOME_RULES)? is .None
 }

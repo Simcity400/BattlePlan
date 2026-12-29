@@ -391,6 +391,40 @@ priv fn View.next_song(mut view_: View, playing: bool, jumped: bool) -> Option<v
     let choice = view_.pick_song(playing, jumped)
     view_.chances_for(choice)
 }
+/// A single hour of war separates two hours of peace. Only the middle hour can pick the second song.
+priv fn song_at(cues: media.sound.Cues, hour: i32, country: u32) -> media.sound.Chances {
+    let rows = script.triggers.Rows.empty(hour)
+    for (raw, slot, tag) in [(11u32, 7u32, "AAA"), (13, 8, "BBB")] {
+        let key = uint.U128.from_u64(raw.to_u64())
+        let row: record.tables.domains.world.CountryRow = record.rows.Row.blank(key)
+        row.canonical_slot = slot
+        row.tag = std.bytes.of_str(tag)
+        rows.countries.push(row)
+        let link: record.tables.domains.world.CountryLinkRow = record.rows.Row.blank(key)
+        link.canonical_slot = slot
+        rows.country_links.push(link)
+    }
+    if hour == 51 {
+        let war: record.tables.domains.world.WarRelationRow = record.rows.Row.blank(uint.U128.from_u64((11u64 << 32) | 13))
+        war.start_hour = 51
+        war.end_hour = 52
+        rows.war_relations.push(war)
+    }
+    let world = script.triggers.World.of(move rows)
+    let facts = script.triggers.Facts.none()
+    let code = script.triggers.Code.new(.Caller)
+    let registries = exe.registries.RegistryTables.empty()
+    registries.triggers.push((501, "has_war"))
+    registries.trigger_classes.push((501, 4, .Assign))
+    let keywords = exe.keywords.KeywordTables.synthetic([(501, "has_war")], [], true, [])
+    let words = content.script.Vocabulary.new(.Ok(keywords), .Ok(registries), .Err(exe.Withheld { part: "the rest", reason: "synthetic" }), .Ok(exe.variables.VariableTables.empty()))
+    let scripts = script.triggers.Given { world, facts, words, battle: .None, code }
+    let out = media.sound.Chances.new()
+    song_chances(cues, scripts, country, mut out)
+    assert out.refusals.is_empty()
+    out
+}
+
 test "a song ending just after the hour changes waits for the shown hour's chances" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, wgpu.Calls, wgpu.Memory } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-song")?
@@ -404,7 +438,7 @@ test "a song ending just after the hour changes waits for the shown hour's chanc
         std.sys.Fs.write("$root/user/settings.txt", std.bytes.of_str("language=\"l_english\"\n"))?
         std.sys.Fs.write("$root/user/dlc_load.json", std.bytes.of_str("{\"disabled_dlcs\": [], \"enabled_mods\": []}"))?
         std.sys.Fs.write("$root/game/music/a.asset", std.bytes.of_str("music = { name = first file = a.ogg } music = { name = second file = b.ogg }"))?
-        std.sys.Fs.write("$root/game/music/a.txt", std.bytes.of_str("music_station = one music = { song = first chance = { base = 1 } } music = { song = second chance = { base = 1 } }"))?
+        std.sys.Fs.write("$root/game/music/a.txt", std.bytes.of_str("music_station = one music = { song = first chance = { base = 1 modifier = { factor = 0 has_war = yes } } } music = { song = second chance = { base = 1 modifier = { factor = 0 has_war = no } } }"))?
         let rules = content.defines_values.Defines.load([("made.lua", std.bytes.of_str("NDefines = { NGame = { MUSIC_PLAYER_RECENTLY_PLAYED_SIZE = 2 } }"))])?
         let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
         let notes: Vec<str> = []
@@ -438,7 +472,9 @@ test "a song ending just after the hour changes waits for the shown hour's chanc
         // Even beyond the end of the line a song can be chosen for the last picture.
         let .Some(initial) = view_.scripts.ask(.None, true, .None, first, 8.0f32) else { assert false; return }
         assert initial.hour() == at && initial.tables is .None && initial.songs_for == first
-        view_.receive_scripts(ScriptsRead { worlds: [], offers: [], desks: [], singers: [], songs_for: initial.songs_for, chances: [cues.chances({ song, _ => .Ok(if song == 0 { 100000 } else { 0 }) })] })
+        let peace = song_at(cues, initial.hour().hour, whose.country)
+        assert peace.weights == [.Some(1.0), .Some(0.0)]
+        view_.receive_scripts(ScriptsRead { worlds: [], offers: [], desks: [], singers: [], songs_for: initial.songs_for, chances: [peace] })
         if view_.next_song(false, false) is .Some(now) { player.set_chances(.Some(now.weights.clone())) }
         player.draw_song()
         assert player.song() == .Some(0)
@@ -464,7 +500,11 @@ test "a song ending just after the hour changes waits for the shown hour's chanc
         view_.slot.shown = .Some(ShownHour { hour: 52, ..shown })
         view_.slot.pair.shown.shown = .At(prediction)
         assert view_.next_song(false, false) is .None && view_.songs_wanted(pace) == request
-        view_.receive_scripts(ScriptsRead { worlds: [], offers: [], desks: [], singers: [], songs_for: combined.songs_for, chances: [cues.chances({ song, _ => .Ok(if song == 1 { 100000 } else { 0 }) })] })
+        let .Some(choice) = combined.songs_for else { assert false; return }
+        assert song_at(cues, combined.hour().hour, choice.country).weights == [.Some(1.0), .Some(0.0)]
+        let war = song_at(cues, choice.moment.at.hour, choice.country)
+        assert war.weights == [.Some(0.0), .Some(1.0)]
+        view_.receive_scripts(ScriptsRead { worlds: [], offers: [], desks: [], singers: [], songs_for: combined.songs_for, chances: [war] })
         assert view_.songs() is .None
         if view_.next_song(false, false) is .Some(now) { player.set_chances(.Some(now.weights.clone())) }
         player.draw_song()

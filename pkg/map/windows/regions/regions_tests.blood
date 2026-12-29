@@ -254,6 +254,8 @@ test "the worst railway of a state counts" {
     railway.step(40_000, .Ok(1))
     assert railway.damage == 40_000 && railway.levels == .Err("lost")
 }
+/// Of a building that stands whole, whatever its level.
+priv const NO_ENDS: [i32; 4] = [0, 0, 0, 0]
 test "slots that buildings share" {
     let own = building_input()
     // 8 and 2, a quarter more, and one that was given.
@@ -264,10 +266,18 @@ test "slots that buildings share" {
     assert shared_slots(own, 3, 25)? == 0
     own.global_building_slots = .None
     assert (try shared_slots(own, 3, 25)) is .Err(_)
-    let slots = slot_fill([2, 0, 1], 4, 5)
-    assert slots.len() == 5 && slots[0] == SharedSlot.Level { kind: 0, index: 1 } && slots[2] == SharedSlot.Level { kind: 2, index: 1 }
-    assert slots[3] == SharedSlot.Empty { unlocked: true } && slots[4] == SharedSlot.Empty { unlocked: false }
-    assert slot_fill([9], 0, 3).len() == 3 && slot_fill([9], 0, -1).is_empty() && slot_fill([std.i16.MAX], 0, 2).len() == 2
+    let slots = slot_fill([2, 0, 1], [NO_ENDS, NO_ENDS, NO_ENDS], 4, 5)
+    assert slots == [SharedSlot.Level { kind: 0, index: 1, count: 2 }, SharedSlot.Level { kind: 2, index: 1, count: 1 }, SharedSlot.Empty { unlocked: true, count: 1 }, SharedSlot.Empty { unlocked: false, count: 1 }]
+    assert slot_fill([9], [NO_ENDS], 0, 3) == [SharedSlot.Level { kind: 0, index: 1, count: 3 }] && slot_fill([9], [NO_ENDS], 0, -1).is_empty()
+    // Of ten levels six are whole, the seventh is hit, the eighth destroyed, one is being converted and one is still to come.
+    assert slot_fill([10], [[6, 7, 8, 9]], 0, 99) == [
+        SharedSlot.Level { kind: 0, index: 1, count: 6 }, SharedSlot.Level { kind: 0, index: 7, count: 1 }, SharedSlot.Level { kind: 0, index: 8, count: 1 }, SharedSlot.Level { kind: 0, index: 9, count: 1 }
+        SharedSlot.Level { kind: 0, index: 10, count: 1 }, SharedSlot.Empty { unlocked: false, count: 89 }
+    ]
+    // 256 kinds of the highest level that there is: a run for each stretch, not one for each of eight million levels.
+    let (levels, ends): (Vec<i16>, Vec<[i32; 4]>) = (Vec.filled(256, std.i16.MAX), Vec.filled(256, [30_000i32, 30_001, 32_767, 32_767]))
+    let full = slot_fill(levels, ends, 0, std.i32.MAX)
+    assert full.len() == 3 * 256 + 1 && full[2] == SharedSlot.Level { kind: 0, index: 30_002, count: 2_766 } && full[768] == SharedSlot.Empty { unlocked: false, count: std.i32.MAX.to_u64() - 256 * 32_767 }
 }
 test "the energy of factories" {
     let military = content.names.buildings.FactoryFlags { military_production: 1, ..content.names.buildings.FactoryFlags.default() }
@@ -480,6 +490,57 @@ test "windows of regions and the terrain are asked for like this" {
             pictures_example(sys.missing(), mut wanted)
             let _ = RegionRoom.new()
         }
+    }
+}
+
+test "shared buildings only fill the slots that a mod's state window can place" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("
+            containerWindowType = { name = countrystateview
+                gridboxType = { name = state_shared_slot_building_entries max_slots_horizontal = 2 max_slots_vertical = 3 add_horizontal = yes }
+                gridboxType = { name = neighbours max_slots_horizontal = 5 max_slots_vertical = 6 }
+            }")?
+        let .Some(sheet) = Sheet.of(bench.interface, STATE_WINDOW) else { assert false }
+        let room = sheet.shared_grid_size(std.i32.MAX)
+        assert room == 6 && sheet.shared_grid_size(4) == 4 && sheet.shared_grid_size(-1) == 0
+        let ends = [NO_ENDS, NO_ENDS, NO_ENDS]
+        let slots = slot_fill([2, 0, 1], ends, 4, room)
+        assert slots.len() == 4 && slots[1] == SharedSlot.Level { kind: 2, index: 1, count: 1 }
+        assert slots[2] == SharedSlot.Empty { unlocked: true, count: 1 } && slots[3] == SharedSlot.Empty { unlocked: false, count: 2 }
+        assert Sheet {}.shared_grid_size(std.i32.MAX) == 0
+        let other = map.windows.host.Bench.of("
+            containerWindowType = { name = countrystateview
+                gridboxType = { name = state_shared_slot_building_entries max_slots_horizontal = 2 max_slots_vertical = 2 }
+                containerWindowType = { name = another
+                    gridboxType = { name = state_shared_slot_building_entries max_slots_horizontal = 3 max_slots_vertical = 4 }
+                }
+            }")?
+        let .Some(both) = Sheet.of(other.interface, STATE_WINDOW) else { assert false }
+        assert both.shared_grid_size(std.i32.MAX) == 12
+        let rows = [map.windows.land_combat.host.Values.new() for _ in 0..both.shared_grid_size(std.i32.MAX).to_u64()]
+        let out = map.windows.land_combat.host.Bindings.new()
+        out.values.set_text("neighbour", "held")
+        fill_grid(mut out, both, SHARED_GRID, SHARED_SLOT, rows, .Some(std.i32.MAX.to_u64()))
+        assert out.values.get(SHARED_GRID) is .Some(grid) && grid.entries.len() == 4
+        assert out.values.get("another/$SHARED_GRID") is .Some(grid) && grid.entries.len() == 12
+        assert out.refused().get_cloned("Combat GUI $SHARED_GRID: entry exceeds the authored grid slots") == .Some(std.i32.MAX.to_u64() - 4)
+        assert out.refused().get_cloned("Combat GUI another/$SHARED_GRID: entry exceeds the authored grid slots") == .Some(std.i32.MAX.to_u64() - 12)
+        assert out.values.get("neighbour") is .Some(text) && text.text == .Some("held")
+        let open = map.windows.host.Bench.of("
+            containerWindowType = { name = countrystateview
+                gridboxType = { name = state_shared_slot_building_entries max_slots_horizontal = 2 add_horizontal = yes }
+            }")?
+        let .Some(growing) = Sheet.of(open.interface, STATE_WINDOW) else { assert false }
+        assert growing.shared_grid_size(17) == 17
+        // Two runs of levels and two of spare slots, also where the grid has no last row.
+        assert slot_fill([2, 0, 1], ends, 1234, growing.shared_grid_size(8193)).len() == 4
+        let huge = slot_fill([2, 0, 1], ends, 1234, growing.shared_grid_size(std.i32.MAX))
+        assert huge.len() == 4 && huge[2] == SharedSlot.Empty { unlocked: true, count: 1231 }
+        assert huge[3] == SharedSlot.Empty { unlocked: false, count: std.i32.MAX.to_u64() - 1234 }
+        let empty = slot_fill([], [], 0, growing.shared_grid_size(std.i32.MAX))
+        assert empty == [SharedSlot.Empty { unlocked: false, count: std.i32.MAX.to_u64() }]
+        let all = slot_fill([], [], std.i32.MAX, std.i32.MAX)
+        assert all == [SharedSlot.Empty { unlocked: true, count: std.i32.MAX.to_u64() }]
     }
 }
 

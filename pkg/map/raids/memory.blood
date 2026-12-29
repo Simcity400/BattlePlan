@@ -241,12 +241,6 @@ pub fn RaidMemory.lacks(memory: RaidMemory, at: record.file.RunHour, through: i3
 }
 /// Whether the hour is worked out, or need not be.
 pub fn RaidMemory.knows(memory: RaidMemory, at: record.file.RunHour) -> bool { memory.run_at(at) is .Some(_) }
-/// The newest hour of its run up to this one that is worked out. While time plays fast the work goes by stretches with holes between them, and no picture may ever hit an hour that is known.
-pub fn RaidMemory.newest_before(memory: RaidMemory, at: record.file.RunHour) -> Option<record.file.RunHour> {
-    let newest: Option<i32> = .None
-    for own in memory.runs { if own.run == at.run && own.first <= at.hour && own.last >= own.first { newest = .Some(std.num.max(newest ?? own.first, std.num.min(own.last, at.hour))) } }
-    if newest is .Some(hour) { .Some(record.file.RunHour { hour, ..at }) } else { .None }
-}
 /// As `map.reads.BattleMarks.stands`.
 pub fn RaidMemory.stands(memory: RaidMemory, at: record.file.RunHour) -> u64 { if memory.knows(at) { memory.begun } else { memory.version } }
 /// Whether another one tells the same of every raid at every hour, for a comparison: how many raids there are, and the first difference if there is one. In which order the hours were worked out, and in

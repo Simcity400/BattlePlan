@@ -142,11 +142,14 @@ priv fn History.pack_wave(history: History, slice: [EraPlace]) -> Vec<ClosingEra
     for own in move packed { out.append_move(own) }
     out
 }
-priv fn History.open_wave(history: History, slice: [(u64, EraPlace)]) -> Vec<OpenedEra> needs { record.file.Reading, std.tasks.Tasks } {
+priv fn History.open_wave(history: History, slice: [(u64, EraPlace)]) -> Option<Vec<OpenedEra>> needs { record.file.Reading, std.tasks.Tasks } {
     let out: Vec<OpenedEra> = []
     let made = std.tasks.par_map_dynamic(jobs_of(slice.len()), 1) { job => history.open_all(slice[job * ERAS_A_JOB..std.num.min(slice.len(), (job + 1) * ERAS_A_JOB)]) }
-    for own in move made { out.append_move(own) }
-    out
+    for one in move made {
+        let .Some(own) = move one else { return .None }
+        out.append_move(own)
+    }
+    .Some(move out)
 }
 
 /// The same, checking `fits` before each wave of packing or opening. Already-packed eras are always closed first so their memory can be freed.
@@ -206,7 +209,11 @@ pub fn History.open_near_if(history: History, hand: Hand, fits: |u64| -> bool, l
                 news.is_put_off = true
                 break
             }
-            news.opened.append_move(history.open_wave(closed.view_of()[opened_until..end]))
+            let .Some(opened) = history.open_wave(closed.view_of()[opened_until..end]) else {
+                news.is_put_off = true
+                break
+            }
+            news.opened.append_move(opened)
             opened_until = end
         }
     }
@@ -235,15 +242,19 @@ priv const ERAS_A_JOB: u64 = 16
 priv fn jobs_of(eras: u64) -> Vec<u64> { Vec.from_fn((eras + ERAS_A_JOB - 1) / ERAS_A_JOB) { job => job } }
 
 /// One that cannot be opened stays as it is: whoever shows an hour of it learns that from the file.
-priv fn History.open_all(history: History, closed: [(u64, EraPlace)]) -> Vec<OpenedEra> needs { record.file.Reading } {
+priv fn History.open_all(history: History, closed: [(u64, EraPlace)]) -> Option<Vec<OpenedEra>> needs { record.file.Reading } {
     let out: Vec<OpenedEra> = []
     let unfolder = record.held.Unfolder.open()
     for (_, place) in closed {
         let open = try history.era_at(place).opened(mut unfolder)
+        if unfolder.short_of_memory {
+            unfolder.close()
+            return .None
+        }
         if move open is .Ok(era) { out.push(OpenedEra { place, open: era }) }
     }
     unfolder.close()
-    out
+    .Some(move out)
 }
 
 /// One that cannot be packed stays open.

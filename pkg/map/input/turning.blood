@@ -309,7 +309,6 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     own.note_reads()
     own.look_for_names(given.world)
     own.laps.lap(.Told)
-    own.pointed_at = own.window_under(under)
     own.look_for_card(given, source, now, extent, under)
     own.laps.lap(.Card)
     let is_restless = own.is_restless
@@ -563,7 +562,7 @@ fn LiveMap.pointed(mut own: LiveMap, given: map.view.MapGiven, source: map.view.
             .Radar(province) => { out.radar = own.radar_state(given, source, province) }
             _ => {}
         }
-        .Raid => if own.over[0].canvas.raid_at(own.over[0].painters[0].batch, point) is .Some(raid) { out.raid = .Some(raid.province) }
+        .Raid(which) => out.raid = .Some(own.over[0].canvas.raids[which.to_u64()].province)
         _ => {}
     }
     out

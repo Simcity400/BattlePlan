@@ -244,7 +244,7 @@ test "what a dataset that waits for the game's files rests on stays lent when no
         defer opened.close()
         let run = opened.found[0].run
         assert opened.found[0].has(.EquipmentLosses)
-        let own = Missing { state: 0, revision: opened.recording.container.revision(), awaiting: [LOSSES] }
+        let own = Missing { state: 0, revision: opened.recording.container.revision(), is_asked: true, awaiting: [LOSSES] }
         // The recording was looked into: it holds none of its own.
         own.absent.push((run, .EquipmentLosses))
         own.found = [facts.all.Found.nothing(held.directory.run) for held in opened.recording.runs]
@@ -523,6 +523,46 @@ test "a page of the event feed counts moments, and the short sweep's rows are no
         assert board.feed_counts() == counts
         board.line += 1
         assert board.feed_counts().is_empty()
+    }
+}
+
+test "a filtered second feed page follows its hour and a rewritten log" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        opened.want([.FeedMoments], [])
+        let ask = facts.kit.PageAsk { offset: 1, limit: 1, moments: .Some(facts.politics.FeedKinds.usual().bits), filter: .Some(facts.kit.Filter.of(0, [5])) }
+        let questions = facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .FeedMoments, ask }] }
+        let board = Board.nothing()
+        board.ask([WidgetAsk { key: 7, time: .Follow, questions: questions.clone() }])
+        for rewritten in [false, true] {
+            if rewritten { opened.renew() }
+            opened.prepare([.FeedMoments])?
+            let feed = made_feed()
+            // One row of the earliest moment is outside the filter. A rewrite moves the middle moment out too.
+            for row in [0u32, 2, 3] {
+                if rewritten && row == 2 { continue }
+                feed.log.chosen.push(facts.kit.Chosen { column: 0, value: 5, row, since: feed.rows[row.to_u64()].date })
+            }
+            for found in mut opened.found { found.feed_moments = .Some(feed.clone()) }
+            for hour in [9_995i32, 9_998, 9_995] {
+                let _ = opened.turn(0, PageHour { hour }, mut board)
+                let fresh = facts.all.Answers.nothing()
+                opened.answers(0, hour, questions, mut fresh)?
+                let page: view facts.kit.Page = board.given.pages[0].page
+                let total = if hour == 9_998 { 3u64 } else { 2u64 }
+                if rewritten { total -= 1 }
+                assert page.total == total && page.total == fresh.pages[0].page.total
+                assert page.answer.keys == fresh.pages[0].page.answer.keys
+                if total == 1 { assert page.rows.is_empty() }
+                else { assert page.rows.len() == 1 && page.rows[0].row == (if total == 3 { 2u32 } else { 0u32 }) }
+            }
+        }
     }
 }
 
@@ -1224,7 +1264,7 @@ test "persistent crew go_on_from restores packed swept finding without re-sweepi
     }
 }
 
-test "what was ordered for pages that nobody sees goes as it comes once there is no memory for it, and is not ordered again" {
+test "unshown pages are not ordered ahead, while an explicit read-others request drops large findings when memory is short" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         std.sys.Fs.write("r", file)?
@@ -1236,10 +1276,11 @@ test "what was ordered for pages that nobody sees goes as it comes once there is
             for run in mut opened.recording.runs { run.directory.finished = true }
             assert opened.hold_unshown(true) && !opened.hold_unshown(true)
             opened.want([.ProductionLines], [.Feed])
-            // The list that the makers work on, with what the other pages need.
-            let (ordered, never) = (opened.missing(), record.write.Stop.new())
+            // Ordinary page open never orders unshown pages ahead.
+            assert opened.missing().others.is_empty()
+            // An explicit read_others request (CLI data read) still asks for them.
+            let (ordered, never) = (opened.missing(true), record.write.Stop.new())
             assert ordered.others.contains(.Feed)
-            // Whoever gave it out has to hear that there is another one now.
             if is_full { assert opened.hold_unshown(false) && !opened.hold_unshown(false) }
             let came = false
             loop {
@@ -1247,7 +1288,6 @@ test "what was ordered for pages that nobody sees goes as it comes once there is
                 let made = own
                 for at in 0..made.found.len() {
                     if !made.found[at].has(.Feed) { continue }
-                    // As large as a long campaign's.
                     let big = made_feed()
                     for n in 0..25_000u64 {
                         big.log.born.push(facts.kit.Birth { hour: 9_998, id: 4 + n })
@@ -1262,7 +1302,6 @@ test "what was ordered for pages that nobody sees goes as it comes once there is
             }
             assert came && opened.found.any({ own => own.has(.Feed) }) == !is_full
             assert (opened.memory().findings > PACK_FINDING_FROM) == !is_full
-            // The shown page has its own, and nobody asks for the others once more.
             assert opened.is_ready(.ProductionLines) && opened.missing().others.is_empty()
         }
     }

@@ -162,6 +162,7 @@ pub struct Found {
     pub air_loss_holes: Option<facts.air.AirLossHoles> = .None
     pub bombing: Option<facts.air.Bombing> = .None
     pub threats: Option<facts.world.Threats> = .None
+    pub threat_log: Option<facts.world.ThreatLog> = .None
     /// Made when a page shows them first, and in no file.
     pub temperatures: Option<facts.world.Temperatures> = .None
     pub repairs: Option<facts.production.RepairsFound> = .None
@@ -251,6 +252,7 @@ pub fn Found.memory(found: Found) -> u64 {
     if lent(found.air_loss_holes) is .Some(own) { bytes += own.memory() }
     if lent(found.bombing) is .Some(own) { bytes += own.memory() }
     if lent(found.threats) is .Some(own) { bytes += own.memory() }
+    if lent(found.threat_log) is .Some(log) { bytes += log.memory() }
     if lent(found.temperatures) is .Some(own) { bytes += own.memory() }
     bytes += naval_memory(found)
     if lent(found.ideas) is .Some(own) { bytes += own.memory() }
@@ -321,7 +323,7 @@ pub fn Found.finding_memory(found: Found, finding: Finding) -> u64 {
         .Aces => if lent(found.aces) is .Some(own) { own.memory() } else { 0 }
         .AirLossHoles => if lent(found.air_loss_holes) is .Some(own) { own.memory() } else { 0 }
         .Bombing => if lent(found.bombing) is .Some(own) { own.memory() } else { 0 }
-        .Threats => if lent(found.threats) is .Some(own) { own.memory() } else { 0 }
+        .Threats => (if lent(found.threats) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.threat_log) is .Some(log) { log.memory() } else { 0 })
         .Temperatures => if lent(found.temperatures) is .Some(own) { own.memory() } else { 0 }
         .NavalBattles | .NavalBattleLog | .NavalBattleLinks | .NavalBattleDetails => (if lent(found.naval_battles) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.battles_log) is .Some(own) { own.memory() } else { 0 })
         .NavalCounts => if lent(found.naval_counts) is .Some(own) { own.memory() } else { 0 }
@@ -576,6 +578,7 @@ pub fn Found.give(mut found: Found, findings: [Finding]) -> Found {
     if found.operation_log is .Some(_) { few.operation_log = std.mem.replace(mut found.operation_log, .None) }
     if found.raid_log is .Some(_) { few.raid_log = std.mem.replace(mut found.raid_log, .None) }
     if found.deal_log is .Some(_) { few.deal_log = std.mem.replace(mut found.deal_log, .None) }
+    if found.threat_log is .Some(_) { few.threat_log = std.mem.replace(mut found.threat_log, .None) }
     if found.trade_priced is .Some(_) { few.trade_priced = std.mem.replace(mut found.trade_priced, .None) }
     if found.licence_priced is .Some(_) { few.licence_priced = std.mem.replace(mut found.licence_priced, .None) }
     if found.battle_join is .Some(_) { few.battle_join = std.mem.replace(mut found.battle_join, .None) }
@@ -611,7 +614,7 @@ pub fn Finding.serves(finding: Finding, needed: Vec<Finding>) -> bool {
 }
 /// Adds what was found or worked out later in the same run.
 pub fn Found.take_in(mut found: Found, move more: Found) {
-    let Found { equipment_losses, spending, choices, decisions, feed, feed_moments, newest, parts, tenures, choice_log, decision_prices, commanders, leader_commands, land_battles, land_links, battle_courses, division_events, divisions_seen, service_records, men_lost, battle_join, is_service_joined, service_from, agencies, ciphers, operations, raids, projects, research, operation_log, raid_log, deals, trade_rates, licence_rates, civil_wars, pacts, peaces, subjects, deal_log, trade_priced, licence_priced, aces, air_loss_holes, bombing, threats, temperatures, naval_battles, naval_parts, naval_counts, naval_sinkings, refit_lines, battles_log, sinkings_log, repairs, civilian_use, conversions, ships_lost, spent_months, construction, type_names, construction_log, ideas, idea_names, focuses, ruling, governments, casualties, faction_history, faction_names, faction_rules, own_wars, peace_rows, war_overview, has_marks, .. } = move more
+    let Found { equipment_losses, spending, choices, decisions, feed, feed_moments, newest, parts, tenures, choice_log, decision_prices, commanders, leader_commands, land_battles, land_links, battle_courses, division_events, divisions_seen, service_records, men_lost, battle_join, is_service_joined, service_from, agencies, ciphers, operations, raids, projects, research, operation_log, raid_log, deals, trade_rates, licence_rates, civil_wars, pacts, peaces, subjects, deal_log, trade_priced, licence_priced, aces, air_loss_holes, bombing, threats, threat_log, temperatures, naval_battles, naval_parts, naval_counts, naval_sinkings, refit_lines, battles_log, sinkings_log, repairs, civilian_use, conversions, ships_lost, spent_months, construction, type_names, construction_log, ideas, idea_names, focuses, ruling, governments, casualties, faction_history, faction_names, faction_rules, own_wars, peace_rows, war_overview, has_marks, .. } = move more
     if has_marks { found.has_marks = true }
     if equipment_losses is .Some(_) { found.equipment_losses = move equipment_losses }
     if spending is .Some(_) { found.spending = move spending }
@@ -679,6 +682,7 @@ pub fn Found.take_in(mut found: Found, move more: Found) {
     if air_loss_holes is .Some(_) { found.air_loss_holes = move air_loss_holes }
     if bombing is .Some(_) { found.bombing = move bombing }
     if threats is .Some(_) { found.threats = move threats }
+    if threat_log is .Some(_) { found.threat_log = move threat_log }
     if temperatures is .Some(_) { found.temperatures = move temperatures }
     match move naval_battles {
         .Some(own) => found.take_battles(move own, naval_parts)
@@ -870,7 +874,7 @@ pub fn Found.drop_finding(mut found: Found, finding: Finding) {
         .Aces => found.aces = .None
         .AirLossHoles => found.air_loss_holes = .None
         .Bombing => found.bombing = .None
-        .Threats => found.threats = .None
+        .Threats => { found.threats = .None; found.threat_log = .None }
         .Temperatures => found.temperatures = .None
         .NavalBattles | .NavalBattleLog | .NavalBattleLinks | .NavalBattleDetails => { found.naval_battles = .None; found.naval_parts = facts.naval.NO_BATTLES; found.battles_log = .None }
         .NavalCounts => found.naval_counts = .None
@@ -1293,6 +1297,8 @@ pub fn held_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding
 
 /// Whether the recording names a finding of a run, so that `held_in` has something to read. Reads nothing.
 pub fn is_held_in(on: record.file.Recording, run: record.file.Run, finding: Finding) -> bool { finding == .MapEngaged || facts.sweep.is_named_in(on, run, finding.called()) }
+/// Unpacked size of a finding in a run from the directory alone, for ordering work heaviest first.
+pub fn held_raw_bytes(on: record.file.Recording, run: record.file.Run, finding: Finding) -> u64 { if finding == .MapEngaged { 0 } else { facts.sweep.raw_bytes_in(on, run, finding.called()) } }
 /// Whether everything that a dataset rests on lies at hand for a line, in memory or in the recording, so that nobody has to sweep for it. Reads nothing.
 pub fn Dataset.is_at_hand(dataset: Dataset, on: record.file.Recording, found: [Found], line: record.hour.Line) -> bool {
     let findings = dataset.findings()

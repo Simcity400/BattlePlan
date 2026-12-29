@@ -39,7 +39,6 @@ fn said(answer: facts.kit.Answer, column: u64, row: u64) -> str {
     if answer.is_nothing(column, row) { return "" }
     match answer.figure(column, row) {
         .Known(own) => "$own"
-        .Part { value: own, .. } => "~$own"
         .Absent { reason, .. } => reason.text().to_owned()
     }
 }
@@ -48,7 +47,6 @@ fn told(name: Option<value.Value<value.Text>>) -> str {
     match name {
         .None => ""
         .Some(.Known(text)) => text.text().to_owned()
-        .Some(.Part { value: text, .. }) => "~${text.text()}"
         .Some(.Absent { reason, .. }) => reason.text().to_owned()
     }
 }

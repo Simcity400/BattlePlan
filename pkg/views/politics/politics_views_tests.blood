@@ -12,7 +12,6 @@ priv fn raw_words(own: value.Value<value.number.Fixed>) -> str { if own.figure()
 priv fn text_words(own: value.Value<value.Text>) -> str {
     match own {
         .Known(text) => text.text().to_owned()
-        .Part { value: text, .. } => "~${text.text()}"
         .Absent { reason, .. } => reason.text().to_owned()
     }
 }
@@ -138,9 +137,9 @@ test "a recorded total with a withheld spending breakdown gives the reason inste
 test "a share of the spending is rounded and says when the whole is known in part" {
     assert plain_words(share_of_spending(figure_of_units(1, 5), figure_of_units(3, 5))) == "0.333333" && plain_words(share_of_spending(figure_of_units(0, 5), figure_of_units(3, 5))) == "0"
     assert plain_words(share_of_spending(figure_of_units(1, 5), figure_of_units(0, 5))) == "Nothing was spent, so there is no share to take"
-    let whole = value.part(value.number.Fixed.integer(200), value.Reason.of("late"), .AtLeast)
+    let whole = widget.family.counted(200)
     let share = share_of_spending(figure_of_units(50, 0), whole)
-    assert plain_words(share) == "0.25" && share is .Part { bound: .Partial, .. }
+    assert plain_words(share) == "0.25" && share is .Known(_)
     assert plain_words(share_of_spending(figure_of_units(1, 5), value.not_recorded(value.Reason.of("no whole")))) == "no whole"
     assert spending_summary(figure_of_units(1_250_000, 5), .Some(figure_of_units(3_149_999, 5)), .Some(figure_of_units(60_000, 5)), power_look(.Command)) == "13 CP spent · 31 CP gained · 1 CP lost at the cap"
     assert spending_summary(figure_of_units(0, 5), .None, .Some(figure_of_units(60_000, 5)), power_look(.Political)) == "0 PP spent"
@@ -149,7 +148,7 @@ test "a share of the spending is rounded and says when the whole is known in par
 test "an event's choice is told by its letter, and time by whole days" {
     let (letter, option) = (own_words("B"), own_words("We shall see"))
     assert text_words(lettered(letter, option)) == "B · We shall see" && text_words(lettered(value.not_recorded(value.Reason.of("no letter")), option)) == "We shall see"
-    assert text_words(lettered(letter, value.not_recorded(value.Reason.of("no words")))) == "~B"
+    assert text_words(lettered(letter, value.not_recorded(value.Reason.of("no words")))) == "B"
     let waiting = value.not_applicable(value.Reason.of(facts.politics.AWAITING))
     assert text_words(stand_words(.Awaiting(.None), waiting)) == facts.politics.AWAITING && text_words(stand_words(.Offers(value.not_applicable(value.Reason.of(facts.politics.NO_OPTIONS))), waiting)) == "No choice offered"
     let day = value.date.format_day(BEGIN + 96)

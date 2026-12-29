@@ -31,8 +31,8 @@ test "a name that is missing says why" {
     let whole = named("GER#2", 2, facts.rules.Identity { name: .Absent { gap: .NotRecorded, reason: value.Reason.of("No names") }, paint: .None, art: .None })
     assert whole.name.is_none() && whole.name_missing == .Some("No names") && whole.title() == "GER#2" && whole.label() == "GER#2" && whole.colour.is_none()
     let .Ok(tag) = try value.Text.of("GER") else { assert false; return }
-    let part = named("GER#2", 2, facts.rules.Identity { name: .Part { value: tag, reason: value.Reason.of("A mod is missing"), bound: .Partial }, paint: .None, art: .None })
-    assert part.name.is_none() && part.name_missing == .Some("A mod is missing")
+    let part = named("GER#2", 2, facts.rules.Identity { name: .Known(tag), paint: .None, art: .None })
+    assert part.name.is_none() && part.name_missing.is_none() && part.title() == "GER#2"
 }
 test "only a country that never owned a state can't be chosen" {
     let own = world()

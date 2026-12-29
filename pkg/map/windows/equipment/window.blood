@@ -616,7 +616,19 @@ fn parts_of_drawing(parts: [str], slot: str, fitted: Option<Fitted>) -> Vec<str>
 /// The slots at the places that the window has for them. Those that the equipment lacks are locked.
 priv fn Site.write_slots(site: Site, mut form: map.windows.host.Form, design: Design) needs { sys.maths.C, sys.maths.C64 } {
     let (given, texts, kind) = (site.given.given, site.given.given.texts, site.hour.kind)
-    if form.element("equipment_modules") is .None { return form.fail_with(.Refused("Designer window '${kind.window()}' is missing required container 'equipment_modules'.")) }
+    if form.element("equipment_modules") is .None {
+        if form.window() is .None {
+            form.want_window(given, SLOT_ENTRY)
+            form.want_sprite(given, "GFX_EMSI_locked")
+            for at in 0..design.slots.len() {
+                let (sprite, hover, _) = site.slot_look(design, at)
+                form.want_sprite(given, sprite)
+                form.want_hover(given, hover)
+            }
+            return
+        }
+        return form.fail_with(.Refused("Designer window '${kind.window()}' is missing required container 'equipment_modules'."))
+    }
     let (fixed, custom): (Vec<(u64, str)>, Vec<(u64, str)>) = ([], [])
     for own in children_in(form, "equipment_modules") {
         if own.position is .None { continue }
@@ -667,7 +679,13 @@ priv fn Site.slot_look(site: Site, design: Design, at: u64) -> (str, map.windows
 /// A column of values in its grid, each with its hover.
 priv fn Site.write_grid(site: Site, mut form: map.windows.host.Form, design: Design, path: str, template: str, lines: [Line], scale: Option<Result<ShipScale, str>>) needs { sys.maths.C, sys.maths.C64 } {
     let (given, texts) = (site.given.given, site.given.given.texts)
-    let .Some(element) = form.element(path) else { return form.fail_with(.Refused("Designer window '${site.hour.kind.window()}' is missing required stat grid '$path'.")) }
+    let .Some(element) = form.element(path) else {
+        if form.window() is .None {
+            form.want_window(given, template)
+            return
+        }
+        return form.fail_with(.Refused("Designer window '${site.hour.kind.window()}' is missing required stat grid '$path'."))
+    }
     let called = element.path.clone()
     let .Some(number) = given.interface.number(template) else { return form.fail_with(map.windows.host.no_window(template)) }
     let entry = given.interface.window(number)
@@ -940,19 +958,22 @@ priv fn Site.write_model(site: Site, mut form: map.windows.host.Form, design: De
             area = .Some([own.position[0].to_f32(), own.position[1].to_f32(), own.size[0].to_f32(), own.size[1].to_f32()])
         }
     }
-    let .Some(rect) = area else { return }
-    let side = rect[2].min(rect[3])
-    let square = [rect[0] + (rect[2] - side) / 2.0f32, rect[1] + (rect[3] - side) / 2.0f32, side, side]
+    // Even while the window's own sprites are absent, request the 3D portrait so it renders in the same pass.
+    if area is .None && form.window() is .Some(_) { return }
     let sprite = readable(site.database.equipment[site.hour.at].sprite)
     let ask = ModelAsk { model: gallery.current(design.edit), unit: design.key.clone(), sprite, owner: site.hour.design.creator_link, tag: site.hour.tag.clone() }
     match site.given.content.roster {
-        .Err(why) => form.warn("Equipment model: ${why.to_owned()}")
+        .Err(why) => if area is .Some(_) { form.warn("Equipment model: ${why.to_owned()}") }
         .Ok(roster) => match (try ask.name(.Some(site.hour.looks), roster)) {
-            .Err(why) => form.warn("Equipment model: ${why.why}")
+            .Err(why) => if area is .Some(_) { form.warn("Equipment model: ${why.why}") }
             .Ok(name) => match portraits.of(name, LARGE) {
                 .None => form.wait()
-                .Some(.Ok(still)) => form.picture_above(.Some(square), still)
-                .Some(.Err(why)) => form.warn("Equipment model: $why")
+                .Some(.Ok(still)) => if area is .Some(rect) {
+                    let side = rect[2].min(rect[3])
+                    let square = [rect[0] + (rect[2] - side) / 2.0f32, rect[1] + (rect[3] - side) / 2.0f32, side, side]
+                    form.picture_above(.Some(square), still)
+                }
+                .Some(.Err(why)) => if area is .Some(_) { form.warn("Equipment model: $why") }
             }
         }
     }

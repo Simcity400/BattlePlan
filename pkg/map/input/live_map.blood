@@ -69,18 +69,8 @@ pub linear struct LiveMap {
     names: NamesTold = NamesTold {}
     /// Whether the hour stood when jobs were asked for last (`LiveMap.hour_stands`).
     rests: bool = false
-    /// The hour whose state was asked for last.
-    stated: Option<record.file.RunHour> = .None
-    /// The hour that is made ready (`LiveMap.ask_ahead`), and what of it nobody has begun yet.
-    readied: Option<record.file.RunHour> = .None
-    unready: Vec<ReadyPart> = []
-    /// What lay under the pointer in the last picture, and of which the window was written ahead last, for which hour.
-    pointed_at: Option<PointedAt> = .None
-    pointed_ready: Option<(record.file.RunHour, PointedAt)> = .None
-    /// Whether nothing is missing that somebody waits for, so that the lanes may go ahead of him (`LiveMap.works_ahead`).
-    is_free: bool = true
-    /// What the first window of a battle needs was read ahead.
-    is_warmed: bool = false
+    /// Whether a battle or map window is waiting to appear, so heavy background map models and scripts yield to its sprites.
+    awaits_window: bool = false
     /// Jobs that are under way, by their tickets.
     under_way: Vec<UnderWay> = []
     /// The designs of planes whose picture the open window lacks, and those that were answered.
@@ -138,10 +128,6 @@ pub linear struct LiveMap {
     wanted_shape: Option<map.view.ViewShape> = .None
     /// The number of the next job. All jobs of the program count on from one clock that never goes back.
     next_ticket: u64 = 0
-    /// Pictures that were asked for once behind the first one: those of windows that are closed at the start.
-    has_asked_later: bool = false
-    /// The same of the flags of all hours.
-    has_asked_flags: bool = false
 }
 /// A click may wait for visibility before it gets to the worker. It belongs to the picture it hit.
 /// `place`: of a click on an offer of raids, whose targets are taken when it is asked for and never kept from the hour of the click.
@@ -149,7 +135,7 @@ struct HeldClick { ask: map.input.clicks.ClickAsk, place: Option<map.raids.Offer
 /// A sound of the interface. `control`: what was clicked, so that a second click begins it anew.
 struct Heard { effect: str, control: Option<u64>, order: u64 }
 @derive(Copy, Eq)
-enum AskedFor { Click, Raid, Card, Pointer, Window(u64), Names, NextHour, State, Ready, ReadyCard, Warm, Scripts, Models, Passes, Shape, Sprites, Cursors }
+enum AskedFor { Click, Raid, Card, Pointer, Window(u64), Names, NextHour, Scripts, Models, Passes, Shape, Sprites, Cursors }
 /// A job that was handed out and has not come back. `question`: of those that ask about the picture on the screen.
 @derive(Copy, Eq)
 struct UnderWay { ticket: u64, asked: AskedFor, question: Option<Question> = .None }

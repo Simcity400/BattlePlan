@@ -129,6 +129,8 @@ test "of two recordings the higher numbers count" {
 }
 
 test "a file that couldn't be read just now needs no new one" {
+    // Want of memory says nothing of the file: neither is another one begun, nor is it called damaged.
+    assert !unread(.NoMemory).is_new_file && !record.file.Refused.NoMemory.is_damage()
     assert !unread(.CutShort).is_new_file && !unread(.NoRevision).is_new_file && !unread(.Unopened { detail: "busy" }).is_new_file
     assert unread(.Unopened { detail: "busy" }).may_retry && !unread(.CutShort).may_retry
     assert unread(.NotARecording).is_new_file && unread(.Damaged { what: "a run", detail: "is short" }).is_new_file

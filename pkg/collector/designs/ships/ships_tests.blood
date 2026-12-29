@@ -175,6 +175,9 @@ fn scenario() needs { collector.slots.Native, collector.timing.Marking, collecto
     made.put_32(TASK + engine.ship.TaskForce.INFLUENCES.offset + 12, 0)
     assert changed(play(mut unit, 36, 2, made), 35) == [(handle(0), 71, 10_100_000), (handle(1), 0, 20_100_000)]
     assert play(mut unit, 37, 2, made) == .Same { on: 36 }
+    // Touching the country without changing its naval organisation modifiers leaves the task force standing.
+    collector.observe.changes.leaders.MODIFIER_TREES.touch_also(collector.designs.country(1))
+    assert play(mut unit, 38, 2, made) == .Same { on: 37 }
 
     let look = collector.timing.Marking.look()
     provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {

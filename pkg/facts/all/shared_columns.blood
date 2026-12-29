@@ -61,7 +61,6 @@ fn army_descriptor(count: facts.shared.ArmyCount, parts: facts.shared.ArmyParts)
         // ArmyDrawing uses the game's sub-unit groups to split line and support counts, even without part columns.
         name: "land.army", needs_content: true, version: 4, choices: "count=${ARMY_COUNTS[std.arena.Ordinal.index(count)]}&parts=${ARMY_PARTS[std.arena.Ordinal.index(parts)]}", columns, title: "Army size by country"
         key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the part columns are those the parts param names; the companion series keys each measure by (slot << 32) | measure (0 line battalions, 1 divisions, 2 manpower, 3 strength, 4 support companies, 5 equipment value in hundred-thousandths of IC), and each part the slot holds of the measure the parts param names by (slot << 32) | the series id of the part column's key (2^31 and above)"
-        missing: "A measure the recording does not hold is not recorded with its reason, never zero: line battalions and support companies while a sub-unit's class or count is unknown, the equipment value while any division's equipment was not read or any held design's cost is not recorded, an army group's strength or manpower while one of its divisions' is unknown; a part without a recorded split is not recorded for that row, and why is kept in its composition cell; a recording made before army groups were totalled holds no army group parts"
         params: [
             Param { name: "count", choices: [choice.clone() for choice in ARMY_COUNTS], default: "owner", meaning: "Whether expeditionary forces count for the country that owns them or the one hosting them" }
             Param { name: "parts", choices: [choice.clone() for choice in ARMY_PARTS], default: "none", meaning: "Which measure the part columns split: line battalions or support companies by unit group, the equipment value by equipment type, divisions, fielded manpower or strength by army group, or none" }
@@ -72,7 +71,6 @@ fn countries_descriptor() -> Descriptor {
     Descriptor {
         name: "world.countries", names_need_content: true, version: 1, choices: "", columns: country_columns(), title: "Countries"
         key: "The holder's tag and recorded slot (TAG#slot), or #slot while the slot holds more than one tag; one row for every slot holding a tag at the hour. Every country series is keyed by this slot"
-        missing: "The hour is refused, naming why, while who holds each tag is not known; a name the recording does not hold is the tag with the reason"
     }
 }
 priv const FACTORY_GROUPS: [str; 3] = ["military", "naval", "civilian"]
@@ -118,7 +116,6 @@ fn factories_descriptor() -> Descriptor {
     Descriptor {
         name: "world.factories", names_need_content: true, version: 3, choices: "", columns, title: "Factories by country"
         key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys a count by (slot << 32) | part, where the part is the count's column index: the built and available counts of every set of factory types, and each group's damaged, own, received and given factories and the civilian uses"
-        missing: "A count the recording does not hold is not recorded; a total over groups is not recorded when any group is not"
     }
 }
 /// What stands over a count of factories: the game's own words for a group's built, available, damaged, intact and own available ones, and
@@ -142,7 +139,6 @@ fn holders_descriptor(by_look: bool) -> Descriptor {
     Descriptor {
         name: "world.holders", names_need_content: true, version: 1, choices: "appearance=${if by_look { "history" } else { "latest" }}", columns, title: "Holders"
         key: "The tag, its recorded slot and the first hour of the stretch (TAG#slot@first). Each stretch ends when the tag stops holding that slot or, with appearance=history, when the country's appearance changes. An ongoing stretch has no last hour. The name, colour and flag are from the last hour of the stretch shown."
-        missing: "Every hour is refused, naming why, when the recording's holder history cannot be read; an hour no stretch covers is one no tag held the slot, or one the holders were not known"
         params: [Param { name: "appearance", choices: ["latest", "history"], default: "latest", meaning: "Use the latest appearance for each holder or keep each recorded change of name, colour or flag for dated events." }]
     }
 }
@@ -157,7 +153,6 @@ fn stat_panels_descriptor() -> Descriptor {
             figure_column("percent", "Percent", "", 0, "One when the game's designers show the stat as a percentage of a fraction, zero when they show the number")
         ]
         key: "equipment/<stat keyword> for every stat of the recording's executable equipment stat table, and division/<land.templates column key> for every stat the division designer shows"
-        missing: "Refused, naming why, while the recording's executable stat table is unavailable. A stat the localisation does not name shows its localisation key; a template stat the stat table does not hold has no better direction"
     }
 }
 

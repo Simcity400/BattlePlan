@@ -1,5 +1,5 @@
-/// `wars.casualty-totals` and `wars.casualty-pairs`: what every country took from its enemies and dealt to them since the campaign was
-/// recorded, in all and country against country.
+/// `wars.casualty-totals` and `wars.casualty-pairs`: casualties for each country and each pair of opponents,
+/// including the opening counts of wars already in progress.
 ///
 /// The recorder counts on each relation of war, which is two countries and the hour their war began, and the row goes when the war ends.
 /// So an hour tells only the wars that go on; what the ended ones came to is a finding, and what earlier runs saw is the entry. Both
@@ -13,7 +13,7 @@ namespace facts.wars
 pub struct FoundLife { pub high: u64, pub low: u64, pub first: i32, pub last: i32, pub taken_a: Option<i64>, pub taken_b: Option<i64>, pub unseen: bool }
 priv fn FoundLife.key(life: FoundLife) -> record.file.Key { record.file.Key { high: life.high, low: life.low } }
 priv fn FoundLife.taken(life: FoundLife) -> Option<(i64, i64)> { if life.taken_a is .Some(a) && life.taken_b is .Some(b) { .Some((a, b)) } else { .None } }
-/// From this hour on a country's totals are lower bounds, because the recorder missed a part of its wars.
+/// First hour when a missing relation cannot be read as proof of peace.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundShort { pub slot: u32, pub country: u32, pub hour: i32 }
 
@@ -42,9 +42,13 @@ impl facts.sweep.Lasting for Casualties {
 const TAKEN_A: facts.kit.Field = LIFETIME_FIELDS[0]
 const TAKEN_B: facts.kit.Field = LIFETIME_FIELDS[1]
 const UNKNOWN_TAKEN: facts.kit.Field = TOTAL_FIELDS[2]
+const UNKNOWN_A: facts.kit.Field = LIFETIME_FIELDS[2]
+const UNKNOWN_B: facts.kit.Field = LIFETIME_FIELDS[3]
 const IN_PART: facts.kit.Field = TOTAL_FIELDS[3]
 /// What the finding looks at: who holds what, and the two tables of casualties.
 priv fn casualty_columns() -> Vec<facts.kit.Field> { [facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1], TAKEN_A, TAKEN_B, IN_PART] }
+/// Only the columns `CasualtyEntry.handed_on` reads at a join hour.
+pub fn casualties_handed_on_reads() -> Vec<facts.kit.Field> { [TAKEN_A, TAKEN_B, UNKNOWN_TAKEN] }
 
 pub struct CasualtySweep {
     found: Casualties
@@ -144,13 +148,13 @@ fn casualties_refused(tables: facts.kit.Tables, subject: str) -> Option<value.mi
     .None
 }
 
-/// A relation as earlier runs left it. `living`: it still went on. `lower`: more may have come to it. `first`, `last`: the hours from which
+/// A relation as earlier runs left it. `living`: it still went on. `first`, `last`: the hours from which
 /// until which it was seen without a break.
 @derive(Copy, Eq)
-struct BroughtLife { key: record.file.Key, taken: Option<(i64, i64)>, living: bool, lower: bool, first: i32, last: i32 }
+struct BroughtLife { key: record.file.Key, taken: Option<(i64, i64)>, living: bool, first: i32, last: i32 }
 /// What a country had taken from attackers that nobody knows. `count` is nothing where that was not recorded.
 @derive(Copy, Eq)
-struct BroughtUnknown { slot: u32, country: u32, count: Option<i64>, lower: bool }
+struct BroughtUnknown { slot: u32, country: u32, count: Option<i64> }
 /// A relation that the line has seen by the end of a run. `a`, `b`: its countries, by their places, or `NOBODY`. `ab`: the place of what the
 /// first dealt to the second among the pairs, `ba` the other way round. `brought`: one more than its place among the brought ones, or 0.
 /// `from`, `to`: its stretches in this run.
@@ -158,16 +162,14 @@ struct BroughtUnknown { slot: u32, country: u32, count: Option<i64>, lower: bool
 struct LineLife { key: record.file.Key, a: u32, b: u32, ab: u32, ba: u32, brought: u32, from: u32, to: u32 }
 /// What a relation has come to by an hour, and since when until when it was seen.
 @derive(Copy)
-struct LifeNow { taken: Option<(i64, i64)>, living: bool, lower: bool, first: i32, last: i32 }
+struct LifeNow { taken: Option<(i64, i64)>, living: bool, first: i32, last: i32 }
 
-/// What a line brings into a run: each relation that earlier runs saw with its last counts, the countries by their ordinals, whose totals
-/// are lower bounds, and what each had taken from attackers that nobody knows. With it, laid out for the run: which countries and which
+/// What a line brings into a run: each relation that earlier runs saw with its last counts, the countries by their ordinals,
+/// and what each had taken from attackers that nobody knows. With it, laid out for the run: which countries and which
 /// pairs of them there will be, so that an hour adds up without a search. Worked out once for each run of a line, never in a frame.
 pub struct CasualtyEntry {
     /// Hours that nobody recorded lie behind.
     gapped: bool
-    /// The hours before the first that can be told in this run are not known.
-    began_dark: bool
     /// The first hour that can be told in this run.
     first_told: i32
     brought: Vec<BroughtLife>
@@ -175,7 +177,7 @@ pub struct CasualtyEntry {
     countries: LineCountries
     /// By slot and ordinal of the one who dealt and then of the other.
     pairs: Vec<(u32, u32)>
-    /// By country: from which hour on it is known that a part of its wars was missed.
+    /// Without a recorded relation, a truncated list cannot prove zero casualties.
     short_from: Vec<i32>
     unknown: Vec<Option<BroughtUnknown>>
 }
@@ -183,12 +185,12 @@ pub struct CasualtyEntry {
 pub fn CasualtyEntry.first(from: i32, found: Option<view Casualties>) -> CasualtyEntry {
     if found is .Some(own) { laid_out(Brought.nothing(), from, own) } else { laid_out(Brought.nothing(), from, Casualties.nothing()) }
 }
-priv struct Brought { gapped: bool, is_dark: bool, lives: Vec<BroughtLife>, known: Vec<KnownCountry>, short: Vec<(u32, u32)>, unknown: Vec<BroughtUnknown> }
-priv fn Brought.nothing() -> Brought { Brought { gapped: false, is_dark: false, lives: [], known: [], short: [], unknown: [] } }
+priv struct Brought { gapped: bool, lives: Vec<BroughtLife>, known: Vec<KnownCountry>, short: Vec<(u32, u32)>, unknown: Vec<BroughtUnknown> }
+priv fn Brought.nothing() -> Brought { Brought { gapped: false, lives: [], known: [], short: [], unknown: [] } }
 
 /// Puts what was brought and what was found side by side. Both lists of relations are by key.
 priv fn laid_out(move brought: Brought, from: i32, found: Casualties) -> CasualtyEntry {
-    let Brought { gapped, is_dark, lives: before, known, short, unknown: counted } = move brought
+    let Brought { gapped, lives: before, known, short, unknown: counted } = move brought
     let countries = LineCountries.over(move known, found.holders)
     let lives: Vec<LineLife> = []
     let pairs: Vec<(u32, u32)> = []
@@ -224,9 +226,8 @@ priv fn laid_out(move brought: Brought, from: i32, found: Casualties) -> Casualt
     for one in found.short { if countries.place((one.slot, one.country)) is .Some(at) { short_from[at.to_u64()] = std.num.min(short_from[at.to_u64()], one.hour) } }
     let unknown: Vec<Option<BroughtUnknown>> = [Option<BroughtUnknown>.None for _ in countries.list]
     for one in counted { if countries.place((one.slot, one.country)) is .Some(at) { unknown[at.to_u64()] = .Some(one) } }
-    let first_told = from
-    for hours in found.dark { if hours.first <= first_told && first_told <= hours.last { first_told = hours.last.saturating_add(1) } }
-    CasualtyEntry { gapped, began_dark: is_dark || first_told != from, first_told, brought: before, lives, countries, pairs, short_from, unknown }
+    let first_told = found.first_read(from)
+    CasualtyEntry { gapped, first_told, brought: before, lives, countries, pairs, short_from, unknown }
 }
 priv fn place_of_pair(pairs: [(u32, u32)], pair: (u32, u32)) -> u32 { pairs.partition_point({ held => held < pair }).to_u32() }
 
@@ -239,15 +240,15 @@ fn CasualtyEntry.each_life(entry: CasualtyEntry, table: facts.kit.TableAt, found
         if at < rows.len() && table.key(rows[at]) == life.key {
             let taken: Option<(i64, i64)> = if table.number(TAKEN_A, rows[at]) is .Some(a) && table.number(TAKEN_B, rows[at]) is .Some(b) { .Some((a, b)) } else { .None }
             let since: i32 = if entry.stretch_at(life, found, hour) is .Some(stretch) { entry.begun(life, found, stretch) } else { hour }
-            each(life, LifeNow { taken, living: true, lower: false, first: since, last: hour })
+            each(life, LifeNow { taken, living: true, first: since, last: hour })
             continue
         }
         if entry.stretch_at(life, found, hour) is .Some(stretch) {
             let ended = found.lives[stretch]
-            each(life, LifeNow { taken: ended.taken(), living: false, lower: ended.unseen, first: entry.begun(life, found, stretch), last: std.num.min(ended.last, hour) })
+            each(life, LifeNow { taken: ended.taken(), living: false, first: entry.begun(life, found, stretch), last: std.num.min(ended.last, hour) })
         } else if life.brought > 0 {
             let before = entry.brought[life.brought.to_u64() - 1]
-            each(life, LifeNow { taken: before.taken, living: false, lower: before.lower || (before.living && entry.began_dark), first: before.first, last: before.last })
+            each(life, LifeNow { taken: before.taken, living: false, first: before.first, last: before.last })
         }
     }
 }
@@ -268,43 +269,65 @@ fn CasualtyEntry.begun(entry: CasualtyEntry, life: LineLife, found: Casualties, 
     if before.living { before.first } else { first }
 }
 
-/// What a country has taken from unknown attackers by now. `row`: its count in this run, if it has a row. The recorder counts them anew in
-/// every run, and one count that was not recorded leaves the sum unknown for good.
-priv fn unknown_by_now(before: Option<BroughtUnknown>, row: Option<Option<i64>>) -> (Option<i64>, bool) {
-    let .Some(held) = before else { return (row ?? .None, false) }
-    let .Some(now) = row else { return (held.count, held.lower) }
-    if held.count is .Some(was) && now is .Some(more) { ((try was.checked_add(more)).ok(), held.lower) } else { (.None, false) }
+/// The entry already excludes the part that the opening wars count again.
+fn unknown_by_now(before: Option<BroughtUnknown>, row: Option<Option<i64>>) -> Option<i64> {
+    let .Some(held) = before else { return row ?? .None }
+    let .Some(now) = row else { return held.count }
+    if held.count is .Some(was) && now is .Some(more) { (try was.checked_add(more)).ok() } else { .None }
 }
 priv fn unknown_row(totals: facts.kit.TableAt, one: LineCountry) -> Option<Option<i64>> {
     if totals.find(0, (one.slot.to_u64() << 32) | one.country.to_u64()) is .Some(row) { .Some(totals.number(UNKNOWN_TAKEN, row)) } else { .None }
 }
 
-/// What the next run goes on from. `found`: of the run of the tables. `next`: of the one that the line comes to. The recorder counts
-/// casualties from unknown attackers anew in every run, so those add up; the relations keep their counts. Everything is as of
+priv fn Casualties.first_read(found: Casualties, from: i32) -> i32 {
+    let first = from
+    for hours in found.dark { if hours.first <= first && first <= hours.last { first = hours.last.saturating_add(1) } }
+    first
+}
+
+/// The game copies an unknown loss to every active war. The longest continuing war
+/// includes all the shorter ones. A different start hour is a new war.
+priv fn shared_losses(previous: facts.kit.TableAt, next: Option<view Casualties>, from: i32) -> Map<(u32, u32), i64> {
+    let shared: Map<(u32, u32), i64> = Map.new()
+    let .Some(found) = next else { return shared }
+    let first = found.first_read(from)
+    for life in found.lives {
+        if life.first > first || life.last < first { continue }
+        let .Some(row) = previous.find(life.high, life.low) else { continue }
+        let ends = game.model.casualties.Lifetime.of(uint.U128.from_halves(life.high, life.low))
+        for side in [(ends.a, UNKNOWN_A), (ends.b, UNKNOWN_B)] {
+            let .Some(count) = previous.number(side.1, row) else { continue }
+            if count > (shared.lookup(side.0) ?? 0) { shared.insert(side.0, count) }
+        }
+    }
+    shared
+}
+
+/// What the next run goes on from. Everything is as of
 /// `over.at.hour`, which is earlier than the hour that is left where the tables of that one were not whole.
 pub fn CasualtyEntry.handed_on(entry: CasualtyEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: Casualties, next: Option<view Casualties>) -> CasualtyEntry {
     let hour = over.at.hour
-    let is_missed = has_gap(over) || !over.whole
     let lives: Vec<BroughtLife> = Vec.with_capacity(entry.lives.len())
     let fought: Vec<bool> = Vec.filled(entry.countries.list.len(), false)
     entry.each_life(tables.at(facts.kit.CASUALTY_LIFETIMES), found, hour, { life, now =>
-        lives.push(BroughtLife { key: life.key, taken: now.taken, living: now.living, lower: now.lower, first: now.first, last: now.last })
+        lives.push(BroughtLife { key: life.key, taken: now.taken, living: now.living, first: now.first, last: now.last })
         if life.a != NOBODY { fought[life.a.to_u64()] = true }
         if life.b != NOBODY { fought[life.b.to_u64()] = true }
     })
     let totals: view facts.kit.TableAt = tables.at(facts.kit.CASUALTY_TOTALS)
+    let shared = shared_losses(tables.at(facts.kit.CASUALTY_LIFETIMES), next, over.counted_from)
     let unknown: Vec<BroughtUnknown> = []
     let short: Vec<(u32, u32)> = []
     for at in 0..entry.countries.list.len() {
         let one = entry.countries.list[at]
         if entry.short_from[at] <= hour { short.push((one.slot, one.country)) }
         if !fought[at] && entry.unknown[at] is .None { continue }
-        let (count, lower) = unknown_by_now(entry.unknown[at], unknown_row(totals, one))
-        // As in the Rust app only hours that no run read make this count a lower bound, not one that was read in part.
-        unknown.push(BroughtUnknown { slot: one.slot, country: one.country, count, lower: lower || has_gap(over) })
+        let count = unknown_by_now(entry.unknown[at], unknown_row(totals, one))
+        if count is .Some(total) && shared.lookup((one.slot, one.country)) is .Some(overlap) { count = (try total.checked_sub(overlap)).ok() }
+        unknown.push(BroughtUnknown { slot: one.slot, country: one.country, count })
     }
     let known = entry.countries.known_at(found.holders, found.tags, hour)
-    let brought = Brought { gapped: entry.gapped || has_gap(over), is_dark: is_missed, lives, known, short, unknown }
+    let brought = Brought { gapped: entry.gapped || has_gap(over), lives, known, short, unknown }
     if next is .Some(own) { laid_out(move brought, over.counted_from, own) } else { laid_out(move brought, over.counted_from, Casualties.nothing()) }
 }
 
@@ -325,10 +348,10 @@ const COUNTER_NOT_RECORDED: str = "A war relation's casualties were not recorded
 
 /// What a country has come to by an hour.
 @derive(Copy)
-priv struct CountrySums { fought: bool, taken: Option<game.number.Wide>, dealt: Option<game.number.Wide>, lower: bool }
-priv const CountrySums.NOTHING: CountrySums = CountrySums { fought: false, taken: .Some(game.number.Wide.ZERO), dealt: .Some(game.number.Wide.ZERO), lower: false }
-priv fn CountrySums.add(mut sums: CountrySums, taken: Option<i64>, dealt: Option<i64>, lower: bool) {
-    sums = CountrySums { fought: true, taken: plus(sums.taken, taken), dealt: plus(sums.dealt, dealt), lower: sums.lower || lower }
+priv struct CountrySums { fought: bool, taken: Option<game.number.Wide>, dealt: Option<game.number.Wide> }
+priv const CountrySums.NOTHING: CountrySums = CountrySums { fought: false, taken: .Some(game.number.Wide.ZERO), dealt: .Some(game.number.Wide.ZERO) }
+priv fn CountrySums.add(mut sums: CountrySums, taken: Option<i64>, dealt: Option<i64>) {
+    sums = CountrySums { fought: true, taken: plus(sums.taken, taken), dealt: plus(sums.dealt, dealt) }
 }
 fn first_of(taken: Option<(i64, i64)>) -> Option<i64> { if taken is .Some(both) { .Some(both.0) } else { .None } }
 fn second_of(taken: Option<(i64, i64)>) -> Option<i64> { if taken is .Some(both) { .Some(both.1) } else { .None } }
@@ -347,8 +370,8 @@ pub fn casualty_totals(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
     let sums: Vec<CountrySums> = Vec.filled(now.len(), CountrySums.NOTHING)
     entry.each_life(tables.at(facts.kit.CASUALTY_LIFETIMES), found, at.hour, { life, held =>
         let (of_a, of_b) = (first_of(held.taken), second_of(held.taken))
-        if life.a != NOBODY { sums[life.a.to_u64()].add(of_a, of_b, held.lower) }
-        if life.b != NOBODY { sums[life.b.to_u64()].add(of_b, of_a, held.lower) }
+        if life.a != NOBODY { sums[life.a.to_u64()].add(of_a, of_b) }
+        if life.b != NOBODY { sums[life.b.to_u64()].add(of_b, of_a) }
     })
     let answer = facts.kit.Answer.new(at, [0, 0, 0, 0])
     let totals: view facts.kit.TableAt = tables.at(facts.kit.CASUALTY_TOTALS)
@@ -359,13 +382,12 @@ pub fn casualty_totals(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
         answer.keys.push(facts.kit.RowKey { high: one.slot.to_u64(), low: one.ordinal.to_u64() })
         entry.countries.push_id(now[place], found.tags, found.holders, place, mut answer)
         if own.fought {
-            let doubt: Option<(facts.kit.Remark, str)> = if own.lower || entry.short_from[place] <= at.hour { .Some((.AtLeast, PARTIAL)) } else { .None }
-            push_sum(mut answer, TOTALS_TAKEN, own.taken, doubt, NOT_SUMMED)
-            push_sum(mut answer, TOTALS_DEALT, own.dealt, doubt, NOT_SUMMED)
-            let (count, lower) = unknown_by_now(entry.unknown[place], unknown_row(totals, one))
-            answer.push(TOTALS_UNKNOWN, if count is .Some(units) { if lower { .Incomplete { units, remark: .AtLeast, why: UNKNOWN_UNREAD } } else { .Known(units) } } else { facts.kit.Figure.missing(UNKNOWN_NOT_RECORDED) })
+            push_sum(mut answer, TOTALS_TAKEN, own.taken, NOT_SUMMED)
+            push_sum(mut answer, TOTALS_DEALT, own.dealt, NOT_SUMMED)
+            let count = unknown_by_now(entry.unknown[place], unknown_row(totals, one))
+            answer.push(TOTALS_UNKNOWN, if count is .Some(units) { .Known(units) } else { facts.kit.Figure.missing(UNKNOWN_NOT_RECORDED) })
         } else {
-            for column in [TOTALS_TAKEN, TOTALS_DEALT, TOTALS_UNKNOWN] { answer.push(column, if entry.gapped { .Incomplete { units: 0, remark: .AtLeast, why: NO_WAR_SINCE_GAP } } else { .Known(0) }) }
+            for column in [TOTALS_TAKEN, TOTALS_DEALT, TOTALS_UNKNOWN] { answer.push(column, if entry.gapped || entry.short_from[place] <= at.hour { facts.kit.Figure.missing(NO_WAR_SINCE_GAP) } else { .Known(0) }) }
         }
         answer.push(TOTALS_LAST_HOUR, if now[place].is_live() { .Nothing } else { .Known(now[place].last.to_i64()) })
     }
@@ -390,14 +412,9 @@ priv fn PairSums.add(mut sums: PairSums, dealt: Option<i64>) { sums = PairSums {
 pub fn casualty_pairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Casualties, entry: CasualtyEntry) -> facts.kit.Answer {
     if casualties_refused(tables, "Casualties between countries are") is .Some(why) { return facts.kit.Answer.refused(at, [0, 0, 0, 0, 0], why) }
     let now = entry.countries.at(found.holders, found.tags, desk, at.hour)
-    let short: Vec<bool> = [entry.short_from[place] <= at.hour for place in 0..now.len()]
     let is_owner: Vec<bool> = [entry.countries.is_shown(now[place], desk, place) for place in 0..now.len()]
     let sums: Vec<PairSums> = Vec.filled(entry.pairs.len(), PairSums { fought: false, dealt: .Some(game.number.Wide.ZERO) })
     entry.each_life(tables.at(facts.kit.CASUALTY_LIFETIMES), found, at.hour, { life, held =>
-        if held.lower {
-            if life.a != NOBODY { short[life.a.to_u64()] = true }
-            if life.b != NOBODY { short[life.b.to_u64()] = true }
-        }
         if life.ab != NOBODY && now[life.a.to_u64()].standing != .Unseen && now[life.b.to_u64()].standing != .Unseen {
             sums[life.ab.to_u64()].add(second_of(held.taken))
             sums[life.ba.to_u64()].add(first_of(held.taken))
@@ -426,7 +443,7 @@ pub fn casualty_pairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: rec
         answer.ids.push(.Nothing)
         answer.push(PAIRS_FROM, .Known(dealer.entity().to_i64()))
         answer.push(PAIRS_TO, .Known(taker.entity().to_i64()))
-        push_sum(mut answer, PAIRS_DEALT, sums[at_pair].dealt, if short[by] || short[to] { .Some((.AtLeast, PARTIAL)) } else { .None }, COUNTER_NOT_RECORDED)
+        push_sum(mut answer, PAIRS_DEALT, sums[at_pair].dealt, COUNTER_NOT_RECORDED)
         answer.push(PAIRS_LAST_HOUR, .Nothing)
         answer.push(PAIRS_SLOT, .Nothing)
     }

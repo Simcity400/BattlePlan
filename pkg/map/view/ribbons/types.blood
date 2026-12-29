@@ -265,9 +265,7 @@ priv const GRAPHICS: str = "NGraphics"
 
 priv fn smoothing_of(defines: content.defines_values.Defines, smoothness: str, passes: str) -> Smoothing fails { content.Failure } {
     let strength = defines.fixed5(GRAPHICS, smoothness)?
-    let count = defines.int32(GRAPHICS, passes)?
-    if count < 0 { fail content.Failure.invalid("NDefines.$GRAPHICS.$passes is negative") }
-    Smoothing { smoothness: strength, passes: count.to_u32() }
+    Smoothing { smoothness: strength, passes: passes_of(defines.int32(GRAPHICS, passes)?, "$GRAPHICS.$passes")? }
 }
 
 priv fn most_offsets_of(defines: content.defines_values.Defines) -> u8 fails { content.Failure } {

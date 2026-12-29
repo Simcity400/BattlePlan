@@ -23,7 +23,6 @@ fn text_of_name(name: value.Value<value.Text>) -> Option<str> { if name.measured
 /// Whether there is a figure, and not nothing.
 fn is_something(figure: value.Value<value.number.Fixed>) -> bool { if figure.figure() is .Some(x) { !x.is_zero() } else { false } }
 /// What a figure is at most known as: at least so much, or a part of it, for a reason.
-fn bounded(x: value.number.Fixed, why: value.Reason, bound: value.Bound) -> value.Value<value.number.Fixed> { .Part { value: x, reason: why.clone(), bound } }
 /// Whether what a view asks for is there, or something else is shown instead. When the recorder has written the recording anew, all of it is
 /// over.
 ///

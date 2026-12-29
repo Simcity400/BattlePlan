@@ -1,61 +1,125 @@
 /// The state window depends on more than a change of owner or construction. A decision can change a bonus
 /// without changing the building level. A technology can change a limit without touching any building.
 /// Keep the reads of each state together so the comparison pass sees both, including changes to the lists.
+///
+/// **What states have in common has pieces of its own** (`engine.world.BuildingShares`): the rules, each terrain and category, and each country. A state is read again when it differs itself, or when a country that it rests on comes to other values. A country whose other modifiers move costs its own piece and no state.
 namespace collector.world.states
 
 struct Panel {
     picture: collector.raw.Picture
+    shared: collector.raw.Picture
     rows: Vec<PanelRow>
+    priv shares: engine.world.BuildingShares
+    /// For whom the rows stand: another list of states or other plans, and all are read.
+    priv sources: Vec<engine.world.StateSource>
+    priv plans: Option<engine.world.StateBuildingPlans>
+    priv game: u64
     priv revision: u64
 }
 struct PanelRow {
     revision: u64
     priv control: Option<engine.world.Control>
-    priv limits: Option<engine.world.StateBuildingLimits>
-    priv provinces: Option<Vec<engine.world.ProvinceLimits>>
-    priv queues: Option<engine.world.SlotQueues>
+    priv read: engine.world.StatePanel
+}
+priv fn PanelRow.new() -> PanelRow { PanelRow { revision: 0, control: .None, read: engine.world.StatePanel { limits: .None, provinces: .None, queues: .None, nations: [] } } }
+
+priv const SHARED: str = "State window: countries"
+priv const MISSING_SHARE: u32 = 1
+fn Panel.new() -> Panel { Panel { picture: collector.raw.Picture.new("State window"), shared: collector.raw.Picture.new(SHARED), rows: [], shares: engine.world.BuildingShares.new(), sources: [], plans: .None, game: 0, revision: 0 } }
+fn Panel.each_picture(mut panel: Panel, visit: (mut collector.raw.Picture) -> ()) { visit(mut panel.shared); visit(mut panel.picture) }
+/// Another world, or a lost frame. The pictures stay in their hour.
+fn Panel.forget(mut panel: Panel) {
+    panel.picture.forget()
+    panel.shared.forget()
+    panel.shares = engine.world.BuildingShares.new()
+    panel.rows.clear()
 }
 
-fn Panel.new() -> Panel { Panel { picture: collector.raw.Picture.new("State window"), rows: [], revision: 0 } }
-
-fn Panel.read(mut panel: Panel, game: u64, plans: Option<engine.world.StateBuildingPlans>, sources: [engine.world.StateSource], carried: bool) -> bool needs { engine.memory.Game } {
-    if !carried || panel.rows.len() != sources.len() {
-        panel.picture.forget()
-        panel.rows = [PanelRow { revision: 0, control: .None, limits: .None, provinces: .None, queues: .None } for _ in 0..sources.len()]
+/// Behind the closed gate. Whether a row may be another one.
+fn Panel.read(mut panel: Panel, game: u64, plans: Option<engine.world.StateBuildingPlans>, sources: [engine.world.StateSource]) -> bool needs { engine.memory.Game } {
+    if panel.game != game || panel.rows.len() != sources.len() || panel.sources != sources || panel.plans != plans {
+        panel.forget()
+        panel.rows = [PanelRow.new() for _ in 0..sources.len()]
+        panel.sources = sources.to_vec()
+        panel.plans = plans.clone()
+        panel.game = game
     }
     let rows = std.mem.take(mut panel.rows)
+    let (shares, shared) = (std.mem.replace(mut panel.shares, engine.world.BuildingShares.new()), std.mem.replace(mut panel.shared, collector.raw.Picture.new(SHARED)))
     let revision = panel.revision + 1
     let changed = false
+    if panel.plans is .Some(rules) {
+        let others = renew_shares(mut shared, mut shares, rules, game)
+        if others.any({ share => !(share is .Nation(_)) }) { panel.picture.forget() } else if !others.is_empty() {
+            for place in 0..rows.len() { if rows[place].read.nations.any({ raw => others.contains(.Nation(raw)) }) { panel.picture.walk_again(place) } }
+        }
+    }
     let others = panel.picture.again { place, mut log =>
-        if read_panel(mut log, game, plans, sources[place], mut rows[place], revision) { changed = true }
+        if read_panel(mut log, game, plans, sources[place].pointer, mut shares, mut shared, mut rows[place], revision) { changed = true }
     }
     if others.is_none() {
         for place in 0..sources.len() {
             let _ = panel.picture.piece(place) { mut log =>
-                if read_panel(mut log, game, plans, sources[place], mut rows[place], revision) { changed = true }
+                if read_panel(mut log, game, plans, sources[place].pointer, mut shares, mut shared, mut rows[place], revision) { changed = true }
             }
         }
     }
     panel.rows = move rows
+    panel.shares = move shares
+    panel.shared = move shared
     if changed { panel.revision = revision }
     changed
 }
 
-priv fn read_panel(mut log: collector.raw.Log, game: u64, plans: Option<engine.world.StateBuildingPlans>, source: engine.world.StateSource, mut row: PanelRow, revision: u64) -> bool needs { engine.memory.Game } {
-    // A controller can keep its number while the country behind it changes. Note the link and slot in this piece too.
-    provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-        let control = engine.world.State.control(source.pointer)
-        let next = PanelRow { revision, control, limits: .None, provinces: .None, queues: .None }
-        if plans is .Some(rules) {
-            next.limits = (try rules.at(game, source.pointer)).ok()
-            next.provinces = (try rules.province_limits(game, source.pointer)).ok()
-            next.queues = (try rules.slot_queues(source.pointer)).ok()
-        }
-        log.add_joined(collector.raw.Noted.taken())
-        if row.revision != 0 && row.control == next.control && row.limits == next.limits && row.provinces == next.provinces && row.queues == next.queues { return false }
-        row = move next
-        true
+/// Brings what the hour before knew of them up to date, and answers which came to something else.
+priv fn renew_shares(mut shared: collector.raw.Picture, mut shares: engine.world.BuildingShares, plans: engine.world.StateBuildingPlans, game: u64) -> Vec<engine.world.BuildingShare> needs { engine.memory.Game } {
+    let others: Vec<engine.world.BuildingShare> = []
+    let found = shared.again { key, mut log => if note_share(mut log, mut shares, plans, game, engine.world.BuildingShare.of_key(key)) { others.push(engine.world.BuildingShare.of_key(key)) } }
+    if found.is_none() { for share in shares.known() { if ask_share(mut shared, mut shares, plans, game, share) { others.push(share) } } }
+    // Behind other rules none of the others counts.
+    if others.contains(.Rules) {
+        shared.forget()
+        shares = engine.world.BuildingShares.new()
     }
+    others
+}
+priv fn ask_share(mut shared: collector.raw.Picture, mut shares: engine.world.BuildingShares, plans: engine.world.StateBuildingPlans, game: u64, share: engine.world.BuildingShare) -> bool needs { engine.memory.Game } {
+    let changed = false
+    let _ = shared.piece(share.key()) { mut log => changed = note_share(mut log, mut shares, plans, game, share) }
+    changed
+}
+priv fn note_share(mut log: collector.raw.Log, mut shares: engine.world.BuildingShares, plans: engine.world.StateBuildingPlans, game: u64, share: engine.world.BuildingShare) -> bool needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+        let changed = shares.read(plans, game, share)
+        log.add_joined(collector.raw.Noted.taken())
+        changed
+    }
+}
+
+priv fn read_panel(mut log: collector.raw.Log, game: u64, plans: Option<engine.world.StateBuildingPlans>, state: u64, mut shares: engine.world.BuildingShares, mut shared: collector.raw.Picture, mut row: PanelRow, revision: u64) -> bool needs { engine.memory.Game } {
+    let next = PanelRow.new()
+    next.revision = revision
+    loop {
+        // A controller can keep its number while the country behind it changes. The state notes the way to its own modifiers, and the country's piece the link and slot.
+        let is_whole = provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+            next.control = engine.world.State.control(state)
+            let has_all = true
+            if plans is .Some(rules) { if shares.panel(rules, game, state) is .Some(read) { next.read = read } else { has_all = false } }
+            let notes = collector.raw.Noted.taken()
+            if has_all { log.add_joined(notes) }
+            has_all
+        }
+        if is_whole { break }
+        if plans is .Some(rules) {
+            let missing = shares.lacking()
+            if !missing.is_empty() && missing.all({ share => ask_share(mut shared, mut shares, rules, game, share) }) { continue }
+        }
+        log.fail_tables(MISSING_SHARE)
+        break
+    }
+    if row.revision != 0 && row.control == next.control && row.read == next.read { return false }
+    row = move next
+    true
 }
 
 fn PanelRow.weights(row: PanelRow) -> Option<record.tables.domains.world.ControllerWeights> {
@@ -66,7 +130,7 @@ fn PanelRow.weights(row: PanelRow) -> Option<record.tables.domains.world.Control
     })
 }
 fn PanelRow.buildings(row: PanelRow) -> Option<record.tables.domains.world.StateBuildingLimits> {
-    .Some(recorded_limits(row.limits?))
+    .Some(recorded_limits(row.read.limits?))
 }
 priv fn recorded_limits(limits: engine.world.StateBuildingLimits) -> record.tables.domains.world.StateBuildingLimits {
     record.tables.domains.world.StateBuildingLimits {
@@ -75,11 +139,11 @@ priv fn recorded_limits(limits: engine.world.StateBuildingLimits) -> record.tabl
     }
 }
 fn PanelRow.provincial(row: PanelRow) -> Option<Vec<record.tables.domains.world.ProvinceLimits>> {
-    let groups = row.provinces?
+    let groups = row.read.provinces?
     .Some([record.tables.domains.world.ProvinceLimits { provinces: group.provinces.clone(), values: recorded_limits(group.values) } for group in groups])
 }
 fn PanelRow.slots(row: PanelRow) -> Option<record.tables.domains.world.SlotQueues> {
-    let queues = row.queues?
+    let queues = row.read.queues?
     .Some(record.tables.domains.world.SlotQueues {
         planned: queues.planned
         entries: [record.tables.domains.world.SlotQueue { building_type: entry.kind, occupied: entry.occupied, converting: entry.converting } for entry in queues.entries]

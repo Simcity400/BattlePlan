@@ -80,7 +80,6 @@ priv fn said_cell(saying: facts.kit.Saying) -> Cell {
         .NotRecorded => .Text(value.not_recorded(saying.reason))
         .NotApplicable => .Text(value.not_applicable(saying.reason))
         .Pending => .Text(value.pending(saying.reason))
-        .Partial | .AtLeast => .Empty
     }
 }
 priv fn text_cell(names: facts.kit.Names, text: u64, named: u64) -> Cell { if text < names.texts.len() && names.texts[text][named] is .Some(own) { .Text(own.clone()) } else { .Empty } }

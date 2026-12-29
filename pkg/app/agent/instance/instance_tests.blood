@@ -24,6 +24,7 @@ priv fn launches(config: str, takes: bool) -> Vec<str> needs { app.agent.Outside
         let serving = fork { owner.serve(door, desk) }
         let drawing = fork { draw(door, desk, takes) }
         said.push(match move (try claim(config)) { .Ok(.None) => "running", .Ok(.Some(second)) => { second.close(); "two owners" }, .Err(refused) => refused.why.clone() })
+        assert match move (try claim_or_window(config, WITHIN)) { .Ok(.Running(found)) => found.pid == std.os.current_pid() && !found.closing_by_hand, .Ok(.Owned(second)) => { second.close(); false }, .Err(_) => false }
         said.push(shown(hand_off(config, .Open("C:\\a.battleplan"), WITHIN)))
         said.push(shown(hand_off(config, .Activate, WITHIN)))
         said.push("${owner_of(config, WITHIN) == .Some(std.os.current_pid())}")

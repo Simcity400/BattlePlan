@@ -170,17 +170,20 @@ test "widgets about two countries are told by one pass, a third asks only for wh
         own.show_line(line)
         let dataset: facts.all.Dataset = .MenLostMonthTotals { split: .Source }
         own.want([dataset], [])
-        // Before the page has said whose rows it asks, the whole is only begun because there is nothing else to do, as something that nobody waits for yet: it ends as soon as a part is asked. What nobody makes in part, here who held which slot, waits for no word.
+        // Before the page has said whose rows it asks, nobody begins the whole, also when there is nothing else to do. What nobody makes in part, here who held which slot, waits for no word.
         let early = own.missing()
         let looked = try early.here(own.recording, record.write.Stop.new())
         assert looked is .Ok(_)
         let begun = early.to_fly(own.recording)
-        assert !early.is_asked && !begun.is_empty() && begun.all({ job => job.is_ahead() || !job.told().starts_with("a sweep of men-lost") })
+        assert !early.is_asked && !begun.is_empty() && !begun.any({ job => job.told().starts_with("a sweep of men-lost") })
+        for job in begun { early.take_landed(job.fly(own.recording, record.write.Stop.new())) catch { _ => { assert false } } }
+        while (try early.next_here(own.recording, record.write.Stop.new())) is .Ok(.Made(_)) {}
+        assert !early.is_flying() && !early.to_fly(own.recording).any({ job => job.told().starts_with("a sweep of men-lost") })
         let _ = own.want_newest([])
         let asked = own.parts_of(line, facts.all.Questions { rows: [lost_by(5), lost_by(6)] })
         assert asked.len() == 2 && asked.all({ part => part.is_alone }) && own.want_parts(asked)
         let missing = own.missing()
-        assert missing.parts.len() == 1 && missing.parts[0].focus() == .Slots([5, 6]) && missing.shown.is_empty() && missing.others.len() == 1
+        assert missing.parts.len() == 1 && missing.parts[0].focus() == .Slots([5, 6]) && missing.shown.is_empty() && missing.others.is_empty()
         // What flies for one of them isn't given out again.
         let both = std.mem.replace(mut missing.parts[0].asks, [asked[0].clone()])
         assert [job.told() for job in missing.to_fly(own.recording) if job.told().starts_with("the part")].len() == 1
@@ -190,8 +193,13 @@ test "widgets about two countries are told by one pass, a third asks only for wh
         let jobs = all_made(mut own)
         assert jobs[0] == "the part of men-lost that is shown" && [job.clone() for job in jobs if job.starts_with("the part")].len() == 1
         assert asked.all({ part => facts.all.has_part_for(own.found, dataset, part.line, part.focus) })
-        // The whole came behind the page: nobody asks for a part of it any more.
-        assert own.is_made(dataset) && own.parts_of(line, facts.all.Questions { rows: [lost_by(5)] }).is_empty()
+        // The whole is NOT read behind the page when only countries were asked, and re-asking slot 5 needs no new part.
+        assert !own.is_made(dataset) && !own.want_parts(own.parts_of(line, facts.all.Questions { rows: [lost_by(5)] }))
+        // Once a widget asks for everybody, the whole is made on demand.
+        assert own.want_parts(own.parts_of(line, facts.all.Questions { rows: [facts.all.Question { dataset }] }))
+        assert own.missing().shown == [dataset].to_vec()
+        let _ = all_made(mut own)
+        assert own.is_made(dataset)
     }
 }
 test "a dataset of which somebody asks everybody is made whole for the page, whoever asks a part of it" {

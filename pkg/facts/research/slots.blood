@@ -569,7 +569,6 @@ pub fn research_slots_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "research.slots", version: 3, choices: "", title: "Research slots", needs_content: true
         key: "The country's TAG#slot and slot index (TAG#slot/s/{index}), or TAG#slot when the country's research read is unavailable at the hour"
-        missing: "The hour is refused, naming why, while who holds each tag, CountryLinks, ResearchCoverage, SliceReads or ResearchInputs is not complete; a country without holder coverage or a consistent ResearchInputs read carries a country-level refusal row; ResearchModifiers and ResearchAssignments absence withholds only the days-left estimate"
         columns: [
             facts.all.Column { key: "slot", label: "Slot", kind: .Figure, meaning: "The zero-based research slot index; empty on a country-level refusal row" }
             facts.all.Column { key: "status", label: "Status", kind: .Text, meaning: "Researching, Idle, or not recorded naming why the country's research slots are unavailable" }
@@ -591,7 +590,6 @@ pub fn research_folders_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "research.folders", version: 1, choices: "", title: "Research folders", needs_content: true
         key: "The authored research folder token for every available research folder in the recording's content"
-        missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read research folders"
         columns: [
             facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
             facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }

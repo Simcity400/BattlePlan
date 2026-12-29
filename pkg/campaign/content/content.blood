@@ -321,7 +321,9 @@ pub fn Files.mount(files: Files) -> view content.layers.Mount from { files } fai
     if files.refused is .Some(why) { fail content.Refused { why: why.clone() } }
     files.mounts[0]
 }
-pub fn Files.layers(files: Files) -> content.layers.Layers from { files } fails { content.Refused } { files.mount()?.layers() }
+/// As the mount found them (`Layers.for_load`): each read would otherwise ask the disk in every layer above the one that has the file, whether one has come there since. Whoever hears of a change in one of `folders` looks at the mount
+/// (`check_folders`), and these files are opened anew.
+pub fn Files.layers(files: Files) -> content.layers.Layers from { files } fails { content.Refused } { files.mount()?.layers_as_found() }
 /// The folders of this installation, including a mount kept only for pictures.
 pub fn Files.folders(files: Files) -> Vec<(str, bool)> {
     if files.mounts.is_empty() || files.is_alone { return [] }
@@ -336,7 +338,7 @@ pub fn Files.have_changed(files: Files) -> bool { !files.mounts.is_empty() && fi
 /// The files that pictures come from. They are there also where names and definitions are withheld.
 fn Files.art_layers(files: Files) -> content.layers.Layers from { files } fails { content.Refused } {
     if files.mounts.is_empty() { fail content.Refused { why: files.refused.clone() ?? NO_FACTS.clone() } }
-    files.mounts[0].layers()
+    files.mounts[0].layers_as_found()
 }
 
 // The parts
@@ -585,7 +587,7 @@ priv fn read_step(files: Files, own: Content, mine: Parts, ready: Vec<facts.kit.
         // Whether names are withheld is for `read_part` to say, by the grounds.
         match (try files.art_layers()) {
             .Ok(layers) => {
-                let seen = layers.stopped_by(stop).for_load()
+                let seen = layers.stopped_by(stop)
                 let given = Given { files, layers: if own.is_guarded { seen.ahead() } else { seen }, grounds, own: mine, before }
                 std.tasks.par_map_dynamic(ready, 1) { part => read_part(given, part) }
             }
@@ -602,13 +604,6 @@ pub fn Content.lacking(own: Content, parts: [facts.kit.ContentPart]) -> Vec<fact
 pub fn Content.next(own: Content) -> Option<facts.kit.ContentPart> {
     for part in ORDER { if !own.parts.holds(part) { return .Some(part) } }
     .None
-}
-/// The next ones, as many as there are threads to spare for what nobody waits for: a quarter of them, one at least. Side by side they take as long as the longest.
-pub fn Content.next_few(own: Content) -> Vec<facts.kit.ContentPart> needs { std.tasks.Tasks } { few_of(own, std.num.max(std.tasks.Tasks.width() / 4, 1)) }
-fn few_of(own: Content, most: u64) -> Vec<facts.kit.ContentPart> {
-    let out: Vec<facts.kit.ContentPart> = []
-    for part in ORDER { if out.len() < most && !own.parts.holds(part) { out.push(part) } }
-    out
 }
 /// For whoever measures: their places in `ORDER`.
 pub fn told_parts(parts: [facts.kit.ContentPart]) -> str {

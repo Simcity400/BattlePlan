@@ -58,15 +58,26 @@ pub fn TaskForce.ships(task: u64) -> Vec<u64> needs { engine.memory.Game } fails
 /// Who a ship is, and where its name leads.
 priv const FOLLOWED_SHIP: engine.memory.MovedShape<Ship> = engine.memory.MovedShape.new([SHIP_TABLE.part(), Ship.HANDLE.part(), Ship.CLASS_DATABASE_ID.part()], [Ship.TASK_FORCE.part(), Ship.NAME_MEMBER.part()])
 
-/// Goes where `Ship.read_pieces` will go besides the fields in `Ship.CENSUS`. `rows` gets each ship with no more than its reference, its class and its place.
-pub fn Ship.follow_names(ships: [u64], task: u64, mut rows: Vec<ShipRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// The fields of a ship that change while it sails: sunk convoys, category, strength, organisation, experience and crew.
+pub const Ship.RUNNING: engine.memory.MovedShape<Ship> = engine.memory.MovedShape.new(
+    [Ship.SUNK_CONVOYS.part(), Ship.CATEGORY.part()]
+    [Ship.STRENGTH.through(Ship.EXPERIENCE.part()), SHIP_CREW.part()]
+)
+/// The same without the crew, when its hooks don't stand.
+pub const Ship.RUNNING_NO_CREWS: engine.memory.MovedShape<Ship> = engine.memory.MovedShape.new(
+    [Ship.SUNK_CONVOYS.part(), Ship.CATEGORY.part()]
+    [Ship.STRENGTH.through(Ship.EXPERIENCE.part())]
+)
+
+/// Who each ship is and what it is called, without its running numbers (`Ship.renew_running`).
+pub fn Ship.read_names(ships: [u64], task: u64, task_id: u64, mut naming: FleetShipNaming) -> Vec<ShipRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let expected = site(Ship.VTABLE_RVA, "module address overflow")?
     let room = engine.memory.GatherRoom.new()
     let found = room.gather(ships, FOLLOWED_SHIP.now())
     let member_at: Vec<u64> = [ship_member(found, row) for row in 0..found.len()]
     let members = engine.memory.gather(member_at.clone(), engine.army.NameGroupMember.MEMBER)
-    let naming = FleetShipNaming.new()
     let designs: Map<u64, u64> = Map.new()
+    let rows: Vec<ShipRow> = Vec.with_capacity(found.len())
     for row in 0..found.len() {
         if found.read(row, SHIP_TABLE) != .Some(expected) { fail engine.memory.Refused { why: "ship vtable mismatch" } }
         let unreadable = engine.memory.Refused { why: "ship fields unreadable" }
@@ -74,28 +85,33 @@ pub fn Ship.follow_names(ships: [u64], task: u64, mut rows: Vec<ShipRow>) needs 
         let .Some(class) = found.read(row, Ship.CLASS_DATABASE_ID) else { fail unreadable }
         if id == 0 { fail engine.memory.Refused { why: "non-null ship has null handle" } }
         if found.read(row, Ship.TASK_FORCE.now()) != .Some(task) { fail engine.memory.Refused { why: "ship parent differs from task force roster" } }
+        let kept = ShipRow { id, task_force: task_id, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id: class.to_i32(), roster_ordinal: row.to_u32() }
         if member_at[row] != 0 {
             let member = try engine.army.NameGroupMember.member_in(members, row)
-            let _ = names_of(member_at[row], member, mut naming, mut designs)
+            let named = names_of(member_at[row], member, mut naming, mut designs)
+            kept.name = named.0
+            kept.naming = named.1
         }
-        rows.push(ShipRow { id, task_force: 0, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id: class.to_i32(), roster_ordinal: row.to_u32() })
+        rows.push(move kept)
     }
+    rows
 }
-/// Brings what is only copied of a ship to `bytes`, the rows of `Ship.CENSUS` for these ships one behind the other. Whoever calls this knows that nothing else has changed: the ships are those of `rows`, and called what they were.
-pub fn Ship.renew_pieces(ships: [u64], has_crews: bool, bytes: [u8], mut rows: Vec<ShipRow>) needs { exe.sites.Sites } fails { engine.memory.Refused } {
-    let unreadable = engine.memory.Refused { why: "ship fields unreadable" }
-    let .Some(found) = engine.memory.gathered(ships.to_vec(), Ship.CENSUS.now(), bytes) else { fail unreadable }
-    if rows.len() != found.len() { fail unreadable }
-    for row in 0..rows.len() {
-        rows[row].strength = found.get(row, Ship.STRENGTH.now()) ?? { fail unreadable }
-        rows[row].organisation = found.get(row, Ship.ORGANISATION.now()) ?? { fail unreadable }
-        rows[row].experience = found.get(row, Ship.EXPERIENCE.now()) ?? { fail unreadable }
-        rows[row].category = found.get(row, Ship.CATEGORY) ?? { fail unreadable }
-        rows[row].sunk_convoys = found.get(row, Ship.SUNK_CONVOYS) ?? { fail unreadable }
-        if !has_crews { continue }
-        let men = found.get(row, SHIP_CREW.now()) ?? { fail unreadable }
-        rows[row].acquired_manpower = .Some(men.to_u32().to_i32())
-        rows[row].required_manpower = .Some((men >> 32).to_u32().to_i32())
+/// Brings what is only copied of one ship to `bytes` (`Ship.RUNNING` or `Ship.RUNNING_NO_CREWS`).
+pub fn Ship.renew_running(has_crews: bool, bytes: [u8], mut row: ShipRow) fails { engine.memory.Refused } {
+    let expected: u64 = if has_crews { 40 } else { 32 }
+    if bytes.len() != expected { fail engine.memory.Refused { why: "ship fields unreadable" } }
+    row.sunk_convoys = std.bytes.load_i32_le(bytes, 0)
+    row.category = std.bytes.load_u32_le(bytes, 4)
+    row.strength = std.bytes.load_i64_le(bytes, 8)
+    row.organisation = std.bytes.load_i64_le(bytes, 16)
+    row.experience = std.bytes.load_i64_le(bytes, 24)
+    if has_crews {
+        let men = std.bytes.load_u64_le(bytes, 32)
+        row.acquired_manpower = .Some(men.to_u32().to_i32())
+        row.required_manpower = .Some((men >> 32).to_u32().to_i32())
+    } else {
+        row.acquired_manpower = .None
+        row.required_manpower = .None
     }
 }
 /// The ships of one task force with their names, and with their crews when `has_crews`.

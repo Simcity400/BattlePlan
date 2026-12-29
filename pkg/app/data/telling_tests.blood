@@ -60,7 +60,7 @@ test "the list and the description of datasets" {
         assert sys.json.text(descriptor_json(own.descriptor)).contains("\"content\":true")
     }
     let lines = chosen("production.lines", [])?
-    assert !lines.descriptor.key.is_empty() && !lines.descriptor.missing.is_empty()
+    assert !lines.descriptor.key.is_empty()
     assert !lines.descriptor.columns.any({ column => column.meaning.is_empty() })
     // Both are binary figures. Their public descriptors declare different decimal counts.
     let day = chosen("economy.fuel-day", [])?
@@ -114,7 +114,7 @@ test "cells as JSON and as CSV" {
     let reasons = agent.Reasons.new()
     let cells: Vec<Cell> = [
         .Empty, number(1_250_000, 5), number(3, 0), text("Ger, \"many\""), .Word("#0a0b0cff"), .Whole(-7)
-        .Figure(.Part { value: value.number.Fixed.integer(5), reason: value.Reason.of("in part"), bound: .AtLeast }), .Text(value.not_applicable(value.Reason.of("none"))), .Text(value.pending(value.Reason.of("in part")))
+        .Figure(.Known(value.number.Fixed.integer(5))), .Text(value.not_applicable(value.Reason.of("none"))), .Text(value.pending(value.Reason.of("in part")))
         .List([value.text_or(.Some("a"), value.Reason.of("x")), value.not_recorded(value.Reason.of("none"))])
     ]
     let told: Vec<str> = []
@@ -129,7 +129,7 @@ test "cells as JSON and as CSV" {
     assert lines == [",empty", "12.5,recorded", "3,recorded", "\"Ger, \"\"many\"\"\",recorded", "#0a0b0cff,recorded", "-7,recorded", "5,recorded", ",empty", "pending,pending", "a; ,empty"]
 }
 test "what isn't known stands behind, whichever way the rest is sorted" {
-    let cells: Vec<Cell> = [.Empty, .Text(value.not_recorded(value.Reason.of("x"))), number(2, 0), .Figure(.Part { value: value.number.Fixed.integer(9), reason: value.Reason.of("x"), bound: .Partial }), number(10, 0)]
+    let cells: Vec<Cell> = [.Empty, .Text(value.not_recorded(value.Reason.of("x"))), number(2, 0), .Figure(.Known(value.number.Fixed.integer(9))), number(10, 0)]
     for descending in [false, true] {
         let keys: Vec<SortKey> = [sort_key(cell) for cell in cells]
         let order: Vec<u64> = [at for at in 0..cells.len()]

@@ -378,22 +378,22 @@
   "by": "a folder like map-world, with common::map::Variant { install_backed: true, .. }"
  },
  "navy-guns": {
-  "by": "a folder: the world guns of parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
+  "by": "a folder: the world guns of blood/parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
  },
  "navy-no-admiral": {
-  "by": "a folder: the world no-admiral of parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
+  "by": "a folder: the world no-admiral of blood/parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
  },
  "navy-rough-sea": {
-  "by": "a folder: the world rough-sea of parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
+  "by": "a folder: the world rough-sea of blood/parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
  },
  "navy-long-dusk": {
-  "by": "a folder: the world long-dusk of parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
+  "by": "a folder: the world long-dusk of blood/parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
  },
  "map-world-guns-theatres": {
-  "by": "a folder like map-world: crates/app-shell/tests/integration/made_worlds.rs of the maker (guns_and_theatres), its installation with the files of parity/T1-made/worlds/map-world-guns-theatres"
+  "by": "a folder like map-world: crates/app-shell/tests/integration/made_worlds.rs of the maker (guns_and_theatres), its installation with the files of blood/parity/T1-made/worlds/map-world-guns-theatres"
  },
  "map-world-icons": {
-  "by": "a folder like map-world: made_worlds.rs (icons), its installation with the files of parity/T1-made/worlds/map-world-icons"
+  "by": "a folder like map-world: made_worlds.rs (icons), its installation with the files of blood/parity/T1-made/worlds/map-world-icons"
  },
  "reload-once": {
   "by": "R7, z4/base2/run04, session 01 again, Campaign 1936. Publish, reload the same save, publish again. Both branches begin at hour 60760105, with 52 and 27 hours. Import a copy with made reload-once --reload FILE.",
@@ -403,7 +403,7 @@
   "by": "nobody yet: not on L: yet (maker implemented in parity_t1_made reading-lost / tools/blood/made.py from focus-power, hours 0..=47, marking PoliticsCaptureCoverage, PowerSpendCoverage, CountryPowerChanges and PowerSpendPayments Unavailable from hour 12 on; run `python tools/blood.py made reading-lost --dir DIR` and pin in made.sha256)"
  },
  "map-world-strikes": {
-  "by": "nobody yet: map-world with a nuclear strike in province 1 and critical shore bombardment in province 2 at hour 1. Give each explosion an animated attack state and the missile a wing, planes and a launch entity in another strategic region. Hold other motion still while comparing the effects."
+  "by": "parity_t1_made strikes adds the rows to map-world-installed. See blood/e2e/README.md for the separate installation and the launch point."
  },
  "clean-metrics": {
   "by": "a recording: made_worlds.rs (clean), 25 hours in which every table is there or is one that the recording says it doesn't keep"

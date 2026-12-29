@@ -194,6 +194,20 @@ pub fn Campaign.hold_unshown(mut campaign: Campaign, on: bool) -> bool {
     campaign.count_anew()
     true
 }
+/// Whether playback, dragging or video export wants a bounded directional column window (`HELD_AROUND` hours ahead along the actual trajectory, optionally capped at `until`, zero hours behind the hand) held beside the anchored hour. Stationary pages and unanchored campaigns schedule no columns, and whole-file epoch laying is never scheduled automatically.
+pub fn Campaign.hold_playback(mut campaign: Campaign, on: bool, until: Option<i32> = .None) -> bool {
+    let end: Option<i32> = if on { until } else { .None }
+    if campaign.wants.holds_playback == on && campaign.wants.play_end == end { return false }
+    campaign.wants.holds_playback = on
+    campaign.wants.play_end = end
+    if on {
+        campaign.wants.way = .Forward
+        if campaign.wants.last_looked is .Some(seen) { campaign.wants.around = .Some(seen) }
+        campaign.let_go_of_unwanted()
+    } else { campaign.keep_only([]) }
+    campaign.count_anew()
+    on && campaign.wants.around is .Some(_) && !campaign.wants.shown.is_empty() && !campaign.columns_due(with_texts(columns_of(campaign.wants.shown), campaign.wants.texts)).is_empty()
+}
 /// Whether it is told already that just these are wanted.
 pub fn Campaign.wants_these(campaign: Campaign, shown: [facts.all.Dataset], others: [facts.all.Dataset]) -> bool {
     let now = distinct(shown)
@@ -205,6 +219,8 @@ pub fn Campaign.wanted(campaign: Campaign) -> Vec<facts.all.Dataset> {
     all.append_copy(campaign.wants.others)
     all
 }
+/// What the shown page alone wants.
+pub fn Campaign.wants_shown(campaign: Campaign) -> [facts.all.Dataset] from { campaign } { campaign.wants.shown }
 /// Datasets that the shown page asks beside those (`dash.page.Page.unannounced`). They come behind what is being made for it.
 pub fn Campaign.want_more(mut campaign: Campaign, datasets: [facts.all.Dataset]) {
     let (shown, others) = with_more(campaign.wants.shown, campaign.wants.others, datasets)
@@ -259,25 +275,6 @@ fn Campaign.let_go_of_unwanted_findings(mut campaign: Campaign) {
     }
     campaign.histories_over.retain { own => campaign.wants.shown.contains(own.dataset) }
 }
-/// Whether a dataset's findings already lie compressed in the recording file or in memory (`packed`), so pre-loading it for unshown pages would only hold unused RAM.
-fn Campaign.is_ready_on_demand(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
-    let findings = dataset.findings()
-    if findings.is_empty() || campaign.recording.runs.is_empty() { return false }
-    findings.all({ finding =>
-        let all_runs = true
-        for place in 0..campaign.recording.runs.len() {
-            let run = campaign.recording.runs[place].directory.run
-            let held = place < campaign.found.len() && campaign.found[place].has(finding)
-            let packed = campaign.packed.any({ own => own.run == run && own.finding.brings(finding) })
-            if !held && !packed && !facts.all.is_held_in(campaign.recording, campaign.recording.runs[place], finding) {
-                all_runs = false
-                break
-            }
-        }
-        all_runs
-    })
-}
-fn Campaign.due_ahead(campaign: Campaign, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> { [dataset for dataset in campaign.due(datasets) if campaign.unshown == .Held || !campaign.is_ready_on_demand(dataset)] }
 fn Campaign.let_go_of_unwanted(mut campaign: Campaign) {
     if campaign.shelf.rows.is_empty() { return }
     let pages = campaign.wants.shown.clone()
@@ -316,15 +313,13 @@ pub fn Campaign.progress(campaign: Campaign) -> Progress {
 fn Campaign.count_left(campaign: Campaign) -> u32 {
     let left: u32 = 0
     if campaign.lacks_tenures() || !campaign.due(campaign.wants.shown).is_empty() { left += 1 }
-    if !campaign.due_ahead(campaign.wants.others).is_empty() { left += 1 }
-    let (shown_orders, others_orders) = campaign.orders_due_all()
-    if campaign.lacks_epochs() { left += 1 }
-    left += (shown_orders.len() + others_orders.len()).to_u32()
-    if !campaign.wants.shown.is_empty() && !campaign.columns_due(with_texts(columns_of(campaign.wants.shown), campaign.wants.texts)).is_empty() { left += 1 }
+    let (shown_orders, _) = campaign.orders_due_all()
+    left += shown_orders.len().to_u32()
+    if campaign.wants.holds_playback && campaign.wants.around is .Some(_) {
+        if !campaign.wants.shown.is_empty() && !campaign.columns_due(with_texts(columns_of(campaign.wants.shown), campaign.wants.texts)).is_empty() { left += 1 }
+    }
     left
 }
-/// Whether where the epochs of all finished years lie is still to be read.
-fn Campaign.lacks_epochs(campaign: Campaign) -> bool { !campaign.recording.is_holding_epochs() && campaign.pages.link.is_open() }
 fn Campaign.count_anew(mut campaign: Campaign) {
     if campaign.wants.left == 0 { campaign.wants.made = 0 }
     campaign.wants.left = campaign.count_left()

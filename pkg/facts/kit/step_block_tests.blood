@@ -12,7 +12,7 @@ priv fn next(mut state: u64) -> u64 {
     state ^= state << 17
     state
 }
-/// Some lines move often and others hardly ever, one holds what is there at least, and now and then nothing is known.
+/// Some lines move often and others hardly ever, and now and then nothing is known.
 priv fn turns(seed: u64, first: i32, last: i32) -> Vec<Turn> {
     let (all, state): (Vec<Turn>, u64) = ([], seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     for line in 0..LINES {
@@ -22,7 +22,7 @@ priv fn turns(seed: u64, first: i32, last: i32) -> Vec<Turn> {
             let kind = next(mut state) % 20
             units += (next(mut state) % 2_001).to_i64() - 1_000
             let why = (next(mut state) % 3).to_u32()
-            let reading: Reading = if kind == 0 { .Absent } else if kind == 1 { .Missing(why) } else if line == 5 && kind < 9 { .AtLeast { units, why } } else if line == 6 { .Value(std.i64.MAX - units) } else { .Value(units) }
+            let reading: Reading = if kind == 0 { .Absent } else if kind == 1 { .Missing(why) } else if line == 6 { .Value(std.i64.MAX - units) } else { .Value(units) }
             all.push(Turn { hour, line, reading, light: .Lit })
             hour += 1 + (next(mut state) % (match line { 0 => 3, 1 => 700, 2 => 40, _ => 200 })).to_i32()
         }
@@ -69,7 +69,7 @@ priv fn words(move points: Points) -> Vec<str> {
         for line in 0..block.keys.len() {
             for step in 0..block.steps {
                 let (sum, why) = block.step(line, step)
-                if !sum.is_empty() { all.push("${block.keys[line]} $step ${sum.first} ${sum.last} ${sum.min} ${sum.max} ${sum.partial_min} ${sum.partial_max} ${sum.flags} ${if why == NO_REASON { "" } else { reasons[why.to_u64()].clone() }}") }
+                if !sum.is_empty() { all.push("${block.keys[line]} $step ${sum.first} ${sum.last} ${sum.min} ${sum.max} ${sum.flags} ${if why == NO_REASON { "" } else { reasons[why.to_u64()].clone() }}") }
             }
         }
     }
@@ -195,4 +195,21 @@ test "longer steps made of whole ones are those that drawing gives, up to the la
     one.take_steps(step_blocks(own[0].bytes, 0)?, [StepPlace { block: 0, series: 0 }], [[]], BEGAN.to_i64(), 8_960)?
     two.take_steps(step_blocks(other[0].bytes, 0)?, [StepPlace { block: 0, series: 0 }], [[]], BEGAN.to_i64(), 8_960)?
     assert words(move one) == words(move two)
+}
+
+test "both ranges of an older chart step open as one series" {
+    // Endpoints 10 and 20. The first line has only the second range (6..24).
+    // The other also has a first range (3..21) and an old reference to a reason.
+    let block = StepBlock {
+        shift: 4, from: 0, until: 16, first: 0, steps: 1, reasons: ["old"], lights: []
+        keys: [1, 2], ends: [7, 16], bytes: [1, 3, 0, 20, 20, 7, 36, 1, 67, 1, 20, 20, 14, 2, 7, 36]
+    }
+    let sums: Vec<Sum> = []
+    let whys: Vec<u32> = []
+    for line in 0..2u64 {
+        block.unpack(line, mut sums, mut whys)?
+        assert sums.len() == 1 && sums[0].first == 10 && sums[0].last == 20
+        assert sums[0].min == (if line == 0 { 6 } else { 3 }) && sums[0].max == 24
+        assert sums[0].flags == value.series.VALUE && whys == [NO_REASON]
+    }
 }

@@ -85,6 +85,7 @@ pub fn MapHolds.seen(own: MapHolds, work: app.agent.script.MapWork) -> Vec<app.a
         .Trains => own.trains.seen()
     }
 }
+pub fn MapHolds.is_holding_trains(own: MapHolds) -> bool { own.trains.held.load(std.sync.Ordering.Acquire) }
 
 /// Which step of `order` a `.Layers` hold blocks on: `.Ground` in the first picture's batch if present, else the first awaited step.
 fn layers_hold_step(order: [Vec<map.world.Step>]) -> Option<map.world.Step> {

@@ -156,7 +156,7 @@ test "what a campaign was opened with is not made before the game's files are re
         provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             for has_map in [true, false] {
                 let (orders, making) = (std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-                let own = an_app("C:/nowhere")
+                let own = an_app_of("C:/nowhere", dash.kinds.Kinds.new().built())
                 let _ = own.act(.Go(if has_map { .Map } else { .Analytics }))
                 // As its maker opens it: the pages' questions are wanted, and those that need the files are named.
                 let (is_held, stays_held, wants_some) = (false, false, false)
@@ -179,6 +179,130 @@ test "what a campaign was opened with is not made before the game's files are re
         } }
         host.close()
         works.release()
+    }
+}
+
+test "a window and a command ask for exactly the datasets of the shown page" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file)?
+        let host = app.simulator.host.Host.new()
+        let works = std.sync.Channel.unbounded<Work>()
+        let told: Vec<(bool, bool)> = []
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            for is_windowed in [true, false] {
+                let own = an_app_of("C:/nowhere", dash.kinds.Kinds.new().built())
+                own.is_windowed = is_windowed
+                let _ = own.act(.Go(.Analytics))
+                let _ = own.act(.Open(settings.paths.Path.of(FILE)))
+                if sent(works) is .Some(ask) {
+                    let shown = dash.page.datasets_of(own.kinds, own.state.pages().catalogue(), own.state.pages().placements(), ask.role, ask.role)
+                    told.push((is_windowed, !shown.is_empty() && ask.shown == shown))
+                }
+                own.close()
+            }
+        } }
+        host.close()
+        works.release()
+        assert told == [(true, true), (false, true)]
+    }
+}
+
+/// The parts of the game's files that the keeper was asked for since.
+priv fn asked_parts(orders: std.sync.Channel<KeeperWork>) -> Vec<facts.kit.ContentPart> {
+    let out: Vec<facts.kit.ContentPart> = []
+    while orders.try_recv() is .Ok(order) { if order is .Lacked(lacked) { out.append_copy(lacked.parts) } }
+    out
+}
+test "a page that is turned to behind the map has the parts of the game's files that it needs asked for by name, once" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file)?
+        let host = app.simulator.host.Host.new()
+        let works = std.sync.Channel.unbounded<Work>()
+        let (told, asks): (Vec<(bool, bool)>, Vec<(bool, bool)>) = ([], [])
+        let (on_maps, twice): (u64, u64) = (0, 0)
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            for is_windowed in [false, true] {
+                let (orders, making) = (std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+                let own = an_app_of("C:/nowhere", dash.kinds.Kinds.new().built())
+                own.is_windowed = is_windowed
+                // An app that knows no folders goes to its page when a campaign is opened, so the map is chosen behind that.
+                let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
+                let _ = own.act(.Go(.Map))
+                own.names(token, lines[0])
+                let has_content = own.with_content(token) && own.state.page() is .Map
+                let on_map = asked_parts(orders)
+                let _ = own.act(.Go(.Analytics))
+                own.follow_campaigns()
+                let on_page = asked_parts(orders)
+                let needed = campaign.content.parts_to_begin_with(own.own.held[0].campaign.wants_shown())
+                // The next share comes without them, and nobody is asked twice.
+                let _ = own.with_content(token)
+                own.follow_campaigns()
+                let again = asked_parts(orders)
+                own.close()
+                orders.release()
+                making.close_drain { move left => left.discard() }
+                told.push((has_content, !needed.is_empty()))
+                on_maps += on_map.len()
+                twice += again.len()
+                asks.push((is_windowed, needed.all({ part => on_page.contains(part) })))
+            }
+        } }
+        host.close()
+        works.release()
+        assert told == [(true, true), (true, true)]
+        assert on_maps == 0
+        assert twice == 0
+        assert asks == [(false, true), (true, true)]
+    }
+}
+
+/// How often the keeper was told since that scripts are needed.
+priv fn asked_scripts(orders: std.sync.Channel<KeeperWork>) -> u64 {
+    let out: u64 = 0
+    while orders.try_recv() is .Ok(order) { if order is .NeedsScripts { out += 1 } }
+    out
+}
+test "a campaign that was opened on a page without scripts has them asked for once when somebody goes to the map, or to a page whose names they write" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file)?
+        let host = app.simulator.host.Host.new()
+        let works = std.sync.Channel.unbounded<Work>()
+        let told: Vec<(bool, str, bool, (u64, u64, u64))> = []
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            for (is_windowed, first, to_map) in [(false, "air", true), (false, "overview", true), (true, "air", true), (false, "air", false)] {
+                let (orders, making) = (std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+                let own = an_app_of("C:/nowhere", dash.kinds.Kinds.new().built())
+                own.is_windowed = is_windowed
+                let _ = own.act(.Go(.Analytics))
+                let _ = own.act(.Pages(.Show(settings.pages.PageId { text: first.clone() })))
+                let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
+                own.names(token, lines[0])
+                let has_content = own.with_content(token)
+                let needs_none = own.state.pages().shown().text == first && !campaign.content.parts_of(own.own.held[0].campaign.wants_shown()).contains(.Scripts)
+                let on_first = asked_scripts(orders)
+                let _ = own.act(if to_map { .Go(.Map) } else { .Pages(.Show(settings.pages.PageId { text: "politics" })) })
+                own.follow_campaigns()
+                let before_draw = asked_scripts(orders)
+                if to_map { own.own.maps.has_drawn = true }
+                own.follow_campaigns()
+                let behind = before_draw + asked_scripts(orders)
+                // The next share comes without them, and nobody is told twice.
+                let _ = own.with_content(token)
+                own.follow_campaigns()
+                let again = asked_scripts(orders)
+                own.close()
+                orders.release()
+                making.close_drain { move left => left.discard() }
+                told.push((is_windowed, "$first $to_map", has_content && needs_none && (!to_map || before_draw == 0), (on_first, behind, again)))
+            }
+        } }
+        host.close()
+        works.release()
+        assert told == [(false, "air true", true, (0, 1, 0)), (false, "overview true", true, (0, 1, 0)), (true, "air true", true, (0, 1, 0)), (false, "air false", true, (0, 1, 0))]
     }
 }
 
@@ -704,6 +828,111 @@ test "while the campaign plays freed memory goes back behind a turn that made no
     }
 }
 
+/// An app with the pages that come with it. The recording has no files of the game, so nobody waits for a part of them.
+priv fn an_app_with_pages() -> App needs { Drawing } {
+    let own = an_app_of("C:/nowhere", dash.kinds.Kinds.new().built())
+    for page in own.state.pages().document().pages {
+        let .Some(placements) = own.state.pages().placements_of(page.id) else { continue }
+        for dataset in dash.page.datasets_of(own.kinds, own.state.pages().catalogue(), placements, ROLE, ROLE) { let _ = own.said.wants.parts.insert(dataset, []) }
+    }
+    own
+}
+/// Keeps the jobs that the app sends out, and those that find out what a page asks as well.
+priv layer Playing(works: view std.sync.Channel<Work>, plays: view std.sync.Channel<PlayTask>): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
+    fn send(move work: Work) { let _ = works.send(move work) }
+    fn order(move work: InstalledWork) { let _ = move work }
+    fn film(move job: FilmJob) { job.drop() }
+    fn read(move part: ControlsRead) { part.close() }
+    fn play(move task: PlayTask) { match move plays.send(move task) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
+    fn lay(move task: LayTask) { task.close() }
+    fn throw_away(move old: Old) { old.close() }
+    fn ask(move ask: window.Ask) { let _ = move ask }
+    fn open_card(_window: Option<wgpu.Window>) {}
+    fn watch(_folder: Option<str>, _ticket: u64) {}
+    fn running() -> (u64, u64) { (0, 0) }
+    fn hold(_saves: bool, _on: bool) {}
+    fn cancel_file(_request: str, _token: settings.machine.Token) {}
+    fn say_saving(_is_saving: bool) {}
+}
+/// Opens the hands on the file that the app has asked for.
+priv fn App.gets_hands(mut a: App, works: std.sync.Channel<Work>) needs { Drawing } {
+    while move works.try_recv() is .Ok(work) {
+        let .Hand { ticket, known } = move work else { continue }
+        match move (try campaign.open.Hand.open(known, record.write.Stop.new())) { .Ok(hand) => a.take_hand(ticket, .Ok(move hand)), .Err(why) => a.take_hand(ticket, .Err(why.text())) }
+    }
+}
+/// Does the page's jobs as their task does, and has the app hear of it. How many there were.
+priv fn App.gets_played(mut a: App, plays: std.sync.Channel<PlayTask>, inbox: Inbox) -> u64 needs { Drawing } {
+    let count: u64 = 0
+    while move plays.try_recv() is .Ok(task) { play_page(move task, a.kinds, inbox); count += 1 }
+    let _ = a.take_in(inbox, MapStill.none())
+    count
+}
+/// What whoever makes the findings begins with, by all that he was told: the sweeps through the whole campaign, for everybody, of findings that a country's rows alone could tell. Nothing where he was told nothing.
+priv fn begun_for_all(making: std.sync.Channel<campaign.making.Work>, on: record.file.Recording) -> Option<Vec<str>> needs { Drawing } {
+    let all: Option<Vec<str>> = .None
+    while move making.try_recv() is .Ok(work) {
+        let asked: Option<campaign.open.Missing> = match move work {
+            .Make { missing, .. } => .Some(missing)
+            other => { other.discard(); .None }
+        }
+        let .Some(due) = move asked else { continue }
+        let names = all ?? []
+        provide { campaign.making.NothingRead } { while (try due.here(on, record.write.Stop.new())) is .Ok(.Looked | .Made(_)) {} }
+        for job in due.to_fly(on) {
+            for finding in facts.all.FINDINGS { if finding.comes_by_country() && job.told().starts_with("a sweep of ${facts.all.name_of(finding)} over") && !names.contains(facts.all.name_of(finding)) { names.push(facts.all.name_of(finding)) } }
+        }
+        all = .Some(names)
+    }
+    all
+}
+test "in the turn of the click, and until the page has said whose rows it shows, nobody goes through the campaign for all countries" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file)?
+        // The maker's own hand on the file.
+        let beside = two_histories()?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making, plays) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>(), std.sync.Channel.unbounded<PlayTask>())
+        let (told, early, late, was_away): (u64, Vec<str>, u64, u64) = (0, [], 0, 0)
+        provide { Playing(works, plays), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let (own, inbox) = (an_app_with_pages(), Inbox.new())
+            own.is_windowed = true
+            own.has_begun = true
+            let (token, place, _) = opened(mut own, works, orders, making, false, .None)
+            assert own.with_content(token)
+            own.names(token, own.own.held[0].campaign.lines[place].id)
+            let _ = own.act(.Go(.Analytics))
+            for _ in 0..6 {
+                let _ = own.turn(Turn { seconds: 0.02, is_asked: true }, MapStill.none())
+                own.gets_hands(works)
+                let _ = own.gets_played(plays, inbox)
+            }
+            let _ = begun_for_all(making, beside.recording)
+            let pages: Vec<settings.pages.PageId> = [page.id.clone() for page in own.state.pages().document().pages]
+            for at in 0..pages.len() {
+                let _ = own.turn(Turn { seconds: 0.02, events: [.Pages(.Show(pages[at].clone()))] }, MapStill.none())
+                if own.own.held[0].is_away() { was_away += 1 }
+                if begun_for_all(making, beside.recording) is .Some(names) { told += 1; for name in names { early.push("page $at: $name") } }
+                // It has thought, and says what it asks. Whoever asks for everybody then gets that.
+                for _ in 0..3 { let _ = own.gets_played(plays, inbox); let _ = own.turn(Turn { seconds: 0.02, is_asked: true }, MapStill.none()) }
+                if begun_for_all(making, beside.recording) is .Some(_) { late += 1 }
+            }
+            inbox.close()
+            own.close()
+        } }
+        beside.close()
+        host.close()
+        works.release()
+        orders.release()
+        plays.close_drain { move left => left.close() }
+        making.close_drain { move left => left.discard() }
+        assert told > 0 && was_away > 0
+        assert std.text.join(early, ", ") == ""
+        assert late > 0
+    }
+}
+
 test "only damage to the open revision is announced and a later reply keeps its warning once" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
@@ -949,18 +1178,20 @@ test "live recording: the hours of an open map go on to a save, and until then i
                     }
                     own.clock.now += 1.5
                     let went = false
+                    let was_ready = still.held.can_follow()
+                    still.held.defer_holding()
                     if own.newer_ask(still) is .Some(newer) {
                         let read = read_newer(newer, still.held) { _ => true }
+                        went = read is .Of(saved) && saved.news.is_empty() && saved.anew.len() == 1
                         own.take_newer(mut still, move read)
-                        went = true
                     }
                     let is_there = !own.goes_on_from(still.hand.recording.container.revision()) && still.line.through() == now && hour_until_then(still.line, true, .Some(last), now) is .None && own.newer_ask(still) is .None
-                    let is_same_load = own.own.maps.load == load && own.own.maps.waiting_for_save() is .None
+                    let is_same_load = own.own.maps.load == load && own.own.maps.waiting_for_save() is .None && still.held.is_holding_deferred()
                     still.close()
                     own.close()
                     assert is_lent
                     assert rests && has_come && now > last && is_ahead
-                    assert waits && stays && went && is_there && is_same_load
+                    assert waits && stays && was_ready && went && is_there && is_same_load
                 }
             }
         } }

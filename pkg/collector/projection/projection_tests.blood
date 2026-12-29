@@ -165,6 +165,23 @@ test "a part of a table tells what is new, changed and gone in it, and leaves th
     assert last.last == uint.U128.from_u64(std.u64.MAX) && last.first == key(std.u32.MAX, 0)
 }
 
+test "a part of a table that is made anew is held against what stood there" {
+    let kept: Rows<UnitRow> = Rows.new()
+    let all = [unit(1, 1, 0, "a"), unit(1, 5, 0, "a"), unit(2, 1, 0, "b"), unit(3, 1, 0, "c")]
+    let (one, two): (Range, Range) = (Range.from_owner<UnitRow>(1), Range.from_owner<UnitRow>(2))
+    assert kept.tell_part(at(0), [], []) == .Unavailable(NOT_CONTINUED) && tell(mut kept, at(0), all) is .Whole(_)
+    assert kept.tell_part(at(1), [], []) == .Same { on: 0 } && kept.tell_part(at(2), [one], [told_row(1, 1, 0, "a"), told_row(1, 5, 30, "a")]) == .Same { on: 1 }
+    // One goes, one is another, one comes behind all others of its owner; the rest isn't spoken of.
+    assert kept.tell_part(at(3), [one, two], [told_row(1, 5, 170, "x"), told_row(1, 6, 0, "n"), told_row(2, 1, 0, "b")]) == .Changed { on: 2, rows: [told_row(1, 5, 100, "x"), told_row(1, 6, 0, "n")], gone: [key(1, 1)], kept: [] }
+    assert tell(mut kept, at(4), [unit(1, 5, 100, "x"), unit(1, 6, 0, "n"), unit(2, 1, 0, "b"), unit(3, 1, 0, "c")]) == .Same { on: 3 }
+    let last = Range.from_owner<UnitRow>(9)
+    assert kept.tell_part(at(5), [last], [told_row(9, 1, 0, "z")]) == .Changed { on: 4, rows: [told_row(9, 1, 0, "z")], gone: [], kept: [] } && kept.len() == 5
+    // A row outside of what is spoken of, and one that doesn't stand by its key.
+    assert kept.tell_part(at(6), [one], [told_row(2, 1, 0, "b")]) == .Unavailable(NOT_COVERED) && !kept.stands(at(7))
+    let _ = tell(mut kept, at(7), all)
+    assert kept.tell_part(at(8), [one], [told_row(1, 5, 0, "a"), told_row(1, 1, 0, "a")]) == .Unavailable(NOT_COVERED)
+}
+
 /// The rows of owner 1 with their masks.
 priv fn tell_kept(mut keys: Keys, moment: Moment, move rows: Vec<UnitRow>, move kept: Vec<u64>) -> Told<UnitRow> { keys.tell_masked(moment, [Range.from_owner<UnitRow>(1)], move rows, move kept) }
 

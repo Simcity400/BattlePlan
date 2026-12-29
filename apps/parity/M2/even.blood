@@ -86,23 +86,28 @@ priv fn province_of(hour: map.hour.Hour, unit: map.base.Unit) -> u32 fails { map
 fn Even.take_counters(mut even: Even, stacks: map.counters.land.StackWindows) { stacks.drawn_stacks(mut even.counted, mut even.counters) }
 
 /// Reads where the figures of this picture are drawn. Before `look`.
-fn Even.take_figures(mut even: Even, units: map.units.UnitsShown) {
+fn Even.take_figures(mut even: Even, units: map.units.UnitsShown) needs { sys.maths.C } {
     even.standing.clear()
     units.drawn_units(mut even.standing, mut even.figures)
 }
 
 /// Lists what is drawn for stacks in this picture.
-priv fn Even.list_drawn(mut even: Even) {
+fn Even.list_drawn(mut even: Even, glides: map.reads.routes.Glides) {
     even.units.clear()
     even.drawn.clear()
     for own in even.counters {
         even.drawn.push(DrawnAs { is_counter: true, province: own.province, at: own.at, first: even.units.len().to_u32(), count: own.count, lead: own.lead })
         for at in own.first..own.first + own.count { even.units.push(even.counted[at.to_u64()]) }
     }
-    let before = even.units.len().to_u32()
-    even.units.append_copy(even.standing)
+    // The figure layer can outlive a member of its stack. Only the current
+    // roster can tell a removal from a move into another province.
     for own in even.figures {
-        even.drawn.push(DrawnAs { is_counter: false, province: own.province, at: own.at, first: before + own.first, count: own.count, lead: own.lead })
+        let first = even.units.len().to_u32()
+        for at in own.first..own.first + own.count {
+            let unit = even.standing[at.to_u64()]
+            if !glides.is_absent(unit) { even.units.push(unit) }
+        }
+        even.drawn.push(DrawnAs { is_counter: false, province: own.province, at: own.at, first, count: even.units.len().to_u32() - first, lead: own.lead })
     }
 }
 
@@ -130,7 +135,7 @@ fn Even.look(mut even: Even, flight: str, world: map.world.World, shown: map.vie
         even.built[at] = (slot.version, hour)
         if at == 0 && !slot.out.units.is_empty() { for place in slot.out.units[0].places { stood.push((place.unit, place.position.at())) } }
     }
-    even.list_drawn()
+    even.list_drawn(glides)
     even.matrix = shown.matrix
     even.size = shown.size
     even.flights[last].pictures += 1
@@ -189,7 +194,7 @@ priv fn Even.off(even: Even, drawn: DrawnAs, unit: map.base.Unit, behind: f64, w
 }
 
 /// Check the actual leader against the members that stayed and its own positions from the recording.
-priv fn Even.judge(mut even: Even, drawn: DrawnAs, rows: map.hour.Hour, behind: f64, width: f32, mut glides: map.reads.routes.Glides) needs { All } {
+fn Even.judge(mut even: Even, drawn: DrawnAs, rows: map.hour.Hour, behind: f64, width: f32, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
     let last = even.flights.len() - 1
     let (has_lead, any_stay, first_stays, lead_stays) = (false, false, false, false)
     for at in drawn.first..drawn.first + drawn.count {

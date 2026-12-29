@@ -13,20 +13,17 @@ fn made_answer(columns: u64, rows: [((u64, u64), Vec<facts.kit.Figure>)]) -> fac
     answer
 }
 fn whole(count: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(count)) }
-fn in_part(count: i64) -> value.Value<value.number.Fixed> { value.part(value.number.Fixed.integer(count), value.Reason.of("late"), .Partial) }
 fn unknown_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
 /// What a figure or a text says: itself, `~` before one that is known in part, or why there is none.
 fn figure_said(own: value.Value<value.number.Fixed>) -> str {
     match own {
         .Known(x) => "$x"
-        .Part { value: x, .. } => "~$x"
         .Absent { reason, .. } => reason.text().to_owned()
     }
 }
 fn words_said(own: value.Value<value.Text>) -> str {
     match own {
         .Known(text) => text.text().to_owned()
-        .Part { value: text, .. } => "~${text.text()}"
         .Absent { reason, .. } => reason.text().to_owned()
     }
 }
@@ -47,6 +44,13 @@ test "every view of intelligence is declared well and has a name of its own" {
     // Without a number at first all countries are shown.
     assert made_options(.AgencyComparison, []).count(views.shared.TOP) is .None && made_options(.NetworkCoverage, []).count(views.shared.TOP) == .Some(10)
     assert made_options(.NetworkCoverage, []).choice(NETWORK_MEASURE) == "covered" && made_options(.AgencyComparison, []).choice(RANK) == "defense"
+}
+
+test "the agency comparison includes the country's saved operation total" {
+    let table = widget.table.Builder.new(HOUR)
+    let labels = views.shared.Columns.of(.Agencies)
+    let _ = AgencyColumns.of(mut table, labels, "defense")
+    assert table.columns.any({ column => column.key == "completed-operations" && column.label == "Completed Operations" })
 }
 
 test "a level that is a number has two places, and any other text stays" {
@@ -140,7 +144,7 @@ test "both counts of a country's raids stand in one bar" {
     assert [tally.slot for tally in tallies] == [1u32, 3, 4] && [tally.has_launched for tally in tallies] == [true, true, false] && [tally.has_succeeded for tally in tallies] == [true, false, true]
     assert figure_said(tallies[0].launched) == "5" && figure_said(tallies[0].succeeded) == "2" && figure_said(tallies[2].succeeded) == "1"
     assert figure_said(other_launched(tallies[0].launched, tallies[0].succeeded)) == "3" && figure_said(other_launched(tallies[2].launched, tallies[2].succeeded)) == "0"
-    assert figure_said(other_launched(in_part(5), whole(2))) == "~3" && figure_said(other_launched(whole(5), unknown_figure("gone"))) == "gone"
+    assert figure_said(other_launched(whole(5), whole(2))) == "3" && figure_said(other_launched(whole(5), unknown_figure("gone"))) == "gone"
     assert maybe_said(raid_readout(tallies[0])) == "2 / 5"
     assert !tallies[0].is_shown(views.shared.World.nobody(), "both")
     assert !tallies[0].is_shown(views.shared.World.nobody(), "succeeded")
@@ -169,8 +173,8 @@ test "a broken cipher tells of its bonus, any other of its amounts" {
 test "the hours of a cipher are told as days" {
     let day = value.date.format_day(HOUR)
     let none: value.Value<value.number.Fixed> = value.not_applicable(value.Reason.of("not broken"))
-    let told = dated_facts([.Figure { label: "Started", figure: in_part(HOUR.to_i64()), format: .Integer }, .Figure { label: "Broken", figure: none, format: .Integer }, .Text { label: "Status", text: fixed_words("Paused") }])
-    assert told.len() == 2 && told[0] == widget.matrix.CellFact.Text { label: "Started", text: fixed_words("By $day") } && words_said(day_of(whole(HOUR.to_i64()))) == day
+    let told = dated_facts([.Figure { label: "Started", figure: whole(HOUR.to_i64()), format: .Integer }, .Figure { label: "Broken", figure: none, format: .Integer }, .Text { label: "Status", text: fixed_words("Paused") }])
+    assert told.len() == 2 && told[0] == widget.matrix.CellFact.Text { label: "Started", text: fixed_words(day) } && words_said(day_of(whole(HOUR.to_i64()))) == day
 }
 
 test "coverage is told by the column that the options ask for" {
@@ -200,6 +204,13 @@ test "an operation says how far it is" {
     assert [tip.label.clone() for tip in running] == ["Started", "Phases"] && running[1] == widget.table.TipLine.words("Phases", fixed_words("Phase 1 of 3"))
     let over = operation_tips(made_operation(.Completed, ready, began, 30, 3, -1), 0, HOUR)
     assert [tip.label.clone() for tip in over] == ["Started", "Completed", "Phases"] && over[2] == widget.table.TipLine.words("Phases", fixed_words("3 phases"))
+}
+test "a raid shows a recorded low risk and automatic launch off separately from missing choices" {
+    let names = ["Off", "On"]
+    assert words_said(raid_choice(whole(0), names)) == "Off" && words_said(raid_choice(whole(1), names)) == "On"
+    assert words_said(raid_choice(whole(0), ["Low", "Medium", "High"])) == "Low"
+    assert words_said(raid_choice(whole(4), ["Very low", "Low", "Medium", "High", "Very high"])) == "Very high"
+    assert words_said(raid_choice(unknown_figure("lost"), names)) == "lost" && words_said(raid_choice(whole(-1), names)) == "Unknown raid setting"
 }
 test "a raid says how long it has been preparing" {
     assert words_said(raid_preparation(whole(50), false)) == "2 days preparing" && words_said(raid_preparation(whole(1), true)) == "1 hour prepared" && words_said(raid_preparation(unknown_figure("lost"), true)) == "lost"

@@ -29,6 +29,7 @@ pub struct RaidIntel {
     priv outcome: Option<engine.memory.Outcome>
     pub withheld: collector.memory.Withheld
 }
+@derive(Eq)
 priv struct ReadGuard { row: engine.raids.RaidIntelInputsRow, operatives: Vec<engine.raids.RaidIntelInputsOperative> }
 /// `nodes` say where the defence of a country comes from, as the game prints it: `stamp` stays as long as they are the same, and is 0 as long as they couldn't be read. They count only while nobody has touched the country, or while what was `read` for them is what it was.
 priv struct Known { country: u32, address: u64, has_tree: bool, defense: i64, nodes: Vec<game.values.modifier_breakdown.Node>, stamp: u64, read: collector.projects.Recheck }
@@ -68,7 +69,7 @@ pub fn RaidIntel.read(mut intel: RaidIntel, at: collector.projection.At) needs {
     intel.outcome = .Some(if went is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(intel.guards.len()) })
     intel.told = if went.is_ok() { .Some(at.look) } else { .None }
 }
-/// Whether any country is another than in the hour before.
+/// Whether any country is another than in the hour before. The game mostly writes the lists anew that a guard is read from, and says what it said.
 priv fn RaidIntel.look(mut intel: RaidIntel) -> bool needs { engine.memory.Game } {
     if look_at_list_of_countries(mut intel.picture, intel.game, mut intel.listed) != .Same {
         // Every country has its place there.
@@ -80,7 +81,7 @@ priv fn RaidIntel.look(mut intel: RaidIntel) -> bool needs { engine.memory.Game 
     let is_moved = intel.read.is_empty()
     for place in 0..countries.len() {
         if intel.read.len() == place { intel.read.push(.Err(engine.memory.Refused { why: "country was not read" })) }
-        if look_at_guard(mut intel.picture, intel.game, place, countries[place], mut intel.read[place]) != .Same { is_moved = true }
+        if look_at_guard(mut intel.picture, intel.game, place, countries[place], mut intel.read[place]) { is_moved = true }
     }
     is_moved
 }
@@ -94,17 +95,22 @@ priv fn look_at_list_of_countries(mut picture: collector.raw.Picture, game: u64,
         if listed.is_err() { log.fail_tables(1) }
     }
 }
-priv fn look_at_guard(mut picture: collector.raw.Picture, game: u64, place: u64, country: engine.memory.Country, mut read: Result<ReadGuard, engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
-    picture.piece(place) { mut log =>
+priv fn look_at_guard(mut picture: collector.raw.Picture, game: u64, place: u64, country: engine.memory.Country, mut read: Result<ReadGuard, engine.memory.Refused>) -> bool needs { engine.memory.Game } {
+    let is_other = false
+    let _ = picture.piece(place) { mut log =>
         provide { engine.memory.Memory.Noting() } {
+            let now: Result<ReadGuard, engine.memory.Refused> = .Err(engine.memory.Refused { why: "country was not read" })
             match (try engine.raids.RaidIntelInputs.read_one(game, country)) {
-                .Ok((row, operatives)) => read = .Ok(ReadGuard { row, operatives: operatives.clone() })
-                .Err(refused) => read = .Err(refused.clone())
+                .Ok((row, operatives)) => now = .Ok(ReadGuard { row, operatives: operatives.clone() })
+                .Err(refused) => now = .Err(refused.clone())
             }
+            is_other = now != read
+            read = move now
             collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
         }
         if read.is_err() { log.fail_tables(1) }
     }
+    is_other
 }
 /// What was touched doesn't count any more, also of a country that nobody asks about in this hour. The nodes stay, to be compared with the new ones. Answers whether there was anything.
 priv fn RaidIntel.drop_touched(mut intel: RaidIntel) -> bool needs { collector.timing.Marking } {

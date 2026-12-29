@@ -40,13 +40,6 @@ pub struct States {
     priv diagnostics: Map<u32, Vec<str>>
 }
 
-/// The first province of the first state that has one.
-pub fn States.first_province(states: States) -> Option<u32> {
-    let first: Option<u32> = .None
-    states.definitions.for_each { _, state => if first is .None && !state.provinces.is_empty() { first = .Some(state.provinces[0]) } }
-    first
-}
-
 @derive(Copy, Eq, content.kept.Keep)
 pub struct BuildingLevel {
     pub level: i32

@@ -233,6 +233,9 @@ pub fn Form.sprite(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
     form.kit.want_sprite(given, name)
     if form.drawn_at(path) is .Some(spot) { form.write(spot, .Sprite, name) }
 }
+/// Notes a sprite or tooltip's icons ahead of layout so the first pass gathers them together.
+pub fn Form.want_sprite(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) { form.kit.want_sprite(given, name) }
+pub fn Form.want_hover(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, hover: Hover) { form.kit.want_hover(given, .Some(hover.clone())) }
 /// An element that draws a sprite: also the background of a container, as that of an admiral's trait.
 priv fn Form.drawn_at(mut form: Form, path: str) -> Option<map.gui.files.Spot> { if form.look_up(path) is .Some(spot) { .Some(spot) } else { form.spot_of(path) } }
 /// The picture of a design: a sprite, or a file in its place.

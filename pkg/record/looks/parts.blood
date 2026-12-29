@@ -22,9 +22,38 @@ pub fn parts_until(container: record.file.Container, directory: record.file.RunD
     if told is .Ok(.Some((_, _, through))) { .Some((rows.len(), through.saturating_add(1))) } else { .None }
 }
 
-/// Whether nearly all hours of a run have their looks in parts, for whichever settings of the game: then nobody has to make them after play.
+/// Whether all hours of a run have their looks in parts, for whichever settings of the game: then nobody has to make them after play.
 pub fn are_in_parts(container: record.file.Container, directory: record.file.RunDirectory) -> bool needs { record.file.Reading, std.tasks.Tasks } {
-    if parts_until(container, directory) is .Some((count, next)) { count > 0 && next.to_i64() + 2 * PART_HOURS.to_i64() > directory.through.to_i64() } else { false }
+    if parts_until(container, directory) is .Some((count, next)) { count > 0 && next.to_i64() > directory.through.to_i64() } else { false }
+}
+
+/// What finishing the tail of a run's split looks came to.
+pub enum PartsTail {
+    /// Existing parts matched `rules` and the uncovered tail was computed to append as one block.
+    Finished(record.write.TailPart)
+    /// Existing parts matched `rules` but the tail could not be computed whole.
+    Incomplete
+    /// No usable parts matched `rules`; the whole run needs looks.
+    NeedAll
+}
+
+/// Works out only the uncovered tail hours behind existing `finding.map-looks` parts of a finished run,
+/// returning the single tail block to append while keeping every existing part untouched on disk.
+pub fn finish_parts(on: record.file.Recording, run: u64, rules: Rules, stop: record.write.Stop) -> PartsTail needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    if !directory.finished { return .NeedAll }
+    let .Some(rows) = part_rows(on.container, directory, std.i32.MIN) else { return .NeedAll }
+    if rows.is_empty() { return .NeedAll }
+    let next = directory.first
+    for row in rows {
+        let c = record.file.Cursor.over(row)
+        let .Ok(.Some((own, begins, ends))) = try hours_told(mut c, directory) else { return .NeedAll }
+        if own != rules || begins != next { return .NeedAll }
+        next = ends.saturating_add(1)
+    }
+    if next > directory.through { return .NeedAll }
+    let .Some(tail) = part_from(on, run, next, rules, stop)? else { return .Incomplete }
+    .Finished(record.write.TailPart { run: directory.run, name: PARTS_NAME.clone(), version: VERSION.to_u32(), hour: directory.through, bytes: tail })
 }
 
 /// The bytes of all parts of a run that ended, before they are packed.

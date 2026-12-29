@@ -434,47 +434,9 @@ priv fn WindowRoom.note_parts(mut room: WindowRoom, mut made: WindowHour, world:
     let more: Option<map.gui.sprites.Wanted> = if made.read is .Show { bindings, .. } { bindings.view().lacks_parts(made.ask, basis.interface, basis.texts, sprites.art, mut room.whole, mut room.partial) } else { .None }
     if move more is .Some(own) { made.parts = [move own] }
 }
-/// A division of the country that looks, for whoever writes a card that nobody sees.
-pub fn WindowRoom.division_of(mut room: WindowRoom, given: WindowGiven) -> Option<u64> needs { record.file.Reading, std.tasks.Tasks } {
-    let _ = room.fill(given, map.windows.land_combat.division_reads())
-    let owners = room.rows.frame.column(.Divisions, "roster_owner") catch { _ => return .None }
-    for at in 0..owners.len() { if room.rows.links.slot(owners.number(at).to_u32()) == .Some(given.viewer.ours) { return .Some(owners.keys()[at].low) } }
-    .None
-}
-/// A battle on land of this hour, for the same.
-pub fn WindowRoom.battle_of(mut room: WindowRoom, given: WindowGiven) -> Option<u64> needs { record.file.Reading, std.tasks.Tasks } {
-    let _ = room.fill(given, map.windows.land_combat.reads())
-    let provinces = room.rows.frame.column(.LandCombats, "province") catch { _ => return .None }
-    if provinces.len() == 0 { .None } else { .Some(provinces.keys()[0].low) }
-}
 /// A state's window tells one of them, and nobody can work out one alone.
 priv fn WindowRoom.bring_temperatures(mut room: WindowRoom, given: WindowGiven) needs { std.tasks.Tasks } {
     room.speech.regions.temperatures.bring(map.cards.RowsGiven { world: given.world, frame: room.rows.frame, links: room.rows.links }, given.moment.at.run, given.way)
-}
-/// Reads ahead what the first window of a battle on land needs of the game's files and of the hour, by writing one that nobody sees: commanders, medals, tactics, and what its effects are told with. A piece at a time, each a
-/// writing and what it was found to lack; true while there is more. In a room that nobody waits for, which then takes the place of the one that has read nothing yet.
-pub fn WindowRoom.warm(mut room: WindowRoom, given: WindowGiven, battle: u64, nato: bool) -> bool needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    let ask = WindowAsk.unseen(.Land(battle), nato)
-    let _ = room.fill(given, reads_of(given.world, ask.selection))
-    if room.scripts.at != .Some(given.moment.at) {
-        if given.gives_way() { return true }
-        room.know(given, true)
-        if given.gives_way() { return true }
-        room.know_tactics(given.world)
-        room.read_medals(given.world)
-        if given.gives_way() { return true }
-        room.scripts.tune(given, script.triggers.TableSet.of(LAND_TABLES))
-    }
-    if given.gives_way() { return true }
-    let speech = std.mem.replace(mut room.speech, Speech.new())
-    let bindings = Bindings.new()
-    let desk = try room.desk(given, ask, true)
-    let is_written = desk is .Ok(_)
-    if desk is .Ok(own) { write_window(mut bindings, own, mut speech) }
-    let more = is_written && (given.gives_way() || room.scripts.catch_up(mut speech, given))
-    speech.wants_scripts = false
-    room.speech = speech
-    more
 }
 priv fn number_of(selection: map.reads.combat.Selection) -> u64 { match selection { .Land(id) | .Naval(id) | .NavalResult(id) | .Raid(id) | .RaidReport(id) => id, .AirRegion(id) | .State(id) | .NavalRegion(id) => id.to_u64() } }
 /// The same for the two windows of a raid, which `map.raids` writes with the room of the cards. They tell hours that pass, so they stand for their own hour.

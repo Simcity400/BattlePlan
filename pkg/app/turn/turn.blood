@@ -145,6 +145,8 @@ linear struct Owned {
     /// What has come for a campaign whose weight is with whoever makes the page's pictures (played.blood).
     awaiting: Vec<Piece>
     windows_done: Vec<app.details.Done>
+    /// Whether whoever makes something beside the turns has a hand on this card.
+    is_card_lent: bool = false
     /// The card, one or none.
     screen: Vec<Screen>
     /// The picture that the processor paints until there is one (`App.draw_on_paper`), and a card that waits until the last of them is in the window; one or none each.
@@ -300,8 +302,10 @@ pub fn App.turns(mut a: App, around: Around, still: MapStill) -> Shown needs { D
         marks.end(from, { => a.turn_told(shown) })
         a.tell_visit(marks, from, shown)
         a.tell_hand_over(marks)
+        a.tell_gpu_times(marks, false)
         a.tell_parts(marks)
         a.tell_start(marks)
+        a.save_map_pipelines()
         from = marks.begin()
         around.inbox.order.lacks(a.lacks_something())
         around.inbox.order.puts_map_first(a.puts_map_first())
@@ -311,6 +315,7 @@ pub fn App.turns(mut a: App, around: Around, still: MapStill) -> Shown needs { D
         around.closing.follow(mut a)
         if a.exits { shown.exits = true }
         if shown.exits {
+            a.tell_gpu_times(marks, true)
             // First what reads for the map, or the settings would wait behind it for a processor.
             still.end()
             a.go_away(around)
@@ -360,7 +365,26 @@ fn App.turn_told(a: App, shown: Shown) -> str {
 /// How long the picture's hand-over to the card took. A line of its own: what a turn waits for there is another thread that sends, or the driver.
 fn App.tell_hand_over(mut a: App, marks: sys.marks.Marks) {
     if !marks.is_on() || a.own.screen.is_empty() { return }
-    if std.mem.replace(mut a.own.screen[0].handed, .None) is .Some(own) { marks.tell(own.from, own.to, own.cycles, { => "hand-over" }) }
+    if a.own.screen[0].is_set_up && a.own.screen[0].surface_told != .Some(a.own.screen[0].fitted) {
+        let fitted = a.own.screen[0].fitted
+        a.own.screen[0].surface_told = .Some(fitted)
+        let at = if a.own.screen[0].fitted_at != 0 { a.own.screen[0].fitted_at } else { std.perf.now_ns() }
+        marks.tell(at, at, 0, { => "surface ${present_mode_word(fitted.present)} ${fitted.size.width}x${fitted.size.height}" })
+    }
+    let .Some(own) = a.own.screen[0].handed else { return }
+    a.own.screen[0].handed = .None
+    marks.tell(own.from, own.to, own.cycles, { => "hand-over" })
+    // A picture that nobody holds back counts only while something moves, so each says from where it was drawn.
+    if a.own.screen[0].is_unpaced && a.own.maps.stands() is .Some(stands) && stands.drawn_from is .Some(from) { marks.tell(own.from, own.from, 0, { => "camera ${from.x} ${from.z} ${from.height}" }) }
+}
+/// Completed GPU frame timestamps collected without blocking (or drained on exit).
+fn App.tell_gpu_times(mut a: App, marks: sys.marks.Marks, wait_all: bool) needs { Drawing } {
+    if !marks.is_on() || a.own.screen.is_empty() { return }
+    let done: Vec<wgpu.FrameTime> = []
+    a.own.screen[0].collect_gpu_times(wait_all, mut done)
+    for ft in done {
+        marks.tell(ft.submit_from, ft.submit_to, 0, { => "card ${ft.gpu_ns} ${ft.gpu_begin_ns} ${ft.gpu_end_ns}" })
+    }
 }
 /// When the map of a start stood, once each: its first picture is handed on, the card has finished that one with all that it draws only once (colours along borders, snow, masks), the cover is gone, all that its camera shows is
 /// there, and all parts are. The card is asked in each turn, so it was done up to a picture's time earlier.
@@ -479,6 +503,7 @@ fn App.passed(mut a: App) -> f64 needs { std.sys.Clock } {
 pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { Drawing } {
     let Turn { seconds, events, input, reader, popped, popped_reader, is_asked, is_clock_held, draws, waits_for_row } = move turn
     a.clock.laps.begin(a.clock.is_measured)
+    a.clock.begun = std.perf.now_ns()
     let is_quiet = events.is_empty() && input.is_empty() && reader.is_empty()
     let whole = a.clock.rested + seconds
     let passed = app.base.Passed.of(whole)
@@ -547,11 +572,10 @@ pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { D
     a.leave_ended_field()
     a.clock.laps.lap(.Menus)
     a.asked.needs_art_frame = false
-    a.said.ready.wants_picture = false
-    if !(a.clock.drawn_for is .Motion) { a.said.ready.look_again() }
-    a.clock.has_drawn = has_to_draw(draws || a.is_windowed, brings_pictures, a.own.maps.stands())
+    a.clock.has_drawn = has_to_draw(draws || a.is_windowed, brings_pictures, a.own.maps.stands()) && !a.leaves_to_card(draws)
     let held = if waits_for_row { a.holds_picture() } else { 0 }
     let drew: Drew = if held != 0 { .NoRoom } else if a.clock.has_drawn { a.draw_windows(still) } else { .Same }
+    if !(drew is .Sent) && !a.own.screen.is_empty() { a.own.screen[0].cancel_gpu_time() }
     a.clock.mark_for = a.clock.drawn_for
     if a.clock.is_measured {
         let layers_built: u64 = if !a.own.maps.live.is_empty() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) { a.own.maps.live[0].counted().layers_built } else { 0 }
@@ -567,8 +591,17 @@ pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { D
     if drew == .Sent || drew == .Same { a.clock.shown = stamp }
     // The system had none, which a word of the desktop ends or a little time; or the last picture waits for its beat.
     if drew is .NoRoom {
-        if held != 0 { a.clock.withhold() } else { a.clock.is_due = true }
-        return Shown { drew, stamp, next: .Some(if held != 0 { held.to_f64() / 1e9 } else { app.base.AFTER }), exits: a.exits }
+        if held != 0 {
+            a.clock.withhold()
+            return Shown { drew, stamp, next: .Some(held.to_f64() / 1e9), exits: a.exits }
+        }
+        if a.own.screen.is_empty() && !a.own.paper.is_empty() {
+            a.clock.withhold()
+            let wait = if a.paper.is_laying { app.base.AFTER } else { a.paper_wait().max(0.001) }
+            return Shown { drew, stamp, next: .Some(wait), exits: a.exits }
+        }
+        a.clock.is_due = true
+        return Shown { drew, stamp, next: .Some(app.base.AFTER), exits: a.exits }
     }
     // Nobody spins for a card: it comes through the inbox.
     if drew is .NoCard { return Shown { drew, stamp, next: a.next_unseen(), exits: a.exits } }
@@ -610,6 +643,13 @@ priv fn App.keep_card_ready(mut a: App) needs { Drawing } {
     let prepared = std.mem.replace(mut a.prepared, [])
     Errands.throw_away(.Ready { card: a.own.screen[0].card.again(), data: a.places.data.clone(), prepared: prepared[0].clone() })
 }
+/// Once a map load has drawn all that its camera shows, persist the card's compiled pipelines so the next start recalls them.
+priv fn App.save_map_pipelines(mut a: App) needs { Drawing } {
+    if a.own.maps.has_saved_pipelines || a.own.screen.is_empty() || a.own.maps.live.is_empty() { return }
+    if !a.own.maps.live[0].stands().is_seen_whole { return }
+    a.own.maps.has_saved_pipelines = true
+    Errands.throw_away(.Pipelines { card: a.own.screen[0].card.again(), data: a.places.data.clone() })
+}
 /// The hour of the picture, and of which history.
 fn App.stamp_now(a: App) -> Option<HourStamp> {
     let role = a.state.campaigns().shown_role()?
@@ -643,14 +683,14 @@ fn App.next_unseen(a: App) -> Option<f64> {
 fn should_rest_turn(is_new_hour: bool, is_due: bool, visual: Option<f64>) -> bool { app.base.should_rest_turn(is_new_hour, is_due, visual) }
 /// When something visible looks different by itself, excluding background polls (`next_unseen` / `next_shared_look`).
 fn App.next_visual(a: App) -> Option<f64> {
-    if a.clock.is_due || a.clock.is_withheld || a.is_moving() || a.said.ready.wants_picture { return .Some(0.0) }
+    if a.clock.is_due || a.clock.is_withheld || a.is_moving() { return .Some(0.0) }
     let next = a.next_seen()
     if a.clock.due_at is .Some(at) { sooner(next, .Some((at - a.clock.now).max(0.0))) } else { next }
 }
 /// In how many seconds something looks different by itself, 0 for the next picture; nothing: only when something comes.
 fn App.next_due(a: App) -> Option<f64> {
     if !a.shell.is_told_seen { return a.next_unseen() }
-    if a.clock.is_due || a.clock.is_withheld || a.is_moving() || a.said.ready.wants_picture { return .Some(0.0) }
+    if a.clock.is_due || a.clock.is_withheld || a.is_moving() { return .Some(0.0) }
     let next = sooner(sooner(a.next_unseen(), a.next_shared_look()), a.next_seen())
     if a.clock.due_at is .Some(at) { sooner(next, .Some((at - a.clock.now).max(0.0))) } else { next }
 }
@@ -678,11 +718,15 @@ priv fn App.next_seen(a: App) -> Option<f64> {
 pub fn App.after(mut a: App, inbox: Inbox, still: MapStill) needs { Drawing } {
     a.keep_to_room()
     while !inbox.has_news() && a.finish_map_ahead(still) {}
-    // Behind a map whose water lives every picture has its time: one step.
-    while !inbox.has_news() && a.ready_next() && !a.moves() {}
     a.step_films(inbox, still)
     a.tell_keepers_to_wait()
     if a.gives_back() { Errands.throw_away(.Freed) }
+    if !a.own.is_card_lent && !a.own.screen.is_empty() {
+        a.own.is_card_lent = true
+        inbox.lend_card(a.own.screen[0].card)
+        // A window that was asked for before goes on now.
+        a.clock.is_due = true
+    }
     a.take_windows_done(.Some(inbox))
 }
 /// What windows have waited for. `inbox`: it stops as soon as something lies there.
@@ -738,9 +782,9 @@ fn App.is_gliding(a: App) -> bool {
 /// Everything on the screen shows the hour or says why it doesn't, and no task works on anything that would change it. For films, agents and T4. Some comparisons a widget.
 pub fn App.is_settled(a: App) -> bool { a.has_all() && !a.ui.surfaces.is_moving() && !a.said.is_page_gliding }
 fn is_mods_pending(asked: bool, empty: bool, no_error: bool) -> bool { asked && empty && no_error }
-/// A widget following a player can show Choose Country until its own campaign's list arrives.
+/// A widget following a player can show Choose Country or unnamed rows until its own campaign's list and definitions arrive.
 fn Held.waits_for_comparison(held: Held, widgets: [dash.page.WidgetAt]) -> bool {
-    held.waits_for_names() && widgets.any({ widget => !widget.is_hidden && !widget.is_excluded && widget.role == .Some(held.role) })
+    (held.waits_for_names() || held.is_naming()) && widgets.any({ widget => !widget.is_hidden && !widget.is_excluded && widget.role == .Some(held.role) })
 }
 /// The same but for what only time brings to an end: a menu that fades, a page that glides. This is when the content stands, and nothing may wait for more than it but a picture that is kept.
 fn App.has_all(a: App) -> bool { a.has_all_for(true) }

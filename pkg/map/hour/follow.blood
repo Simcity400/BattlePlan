@@ -300,7 +300,12 @@ priv fn History.read_lanes(history: History, on: record.file.Recording, rows: Ma
         }
         let chunk: Vec<record.held.Wanted> = [wanted[i].clone() for i in wave_from..wave_to]
         let at = wave_from
-        for eras in move record.held.eras_in(on, chunk, lists.lists) {
+        let batch = record.held.eras_in(on, chunk, lists.lists)
+        if batch.any({ eras => eras is .Err(.NoMemory) }) {
+            news.is_put_off = true
+            return 0
+        }
+        for eras in move batch {
             let own = uses[at].view_of()
             at += 1
             match move eras {
@@ -411,7 +416,7 @@ priv fn Followed.take_looks(mut news: Followed, history: History, on: record.fil
     let unpacker = on.container.unpacker()
     let read = try record.looks.of_hours_if(on, run, firsts[begins], through, rules, record.write.Stop.new(), mut unpacker, .None, fits)
     unpacker.close()
-    if read is .Ok(.None) {
+    if read is .Ok(.None) | .Err(.Held(.NoMemory)) {
         news.is_put_off = true
         return
     }
@@ -463,10 +468,8 @@ priv fn History.read_early(history: History, on: record.file.Recording, piece: E
 }
 
 /// The recorder's notes of the run at this place.
-fn notes_of(on: record.file.Recording, at: u64) -> Result<Option<record.hour.ReadMarks>, record.file.Refused> needs { record.file.Reading } {
-    let unpacker = on.container.unpacker()
-    defer unpacker.close()
-    try on.read_marks(on.runs[at], mut unpacker)
+fn notes_of(on: record.file.Recording, at: u64) -> Result<Option<record.hour.ReadMarks>, record.file.Refused> needs { record.file.Reading, std.tasks.Tasks } {
+    try on.read_marks_parallel(on.runs[at])
 }
 
 /// Brings a history that was filled beside an earlier state of this one up to its state now, so that it can join. Only the chapters that this one has

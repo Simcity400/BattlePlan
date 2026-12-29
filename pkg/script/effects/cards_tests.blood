@@ -49,7 +49,7 @@ priv fn sources_of(root: str, identity: content.layers.Identity, packed: Vec<u8>
         ("DOCTRINE_EFFECT_SOURCE_SUBDOCTRINE", r"$SUBDOCTRINE$ in $TRACK$"), ("DOCTRINE_EFFECT_SOURCE_REWARD", r"$SUBDOCTRINE$ in $TRACK$ by its reward"), ("CHANGED", "Changed"), ("KEPT", "Kept"), ("TRACK", "Track")
     ])?
     let products = content.names.key_name_products.KeyNameProducts { names: keys, buildings: .None, equipment: content.names.equipment.Database.new() }
-    let text_content = script.texts.Content.empty("english", 10)
+    let text_content = script.texts.Content.minimal("english", 10)
     let texts = script.texts.Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: text_content, names, key_names: products.names, localisation, country: script.triggers.GER, viewer: .None }
     let telling = Telling.of(texts, Lent { content: own, operands, products }, "common/made", script.triggers.GER)
     let (d, x) = (Describer.new(), script.texts.Expander.new())

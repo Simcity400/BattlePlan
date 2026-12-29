@@ -33,15 +33,14 @@ pub fn Field.name(field: Field, column: str) -> str {
 pub fn item_fact(column: str, field: Field) -> widget.core.Of { widget.core.Of { part: .Some(field.name(column)), ..widget.core.Of.field(FACT_COLUMN) } }
 pub fn column_fact(column: str) -> widget.core.Of { item_fact(column, .Value) }
 
-/// `figure` and `share`: what the words stand for, if that is a number. `is_partial`: it is only partly recorded. `count`: how
+/// `figure` and `share`: what the words stand for, if that is a number. `count`: how
 /// many there are of it, if not one.
 @derive(Eq)
-pub struct Item { pub field: Field, pub label: str, pub text: value.format.Formatted, pub figure: Option<value.Value<value.number.Fixed>> = .None, pub share: Option<value.Value<value.number.Ratio>> = .None, pub is_partial: bool = false, pub count: Option<u32> = .None }
+pub struct Item { pub field: Field, pub label: str, pub text: value.format.Formatted, pub figure: Option<value.Value<value.number.Fixed>> = .None, pub share: Option<value.Value<value.number.Ratio>> = .None, pub count: Option<u32> = .None }
 priv fn plain_text(look: value.format.Look, words: str) -> value.format.Formatted { value.format.Formatted { look, drawn: words.clone(), unabbreviated: words.clone(), exact: words.clone(), spoken: words.clone() } }
 priv fn worded(field: Field, label: str, words: str) -> Item { Item { field, label: label.clone(), text: plain_text(.Figure, words) } }
-priv fn is_in_part<T>(own: value.Value<T>) -> bool { own is .Part { .. } }
 priv fn figured(field: Field, label: str, figure: value.Value<value.number.Fixed>, format: value.format.Format) -> Item needs { value.missing.Met } {
-    Item { field, label: label.clone(), text: value.format.printed(figure, format), figure: .Some(figure.clone()), is_partial: is_in_part(figure) }
+    Item { field, label: label.clone(), text: value.format.printed(figure, format), figure: .Some(figure.clone()) }
 }
 /// Counts as many as there are, in all words but the drawn ones.
 priv fn counted(move item: Item, count: Option<u32>) -> Item {
@@ -68,7 +67,7 @@ pub fn text_words(own: value.Value<value.Text>) -> value.format.Formatted needs 
 pub fn date_words(own: value.Value<value.number.Fixed>) -> value.format.Formatted needs { value.missing.Met } {
     let .Some(hour) = hour_in(own) else { return value.format.printed(own, .Integer) }
     let .Ok(text) = try value.Text.of(value.date.format_date_time(hour)) else { return value.format.printed(own, .Integer) }
-    text_words(if own is .Part { reason, bound, .. } { .Part { value: text, reason: reason.clone(), bound } } else { .Known(text) })
+    text_words(.Known(text))
 }
 
 /// What a cell is, put into words. What it is drawn with besides stands in the cell itself.
@@ -86,16 +85,15 @@ pub enum Shape {
 }
 pub struct CellFacts { pub column: u64, pub kind: Kind, pub shape: Shape }
 
-priv fn list_facts(label: str, move items: Vec<Item>, partial: Option<value.Reason>, column: Column) -> Shape needs { value.missing.Met } {
+priv fn list_facts(label: str, move items: Vec<Item>, column: Column) -> Shape needs { value.missing.Met } {
     let whole = plain_text(.Figure, if items.is_empty() { column.blank_word() } else { "" })
     if !items.is_empty() {
         whole.exact = std.text.join([item.text.exact.clone() for item in items], ", ")
         whole.spoken = std.text.join([item.text.spoken.clone() for item in items], ", ")
     }
-    if partial is .Some(reason) { value.missing.met_here("${reason.text()}", .None, .None) }
     .List { whole: Item { field: .Value, label: label.clone(), text: whole }, items }
 }
-priv fn named(field: Field, label: str, name: value.Value<value.Text>) -> Item needs { value.missing.Met } { Item { field, label: label.clone(), text: widget.family.name_text(name), is_partial: is_in_part(name) } }
+priv fn named(field: Field, label: str, name: value.Value<value.Text>) -> Item needs { value.missing.Met } { Item { field, label: label.clone(), text: widget.family.name_text(name) } }
 priv fn noted(note: Option<value.Text>, label: str) -> Option<Item> { if note is .Some(own) { .Some(worded(.Note, label, "${own.text()}")) } else { .None } }
 
 pub fn compose(model: Model, row: u64, column: u64) -> CellFacts needs { value.missing.Met } {
@@ -109,14 +107,14 @@ pub fn compose(model: Model, row: u64, column: u64) -> CellFacts needs { value.m
         .Blank => .Text { text: Item { field: .Value, label: label.clone(), text: if own.inapplicable is .Some(word) { plain_text(.Figure, word) } else { plain_text(.NotApplicable, "") } }, note: .None }
         .Amount(amount) => .Figure { prefix: .None, amount: signed_in(own.kind, figured(.Value, label, amount, format)), of: .None, note: .None }
         .Figure(boxed) => figure_facts(boxed.view(), own)
-        .Text { text, note } => .Text { text: Item { field: .Value, label: label.clone(), text: text_words(text), is_partial: is_in_part(text) }, note: noted(note, "") }
+        .Text { text, note } => .Text { text: Item { field: .Value, label: label.clone(), text: text_words(text) }, note: noted(note, "") }
         .Who(who) => .Text { text: named(.Value, label, who.view().name), note: noted(who.view().note, "") }
-        .Status(status) => .Text { text: Item { field: .Value, label: label.clone(), text: text_words(status.view().word), is_partial: is_in_part(status.view().word) }, note: .None }
-        .Flags(list) => list_facts(label, [named(.Item(k), label, list.items[k].name) for k in 0..list.items.len()], list.partial, own)
-        .Icons(list) => list_facts(label, [counted(worded(.Item(k), label, "${list.items[k].name.text()}"), list.items[k].count) for k in 0..list.items.len()], list.partial, own)
+        .Status(status) => .Text { text: Item { field: .Value, label: label.clone(), text: text_words(status.view().word) }, note: .None }
+        .Flags(list) => list_facts(label, [named(.Item(k), label, list.items[k].name) for k in 0..list.items.len()], own)
+        .Icons(list) => list_facts(label, [counted(worded(.Item(k), label, "${list.items[k].name.text()}"), list.items[k].count) for k in 0..list.items.len()], own)
         .NoList(why) => .NoList(figured(.Value, label, why, format))
-        .Hour(hour) => .Date(Item { field: .Value, label: if label.is_empty() { DATE.clone() } else { label.clone() }, text: date_words(hour), is_partial: is_in_part(hour) })
-        .WinRate(rate) => .WinRate { won: figured(.Won, WON, rate.view().won, format), lost: figured(.Lost, LOST, rate.view().lost, format), rate: Item { field: .Rate, label: RATE.clone(), text: value.format.printed_share(rate.view().rate), share: .Some(rate.view().rate.clone()), is_partial: is_in_part(rate.view().rate) } }
+        .Hour(hour) => .Date(Item { field: .Value, label: if label.is_empty() { DATE.clone() } else { label.clone() }, text: date_words(hour) })
+        .WinRate(rate) => .WinRate { won: figured(.Won, WON, rate.view().won, format), lost: figured(.Lost, LOST, rate.view().lost, format), rate: Item { field: .Rate, label: RATE.clone(), text: value.format.printed_share(rate.view().rate), share: .Some(rate.view().rate.clone()) } }
         .Pair(pair) => {
             let heads = own.pair_heads()
             .Pair { a: figured(.A, "$label (${heads.0})", pair.view().a, format), b: figured(.B, "$label (${heads.1})", pair.view().b, format), heads: heads.clone() }
@@ -306,7 +304,7 @@ pub fn tip_line_at(line: TipLine, hour: Option<i32>) -> widget.core.TipRow needs
 /// `is_whole`: all of the cell is on the screen, so that only what is not whole is said again.
 @derive(Copy)
 priv struct Told { is_focus: bool, is_whole: bool }
-priv fn Told.says(told: Told, item: Item) -> bool { !told.is_whole || item.is_partial || item.text.look.is_missing() }
+priv fn Told.says(told: Told, item: Item) -> bool { !told.is_whole || item.text.look.is_missing() }
 priv fn Told.strong(told: Told, move row: widget.core.TipRow) -> widget.core.TipRow {
     if told.is_focus { row.strong = true }
     row

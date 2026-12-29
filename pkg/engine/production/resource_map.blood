@@ -143,6 +143,7 @@ priv fn MapRoots.supply_read(roots: MapRoots) -> u64 fails { engine.memory.Refus
 }
 
 /// What the map has of one country. Each of the four is whole, or says why it isn't.
+@derive(Eq)
 pub struct CountryGoods {
     pub origins: Result<Vec<OriginRow>, engine.memory.Refused>
     pub rights: Result<Vec<RightsRow>, engine.memory.Refused>

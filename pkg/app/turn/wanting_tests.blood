@@ -4,50 +4,41 @@ namespace app.turn
 priv const SHOWN: settings.campaigns.Role = settings.campaigns.Role { number: 1 }
 priv const BESIDE: settings.campaigns.Role = settings.campaigns.Role { number: 2 }
 
-/// The same without anything kept: as every click worked it out before.
-priv fn anew(pages: settings.pages.Pages, kinds: dash.kinds.Kinds, on_page: settings.campaigns.Role, role: settings.campaigns.Role) -> (Vec<facts.all.Dataset>, Vec<facts.all.Dataset>) {
-    let shown = dash.page.datasets_of(kinds, pages.catalogue(), pages.placements(), on_page, role)
-    let others: Vec<facts.all.Dataset> = []
-    for page in pages.document().pages {
-        if page.id == pages.shown() { continue }
-        let .Some(placements) = pages.placements_of(page.id) else { continue }
-        for dataset in dash.page.datasets_of(kinds, pages.catalogue(), placements, on_page, role) { if !others.contains(dataset) && !shown.contains(dataset) { others.push(dataset) } }
-    }
-    (shown, others)
-}
+/// The same without anything kept.
+priv fn anew(pages: settings.pages.Pages, kinds: dash.kinds.Kinds, on_page: settings.campaigns.Role, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> { dash.page.datasets_of(kinds, pages.catalogue(), pages.placements(), on_page, role) }
 
-test "a click on another page works out nothing of what the pages want, and a widget that changed only its own page" {
+test "a page is worked out once, when somebody opens it, and one that nobody has opened wants nothing" {
     let kinds = dash.kinds.Kinds.new()
     let catalogue = kinds.built()
-    let (pages, kept) = (settings.pages.Pages.new(catalogue.clone(), .None), WantsKept.nothing())
+    let (pages, kept, seen) = (settings.pages.Pages.new(catalogue.clone(), .None), WantsKept.nothing(), 0u64)
     let count = pages.document().pages.len()
     assert count > 3
-    assert kept.of_all(pages, kinds, SHOWN, SHOWN) == anew(pages, kinds, SHOWN, SHOWN) && kept.made == count
-    // Every page once, each with what it wants before that of all others.
-    for page in pages.document().pages.clone() {
-        let _ = try pages.step(.Show(page.id.clone()))
-        assert pages.shown() == page.id
-        assert kept.of_all(pages, kinds, SHOWN, SHOWN) == anew(pages, kinds, SHOWN, SHOWN) && kept.made == count
+    for round in 0..2 {
+        for page in pages.document().pages.clone() {
+            let _ = try pages.step(.Show(page.id.clone()))
+            if round == 0 { seen += 1 }
+            assert pages.shown() == page.id && kept.of_shown(pages, kinds, SHOWN, SHOWN) == anew(pages, kinds, SHOWN, SHOWN) && kept.made == seen
+        }
     }
     // A campaign beside it wants other things of the same widgets, and what was kept of the first one stays.
-    assert kept.of_all(pages, kinds, SHOWN, BESIDE) == anew(pages, kinds, SHOWN, BESIDE) && kept.made == 2 * count
-    assert kept.of_all(pages, kinds, SHOWN, SHOWN) == anew(pages, kinds, SHOWN, SHOWN) && kept.made == 2 * count
+    assert kept.of_shown(pages, kinds, SHOWN, BESIDE) == anew(pages, kinds, SHOWN, BESIDE) && kept.made == count + 1
+    assert kept.of_shown(pages, kinds, SHOWN, SHOWN) == anew(pages, kinds, SHOWN, SHOWN) && kept.made == count + 1
     // The shown page loses a widget.
     let _ = pages.step(.Edit)?
     let gone = pages.placements()[0].id
     let _ = pages.step(.Remove(gone))?
     assert !pages.placements().any({ own => own.id == gone })
-    assert kept.of_all(pages, kinds, SHOWN, SHOWN) == anew(pages, kinds, SHOWN, SHOWN) && kept.made == 2 * count + 1
+    assert kept.of_shown(pages, kinds, SHOWN, SHOWN) == anew(pages, kinds, SHOWN, SHOWN) && kept.made == count + 2
     // Another default for all widgets counts for every page.
     catalogue.widgets.footers = .Some(false)
     let others = settings.pages.Pages.new(catalogue, .None)
-    assert kept.of_all(others, kinds, SHOWN, SHOWN) == anew(others, kinds, SHOWN, SHOWN) && kept.made == 3 * count + 1
+    assert kept.of_shown(others, kinds, SHOWN, SHOWN) == anew(others, kinds, SHOWN, SHOWN) && kept.made == count + 3
 }
 test "which datasets wait for the game's files is what it was without anything kept" {
     let kinds = dash.kinds.Kinds.new()
     let (pages, kept) = (settings.pages.Pages.new(kinds.built(), .None), WantsKept.nothing())
-    let (shown, others) = anew(pages, kinds, SHOWN, SHOWN)
-    let all = both(shown, others)
+    let all: Vec<facts.all.Dataset> = []
+    for page in pages.document().pages { if pages.placements_of(page.id) is .Some(placements) { for dataset in dash.page.datasets_of(kinds, pages.catalogue(), placements, SHOWN, SHOWN) { if !all.contains(dataset) { all.push(dataset) } } } }
     for _ in 0..2 { assert kept.lacking(all, { parts => !parts.is_empty() }) == needing_content(all) }
     assert !needing_content(all).is_empty()
     assert campaign.content.parts_of([.Feed]).contains(.Scripts)

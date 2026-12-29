@@ -1,0 +1,119 @@
+/// The states of some hours (`StateShelf`), for several tasks that ask the same few hours at the same time and of which each looks at tables of its own: whoever comes first reads all that any of them looks at there, by as many
+/// threads as the computer has, the others wait for it, and no column is unpacked twice.
+///
+/// ```blood
+/// let shelf = record.hour.HoursShelf.new()
+/// let told = shelf.look(on, at, wishes) { kept => .. }     // on any task. `wishes`: what all of them look at there, not only this one
+/// shelf.clear()                                                    // the memory goes of what nobody looks at just now, and the shelf goes on
+/// shelf.close()                                                    // when nobody uses it any more
+/// ```
+namespace record.hour
+
+/// `wishes`: what its state is made of. `looks`: so many look at it now.
+priv linear struct HourHeld { number: u64, at: record.file.RunHour, wishes: Vec<Wish>, looks: u64, shelf: std.sync.Shared<StateShelf> }
+priv linear struct HoursHeld { all: Vec<HourHeld>, made: u64 }
+/// It has to be closed, and is not marked `linear`, as `StateShelf`.
+pub struct HoursShelf { priv own: std.sync.Channel<HoursHeld> }
+pub fn HoursShelf.new() -> HoursShelf {
+    let shelf = HoursShelf { own: std.sync.Channel.unbounded<HoursHeld>() }
+    shelf.lay_back(HoursHeld { all: Vec.new_linear<HourHeld>(), made: 0 })
+    shelf
+}
+priv fn HoursShelf.lay_back(shelf: HoursShelf, move held: HoursHeld) {
+    // A channel without a limit that nobody closes takes everything.
+    match move shelf.own.send(move held) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => shelf.lay_back(move item) }
+}
+/// Nobody holds it for longer than a look.
+priv fn HoursShelf.take(shelf: HoursShelf) -> HoursHeld {
+    match move (try shelf.own.recv()) {
+        .Ok(held) => held
+        .Err(_) => {
+            assert false
+            shelf.take()
+        }
+    }
+}
+/// Whether whoever looks for these finds all of them where those were read.
+priv fn covers(read: [Wish], asked: [Wish]) -> bool {
+    for wish in asked {
+        let .Some(at) = read.find_index({ own => own.table == wish.table }) else { return false }
+        for field in wish.fields { if !read[at].fields.contains(field) { return false } }
+    }
+    true
+}
+/// A neighbouring hour of the same run whose already-unpacked planes can seed a fresh state. Waiting is only permitted on a strictly earlier hour so sibling waits form a DAG and never deadlock.
+priv linear struct SiblingSeed { at: record.file.RunHour, shelf: std.sync.Shared<StateShelf>, wait: bool }
+priv fn HoursShelf.find(shelf: HoursShelf, at: record.file.RunHour, wishes: [Wish]) -> (u64, std.sync.Shared<StateShelf>, Option<SiblingSeed>) {
+    let held = shelf.take()
+    let place = held.all.find_index({ one => one.at == at && covers(one.wishes, wishes) }) ?? held.all.len()
+    let best: Option<u64> = .None
+    if place == held.all.len() {
+        for i in 0..held.all.len() {
+            let one: view HourHeld = held.all[i]
+            if one.at.run != at.run || !covers(one.wishes, wishes) { continue }
+            let diff = at.hour.to_i64() - one.at.hour.to_i64()
+            if diff < -2 || diff > 2 { continue }
+            if best is .None || diff == 1 { best = .Some(i) }
+            if diff == 1 { break }
+        }
+    }
+    let sibling: Option<SiblingSeed> = if best is .Some(i) {
+        let sib_at = held.all[i].at
+        .Some(SiblingSeed { at: sib_at, shelf: held.all[i].shelf.share(), wait: sib_at.hour < at.hour })
+    } else { .None }
+    if place == held.all.len() {
+        held.made += 1
+        held.all.push_linear(HourHeld { number: held.made, at, wishes: wishes.to_vec(), looks: 0, shelf: std.sync.Shared.new(StateShelf.new(wishes.to_vec())) })
+    }
+    held.all[place].looks += 1
+    let (number, own) = (held.all[place].number, held.all[place].shelf.share())
+    shelf.lay_back(move held)
+    (number, move own, move sibling)
+}
+/// Hands `use` the state of an hour with at least these columns. `wishes`: every table once, with all of its rows. What nobody has named comes from the file.
+pub fn HoursShelf.look<R: ?Discard>(shelf: HoursShelf, on: record.file.Recording, at: record.file.RunHour, wishes: [Wish], use: (Kept) -> R) -> R needs { record.file.Reading, std.tasks.Tasks } {
+    let (number, own, sibling) = shelf.find(at, wishes)
+    let seed: Option<std.sync.Shared<Kept>> = if move sibling is .Some(sib) {
+        let SiblingSeed { at: sib_at, shelf: sib_shelf, wait } = move sib
+        let got = sib_shelf.with { s => s.ready_kept(on, sib_at, wait) }
+        sib_shelf.release_with { move left => left.close() }
+        move got
+    } else { .None }
+    let answer = if move seed is .Some(s) {
+        let r = s.with { seed_kept => own.with { hour => hour.look_seeded(on, at, true, seed_kept, use) } }
+        s.release()
+        move r
+    } else {
+        own.with { hour => hour.look(on, at, true, use) }
+    }
+    own.release_with { move left => left.close() }
+    let held = shelf.take()
+    if held.all.find_index({ one => one.number == number }) is .Some(place) { held.all[place].looks -= 1 }
+    shelf.lay_back(move held)
+    answer
+}
+/// How many states it holds.
+pub fn HoursShelf.held(shelf: HoursShelf) -> u64 {
+    let held = shelf.take()
+    let count = held.all.len()
+    shelf.lay_back(move held)
+    count
+}
+/// Lets go of all hours that nobody looks at just now.
+pub fn HoursShelf.clear(shelf: HoursShelf) {
+    let held = shelf.take()
+    let all = std.mem.replace(mut held.all, Vec.new_linear<HourHeld>())
+    for one in move all { if one.looks > 0 { held.all.push_linear(move one) } else { one.release() } }
+    shelf.lay_back(move held)
+}
+priv fn HourHeld.release(move held: HourHeld) {
+    let HourHeld { shelf, .. } = move held
+    shelf.release_with { move own => own.close() }
+}
+pub fn HoursShelf.close(move shelf: HoursShelf) {
+    let HoursShelf { own } = move shelf
+    own.close_drain { move held =>
+        let HoursHeld { all, .. } = move held
+        all.drain_with { move one => one.release() }
+    }
+}

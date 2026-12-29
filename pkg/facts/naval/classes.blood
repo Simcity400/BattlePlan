@@ -1,4 +1,4 @@
-/// Ships lost by class, for `naval.sunk-classes`: the totals are the recorder's, the classes are counted from the game's list of sunk ships.
+/// Ships lost by class, for `naval.sunk-classes`: with totals and classes from the same retained history.
 namespace facts.naval
 
 /// The list of all sunk ships is one single cell. No answer reads it, only whether it was whole at the hour: what the hour shows of it lies
@@ -13,48 +13,6 @@ pub fn classes_reads() -> Vec<facts.kit.Field> {
 const CLASS_UNAVAILABLE: str = "Ship class name unavailable"
 priv const CONVOYS_LABEL: str = "Convoys"
 priv const CLASSES_NOT_RECONCILED: str = "Ship class breakdown does not reconcile with the recorded ship loss total at this hour"
-priv const MONTH_CLASSES_MISSING: str = "The month's opening ship class counts were not recorded"
-
-/// What a line brings into a run of `naval.sunk-classes`: that of the losses, and the ships of each class. One for each side.
-pub struct ClassesEntry {
-    losses: LossesEntry
-    banked: facts.kit.Banked<(u64, u32)>
-    /// What the month of the last load had come to by then, and whether that could be told.
-    month: Vec<ClassCount>
-    month_is_known: bool
-}
-pub fn ClassesEntry.first() -> ClassesEntry { ClassesEntry { losses: LossesEntry.first(), banked: facts.kit.Banked.nothing(1), month: [], month_is_known: false } }
-pub fn ClassesEntry.handed_on(before: ClassesEntry, tables: facts.kit.Tables, over: facts.kit.Handover, counts: NavalCounts, sinkings: NavalSinkings, side: LossSide) -> ClassesEntry {
-    let hour = over.at.hour
-    let book = LossBook.at(tables.at(facts.kit.NAVAL_LOSS_TOTALS), hour, counts, before.losses, .Month)
-    let month = before.classes_of(book, sinkings, side)
-    let own = sinkings.classes(side, std.i32.MIN, hour)
-    let keys: Vec<(u64, u32)> = [(held.holder, held.token) for held in own]
-    let kept: Vec<i64> = [held.count for held in own]
-    ClassesEntry {
-        losses: before.losses.handed_on(tables, over, counts), banked: before.banked.handed_on(keys, kept, over, false)
-        month_is_known: month is .Ok(_), month: if month is .Ok(held) { held.clone() } else { [] }
-    }
-}
-/// The ships of each class at the book's hour and in its period, or why they are not known.
-priv fn ClassesEntry.classes_of(entry: ClassesEntry, book: LossBook, sinkings: NavalSinkings, side: LossSide) -> Result<Vec<ClassCount>, str> {
-    if book.period == .Running {
-        let all = sinkings.classes(side, std.i32.MIN, book.hour)
-        for key in entry.banked.keys() { all.push(ClassCount { holder: key.0, token: key.1, count: entry.banked.before(key, 0) }) }
-        return .Ok(summed(all))
-    }
-    let month = book.months[SHIPS.to_u64()]
-    let .Some(base) = month.base else { return .Ok([]) }
-    let own: Vec<ClassCount> = []
-    if base < book.hour {
-        if month.opening is .None || sinkings.dark_at(base) is .Some(_) { return .Err(MONTH_CLASSES_MISSING) }
-        own = sinkings.classes(side, base, book.hour)
-    }
-    if !month.goes_on { return .Ok(own) }
-    if !entry.month_is_known { return .Err(MONTH_CLASSES_MISSING) }
-    own.append_copy(entry.month)
-    .Ok(summed(own))
-}
 
 /// A class as a part of the answer. `spelling`: the game's word, or nothing where the recording has none for the number.
 @derive(Eq)
@@ -80,9 +38,9 @@ priv fn SunkClass.rank(class: SunkClass) -> (bool, bool, u32, str) { (class.spel
 ///
 /// In a frame: nothing while no count moves. Else what `losses` does, one pass over the ships that the run saw sunk so far, and a look at the
 /// game's files for each class.
-pub fn classes(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, counts: NavalCounts, sinkings: NavalSinkings, entry: ClassesEntry, side: LossSide, period: Period) -> facts.kit.Answer needs { facts.kit.Content } {
+pub fn classes(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, counts: NavalCounts, sinkings: NavalSinkings, entry: LossesEntry, side: LossSide, period: Period) -> facts.kit.Answer needs { facts.kit.Content } {
     let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
-    let book = LossBook.at(table, at.hour, counts, entry.losses, period)
+    let book = LossBook.at(table, at.hour, counts, entry, period)
     if book.refused(desk.holding(), table) is .Some(why) {
         let bare = facts.kit.Answer.refused(at, [0, 0, 0], why)
         bare.held = book.held()
@@ -98,11 +56,7 @@ pub fn classes(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
     let slots = standing(desk)
     let mix = Mix { counts: [], places: Map.new(), classes: [], refused: refused.clone() }
     if refused is .None {
-        let told = entry.classes_of(book, sinkings, side)
-        match move told {
-            .Ok(held) => mix.counts = move held
-            .Err(why) => mix.refused = .Some(move why)
-        }
+        mix.counts = entry.ships.classes(side, period, at.hour)
         if book.is_counting(SHIPS) { mix.choose(book, slots, ids, tokens) }
     }
     for class in mix.classes { let _ = answer.add_part(CLASSES_COLUMN, "part:${class.key}", .Nothing, .Decimal(0)) }
@@ -153,11 +107,11 @@ priv fn mix_refused(sunk: facts.kit.TableAt, tokens: facts.kit.TableAt, sinkings
 /// The ships of every country by class. `places`: the place of a word's class among `classes`, or nothing when no shown country lost any.
 /// `refused`: why nobody knows them of any country.
 priv struct Mix { counts: Vec<ClassCount>, places: Map<u32, Option<u32>>, classes: Vec<SunkClass>, refused: Option<str> }
-/// Finds the classes that countries with counts of their own have ships of.
+/// The retained ships can name a class even before the recorder counts a new sinking.
 priv fn Mix.choose(mut mix: Mix, book: LossBook, slots: [u32], ids: SlotIds, tokens: facts.kit.TableAt) needs { facts.kit.Content } {
     let words: Vec<u32> = []
     for slot in slots {
-        let .Some(holder) = book.recorded(ids.of(slot), slot) else { continue }
+        let holder = book.holder(ids.of(slot), slot)
         for at in mix.first_of(holder)..mix.counts.len() {
             if mix.counts[at].holder != holder { break }
             if mix.counts[at].count > 0 { words.push(mix.counts[at].token) }

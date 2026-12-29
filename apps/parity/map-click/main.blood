@@ -5,7 +5,7 @@
 /// by no other way than this reading, so where no cell differs no text can.
 ///
 /// MC_TABLES=1: also what the hour behind it costs, out of its state, and which tables cost most when each is read alone, the best of three.
-/// MC_FLAGS=N: nothing of all that, but at N hours of each run whether every flag that the hour's countries show is among those that are read for the whole campaign (`map.layers.counters.flags_of_campaign`).
+/// MC_FLAGS=N: nothing of all that, but at N hours of each run whether every flag that the hour's countries show is among those in the recorded look facts.
 /// MC_WRONG=1: the file is read an hour late, MC_WRONG=2: one cell of each table's first column is another one. Both have to be found.
 namespace parity_map_click
 
@@ -47,10 +47,26 @@ priv fn run(args: Vec<str>, wrong: u64, tells_tables: bool) needs { All, std.sys
         }
     }
 }
+/// `Look.chain` begins with the country itself, and has the tag that it goes by where it came from no other one.
+priv fn names_of(look: record.derive.names.Look) -> Vec<str> {
+    let own = if !look.chain.is_empty() && look.chain[0].operands is .Ok(operands) { operands.tag.clone() } else { "" }
+    look.flag.chain(look.id, std.bytes.of_str(own)).candidates.clone()
+}
 priv fn flags_of_hours(on: record.file.Recording, count: i32) needs { All } fails { Broken } {
     let clock = std.perf.now_ns()
     let all: std.BTreeSet<Vec<str>> = std.BTreeSet.new()
-    for names in map.layers.counters.flags_of_campaign(on, record.hour.Kept.nothing()) { let _ = all.insert(names.clone()) }
+    let table = record.tables.Table.LookFacts
+    let look_of = map.hour.bytes(.LookFacts, "look")
+    let ends: Vec<record.file.RunHour> = [record.file.RunHour { run: run.directory.run, hour: run.directory.through } for run in on.runs]
+    for planes in record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: .Recorded(table.id()), fields: [look_of.column.field], rows: .All }], ends) {
+        if !planes.standing.has_values() || planes.columns.is_empty() { continue }
+        for place in 0..planes.len() {
+            if !planes.shows(place) || planes.columns[0].state(place) != .Value { continue }
+            let .Ok(look) = (try record.derive.names.Look.decode(planes.columns[0].bytes(place))) else { continue }
+            let names = names_of(look)
+            if !names.is_empty() { let _ = all.insert(names) }
+        }
+    }
     std.sys.Stdio.eprintln("${all.len()} flags of the campaign in ${millis(clock)} ms")
     let wanted = map.hour.Wanted.nothing()
     for column in map.layers.counters.Countries.reads() { wanted.add(column) }

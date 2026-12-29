@@ -2,9 +2,6 @@ namespace record.write.hours
 
 priv const FIRST: i32 = 60_000
 
-/// The state of a recorder that has nothing to say, as an app reads it that opens the recording.
-priv const CALLER: [u8; 12] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-
 /// Rules that end epochs often, so that short runs have many.
 priv const SOON: record.write.CloseRules = record.write.CloseRules {
     hourly: record.write.CloseRule { times: 1, least_hours: 6, most_hours: 20 }

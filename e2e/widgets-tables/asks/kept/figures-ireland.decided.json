@@ -1,0 +1,7 @@
+{
+ "air-force-size/mix": {"is": "87ad0ef0075d124dcec2a9b1f282a3482df745ecfc345060f73c1fc00fdc1ac7", "allowed": "sweep-faults-5.toml: Recorded names in the absence of translations"},
+ "navy-size/mix": {"is": "ea6de5bbd6350a64ab9b51f80439141a0f62a91bf1f62604b5a38eb0cc0a9c1a", "allowed": "sweep-faults-5.toml: Navy Size top ten"},
+ "navy-size/race": {"is": "c2a78563b9abf71de1243edbcb9e58cc4ba52c7fd739e089fca80fc57890067a", "allowed": "sweep-faults-5.toml: Navy Size top ten"},
+ "political-power-spending/default": {"is": "6f7ef3ee1086454cab1578d40742adca8e425c16a954db4c3b31212a56b454e1", "allowed": "sweep-faults-5.toml: Power breakdown without the focus modifier"},
+ "template-comparison/default": {"is": "15e5530df2ecf9a8c1c7a01f1eb0d99a58604d1e31755a66f7cd4937fb055b9d", "allowed": "sweep-faults-5.toml: Recorded names in the absence of translations"}
+}

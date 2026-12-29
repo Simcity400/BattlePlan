@@ -75,6 +75,11 @@ fn Bodies.let_go_of_picture(mut bodies: Bodies) {
 }
 /// The widget itself, for questions.
 fn Bodies.own(bodies: Bodies) -> view widget.core.Widget from { bodies } { if bodies.tables.is_empty() { bodies.widget } else { bodies.tables[0].widget } }
+/// The card has another sheet in its place: the next one that goes there is told whole. Nothing is laid out for it.
+fn Bodies.resend(mut bodies: Bodies) {
+    for table in mut bodies.tables { table.widget.kept.sheet.resend(); return }
+    bodies.widget.kept.sheet.resend()
+}
 
 /// What the picture is drawn from besides itself.
 struct Beside { around: view widget.family.Around, history: Option<(str, str)> }

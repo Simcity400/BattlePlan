@@ -407,21 +407,79 @@ priv fn Gate.storm(mut gate: Gate, stage: u32, stands: Stands) -> bool needs { T
         return true
     }
     let seconds = std.sys.Clock.now().saturating_sub(gate.script.run_mark.at).to_f64() / 1e9
-    let entry = tally(gate.script.readings, .None)
+    let entry = storm_entry(gate.script.step, gate.script.readings, seconds, stands.page_name())
+    gate.tell_step(move entry)?
+}
+
+priv fn storm_entry(step: Step, readings: [Reading], seconds: f64, page: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let entry = tally(readings, .None)
     let (late, kinds): (Vec<std.json.Value>, Vec<(str, std.json.Value)>) = ([], [])
     for (name, kind) in [("seek-near", Slot.Near), ("seek-far", Slot.Far), ("page", Slot.Page), ("place", Slot.Place)] {
-        if !gate.script.readings.any({ one => one.slot == kind }) { continue }
-        kinds.push((name.clone(), game.json.object(tally(gate.script.readings, .Some(kind)))))
-        for one in gate.script.readings { if one.slot == kind && one.ms.is_none() { late.push(game.json.object([("index", natural(one.group.to_u64())), ("change", game.json.of_text(name)), ("pending", natural(one.pending.to_u64()))])) } }
+        if !readings.any({ one => one.slot == kind }) { continue }
+        kinds.push((name.clone(), game.json.object(tally(readings, .Some(kind)))))
+        for one in readings { if one.slot == kind && one.ms.is_none() { late.push(game.json.object([("index", natural(one.group.to_u64())), ("change", game.json.of_text(name)), ("pending", natural(one.pending.to_u64()))])) } }
     }
-    entry.push(("seed", natural(gate.script.step.seed)))
-    entry.push(("asked", natural(gate.script.step.changes.to_u64())))
+    entry.push(("seed", natural(step.seed)))
+    entry.push(("asked", natural(step.changes.to_u64())))
     entry.push(("seconds", game.json.of_f64(rounded(seconds))))
-    entry.push(("perSecond", if seconds > 0.0 && late.is_empty() { game.json.of_f64(rounded(gate.script.readings.len().to_f64() / seconds)) } else { .Null }))
+    entry.push(("perSecond", if seconds > 0.0 && late.is_empty() { game.json.of_f64(rounded(readings.len().to_f64() / seconds)) } else { .Null }))
     entry.push(("changes", game.json.object(move kinds)))
     entry.push(("timedOutPending", game.json.list(move late)))
-    entry.push(("page", stands.page_name()))
-    gate.tell_step(move entry)?
+    entry.push(("page", page.clone()))
+    entry
+}
+
+/// The same changes and result for a script that runs on the app's own drawing task.
+/// Choose one change at a time from the picture just finished.
+pub struct Storm {
+    priv step: Step
+    priv random: u64
+    priv target: Wanted = Wanted {}
+    priv slot: Slot = .Ready
+    priv readings: Vec<Reading> = []
+    priv began: u64 = 0
+    priv frames: u64 = 0
+}
+
+pub fn Storm.open(given: std.json.Value) -> Storm fails { NotMeasured } {
+    let step = Step.read("storm", given)?
+    Storm { random: step.seed, step: move step }
+}
+
+pub fn Storm.shown(run: Storm, stands: Stands) -> bool { run.target.is_shown(stands) }
+
+/// Wait for another picture, send the next change once, or return the measured entry.
+pub enum StormTurn { Wait, Change(settings.app.AppEvent), Done(Vec<(str, std.json.Value)>) }
+
+pub fn Storm.after(mut run: Storm, stands: Stands, now: u64, elapsed: u64, cpu: u64) -> StormTurn fails { NotMeasured } {
+    check_open(stands)?
+    let seen = run.shown(stands)
+    let limit = if run.slot == .Ready { run.step.seconds.max(LEAST_WAIT) } else { run.step.seconds }
+    if !seen && elapsed.to_f64() / 1e9 <= limit { return .Wait }
+    let extent = extent_of(stands)?
+    let hour: Option<i32> = if stands.sample is .Some(sample) { .Some(sample.hour()) } else { .None }
+    if run.slot == .Ready {
+        if !seen { fail NotMeasured { why: unfinished(run.step.name, limit) } }
+        run.began = now
+    } else {
+        let index = run.readings.len().to_u32()
+        run.readings.push(Reading {
+            slot: run.slot, group: index, ms: if seen { .Some(ms_of(elapsed)) } else { .None }
+            turns: 0, drawn: stands.drawn.saturating_sub(run.frames).to_u32(), cpu_ms: ms_of(cpu)
+            first_ms: .None, one_ms: .None, hour, visible: stands.visible, pending: stands.pending
+            asked: run.target.hour, shown: hour, is_playing: stands.sample is .Some(sample) && sample.playing
+        })
+    }
+    if !seen || run.readings.len() == run.step.changes.to_u64() {
+        let seconds = now.saturating_sub(run.began).to_f64() / 1e9
+        return .Done(storm_entry(run.step, run.readings, seconds, stands.page_name()))
+    }
+    let begin = Wanted { hour, page: stands.page.clone(), is_map: .Some(stands.location is .Map) }
+    let change = next_change(run.step.name, mut run.random, run.step.mix, extent, begin, run.step.pages)?
+    run.slot = change.kind
+    run.target = change.shows
+    run.frames = stands.drawn
+    .Change(change.event)
 }
 
 /// Stages: 0 looks at the dialog, 1 jumps from hour to hour, 2 takes the slider, 3 tells.

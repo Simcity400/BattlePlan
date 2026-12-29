@@ -299,17 +299,15 @@ impl game.model.peace.Joins for PeaceJoins {
 
 /// What every country had won and lost by the rows that were there from an hour on, and what could not be told.
 priv struct PeaceState { hour: i32, tallies: Vec<game.model.peace.Tally>, warnings: Vec<game.model.peace.PeaceWarning> }
-/// What the line knows of peace up to the end of a run: for each hour in which a row came, what every country had won and lost by the rows
-/// that were there. Rows come some dozen times in a campaign, so this is worked out once for each run of a line. `rows`: everything the line
-/// has seen, of earlier runs up to the hours in which it left them. `short_from`: from which hour on something may be missing.
-pub struct TransfersEntry { rows: PeaceRows, short_from: i32, states: Vec<PeaceState> }
+/// What the line knows of peace up to the end of a run: all peace rows seen up to this run and the sorted hours at which new rows arrive.
+/// Tallies are folded on demand for the queried hour instead of eagerly for every peace hour of every run on opening.
+pub struct TransfersEntry { rows: PeaceRows, from: i32, hours: Vec<i32> }
 /// `found`: what was found in the run that the line comes to.
-pub fn TransfersEntry.first(from: i32, found: Option<view PeaceRows>) -> TransfersEntry { transfers_of(PeaceRows.nothing(), std.i32.MAX, from, found) }
-/// `next`: of the run that the line comes to. After hours that nobody recorded everything is a lower bound.
+pub fn TransfersEntry.first(from: i32, found: Option<view PeaceRows>) -> TransfersEntry { transfers_of(PeaceRows.nothing(), from, found) }
+/// `next`: of the run that the line comes to.
 pub fn TransfersEntry.handed_on(entry: TransfersEntry, over: facts.kit.Handover, next: Option<view PeaceRows>) -> TransfersEntry {
     let left = hour_left(over)
-    let is_short = entry.short_from <= left || has_gap(over)
-    transfers_of(entry.rows.up_to(left), if is_short { std.i32.MIN } else { std.i32.MAX }, over.counted_from, next)
+    transfers_of(entry.rows.up_to(left), over.counted_from, next)
 }
 /// Everything that was there by an hour. Who still stood in it stood until then.
 priv fn PeaceRows.up_to(rows: PeaceRows, hour: i32) -> PeaceRows {
@@ -341,29 +339,19 @@ priv fn PeaceRows.go_on_with(mut rows: PeaceRows, from: i32, found: PeaceRows) {
     for held in found.holders { if held.last >= from { rows.holders.push(FoundHolder { tag: texts[held.tag.to_u64()], first: std.num.max(held.first, from), ..held }) } }
     for link in found.links { if link.last >= from { rows.links.push(FoundLink { first: std.num.max(link.first, from), ..link }) } }
 }
-priv fn transfers_of(move before: PeaceRows, short_before: i32, from: i32, found: Option<view PeaceRows>) -> TransfersEntry {
+priv fn transfers_of(move before: PeaceRows, from: i32, found: Option<view PeaceRows>) -> TransfersEntry {
     let rows = move before
-    let short_from = short_before
     // What earlier runs had is there from the first hour on.
     let hours: Vec<i32> = [std.i32.MIN]
     if found is .Some(own) {
         rows.go_on_with(from, own)
-        for stretch in own.short {
-            if stretch.last >= from {
-                short_from = std.num.min(short_from, std.num.max(stretch.first, from))
-                break
-            }
-        }
         for row in rows.conferences { if row.hour >= from { hours.push(row.hour) } }
         for row in rows.outcomes { if row.hour >= from { hours.push(row.hour) } }
         for row in rows.settlements { if row.hour >= from { hours.push(row.hour) } }
     }
     hours.sort()
     hours.dedup()
-    let joins = PeaceJoins.of(rows)
-    let states: Vec<PeaceState> = []
-    for at in 0..hours.len() { states.push(state_at(rows, joins, hours[at], if at == 0 { from.saturating_sub(1) } else { hours[at] })) }
-    TransfersEntry { rows, short_from, states }
+    TransfersEntry { rows, from, hours }
 }
 /// `through`: the rows that came by this hour count.
 priv fn state_at(rows: PeaceRows, joins: PeaceJoins, hour: i32, through: i32) -> PeaceState {
@@ -402,7 +390,6 @@ pub const TRANSFERS_GAINED: u64 = 1
 pub const TRANSFERS_LOST: u64 = 2
 pub const TRANSFERS_NET: u64 = 3
 pub const TRANSFERS_VICTORY_POINTS: u64 = 4
-priv const PEACE_IN_PART: str = "Peace deals or ownership were not recorded for part of the campaign before this date, so only the transfers seen are counted"
 priv const POINTS_NOT_RECORDED: str = "Victory points of a transferred state are not recorded by this date"
 /// The ids of a row: the slot, the tag, how many countries before it had the same tag in the slot, and the hour of which its name is.
 priv const TRANSFER_IDS: u64 = 4
@@ -415,13 +402,14 @@ priv fn narrow(mut held: record.hour.Held, hour: i32, edge: i32) { if edge <= ho
 pub fn territory_transfers(at: record.file.RunHour, entry: TransfersEntry) -> facts.kit.Answer {
     let answer = facts.kit.Answer.new(at, [0, 0, 0, 0, 0])
     let hour = at.hour
-    let next = entry.states.view_of().partition_point({ state => state.hour <= hour })
-    let state: view PeaceState = entry.states[next - 1]
+    let next = entry.hours.view_of().partition_point({ h => h <= hour })
+    let state_hour = entry.hours[next - 1]
+    let through = if next == 1 { entry.from.saturating_sub(1) } else { state_hour }
+    let joins = PeaceJoins.of(entry.rows)
+    let state = state_at(entry.rows, joins, state_hour, through)
     let held = record.hour.Held.EVER
     narrow(mut held, hour, state.hour)
-    if next < entry.states.len() { narrow(mut held, hour, entry.states[next].hour) }
-    narrow(mut held, hour, entry.short_from)
-    let is_short = entry.short_from <= hour
+    if next < entry.hours.len() { narrow(mut held, hour, entry.hours[next]) }
     let in_slot: Map<u32, u64> = Map.new()
     let alike: Map<(u32, str), u64> = Map.new()
     for tally in state.tallies {
@@ -440,17 +428,10 @@ pub fn territory_transfers(at: record.file.RunHour, entry: TransfersEntry) -> fa
         answer.ids.push(.Number(same))
         answer.ids.push(.Number(std.num.min(counted.hour, hour).to_u32().to_u64()))
         answer.push(TRANSFERS_READ_HOUR, .Known(counted.hour.to_i64()))
-        if is_short {
-            answer.push(TRANSFERS_GAINED, .Incomplete { units: counted.gained.to_i64(), remark: .AtLeast, why: PEACE_IN_PART })
-            answer.push(TRANSFERS_LOST, .Incomplete { units: counted.lost.to_i64(), remark: .AtLeast, why: PEACE_IN_PART })
-            answer.push(TRANSFERS_NET, facts.kit.Figure.missing(PEACE_IN_PART))
-            answer.push(TRANSFERS_VICTORY_POINTS, facts.kit.Figure.missing(PEACE_IN_PART))
-        } else {
-            answer.push(TRANSFERS_GAINED, .Known(counted.gained.to_i64()))
-            answer.push(TRANSFERS_LOST, .Known(counted.lost.to_i64()))
-            answer.push(TRANSFERS_NET, .Known(counted.net))
-            answer.push(TRANSFERS_VICTORY_POINTS, if counted.net_victory_points is .Some(points) { facts.kit.Figure.of(points) } else { facts.kit.Figure.missing(POINTS_NOT_RECORDED) })
-        }
+        answer.push(TRANSFERS_GAINED, .Known(counted.gained.to_i64()))
+        answer.push(TRANSFERS_LOST, .Known(counted.lost.to_i64()))
+        answer.push(TRANSFERS_NET, .Known(counted.net))
+        answer.push(TRANSFERS_VICTORY_POINTS, if counted.net_victory_points is .Some(points) { facts.kit.Figure.of(points) } else { facts.kit.Figure.missing(POINTS_NOT_RECORDED) })
     }
     let warnings: Vec<str> = []
     for torn in entry.rows.torn {
@@ -464,7 +445,7 @@ pub fn territory_transfers(at: record.file.RunHour, entry: TransfersEntry) -> fa
         }
         say_once(mut warnings, warning.text)
     }
-    if is_short { answer.population.refused = .Some(value.Reason.of(PEACE_IN_PART)) } else if !warnings.is_empty() { answer.population.refused = .Some(value.Reason.of(std.text.join(warnings, " "))) }
+    if !warnings.is_empty() { answer.population.refused = .Some(value.Reason.of(std.text.join(warnings, " "))) }
     answer.held = held
     answer
 }

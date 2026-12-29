@@ -1,0 +1,232 @@
+/// Non-blocking per-frame GPU timestamps, for whoever measures real card frame rates (`app.turn.UNPACED`).
+/// Uses a ring of timestamp queries and small `MAP_READ` buffers polled without waiting so measuring never stalls the card.
+///
+/// A picture may reach the card in two halves with a pause between them in which the card waits for the thread, so each has four: where the half that goes ahead begins and ends, and where the rest does.
+namespace wgpu
+
+/// Maximum frames timed concurrently on the card.
+const TIME_SLOTS: u64 = 16
+/// `QUERY_RESOLVE_BUFFER_ALIGNMENT`: each slot's resolved pair starts at a multiple of this.
+const TIME_RESOLVE_STEP: u64 = 256
+/// 64-bit timestamps of one picture.
+const TIMES_EACH: u64 = 4
+const TIME_BYTES: u64 = TIMES_EACH * 8
+
+/// One completed frame as timed by the graphics card itself.
+@derive(Copy, Eq)
+pub struct FrameTime {
+    pub submit_from: u64
+    pub submit_to: u64
+    /// What the card worked at it, without its wait between the halves.
+    pub gpu_ns: u64
+    pub gpu_begin_ns: u64
+    pub gpu_end_ns: u64
+}
+
+@derive(Copy, Eq)
+priv enum SlotState { Free, Recording, InFlight }
+
+@derive(Copy)
+priv struct TimeSlot {
+    staging: Buffer
+    state: SlotState = .Free
+    /// How many of its timestamps are recorded.
+    written: u64 = 0
+    submit_from: u64 = 0
+    submit_to: u64 = 0
+    sent: Sent = Sent { number: 0 }
+}
+
+/// Converts raw GPU begin/end ticks into nanoseconds (`(duration, begin, end)`).
+/// Keeps exact integer precision when `tick == 1.0` (e.g. Vulkan 1 ns/tick or normalized timestamps) and subtracts `base` otherwise.
+pub fn ticks_to_ns(begin: u64, end: u64, tick: f32, mut base: Option<u64>) -> (u64, u64, u64) {
+    if !(tick > 0.0f32) || !tick.is_finite() { return (0, 0, 0) }
+    if (tick - 1.0f32).abs() < 1.0e-6f32 { return (end.saturating_sub(begin), begin, end) }
+    if base is .None { base = .Some(begin) }
+    let origin = base ?? begin
+    let scale = tick.to_f64()
+    let gpu_begin = (begin.saturating_sub(origin).to_f64() * scale).round().to_u64()
+    let gpu_end = (end.saturating_sub(origin).to_f64() * scale).round().to_u64()
+    let gpu_ns = (end.saturating_sub(begin).to_f64() * scale).round().to_u64()
+    (gpu_ns, gpu_begin, gpu_end)
+}
+
+/// The four timestamps of a picture as (worked, begin, end), and (0, 0, 0) where they are no time that passed.
+fn halves_to_ns(raw: [u64], tick: f32, mut base: Option<u64>) -> (u64, u64, u64) {
+    if raw.len() != TIMES_EACH { return (0, 0, 0) }
+    for at in 1..TIMES_EACH { if raw[at] < raw[at - 1] { return (0, 0, 0) } }
+    let (ahead, begin, _) = ticks_to_ns(raw[0], raw[1], tick, mut base)
+    let (rest, _, end) = ticks_to_ns(raw[2], raw[3], tick, mut base)
+    (ahead + rest, begin, end)
+}
+
+/// Ring of GPU timestamp queries for one `Screen`. Inactive unless the card was opened `timed` with timestamp support.
+pub linear struct FrameTimes {
+    priv is_on: bool
+    priv tick: f32
+    priv base_tick: Option<u64>
+    priv queries: QuerySet
+    priv resolved: Buffer
+    priv slots: Vec<TimeSlot>
+    priv in_flight: Vec<u64>
+    priv active: Option<u64>
+    priv skipped: u64
+}
+
+pub fn FrameTimes.none() -> FrameTimes {
+    FrameTimes { is_on: false, tick: 0.0f32, base_tick: .None, queries: QuerySet { at: 0 }, resolved: Buffer { at: 0 }, slots: [], in_flight: [], active: .None, skipped: 0 }
+}
+
+/// Opens timestamp resources when the card supports encoder timestamps; returns an inactive ring otherwise.
+pub fn FrameTimes.open(card: Card) -> FrameTimes needs { Gpu } {
+    if card.is_paper() || card.is_unsent || !card.has(Feature.TIMES) || !card.has(Feature.TIMES_BETWEEN_PASSES) { return FrameTimes.none() }
+    let tick = card.tick()
+    if !(tick > 0.0f32) || !tick.is_finite() { return FrameTimes.none() }
+    let queries = match (try card.new_queries(.Timestamp, (TIME_SLOTS * TIMES_EACH).to_u32())) {
+        .Ok(own) => own
+        .Err(_) => return FrameTimes.none()
+    }
+    let resolved = match (try card.new_buffer(BufferAsk { label: "frame times resolve", size: TIME_SLOTS * TIME_RESOLVE_STEP, usage: BufferUsage.QUERY_RESOLVE | BufferUsage.COPY_SRC })) {
+        .Ok(own) => own
+        .Err(_) => {
+            queries.release()
+            return FrameTimes.none()
+        }
+    }
+    let slots: Vec<TimeSlot> = []
+    for _ in 0..TIME_SLOTS {
+        match (try card.new_buffer(BufferAsk { label: "frame times read", size: TIME_RESOLVE_STEP, usage: BufferUsage.COPY_DST | BufferUsage.MAP_READ })) {
+            .Ok(staging) => slots.push(TimeSlot { staging })
+            .Err(_) => {
+                for made in slots { made.staging.release() }
+                resolved.release()
+                queries.release()
+                return FrameTimes.none()
+            }
+        }
+    }
+    FrameTimes { is_on: true, tick, base_tick: .None, queries, resolved, slots, in_flight: [], active: .None, skipped: 0 }
+}
+
+pub fn FrameTimes.is_on(times: FrameTimes) -> bool { times.is_on }
+pub fn FrameTimes.is_recording(times: FrameTimes) -> bool { times.active is .Some(_) }
+pub fn FrameTimes.skipped_count(times: FrameTimes) -> u64 { times.skipped }
+
+priv fn FrameTimes.take_free(mut times: FrameTimes) -> Option<u64> {
+    for i in 0..times.slots.len() {
+        if times.slots[i].state is .Free { return .Some(i) }
+    }
+    times.skipped += 1
+    .None
+}
+
+/// Records the frame's beginning timestamp ahead of a separate first submission (such as the map's first half).
+pub fn FrameTimes.begin_ahead(mut times: FrameTimes, mut card: Card) needs { Gpu } {
+    if !times.is_on || times.active is .Some(_) { return }
+    let .Some(slot) = times.take_free() else { return }
+    if times.send_time(slot, 0, mut card) {
+        times.slots[slot].state = .Recording
+        times.slots[slot].written = 1
+        times.active = .Some(slot)
+    }
+}
+/// Behind that submission: the card has nothing more of this picture until the rest of it comes.
+pub fn FrameTimes.end_ahead(mut times: FrameTimes, mut card: Card) needs { Gpu } {
+    let .Some(slot) = times.active else { return }
+    if times.slots[slot].written == 1 && times.send_time(slot, 1, mut card) { times.slots[slot].written = 2 }
+}
+priv fn FrameTimes.send_time(times: FrameTimes, slot: u64, at: u64, mut card: Card) -> bool needs { Gpu } {
+    let encoder = card.encoder()
+    encoder.time(times.queries, (slot * TIMES_EACH + at).to_u32())
+    (try {
+        let commands = encoder.finish()?
+        let _ = card.send_one(move commands)?
+    }) is .Ok(_)
+}
+
+/// The beginning of the rest, or of all of it where nothing went ahead, inside the current encoder.
+pub fn FrameTimes.begin_in(mut times: FrameTimes, mut encoder: Encoder) needs { Gpu } {
+    if !times.is_on { return }
+    if times.active is .None {
+        let .Some(free) = times.take_free() else { return }
+        times.slots[free].state = .Recording
+        times.slots[free].written = 0
+        times.active = .Some(free)
+    }
+    let .Some(slot) = times.active else { return }
+    for at in times.slots[slot].written..3 { encoder.time(times.queries, (slot * TIMES_EACH + at).to_u32()) }
+    times.slots[slot].written = 3
+}
+
+/// Records the frame's end timestamp, resolves its queries and copies them into this slot's readback buffer.
+pub fn FrameTimes.end_in(mut times: FrameTimes, mut encoder: Encoder) needs { Gpu } {
+    if !times.is_on { return }
+    let .Some(slot) = times.active else { return }
+    let first = (slot * TIMES_EACH).to_u32()
+    let at = slot * TIME_RESOLVE_STEP
+    encoder.time(times.queries, first + 3)
+    encoder.resolve(times.queries, first, TIMES_EACH.to_u32(), times.resolved, at)
+    encoder.copy_span(Span { buffer: times.resolved, at, len: TIME_BYTES }, times.slots[slot].staging, 0)
+}
+
+/// Starts non-blocking readback once the frame's commands were sent.
+pub fn FrameTimes.submitted(mut times: FrameTimes, submit_from: u64, submit_to: u64, sent: Option<Sent>) needs { Gpu } {
+    let .Some(slot) = std.mem.replace(mut times.active, .None) else { return }
+    let .Some(own) = sent else {
+        times.slots[slot].state = .Free
+        return
+    }
+    times.slots[slot].state = .InFlight
+    times.slots[slot].submit_from = submit_from
+    times.slots[slot].submit_to = submit_to
+    times.slots[slot].sent = own
+    times.in_flight.push(slot)
+    let _ = Calls.map(times.slots[slot].staging, MAP_READ, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(TIME_BYTES), no_callback())
+}
+
+/// Drops an unfinished slot if the frame did not submit.
+pub fn FrameTimes.cancel(mut times: FrameTimes) {
+    if std.mem.replace(mut times.active, .None) is .Some(slot) { times.slots[slot].state = .Free }
+}
+
+/// Collects every finished GPU timestamp pair in submission order. Never blocks unless `wait_all` is true (shutdown drain).
+pub fn FrameTimes.collect(mut times: FrameTimes, card: Card, wait_all: bool, mut out: Vec<FrameTime>) needs { Gpu } {
+    if !times.is_on || times.in_flight.is_empty() { return }
+    if wait_all {
+        let last = times.in_flight[times.in_flight.len() - 1]
+        let _ = Calls.poll(card.device, 1, .Some([times.slots[last].sent.number]))
+    } else {
+        let _ = Calls.poll(card.device, 0, .None)
+    }
+    let kept: u64 = 0
+    for i in 0..times.in_flight.len() {
+        let slot = times.in_flight[i]
+        let state = Calls.map_state(times.slots[slot].staging)
+        if state == PENDING {
+            times.in_flight[kept] = slot
+            kept += 1
+            continue
+        }
+        if state == MAPPED {
+            let addr = Calls.mapped_to_read(times.slots[slot].staging, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(TIME_BYTES))
+            if addr != 0 {
+                let (gpu_ns, gpu_begin_ns, gpu_end_ns) = halves_to_ns(longs_at(addr, TIMES_EACH), times.tick, mut times.base_tick)
+                out.push(FrameTime {
+                    submit_from: times.slots[slot].submit_from, submit_to: times.slots[slot].submit_to
+                    gpu_ns, gpu_begin_ns, gpu_end_ns,
+                })
+            }
+            Calls.unmap(times.slots[slot].staging)
+        }
+        times.slots[slot].state = .Free
+    }
+    times.in_flight.truncate(kept)
+}
+
+pub fn FrameTimes.close(move times: FrameTimes) needs { Gpu } {
+    let FrameTimes { is_on, queries, resolved, slots, .. } = move times
+    if !is_on { return }
+    for slot in slots { slot.staging.release() }
+    resolved.release()
+    queries.release()
+}

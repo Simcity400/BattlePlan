@@ -87,7 +87,7 @@ struct FiguresShown {
     /// Whether somebody looks at the report, which also says what is wrong with planes that nobody has met, and whether that is known.
     reports: bool = false
     is_judged: bool = false
-    unjudged: Vec<map.units.EntityId> = []
+    needs_judgment: bool = false
     wanted: Vec<map.units.EntityId> = []
     lacks_for: [u64; 2] = [0, 0]
     /// By kind whether some that have come have no pipelines looked up yet, so that they are not drawn.
@@ -296,7 +296,7 @@ fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSl
         hour.entities(mut own.wanted)
         own.miss(1)
     }
-    if own.reports && !own.is_judged && own.unjudged.is_empty() && !world.parts.aircraft.is_empty() { own.unjudged = world.parts.aircraft[0].fleet().to_owned() }
+    own.needs_judgment = own.reports && !own.is_judged && !world.parts.aircraft.is_empty() && !world.parts.figures.is_empty()
     if world.parts.weather.is_empty() { return }
     if own.weather.is_empty() { own.weather.push(map.ground.WeatherShown.new(world.parts.weather[0])) }
     let weather = own.taken.is_new(slot, .Weather)
@@ -495,7 +495,7 @@ priv fn FiguresShown.place_raids(mut own: FiguresShown, turn: FiguresTurn) needs
     if made.flights.is_empty() { return }
     let told: view Result<content.raids.RaidGraphicsDefines, str> = turn.world.parts.arrows[0].raids
     let .Ok(rules) = told else { return }
-    let passed = turn.times.raids_passed(turn.slot.raids_at)
+    let passed = turn.times.raids_passed(turn.slot.raids_shown())
     for at in 0..made.flights.len() {
         let .Some(figure) = made.figure(at, turn.world.parts.raids[0], turn.world.basis().heights(), rules, passed) else { continue }
         if map.units.raid_figure(own.unit_stock, figure) is .Some(placed) { own.placed.push(placed) }

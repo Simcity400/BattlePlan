@@ -79,6 +79,7 @@ pub linear struct Unfolder {
     unpacker: codec.zstd.Unpacker
     priv raw: Vec<u8>
     priv now: Vec<u16>
+    pub short_of_memory: bool = false
 }
 
 pub fn Unfolder.open() -> Unfolder needs { codec.zstd.Library } { Unfolder { unpacker: codec.zstd.Unpacker.new(), raw: [], now: [] } }
@@ -161,7 +162,7 @@ pub fn Era.opened(era: Era, mut unfolder: Unfolder) -> Era needs { codec.zstd.Li
     }
     let sizes = era.packed.sizes
     if era.is_by_row() { out.by_row = era.open_rows(mut unfolder)? } else {
-        out.narrow = Vec.filled(sizes.narrow, 0u8)
+        out.narrow = unfolder.zeroed(sizes.narrow)?
         out.wide = Vec.filled(sizes.wide, 0u16)
         out.moves = Vec.filled(sizes.moves, 0u16)
         for at in 0..era.packed.stretches.len() { era.open_stretch(at, mut out, mut unfolder)? }
@@ -201,7 +202,7 @@ pub fn Era.opened_at(era: Era, hour: i32, mut known: Vec<Era>, mut unfolder: Unf
     }
     // Where the last of them ends.
     if until < era.blocks.len() { out.blocks[until].from = ends - moves }
-    if sizes.wide == 0 { out.narrow = Vec.filled((states - state).to_u64(), 0u8) } else { out.wide = Vec.filled((states - state).to_u64(), 0u16) }
+    if sizes.wide == 0 { out.narrow = unfolder.zeroed((states - state).to_u64())? } else { out.wide = Vec.filled((states - state).to_u64(), 0u16) }
     out.moves = Vec.filled((ends - moves).to_u64(), 0u16)
     era.open_stretch(at, mut out, mut unfolder)?
     if known.is_empty() { out.book = era.open_book(mut unfolder)? } else { std.mem.swap(mut out.book, mut known[0].book) }
@@ -233,8 +234,20 @@ pub fn Era.take_open(mut era: Era, mut open: Era) {
     std.mem.swap(mut era.is_closed, mut open.is_closed)
 }
 
+priv fn Unfolder.zeroed(mut unfolder: Unfolder, count: u64) -> Vec<u8> fails { codec.zstd.Refused } {
+    let .Some(room) = Vec.try_zeroed_u8(count) else {
+        unfolder.short_of_memory = true
+        fail codec.zstd.Refused { why: "There is not enough memory to reopen the packed hours" }
+    }
+    room
+}
+
 priv fn Unfolder.unpack(mut unfolder: Unfolder, stored: [u8], bytes: u64) needs { codec.zstd.Library } fails { codec.zstd.Refused } {
-    if unfolder.raw.len() < bytes { unfolder.raw = Vec.filled(bytes, 0u8) }
+    if unfolder.raw.len() < bytes {
+        unfolder.raw = []
+        let room = unfolder.zeroed(bytes)?
+        unfolder.raw = move room
+    }
     if unfolder.unpacker.unpack(stored, mut unfolder.raw.slice_mut(0, bytes))? != bytes { fail codec.zstd.Refused { why: "an era has another length than it was packed with" } }
 }
 

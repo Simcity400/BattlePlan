@@ -18,7 +18,7 @@ test "labels and names with arguments have the same gaps as plain names" {
         assert text_with("missing", args) == plain_text("missing")
         assert text_with("blank", args) == plain_text("blank")
         assert text_with("failed", args) == partial_text("failed", "no translation")
-        assert text_with("partial", args) is .Part { value: words, .. } && words.text() == "Army"
+        assert text_with("partial", args) is .Known(words) && words.text() == "Army"
         assert label("missing") == "missing" && label("blank") == "blank"
     }
 }
@@ -61,5 +61,5 @@ layer HalfTold(why: str): facts.kit.Content {
 
 test "half of a text that is still being worked out is not told as the text" {
     provide { HalfTold(facts.rules.NOT_YET) } { assert text_from("plan", .Country(3), 9).0 is .Absent { gap: .Pending, .. } }
-    provide { HalfTold("no such scripted text") } { assert text_from("plan", .Country(3), 9).0 is .Part { value: words, .. } && words.text() == "The Plan" }
+    provide { HalfTold("no such scripted text") } { assert text_from("plan", .Country(3), 9).0 is .Known(words) && words.text() == "The Plan" }
 }

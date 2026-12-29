@@ -603,7 +603,7 @@ priv fn note_of(notes: update.feed.ReleaseNotes) -> settings.app.ReleaseNote {
 }
 
 /// What is thrown away beside the frames, because giving memory back or closing a file takes longer than a turn has: `Beside.throw_away`. `Freed`: nothing but the memory that turns and jobs have freed.
-pub linear enum Old { Traveller(Traveller), Freed, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>), Left(Box<campaign.open.Left>) }
+pub linear enum Old { Traveller(Traveller), Freed, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Pipelines { card: wgpu.Card, data: str }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>), Left(Box<campaign.open.Left>) }
 /// The same, and what had to be worked out of a recording stays for the session.
 fn Old.close_keeping(move old: Old, findings: campaign.open.SessionFindings) needs { std.sys.Fs, wgpu.Gpu, sys.process.Native } {
     match move old {
@@ -646,6 +646,10 @@ fn Old.close(move old: Old) needs { std.sys.Fs, wgpu.Gpu } {
             if (try card.pipelines()) is .Ok(bytes) { app.start.keep_pipelines(data, card.about, bytes) }
             card.close()
         }
+        .Pipelines { card, data } => {
+            if (try card.pipelines()) is .Ok(bytes) { app.start.keep_pipelines(data, card.about, bytes) }
+            card.close()
+        }
         .Simulator(own) => own.release()
         .Stage(own) => own.close()
     }
@@ -674,8 +678,8 @@ pub linear enum Made {
     Campaign(Piece)
     /// The card and the surface of the app's window, or why there is none.
     Card(Result<OpenedCard, str>)
-    /// A hand on the card that comes next, while what the window is drawn with is still being made: for what is put on it for the map.
-    CardSoon(wgpu.Card)
+    /// A hand on the card that comes next, with the surface's format, while what the window is drawn with is still being made: for what is put on it for the map.
+    CardSoon { card: wgpu.Card, format: wgpu.TextureFormat }
     /// Events for `App.act`, in this order: what a job has answered that needs nothing else done.
     Events(Vec<settings.app.AppEvent>)
     /// For `settings.app.App.listed`, which takes the lists over.
@@ -733,7 +737,7 @@ pub fn Made.discard(move made: Made) needs { std.sys.Fs, wgpu.Gpu } {
     match move made {
         .Campaign(piece) => piece.discard()
         .Card(result) => match move result { .Ok(opened) => opened.close(), .Err(_) => {} }
-        .CardSoon(hand) => hand.close()
+        .CardSoon { card, .. } => card.close()
         .Simulated(news) => news.discard()
         .BattleWindow(done) => done.close()
         .Played(done) => done.close()

@@ -83,4 +83,11 @@ test "a list of a finding is what it was, and stands in a file as the plain list
     let at: u64 = 0
     let again: HeldList<TwoParts> = record.rows.Value.take(bytes.view_of(), mut at)?
     assert again == held && at == bytes.len() && HeldList.of<TwoParts>([]).len() == 0
+    assert held.values_of(0, 130) == [row.a.to_i64() for row in rows] && held.values_of(0, 65) == [rows[idx].a.to_i64() for idx in 0u64..65]
+    let kept_idx: Vec<u64> = [idx for idx in 0u64..130 if idx % 3 != 0]
+    let kept = held.keep(kept_idx)
+    assert kept.rows() == [rows[idx] for idx in kept_idx]
+    let remapped = held.clone()
+    remapped.remap_part(0, { val => val + 100 })
+    assert remapped.rows() == [TwoParts { a: row.a + 100, b: row.b } for row in rows]
 }

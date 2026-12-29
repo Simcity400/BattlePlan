@@ -5,6 +5,7 @@ line with the same bytes, anything else byte by byte. A file that only one side 
 hold nothing.
 """
 from dataclasses import dataclass, field
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -185,7 +186,7 @@ def slow_row(how, line, above, channels):
     return line
 
 
-def picture(ours, theirs, name, others=()):
+def picture(ours, theirs, name, others=(), *, approved=(), diffs=None):
     """Two pictures, texel by texel. If theirs has other versions, each texel of ours has to be that of one of them."""
     found = Found()
     left = pixels(ours)
@@ -202,22 +203,32 @@ def picture(ours, theirs, name, others=()):
         found.add("pixels with more versions", int(numpy.any([(right != version).any(axis=2) for version in versions], axis=0).sum()))
         for version in versions:
             parted &= (left != version).any(axis=2)
+    for part in approved:
+        x, y, stop, bottom = part["box"]
+        if not (0 <= x < stop <= left.shape[1] and 0 <= y < bottom <= left.shape[0]):
+            continue
+        area = numpy.s_[y:bottom, x:stop]
+        if (hashlib.sha256(left[area].tobytes()).hexdigest() == part["ours"]
+                and hashlib.sha256(right[area].tobytes()).hexdigest() == part["reference"]):
+            found.add(f"approved pixels ({part['name']})", int(parted[area].sum()))
+            parted[area] = False
     if count := int(parted.sum()):
         y, x = (int(at) for at in numpy.argwhere(parted)[0])
         rows, columns = numpy.flatnonzero(parted.any(axis=1)), numpy.flatnonzero(parted.any(axis=0))
         found.part(count, f"{name}, {x},{y}: ours {left[y, x].tolist()}, theirs {right[y, x].tolist()}; "
                           f"all lie in {columns[0]},{rows[0]} to {columns[-1]},{rows[-1]}")
+        if diffs is not None:
+            target = Path(diffs) / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(marked(right, parted))
     return found
 
 
-def marked(ours, theirs):
-    """A picture that shows where two of the same size differ: theirs in faint grey, each differing pixel in red."""
-    left, right = pixels(ours), pixels(theirs)
-    if left.shape != right.shape:
-        return None
+def marked(right, parted):
+    """The reference in faint grey with just the unexplained pixels in red."""
     faint = (right[:, :, :3].mean(axis=2) // 4 + 160).astype(numpy.uint8)
     out = numpy.stack([faint, faint, faint], axis=2)
-    out[(left != right).any(axis=2)] = (220, 0, 0)
+    out[parted] = (220, 0, 0)
     return png_of(out)
 
 
@@ -291,7 +302,7 @@ def files(folder):
     return {path.relative_to(folder).as_posix(): path for path in sorted(Path(folder).rglob("*")) if path.is_file()}
 
 
-def folders(ours, theirs, diffs=None, texts=text):
+def folders(ours, theirs, diffs=None, texts=text, *, approved=None):
     """Compares two folders file by file. `diffs` is a folder for pictures of what differs, `texts` what compares two texts.
     NAME.png.or1 and so on beside a picture of theirs are other versions that they showed as well."""
     found = Found()
@@ -299,7 +310,10 @@ def folders(ours, theirs, diffs=None, texts=text):
     others = {}
     for name in [name for name in right if VERSION.search(name)]:
         others.setdefault(VERSION.sub("", name), []).append(right.pop(name).read_bytes())
-    for name in sorted(left.keys() | right.keys()):
+    # A spoken sequence can qualify only once the corresponding picture has passed.
+    rules = approved or {}
+    sequences = {name for name in rules if name.endswith(".nodes.json")}
+    for name in sorted(left.keys() | right.keys(), key=lambda name: (name in sequences, name)):
         if name not in left or name not in right:
             whose = f"only {'theirs' if name in right else 'ours'}"
             found.part(1, f"{whose} has {name}")
@@ -308,11 +322,14 @@ def folders(ours, theirs, diffs=None, texts=text):
         mine, wanted = left[name].read_bytes(), right[name].read_bytes()
         found.add("files", 1)
         if left[name].suffix == ".png":
-            one = picture(mine, wanted, name, others.get(name, ()))
-            if one.differ and diffs is not None and (drawn := marked(mine, wanted)):
-                target = Path(diffs) / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(drawn)
+            one = picture(mine, wanted, name, others.get(name, ()), approved=rules.get(name, ()), diffs=diffs)
+        elif name in sequences:
+            shot = name.removesuffix(".nodes.json") + ".png"
+            pair = [hashlib.sha256(data).hexdigest() for data in (mine, wanted)]
+            if shot in left and shot in right and shot not in found.parts and pair in rules[name]:
+                found.add("approved spoken sequences", 1)
+                continue
+            one = texts(mine, wanted, name)
         elif left[name].suffix in TEXT:
             one = texts(mine, wanted, name)
         else:

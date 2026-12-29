@@ -51,22 +51,19 @@ priv fn units_of(text: str, decimals: u8) -> i64 {
     std.num.parse_i64(digits) ?? 0
 }
 priv fn figure_of(cell: str, decimals: u8) -> facts.kit.Figure {
-    let (own, why) = parted("${cell[1..]}")
+    let (own, _) = parted("${cell[1..]}")
     match cell.byte(0) {
-        'v' => .Known(units_of(own, decimals))
-        'p' => .Incomplete { units: units_of(own, decimals), remark: .Partial, why }
-        'a' => .Incomplete { units: units_of(own, decimals), remark: .AtLeast, why }
+        'v' | 'p' | 'a' => .Known(units_of(own, decimals))
         'n' => .None { remark: .NotRecorded, why: own }
         'x' => .None { remark: .NotApplicable, why: own }
         _ => .Nothing
     }
 }
 priv fn text_of(cell: str) -> value.Value<value.Text> {
-    let (own, why) = parted("${cell[2..]}")
+    let (own, _) = parted("${cell[2..]}")
     let text = value.text_or(.Some(own.clone()), value.Reason.of(""))
     match cell.byte(1) {
-        'v' => text
-        'p' => .Part { value: value.Text.of(own) ?? value.Text.of("?") ?? { return text }, reason: value.Reason.of(why), bound: .Partial }
+        'v' | 'p' => text
         'x' => value.not_applicable(value.Reason.of(own))
         _ => value.not_recorded(value.Reason.of(own))
     }
@@ -78,7 +75,6 @@ priv fn row_text(answer: facts.kit.Answer, row: u64) -> str {
         if answer.is_nothing(at, row) { cells.push("-"); continue }
         cells.push(match answer.figure(at, row) {
             .Known(units) => "v$units"
-            .Part { value: units, reason, bound } => "${if bound == .Partial { "p" } else { "a" }}$units~${reason.text()}"
             .Absent { gap, reason } => "${if gap == .NotRecorded { "n" } else { "x" }}${reason.text()}"
         })
     }

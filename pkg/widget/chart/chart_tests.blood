@@ -502,7 +502,7 @@ test "a chart taken on hour by hour over years equals one made from nothing" {
             }
             if !in_dark {
                 if off % 7 == 0 {
-                    let fig: value.Value<value.number.Fixed> = if off % 49 == 0 { value.part(value.number.Fixed.integer(100 + (off % 500).to_i64()), value.Reason.of("partial"), .Partial) } else if off % 91 == 0 { value.not_recorded(value.Reason.of("missed")) } else { known(100 + (off.to_i64() * 37) % 900) }
+                    let fig: value.Value<value.number.Fixed> = if off % 49 == 0 { known(100 + (off % 500).to_i64()) } else if off % 91 == 0 { value.not_recorded(value.Reason.of("missed")) } else { known(100 + (off.to_i64() * 37) % 900) }
                     ger_readings.push((h, fig.clone()))
                     step.readings.push((value.RowKey.of("GER"), [(h, fig)]))
                 }
@@ -817,9 +817,7 @@ test "point 118: chart spec warnings are reported to value.missing.Met during la
 
 test "hovering a value speaks only its number" {
     provide { value.missing.Met.Gathering } {
-        let why = "The first hour of the month was missed"
-        let bound = value.part(value.number.Fixed.integer(4), value.Reason.of(why), .AtLeast)
-        let chart = a_chart(10, a_spec(.Lines), [a_line("GER", 0, [(START, bound)])], 1)
+        let chart = a_chart(10, a_spec(.Lines), [a_line("GER", 0, [(START, known(4))])], 1)
         value.missing.Gathered.begin("Losses")
         let shown = said_hovered(chart, .None, 0, START + 1)
         value.missing.Gathered.end()

@@ -488,6 +488,7 @@ pub fn App.go_away(mut a: App, around: Around) needs { Drawing } {
     if around.script_desk is .Some(sdesk) { sdesk.shut() }
     a.answer_door(around, around.door.waiting())
     for own in [CONTROLS, MAIN, POPOUT] { Errands.ask(.Hide(own)) }
+    if !a.own.screen.is_empty() { Errands.throw_away(.Pipelines { card: a.own.screen[0].card.again(), data: a.places.data.clone() }) }
     if around.leaves is .Some(to) { let _ = to.send(true) }
     a.reads_no_more()
     let wrong = a.finish(around.inbox, settings.app.FINISH_SECONDS)
@@ -582,7 +583,7 @@ pub fn App.close(move a: App) needs { Drawing } {
     a.end_films()
     a.films_lose_card()
     a.close_live()
-    let Owned { held, opening, lending, awaiting, windows_done, screen, paper, waiting, popped, windows, maps, stage, films, line, art, text, kit } = owned_by(move a)
+    let Owned { held, opening, lending, awaiting, windows_done, screen, paper, waiting, popped, windows, maps, stage, films, line, art, text, kit, .. } = owned_by(move a)
     maps.close()
     stage.close()
     films.close()

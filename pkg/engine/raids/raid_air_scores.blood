@@ -388,16 +388,30 @@ pub fn ScoreRoots.read_region(roots: ScoreRoots, slot: u32, some: [u32], mut out
 }
 pub struct ScoredRows { pub rows: Vec<ScoredRow> }
 pub fn ScoredRows.new() -> ScoredRows { ScoredRows { rows: [] } }
-/// `read` takes the place of all rows of these regions.
-pub fn ScoredRows.put(mut table: ScoredRows, slots: [u32], move read: Vec<ScoredRow>) {
-    if slots.is_empty() { return }
+/// `read` takes the place of all rows of these regions. Answers the places of its rows when the table has the same rows in the same order as before, and `.None` when one has come or gone.
+pub fn ScoredRows.put(mut table: ScoredRows, slots: [u32], move read: Vec<ScoredRow>) -> Option<Vec<u32>> {
+    if slots.is_empty() { return .Some([]) }
     let is_new: Vec<bool> = []
     for slot in slots {
         while is_new.len() <= slot.to_u64() { is_new.push(false) }
         is_new[slot.to_u64()] = true
     }
+    read.sort_by_key({ one => one.rank })
+    let places: Vec<u32> = []
+    for i in 0..table.rows.len() { if table.rows[i].row.slot.to_u64() < is_new.len() && is_new[table.rows[i].row.slot.to_u64()] { places.push(i.to_u32()) } }
+    let is_same = places.len() == read.len()
+    for i in 0..places.len() { is_same = is_same && table.rows[places[i].to_u64()].rank == read[i].rank }
+    if is_same {
+        let next: u64 = 0
+        for one in move read {
+            table.rows[places[next].to_u64()] = move one
+            next += 1
+        }
+        return .Some(move places)
+    }
     let old = std.mem.take(mut table.rows)
     for one in move old { if one.row.slot.to_u64() >= is_new.len() || !is_new[one.row.slot.to_u64()] { table.rows.push(move one) } }
     for one in move read { table.rows.push(move one) }
     table.rows.sort_by_key({ one => one.rank })
+    .None
 }

@@ -1,5 +1,6 @@
 """A picture that does not show what its name says is not kept, and a changed one judges nobody (python tools/blood/e2e_test.py)."""
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -192,6 +193,93 @@ class Judged(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.script = {"stack": "one", "recording": "day", "steps": [["app", "show", "map"], {"keep": "a"}]}
         self.was = e2e.recorded(self.script, "p" * 10, "dark@1", {"adapter": "card"}, e2e.digest(self.folder), {})
+
+    def test_spoken_order_is_paired_in_full_and_only_counts_with_a_matching_picture(self):
+        nodes = "01-a.nodes.json"
+        ours = b'[{"name":"header"},{"name":"body"}]'
+        theirs = b'[{"name":"body"},{"name":"header"}]'
+        (self.folder / nodes).write_bytes(theirs)
+        trial = self.folder.parent / "trial"
+        trial.mkdir()
+        (trial / nodes).write_bytes(ours)
+        (trial / "01-a.png").write_bytes(alike.png_of(self.grey))
+        (trial / "01-a.state.json").write_bytes((self.folder / "01-a.state.json").read_bytes())
+        decisions = self.folder.parent / "pictures.toml"
+        decisions.write_text(f"""
+[reasons.reading]
+why = "the header is read first"
+evidence = "the ruling on line 1"
+[[group]]
+look = "dark@1"
+cases = ["one/two"]
+[[group.part]]
+name = "reading"
+[group.part.nodes]
+"{nodes}" = ["{hashlib.sha256(ours).hexdigest()}", "{hashlib.sha256(theirs).hexdigest()}"]
+""", encoding="utf-8")
+        with mock.patch.object(e2e, "DECISIONS", decisions):
+            rules = e2e.approved("one/two", "dark@1", e2e.digest(self.folder))
+        def changed():
+            return set(alike.folders(trial, self.folder, approved=rules).parts)
+        self.assertEqual(changed(), set())
+        for folder, original in ((trial, ours), (self.folder, theirs)):
+            (folder / nodes).write_bytes(original.replace(b"header", b"leader"))
+            self.assertEqual(changed(), {nodes})
+            (folder / nodes).write_bytes(original)
+        (trial / "01-a.state.json").write_bytes(b"[]")
+        self.assertEqual(changed(), {"01-a.state.json"})
+        self.grey[0, 0] = 99
+        (trial / "01-a.png").write_bytes(alike.png_of(self.grey))
+        self.assertEqual(changed(), {nodes, "01-a.png", "01-a.state.json"})
+
+    def test_only_the_named_picture_and_both_exact_rectangles_are_approved(self):
+        other = self.grey.copy()
+        other[4, 3] = 12
+        other[5, 3] = 13
+        def digest(image):
+            return hashlib.sha256(image[4:6, 3:5].tobytes()).hexdigest()
+
+        decisions = self.folder.parent / "pictures.toml"
+        decisions.write_text(f"""
+[reasons.icon]
+why = "different ends of the lines"
+evidence = "the decision on line 1"
+[[group]]
+look = "dark@1"
+cases = ["one/two"]
+[[group.part]]
+name = "icon"
+shot = "01-a.png"
+box = [3, 4, 5, 6]
+ours = "{digest(other)}"
+reference = "{digest(self.grey)}"
+""", encoding="utf-8")
+
+        def play(script, program, look, out, marks, **_):
+            out.mkdir(parents=True)
+            (out / "01-a.png").write_bytes(alike.png_of(other))
+            (out / "01-a.state.json").write_text("{}\n", encoding="utf-8")
+            return self.was["card"], []
+
+        def judge(case="one/two", program="blood"):
+            options = SimpleNamespace(confirm=False, marks=False, program=program)
+            e2e.against(self.script, None, None, "dark@1", self.folder, self.folder.parent / "trial",
+                        options, self.was, case=case, say=lambda line: None)
+
+        with mock.patch.object(e2e, "play", play), mock.patch.object(e2e, "DECISIONS", decisions), mock.patch.object(inputs, "keeper", return_value="rust"):
+            judge()
+            with self.assertRaisesRegex(Refused, "2 differ"):
+                judge("another/case")
+            with self.assertRaisesRegex(Refused, "2 differ"):
+                judge(program="rust")
+            for x, count in ((3, 2), (4, 3), (5, 1)):
+                other[4, x, 0] ^= 1
+                with self.assertRaisesRegex(Refused, f"{count} differ"):
+                    judge()
+                other[4, x, 0] ^= 1
+            decisions.write_text(decisions.read_text().replace(digest(self.grey), digest(other)))
+            with self.assertRaisesRegex(Refused, "2 differ"):
+                judge()
 
     def test_what_is_kept_judges_only_as_it_was_kept(self):
         e2e.judge(self.script, self.was, self.folder, "dark@1")

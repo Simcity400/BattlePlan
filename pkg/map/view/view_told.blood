@@ -70,7 +70,7 @@ pub fn View.take(mut view_: View, given: MapGiven, card: wgpu.Card, move made: P
         view_.open_models(given, card, steps)
         view_.taken.forget_for(steps)
         view_.figures.taken.forget_for(steps)
-        view_.asked.clear()
+        view_.is_due_anew = true
         // Trees and models that stood there without pipelines cast shadows now, and nothing else tells the light.
         view_.cast_held.lost()
         return

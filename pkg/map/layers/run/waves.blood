@@ -480,21 +480,74 @@ pub fn Layers.build(mut layers: Layers, scene: Scene, part: Part) needs { Buildi
     if part != .Front { layers.last = .Some(scene.hour.shown()) }
     layers.note_camera(scene)
     layers.look_at(scene)
-    if !scene.later {
-        for wave in 0..WAVES {
-            // While a wave is built nobody can reach it: a layer sees only the ones before.
-            let now = std.mem.replace(mut layers.waves[wave], [])
-            for at in 0..now.len() { now[at].goes = now[at].is_wanted(scene, layers, part) }
-            layers.waves[wave] = now
-            layers.run_wave(scene, wave, true)
-        }
-        return
-    }
+    if !scene.later { return layers.build_groups(scene, part) }
     let ours = layers.ours()
     if layers.pick_viewer(scene, part) { layers.run_wave(scene, 0, false) }
     layers.pick(scene, part, scene.jumps || layers.ours() != ours)
     // While the hour stands a picture never waits for other threads: whoever else uses the computer would decide how long.
     for wave in 0..WAVES { layers.run_wave(scene, wave, !is_same_hour) }
+}
+
+/// Every layer that is wanted: the viewer, and then each group of layers beside the others (`Layer.group`), wave by wave. So an hour takes as long as its longest group, and no wave waits for a layer that it doesn't read.
+priv fn Layers.build_groups(mut layers: Layers, scene: Scene, part: Part) needs { Building } {
+    let viewer: Vec<LayerSlot> = []
+    let groups: Vec<Layers> = []
+    let (order, place_of): (Vec<Vec<Layer>>, [u64; 42]) = ([], [LAYER_COUNT; 42])
+    let first = std.mem.replace(mut layers.waves[0], [])
+    order.push([slot.layer for slot in first])
+    for slot in move first { if slot.layer == .Viewer { viewer.push(slot) } else { layers.waves[0].push(slot) } }
+    for at in 0..viewer.len() {
+        viewer[at].goes = viewer[at].is_wanted(scene, layers, part)
+        if viewer[at].goes { layers.built |= 1u64 << Layer.Viewer.index() }
+        viewer[at].go(scene, layers) { given, mut out => try build_layer(given, given.layer, mut out) }
+    }
+    for wave in 0..WAVES {
+        if wave != 0 { order.push([slot.layer for slot in layers.waves[wave]]) }
+        for slot in move std.mem.replace(mut layers.waves[wave], []) {
+            let group = slot.layer.group()
+            if place_of[group] == LAYER_COUNT {
+                place_of[group] = groups.len()
+                let own = Layers.counted_from(0)
+                own.camera = layers.camera
+                own.ships_limit = layers.ships_limit
+                for seen in viewer { own.waves[0].push(seen.lent_viewer()) }
+                groups.push(own)
+            }
+            groups[place_of[group]].waves[wave].push(slot)
+        }
+    }
+    if groups.len() > 1 && !(scene.is_ahead && std.tasks.Tasks.width() <= 4) {
+        let own = sys.process.standing()
+        std.tasks.par_for_chunks_mut(mut groups, 1) { _, mut one => own.lend({ => one[0].build_waves(scene, part) }) }
+    } else { for at in 0..groups.len() { groups[at].build_waves(scene, part) } }
+    // Back into the order in which they stood.
+    let made: Vec<Option<LayerSlot>> = [.None for _ in 0..LAYER_COUNT]
+    for slot in move viewer { made[slot.layer.index()] = .Some(slot) }
+    for group in move groups {
+        layers.built |= group.built
+        for wave in move group.waves { for slot in move wave { if slot.layer != .Viewer { made[slot.layer.index()] = .Some(slot) } } }
+    }
+    for wave in 0..WAVES { for layer in order[wave] { if std.mem.replace(mut made[layer.index()], .None) is .Some(slot) { layers.waves[wave].push(slot) } } }
+}
+priv fn Layers.build_waves(mut layers: Layers, scene: Scene, part: Part) needs { Building } {
+    for wave in 0..WAVES {
+        // While a wave is built nobody can reach it: a layer sees only the ones before.
+        let now = std.mem.replace(mut layers.waves[wave], [])
+        for at in 0..now.len() { if now[at].layer != .Viewer { now[at].goes = now[at].is_wanted(scene, layers, part) } }
+        layers.waves[wave] = now
+        layers.run_wave(scene, wave, true)
+    }
+}
+/// What another group reads of the viewer. It is never built.
+priv fn LayerSlot.lent_viewer(slot: LayerSlot) -> LayerSlot {
+    let own = LayerSlot.of(.Viewer, LayerOut.nothing(), slot.behind)
+    own.out.viewer = slot.out.viewer.clone()
+    own.version = slot.version
+    own.stands = slot.stands
+    own.fault = slot.fault.clone()
+    own.refused = slot.refused
+    own.lacks = slot.lacks
+    own
 }
 
 /// Builds those of a wave that go, on other threads too if there are several.

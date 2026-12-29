@@ -78,7 +78,7 @@ fn CommandWords.called(words: CommandWords, key: facts.kit.RowKey, instead: str,
             }
         }
     }
-    if own_text(instead) is .Some(text) { .Part { value: text, reason, bound: .Partial } } else { value.not_recorded(reason) }
+    if own_text(instead) is .Some(text) { .Known(text) } else { value.not_recorded(reason) }
 }
 
 /// The commander's formations and traits by their first hour, a formation before a trait of the same hour.

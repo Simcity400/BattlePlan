@@ -55,6 +55,12 @@ pub fn produced_reads() -> Vec<facts.kit.Field> {
     for field in PRODUCED_DESIGN_READS { fields.push(field) }
     fields
 }
+/// What `ProducedTotals.handed_on` reads at a join hour.
+pub fn produced_handed_on_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [VALUE_UNITS, VALUE_UNITS_REASON, VALUE_WITHOUT, VALUE_WITHOUT_REASON, VALUE_IC, VALUE_IC_REASON, VALUE_IC_WITHOUT, VALUE_IC_WITHOUT_REASON]
+    for field in PRODUCED_DESIGN_READS { fields.push(field) }
+    fields
+}
 
 priv const PERIOD_INCOMPLETE: str = "The recording does not hold this whole period for this country"
 priv const PERIOD_RESTARTED: str = "The recording began counting production again inside this period"
@@ -337,7 +343,7 @@ priv fn push_builders(tables: facts.kit.Tables, before: ProducedTotals, mut part
     for at in 0..2u64 {
         let sum = sums[at]
         // A type whose amount is not known makes the sum unknown, and not only larger.
-        let amount: Amount = if sum.missing != 0 { Amount.missing(sum.missing) } else if lower != 0 { Amount { units: sum.units, told: .AtLeast, why: lower } } else { Amount.known(sum.units) }
+        let amount = if sum.missing != 0 { Amount.missing(sum.missing) } else { Amount.known(sum.units) }
         if sum.missing == 0 && lower == 0 && sum.measured == 0 { continue }
         parts.push(PartMade { part: if at == 0 { MILITARY_TYPES } else { DOCKYARD_TYPES }, amount })
     }
@@ -364,7 +370,6 @@ pub fn produced_at(now: ProducedHour, earlier: Option<ProducedHour>, tenures: Op
     let counting = Counting { is_units: count is .Units, refits }
     let coverage = LineCoverage.at(now.tables)
     let whys = Whys.none()
-    let missed: u16 = if measure == .Total && now.before.made.missed { whys.of(now.before.made.uncounted.reason() ?? PRODUCTION_MISSED) } else { 0 }
     let (since, read) = clock_of(now.tables)
     let start: Option<i32> = if read is .Some(hour) { measure.back(hour) } else { .None }
     let asks = ProducedAsks { parts: [] }
@@ -388,7 +393,7 @@ pub fn produced_at(now: ProducedHour, earlier: Option<ProducedHour>, tenures: Op
         }
         for one in parts {
             let amount: Amount = if measure == .Total {
-                if missed != 0 && one.amount.told == .Known { Amount { told: .AtLeast, why: missed, ..one.amount } } else { one.amount }
+                one.amount
             } else if read is .None { Amount.missing(whys.of(PERIOD_INCOMPLETE)) } else if one.amount.told != .Known { in_period(one.amount, mut whys) } else if !is_held { Amount.missing(whys.of(PERIOD_INCOMPLETE)) } else if is_restarted { Amount.missing(whys.of(PERIOD_RESTARTED)) } else {
                 let at = then.view_of().partition_point({ held => held.part < one.part })
                 let was: Amount = if at < then.len() && then[at].part == one.part { then[at].amount } else { Amount.known(game.number.Wide.ZERO) }
@@ -471,33 +476,31 @@ priv fn ProducedDrawing.draw(mut drawing: ProducedDrawing, before: ProducedTotal
     let anew = out.lit() || moved_holders || is_other || (has_designs && past.moved(facts.kit.PRODUCTION_COVERAGE)) || PRODUCED_TABLES.any({ table => past.moves(table).stood }) || (has_designs && past.moves(facts.kit.ROCKET_PRODUCTION_OUTPUT).stood)
     drawing.coverage = .Some(coverage)
     let whys = Whys.none()
-    let missed: Option<str> = if drawing.measure == .Total && before.made.missed { .Some(before.made.uncounted.reason() ?? PRODUCTION_MISSED) } else { .None }
     if anew {
         out.start_over()
         drawing.drawn = Map.new()
         drawing.lines = Set.new()
         drawing.built_by = Map.new()
-        for at in 0..drawing.standing.len() { drawing.put_slot(at, past.tables, before, coverage, missed, mut whys, mut out) }
+        for at in 0..drawing.standing.len() { drawing.put_slot(at, past.tables, before, coverage, mut whys, mut out) }
         return
     }
-    drawing.draw_moved(before, coverage, past, missed, mut whys, mut out)
+    drawing.draw_moved(before, coverage, past, mut whys, mut out)
 }
 /// All lines of a slot as they are now.
-priv fn ProducedDrawing.put_slot(mut drawing: ProducedDrawing, at: u64, tables: facts.kit.Tables, before: ProducedTotals, coverage: LineCoverage, missed: Option<str>, mut whys: Whys, mut out: facts.kit.Points) {
+priv fn ProducedDrawing.put_slot(mut drawing: ProducedDrawing, at: u64, tables: facts.kit.Tables, before: ProducedTotals, coverage: LineCoverage, mut whys: Whys, mut out: facts.kit.Points) {
     let counting = drawing.counting()
     let slot = drawing.standing[at].0
     let parts = parts_made(tables, before, coverage, drawing.standing[at].1, counting, drawing.asks, drawing.measure == .Total, mut whys)
     if !counting.is_units && drawing.asks.sums() { push_builders(tables, before, mut parts, mut drawing.built_by, mut whys) }
     if drawing.drawn.get_view(slot) is .Some(known) { for part in known.view_of() { if !parts.any({ one => one.part == part }) { out.put(facts.shared.part_line(slot, part), .Absent) } } }
-    for one in parts { if drawing.asks.takes(one.part) { drawing.put_part(slot, one.part, one.amount, missed, whys, mut out) } }
+    for one in parts { if drawing.asks.takes(one.part) { drawing.put_part(slot, one.part, one.amount, whys, mut out) } }
 }
-priv fn ProducedDrawing.put_part(mut drawing: ProducedDrawing, slot: u32, part: u32, amount: Amount, missed: Option<str>, whys: Whys, mut out: facts.kit.Points) {
+priv fn ProducedDrawing.put_part(mut drawing: ProducedDrawing, slot: u32, part: u32, amount: Amount, whys: Whys, mut out: facts.kit.Points) {
     let line = facts.shared.part_line(slot, part)
     let units = (try amount.units.to_i64()).ok() ?? std.i64.MAX
     let reading: facts.kit.Reading = match amount.told {
-        .Known => if missed is .Some(why) { .AtLeast { units, why: out.why(why) } } else { .Value(units) }
+        .Known => .Value(units)
         .Missing => .Missing(out.why(whys.text(amount.why)))
-        _ => .AtLeast { units, why: out.why(whys.text(amount.why)) }
     }
     out.put(line, reading)
     if drawing.lines.contains(line) { return }
@@ -508,7 +511,7 @@ priv fn ProducedDrawing.put_part(mut drawing: ProducedDrawing, slot: u32, part: 
 }
 /// Puts in what moved in an hour in which nothing else did. Where several countries of the game stand in one slot, or a country comes among those that have
 /// sums, its slot is told whole; of all others each type and each design by itself.
-priv fn ProducedDrawing.draw_moved(mut drawing: ProducedDrawing, before: ProducedTotals, coverage: LineCoverage, past: facts.sweep.Past, missed: Option<str>, mut whys: Whys, mut out: facts.kit.Points) {
+priv fn ProducedDrawing.draw_moved(mut drawing: ProducedDrawing, before: ProducedTotals, coverage: LineCoverage, past: facts.sweep.Past, mut whys: Whys, mut out: facts.kit.Points) {
     let counting = drawing.counting()
     let is_total = drawing.measure == .Total
     let sums = !counting.is_units && drawing.asks.sums()
@@ -529,7 +532,7 @@ priv fn ProducedDrawing.draw_moved(mut drawing: ProducedDrawing, before: Produce
             if is_part_of_sum { note_place(mut summed, at) }
             if !drawing.asks.takes(key.1) || whole.contains(at) { continue }
             let now: Option<Produced> = if values.holds(row) { .Some(value_at(values, row, counting)) } else { .None }
-            drawing.put_one(at, key, now, before, is_total, missed, mut whys, mut out)
+            drawing.put_one(at, key, now, before, is_total, mut whys, mut out)
         }
     }
     // A type that got its word may be one that the sums lacked.
@@ -551,11 +554,11 @@ priv fn ProducedDrawing.draw_moved(mut drawing: ProducedDrawing, before: Produce
             if drawing.standing[at.to_u64()].1.len() != 1 { note_place(mut whole, at) }
             if whole.contains(at) { continue }
             let made = designs_made(past.tables, coverage, country, .Some(part), [counting])
-            drawing.put_one(at, (country, part), if made.is_empty() { .None } else { .Some(made[0].made[counting.place()]) }, before, is_total, missed, mut whys, mut out)
+            drawing.put_one(at, (country, part), if made.is_empty() { .None } else { .Some(made[0].made[counting.place()]) }, before, is_total, mut whys, mut out)
         }
     }
-    for at in summed { if !whole.contains(at) { drawing.put_sums(at, past.tables, before, is_total, missed, mut whys, mut out) } }
-    for at in whole { drawing.put_slot(at.to_u64(), past.tables, before, coverage, missed, mut whys, mut out) }
+    for at in summed { if !whole.contains(at) { drawing.put_sums(at, past.tables, before, is_total, mut whys, mut out) } }
+    for at in whole { drawing.put_slot(at.to_u64(), past.tables, before, coverage, mut whys, mut out) }
 }
 priv fn note_place(mut places: Vec<u32>, at: u32) { if (places.is_empty() || places[places.len() - 1] != at) && !places.contains(at) { places.push(at) } }
 /// A design whose number reaches into the bits above it has no line.
@@ -566,7 +569,7 @@ priv fn note_design(mut moved: Vec<(u32, u32)>, country: u32, variant: u64) {
     if (moved.is_empty() || moved[moved.len() - 1] != own) && !moved.contains(own) { moved.push(own) }
 }
 /// One type or design of a country that stands in its slot alone. `now`: what this run counted, or nothing when it has no row for it.
-priv fn ProducedDrawing.put_one(mut drawing: ProducedDrawing, at: u32, key: (u32, u32), now: Option<Produced>, before: ProducedTotals, is_total: bool, missed: Option<str>, mut whys: Whys, mut out: facts.kit.Points) {
+priv fn ProducedDrawing.put_one(mut drawing: ProducedDrawing, at: u32, key: (u32, u32), now: Option<Produced>, before: ProducedTotals, is_total: bool, mut whys: Whys, mut out: facts.kit.Points) {
     let slot = drawing.standing[at.to_u64()].0
     let earlier: Option<Produced> = if is_total { before.counted(key, drawing.counting()) } else { .None }
     let sum: Produced = match now {
@@ -578,7 +581,7 @@ priv fn ProducedDrawing.put_one(mut drawing: ProducedDrawing, at: u32, key: (u32
         }
     }
     let amount = sum.amount(drawing.counting(), mut whys)
-    drawing.put_part(slot, key.1, amount, missed, whys, mut out)
+    drawing.put_part(slot, key.1, amount, whys, mut out)
 }
 /// What the runs before had counted of a part, or nothing when they never made it.
 priv fn ProducedTotals.counted(before: ProducedTotals, key: (u32, u32), counting: Counting) -> Option<Produced> {
@@ -589,13 +592,13 @@ priv fn ProducedTotals.counted(before: ProducedTotals, key: (u32, u32), counting
     .Some(if before.made.before(key, place + 1) > 0 { Produced.not(BEFORE_A_LOAD) } else { Produced.known(before.made.before(key, place)) })
 }
 /// What factories and dockyards made of all types of a country that stands in its slot alone.
-priv fn ProducedDrawing.put_sums(mut drawing: ProducedDrawing, at: u32, tables: facts.kit.Tables, before: ProducedTotals, is_total: bool, missed: Option<str>, mut whys: Whys, mut out: facts.kit.Points) {
+priv fn ProducedDrawing.put_sums(mut drawing: ProducedDrawing, at: u32, tables: facts.kit.Tables, before: ProducedTotals, is_total: bool, mut whys: Whys, mut out: facts.kit.Points) {
     let slot = drawing.standing[at.to_u64()].0
     let parts = parts_made(tables, before, NO_COVERAGE, drawing.standing[at.to_u64()].1, drawing.counting(), ProducedAsks { parts: [MILITARY_TYPES] }, is_total, mut whys)
     push_builders(tables, before, mut parts, mut drawing.built_by, mut whys)
     for part in [MILITARY_TYPES, DOCKYARD_TYPES] {
         if !drawing.asks.takes(part) { continue }
-        if parts.find_index({ one => one.part == part }) is .Some(place) { drawing.put_part(slot, part, parts[place].amount, missed, whys, mut out) } else if drawing.lines.contains(facts.shared.part_line(slot, part)) { out.put(facts.shared.part_line(slot, part), .Absent) }
+        if parts.find_index({ one => one.part == part }) is .Some(place) { drawing.put_part(slot, part, parts[place].amount, whys, mut out) } else if drawing.lines.contains(facts.shared.part_line(slot, part)) { out.put(facts.shared.part_line(slot, part), .Absent) }
     }
 }
 priv const PRODUCED_TABLES: [facts.kit.Table; 3] = [facts.kit.PRODUCED_VALUES, facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS]

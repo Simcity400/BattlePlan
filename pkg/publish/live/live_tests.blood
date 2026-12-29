@@ -134,6 +134,83 @@ test "the last save stays where a player opened it while the hours behind it are
     }
 }
 
+@derive(Copy, Eq)
+priv enum Cut { BeforeMove, DuringMove, AfterMove }
+
+/// Only moving an installed image writes below the end of this new recording.
+/// Stop after a real partial write, or just before the move or after the final cut.
+priv layer CutMove(path: str, cut: Cut): std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if cut != .AfterMove && sys.opened.is_at(fd, path) && at < std.sys.Fs.size(fd)? {
+            if cut == .DuringMove {
+                assert bytes.len() > 1
+                let _ = std.sys.Fs.write_at(fd, at, bytes[..bytes.len() / 2])?
+            }
+            fail std.sys.io(.TimedOut, "moving the recording")
+        }
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+    fn truncate(fd: std.os.Fd, length: u64) fails { std.sys.IoError } {
+        let moved = cut == .AfterMove && sys.opened.is_at(fd, path) && length < std.sys.Fs.size(fd)?
+        std.sys.Fs.truncate(fd, length)?
+        if moved { fail std.sys.io(.TimedOut, "moving the recording") }
+    }
+    ..
+}
+
+test "a cut while moving a live recording keeps the save and every waiting hour through another stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let campaign = publish.made.CAMPAIGN
+        let first = publish.made.FIRST
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first, count: 600, load: 0, players: 1 }])?
+        for cut in [Cut.BeforeMove, Cut.DuringMove, Cut.AfterMove] {
+            let folder = std.r#test.TempDir.with_prefix("move-waiting")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path()
+            let (path, journal) = (std.path.join(root, "a.battleplan"), std.path.join(root, "journal"))
+            publish.made.write_journal(journal, 0, std.bytes.of_str(campaign), [segment.clone()], true)?
+            let pace = record.session.Pace.new()
+            defer pace.close()
+            let lent = Lent { pace, beside: .None, installed: publish.made.an_installation() }
+            let heard = Heard.nothing()
+            assert write_some(path, journal, lent, Orders.everything(), 3, mut heard)? == .Paused
+            assert publish.made.count_right_saved_hours(path)? == 72
+            let orders = orders_of(.Everything, false)
+            let broken = provide { CutMove(path.clone(), cut) } { try write_some(path, journal, lent, orders, 600, mut heard) }
+            assert broken is .Err(.Recording(.File(error))) && error.path == "moving the recording"
+            let committed = publish.made.count_right_hours(path)?
+            assert committed > 72 && committed < 600 && committed == heard.written.count
+            assert publish.made.count_right_saved_hours(path)? == 72
+            assert publish.session.unsaved(root, campaign)? is .Some(before) && before.hours == committed - 72
+
+            let more = Heard.nothing()
+            assert write_some(path, journal, lent, orders, 1, mut more)? == .Paused
+            assert publish.made.count_right_hours(path)? == committed + 24
+            assert write_some(path, journal, lent, orders, 600, mut more)? == .Finished
+            assert publish.made.count_right_saved_hours(path)? == 72 && publish.made.count_right_hours(path)? == 600
+            let waiting = publish.session.unsaved(root, campaign)?
+            assert waiting is .Some(rest) && rest.hours == 528 && rest.first_hour == .Some(first + 72) && rest.last_hour == .Some(first + 599)
+
+            // A competing copy blocks publication. Neither file may be advanced on refusal.
+            let exit = record.settings.Exit.new()
+            defer exit.close()
+            let naming = publish.session.Naming { texts: .None, settings: std.path.join(root, "settings.json"), exit }
+            let other = std.path.join(root, "other.battleplan")
+            let bytes = std.sys.Fs.read(path)?
+            std.sys.Fs.write(other, bytes)?
+            let refused = try publish.session.save_waiting(root, campaign, naming)
+            assert refused is .Err(reason) && reason.why.contains(campaign)
+            assert std.sys.Fs.read(other)? == bytes && std.sys.Fs.read(path)? == bytes
+            std.sys.Fs.remove(other)?
+            assert publish.session.unsaved(root, campaign)? == waiting
+            let saved = publish.session.save_waiting(root, campaign, naming)?
+            assert saved is .Some(own) && publish.made.count_right_saved_hours(own.path)? == 600
+            assert publish.session.unsaved(root, campaign)?.is_none()
+            std.sys.Fs.remove(std.path.join(root, "recording-names.lock"))?
+        }
+    }
+}
+
 test "hours of a load that nobody wants are left out, and those of an open question wait" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("wanted")?

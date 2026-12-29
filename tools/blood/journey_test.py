@@ -1,4 +1,6 @@
 """What tools/blood/journey.py reckons from what was seen: each case fails when the rule that it is about is left out."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -147,6 +149,19 @@ class Marks(unittest.TestCase):
         late = journey.behind_click(seen((1.02, 9000, 60), (1.05, 700, 0), (1.21, 5, 2)), 1.0)
         self.assertEqual({key: round(value, 6) for key, value in late.items()}, {"page": 0.02, "stood": 0.21, "patched": 703})
         self.assertEqual(journey.behind_click(seen((1.01, 40, 40)), 1.0), {})
+
+    def test_a_page_that_is_clicked_while_time_plays_is_whole_with_the_first_picture_that_lacks_no_widget(self):
+        turn = "mark {0} {1} 9 7 turn drew {2} {2} {3} clock"
+        lines = [turn.format(int(at * 1e9), int(at * 1e9) + 4_000_000, 100 + n, lacks) for n, (at, lacks) in enumerate(((0.99, "-"), (1.002, "-"), (1.01, "widget4,widget9"), (1.02, "layers,widget9"), (1.03, "layers"), (1.04, "widget4")))]
+        self.assertEqual(journey.whole_in_play(journey.marks_of("\n".join(lines)), 1.0, 2.0), (None, None))
+        marks = journey.marks_of("\n".join([*lines[:3], "mark 1014000100 1014000200 9 7 shows navy visit 4", *lines[3:]]))
+        seconds, lacking = journey.whole_in_play(marks, 1.0, 2.0)
+        self.assertEqual((round(seconds, 6), lacking), (0.034, 2))
+        self.assertEqual(journey.whole_in_play(marks, 1.0, 1.025), (None, 2))
+        rows = journey.with_marks([{"step": "tabs: Navy", "of": "tabs", "do": "pages", "plays": True, "since": 1.0, "until": 2.0, "word": None, "picture": None}], marks)
+        self.assertIn("34 ms; 2 pictures behind the click lacked a widget", journey.cell(rows[0]))
+        script = {"moves": {"filled": 0.95}, "steps": [{"name": "tabs", "do": "pages", "goal": 0.05}]}
+        self.assertIn("2 pictures behind the click lacked a widget", " ".join(journey.misses(script, rows)))
 
     def test_the_waterfall_adds_up_what_lies_in_the_time(self):
         falls = journey.waterfall(journey.marks_of(self.TEXT), 1.0, 1.1)
@@ -801,15 +816,6 @@ class Judge(unittest.TestCase):
         self.assertEqual((round(told["dearest"][0][0], 1), told["dearest"][0][1][0][1]), (10.5, "hour"))
         self.assertIsNone(journey.parts_told(journey.parts_of(journey.marks_of(lines[0]), 0, 1)))
 
-    def test_a_program_that_makes_too_few_pictures_with_nobody_who_holds_it_is_told(self):
-        lines = "\n".join(f"mark {at * 5_000_000} {at * 5_000_000 + 2_000_000} 9400000 7 turn drew 5 5 - clock" for at in range(200))
-        row = {"step": "zoom: play", "of": "zoom", "do": "free", "since": 0.0, "began": 0.0, "ended": 1.0, "word": 0.0, "picture": 0.0}
-        rows = journey.with_marks([row], journey.marks_of(lines))
-        self.assertEqual(round(rows[0]["made"]), 200)
-        self.assertIn("200 pictures a second", journey.cell(rows[0]))
-        self.assertEqual([one for one in journey.misses(self.SCRIPT, rows) if "nobody who holds" in one], ["zoom: play: 200 pictures a second with nobody who holds the program, goal 250"])
-        self.assertEqual([one for one in journey.misses(self.SCRIPT, [{**rows[0], "made": 251.0}]) if "nobody who holds" in one], [])
-
     def test_a_program_that_sleeps_while_something_moves_is_told(self):
         def flown(*pictures):
             """A mark list of pictures: (how long the program slept before it, how long it took), in ms."""
@@ -1169,6 +1175,209 @@ class Judge(unittest.TestCase):
         no_marks = dict(base)
         self.assertAlmostEqual(journey.all_there(no_marks), 0.703, places=6)
         self.assertIsNone(journey.still_moving(no_marks))
+
+    @staticmethod
+    def unheld(took, change=lambda marks: None, leg="play"):
+        """A flight without the beat: a picture behind each of `took` ms, by the thread's clock and by the card's own, which began at another time. `change`: what is wrong with it. The camera goes to and fro in a pan and a zoom, and in a drag the hour."""
+        now, card, marks = 100_000_000_000, 7_000_000, [[99_000_000_000, 99_000_000_000, "surface Immediate 3440x1440"]]
+        half = (len(took) + 1) // 2
+        for at, ms in enumerate([2.0, *took]):
+            there = half - abs(at - half)
+            hour = 60821256 + (there if leg == "drag" else at if leg == "play" else 0)
+            now, card = now + round(ms * 1e6), card + round(ms * 1e6)
+            marks += [[now - 500_000, now, f"turn drew {hour} {hour} - clock"], [now - 150_000, now - 20_000, "hand-over"], [now - 150_000, now - 150_000, f"camera {2900 + (there if leg in ('pan', 'zoom') else 0)}.5 1350 {900 - (there if leg in ('pan', 'zoom') else 0)}"], [now - 150_000, now - 70_000, f"card 900000 {card - 1_200_000} {card}"]]
+        change(marks)
+        row = {"step": f"nobody holds it: {leg}", "of": "zoom", "do": "free", "since": 100.0, "began": 100.0, "ended": now / 1e9 + 0.001, "word": 0.0, "picture": 0.0}
+        return journey.with_marks([row], journey.marks_of("\n".join(f"mark {begin} {end} 1000 7 {what}" for begin, end, what in marks)))
+
+    def test_the_real_rate_is_that_of_every_picture_by_the_thread_and_by_the_card(self):
+        def behind(marks):
+            for one in marks[1 + 80 * 4::4]:
+                one[2] = " ".join([*one[2].split(" ")[:3], str(int(one[2].split(" ")[3]) - 1), *one[2].split(" ")[4:]])
+            for one in marks[1 + 10 * 4:1 + 13 * 4:4]:
+                one[2] = one[2].replace(" - ", " layers ")
+        rows = self.unheld([2.0] * 94 + [50.0] * 5, behind)
+        rate = rows[0]["real_rate"]
+        self.assertTrue(rate["proved"], rate["unproved_reason"])
+        for side in ("thread", "card_done"):
+            self.assertEqual([round(rate[side][name], 2) for name in ("count", "mean_fps", "low1_fps", "longest_ms", "above_417_pct")], [99, 226.03, 20.0, 50.0, 5.05])
+        self.assertEqual(round(rate["card_work"]["longest_ms"], 3), 0.9)
+        self.assertEqual((rate["pictures"], rate["exact"], rate["whole"], rate["same"], rate["surface"]), (100, 80, 77, 1, "Immediate 3440x1440"))
+        self.assertEqual(rate["lacked_ms"], 278.5)
+        self.assertIn("thread 226 a second, slowest 1 % 20, longest 50.0 ms", journey.cell(rows[0]))
+        told = [one for one in journey.misses(self.SCRIPT, rows) if "nobody holds it" in one]
+        self.assertEqual(len(told), 3, told)
+        self.assertIn("20 of 100 pictures not at the asked hour", told[2])
+        self.assertEqual([one for one in journey.misses(self.SCRIPT, self.unheld([2.0] * 99)) if "nobody holds it" in one], [])
+        self.assertEqual(round(journey.rate_stats([2.0] * 198 + [6.0, 10.0])["low1_ms"], 6), 8.0)
+
+    def test_a_real_rate_that_nothing_proves_has_no_number(self):
+        """Each of these once read as 500 a second where 226 were made, or could have."""
+        kind = lambda marks, word: [one for one in marks if one[2].startswith(word)]
+
+        def without(word, *which):
+            def change(marks):
+                gone = [kind(marks, word)[at] for at in which]
+                marks[:] = [one for one in marks if not any(one is other for other in gone)]
+            return change
+
+        def told(word, at, **new):
+            def change(marks):
+                one = kind(marks, word)[at]
+                one[:] = [new.get("begin", one[0]) + new.get("later", 0), one[1] + new.get("later", 0), new.get("what", one[2])]
+            return change
+
+        def more(word, at, later=0):
+            return lambda marks: marks.append([kind(marks, word)[at][0] + later, kind(marks, word)[at][1] + later, kind(marks, word)[at][2]])
+
+        def shifted(marks):
+            for one in kind(marks, "card "):
+                one[0] += 123
+
+        def ticks(many, of):
+            def change(marks):
+                for one in kind(marks, "card "):
+                    one[2] = " ".join(["card", *(str(int(ns) * many // of) for ns in one[2].split(" ")[1:])])
+            return change
+
+        def leaps(marks):
+            for one in kind(marks, "card ")[20:]:
+                spent, begin, end = map(int, one[2].split(" ")[1:])
+                one[2] = f"card {spent} {begin + 30_000_000} {end + 30_000_000}"
+
+        cases = {
+            "the last five records are missing": (without("card ", *range(-5, 0)), "5 of 100 pictures have no record of the card"),
+            "no record at all": (without("card ", *range(100)), "100 of 100 pictures have no record of the card"),
+            "a record twice": (more("card ", 1), "1 pictures have more than one record"),
+            "a record of another picture": (shifted, "100 records of the card have the number of no picture"),
+            "a foreign record beside the whole row": (more("card ", 50, 777), "1 records of the card have the number of no picture"),
+            "a time that didn't pass": (told("card ", 40, what="card 0 5 5"), "no time that passed"),
+            "a time that isn't said": (told("card ", 40, what="card 900000"), "no time that passed"),
+            "a length that isn't that of its ends": (told("card ", 40, what="card 900000 5 800000"), "no time that passed"),
+            "a clock that goes back": (told("card ", 40, what="card 900000 100000 1000000"), "the card's clock goes back"),
+            "a card's clock at half the speed": (ticks(1, 2), "the card's clock and the thread's go apart by"),
+            "one at twice the speed": (ticks(2, 1), "the card's clock and the thread's go apart by"),
+            "one that is a tenth too slow": (ticks(9, 10), "the card's clock and the thread's go apart by"),
+            "one that leaps ahead": (leaps, "the card's clock and the thread's go apart by 30.0 ms"),
+            "a picture without a hand-over": (without("hand-over", 10), "1 of 100 pictures have no hand-over"),
+            "a picture with two": (more("hand-over", 10, 1000), "1 pictures have more than one hand-over"),
+            "a picture that is told twice": (more("turn drew", 50), "two pictures share one hand-over"),
+            "a hand-over of no picture": (more("hand-over", 97, 20_000_000), "1 hand-overs belong to no picture"),
+            "nothing about the window": (without("surface ", 0), "nothing says how the window took its pictures"),
+            "a window with the beat": (told("surface ", 0, what="surface Fifo 3440x1440"), "by Fifo"),
+            "a window with a loose beat": (told("surface ", 0, what="surface FifoRelaxed 3440x1440"), "by FifoRelaxed"),
+            "the beat until the middle": (lambda marks: (told("surface ", 0, what="surface Fifo 3440x1440")(marks), marks.append([100_100_000_000, 100_100_000_000, "surface Immediate 3440x1440"])), "by Fifo"),
+            "the beat from the middle on": (lambda marks: marks.append([100_100_000_000, 100_100_000_000, "surface Fifo 3440x1440"]), "by Fifo"),
+            "another size from the middle on": (lambda marks: marks.append([100_100_000_000, 100_100_000_000, "surface Immediate 1920x1080"]), "set up anew"),
+            "a picture without a map": (told("turn drew", 99, what="turn drew 60821355 -1 map clock"), "1 of 100 pictures have no map"),
+            "an hour of nothing": (told("turn drew", 0, what="turn drew 0 0 map clock"), "1 of 100 pictures have no map"),
+            "the slow end wasn't drawn": (lambda marks: marks.__setitem__(slice(1 + 95 * 4, None), []), "at an end of it"),
+        }
+        for name, (change, why) in cases.items():
+            with self.subTest(name):
+                rows = self.unheld([2.0] * 94 + [50.0] * 5, change)
+                rate = rows[0]["real_rate"]
+                self.assertFalse(rate["proved"])
+                self.assertIn(why, rate["unproved_reason"])
+                self.assertEqual([rate[side] for side in ("thread", "card_done", "card_work")], [None] * 3)
+                self.assertTrue(journey.cell(rows[0]).startswith("no measurement: "))
+                self.assertEqual(len([one for one in journey.misses(self.SCRIPT, rows) if "nobody holds it: play: no measurement" in one]), 1)
+
+    def test_a_card_for_which_two_more_pictures_wait_from_the_middle_on_keeps_its_rate(self):
+        def behind(marks):
+            for one in [one for one in marks if one[2].startswith("card ")][50:]:
+                spent, begin, end = map(int, one[2].split(" ")[1:])
+                one[2] = f"card {spent} {begin + 3_900_000} {end + 3_900_000}"
+        rate = self.unheld([2.0] * 99, behind)[0]["real_rate"]
+        self.assertTrue(rate["proved"], rate["unproved_reason"])
+
+    def test_a_leg_in_which_nothing_moved_has_no_real_rate(self):
+        """The pictures of a map that stands are the quickest of all, and each at the exact hour."""
+        legs = ("play", "pan", "zoom", "drag")
+        for leg in legs:
+            rate = self.unheld([2.0] * 299, leg=leg)[0]["real_rate"]
+            self.assertTrue(rate["proved"], (leg, rate["unproved_reason"]))
+            self.assertEqual(rate["same"], 0)
+
+        def stands(begin, end=300):
+            def change(marks):
+                for at in range(begin, end):
+                    for one, first in zip(marks[1 + at * 4:5 + at * 4], marks[1 + begin * 4:5 + begin * 4]):
+                        one[2] = first[2] if one[2].startswith(("turn", "camera")) else one[2]
+            return change
+
+        def one_way(leg):
+            def change(marks):
+                for at in range(300):
+                    turn, _, camera, _ = marks[1 + at * 4:5 + at * 4]
+                    turn[2] = f"turn drew {60821256 + at} {60821256 + at} - clock" if leg == "drag" else turn[2]
+                    camera[2] = f"camera {at} 1350 {at + 100}"
+            return change
+        for leg in legs:
+            for name, change, why in (("never moves", stands(0), "stood still for 598 ms"), ("stops in the middle", stands(150), "stood still for 298 ms"), ("moves one way", one_way(leg), " went up in a ")):
+                if leg == "play" and name == "moves one way":
+                    continue
+                with self.subTest(leg, name=name):
+                    rate = self.unheld([2.0] * 299, change, leg)[0]["real_rate"]
+                    self.assertFalse(rate["proved"])
+                    self.assertIn(why, rate["unproved_reason"])
+                    self.assertIsNone(rate["thread"])
+        back = self.unheld([2.0] * 299, lambda marks: marks[1 + 200 * 4].__setitem__(2, "turn drew 60821000 60821000 - clock"))[0]["real_rate"]
+        self.assertIn("the shown hour went up and down in a play", back["unproved_reason"])
+        self.assertEqual(self.unheld([2.0] * 299, stands(290))[0]["real_rate"]["same"], 9)
+        for leg in ("play", "drag"):
+            def lags(marks):
+                for one in marks:
+                    if one[2].startswith("turn drew "):
+                        one[2] = " ".join([*one[2].split(" ")[:3], "70000000", *one[2].split(" ")[4:]])
+            self.assertIn("the shown hour stood still for 598 ms", self.unheld([2.0] * 299, lags, leg)[0]["real_rate"]["unproved_reason"])
+
+        def every_other(marks):
+            for one, before in zip(marks[5::8], marks[1::8]):
+                one[2] = " ".join([*one[2].split(" ")[:3], before[2].split(" ")[3], *one[2].split(" ")[4:]])
+        rate = self.unheld([2.0] * 299, every_other)[0]["real_rate"]
+        self.assertEqual((rate["same"], rate["exact"], rate["lacked_ms"]), (150, 150, 2.5))
+        silent = self.unheld([2.0] * 99, lambda marks: marks.__setitem__(slice(None), [one for one in marks if not one[2].startswith("camera")]), "zoom")[0]["real_rate"]
+        self.assertIn("100 of 100 pictures don't say from where they were drawn", silent["unproved_reason"])
+        self.assertIn("nobody knows what moves", self.unheld([2.0] * 99, leg="dance")[0]["real_rate"]["unproved_reason"])
+
+    def test_the_card_has_not_worked_while_it_waited_for_the_other_half_and_work_behind_the_start_is_told(self):
+        def halved(marks):
+            for one in marks:
+                if one[2].startswith("card "):
+                    _, _, begin, end = one[2].split(" ")
+                    one[2] = f"card 300000 {begin} {end}"
+            marks.append([90_000_000_000, 100_050_000_000, "keep the installed files compared"])
+            marks.append([90_000_000_000, 100_050_000_000, "map next hour"])
+        rows = self.unheld([2.0] * 299, halved)
+        self.assertEqual(round(rows[0]["real_rate"]["card_work"]["mean_ms"], 6), 0.3)
+        self.assertEqual(round(rows[0]["real_rate"]["card_done"]["mean_ms"], 6), 2.0)
+        self.assertTrue(journey.cell(rows[0]).endswith("; beside it: keep the installed files compared"))
+        self.assertEqual(self.unheld([2.0] * 299)[0]["real_rate"]["under"], [])
+        more = self.unheld([2.0] * 299, lambda marks: marks[3 + 40 * 4 + 1].__setitem__(2, "card 1300000 5 1200005"))
+        self.assertIn("no time that passed", more[0]["real_rate"]["unproved_reason"])
+
+    def test_no_picture_is_kept_behind_the_close(self):
+        """The window is gone then, and what the screen shows in its place is the desktop of whoever sits there."""
+        kept = []
+        with tempfile.TemporaryDirectory() as folder:
+            flight = journey.Flight.__new__(journey.Flight)
+            flight.window = flight.app = flight.uncalm = None
+            flight.rows, flight.has_threads, flight.out, flight.keep_picture = [], 16, Path(folder), kept.append
+            with contextlib.redirect_stdout(io.StringIO()):
+                flight.note({"do": "press", "name": "into the map"}, word=0.1, picture=0.1)
+                flight.note({"do": "close", "name": "close"}, seconds=0.1)
+        self.assertEqual(kept, ["into the map"])
+
+    def test_what_has_no_beat_is_a_flight_of_its_own(self):
+        script = json.loads(journey.SCRIPT.read_text(encoding="utf-8"))
+        flown = lambda unpaced: {step["do"] for step in script["steps"] if journey.is_of(step, unpaced)}
+        self.assertEqual(flown(True), {"start", "background", "free", "close"})
+        self.assertEqual(flown(False), {step["do"] for step in script["steps"]} - {"free"})
+        self.assertEqual(journey.parse_size("3440x1440"), (3440, 1440))
+        for wrong in ("bad", "0x5", "5", "3x4x5", ""):
+            with self.assertRaises(journey.Refused):
+                journey.parse_size(wrong)
 
 
 if __name__ == "__main__":

@@ -209,7 +209,7 @@ test "whatever stands beside a picture has it drawn anew each time that changes"
         assert seen.contains(bodies.stamp())
     }
 }
-test "a missing country reading belongs to the widget that drew it" {
+test "a missing country value leaves an empty place without a warning" {
     provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Gathering } {
         let kit = widget.family.Kit.new()
         let bodies = Bodies.new([])
@@ -224,7 +224,7 @@ test "a missing country reading belongs to the widget that drew it" {
         given.frame.title = "Ships Produced"
         bodies.build(given, draw.marks.Fades.NONE, kit.cx(), kit.design)
         let met = value.missing.Gathered.taken()
-        assert met.groups().any({ group => group.reason == why && group.data.any({ datum => datum.data == "Ships Produced" }) })
+        assert met.is_empty()
         assert value.missing.Met.subject().is_empty()
     }
 }
@@ -971,13 +971,13 @@ test "an event feed counts once on its worker during playback and does not recou
         let _ = own.turn(0, campaign.open.PageHour { hour, is_playing: true }, mut page.leaves[0].fields[0].board)
         page.leaves[0].fields[0].board.search_beside()
         let _ = own.turn(0, campaign.open.PageHour { hour: hour + 1, is_playing: true }, mut page.leaves[0].fields[0].board)
-        assert page.facts(kinds, 0).table is .Some(before) && before.counts.is_empty() && page.search_job(role, own, 1, true) is .None
+        assert page.facts(kinds, 0).table is .Some(before) && before.counts.is_empty() && page.search_job(role, own, 1) is .None
         page.want_feed_counts(role, true)
-        let first = page.search_job(role, own, 1, false)
-        assert first is .Some((job, _)) && job.is_counts() && page.search_job(role, own, 2, true) is .None
+        let first = page.search_job(role, own, 1)
+        assert first is .Some((job, _)) && job.is_counts() && page.search_job(role, own, 2) is .None
         // Replace the names while the old answer is still in flight.
         page.leaves[0].fields[0].name_anew(1)
-        assert page.search_job(role, own, 2, false) is .Some(_)
+        assert page.search_job(role, own, 2) is .Some(_)
         page.leaves[0].fields[0].rest(mut page.left)
         if move first is .Some((job, searcher)) {
             let found = searcher.search(own.recording, move job, record.write.Stop.new(), { => true })?
@@ -994,7 +994,7 @@ test "an event feed counts once on its worker during playback and does not recou
         assert page.leaves[0].fields[0].late.len() == 1
         let _ = page.played(move play, own, moment)
         assert page.leaves[0].fields[0].search is .Empty
-        let retry = page.search_job(role, own, 3, false)
+        let retry = page.search_job(role, own, 3)
         let .Some((again, worker)) = move retry else { assert false; return }
         let answer = worker.search(own.recording, move again, record.write.Stop.new(), { => true })?
         page.searched(role, 3, own, .Some((move answer, move worker)))
@@ -1003,7 +1003,7 @@ test "an event feed counts once on its worker during playback and does not recou
         assert page.facts(kinds, 0).table is .Some(after) && after.counts.is_empty()
         for step in [2i32, 3] {
             let _ = own.turn(0, campaign.open.PageHour { hour: hour + step, is_playing: true }, mut page.leaves[0].fields[0].board)
-            assert page.search_job(role, own, 2, true) is .None
+            assert page.search_job(role, own, 2) is .None
         }
     }
 }
@@ -1023,7 +1023,7 @@ test "names that come for a part of a page reach the widget whose search brings 
         let ask = facts.kit.PageAsk { limit: 20, moments: .Some(facts.politics.FeedKinds.usual().bits) }
         page.leaves[0].fields[0].board.ask([campaign.open.WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .FeedMoments, ask }] } }])
         let _ = own.turn(0, campaign.open.PageHour { hour: own.lines[0].stretches[0].first }, mut page.leaves[0].fields[0].board)
-        let .Some((job, searcher)) = move page.search_job(role, own, 1, false) else { assert false; return }
+        let .Some((job, searcher)) = move page.search_job(role, own, 1) else { assert false; return }
         let found = searcher.search(own.recording, move job, record.write.Stop.new(), { => true })?
         // Those of a search that the page has given up are nobody's.
         page.searched_in_part(role, 2, own, found.clone())
@@ -1055,12 +1055,12 @@ test "an event feed drops stale counts and recounts when live follow changes the
         let hour = own.lines[0].stretches[0].first
         let _ = own.turn(0, campaign.open.PageHour { hour, is_playing: true }, mut page.leaves[0].fields[0].board)
         page.want_feed_counts(role, true)
-        if move page.search_job(role, own, 1, false) is .Some((job, searcher)) {
+        if move page.search_job(role, own, 1) is .Some((job, searcher)) {
             let found = searcher.search(own.recording, move job, record.write.Stop.new(), { => true })?
             page.searched(role, 1, own, .Some((move found, move searcher)))
         }
         let _ = own.turn(0, campaign.open.PageHour { hour, is_playing: true }, mut page.leaves[0].fields[0].board)
-        assert page.search_job(role, own, 2, true) is .None
+        assert page.search_job(role, own, 2) is .None
         let newer = finished_campaign()?
         own.renew()
         let old = own.change_to(move newer)
@@ -1068,14 +1068,14 @@ test "an event feed drops stale counts and recounts when live follow changes the
         own.prepare([.FeedMoments])?
         let _ = own.turn(0, campaign.open.PageHour { hour, is_playing: true }, mut page.leaves[0].fields[0].board)
         assert page.facts(kinds, 0).table is .Some(after) && after.counts.is_empty()
-        let refreshed = page.search_job(role, own, 2, false)
+        let refreshed = page.search_job(role, own, 2)
         assert refreshed is .Some(_)
         if move refreshed is .Some((job, searcher)) {
             let found = searcher.search(own.recording, move job, record.write.Stop.new(), { => true })?
             page.searched(role, 2, own, .Some((move found, move searcher)))
         }
         let _ = own.turn(0, campaign.open.PageHour { hour, is_playing: true }, mut page.leaves[0].fields[0].board)
-        assert page.search_job(role, own, 3, true) is .None
+        assert page.search_job(role, own, 3) is .None
     }
 }
 test "a dragged column border keeps its resize cursor even when the pointer leaves the widget" {
@@ -1173,9 +1173,21 @@ test "a page is saved with the cards of what was not recorded, and not when a wi
         page.leaves[0].tiles[4].given.body = .NotRecorded { reason: .Some(value.missing.Missing.whole("Player commands were not recorded in this recording.")), span: .None }
         // Map failure is handled by map export, not Page.failed
         page.leaves[0].tiles[5].given.body = .Failed { failure: value.body.Failure { reason: .Some("ignored map"), detail: "raw" }, retry: .Local }
-        assert page.failed() == ["Political power spending is not available at this hour", "boom", "next hour refused"]
+        let drawn = Set.new<u32>()
+        assert page.failed(mut drawn) == ["Political power spending is not available at this hour", "boom", "next hour refused"]
         page.leaves[0].tiles[0].is_hidden = true
-        assert page.failed() == ["boom", "next hour refused"]
+        assert page.failed(mut drawn) == ["boom", "next hour refused"]
+        // The board can refuse a read before the view runs. It clears both blocked fields.
+        page.leaves[0].tiles[2].given.body = .Picture
+        page.leaves[0].tiles[3].blocked_next = .None
+        assert page.failed(mut drawn).is_empty()
+        let lost = facts.kit.Stand.Unavailable.refused("Political power spending is")
+        page.leaves[0].tiles[2].given.body = .NotRecorded { reason: .Some(lost.clone()), span: .Some(value.body.Span { first: 10, last: 11 }) }
+        assert page.failed(mut drawn).is_empty()
+        page.leaves[0].tiles[2].given.body = .NotRecorded { reason: .Some(lost.clone()), span: .None }
+        assert page.failed(mut drawn) == [lost.why.clone()]
+        page.leaves[0].tiles[2].given.body = .Picture
+        assert page.failed(mut drawn).is_empty()
     }
 }
 
@@ -1199,7 +1211,8 @@ test "a widget pinned beyond a shorter campaign stays an absence card and does n
         let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
         let _ = page.read(track, own, Moment.resting(extent.first))
         assert page.leaves[0].tiles[0].given.body is .NotRecorded { reason: .Some(why), span: .None } && why.why == "The pinned moment is not in this campaign"
-        assert page.failed().is_empty()
+        let drawn = Set.new<u32>()
+        assert page.failed(mut drawn).is_empty()
     }
 }
 test "what can be chosen is that of the hour of the menu, also for a widget that shows nothing before the choice" {

@@ -17,7 +17,7 @@ fn ArmyWork.tell(mut work: ArmyWork, hour: Common, mut took: Took) -> ArmySaid n
     let provinces = took.telling(.Army) { mut _times => work.army.provinces.tell(hour.at, hour.stretch) }
     let speeds = took.telling(.Army) { mut _times => work.army.speeds.tell(hour.at, hour.stretch) }
     let panels = took.telling(.Army) { mut _times => tell_panels(mut work.army.panels, work.army.speeds, work.transports, hour) }
-    let battles = took.telling(.Workers) { mut _times => tell_land_battles(mut work.army.battles, work.army.panels, hour) }
+    let battles = took.telling(.Workers) { mut times => tell_land_battles(mut work.army.battles, work.army.panels, hour, mut times) }
     ArmySaid { divisions: move divisions, models: move models, provinces: move provinces, speeds: move speeds, panels: move panels, battles: move battles }
 }
 /// Without the transports only their columns are missing.
@@ -28,8 +28,8 @@ priv fn tell_panels(mut panels: collector.divisions.panels.Panels, speeds: colle
     }
 }
 /// What the row of a division has said already, its battle leaves out.
-priv fn tell_land_battles(mut battles: collector.workers.battles.Battles, panels: collector.divisions.panels.Panels, hour: Common) -> collector.workers.battles.TablesTold {
-    battles.tell(hour.stretch, hour.at.hour) { member => panels.tells(member) }
+priv fn tell_land_battles(mut battles: collector.workers.battles.Battles, panels: collector.divisions.panels.Panels, hour: Common, mut times: collector.timing.TableTimes) -> collector.workers.battles.TablesTold needs { std.sys.Clock } {
+    battles.tell_timed(hour.stretch, hour.at.hour, mut times) { member => panels.tells(member) }
 }
 
 fn hand_army(move said: ArmySaid, mut hour: collector.spool.Hour) {

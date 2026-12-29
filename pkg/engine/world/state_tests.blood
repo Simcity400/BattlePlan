@@ -614,6 +614,7 @@ priv fn put_other_building(mut made: Made, at: u64, building: u64, token: u32) {
     made.put_list(building + Building.PRIMARY_CONSTRUCTION_LINES.offset, 0, 0)
     made.put_list(building + Building.SECONDARY_CONSTRUCTION_LINES.offset, 0, 0)
     made.put_i16(building + Building.LEVEL.offset, 1)
+    made.put_i16(building + MAXIMUM_BONUS, 0)
 }
 priv const OTHER_KIND: u64 = 0x2_0000
 priv const OTHER_BUILDING: u64 = 0x2_1000
@@ -734,6 +735,15 @@ test "the controller's research limits a level that needs it" {
     })?
     assert largest == 3
 }
+/// What the window says of the made-up state, with all that it lacks at first.
+priv fn panel_of(plans: StateBuildingPlans) -> StatePanel needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let shares = BuildingShares.new()
+    for _ in 0..8 {
+        if shares.panel(plans, 0x1000, MAP_STATE) is .Some(read) { return read }
+        for share in shares.lacking() { assert shares.read(plans, 0x1000, share) }
+    }
+    fail engine.memory.Refused { why: "it goes on lacking something" }
+}
 test "the state panel keeps a decision bonus apart from the controller's technology and an absent building" {
     let made = map_world(false)
     put_map_country(mut made)
@@ -750,7 +760,7 @@ test "the state panel keeps a decision bonus apart from the controller's technol
         made.put_i16(MAP_BUILDING + 0x1e8, bonus)
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
             let plans = StateBuildingPlans.read()?
-            let limits = plans.at(0x1000, MAP_STATE)?
+            let limits = some(panel_of(plans)?.limits, "no limits")?
             assert limits.country == 1
             assert limits.limits == [StateBuildingLimit { kind: MAP_TOKEN, bonus: if index == 0 { bonus } else { 0 }, current, maximum }]
         }
@@ -777,7 +787,7 @@ test "a factory being converted uses one shared slot and the target type gets th
     made.put_u64(0x5828, OTHER_BUILDING)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let plans = StateBuildingPlans.read()?
-        let queues = plans.slot_queues(MAP_STATE)?
+        let queues = some(panel_of(plans)?.queues, "no queues")?
         assert queues.planned == 4
         assert queues.entries == [
             SlotQueue { kind: MAP_TOKEN, occupied: 3, converting: 1 }
@@ -847,10 +857,8 @@ test "province limits floor all four additions before the bonus and keep empty p
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
             let plans = StateBuildingPlans.read()?
             assert plans.provinces.len() == 1
-            let here = panel_province(MAP_STATE, 0x1_0000)?
-            assert here.country == 1 && here.id == 1
-            let groups = plans.province_limits(0x1000, MAP_STATE)?
-            assert groups.len() == 2
+            let groups = some(panel_of(plans)?.provinces, "no provinces")?
+            assert groups.len() == 2 && groups[0].values.country == 1
             assert groups[0].provinces == [1] && groups[1].provinces == [2, 3]
             assert groups[0].values.limits == [StateBuildingLimit { kind: MAP_TOKEN, bonus: 1, current: 6, maximum: expected }]
             assert groups[1].values.limits[0].current == 5
@@ -860,7 +868,7 @@ test "province limits floor all four additions before the bonus and keep empty p
     made.put_u32(0x1_0000 + Province.BUILDING_STATUS.offset + ProvinceBuildings.ID.offset, 2)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let plans = StateBuildingPlans.read()?
-        let groups = plans.province_limits(0x1000, MAP_STATE)?
+        let groups = some(panel_of(plans)?.provinces, "no provinces")?
         assert groups.len() == 1 && groups[0].provinces == [2, 3] && groups[0].values.limits.is_empty()
     }
 }

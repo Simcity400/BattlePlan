@@ -148,14 +148,57 @@ test "a battle and a ship are told again when something in them differs, however
         assert second.details == .Same { on: 1 } && second.ships == .Same { on: 1 } && second.tree_samples == .Same { on: 1 }
         battles.buffers.plane_naval_hits[0].damage = 2
         let third = told(mut battles, 3)
-        assert third.details is .Changed { rows, .. } && rows.len() == 1 && third.ships == .Same { on: 2 }
+        assert third.details is .ChangedCells { cells, .. } && cells.len() == 1 && third.ships == .Same { on: 2 }
         battles.buffers.weapons.terms[0].raw = 1
         assert told(mut battles, 4).ships is .ChangedCells { cells, .. } && cells.len() == 1
         battles.buffers.commander_timed_traits[1].remaining_days = 1
-        assert told(mut battles, 5).details is .Changed { rows, .. } && rows.len() == 1
+        assert told(mut battles, 5).details is .ChangedCells { cells, .. } && cells.len() == 1
         // The trait of somebody else is nothing to him.
         battles.buffers.commander_timed_traits[0].remaining_days = 1
         assert told(mut battles, 6).details == .Same { on: 5 }
+    }
+}
+
+test "a battle whose day or progress ticks tells only that cell and leaves its sides and custom sea untouched" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let names = [column.name.clone() for column in record.rows.Row.columns<record.tables.domains.land.NavalCombatDetailsRow>()]
+        assert names.len() == BATTLE_COLUMNS && names[BATTLE_SIDES] == "sides" && names[BATTLE_CUSTOM_SEA] == "custom_sea"
+        let battles = fought()
+        let _ = told(mut battles, 1)
+        battles.fought[0].day = 4
+        battles.fought[0].progress = 9
+        let second = told(mut battles, 2)
+        let .ChangedCells { cells, .. } = second.details else { assert false }
+        let one = record.rows.Cells.new()
+        cells.put_cells(0, mut one)
+        assert [column for column in 0..one.len() if !(one.states[column] is .Absent)] == [1u64, 3]
+        battles.buffers.custom_sea[0] = -2
+        let third = told(mut battles, 3)
+        let .ChangedCells { cells: sea_cells, .. } = third.details else { assert false }
+        let sea_one = record.rows.Cells.new()
+        sea_cells.put_cells(0, mut sea_one)
+        assert [column for column in 0..sea_one.len() if !(sea_one.states[column] is .Absent)] == [BATTLE_CUSTOM_SEA]
+        let a = ShipNote { numbers: [0; 37], last_target: [0; 3], received_damage: [0; 6], context_gen: 1 }
+        let b = ShipNote { numbers: [0; 37], last_target: [0; 3], received_damage: [0; 6], context_gen: 2 }
+        assert same_of_ship(a, a, true) & CONTEXT_BIT != 0 && same_of_ship(a, b, true) & CONTEXT_BIT == 0
+    }
+}
+
+test "a non-carried modifier tree is kept by its picture when unchanged" {
+    let made = collector.naval.MadeGame.new()
+    made.definitions(game.values.native.naval_modifiers.KEYS)
+    put_tree(mut made, WEATHER, 0x41000, 700, "Storm")
+    let trees = Trees.new()
+    let requests = [request(WEATHER, 0, .SideWeather, 7)]
+    provide { collector.timing.Marking } {
+        provide { engine.memory.Memory.Recorded(made.image()) } { trees.each_picture() { mut p => p.compare_by_reading() } }
+        assert hour(mut trees, made, 1, requests) == [(number(.SideWeather), 1u64)]
+        assert trees.picture.cost().walked == 1
+        trees.each_picture() { mut p => p.settled() }
+        provide { engine.memory.Memory.Recorded(made.image()) } { trees.each_picture() { mut p => p.compare_by_reading() } }
+        assert hour(mut trees, made, 2, requests) == [(number(.SideWeather), 1u64)]
+        assert trees.picture.cost().walked == 0
+        trees.each_picture() { mut p => p.settled() }
     }
 }
 

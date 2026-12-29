@@ -84,6 +84,7 @@ pub fn fetch(given: map.world.LoadGiven, figures: Figures, move shard: Shard, en
 
 /// Reads entities only to say what is wrong with them, for the report: no picture is read, and nothing goes to the card.
 pub fn judge(given: map.world.LoadGiven, figures: Figures, entities: [EntityId]) -> Judged needs { map.world.Loading } {
+    if entities.len() == 0 { return Judged { entities: [], names: [], whys: [], notes: [] } }
     let read = Fetched { library: map.models.Library.new(), art: map.models.Art {}, entities: entities.to_vec(), names: [], whys: [], notes: [] }
     let stack = given.basis.layers().presentation()
     if (try read.read(given, figures, layers_of(stack, figures))) is .Err(failure) { return Judged { entities: [], names: [], whys: [], notes: ["Unit models: ${failure.why}"] } }

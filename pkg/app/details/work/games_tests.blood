@@ -18,3 +18,15 @@ test "what can't be read of an hour leaves it with its reason" {
     let lost = app.details.games.GameHour.nothing(of, "outside the recorded hours")
     assert lost.of == of && lost.lost == .Some("outside the recorded hours") && lost.names.is_empty() && lost.division.is_empty() && lost.designs is .Err(_) && lost.tables == 0
 }
+
+test "resolved design icons are folded straight into the same picture fetch" {
+    let first = map.gui.sprites.Wanted.nothing()
+    let _ = first.sprites.insert(b"GFX_root")
+    let found: Vec<(map.windows.host.Icon, map.windows.equipment.Finding)> = [
+        (.Sprite("GFX_ship_hull"), .Found { icon: .Sprite("GFX_ship_hull"), label: "base" })
+        (.File("gfx/interface/ship.dds"), .Found { icon: .File("gfx/interface/ship.dds"), label: "base" })
+        (.Sprite("GFX_missing"), .Missing("absent"))
+    ]
+    let merged = join_found_wanted([first], found)
+    assert merged.sprites.contains(b"GFX_root") && merged.sprites.contains(b"GFX_ship_hull") && !merged.sprites.contains(b"GFX_missing") && merged.textures.contains(b"gfx/interface/ship.dds")
+}

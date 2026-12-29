@@ -91,19 +91,16 @@ priv fn uses_below(names: facts.kit.Names, figures: [value.Value<value.number.Fi
 }
 /// What a use was given in all by an hour. Rust: `totals::ic_at`.
 fn given_by(answer: facts.kit.Answer, row: u64, hour: i32) -> value.Value<value.number.Fixed> {
-    let nothing: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
-    let rate = if answer.is_nothing(facts.production.USE_IC, row) { nothing.clone() } else { answer.figure(facts.production.USE_IC, row) }
-    let banked = if answer.is_nothing(facts.production.USE_IC_SUM, row) { nothing } else { answer.figure(facts.production.USE_IC_SUM, row) }
-    let since: i32 = if answer.is_nothing(facts.production.USE_SINCE, row) { hour } else { answer.figures[facts.production.USE_SINCE].units[row].to_i32() }
-    let .Some(held) = banked.figure() else { return banked }
-    let hours = game.number.Wide.from_i64(std.num.max(hour.saturating_sub(since), 0).to_i64())
-    // Without a rate the hours since then are missing, whatever was missing before.
-    let lower: Option<value.Reason> = if rate is .Absent { reason, .. } { .Some(reason.clone()) } else if banked is .Part { reason, .. } { .Some(reason.clone()) } else { .None }
-    let units = held.trunc()
-    if !rate.is_absent() && !answer.is_nothing(facts.production.USE_IC, row) { units = units.wrapping_add(game.number.Wide.from_i64(answer.figures[facts.production.USE_IC].units[row]).wrapping_mul(hours)) }
-    let given = views.shared.ic_of_hours(units)
-    if given is .Known(x) && lower is .Some(why) { return bounded(x, why, .AtLeast) }
-    given
+    let banked = answer.figure(facts.production.USE_IC_SUM, row)
+    let rate = answer.figure(facts.production.USE_IC, row)
+    let since = answer.figure(facts.production.USE_SINCE, row)
+    let units = if banked.figure() is .Some(held) { held.trunc() } else { game.number.Wide.ZERO }
+    if rate.figure() is .Some(_) && since.figure() is .Some(_) {
+        let hours = std.num.max(hour.to_i64() - answer.figures[facts.production.USE_SINCE].units[row], 0)
+        if hours == 0 && banked.is_absent() { return banked }
+        units = units.wrapping_add(game.number.Wide.from_i64(answer.figures[facts.production.USE_IC].units[row]).wrapping_mul(game.number.Wide.from_i64(hours)))
+    } else if banked.is_absent() { return banked }
+    views.shared.ic_of_hours(units)
 }
 /// What construction spent takes the place of the factories that were set aside for it, split into new buildings and repairs. Where nobody
 /// recorded it, the factories stay and are called what they are.

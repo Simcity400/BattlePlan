@@ -88,6 +88,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import tempfile
 
 import numpy
@@ -104,6 +105,7 @@ from started import Programs, beside, room
 from tickets import Refused
 
 SCRIPTS = ROOT / "e2e"
+DECISIONS = SCRIPTS / "pictures.toml"
 MAP_REPORT = SCRIPTS / "map-modes" / "asks" / "kept" / "made-up-world.json"
 LOOKS = ("dark@1",)
 SIZE = (1500, 950)
@@ -715,7 +717,7 @@ def main(argv):
             if asked.freeze and was and not asked.again:
                 judge(script, was, target, look)
                 return False, f"kept {name} {look} already"
-            new = freeze(script, program, by, look, target, held, asked.marks, said.append) if asked.freeze else against(script, program, by, look, target, held, asked, was, say=said.append)
+            new = freeze(script, program, by, look, target, held, asked.marks, said.append) if asked.freeze else against(script, program, by, look, target, held, asked, was, case=name, say=said.append)
             if new:
                 with writing:
                     kept = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {}
@@ -863,7 +865,31 @@ def freeze(script, program, by, look, target, held, marks, say=print):
     return recorded(script, by, look, card, digest(target), told)
 
 
-def against(script, program, by, look, target, held, asked, was, *, progress=None, seconds=0, say=print):
+def approved(case, look, files):
+    """Exact pairs of rectangles and spoken sequences. Never used to keep or confirm a reference."""
+    decisions = tomllib.loads(DECISIONS.read_text(encoding="utf-8"))
+    places = {}
+    for group in decisions["group"]:
+        if look != group["look"] or case not in group["cases"]:
+            continue
+        for part in group["part"]:
+            reason = decisions["reasons"][part["name"]]
+            if not reason["why"].strip() or not reason["evidence"].strip():
+                raise Refused(f"{DECISIONS}: {part['name']} lacks a reason or evidence")
+            if "nodes" in part:
+                for name, pair in part["nodes"].items():
+                    if not name.endswith(".nodes.json") or len(pair) != 2:
+                        raise Refused(f"{DECISIONS}: expected two digests for a spoken sequence, got {name}")
+                    if name in files:
+                        places.setdefault(name, []).append(pair)
+                continue
+            for name in files:
+                if name.endswith(".png") and part.get("shot", name) == name:
+                    places.setdefault(name, []).append(part)
+    return places
+
+
+def against(script, program, by, look, target, held, asked, was, *, case=None, progress=None, seconds=0, say=print):
     """One run of either program against what is kept. With --confirm the program may be another one than the record names,
     or the script another text: when it shows the same all the same, the new record is returned."""
     if asked.confirm:
@@ -875,7 +901,10 @@ def against(script, program, by, look, target, held, asked, was, *, progress=Non
     card, notes = play(script, program, look, fresh(held / "first"), asked.marks, progress=progress, seconds=seconds)
     if card != was["card"]:
         raise Refused(f"kept on {was['card']}, drawn on {card}")
-    found = alike.folders(held / "first", target, diffs=fresh(held / "differs"))
+    places = {}
+    if case and asked.program == "blood" and not asked.confirm and not asked.marks and inputs.keeper() == "rust":
+        places = approved(case, look, was["files"])
+    found = alike.folders(held / "first", target, diffs=fresh(held / "differs"), approved=places)
     if not asked.confirm:
         say(f"     {found}")
         if found.differ:

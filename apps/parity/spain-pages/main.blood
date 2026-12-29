@@ -209,7 +209,7 @@ priv fn drawn_twice(mut own: campaign.open.Campaign, mut known: campaign.content
 priv fn asked_through(dataset: facts.all.Dataset, from: i32, to: i32) -> facts.all.Questions { facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across: 64, zoom: .Some((from, to)) } }] } }
 priv fn said_at(lines: facts.kit.Lines, key: u64, hour: i32) -> str {
     let .Some(line) = lines.open.find_index({ own => own.key == key }) else { return "nothing" }
-    match lines.reading(line, hour) { .Absent => "nothing", .Value(units) => "$units", .Missing(why) => "missing ${lines.reasons[why.to_u64()]}", .AtLeast { units, why } => "$units at least ${lines.reasons[why.to_u64()]}" }
+    match lines.reading(line, hour) { .Absent => "nothing", .Value(units) => "$units", .Missing(why) => "missing ${lines.reasons[why.to_u64()]}" }
 }
 
 /// Everything that is missing for these datasets, made as the app's maker does. The milliseconds.

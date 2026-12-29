@@ -43,6 +43,21 @@ test "a way is smoothed between its neighbours as they were, and only from its f
     assert line == [[0i64, 0], [200000, 0], [400000, 0], [600000, 0], [800000, 0]]
 }
 
+test "a line is divided as long as the game has room for its points, and a define that asks for more is refused" {
+    assert passes_of(0, "x")? == 0 && passes_of(18, "x")? == 18
+    let refused = try passes_of(19, "NGraphics.ORDER_MOVE_SMOOTHEN_PASSES")
+    assert refused is .Err(why) && std.text.contains(why.why, "NGraphics.ORDER_MOVE_SMOOTHEN_PASSES is 19")
+    assert (try passes_of(std.i32.MAX, "x")) is .Err(_) && (try passes_of(-1, "x")) is .Err(_)
+    // Two points after 18 passes are 262,145; with one pass more they would be 524,289.
+    let two: Vec<[i64; 2]> = [[0, 0], [800_000, 0]]
+    curve(mut two, 0, Smoothing { smoothness: 50_000, passes: 40 }, true)
+    assert two.len() == 262_145 && two[262_144] == [800_000, 0]
+    // The points before the line do not count.
+    let behind: Vec<[i64; 2]> = [[9, 9], [0, 0], [800_000, 0]]
+    curve(mut behind, 1, Smoothing { smoothness: 50_000, passes: 40 }, true)
+    assert behind.len() == 262_146 && behind[0] == [9, 9]
+}
+
 test "a straight way goes over the seam, in pieces" {
     let points: Vec<[i64; 2]> = []
     straight_way([10.0f32, 0.0f32, 0.0f32], [5630.0f32, 0.0f32, 0.0f32], 5632.0f32, .None, mut points)

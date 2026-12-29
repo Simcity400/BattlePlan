@@ -1,0 +1,20 @@
+{
+ "about": "After an idle start the first Tab reaches the first action in the empty window or the first widget when opening a recording.",
+ "from": [],
+ "drawn": true,
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"settings": "$(defaults.settings)"},
+  {"play": [2, {"wait": 400}, {"key": "Tab"}, 2, {"snapshot": "empty"}, {"app": {"Leave": "Close"}}, 2],
+   "window": true,
+   "so": [
+    "focused(empty).label == ('Record Campaign' if on(empty, 'Record Campaign') else 'Open A Replay')"]},
+  {"pages": {"fixture": "usual"}},
+  {"play": [2, {"until-snapshot": {"at": "/app/page/id", "is": "fixture", "seconds": 30}},
+    {"wait": 400}, {"key": "Tab"}, 2, {"snapshot": "loaded"}, {"app": {"Leave": "Close"}}, 2],
+   "window": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "loaded.app.page.id == 'fixture'",
+    "focused(loaded).label == widget(loaded, 1).name"]}
+ ]
+}

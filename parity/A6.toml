@@ -158,3 +158,12 @@ shown = "pkg/app/agent/instance/instance.blood: A file lock alone says nothing a
 reason = "The holder can be a script without a window (`--headless --script`), to which the Rust app's words are not true. The exit code is the same"
 approved = true
 agreed = "the lead, 2026-12-26, 18:58, blood/setup-2: the message says what is true"
+
+[[allowed]]
+case = "replies"
+line = "D223 dev inspect of a retained journal segment in dev usage"
+lines = 0
+shown = "e2e/commands/asks/kept/dev-usage.decided.json: battleplan-cli dev inspect <columnar.CAPTURE.SEGMENT.h4j.kept>"
+reason = "The recorder added this developer command in db410698fa. Its usage lists that one extra invocation. The complete text still has to match."
+approved = true
+agreed = "the lead, 2026-12-29, 29-sweep-faults-4 item 5"

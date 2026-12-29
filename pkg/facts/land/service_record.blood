@@ -94,11 +94,28 @@ impl facts.sweep.Lasting for ServiceRecords {
     fn version() -> u32 { 2 }
     fn is_sound(found: ServiceRecords, first: i32, through: i32) -> bool {
         let (texts, fights, rows) = (found.texts.len(), found.fights.len(), found.rows.len())
-        let seen = found.seen.rows()
-        let hours: Vec<i32> = [own.hour for own in seen]
-        facts.sweep.is_sound_log(found.log, rows, first, through) && found.log.amended.is_empty() && facts.sweep.in_hours(hours, first, through)
-            && found.rows.rows().all({ own => own.what <= ENTRY_REMOVED && is_kept(own.place, texts) && (if own.what == ENTRY_BATTLE { own.detail.to_u64() < fights } else { is_kept(own.detail, texts) }) && (own.what != ENTRY_REMOVED || (own.kind >= 0 && own.kind.to_u64() < EVENT_WORDS.len())) })
-            && seen.all({ own => own.row == NO_ENTRY || own.row.to_u64() < rows }) && found.fights.all({ own => is_kept(own.place, texts) && own.sides.all({ side => is_kept(side, texts) }) })
+        if !facts.sweep.is_sound_log(found.log, rows, first, through) || !found.log.amended.is_empty() { return false }
+        let seen_count = found.seen.len()
+        let seen_hours = found.seen.values_of(2, seen_count)
+        for at in 0..seen_count {
+            let h = seen_hours[at]
+            if h < first.to_i64() || h > through.to_i64() || (at > 0 && h < seen_hours[at - 1]) { return false }
+        }
+        if !found.seen.all_in(4, { r => r == NO_ENTRY.to_i64() || (r >= 0 && r.to_u64() < rows) }) { return false }
+        if !found.rows.all_in(6, { p => p >= 0 && p.to_u64() <= texts }) { return false }
+        let row_flags = found.rows.values_of(2, rows)
+        let row_kinds = found.rows.values_of(5, rows)
+        let row_details = found.rows.values_of(7, rows)
+        for at in 0..rows {
+            let what = row_flags[at] >> 2
+            if what < 0 || what > ENTRY_REMOVED.to_i64() { return false }
+            let detail = row_details[at]
+            if what == ENTRY_BATTLE.to_i64() {
+                if detail < 0 || detail.to_u64() >= fights { return false }
+            } else if detail < 0 || detail.to_u64() > texts { return false }
+            if what == ENTRY_REMOVED.to_i64() && (row_kinds[at] < 0 || row_kinds[at].to_u64() >= EVENT_WORDS.len()) { return false }
+        }
+        found.fights.all({ own => is_kept(own.place, texts) && own.sides.all({ side => is_kept(side, texts) }) })
     }
     fn joined(mut parts: Vec<ServiceRecords>) -> Option<ServiceRecords> {
         let (logs, all_rows, all_seen): (Vec<facts.kit.LogRows>, Vec<ServiceEntry>, Vec<HistorySeen>) = ([], [], [])
@@ -464,7 +481,6 @@ priv fn take_career(spelled: str) -> value.Value<value.Text> needs { facts.kit.C
         facts.rules.Fill { name: "VALUE", with: .Fixed5(multiplier) }, facts.rules.Fill { name: "AMOUNT", with: .Number(medals) }, facts.rules.Fill { name: "ORDERS", with: .Number(orders) }
     ]
     let title = facts.shared.text_with(key, fills)
-    if uncertain is .Some(why) && title is .Known(text) { if facts.kit.Content.needs_fill(key, "PROVINCE", fills) { return .Part { value: text.clone(), reason: why.clone(), bound: .Partial } } }
     title
 }
 /// The words of a text, or other ones where it has none.
@@ -619,41 +635,79 @@ fn seen_before(found: [facts.all.Found], place: u64, from: facts.all.GoesOn) -> 
     let .Some(own) = facts.all.lent(found[place].service_records) else { return hidden }
     let (run, last) = (found[from.before].run, from.shown)
     let fights: Map<(u64, i32, u64), u32> = Map.new()
-    let entries_here = own.rows.rows()
-    for row in 0..entries_here.len() {
-        let entry = entries_here[row]
-        if entry.what != ENTRY_BATTLE { continue }
-        let fight = own.fights[entry.detail.to_u64()]
-        if fight.start <= last { fights.insert((fight.combat, fight.start, entry.division), row.to_u32()) }
+    let old_fight: Vec<bool> = [fight.start <= last for fight in own.fights]
+    if old_fight.any({ is_old => is_old }) {
+        let own_flags = own.rows.values_of(2, own.rows.len())
+        for row in 0..own_flags.len() {
+            if (own_flags[row] >> 2) != ENTRY_BATTLE.to_i64() { continue }
+            let detail = own.rows.part(row, 7).to_u64()
+            if old_fight[detail] {
+                let fight = own.fights[detail]
+                fights.insert((fight.combat, fight.start, own.rows.part(row, 0).to_u64()), row.to_u32())
+            }
+        }
     }
     let entries: Map<(u64, u64), (u32, i32)> = Map.new()
-    for seen in own.seen.rows() { if seen.is_first && !seen.is_gone && seen.row != NO_ENTRY && seen.date <= last { entries.insert((seen.division, seen.ordinal), (seen.row, seen.date)) } }
+    let seen_len = own.seen.len()
+    if seen_len > 0 {
+        let seen_flags = own.seen.values_of(5, seen_len)
+        let seen_rows = own.seen.values_of(4, seen_len)
+        let seen_dates = own.seen.values_of(3, seen_len)
+        for at in 0..seen_len {
+            let flags = seen_flags[at]
+            if (flags & 1) == 0 || (flags & 2) != 0 { continue }
+            let row = seen_rows[at].to_u32()
+            let date = seen_dates[at].to_i32()
+            if row != NO_ENTRY && date <= last { entries.insert((own.seen.part(at, 0).to_u64(), own.seen.part(at, 1).to_u64()), (row, date)) }
+        }
+    }
     while !fights.is_empty() || !entries.is_empty() {
         let .Some(at) = facts.all.place_of_run(found, run) else { break }
         let .Some(earlier) = facts.all.lent(found[at].service_records) else { break }
-        let before = earlier.rows.rows()
-        for row in 0..before.len() {
-            if earlier.log.born[row].hour > last { break }
-            let entry = before[row]
-            if entry.what != ENTRY_BATTLE { continue }
-            let fight = earlier.fights[entry.detail.to_u64()]
-            let key = (fight.combat, fight.start, entry.division)
-            if fights.get_cloned(key) is .Some(own_row) {
-                hidden.push(own_row)
-                let _ = fights.remove(key)
+        if !fights.is_empty() {
+            let wanted_fights: Set<(u64, i32)> = Set.new()
+            fights.for_each { key, _ => let _ = wanted_fights.insert((key.0, key.1)) }
+            let match_fight: Vec<bool> = [wanted_fights.contains((fight.combat, fight.start)) for fight in earlier.fights]
+            if match_fight.any({ is_wanted => is_wanted }) {
+                let limit: u64 = 0
+                while limit < earlier.rows.len() && earlier.log.born[limit].hour <= last { limit += 1 }
+                let earlier_flags = earlier.rows.values_of(2, limit)
+                for row in 0..limit {
+                    if (earlier_flags[row] >> 2) != ENTRY_BATTLE.to_i64() { continue }
+                    let detail = earlier.rows.part(row, 7).to_u64()
+                    if !match_fight[detail] { continue }
+                    let fight = earlier.fights[detail]
+                    let key = (fight.combat, fight.start, earlier.rows.part(row, 0).to_u64())
+                    if fights.get_cloned(key) is .Some(own_row) {
+                        hidden.push(own_row)
+                        let _ = fights.remove(key)
+                        if fights.is_empty() { break }
+                    }
+                }
             }
         }
-        // The last that this run had to say of each place of a history, as far as the line went in it.
-        let states: Map<(u64, u64), Option<i32>> = Map.new()
-        for seen in earlier.seen.rows() {
-            if seen.hour > last { break }
-            let key = (seen.division, seen.ordinal)
-            if entries.contains(key) { states.insert(key, if seen.is_gone { .None } else { .Some(seen.date) }) }
-        }
-        states.for_each { key, date =>
-            if entries.get_cloned(key) is .Some(wanted) {
-                if date == .Some(wanted.1) { hidden.push(wanted.0) }
-                let _ = entries.remove(key)
+        if !entries.is_empty() {
+            let earlier_seen_len = earlier.seen.len()
+            if earlier_seen_len > 0 {
+                let seen_hours = earlier.seen.values_of(2, earlier_seen_len)
+                let limit: u64 = 0
+                while limit < earlier_seen_len && seen_hours[limit].to_i32() <= last { limit += 1 }
+                if limit > 0 {
+                    let divs = earlier.seen.values_of(0, limit)
+                    let ords = earlier.seen.values_of(1, limit)
+                    // Walking backwards visits the last state of each history place first, resolving it without a temporary map.
+                    let idx = limit
+                    while idx > 0 {
+                        idx -= 1
+                        let key = (divs[idx].to_u64(), ords[idx].to_u64())
+                        if entries.get_cloned(key) is .Some(wanted) {
+                            let is_gone = (earlier.seen.part(idx, 5) & 2) != 0
+                            if !is_gone && earlier.seen.part(idx, 3).to_i32() == wanted.1 { hidden.push(wanted.0) }
+                            let _ = entries.remove(key)
+                            if entries.is_empty() { break }
+                        }
+                    }
+                }
             }
         }
         let .Some(way) = found[at].service_from else { break }
@@ -666,29 +720,27 @@ fn seen_before(found: [facts.all.Found], place: u64, from: facts.all.GoesOn) -> 
 /// Leaves entries out for good. What was seen of histories stays, for the runs that go on from this one.
 fn ServiceRecords.without(mut records: ServiceRecords, hidden: [u32]) {
     if hidden.is_empty() { return }
-    let before = records.rows.rows()
-    let places: Vec<u32> = Vec.with_capacity(before.len())
+    let total = records.rows.len()
+    let places: Vec<u32> = Vec.with_capacity(total)
     // As many as stay: they are kept for as long as the campaign is open.
-    let left = before.len().saturating_sub(hidden.len())
-    let (rows, born): (Vec<ServiceEntry>, Vec<facts.kit.Birth>) = (Vec.with_capacity(left), Vec.with_capacity(left))
+    let left = total.saturating_sub(hidden.len())
+    let (kept, born): (Vec<u64>, Vec<facts.kit.Birth>) = (Vec.with_capacity(left), Vec.with_capacity(left))
     let next: u64 = 0
-    for row in 0..before.len() {
+    for row in 0..total {
         if next < hidden.len() && hidden[next].to_u64() == row {
             next += 1
             places.push(NO_ENTRY)
             continue
         }
-        places.push(rows.len().to_u32())
+        places.push(kept.len().to_u32())
         let hour = records.log.born[row].hour
         // They are counted anew in each hour.
         let id = if !born.is_empty() && born[born.len() - 1].hour == hour { born[born.len() - 1].id + 1 } else { 0 }
         born.push(facts.kit.Birth { hour, id })
-        rows.push(before[row])
+        kept.push(row)
     }
     records.log.chosen = [facts.kit.Chosen { row: places[own.row.to_u64()], ..own } for own in records.log.chosen if places[own.row.to_u64()] != NO_ENTRY]
-    let seen = records.seen.rows()
-    for own in mut seen { if own.row != NO_ENTRY { own.row = places[own.row.to_u64()] } }
-    records.seen = facts.kit.HeldList.of(seen)
+    records.seen.remap_part(4, { val => let row = val.to_u32(); if row != NO_ENTRY { places[row.to_u64()].to_i64() } else { val } })
     records.log.born = move born
-    records.rows = facts.kit.HeldList.of(rows)
+    records.rows = records.rows.keep(kept)
 }

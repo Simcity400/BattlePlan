@@ -37,7 +37,7 @@ pub fn licences_reads() -> Vec<facts.kit.Field> {
 /// A licence that one country holds from another. `owner`: the licensee's number in the game. `pair`: its place in `Licensing.pairs`.
 struct HeldLicence { to: u32, from: u32, design: u64, owner: u32, lent: i64, owed: i64, equipment: Vec<u64>, pair: u32 }
 /// The licences for one design between two countries, which are those from `first` on in `Licensing.held`.
-struct LicensedPair { to: u32, from: u32, design: u64, first: u32, licences: u32, production: game.number.Wide }
+struct LicensedPair { to: u32, from: u32, design: u64, first: u32, licences: u32, production: game.number.Wide, measured: bool = false, unread: bool = false }
 /// What lines make under a licence that nobody can tell: none that the country holds names the design, or several do.
 @derive(Copy)
 struct LooseLines { to: u32, design: u64, production: game.number.Wide, several: bool }
@@ -48,8 +48,6 @@ struct Licensing {
     loose: Vec<LooseLines>
     /// Why no line could be told.
     unread: Option<str>
-    /// Countries of which some line does not say whether it runs on a licence, by slot.
-    in_part: Set<u32>
     /// Licences and lines of countries that stand nowhere.
     unplaced: u32
 }
@@ -73,7 +71,7 @@ fn Licensing.at(tables: facts.kit.Tables) -> Licensing {
 }
 /// The licences alone, without what is made under them.
 fn Licensing.of_licences(tables: facts.kit.Tables) -> Licensing {
-    let found = Licensing { held: [], pairs: [], loose: [], unread: .None, in_part: Set.new(), unplaced: 0 }
+    let found = Licensing { held: [], pairs: [], loose: [], unread: .None, unplaced: 0 }
     let records: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LICENSE_RECORDS)
     let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
     for row in records.rows() {
@@ -98,7 +96,7 @@ fn Licensing.of_licences(tables: facts.kit.Tables) -> Licensing {
 }
 /// A production line that runs on a licence. `to`: the slot of its country, which is `country` in the game.
 @derive(Copy)
-struct RunningLine { country: u32, to: u32, design: u64, speed: i64 }
+struct RunningLine { country: u32, to: u32, design: u64, speed: Option<i64> }
 /// The lines of an hour that run on a licence. Notes those of which nobody knows it.
 priv fn Licensing.running_lines(mut found: Licensing, tables: facts.kit.Tables) -> Vec<RunningLine> {
     let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
@@ -118,21 +116,28 @@ priv fn Licensing.running_lines(mut found: Licensing, tables: facts.kit.Tables) 
         let placed: Option<u32> = slots.get_cloned(country) ?? .None
         let .Some(to) = placed else { found.unplaced = found.unplaced.saturating_add(1); continue }
         let licensed: Option<i64> = if next < told.len() && modifiers.key(told[next]) == key { modifiers.number(LINE_LICENSED, told[next]) } else { .None }
-        let .Some(flag) = licensed else { let _ = found.in_part.insert(to); continue }
-        if flag != 0 { running.push(RunningLine { country, to, design: (lines.number(LINE_VARIANT, row) ?? 0).to_u64(), speed: lines.number(LINE_SPEED, row) ?? 0 }) }
+        let speed: Option<i64> = .None
+        if licensed is .Some(flag) {
+            if flag == 0 { continue }
+            speed = lines.number(LINE_SPEED, row)
+        }
+        running.push(RunningLine { country, to, design: (lines.number(LINE_VARIANT, row) ?? 0).to_u64(), speed })
     }
     running
 }
 /// Gives each line that runs on a licence to the one licence of its country that names its design, instead of what was given before.
 fn Licensing.give(mut found: Licensing, running: [RunningLine]) {
-    for pair in mut found.pairs { pair.production = game.number.Wide.ZERO }
+    for pair in mut found.pairs {
+        pair.production = game.number.Wide.ZERO
+        pair.measured = false
+        pair.unread = false
+    }
     found.loose = []
     if running.is_empty() { return }
     let by_owner: Vec<(u32, u32)> = [(found.held[at].owner, at.to_u32()) for at in 0..found.held.len()]
     by_owner.sort()
     let loose: Vec<LooseLines> = []
     for line in running {
-        let speed = game.number.Wide.from_i64(line.speed)
         let (matching, pair): (u32, u32) = (0, 0)
         let at = by_owner.view_of().partition_point({ own => own.0 < line.country })
         while at < by_owner.len() && by_owner[at].0 == line.country {
@@ -144,9 +149,15 @@ fn Licensing.give(mut found: Licensing, running: [RunningLine]) {
             at += 1
         }
         if matching == 1 {
-            let sum = found.pairs[pair.to_u64()].production.wrapping_add(speed)
-            found.pairs[pair.to_u64()].production = sum
-        } else { loose.push(LooseLines { to: line.to, design: line.design, production: speed, several: matching > 1 }) }
+            let index = pair.to_u64()
+            if line.speed is .Some(speed) {
+                let sum = found.pairs[index].production.wrapping_add(game.number.Wide.from_i64(speed))
+                found.pairs[index].production = sum
+                found.pairs[index].measured = true
+            } else { found.pairs[index].unread = true }
+        } else if line.speed is .Some(speed) {
+            loose.push(LooseLines { to: line.to, design: line.design, production: game.number.Wide.from_i64(speed), several: matching > 1 })
+        }
     }
     loose.sort_by { a, b => a.to.cmp(b.to).then(a.design.cmp(b.design)) }
     for own in loose {
@@ -198,7 +209,8 @@ pub fn licences(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
         answer.push(LicenceFigure.Owed.place(), .Known(owed))
         answer.push(LicenceFigure.Paid.place(), .Known(lent))
         answer.push(LicenceFigure.PaidIndustry.place(), paid.paid_figure())
-        found.push_production(mut answer, pair.production, pair.to)
+        let unread = pair.unread && !pair.measured
+        found.push_production(mut answer, pair.production, unread)
         push_licence_ids(mut answer, pair.design, .Nothing, .Nothing)
     }
     for own in found.loose {
@@ -206,7 +218,7 @@ pub fn licences(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
         answer.push(LicenceFigure.From.place(), .Nothing)
         answer.push(LicenceFigure.To.place(), .Known(own.to.to_i64()))
         for figure in LicenceFigure.Licences.place()..=LicenceFigure.PaidIndustry.place() { answer.push(figure, .Nothing) }
-        found.push_production(mut answer, own.production, own.to)
+        found.push_production(mut answer, own.production, false)
         push_licence_ids(mut answer, own.design, .Number(if own.several { 1 } else { 0 }), .Nothing)
     }
     if found.unplaced > 0 {
@@ -215,10 +227,10 @@ pub fn licences(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
     }
     answer
 }
-priv fn Licensing.push_production(found: Licensing, mut answer: facts.kit.Answer, units: game.number.Wide, to: u32) {
+priv fn Licensing.push_production(found: Licensing, mut answer: facts.kit.Answer, units: game.number.Wide, unread: bool) {
     if found.unread is .Some(why) { answer.push(LicenceFigure.Production.place(), facts.kit.Figure.missing(why)); return }
-    let said: u16 = if found.in_part.contains(to) { answer.say(.AtLeast, value.Reason.of(LINES_UNREAD)) } else { 0 }
-    answer.push_wide(LicenceFigure.Production.place(), units, said)
+    if unread { answer.push(LicenceFigure.Production.place(), facts.kit.Figure.missing(LINES_UNREAD)); return }
+    answer.push_wide(LicenceFigure.Production.place(), units, 0)
 }
 
 /// The ids of a row: the design; for lines without a licence of their own 0, or 1 when several name the design; and what the design was

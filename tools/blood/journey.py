@@ -8,6 +8,8 @@
       --memory 12           GB that the program may take; 8 if not said
       --shared              beside whatever else runs, to try the steps
       --film 12             seconds that each step on the map is followed behind its end; 3 if not said
+      --unpaced             without the screen's beat, only the step `free`: the pictures a second that thread and card really make, each proved by the card's own times
+      --size 3440x1440      the window's size; 1536x864 if not said
       --at-once             clicks the first page as soon as the map stands, and not only when the program says that its work in the background is done
     python tools/blood.py journey table DIR/rows.json [OTHER/rows.json ..]        the tables of several flights beside each other
     python tools/blood.py journey waterfall DIR [STEP]                            what each step waited for
@@ -44,6 +46,7 @@ turns. From these come the figures for each picture and the waterfall. The varia
 import argparse
 from bisect import bisect_left, bisect_right
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -68,6 +71,7 @@ HEARD, QUIET, BEHIND, PATIENCE = 1.5, 0.7, 3.0, 120
 # How long a question may stay open, and the pause to the next. Up to blood/raw-map 7767367409 our app takes over nothing that was loaded for the map while one is open: with 5 s the question itself
 # made waits of 5, 10 and 16 s, with 0.2 s still up to 0.2 s for each round of the map.
 ASKED, PAUSE = 0, 0.02
+BEHIND_TAB = 1.0
 # A program that says yes and within so many seconds no again hasn't been done: more of the same had only not begun yet.
 STEADY = 0.3
 # Seconds between the two pictures that are held against each other to tell what comes from what drifts.
@@ -100,9 +104,9 @@ SIDE = 10 / 64
 # Two cameras stand at the same height when neither is so much higher than the other: a program that has lost notches of the wheel has less to load.
 HEIGHTS = 1.15
 MOVES = ("wheel", "pan", "play", "line")
+BEHIND_START = ("keep the installed files compared",)
 AMBIENT = frozenset({"map", "map.ambient", "ahead", "other", "simulator", "windows.playing"})
-# So many pictures a second has a program to be able to make where nobody holds it, whatever moves (the user, 28 December 2026: "it should be easily 120 fps plus. Actually way higher").
-FREE = 250
+UNPACED_MODES, LONGEST, STANDS = ("Immediate", "Mailbox"), 4.17, 250
 # A hand clicks something that opens (`Flight.press_at`): what the map does by itself meanwhile is no part of it.
 CLICKS = ("ground", "division", "row")
 
@@ -544,12 +548,14 @@ def marks_of(text):
     clock = sorted(rate)[int(len(rate) * .98)] if rate else 0
     out = Marks((begin / 1e9, end / 1e9, cycles / clock / 1e6 if clock else None, thread, what) for begin, end, cycles, thread, what in raw)
     out.clock = clock
+    out.ns = [(begin, end) for begin, end, _, _, _ in raw]
     return out
 
 
 class Marks(list):
     """The marks of a flight. `clock`: how many cycles a thread runs in a nanosecond, 0 where nothing says it."""
     clock = 0
+    ns = None
 
 
 def turns_of(marks, begin, end):
@@ -560,6 +566,162 @@ def turns_of(marks, begin, end):
             _, _, asked, shown, lacks = what.split(" ")[:5]
             out.append(((stop - start) * 1000, own, int(asked), int(shown), "" if lacks == "-" else lacks))
     return out
+
+
+def parse_size(text):
+    sides = text.lower().split("x")
+    if len(sides) != 2 or not all(one.isdecimal() and int(one) for one in sides):
+        raise Refused(f"--size takes a width and a height, as 3440x1440, and not {text!r}")
+    return tuple(map(int, sides))
+
+
+def rate_stats(took):
+    """What a row of times in ms says: how many, the mean as a rate and in ms, the mean of the slowest hundredth, the longest, and how many of 100 lie above a beat of 240
+    (`LONGEST`: no picture may take longer, whatever moves; the user on 29 December 2026: "what if I have 240hz monitor") and of 140 a second."""
+    slowest = sorted(took, reverse=True)[:math.ceil(len(took) / 100)]
+    mean, low = sum(took) / len(took), sum(slowest) / len(slowest)
+    return {"count": len(took), "mean_ms": mean, "mean_fps": 1000 / mean, "low1_ms": low, "low1_fps": 1000 / low, "longest_ms": slowest[0],
+            **{name: 100 * sum(1 for one in took if one > most) / len(took) for name, most in (("above_417_pct", LONGEST), ("above_71_pct", 7.1))}}
+
+
+def _card_mark(what):
+    """(begin, end, worked) by the card's own clock, None where its words are no time that passed. It may have worked for less than from begin to end: a picture comes in two halves, and between them it waits for the thread."""
+    try:
+        spent, begin, end = map(int, what.split(" ")[1:4])
+    except ValueError:
+        return None
+    return (begin, end, spent) if 0 < spent <= end - begin + 2 else None
+
+
+def _still(trail, times):
+    """The longest time in ms in which it stayed where it was, and whether it ever went up and ever down."""
+    longest, since = 0, times[0]
+    for one, later, at in zip(trail, trail[1:], times[1:]):
+        longest = max(longest, at - since)
+        since = at if later != one else since
+    ways = {later > one for one, later in zip(trail, trail[1:]) if later != one}
+    return longest / 1e6, True in ways, False in ways
+
+
+def _unmoved(leg, draws, sent, cameras):
+    """Why this is no leg of its name, or None: the pictures of a thing that stands are the quickest of all. What counts is the hour that the map SHOWS: a hand or a clock that runs on over a map that stands moves nothing. A play goes on in time and never back; a drag of the time line goes both ways, a pan too, and a zoom comes nearer and leaves."""
+    if leg in ("pan", "zoom"):
+        if missing := sum(1 for at in sent if len(cameras.get(at, ())) != 1):
+            return f"{missing} of {len(draws)} pictures don't say from where they were drawn"
+        trail, what = [cameras[at][0][0 if leg == "pan" else 2] for at in sent], "the camera"
+    elif leg in ("play", "drag"):
+        trail, what = [one[3] for one in draws], "the shown hour"
+    else:
+        return f"nobody knows what moves in a leg named {leg!r}"
+    stood, up, down = _still(trail, [one[1] for one in draws])
+    if stood > STANDS:
+        return f"{what} stood still for {stood:.0f} ms"
+    if not up or down != (leg != "play"):
+        return f"{what} went {'up' if up else ''}{' and ' if up and down else ''}{'down' if down else ''} in a {leg}"
+    return None
+
+
+def _lacked(draws):
+    """The longest time in ms from the first picture in which something was missing, or that showed another hour than the asked one, to the first behind it that had everything."""
+    longest, since = 0, None
+    for at, until, asked, shown, lacks in draws:
+        is_whole = lacks == "-" and asked == shown
+        since = at if since is None and not is_whole else since
+        longest = max(longest, 0 if since is None else until - since)
+        since = None if is_whole else since
+    return longest / 1e6
+
+
+def real_rate_of(marks, begin, end, leg):
+    """How many pictures a second were really MADE between two times without the screen's beat: `thread`, from the end of one turn to the end of the next, and `card_done`, from the card's end of one picture to that of
+    the next by the card's own clock; `card_work` is what the card itself had of each. Both over the very same pictures: every turn that drew has one hand-over in it, and every hand-over one record of the card with
+    its number. Whatever is missing, double or strange is told in `unproved_reason`, and then there is no number at all: the pictures that lack their record are the slow ones.
+    How many of the pictures showed the asked hour (`exact`), and all of it (`whole`), counts too: a window without the beat doesn't wait for an hour that is being made. `leg`: what moves in it (`_unmoved`); `same` pictures
+    are those that show the hour and the place of the one before."""
+    first, last = round(begin * 1e9), round(end * 1e9)
+    draws, handed, cards, surfaces, cameras = [], [], {}, [], {}
+    for (at, until), (*_, what) in zip(marks.ns, marks):
+        if what.startswith("turn drew ") and first <= at <= last:
+            _, _, asked, shown, lacks = what.split(" ")[:5]
+            draws.append((at, until, int(asked), int(shown), lacks))
+        elif what == "hand-over":
+            handed.append((at, until))
+        elif what.startswith("card "):
+            cards.setdefault(at, []).append(_card_mark(what))
+        elif what.startswith("camera "):
+            cameras.setdefault(at, []).append(tuple(map(float, what.split(" ")[1:4])))
+        elif what.startswith("surface "):
+            surfaces.append((at, *what.split(" ")[1:3]))
+    draws.sort()
+    handed.sort()
+    surfaces.sort()
+    exact = [one for one in draws if one[2] == one[3] > 0]
+    out = {"pictures": len(draws), "exact": len(exact), "whole": sum(1 for one in exact if one[4] == "-"), "lacked_ms": _lacked(draws),
+           "proved": False, "unproved_reason": None, "surface": None, "thread": None, "card_done": None, "card_work": None}
+    if len(draws) < 2:
+        return {**out, "unproved_reason": f"{len(draws)} pictures"}
+    wrong, begins = [], [one[0] for one in handed]
+    inside = [[one for one in handed[bisect_left(begins, at):bisect_right(begins, until)] if one[1] <= until] for at, until, *_ in draws]
+    if missing := sum(1 for one in inside if not one):
+        wrong.append(f"{missing} of {len(draws)} pictures have no hand-over")
+    if double := sum(1 for one in inside if len(one) > 1):
+        wrong.append(f"{double} pictures have more than one hand-over")
+    sent = [one[0][0] for one in inside if one]
+    if len(set(sent)) < len(sent):
+        wrong.append("two pictures share one hand-over")
+    if missing := sum(1 for one in draws if one[3] <= 0):
+        wrong.append(f"{missing} of {len(draws)} pictures have no map")
+    known, span = set(sent), (draws[0][0], draws[-1][1])
+    if strange := sum(1 for at in begins if span[0] <= at <= span[1] and at not in known):
+        wrong.append(f"{strange} hand-overs belong to no picture")
+    if strange := sum(len(own) for at, own in cards.items() if span[0] <= at <= span[1] and at not in known):
+        wrong.append(f"{strange} records of the card have the number of no picture")
+    if missing := sum(1 for at in sent if at not in cards):
+        wrong.append(f"{missing} of {len(draws)} pictures have no record of the card")
+    if double := sum(1 for at in known if len(cards.get(at, ())) > 1):
+        wrong.append(f"{double} pictures have more than one record of the card")
+    if strange := sum(1 for at in known if None in cards.get(at, ())):
+        wrong.append(f"{strange} records of the card are no time that passed")
+    modes = [next((one for one in reversed(surfaces) if one[0] <= at), None) for at in ([draws[0][0]] if surfaces else [])] + [one for one in surfaces if span[0] < one[0] <= span[1]]
+    if not modes or modes[0] is None:
+        wrong.append("nothing says how the window took its pictures")
+    elif held := sorted({one[1] for one in modes if one[1] not in UNPACED_MODES}):
+        wrong.append(f"the window took its pictures by {' and '.join(held)}")
+    elif len({one[1:] for one in modes}) > 1:
+        wrong.append("the window was set up anew on the way: " + ", ".join(" ".join(one[1:]) for one in modes))
+    if not wrong:
+        card = [cards[at][0] for at in sent]
+        ends = [one[1] for one in draws]
+        rows = {"thread": [(later - one) / 1e6 for one, later in zip(ends, ends[1:])], "card_done": [(later[1] - one[1]) / 1e6 for one, later in zip(card, card[1:])], "card_work": [one[2] / 1e6 for one in card]}
+        silent = max(ends[0] - first, last - ends[-1]) / 1e6
+        if min(rows["card_done"]) <= 0 or any(later[0] <= one[0] for one, later in zip(card, card[1:])):
+            wrong.append("the card's clock goes back")
+        lags, half = [(one[1] - at) / 1e6 for one, at in zip(card, sent)], len(card) // 2
+        # The two clocks began at different times, but in both halves the quickest picture lies as far behind its hand-over, unless one clock runs faster. Where the card is the brake two more may wait for it by then.
+        apart = abs(min(lags[half:]) - min(lags[:half]))
+        if apart > 2 * sorted(rows["thread"])[len(rows["thread"]) // 2]:
+            wrong.append(f"the card's clock and the thread's go apart by {apart:.1f} ms")
+        if silent > max(rows["thread"]):
+            wrong.append(f"no picture for {silent:.1f} ms at an end of it, longer than between any two")
+        if why := _unmoved(leg, draws, sent, cameras):
+            wrong.append(why)
+        if not wrong:
+            seen = [(one[3], cameras.get(at)) for one, at in zip(draws, sent)]
+            return {**out, "proved": True, "same": sum(1 for one, later in zip(seen, seen[1:]) if one == later), "surface": " ".join(modes[0][1:]), **{name: rate_stats(row) for name, row in rows.items()}}
+    return {**out, "unproved_reason": "; ".join(wrong)}
+
+
+def _under(marks, begin, end):
+    """The work behind the start of the program that went on in this time, by name."""
+    return sorted({name for start, stop, _, _, what in marks for name in BEHIND_START if what.startswith(name) and start < end and stop > begin})
+
+
+def rate_told(rate):
+    """The words of a real rate, or why there is none."""
+    if not rate["proved"]:
+        return f"no measurement: {rate['unproved_reason']}"
+    sides = [f"{name} {own['mean_fps']:.0f} a second, slowest 1 % {own['low1_fps']:.0f}, longest {own['longest_ms']:.1f} ms, {own['above_417_pct']:.1f} % above {LONGEST}" for name, own in (("thread", rate["thread"]), ("card", rate["card_done"]))]
+    return "; ".join(sides) + f"; of {rate['pictures']} pictures {rate['exact']} at the exact hour, {rate['whole']} whole, {rate['same']} the same as the one before, something missing for up to {rate['lacked_ms']:.0f} ms; {rate['surface']}" + "".join(f"; beside it: {name}" for name in rate.get("under", ()))
 
 
 def made_by_clock(marks, begin, end):
@@ -760,6 +922,22 @@ def answer_of(marks, since, until, page, by):
     content = [stop for _, stop, _, made_for in pictures if made_for == "content"]
     out = {"rule": rule, "first": pictures[0][1] - since, "whole": pictures[lacking + 1][1] - since if lacking + 1 < len(pictures) else None, "content": content[-1] - since if content else None}
     return out if out["whole"] is not None else {**out, "no": f"{page} lacked {pictures[-1][2]} until the end"}
+
+
+def whole_in_play(marks, since, until):
+    """A page that was clicked while time plays: every picture shows another hour, so what counts is the first one in which the program lacks no widget of it. Its time behind the click, or None, and how many pictures lacked some before it.
+    The program names the page behind its first picture (`shows PAGE visit N`): those before are of the page that was left, whole as they are. None for both where it names none."""
+    drew, first = [], None
+    for start, stop, _, _, what in marks:
+        if since <= start <= until:
+            if what.startswith("turn drew "):
+                drew.append((stop, any(name.startswith("widget") for name in what.split(" ")[4].split(","))))
+            elif what.startswith("shows ") and first is None and drew:
+                first = len(drew) - 1
+    if first is None:
+        return None, None
+    whole_at = next((n for n, (_, lacks) in enumerate(drew) if n >= first and not lacks), None)
+    return (None, len(drew) - first) if whole_at is None else (drew[whole_at][0] - since, whole_at - first)
 
 
 def behind_click(pictures, since):
@@ -999,12 +1177,20 @@ def misses(script, rows):
         time_ = row["seconds"] if row["do"] == "close" else whole(row)
         if time_ is None or time_ > step["goal"]:
             out.append(f"{row['step']}: whole after {told(time_)}, goal {told(step['goal'])}")
+        if row.get("lacking"):
+            out.append(f"{row['step']}: {row['lacking']} pictures behind the click lacked a widget of the page")
         if row.get("patched"):
             out.append(f"{row['step']}: the first picture behind the click is not the page at rest: {row['patched']} pixels became others until {told(row['stood'])}")
         if row.get("filled") is not None and row["filled"] < limits["filled"]:
             out.append(f"{row['step']}: what moves behind the click fills {row['filled'] * 100:.0f} % of the screen's beats, goal {limits['filled'] * 100:.0f}")
-        if row["do"] == "free" and (row.get("made") or 0) < FREE:
-            out.append(f"{row['step']}: {row.get('made') or 0:.0f} pictures a second with nobody who holds the program, goal {FREE}")
+        if row["do"] == "free":
+            rate = row["real_rate"]
+            if not rate["proved"]:
+                out.append(f"{row['step']}: {rate_told(rate)}")
+                continue
+            out += [f"{row['step']}: a picture of the {name} took {rate[side]['longest_ms']:.1f} ms with nobody who holds it, goal {LONGEST}" for name, side in (("thread", "thread"), ("card", "card_done")) if rate[side]["longest_ms"] > LONGEST]
+            if rate["exact"] < rate["pictures"]:
+                out.append(f"{row['step']}: {rate['pictures'] - rate['exact']} of {rate['pictures']} pictures not at the asked hour")
         if row["do"] not in MOVES:
             continue
         if row["dropped"] > limits["dropped"]:
@@ -1089,8 +1275,7 @@ def cell(row):
         text = "the program names none" if not row["named"] else f"not done after {told(row['asked'])}" if row["word"] is None else f"done after {told(row['word'])}"
         return text + (f"; what it had begun before the first click ended at {told(ran[0])}: {ran[1][:60]}" if ran and ran[0] > (row["word"] or 0) else "")
     if row["do"] == "free":
-        seen = row.get("turns")
-        return f"{row.get('made') or 0:.0f} pictures a second with nobody who holds it" + (f"; a picture {seen['own'][0]:.1f} ms, 95 of 100 {seen['own'][1]:.1f}, at most {seen['own'][2]:.1f}" if seen else "")
+        return rate_told(row["real_rate"]) if "real_rate" in row else "flown"
     if (row.get("answer") or {}).get("no"):
         return f"no measurement: {row['answer']['no']}"
     moving = still_moving(row)
@@ -1118,6 +1303,8 @@ def cell(row):
         text += f"; {', '.join(row['moved'])} until {told(row['motion'])}"
     if row.get("filled") is not None:
         text += f" in {row['filled'] * 100:.0f} % of the beats"
+    if row.get("lacking") is not None:
+        text += f"; {row['lacking']} pictures behind the click lacked a widget"
     if row.get("page") is not None:
         text += f"; the page's first picture {told(row['page'])}" + (f", then others in {row['patched']} pixels until {told(row['stood'])}" if row["patched"] else ", and it is the page at rest")
     if row["do"] in MOVES:
@@ -1211,24 +1398,32 @@ def threads_of(environment, cores):
     return ({**kept, "BLOOD_THREADS": str(cores)}, cores) if cores else (kept, os.cpu_count())
 
 
+def is_of(step, unpaced):
+    """Whether a flight has this step: what is counted without the screen's beat is a flight of its own, and what the screen shows is told by its beats alone."""
+    return step["do"] in ("start", "background", "close") or (step["do"] == "free") == unpaced
+
+
 class Flight:
-    def __init__(self, exe, recording, stack, out, cores=0, memory=8, patience=PATIENCE, film=BEHIND):
+    def __init__(self, exe, recording, stack, out, cores=0, memory=8, patience=PATIENCE, film=BEHIND, unpaced=False, size=SIZE):
         import inputs
         import machine
         import screen
         import started
         self.machine, self.seen = machine, screen
         self.exe, self.recording, self.out, self.patience = Path(exe).resolve(), Path(recording).resolve(), out, patience
+        self.unpaced, self.size = unpaced, size
         self.data = out / "home" / "data"
         if not (self.data / inputs.APP_FOLDER).is_dir():
             inputs.profile(self.data, stack)
         environment, self.has_threads = threads_of(inputs.private(out / "home" / "private"), cores)
         self.environment = {**environment, "SDL_AUDIO_DRIVER": "dummy", "BATTLEPLAN_MARKS": "1"}
+        if unpaced:
+            self.environment["BATTLEPLAN_UNPACED"] = "1"
         started.MEMORY = memory << 30
         self.programs = started.Programs(memory_gib=memory)
         # As a user starts it: with a class of the job's own the program could not put the thread that draws first (`go_first` in app/start).
         self.programs.job.configure(affinity=(1 << cores) - 1 if cores else 0, priority=0, kill_on_close=True, memory=memory << 30, job_memory=memory << 30)
-        self.screen, self.kernel, self.rows, self.script = screen.Screen(round(SIZE[0] * SIDE)), self.programs.job.k, [], None
+        self.screen, self.kernel, self.rows, self.script = screen.Screen(round(self.size[0] * SIDE)), self.programs.job.k, [], None
         self.agent = self.window = self.hand = self.app = self.film = self.uncalm = None
         # When the program last named its work in the background, whether it did so in this step, since when nothing else is awaited beside it, and whether that ever lasted as long as a yes has to: ours names
         # it for a widget that waits, and alone only for some hundredths of a second while a page turns.
@@ -1247,7 +1442,7 @@ class Flight:
     def fly(self, script, only=(), at_once=False):
         self.script, self.at_once = script, at_once
         for step in ordered(script["steps"], at_once):
-            if only and step["do"] not in only and step["do"] not in ("start", "background", "close"):
+            if only and step["do"] not in only and step["do"] not in ("start", "background", "close") or not is_of(step, self.unpaced):
                 continue
             try:
                 if self.window:
@@ -1385,7 +1580,8 @@ class Flight:
         self.rows.append({"step": name or step["name"], "of": step["name"], "do": step["do"], "threads": self.has_threads, **row})
         (self.out / "rows.json").write_text(json.dumps(self.rows, indent=1), encoding="utf-8")
         print(f"{self.rows[-1]['step']}: {cell(self.rows[-1])}", flush=True)
-        self.keep_picture(self.rows[-1]["step"])
+        if step["do"] != "close":
+            self.keep_picture(self.rows[-1]["step"])
 
     def keep_picture(self, name):
         """What the window shows now, and the film of a step in which something always moves."""
@@ -1400,7 +1596,7 @@ class Flight:
         self.film = None
 
     def rest(self):
-        self.hand.move((SIZE[0] * REST[0], SIZE[1] * REST[1]))
+        self.hand.move((self.size[0] * REST[0], self.size[1] * REST[1]))
 
     def press_at(self, step, at, on_map, name=None, **row):
         before = self.there() if "expects" in step else None
@@ -1410,7 +1606,7 @@ class Flight:
             threading.Timer(0.06, self.rest).start()
         row.update(self.ready(since, on_map))
         if self.film:
-            mark, here = step.get("expects", {}).get("mark"), (at[0] / SIZE[0], at[1] / SIZE[1])
+            mark, here = step.get("expects", {}).get("mark"), (at[0] / self.size[0], at[1] / self.size[1])
             row["about"] = [round(here[side % 2] + part, 3) for side, part in enumerate(mark)] if mark else None
             row.update(of_click(self.film[2], *self.film[:2], row["about"]))
         if not on_map:
@@ -1419,12 +1615,12 @@ class Flight:
             now = self.there()
             row["opened"] = sorted(now[0] - before[0])[:12]
             film = with_before(before[1], [(one.at, one.blocks) for one in self.screen.pictures if one.blocks is not None and one.at > since], since)
-            why = unanswered(step["expects"], now[0] - before[0], film, (at[0] / SIZE[0], at[1] / SIZE[1]))
+            why = unanswered(step["expects"], now[0] - before[0], film, (at[0] / self.size[0], at[1] / self.size[1]))
             if why:
                 row["fault"] = why
         self.note(step, name, **row)
         if before and not step.get("stays"):
-            self.let_go(step, before, (at[0] / SIZE[0], at[1] / SIZE[1]))
+            self.let_go(step, before, (at[0] / self.size[0], at[1] / self.size[1]))
 
     def moving(self, step, act, ends=None, **row):
         """What the screen showed while `act` ran, and how long it took until everything stood behind it. `ends`: what to add to the row then."""
@@ -1458,14 +1654,14 @@ class Flight:
         self.begin()
         log = open(self.out / "program.log", "wb")
         began = self.began = time.perf_counter()
-        self.app = self.programs.start([str(self.exe), str(self.recording), "--data", str(self.data), "--size", f"{SIZE[0]}x{SIZE[1]}"], env=self.environment, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        self.app = self.programs.start([str(self.exe), str(self.recording), "--data", str(self.data), "--size", f"{self.size[0]}x{self.size[1]}"], env=self.environment, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         while not self.window:
             self.window = self.seen.window_of(self.app.pid)
             if self.app.poll() is not None or time.perf_counter() - began > 60:
                 raise Refused("no window came")
             time.sleep(0.002)
         shown = time.perf_counter()
-        self.corner = self.seen.free_corner(self.window, CORNER)
+        self.corner = (0, 0) if self.size[0] >= 2560 or self.size[1] >= 1440 else self.seen.free_corner(self.window, CORNER)
         self.seen.on_top(self.window, self.corner)
         self.screen.window, self.hand = self.seen.inside(self.window), self.seen.Hand(self.window)
         self.rest()
@@ -1490,10 +1686,26 @@ class Flight:
         step = self.placed(step)
         time.sleep(step.get("rests", 0))
         places = {node["name"]: node["at"] for node in self.nodes() if node["role"] == "button" and node["name"] in PAGES}
+        if missing := [page for page in PAGES if page not in places]:
+            raise Refused(f"no button for {', '.join(missing)}")
+        if step.get("speed"):
+            return self.pages_in_play(step, places)
         for page in PAGES:
-            if page not in places:
-                raise Refused(f"no button for {page}")
             self.press_at(step, places[page], False, f"{step['name']}: {page}", asked={"page": page, "by": "click"})
+
+    def pages_in_play(self, step, places):
+        """The same while time plays."""
+        self.agent.ask("app_playback", speed=step["speed"], noSettle=True)
+        self.agent.ask("app_playback", play=True, noSettle=True)
+        time.sleep(1)
+        try:
+            for page in PAGES:
+                self.begin(keeps=False)
+                since = self.hand.click(places[page])
+                time.sleep(BEHIND_TAB)
+                self.note(step, f"{step['name']}: {page}", plays=True, since=since, until=time.perf_counter(), word=None, picture=None)
+        finally:
+            self.agent.ask("app_playback", pause=True, noSettle=True)
 
     def press(self, step):
         self.press_at(step, self.place(step["node"]), step["on"] == "map")
@@ -1507,7 +1719,7 @@ class Flight:
 
     def drag(self, at, by, seconds, button="middle"):
         # As often as a common mouse tells of itself, and more often than any screen turns: a turn in which the hand stood still would count against the program.
-        count, began = max(1, int(seconds * 250)), time.perf_counter()
+        count, began = max(1, int(seconds * (1000 if self.unpaced else 250))), time.perf_counter()
         self.hand.take_hold(at, button)
         for step in range(1, count + 1):
             self.hand.move((at[0] + by[0] * step / count, at[1] + by[1] * step / count))
@@ -1594,21 +1806,25 @@ class Flight:
         self.moving(step, act, hours_a_second=a_second, times=played, drivers=levels, jumps=sent_back)
 
     def free(self, step):
-        """How many pictures a second the program can MAKE: without the wish to go with the screen nobody holds it, and what counts is its own marks, for the screen shows no more than its beats. A row for each thing that moves."""
-        self.agent.ask("app_settings", set={"map.vsync": "false"}, noSettle=True)
-        try:
-            for name, begin, act, end in self.unheld(step):
-                begin()
-                time.sleep(1)
-                self.begin(keeps=False)
-                began, until = time.perf_counter(), time.perf_counter() + step["seconds"]
-                while time.perf_counter() < until:
-                    act()
-                ended = time.perf_counter()
-                end()
-                self.note(step, f"{step['name']}: {name}", since=began, began=began, ended=ended, word=0.0, picture=0.0)
-        finally:
-            self.agent.ask("app_settings", set={"map.vsync": "true"}, noSettle=True)
+        """How many pictures a second the program really makes, in a flight without the screen's beat (`--unpaced`): the screen shows no more than its beats, so what counts are the marks. A row for each thing that moves."""
+        self.to_map()
+        self.wait_for_start()
+        for name, begin, act, end in self.unheld(step):
+            begin()
+            time.sleep(1)
+            self.begin(keeps=False)
+            began, until = time.perf_counter(), time.perf_counter() + step["seconds"]
+            while time.perf_counter() < until:
+                act()
+            ended = time.perf_counter()
+            end()
+            self.note(step, f"{step['name']}: {name}", since=began, began=began, ended=ended, word=0.0, picture=0.0)
+
+    def wait_for_start(self):
+        """What the program does behind its start takes processors from every picture for half a minute, and in a whole flight the play comes behind it. A program that still is at it then says so in its marks (`under`)."""
+        began, log = time.perf_counter(), self.out / "program.log"
+        while time.perf_counter() - began < CALM and not any(f" {name}" in log.read_text(encoding="utf-8", errors="replace") for name in BEHIND_START):
+            time.sleep(1)
 
     def unheld(self, step):
         nothing, at = lambda: None, self.middle()
@@ -1723,7 +1939,7 @@ class Flight:
             time.sleep(0.25)
             units = ((self.agent.ask("app_map", report=True).get("report") or {}).get("counters") or {}).get("units") or ()
         time.sleep(1)
-        self.press_at(step, (SIZE[0] * place["at"][0], SIZE[1] * place["at"][1]), True)
+        self.press_at(step, (self.size[0] * place["at"][0], self.size[1] * place["at"][1]), True)
 
     def row(self, step):
         self.hand.click(self.place(step["page"]))
@@ -1921,6 +2137,13 @@ def with_marks(rows, marks):
             clicked = min([one["since"] for one in rows if one["do"] not in ("start", "background") and "since" in one] or [float("inf")])
             row["under_way"] = under_way(marks, row["since"] + stood, clicked, row["since"]) if stood else None
             continue
+        if row.get("plays"):
+            row["word"], row["lacking"] = whole_in_play(marks, row["since"], row["until"])
+            row["picture"] = row["word"]
+            if row["lacking"] is None:
+                row["fault"] = "no mark says which page the pictures show"
+            row["waterfall"] = waterfall(marks, begin, row["until"])
+            continue
         row["waterfall"] = waterfall(marks, begin, end)
         if row.get("asked"):
             behind = min((one for one in times if one > row["since"]), default=float("inf"))
@@ -1945,8 +2168,8 @@ def with_marks(rows, marks):
             if row["do"] not in MOVES:
                 row["filled"] = filled(marks, row["since"], beat)
         if row["do"] == "free":
-            made = turns_of(marks, begin, row["ended"])
-            row["made"], row["turns"], row["parts"] = len(made) / (row["ended"] - begin), pictures_told(made, made_by_clock(marks, begin, row["ended"])), parts_told(parts_of(marks, begin, row["ended"]))
+            row["turns"], row["parts"] = pictures_told(turns_of(marks, begin, row["ended"]), made_by_clock(marks, begin, row["ended"])), parts_told(parts_of(marks, begin, row["ended"]))
+            row["real_rate"] = {**real_rate_of(marks, begin, row["ended"], row["step"].rpartition(": ")[2]), "under": _under(marks, begin, row["ended"])}
         if row["do"] in MOVES:
             row["turns"] = pictures_told(turns_of(marks, begin, row["ended"]), made_by_clock(marks, begin, row["ended"]))
             row["parts"] = parts_told(parts_of(marks, begin, row["ended"]))
@@ -2047,22 +2270,27 @@ def main(argv):
     parser.add_argument("--patience", type=int, default=PATIENCE)
     parser.add_argument("--film", type=float, default=BEHIND)
     parser.add_argument("--at-once", action="store_true")
+    parser.add_argument("--unpaced", action="store_true", help="without the screen's beat: how many pictures a second are really made, by the thread and by the card (the step `free` alone)")
+    parser.add_argument("--size", default=f"{SIZE[0]}x{SIZE[1]}", help="window size WxH")
     args = parser.parse_args(argv)
     if os.name != "nt":
         raise Refused("the journey is flown on Windows, where the user sits")
+    size = parse_size(args.size)
     import blood
     import inputs
     script, out = json.loads(SCRIPT.read_text(encoding="utf-8")), args.out.resolve()
     named, stack, only = recording_of(args.recording, script, out, inputs.home(), args.stack)
     folders = inputs.stacks()[stack]
     only = tuple(filter(None, args.only.split(","))) or only
+    if "free" in only and not args.unpaced:
+        raise Refused("`free` is a flight of its own: --unpaced")
     if args.home == "new":
         shutil.rmtree(out / "home", ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
     for old in (*out.glob("*.png"), *out.glob("*.npz"), *out.glob("beside/*.png")):
         old.unlink()
     with blood.ticket(["card" if args.shared else "timing"], f"journey {out.name}"):
-        given = (args.program, named, folders, out, args.cores, args.memory, args.patience, args.film)
+        given = (args.program, named, folders, out, args.cores, args.memory, args.patience, args.film, args.unpaced, size)
         if args.home == "warm" and not (out / "home").is_dir():
             with Flight(*given) as first:
                 first.fly(script, ("none",))

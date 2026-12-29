@@ -19,6 +19,12 @@ pub fn Wanted.join(mut wanted: Wanted, other: Wanted) {
     other.fonts.for_each { name => let _ = wanted.fonts.insert(name.clone()) }
     other.textures.for_each { path => let _ = wanted.textures.insert(path.clone()) }
 }
+/// The same, and whether anything of it is new.
+pub fn Wanted.adds(mut wanted: Wanted, other: Wanted) -> bool {
+    let before = wanted.sprites.len() + wanted.fonts.len() + wanted.textures.len()
+    wanted.join(other)
+    wanted.sprites.len() + wanted.fonts.len() + wanted.textures.len() > before
+}
 pub fn Wanted.nothing() -> Wanted { Wanted { sprites: std.BTreeSet.new(), fonts: std.BTreeSet.new(), textures: std.BTreeSet.new() } }
 
 /// What art is read from. `layers` show the visual mods, `registry` is theirs, and `recorded` is that of the recording's own files where a

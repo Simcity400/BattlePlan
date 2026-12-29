@@ -103,15 +103,21 @@ test "a page waits for the orders of its own history alone, and nothing else on 
         defer film.close()
         assert film.orders_due([.CampaignClock]) == [first] && opened.orders_due([.CampaignClock]) == [other]
         let (missing, never) = (opened.missing(), record.write.Stop.new())
-        let ready: Vec<(bool, bool)> = []
+        // Hold the orders back explicitly. The maker can schedule them before the page sweeps.
+        let orders = std.mem.replace(mut missing.orders, [])
+        assert orders == [other]
         loop {
             let piece = make(opened.recording, mut missing, never)?
             let .Some(own) = move piece else { break }
             assert opened.take(move own)
-            ready.push((opened.readiness(.ProductionLines) == .Ready, opened.readiness(.CampaignClock) == .Ready))
+            assert opened.readiness(.CampaignClock) == .Making
         }
-        // The other dataset is there before the orders are.
-        assert ready.contains((true, false)) && ready[ready.len() - 1] == (true, true) && !ready.contains((false, true))
+        assert opened.readiness(.ProductionLines) == .Ready
+        missing.orders = orders
+        let piece = make(opened.recording, mut missing, never)?
+        let .Some(own) = move piece else { assert false; return }
+        assert opened.take(move own)
+        assert opened.readiness(.ProductionLines) == .Ready && opened.readiness(.CampaignClock) == .Ready
         assert opened.has_orders(1 - main, false) && !opened.has_orders(main, false) && opened.progress() == .Settled
         opened.show_line(main)
         assert opened.readiness(.CampaignClock) == .Making && opened.readiness(.ProductionLines) == .Ready && opened.missing().left() == 1
@@ -216,7 +222,6 @@ priv fn reading_text(reading: facts.kit.Reading, reasons: [str]) -> str {
     match reading {
         .Absent => "absent"
         .Value(u) => "val:$u"
-        .AtLeast { units, why } => "atleast:$units:${reasons[why.to_u64()]}"
         .Missing(why) => "missing:${reasons[why.to_u64()]}"
     }
 }

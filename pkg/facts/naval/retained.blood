@@ -1,0 +1,93 @@
+/// Losses that were already in the game's lists at attachment are dated by the game.
+/// The hour at which we first saw an entry decides when it becomes visible on this branch.
+namespace facts.naval
+
+@derive(Copy)
+struct Sinking { seen: i32, sunk: i32, token: u32, in_month: i64 }
+
+/// The two countries can become known at different hours, even in different runs.
+@derive(Copy)
+struct Attribution { hour: i32, nth: u32, part: u32 }
+
+struct ShipHistory {
+    seen: Map<Vec<u8>, Vec<Attribution>>
+    by_holder: Map<LossKey, Vec<Sinking>>
+    changes: Vec<i32>
+}
+fn ShipHistory.new() -> ShipHistory { ShipHistory { seen: Map.new(), by_holder: Map.new(), changes: [] } }
+
+/// Cut at the actual hour handed on. A later sinking on the abandoned branch is still new.
+fn ShipHistory.through(history: ShipHistory, hour: i32) -> ShipHistory {
+    let kept = ShipHistory.new()
+    history.seen.for_each { key, times =>
+        let n = times.view_of().partition_point({ at => at.hour <= hour })
+        if n > 0 { kept.seen.insert(key.clone(), times.slice(0, n)) }
+    }
+    history.by_holder.for_each { key, entries =>
+        let n = entries.view_of().partition_point({ entry => entry.seen <= hour })
+        if n > 0 { kept.by_holder.insert(key, entries.slice(0, n)) }
+    }
+    kept.changes = history.changes.slice(0, history.changes.view_of().partition_point({ at => at <= hour }))
+    kept
+}
+
+pub fn LossesEntry.with_ships(move entry: LossesEntry, found: Option<view NavalSinkings>) -> LossesEntry {
+    if found is .Some(ships) { entry.ships.read(ships) }
+    entry
+}
+
+priv fn ShipHistory.read(mut history: ShipHistory, found: NavalSinkings) {
+    let keys: Vec<Vec<u8>> = [entry_bytes(entry) for entry in found.ships]
+    for at in 0..found.readings.len() {
+        let hour = found.readings[at].hour
+        let (first, end) = found.span(at)
+        for place in first..end {
+            let copy = found.copies[place]
+            let ship = copy.ship.to_u64()
+            if is_refused(found.ships[ship], hour) { continue }
+            let loss = Sinking { seen: hour, sunk: found.ships[ship].sink_hour, token: found.ships[ship].class_token, in_month: 0 }
+            if copy.victim is .Some(own) { history.note(keys[ship], copy.nth, found.places[own.to_u64()], .Lost, loss) }
+            if copy.killer is .Some(own) && found.ships[ship].cause_record == 0 && found.ships[ship].assisted_kill == 0 {
+                history.note(keys[ship], copy.nth, found.places[own.to_u64()], .SunkBy, loss)
+            }
+        }
+    }
+}
+priv fn ShipHistory.note(mut history: ShipHistory, ship: Vec<u8>, nth: u32, place: SunkPlace, side: LossSide, loss: Sinking) {
+    let part = part_of(side, SHIPS)
+    if history.seen.get_view(ship) is .Some(known) && known.any({ at => at.nth == nth && at.part == part }) { return }
+    history.seen.push_entry(ship.clone(), Attribution { hour: loss.seen, nth, part })
+    if history.changes.is_empty() || history.changes[history.changes.len() - 1] != loss.seen { history.changes.push(loss.seen) }
+    if place.ids.is_empty() { history.add_ship(LossKey { holder: holder_of(place.slot, NO_COUNTRY), part }, loss) }
+    for id in place.ids { history.add_ship(LossKey { holder: holder_of(place.slot, id), part }, loss) }
+}
+priv fn ShipHistory.add_ship(mut history: ShipHistory, key: LossKey, loss: Sinking) {
+    let start = game.model.naval_losses.month_start(loss.seen)
+    let count: i64 = if loss.sunk >= start { 1 } else { 0 }
+    if history.by_holder.get_view(key) is .Some(entries) {
+        let last = entries[entries.len() - 1]
+        if last.seen >= start { count += last.in_month }
+    }
+    history.by_holder.push_entry(key, Sinking { in_month: count, ..loss })
+}
+fn ShipHistory.count(history: ShipHistory, key: LossKey, hour: i32, period: Period) -> Option<i64> {
+    let .Some(entries) = history.by_holder.get_view(key) else { return .None }
+    let n = entries.view_of().partition_point({ entry => entry.seen <= hour })
+    if n == 0 { return .None }
+    if period == .Running { return .Some(n.to_i64()) }
+    let last = entries[n - 1]
+    .Some(if last.seen >= game.model.naval_losses.month_start(hour) { last.in_month } else { 0 })
+}
+fn ShipHistory.classes(history: ShipHistory, side: LossSide, period: Period, hour: i32) -> Vec<ClassCount> {
+    let counted: Vec<ClassCount> = []
+    let start = if period == .Month { game.model.naval_losses.month_start(hour) } else { std.i32.MIN }
+    history.by_holder.for_each { key, entries =>
+        if key.part == part_of(side, SHIPS) {
+            for loss in entries {
+                if loss.seen > hour { break }
+                if loss.sunk >= start { counted.push(ClassCount { holder: key.holder, token: loss.token, count: 1 }) }
+            }
+        }
+    }
+    summed(counted)
+}

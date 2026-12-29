@@ -75,6 +75,39 @@ priv fn only_raid(made: Made) -> RaidInstanceRow {
     rows.instances[0].clone()
 }
 
+test "the same raid keeps its selected risk and launch controls" {
+    let made = raid_game()
+    let initial = only_raid(made)
+    assert initial.risk == .Some(0) && initial.auto_launch == .Some(0) && initial.launch_threshold == .Some(0)
+    made.i32(RAID + RaidInstance.RISK.offset, 2)
+    made.u8(RAID + RaidInstance.AUTO_LAUNCH.offset, 1)
+    made.i32(RAID + RaidInstance.LAUNCH_THRESHOLD.offset, 3)
+    let changed = only_raid(made)
+    assert changed.risk == .Some(2) && changed.auto_launch == .Some(1) && changed.launch_threshold == .Some(3)
+    assert changed.id == initial.id && changed.phase == initial.phase
+}
+
+test "an unreadable launch flag leaves the raid and its target on the war day" {
+    let made = raid_game()
+    let before = only_raid(made)
+    for flag in [2u8, 238] {
+        made.u8(RAID + RaidInstance.AUTO_LAUNCH.offset, flag)
+        let after = only_raid(made)
+        assert after.id == before.id && after.target.province == before.target.province
+        assert after.auto_launch.is_none()
+        assert after.risk == before.risk && after.launch_threshold == before.launch_threshold
+    }
+    made.u8(RAID + RaidInstance.AUTO_LAUNCH.offset, 1)
+    made.i32(RAID + RaidInstance.RISK.offset, -1)
+    made.i32(RAID + RaidInstance.LAUNCH_THRESHOLD.offset, 4)
+    let no_risk = only_raid(made)
+    assert no_risk.risk.is_none() && no_risk.auto_launch == .Some(1) && no_risk.launch_threshold == .Some(4)
+    made.i32(RAID + RaidInstance.RISK.offset, 1)
+    made.i32(RAID + RaidInstance.LAUNCH_THRESHOLD.offset, 5)
+    let no_threshold = only_raid(made)
+    assert no_threshold.launch_threshold.is_none() && no_threshold.risk == .Some(1) && no_threshold.auto_launch == .Some(1)
+}
+
 test "one unreadable parent ends the raid array" {
     let made = raid_game()
     made.list(RAID_SYSTEM + engine.parts.RaidSystem.COUNTRY_STATUSES.offset, 0x90_0000, 0x7fff_ffff)

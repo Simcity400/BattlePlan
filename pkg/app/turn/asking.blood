@@ -3,7 +3,7 @@
 namespace app.turn
 
 /// What is read of a campaign in a turn. `line`: the place of its history among `Campaign.lines`. `offset`, `name`: of one that widgets of the page compare the shown one with.
-priv struct Asking { line: u64, offset: Option<i32> = .Some(0), name: Option<str> = .None, has_page: bool, other: Option<settings.campaigns.Role> = .None, has_windows: bool = true }
+struct Asking { line: u64, offset: Option<i32> = .Some(0), name: Option<str> = .None, has_page: bool, other: Option<settings.campaigns.Role> = .None }
 
 /// All questions of the turn. An hour within what all answers hold for costs one comparison for each campaign and each window.
 fn App.read_all(mut a: App) needs { Drawing } {
@@ -61,7 +61,6 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
     let follow: dash.countries.Follow = .Player
     if a.state.followed(role).selection() is .Some(pick) { follow = .Country(pick.to_owned()) }
     if a.own.held[at].follow != follow { a.own.held[at].follow = follow }
-    let is_named = a.is_named(at)
     let lanes = (!a.own.held[at].reached.is_empty(), a.own.held[at].draws_beside())
     let has_hand = asking.has_page && asking.offset is .Some(_) && a.has_hand(at) && !moment.is_exact
     if a.own.held[at].is_away() {
@@ -81,14 +80,20 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
         is_rewritten = read_held(a.own.held[at], mut a.page, mut a.own.windows, track, given, Asking { line: asking.line, has_page: asking.has_page && !is_beside, other: asking.other }, moment, shows_hidden)
     } }
     if is_rewritten { return a.is_rewritten(at) }
-    // Behind the answers: what is let go of here has been read for the last time.
-    if asking.has_page && asking.offset is .Some(by) && a.own.held[at].campaign.look_at(asking.line, moment.hour().saturating_add(by)) { a.own.held[at].make_missing() }
+    // Behind the answers: what is let go of here has been read for the last time. Only while time plays are the hours in front of it held as columns, a page that stands reads its own hour and no other.
+    if asking.has_page && asking.offset is .Some(by) {
+        let is_far = a.own.held[at].campaign.look_at(asking.line, moment.hour().saturating_add(by))
+        if a.own.held[at].campaign.hold_playback(moment.is_playing) || is_far { a.own.held[at].make_missing() }
+    }
     if asking.has_page {
         let more = a.page.unannounced(role, a.own.held[at].campaign)
         if !more.is_empty() { a.want_more(at, more) }
-        let parts = a.page.parts_asked(role)
-        let has_news = a.own.held[at].campaign.want_newest(a.page.newest_asked(role))
-        if a.own.held[at].campaign.want_parts(parts) || has_news { a.own.held[at].make_missing() }
+        // A page that has asked nothing yet doesn't ask for everybody: whoever makes its findings waits for this word, and would go through the whole campaign for all countries in front of the one that is shown.
+        if a.page.has_asked(role) {
+            let parts = a.page.parts_asked(role)
+            let has_news = a.own.held[at].campaign.want_newest(a.page.newest_asked(role))
+            if a.own.held[at].campaign.want_parts(parts) || has_news { a.own.held[at].make_missing() }
+        }
         a.page.want_feed_counts(role, a.wants_feed_counts(role))
     }
     // Windows over the map take everybody's rows: nobody is still to say whose.
@@ -98,18 +103,9 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
         if move a.page.lines_job(role, a.own.held[at].campaign, ticket) is .Some(job) {
             a.own.held[at].next_lines += 1
             a.own.held[at].draw_lines(ticket, move job)
-        } else if !a.lacks_something() {
-            // As with the names below: once nothing is missing any more no other turn may come.
-            if move a.page.lines_ahead(role, a.own.held[at].campaign, ticket) is .Some(more) {
-                a.own.held[at].next_lines += 1
-                a.own.held[at].draw_lines(ticket, move more)
-            }
         }
     }
-    if asking.has_page && lanes.0 {
-        // Behind the answers of this turn: once nothing is missing any more no other turn may come.
-        a.ask_search(at, !a.lacks_something() && is_named)
-    }
+    if asking.has_page && lanes.0 { a.ask_search(at) }
     if is_beside && !a.own.held[at].is_away() {
         // An open menu asks the campaign as well, and it is here only until the next line but one.
         a.follow_lists()
@@ -122,54 +118,12 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
         }
     }
 }
-/// The same for a page that nobody sees yet, on which the page stands now (`dash.page.Page.stand_on`): what is to be worked out goes to whoever makes pictures beside the frames, as for the shown one, and nothing is asked of the
-/// campaign that would make it leave the shown page waiting. Only where the campaign is here (`Held.is_away`).
-fn App.read_unseen(mut a: App, at: u64, line: u64, moment: dash.page.Moment) needs { Drawing } {
-    // Whose groups the shown page has answered stays with that one.
-    let groups = a.own.held[at].known_groups.clone()
-    a.answer_groups(at, moment.hour())
-    a.think_or_read(at, Asking { line, has_page: true, has_windows: false }, moment)
-    a.own.held[at].known_groups = groups
-}
-priv fn App.think_or_read(mut a: App, at: u64, asking: Asking, moment: dash.page.Moment) needs { Drawing } {
-    let role = a.own.held[at].role
-    let has_hand = a.has_hand(at)
-    let .Some(shown) = a.state.campaigns().shown_in(role) else { return }
-    let lanes = (!a.own.held[at].reached.is_empty(), a.own.held[at].draws_beside())
-    let track = track_of(a.state, a.kinds, a.own.held[at], asking, shown, lanes)
-    if a.page.lacks_thought(track, a.own.held[at].campaign, moment) {
-        if !has_hand { return }
-        let ticket = a.own.held[at].next_play
-        if move a.page.think(track, a.own.held[at].campaign, moment, ticket) is .Some(job) {
-            a.own.held[at].next_play += 1
-            a.send_play(at, move job, ticket)
-        }
-        return
-    }
-    let given = details_given(a.state, a.ui.bars, a.shell, a.clock, a.head)
-    let (shows_hidden, is_rewritten) = (a.state.settings().value().show_hidden, false)
-    if !a.own.held[at].telling.is_empty() { a.own.held[at].telling[0].stand_at(moment.hour()) }
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { is_rewritten = read_held(a.own.held[at], mut a.page, mut a.own.windows, track, given, asking, moment, shows_hidden) } }
-    if is_rewritten { return a.is_rewritten(at) }
-    let ticket = a.own.held[at].next_lines
-    if move a.page.lines_job(role, a.own.held[at].campaign, ticket) is .Some(job) {
-        a.own.held[at].next_lines += 1
-        a.own.held[at].draw_lines(ticket, move job)
-    }
-    a.ask_search(at, false)
-}
-priv fn App.ask_search(mut a: App, at: u64, may_go_ahead: bool) needs { Drawing } {
+priv fn App.ask_search(mut a: App, at: u64) needs { Drawing } {
     let ticket = a.own.held[at].next_search
-    if move a.page.search_job(a.own.held[at].role, a.own.held[at].campaign, ticket, may_go_ahead) is .Some((job, searcher)) {
+    if move a.page.search_job(a.own.held[at].role, a.own.held[at].campaign, ticket) is .Some((job, searcher)) {
         a.own.held[at].next_search += 1
         a.send_search(at, ticket, move job, move searcher)
     }
-}
-/// The next names ahead behind the last ones, for which no turn comes.
-fn App.name_ahead(mut a: App, role: settings.campaigns.Role) needs { Drawing } {
-    let .Some(at) = a.place_of(role) else { return }
-    if a.clock.is_due || !a.is_page_shown() || a.own.held[at].reached.is_empty() || a.own.held[at].is_away() || !a.is_named(at) || a.lacks_something() { return }
-    a.ask_search(at, true)
 }
 /// A page of a log goes to whoever looks for it: the keeper of the campaign's names, or somebody else while there are none.
 fn App.send_search(mut a: App, at: u64, ticket: u64, move job: campaign.open.SearchJob, move searcher: campaign.open.Searcher) needs { Drawing } {
@@ -180,7 +134,7 @@ fn App.send_search(mut a: App, at: u64, ticket: u64, move job: campaign.open.Sea
     }
 }
 /// What the page is told of a campaign. `lanes`: whether somebody looks for its pages of logs, and whether somebody draws its charts.
-priv fn track_of(state: settings.app.App, kinds: dash.kinds.Kinds, held: Held, asking: Asking, shown: settings.campaigns.Shown, lanes: (bool, bool)) -> dash.page.Track from { state, kinds, held, asking, shown } {
+fn track_of(state: settings.app.App, kinds: dash.kinds.Kinds, held: Held, asking: Asking, shown: settings.campaigns.Shown, lanes: (bool, bool)) -> dash.page.Track from { state, kinds, held, asking, shown } {
     dash.page.Track {
         kinds, catalogue: state.pages().catalogue(), role: held.role, era: held.era, line: asking.line, branch: shown.branch.id, extent: shown.branch.extent, offset: asking.offset, name: asking.name.clone()
         follow: held.follow, player: shown.branch.player_slot, is_choosing: state.is_choosing_header(held.role), countries: first(held.listed), groups: held.known_groups
@@ -208,12 +162,12 @@ priv fn read_named(own: campaign.open.Campaign, mut page: dash.page.Page, mut wi
 } {
     let is_rewritten = false
     if asking.has_page { if page.read(track, own, moment) is .Rewritten { is_rewritten = true } }
-    if asking.has_windows && windows.read(given, own, asking.line, asking.other) { is_rewritten = true }
+    if windows.read(given, own, asking.line, asking.other) { is_rewritten = true }
     is_rewritten
 }
 
 /// Who belongs to the groups of countries that the page shows. Asked again when the hour leaves what the answers hold for.
-priv fn App.answer_groups(mut a: App, at: u64, hour: i32) {
+fn App.answer_groups(mut a: App, at: u64, hour: i32) {
     let role = a.own.held[at].role
     let .Some(shown) = a.state.campaigns().shown_in(role) else { return }
     let wanted = a.page.wanted_groups(a.state.pages().catalogue(), role, hour, shown.branch.extent)

@@ -129,14 +129,13 @@ fn summed(parts: [views.shared.TreePart]) -> value.Value<value.number.Fixed> {
     let figures: Vec<value.Value<value.number.Fixed>> = [own.part.figure.clone() for own in parts]
     views.shared.sum_or(figures, NOT_ADDED)
 }
-/// The whole is what its parts come to. Where the recording could not tell it, what was found of it is a lower bound.
+/// Add up the recorded parts.
 fn whole_of(parts: [views.shared.TreePart], source: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
     let recorded = summed(parts)
     let .Absent { gap, reason } = source else { return recorded }
     if gap != .NotRecorded { return source.clone() }
     match recorded {
-        .Known(x) => if x.is_zero() { source.clone() } else { bounded(x, reason, .AtLeast) }
-        .Part { .. } => recorded.clone()
+        .Known(x) => if x.is_zero() { source.clone() } else { .Known(x) }
         _ => source.clone()
     }
 }

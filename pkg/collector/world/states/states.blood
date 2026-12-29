@@ -62,7 +62,7 @@ pub fn States.new(maps: collector.core.ScriptedMaps) -> States {
 }
 
 /// Its kept pictures, for `each_picture` of the folder above.
-pub fn States.each_picture(mut states: States, visit: (mut collector.raw.Picture) -> ()) { visit(mut states.census.picture); visit(mut states.census.panel.picture) }
+pub fn States.each_picture(mut states: States, visit: (mut collector.raw.Picture) -> ()) { visit(mut states.census.picture); states.census.panel.each_picture(visit) }
 
 /// Behind the closed gate. False when there was no memory for the jobs: give up the capture then.
 ///

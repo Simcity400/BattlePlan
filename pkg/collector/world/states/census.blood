@@ -49,8 +49,7 @@ fn Census.forget(mut census: Census) {
     let (picture, number) = (std.mem.replace(mut census.picture, collector.raw.Picture.new("States")), census.number)
     picture.forget()
     let panel = std.mem.replace(mut census.panel, Panel.new())
-    panel.picture.forget()
-    panel.rows.clear()
+    panel.forget()
     census = Census { number, ..Census.new() }
     census.picture = move picture
     census.panel = move panel
@@ -137,7 +136,7 @@ fn Census.read(mut census: Census, at: collector.projection.At, maps: collector.
         census.keep_pieces(at.game)
     }
     if census.went is .Rows(_) && census.roots is .Some(roots) {
-        if census.panel.read(at.game, roots.plans, census.sources, is_carried) { census.number += 1 }
+        if census.panel.read(at.game, roots.plans, census.sources) { census.number += 1 }
     } else { census.panel.rows.clear() }
     census.game = at.game
     census.look = at.look

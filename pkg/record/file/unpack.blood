@@ -72,7 +72,7 @@ pub fn Unpacker.unpack(mut u: Unpacker, codec: Codec, stored: [u8], raw: u32) ->
 priv fn Unpacker.unpack_into(mut u: Unpacker, codec: Codec, stored: [u8], raw: u32, mut room: Vec<u8>) needs { codec.zstd.Library } fails { Refused } {
     check_claim(codec, stored.len(), raw)?
     if codec == .Packed { check_length(stored.len(), raw)? }
-    make_room(mut room, raw)
+    make_room(mut room, raw)?
     let target = room.slice_mut(0, raw.to_u64())
     let length = match codec {
         .Packed => target.copy_from(stored)
@@ -83,10 +83,11 @@ priv fn Unpacker.unpack_into(mut u: Unpacker, codec: Codec, stored: [u8], raw: u
     check_length(length, raw)?
 }
 
-priv fn make_room(mut room: Vec<u8>, raw: u32) {
+priv fn make_room(mut room: Vec<u8>, raw: u32) fails { Refused } {
     if room.len() < raw.to_u64() {
         room = []   // so that the short one is not held beside the new one
-        room = Vec.zeroed_u8(raw.to_u64())
+        let .Some(bytes) = Vec.try_zeroed_u8(raw.to_u64()) else { fail .NoMemory }
+        room = move bytes
     }
 }
 
@@ -108,7 +109,7 @@ pub fn Unpacker.unpack_on(mut u: Unpacker, base: [u8], stored: [u8], raw: u32) -
 
 priv fn unpack_frame_on(mut zstd: codec.zstd.Unpacker, base: [u8], frame: [u8], raw: u32, mut room: Vec<u8>) needs { codec.zstd.Library } fails { Refused } {
     check_claim(.ZstdOn, frame.len(), raw)?
-    make_room(mut room, raw)
+    make_room(mut room, raw)?
     let target = room.slice_mut(0, raw.to_u64())
     let length = zstd.unpack_on(base, frame, mut target) catch { codec.zstd.Refused { why } => fail undecompressed(why) }
     check_length(length, raw)?

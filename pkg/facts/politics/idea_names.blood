@@ -50,30 +50,37 @@ priv fn IdeaNamesEntry.held(entry: IdeaNamesEntry, hour: i32) -> record.hour.Hel
     record.hour.Held { from: if after > 0 { entry.steps[after - 1].hour } else { std.i32.MIN }, until: if after < entry.steps.len() { entry.steps[after].hour } else { std.i32.MAX } }
 }
 
+@derive(Copy)
+priv enum CachedPlain { Fixed(u64), ByTag(u64), Dynamic }
 /// Goes once through the events of a run. `now`: by row, the look that its country has, nothing when it does not hold the idea. `by_idea`:
 /// the rows of an idea that countries hold. `words`: the word that has a number; a second one makes both nameless. `looks`: those that were
 /// compared already, by their places in `compared`.
 priv struct Naming {
     rows: Vec<NamedIdea>, places: Map<NamedIdea, u64>, start: Vec<Option<NamedAs>>, says: Vec<Option<NamedAs>>, steps: Vec<NameStep>, now: Vec<Option<u32>>
-    by_idea: Map<u32, Vec<u64>>, words: Map<u32, str>, shared: Vec<u32>, compared: Vec<IdeaLook>, looks: Map<(u32, u32), u64>
+    by_idea_at: Map<u32, u64>, by_idea: Vec<Vec<u64>>, words: Map<u32, Vec<u8>>, shared: Set<u32>, compared: Vec<IdeaLook>, looks: Map<(u32, u32), u64>
+    plain_base: Map<Vec<u8>, CachedPlain>, by_tag_bases: Vec<(IdeaLook, str, str)>, tagged_looks: Map<(u64, Option<Vec<u8>>), u64>
 }
 priv fn entry_of_names(rows: [NamedIdea], start: [Option<NamedAs>], run: u32, from: i32, found: [facts.all.Found]) -> IdeaNamesEntry needs { facts.kit.Content } {
-    let naming = Naming { rows: [], places: Map.new(), start: [], says: [], steps: [], now: [], by_idea: Map.new(), words: Map.new(), shared: [], compared: [], looks: Map.new() }
+    let naming = Naming {
+        rows: [], places: Map.new(), start: [], says: [], steps: [], now: [], by_idea_at: Map.new(), by_idea: [], words: Map.new(), shared: Set.new()
+        compared: [], looks: Map.new(), plain_base: Map.new(), by_tag_bases: [], tagged_looks: Map.new()
+    }
     for at in 0..rows.len() {
         let place = naming.place_of(rows[at])
         naming.start[place] = start[at]
         naming.says[place] = start[at]
         let .Some(says) = start[at] else { continue }
-        if rows[at].tag.is_empty() && namings_of(found, says.run) is .Some(own) { naming.words.insert(rows[at].idea, own.text(own.looks[says.look.to_u64()].token)) }
-        if says.is_shared && !naming.shared.contains(rows[at].idea) { naming.shared.push(rows[at].idea) }
+        if rows[at].tag.is_empty() && namings_of(found, says.run) is .Some(own) { naming.words.insert(rows[at].idea, own.texts[own.looks[says.look.to_u64()].token.to_u64()].clone()) }
+        if says.is_shared { let _ = naming.shared.insert(rows[at].idea) }
     }
     let .Some(own) = namings_of(found, run) else { return naming.finish() }
+    let tag_texts: Vec<Option<str>> = Vec.filled(own.texts.len(), .None)
     // Whoever holds an idea is compared with the row that stands for all when that has changed, and when all of the hour is known.
     let changed: Vec<u32> = []
     for at in 0..own.events.len() {
         let event = own.events[at]
         let hour = std.num.max(event.hour, from)
-        naming.take(own, event, run, hour, found)
+        naming.take(own, mut tag_texts, event, run, hour, found)
         if event.tag is .None { changed.push(event.idea) }
         if at + 1 < own.events.len() && own.events[at + 1].hour == event.hour { continue }
         for idea in changed { naming.compare_holders(idea, run, hour, found) }
@@ -91,29 +98,48 @@ priv fn Naming.place_of(mut naming: Naming, row: NamedIdea) -> u64 {
     naming.now.push(.None)
     place
 }
-priv fn Naming.take(mut naming: Naming, own: IdeaNamings, event: NameEvent, run: u32, hour: i32, found: [facts.all.Found]) needs { facts.kit.Content } {
-    let place = naming.place_of(NamedIdea { tag: own.text_of(event.tag) ?? "", idea: event.idea, character: event.character })
-    let holding = naming.by_idea.remove(event.idea) ?? []
+priv fn tag_of_text(own: IdeaNamings, mut cache: Vec<Option<str>>, place: Option<u32>) -> str {
+    let .Some(at) = place else { return "" }
+    let idx = at.to_u64()
+    if cache[idx] is .Some(text) { return text.clone() }
+    let text = std.text.from_utf8_lossy(own.texts[idx])
+    cache[idx] = .Some(text.clone())
+    text
+}
+priv fn Naming.idea_slot(mut naming: Naming, idea: u32) -> u64 {
+    if naming.by_idea_at.get_cloned(idea) is .Some(at) { return at }
+    let at = naming.by_idea.len()
+    naming.by_idea.push([])
+    naming.by_idea_at.insert(idea, at)
+    at
+}
+priv fn drop_place(mut list: Vec<u64>, place: u64) { list.retain { held => held != place } }
+priv fn Naming.take(mut naming: Naming, own: IdeaNamings, mut tag_texts: Vec<Option<str>>, event: NameEvent, run: u32, hour: i32, found: [facts.all.Found]) needs { facts.kit.Content } {
+    let place = naming.place_of(NamedIdea { tag: tag_of_text(own, mut tag_texts, event.tag), idea: event.idea, character: event.character })
     if event.look == NO_LOOK {
         naming.now[place] = .None
-        holding.retain { held => held != place }
-        naming.by_idea.insert(event.idea, holding)
+        if naming.by_idea_at.get_cloned(event.idea) is .Some(at) { drop_place(mut naming.by_idea[at], place) }
         return
     }
-    naming.meet_word(event.idea, own.text(own.looks[event.look.to_u64()].token))
+    naming.meet_word(event.idea, own.texts[own.looks[event.look.to_u64()].token.to_u64()].view_of())
     if event.tag is .Some(_) {
         naming.now[place] = .Some(event.look)
-        if !holding.contains(place) { holding.push(place) }
+        let at = naming.idea_slot(event.idea)
+        if !naming.by_idea[at].contains(place) { naming.by_idea[at].push(place) }
         naming.compare(place, event.look, run, hour, found)
     } else { naming.say(place, event.look, run, hour, found) }
-    naming.by_idea.insert(event.idea, holding)
 }
 priv fn Naming.compare_holders(mut naming: Naming, idea: u32, run: u32, hour: i32, found: [facts.all.Found]) needs { facts.kit.Content } {
-    for held in naming.by_idea.get_cloned(idea) ?? [] { if naming.now[held] is .Some(look) { naming.compare(held, look, run, hour, found) } }
+    let .Some(at) = naming.by_idea_at.get_cloned(idea) else { return }
+    let holders = naming.by_idea[at].clone()
+    for held in holders { if naming.now[held] is .Some(look) { naming.compare(held, look, run, hour, found) } }
 }
-priv fn Naming.meet_word(mut naming: Naming, idea: u32, word: str) {
-    let held = naming.words.get_cloned(idea) ?? ""
-    if held.is_empty() { naming.words.insert(idea, word.clone()) } else if held != word && !naming.shared.contains(idea) { naming.shared.push(idea) }
+priv fn Naming.meet_word(mut naming: Naming, idea: u32, word: [u8]) {
+    if naming.words.get_view(idea) is .Some(held) {
+        if held.view_of() != word { let _ = naming.shared.insert(idea) }
+    } else if !word.is_empty() {
+        naming.words.insert(idea, word.to_vec())
+    }
 }
 /// A country gets a row of its own when its look follows from the state of the world, has a character, or is another one than all others have.
 /// Once it is there it stays.
@@ -143,8 +169,58 @@ priv fn Naming.say(mut naming: Naming, place: u64, look: u32, run: u32, hour: i3
 /// is never compared: it makes a row by itself.
 priv fn Naming.look_at(mut naming: Naming, run: u32, look: u32, hour: i32, found: [facts.all.Found]) -> u64 needs { facts.kit.Content } {
     if naming.looks.get_cloned((run, look)) is .Some(at) { return at }
-    let at = naming.compared.len()
-    naming.compared.push(if namings_of(found, run) is .Some(own) { found_look(own, look, hour) } else { shared_look() })
+    let at: u64 = if namings_of(found, run) is .Some(own) {
+        let entry = own.looks[look.to_u64()]
+        if entry.seat is .None {
+            let token_bytes = own.texts[entry.token.to_u64()].clone()
+            let cached = if naming.plain_base.get_cloned(token_bytes) is .Some(held) { held } else {
+                let token = std.text.from_utf8_lossy(token_bytes)
+                let built: CachedPlain = match move plain_idea_look(token) {
+                    .Fixed(fixed) => {
+                        let place = naming.compared.len()
+                        naming.compared.push(move fixed)
+                        .Fixed(place)
+                    }
+                    .ByTag { base, token: t, short } => {
+                        let place = naming.by_tag_bases.len()
+                        naming.by_tag_bases.push((move base, t, short))
+                        .ByTag(place)
+                    }
+                    .Dynamic => .Dynamic
+                }
+                naming.plain_base.insert(token_bytes, built)
+                built
+            }
+            match cached {
+                .Fixed(place) => place
+                .ByTag(base_idx) => {
+                    let tag_bytes: Option<Vec<u8>> = if entry.country is .Some(c) { .Some(own.texts[c.to_u64()].clone()) } else { .None }
+                    if naming.tagged_looks.get_cloned((base_idx, tag_bytes.clone())) is .Some(place) { place } else {
+                        let tag: Option<str> = if tag_bytes is .Some(bytes) { .Some(std.text.from_utf8_lossy(bytes)) } else { .None }
+                        let art = idea_art_tag(naming.by_tag_bases[base_idx].1, .None, tag, naming.by_tag_bases[base_idx].2)
+                        let made = IdeaLook { art: .Some(art), ..naming.by_tag_bases[base_idx].0.clone() }
+                        let place = naming.compared.len()
+                        naming.compared.push(move made)
+                        naming.tagged_looks.insert((base_idx, tag_bytes), place)
+                        place
+                    }
+                }
+                .Dynamic => {
+                    let place = naming.compared.len()
+                    naming.compared.push(found_look(own, look, hour))
+                    place
+                }
+            }
+        } else {
+            let place = naming.compared.len()
+            naming.compared.push(found_look(own, look, hour))
+            place
+        }
+    } else {
+        let place = naming.compared.len()
+        naming.compared.push(shared_look())
+        place
+    }
     naming.looks.insert((run, look), at)
     at
 }
@@ -157,10 +233,23 @@ priv fn is_same_look(found: [facts.all.Found], before: NamedAs, run: u32, look: 
     let (.Some(old), .Some(new)) = (namings_of(found, before.run), namings_of(found, run)) else { return false }
     let (a, b) = (old.looks[before.look.to_u64()], new.looks[look.to_u64()])
     if a.slot != b.slot || old.texts[a.token.to_u64()] != new.texts[b.token.to_u64()] { return false }
-    let of_old = [a.seat, a.own, a.literal, a.no_characters, a.no_words, a.country, a.refused, a.cosmetic, a.name_tag, a.original]
-    let of_new = [b.seat, b.own, b.literal, b.no_characters, b.no_words, b.country, b.refused, b.cosmetic, b.name_tag, b.original]
-    for at in 0..of_old.len() { if old.text_of(of_old[at]) != new.text_of(of_new[at]) { return false } }
-    true
+    same_opt_bytes(old.texts, a.seat, new.texts, b.seat)
+        && same_opt_bytes(old.texts, a.own, new.texts, b.own)
+        && same_opt_bytes(old.texts, a.literal, new.texts, b.literal)
+        && same_opt_bytes(old.texts, a.no_characters, new.texts, b.no_characters)
+        && same_opt_bytes(old.texts, a.no_words, new.texts, b.no_words)
+        && same_opt_bytes(old.texts, a.country, new.texts, b.country)
+        && same_opt_bytes(old.texts, a.refused, new.texts, b.refused)
+        && same_opt_bytes(old.texts, a.cosmetic, new.texts, b.cosmetic)
+        && same_opt_bytes(old.texts, a.name_tag, new.texts, b.name_tag)
+        && same_opt_bytes(old.texts, a.original, new.texts, b.original)
+}
+priv fn same_opt_bytes(old: [Vec<u8>], a: Option<u32>, new: [Vec<u8>], b: Option<u32>) -> bool {
+    match (a, b) {
+        (.Some(i), .Some(j)) => old[i.to_u64()] == new[j.to_u64()]
+        (.None, .None) => true
+        _ => false
+    }
 }
 /// Rows that never came are dropped, and the others stand as they are shown: those for all by idea, then the countries' own by tag, idea and character.
 priv fn Naming.finish(naming: Naming) -> IdeaNamesEntry {

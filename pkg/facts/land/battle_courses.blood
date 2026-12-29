@@ -909,7 +909,6 @@ priv fn text_and_reason(text: Option<value.Value<value.Text>>) -> (Option<str>, 
     let .Some(own) = text else { return (.None, .None) }
     match own {
         .Known(words) => (.Some(words.text().to_owned()), .None)
-        .Part { value: words, reason, .. } => (.Some(words.text().to_owned()), .Some(reason.text().to_owned()))
         .Absent { reason, .. } => (.None, .Some(reason.text().to_owned()))
     }
 }

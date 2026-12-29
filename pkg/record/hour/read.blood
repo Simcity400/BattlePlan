@@ -62,7 +62,7 @@ pub fn Damage.told_of(damage: Damage, table: str, hour: i32) -> str {
     let .Some(why) = damage.why else { return "damaged: no epoch of $table holds hour $hour" }
     match why {
         .Superseded { .. } => "revision rewritten: ${why.text()}"
-        .Unreadable { .. } | .CutShort => "unreadable: ${why.text()}"
+        .Unreadable { .. } | .CutShort | .NoMemory => "unreadable: ${why.text()}"
         _ => if damage.block is .Some(block) { "damaged: The recording is damaged: $table, ${block.text()}: ${why.text()}" } else if damage.epoch is .Some(first) { "damaged: The recording is damaged: $table from hour $first: ${why.text()}" } else { "damaged: The recording is damaged: ${why.text()}" }
     }
 }

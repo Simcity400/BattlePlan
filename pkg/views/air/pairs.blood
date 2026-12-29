@@ -156,9 +156,6 @@ fn bombing_picture(options: views.shared.Options, on: views.shared.Ground, form:
     }
     let tree = views.shared.parts_tree(on, options, look, 0, facts.air.BOMBING_VALUE, mut work)?
     tree.format = .Number(value.format.NumberFormat { decimals: 2 })
-    if tree.empty is .None && is_unseen(tree.whole, tree.parts.is_empty()) { tree.empty = .Some(if is_dealt { "Nothing Seen \u{b7} Damage Inflicted" } else { "Nothing Seen \u{b7} Damage Suffered" }) }
     .Breakdown(Box.new(views.shared.breakdown_of(on, options, look, tree)?))
 }
 const CHOOSE_BOMBED: str = "Choose a country to see its bombing damage."
-/// Nothing was seen, but some hours were not: that is not the same as no damage.
-fn is_unseen(whole: value.Value<value.number.Fixed>, has_no_parts: bool) -> bool { has_no_parts && whole is .Part { .. } && whole.is_nothing() }

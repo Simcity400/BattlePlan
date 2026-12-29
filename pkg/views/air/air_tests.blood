@@ -15,7 +15,7 @@ test "the aircraft of a wing are counted by kind, and after three kinds only the
 test "a list with a name that is missing says so, and one without any name has only the reason" {
     let gone: value.Value<value.Text> = value.not_recorded(value.Reason.of("No design"))
     let some = aircraft_list([known_words("A"), gone.clone()])
-    assert words_in(some) == "A" && some is .Part { bound: .Partial, .. }
+    assert words_in(some) == "A" && some is .Known(_)
     assert words_in(aircraft_list([gone])) == "!No design"
 }
 test "aces that no country can be given are counted in a sentence" {
@@ -63,12 +63,8 @@ test "a ranking says what makes it incomplete: first the rows without a country,
     assert pairs_unranked(value.missing.Population { unplaced: 2, ..nobody.clone() }, rows) == .Some("The ranking is incomplete: 2 contenders are not placed.")
     rows.shown[1][0] = unread_figure("gone")
     assert pairs_unranked(nobody, rows) == .Some("The ranking is incomplete: 1 contender is not recorded.")
-    rows.shown[1][0] = .Part { value: value.number.Fixed.integer(2), reason: value.Reason.of("some hours"), bound: .AtLeast }
-    assert pairs_unranked(nobody, rows) == .Some("The ranking is incomplete: 1 contender is known only as a lower bound.")
 }
 test "nothing seen is not the same as nothing" {
-    assert is_unseen(.Part { value: value.number.Fixed.ZERO, reason: value.Reason.of("a gap"), bound: .AtLeast }, true)
-    assert !is_unseen(known_count(0), true) && !is_unseen(.Part { value: value.number.Fixed.ZERO, reason: value.Reason.of("a gap"), bound: .AtLeast }, false)
 }
 
 test "scores are measured in one step, however many decimals a figure has left" {
@@ -145,16 +141,14 @@ test "a country has the slots of its own stays, cut to the hours that are shown"
     assert views.shared.stints_of(stays, [0, 0, 1, 0], 0, 100, 200) == [views.shared.CountryStay { slot: 1, first: 100, last: 149 }, views.shared.CountryStay { slot: 7, first: 150, last: 200 }]
     assert views.shared.stints_of(stays, [0, 0, 1, 0], 5, 100, 200).is_empty()
 }
-priv fn stretch_of(units: Option<i64>, why: Option<str>, mixed: Option<str>) -> views.shared.Stretch { views.shared.Stretch { units, why: why.clone(), is_bound: false, mixed: mixed.clone() } }
-test "a share out of its range has no colour, a mixed step is only partly known" {
-    assert share_tile(stretch_of(.Some(5_000), .None, .None)) == .Some(.Level(.Known(value.number.Fixed.from_i64(5_000, 2) ?? value.number.Fixed.ZERO)))
-    assert share_tile(stretch_of(.Some(10_001), .None, .None)) is .Some(high) && high is .Level(figure) && figure.is_absent()
-    assert share_tile(stretch_of(.Some(1), .None, .Some("half of it"))) is .Some(part) && part is .Level(own) && own is .Part { bound: .Partial, .. }
-    assert share_tile(stretch_of(.None, .None, .None)) is .None
-    let bound = views.shared.Stretch { is_bound: true, ..stretch_of(.Some(1), .None, .None) }
-    assert share_tile(bound) is .Some(least) && least is .Level(held) && held is .Part { bound: .Partial, .. }
+priv fn stretch_of(units: Option<i64>, why: Option<str>) -> views.shared.Stretch { views.shared.Stretch { units, why: why.clone() } }
+test "a share out of its range has no colour" {
+    assert share_tile(stretch_of(.Some(5_000), .None)) == .Some(.Level(.Known(value.number.Fixed.from_i64(5_000, 2) ?? value.number.Fixed.ZERO)))
+    assert share_tile(stretch_of(.Some(10_001), .None)) is .Some(high) && high is .Level(figure) && figure.is_absent()
+    assert share_tile(stretch_of(.Some(1), .None)) is .Some(part) && part is .Level(own) && own is .Known(_)
+    assert share_tile(stretch_of(.None, .None)) is .None
 }
-priv fn score_of(units: i64) -> SideReading { .Score { units, why: .None } }
+priv fn score_of(units: i64) -> SideReading { .Score(units) }
 priv fn shares_in(tile: Option<widget.lanes.Tile>) -> str {
     if tile is .Some(own) { if own is .Parts(parts) { return std.text.join(["${part.0}=${if part.1.figure() is .Some(x) { "$x" } else { "?" }}" for part in parts], " ") } }
     "none"

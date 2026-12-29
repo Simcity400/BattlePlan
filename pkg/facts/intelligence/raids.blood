@@ -5,6 +5,22 @@
 /// hour of a load differently (`facts/all/ways.blood`): the log leaves it to the run before, the tally counts it as the new run read it.
 namespace facts.intelligence
 
+/// An absent control in an earlier recording is different from a recorded zero.
+@derive(Copy, Eq, record.rows.Value)
+struct RaidChoices {
+    risk: Option<i32> = .None
+    automatic: Option<i32> = .None
+    threshold: Option<i32> = .None
+}
+fn RaidChoices.part(choices: RaidChoices, at: u64) -> i64 {
+    let value = match at { 0 => choices.risk, 1 => choices.automatic, _ => choices.threshold }
+    if value is .Some(number) { number.to_i64() } else { std.i64.MIN }
+}
+fn RaidChoices.of(parts: [i64]) -> RaidChoices {
+    RaidChoices { risk: choice(parts[0]), automatic: choice(parts[1]), threshold: choice(parts[2]) }
+}
+priv fn choice(value: i64) -> Option<i32> { if value == std.i64.MIN { .None } else { .Some(value.to_i32()) } }
+
 /// What was known of a raid from an hour on, until the next of the same key. `gone`: it had no complete row any more; `stayed`: its row still
 /// stood in `Raids` even though a required field was missing. The key stays over a load.
 @derive(Copy, Eq, record.rows.Value)
@@ -21,6 +37,7 @@ pub struct FoundRaid {
     /// It is under way, or its planes or men have travelled.
     pub launched: bool
     pub preparation: Option<i32>
+    choices: RaidChoices = RaidChoices {}
     /// The hour of its end, where the game told it.
     pub ended: Option<i32>
     /// The slot of the country that it is against, or nothing; `told`: the game itself named that country when the raid ended. `nobody`: why
@@ -35,7 +52,7 @@ pub struct FoundRaid {
 }
 /// Part 3 says what holds and which of the others are there.
 impl facts.kit.Parted for FoundRaid {
-    fn parts() -> u64 { 13 }
+    fn parts() -> u64 { 16 }
     fn part(x: FoundRaid, at: u64) -> i64 {
         match at {
             0 => x.hour.to_i64()
@@ -50,12 +67,14 @@ impl facts.kit.Parted for FoundRaid {
             9 => (x.victim ?? 0).to_i64()
             10 => (x.nobody ?? 0).to_i64()
             11 => (x.word ?? 0).to_i64()
-            _ => (x.place ?? 0).to_i64()
+            12 => (x.place ?? 0).to_i64()
+            _ => x.choices.part(at - 13)
         }
     }
     fn of(numbers: [i64]) -> FoundRaid {
         let flags = numbers[3]
         FoundRaid {
+            choices: RaidChoices.of(numbers[13..])
             hour: numbers[0].to_i32(), key_high: numbers[1].to_u64(), key_low: numbers[2].to_u64(), gone: flags & 1 != 0, stayed: flags & 2 != 0, launched: flags & 4 != 0, told: flags & 8 != 0
             raider: numbers[4].to_u32(), phase: numbers[5].to_i32(), outcome: numbers[6].to_i32(), preparation: if flags & 16 != 0 { .Some(numbers[7].to_i32()) } else { .None }, ended: if flags & 32 != 0 { .Some(numbers[8].to_i32()) } else { .None }
             victim: if flags & 64 != 0 { .Some(numbers[9].to_u32()) } else { .None }, nobody: if flags & 128 != 0 { .Some(numbers[10].to_u32()) } else { .None }
@@ -89,11 +108,23 @@ pub struct RaidEvents {
 pub fn RaidEvents.nothing() -> RaidEvents { RaidEvents { raids: facts.kit.HeldList.of<FoundRaid>([]), dark: [], holders_complete: [], slot_changes: [], texts: [] } }
 impl facts.sweep.Lasting for RaidEvents {
     fn name() -> str { "raids" }
-    fn version() -> u32 { 2 }
+    fn version() -> u32 { 3 }
     fn is_sound(found: RaidEvents, first: i32, through: i32) -> bool {
         let texts = found.texts.len()
-        let raids = found.raids.rows()
-        let hours: Vec<i32> = [one.hour for one in raids]
+        let raid_count = found.raids.len()
+        let raid_hours = found.raids.values_of(0, raid_count)
+        let raid_flags = found.raids.values_of(3, raid_count)
+        let raid_nobody = found.raids.values_of(10, raid_count)
+        let raid_word = found.raids.values_of(11, raid_count)
+        let raid_place = found.raids.values_of(12, raid_count)
+        for at in 0..raid_count {
+            let h = raid_hours[at]
+            if h < first.to_i64() || h > through.to_i64() || (at > 0 && h < raid_hours[at - 1]) { return false }
+            let f = raid_flags[at]
+            if f & 128 != 0 && (raid_nobody[at] < 0 || raid_nobody[at].to_u64() >= texts) { return false }
+            if f & 256 != 0 && (raid_word[at] < 0 || raid_word[at].to_u64() >= texts) { return false }
+            if f & 512 != 0 && (raid_place[at] < 0 || raid_place[at].to_u64() >= texts) { return false }
+        }
         let slot_hours: Vec<i32> = [one.hour for one in found.slot_changes]
         let has_prev = false
         let prev_end: i32 = 0
@@ -103,8 +134,7 @@ impl facts.sweep.Lasting for RaidEvents {
             prev_end = stretch.last
             has_prev = true
         }
-        facts.sweep.in_hours(hours, first, through) && facts.sweep.in_hours(slot_hours, first, through) && hc_ok
-            && raids.all({ one => is_word(one.word, texts) && is_word(one.place, texts) && is_word(one.nobody, texts) })
+        facts.sweep.in_hours(slot_hours, first, through) && hc_ok
             && facts.sweep.is_sound_dark(found.dark, texts, first, through)
     }
     fn joined(mut parts: Vec<RaidEvents>) -> Option<RaidEvents> {
@@ -134,6 +164,9 @@ pub fn RaidEvents.keys_seen(found: RaidEvents) -> u64 {
 }
 fn FoundRaid.key(raid: FoundRaid) -> record.file.Key { record.file.Key { high: raid.key_high, low: raid.key_low } }
 
+const RAID_RISK_READ: facts.kit.Field = facts.kit.RAIDS.field("risk")
+const RAID_AUTO_READ: facts.kit.Field = facts.kit.RAIDS.field("auto_launch")
+const RAID_THRESHOLD_READ: facts.kit.Field = facts.kit.RAIDS.field("launch_threshold")
 const RAID_PARENT: facts.kit.Field = facts.kit.RAIDS.field("parent_slot")
 const RAID_PHASE: facts.kit.Field = facts.kit.RAIDS.field("phase")
 const RAID_OUTCOME: facts.kit.Field = facts.kit.RAIDS.field("outcome")
@@ -158,7 +191,8 @@ const STATE_OWNER: facts.kit.Field = facts.kit.STATES.field("owner")
 const STATE_CUSTOM_NAME: facts.kit.Field = facts.kit.STATES.field("custom_name")
 const STATE_OWNER_NAME: facts.kit.Field = facts.kit.STATES.field("owner_name")
 const PROVINCE_NAME: facts.kit.Field = facts.kit.PROVINCE_NAMES.field("name")
-const RAID_FIELDS: [facts.kit.Field; 26] = [
+const RAID_FIELDS: [facts.kit.Field; 29] = [
+    RAID_RISK_READ, RAID_AUTO_READ, RAID_THRESHOLD_READ
     LINKED, WORDS, RAID_PARENT, RAID_PHASE, RAID_OUTCOME, RAID_TRAVELLED, RAID_PREPARED, RAID_END, RAID_AGAINST, RAID_ENDING_TOLD
     AIM_PROVINCE, AIM_STATE, AIM_LEADER_PROVINCE, AIM_BUILDING, AIM_LOCATION, AIM_FLAGS, AIM_BUILDING_COUNTRY, AIM_LEADER_COUNTRY, AIM_TYPE
     PROVINCE_STATE, PROVINCE_CONTROLLER, STATE_CONTROLLER, STATE_OWNER, STATE_CUSTOM_NAME, STATE_OWNER_NAME, PROVINCE_NAME
@@ -347,6 +381,11 @@ priv fn RaidSweep.read_raid(mut sweep: RaidSweep, tables: facts.kit.Tables, key:
     let raid = FoundRaid { gone: false, stayed: true, raider, phase, outcome, launched: game.model.raids.launched(phase, table.number(RAID_TRAVELLED, row)), told, ..gone }
     if phase == game.values.raids.PHASE_PREPARING || phase == game.values.raids.PHASE_PREPARED { raid.preparation = table.small_number(RAID_PREPARED, row) }
     if is_over && flags & record.tables.domains.projects.RaidRow.END_HOUR_RECORDED != 0 { raid.ended = table.small_number(RAID_END, row) }
+    raid.choices = RaidChoices {
+        risk: table.small_number(RAID_RISK_READ, row)
+        automatic: table.small_number(RAID_AUTO_READ, row)
+        threshold: table.small_number(RAID_THRESHOLD_READ, row)
+    }
     if sweep.is_old(raid) { return raid }
     let against: Option<u32> = if told { fit_u32_in(table, RAID_AGAINST, row) } else { .None }
     let targets: view facts.kit.TableAt = tables.at(facts.kit.RAID_TARGETS)
@@ -602,7 +641,7 @@ pub fn RaidEntry.put_lines(entry: RaidEntry, mut past: facts.sweep.Past, mut out
         for part in [LAUNCHED, SUCCEEDED] { if entry.count(tally_key(slot, part), hour) == 0 { out.put(tally_key(slot, part), .Absent) } }
     }
 }
-priv fn tally_reading(count: i64, why: Option<u32>) -> facts.kit.Reading { if why is .Some(reason) { .AtLeast { units: count, why: reason } } else { .Value(count) } }
+priv fn tally_reading(count: i64, why: Option<u32>) -> facts.kit.Reading { .Value(count) }
 /// The lines whose tally goes up in an hour, each once.
 priv fn RaidEntry.gained_in(entry: RaidEntry, hour: i32) -> Vec<u64> {
     let gains = entry.gains_by_hour.view_of()
@@ -629,10 +668,9 @@ pub fn raids_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "intelligence.raids", version: 3, choices: "", shape: .Series, title: "Raid tally by country"
         key: "(raider_slot << 32) | part: the raiding country's slot as the raid records it (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); part 0 counts raids launched, part 1 raids that succeeded"
-        missing: "The hour is dark while Raids is not complete or the recording has a gap; the counts carry across it and every later count is at least its value, with the break as the reason; a raid seen on both sides of a break is counted once; a country held at the hour with no counted raid of a part is zero in that part (at least zero after a break), and a country neither held nor counted is absent; a raid whose phase or outcome is not recorded at an hour is not counted at that hour"
         columns: [
-            facts.all.Column { key: "launched", label: "Launched", kind: .Figure, meaning: "Raids the country launched, each counted once when it is first seen under way or travelling, from the start of the recording's branch; after a gap or an hour Raids is not complete the count carries on as a lower bound naming that break, since raids in hours the recording did not see cannot be counted" }
-            facts.all.Column { key: "succeeded", label: "Succeeded", kind: .Figure, meaning: "Raids the country launched that ended in success or critical success (limited success is not success), each counted once when it is first seen so ended, from the start of the recording's branch; carried across a break as a lower bound as launched is" }
+            facts.all.Column { key: "launched", label: "Launched", kind: .Figure, meaning: "Raids the country launched, each counted once when first seen under way or travelling on this branch" }
+            facts.all.Column { key: "succeeded", label: "Succeeded", kind: .Figure, meaning: "Raids the country launched that ended in success or critical success, each counted once when first seen with that result on this branch. Excludes limited success." }
         ]
     }
 }

@@ -95,7 +95,7 @@ fn App.turn_stage(mut a: App) needs { Drawing } {
     a.lay_stage()
     a.send_for_stage()
 }
-fn StageKept.has_any(own: StageKept) -> bool { !own.theatre.is_empty() || !own.kit.is_empty() || own.job is .Some(_) || !own.fault.is_empty() }
+fn StageKept.has_any(own: StageKept) -> bool { !own.theatre.is_empty() || !own.kit.is_empty() || own.job is .Some(_) || !own.staged.is_empty() || !own.fault.is_empty() }
 /// Another page is open.
 priv fn App.leave_stage(mut a: App) needs { Drawing } {
     if a.own.stage.is_resting { return }

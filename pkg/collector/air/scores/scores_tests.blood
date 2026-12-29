@@ -133,6 +133,8 @@ test "the rows from the kept picture are those of a walk through the game, turn 
         let token: u64 = 1
         let (quiet, looked): (u64, u64) = (0, 0)
         let first = SKY
+        let table: Map<uint.U128, record.tables.domains.projects.RaidAirScoreRow> = Map.new()
+        let stretch = collector.sorties.since(PHASES)
         for hour in 0i32..160 {
             // A war in the air is set up anew: only then a region changes whose turn it isn't.
             let is_cleared = hour % 41 == 40
@@ -180,10 +182,14 @@ test "the rows from the kept picture are those of a walk through the game, turn 
             if raids.changed.is_empty() { quiet += 1 }
             looked = std.num.max(looked, if raids.is_whole { raids.picture.cost().compared } else { 0 })
             assert raids.went is .Some(.Ok(_))
-            let count = raids.take_rows()?
-            raids.changed.clear()
-            assert count == walked.rows.len()
-            for i in 0..count { assert raids.table.rows[i].row == walked.rows[i] }
+            assert collector.sorties.take_in(raids.tell(stretch.at(.RaidAirScores, PHASES + hour)), mut table)
+            assert raids.table.rows.len() == walked.rows.len() && table.len() == walked.rows.len()
+            for i in 0..walked.rows.len() {
+                let row = walked.rows[i]
+                assert raids.table.rows[i].row == row
+                let .Some(own) = table.get_view(uint.U128.from_u64(row.country.to_u64() << 32 | row.area.to_u64())) else { fail engine.memory.Refused { why: "a score is missing" } }
+                assert own.friendly == row.friendly && own.enemy == row.enemy && own.impact == .Value(row.impact) && own.enemy_missions == row.enemy_missions && own.air_spotting_scale == row.air_spotting_scale && own.menu == .Value(row.menu.clone())
+            }
             raids.picture.settled()
         }
         // The regions of a turn, and what they rest on.

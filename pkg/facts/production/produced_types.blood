@@ -103,11 +103,10 @@ pub fn produced_types(tables: facts.kit.Tables, at: record.file.RunHour, found: 
         types[place].add([before.made.before(key, 0), before.made.before(key, 1), before.made.before(key, 2), before.made.before(key, 3), before.made.before(key, 4)], refits)
     }
     types.sort_by_key { made => made.token }
-    let missed: u16 = if before.made.missed { answer.say(.AtLeast, value.Reason.of(before.made.uncounted.reason() ?? PRODUCTION_MISSED)) } else { 0 }
     for made in types {
         if !made.was_made { continue }
         answer.keys.push(facts.kit.RowKey { high: 0, low: made.token.to_u64() })
-        if made.is_unknown { answer.push(TYPE_UNITS, facts.kit.Figure.missing(TYPE_UNITS_UNKNOWN)) } else { answer.push_wide(TYPE_UNITS, made.units.wrapping_mul(game.number.Wide.from_i64(UNIT_SCALE)), missed) }
+        if made.is_unknown { answer.push(TYPE_UNITS, facts.kit.Figure.missing(TYPE_UNITS_UNKNOWN)) } else { answer.push_wide(TYPE_UNITS, made.units.wrapping_mul(game.number.Wide.from_i64(UNIT_SCALE)), 0) }
         answer.ids.push(.Number(made.token.to_u64()))
         let held_word: Option<str> = if found is .Some(own) { own.produced_word_at(made.token, at.hour) } else { .None }
         let fallback_word: Option<str> = if held_word is .Some(_) { held_word } else { before.words.get_cloned(made.token) }

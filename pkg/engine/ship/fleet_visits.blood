@@ -32,6 +32,39 @@ pub fn Fleet.visit_fuel_task_forces(countries: engine.country.CountryReader, vis
     visit_fleets(countries, .Fuel, { _ => () }, { event, _ => visit(event)? })?
 }
 
+/// One fleet's identity, leader and task-force pointers for `NavalMissionTaskForces`.
+pub struct MissionFleetPiece { pub id: u64, pub owner: u64, pub leader: u64, pub tasks: Vec<u64> }
+/// One task force's identity, parent fleet and mission kind.
+@derive(Copy, Eq)
+pub struct MissionTaskHead { pub id: u64, pub fleet: u64, pub kind: u32 }
+
+pub fn Fleet.read_mission_piece(fleet: u64) -> MissionFleetPiece needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if fleet == 0 { fail engine.memory.Refused { why: NO_ROSTER_FLEET } }
+    let table = site(Fleet.VTABLE_RVA, "module address overflow")?
+    let room = engine.memory.GatherRoom.new()
+    let rows = room.gather([fleet], MISSION_FLEET)
+    let obj = rows.object(0)
+    if rows.read(0, FLEET_TABLE) != .Some(table) { fail engine.memory.Refused { why: "fleet vtable mismatch" } }
+    let .Some(id) = rows.read(0, Fleet.HANDLE) else { fail engine.memory.Refused { why: "fleet handle unreadable" } }
+    if id == 0 { fail engine.memory.Refused { why: "non-null fleet has null handle" } }
+    let .Some(owner) = rows.read(0, Fleet.OWNER) else { fail engine.memory.Refused { why: "fleet owner unreadable" } }
+    let .Some(tasks_list) = obj.list(Fleet.TASK_FORCES, 8) else { fail engine.memory.Refused { why: "task force roster unreadable or invalid" } }
+    let .Some(leader) = rows.read(0, Fleet.LEADER) else { fail engine.memory.Refused { why: "fleet leader unreadable" } }
+    let tasks = pointers_of(tasks_list, "task force pointer unreadable or null")?
+    MissionFleetPiece { id, owner, leader, tasks: move tasks }
+}
+
+pub fn TaskForce.read_mission_head(task: u64) -> MissionTaskHead needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if task == 0 { fail engine.memory.Refused { why: "task force pointer unreadable or null" } }
+    let tables = task_tables()?
+    let room = engine.memory.GatherRoom.new()
+    let rows = room.gather([task], MISSION_TASK_FORCE)
+    let .Some(fleet) = rows.read(0, TASK_FLEET) else { fail engine.memory.Refused { why: "task force fields unreadable" } }
+    let id = task_identity(rows, 0, fleet, tables)?
+    let .Some(kind) = rows.read(0, TASK_MISSION_KIND) else { fail engine.memory.Refused { why: "task force mission unreadable" } }
+    MissionTaskHead { id, fleet, kind }
+}
+
 priv const FUEL_FLEET: engine.memory.Shape<Fleet> = engine.memory.Shape.new([
     FLEET_TABLE.part(), Fleet.HANDLE.part(), Fleet.OWNER.part(), engine.memory.Part { from: Fleet.TASK_FORCES.offset, length: engine.memory.List.HEADER }
 ])

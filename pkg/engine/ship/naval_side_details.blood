@@ -87,7 +87,8 @@ priv fn side_commander(side: u64) -> u64 needs { engine.memory.Game } fails { en
     if leader == 0 { return 0 }
     if table_of(leader)? != site(engine.parts.NavyLeader.VTABLE_RVA, "naval leader vtable overflow")? { fail engine.memory.Refused { why: "naval commander vtable mismatch" } }
     let handle = naval(the<engine.parts.NavyLeader>(leader), ADMIRAL_HANDLE)?
-    if handle == 0 || engine.equipment.ReferenceRegistry.resolve(handle)? != .Some(leader) { fail engine.memory.Refused { why: "naval commander reference mismatch" } }
+    let resolver = engine.equipment.ScopedResolver.new()
+    if handle == 0 || resolver.resolve(handle)? != .Some(leader) { fail engine.memory.Refused { why: "naval commander reference mismatch" } }
     handle
 }
 

@@ -196,7 +196,9 @@ priv fn load_tga(bytes: [u8], room: Room) -> Result<Loaded, str> fails { Undecod
     let count = width.to_u64() * height.to_u64()
     let at = 18 + bytes[0].to_u64()
     if at > bytes.len() { at = bytes.len() }
-    let out: Vec<u8> = Vec.with_capacity(count * 4)
+    // The header may name more pixels than the file can hold: packed, 128 of them for a byte and one pixel.
+    let left = (bytes.len() - at) / (if image_type == 10 { stored + 1 } else { stored }) * (if image_type == 10 { 128u64 } else { 1 })
+    let out: Vec<u8> = Vec.with_capacity(std.num.min(count, left) * 4)
     let read: u64 = 0
     while read < count {
         let run: u64 = 1

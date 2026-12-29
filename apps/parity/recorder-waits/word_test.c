@@ -8,6 +8,8 @@ static uint8_t said[16];
 static u32 written_times;
 static BOOL fake_write(HANDLE file, const void *bytes, DWORD length, DWORD *count, OVERLAPPED *place) { (void)file; (void)place; memcpy(said, bytes, length); *count = length; written_times++; return 1; }
 u64 core_held(u32 which) { return which == RESTS; }
+static u32 waiting;
+u32 core_waiting(void) { return waiting; }
 #define QueryPerformanceCounter fake_counter
 #define QueryPerformanceFrequency fake_frequency
 #define GetTickCount64() (clock_us / 1000)
@@ -38,6 +40,7 @@ int main(void) {
     for (int i = 0; i < 2000; i++) { an_hour(10000); goes_on(7600); } expect("1936 at full speed", 0, 0);
     for (int i = 0; i < 2000; i++) { an_hour(i % 24 ? 40000 : 90000); goes_on(i % 100 ? 12000 : 20000); } expect("the war at full speed", 0, 0);
     for (int i = 0; i < 1000; i++) { an_hour(90000); goes_on(36000); } expect("a slow computer at full speed", 0, 0);
+    for (int i = 0; i < 1000; i++) { an_hour(10000); goes_on(7600); waiting = 1; goes_on(i % 24 ? 60000 : 900000); waiting = 0; } expect("full speed, and our gate holds the game up", 0, 0);
     for (int i = 0; i < 1000; i++) { an_hour(68000); goes_on(32000); } expect("speed 4 where the hour takes most of it", 0, 0);
     for (int i = 0; i < 1000; i++) { an_hour(18000); goes_on(20000); an_empty_batch(200); goes_on(61800); } expect("speed 4 with time left", 40, 75);
     for (int i = 0; i < 200; i++) { an_hour(18000); goes_on(482000); } expect("speed 2", 88, 96);

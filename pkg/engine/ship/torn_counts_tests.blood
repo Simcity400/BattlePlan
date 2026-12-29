@@ -61,9 +61,8 @@ test "torn counts: battles, groups, ships, planes, hits, wings, kills and equipm
         let game = torn(carrier, at)
         let before = std.perf.heap_bytes()
         provide { engine.memory.Memory.Recorded(game.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-            let row = blank_member()
             let buffers = DetailBuffers.new()
-            let _ = try read_live_ship(HULL, STARBOARD + 0x700, LEDGER, mut row, mut buffers)
+            let _ = try member_details(CARRIER_MEMBER, STARBOARD + 0x700, ENGAGEMENT, 0, LEDGER, mut buffers)
             let kills: Vec<WingKill> = []
             let _ = try push_kills(ENGAGEMENT + 0x200, mut kills)
             let memo = OrganisationMemo.new()

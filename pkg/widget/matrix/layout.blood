@@ -366,7 +366,7 @@ priv fn cell_label(c: RowCx, figure: value.Value<value.number.Fixed>, t: f32, re
     let text = words ?? cell_words(figure, format, c.is_short, c.geo.is_narrow, cx)
     let shaped = cell_line(text, rect, room, cx)
     if shaped is .None {
-        if !(format is .Integer) || figure is .Part { .. } { return .None }
+        if !(format is .Integer) { return .None }
         text = cell_words(figure, format, true, true, cx)
         shaped = cell_line(text, rect, room, cx)
     }

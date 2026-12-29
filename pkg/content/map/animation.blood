@@ -32,7 +32,7 @@ pub struct JointPose {
 pub const FIRST_FRAME: u32 = 0
 
 /// How many joints move, turn and change their size.
-priv fn Animation.channel_joints(animation: Animation) -> [u64; 3] {
+pub fn Animation.channel_joints(animation: Animation) -> [u64; 3] {
     let counts: [u64; 3] = [0, 0, 0]
     for joint in animation.joints {
         if joint.channels.contains("t") { counts[0] += 1 }
@@ -45,14 +45,19 @@ pub fn Animation.frame(animation: Animation, frame: u32) -> Vec<content.map.mesh
 /// The pose of every joint at a frame. A joint that does not move keeps the pose it is written with.
 pub fn Animation.frame_trs(animation: Animation, frame: u32) -> Vec<JointPose> {
     let out: Vec<JointPose> = Vec.with_capacity(animation.joints.len())
-    animation.each_pose(frame, frame) { pose, _ => out.push(pose) }
+    animation.each_pose(frame, frame, animation.channel_joints(), animation.joints.len()) { pose, _ => out.push(pose) }
     out
 }
-/// Every joint's poses at two frames.
-priv fn Animation.each_pose(animation: Animation, first: u32, second: u32, visit: (JointPose, JointPose) -> ()) {
-    let strides = animation.channel_joints()
+/// The poses of the first `most` joints at a frame. `strides` are the movement's `channel_joints`, for whoever goes through many frames.
+pub fn Animation.first_poses(animation: Animation, frame: u32, strides: [u64; 3], most: u64, mut out: Vec<JointPose>) {
+    out.clear()
+    animation.each_pose(frame, frame, strides, std.num.min(most, animation.joints.len())) { pose, _ => out.push(pose) }
+}
+/// The poses of the first `most` joints at two frames.
+priv fn Animation.each_pose(animation: Animation, first: u32, second: u32, strides: [u64; 3], most: u64, visit: (JointPose, JointPose) -> ()) {
     let slots: [u64; 3] = [0, 0, 0]
-    for joint in animation.joints {
+    for at in 0..most {
+        let joint: view AnimationJoint = animation.joints[at]
         let (moves, turns, grows) = (joint.channels.contains("t"), joint.channels.contains("q"), joint.channels.contains("s"))
         let rest = JointPose { translation: joint.translation, rotation: joint.rotation, scale: joint.scale }
         let one = rest
@@ -102,7 +107,7 @@ pub fn Animation.sample_into(animation: Animation, seconds: f32, looping: bool, 
     let b = std.num.min(a + 1, last)
     let weight = frame - frame.trunc()
     out.clear()
-    animation.each_pose(a, b) { one, other => out.push(one.blend(other, weight)) }
+    animation.each_pose(a, b, animation.channel_joints(), animation.joints.len()) { one, other => out.push(one.blend(other, weight)) }
 }
 
 pub fn JointPose.transform(joint_pose: JointPose) -> content.map.mesh.Transform { content.map.mesh.Transform.from_trs(joint_pose.translation, joint_pose.rotation, joint_pose.scale) }

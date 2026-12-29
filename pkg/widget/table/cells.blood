@@ -87,9 +87,8 @@ pub struct Figure {
     pub format: Option<value.format.Format> = .None
 }
 
-/// `partial`: why the list is not whole.
 @derive(Eq)
-pub struct Listed<T> { pub items: Vec<T>, pub partial: Option<value.Reason> = .None }
+pub struct Listed<T> { pub items: Vec<T> }
 @derive(Eq)
 pub struct Icon { pub art: value.Art, pub name: value.Text, pub count: Option<u32> = .None, pub detail: Option<value.Value<value.Text>> = .None }
 @derive(Eq)
@@ -104,8 +103,6 @@ priv fn rate_of(won: value.Value<value.number.Fixed>, lost: value.Value<value.nu
         return .Absent { gap, reason: reason.clone() }
     }
     if lost is .Absent { gap, reason } { return .Absent { gap, reason: reason.clone() } }
-    if won is .Part { reason, .. } { return value.not_recorded(reason) }
-    if lost is .Part { reason, .. } { return value.not_recorded(reason) }
     let decided = value.sum([won.clone(), lost.clone()]) catch { std.Overflow {} => return value.not_applicable(value.Reason.of(RATE_TOO_LARGE)) }
     if decided.is_zero() { return value.not_applicable(value.Reason.of(NO_DECIDED)) }
     value.share(won, decided) catch { std.Overflow {} => value.not_applicable(value.Reason.of(RATE_TOO_LARGE)) }

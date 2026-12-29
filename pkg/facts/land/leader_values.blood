@@ -120,9 +120,6 @@ priv fn figure_with_five(own: value.Value<value.number.Fixed>) -> facts.kit.Figu
         .Known(held) => {
             facts.kit.Figure.of(units_with_five(held))
         }
-        .Part { value: held, reason, bound } => {
-            .Incomplete { units: units_with_five(held).to_i64_wrapping(), remark: if bound == .AtLeast { .AtLeast } else { .Partial }, why: reason.text().to_owned() }
-        }
         .Absent { gap, reason } => .None { remark: match gap { .Pending => .Pending, .NotRecorded => .NotRecorded, .NotApplicable => .NotApplicable }, why: reason.text().to_owned() }
     }
 }

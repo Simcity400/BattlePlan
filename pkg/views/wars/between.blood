@@ -78,16 +78,13 @@ priv fn add_toll(mut sums: Map<u64, value.Value<value.number.Fixed>>, id: u64, m
     let next = if sums.get_cloned(id) is .Some(before) { added(before, more) } else { more.clone() }
     sums.insert(id, next)
 }
-/// The sum of two figures. One that is missing makes the sum missing, and a lower bound counts before any other doubt.
+/// The sum needs both figures.
 fn added(a: value.Value<value.number.Fixed>, b: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
     let .Some(x) = a.figure() else { return a.clone() }
     let .Some(y) = b.figure() else { return b.clone() }
     let sum: Option<value.number.Fixed> = (try x.checked_add(y)).ok()
     let .Some(all) = sum else { return value.not_recorded(value.Reason.of(CASUALTIES_NOT_READ)) }
-    if a is .Part { reason, bound: .AtLeast, .. } { return .Part { value: all, reason: reason.clone(), bound: .AtLeast } }
-    if b is .Part { reason, bound: .AtLeast, .. } { return .Part { value: all, reason: reason.clone(), bound: .AtLeast } }
-    if a is .Part { reason, .. } { return .Part { value: all, reason: reason.clone(), bound: .Partial } }
-    if b is .Part { reason, .. } { .Part { value: all, reason: reason.clone(), bound: .Partial } } else { .Known(all) }
+    .Known(all)
 }
 priv fn sum_in(sums: Map<u64, value.Value<value.number.Fixed>>, id: u64) -> value.Value<value.number.Fixed> { sums.get_cloned(id) ?? value.Value<value.number.Fixed>.Known(value.number.Fixed.ZERO) }
 

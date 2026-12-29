@@ -93,10 +93,6 @@ pub fn casualty_breakdown(tables: facts.kit.Tables, desk: facts.shared.Desk, at:
     let now = countries.at(found.casualties.holders, found.casualties.tags, desk, at.hour)
     let lives = entry.lives_at(lifetimes, found.casualties, at.hour, !truncated.is_empty())
     let in_part: Vec<bool> = [from <= at.hour for from in entry.casualties.short_from]
-    for life in 0..lives.len() {
-        if !lives[life].is_seen || !lives[life].now.lower { continue }
-        for place in [entry.casualties.lives[life].a, entry.casualties.lives[life].b] { if place != NOBODY { in_part[place.to_u64()] = true } }
-    }
     let answer = facts.kit.Answer.new(at, [0, 0])
     let rows = PartRows { wholes: [], wars: [], enemies: [] }
     let next: u64 = 0
@@ -134,7 +130,7 @@ pub fn casualty_breakdown(tables: facts.kit.Tables, desk: facts.shared.Desk, at:
 /// A relation at the hour: `is_seen` whether the line knows it by then, `is_unread` whether its counts were not read in this very hour.
 @derive(Copy)
 priv struct PartLife { is_seen: bool, is_unread: bool, now: LifeNow }
-priv const PartLife.NOTHING: PartLife = PartLife { is_seen: false, is_unread: false, now: LifeNow { taken: .None, living: false, lower: false, first: 0, last: 0 } }
+priv const PartLife.NOTHING: PartLife = PartLife { is_seen: false, is_unread: false, now: LifeNow { taken: .None, living: false, first: 0, last: 0 } }
 /// By relation. In an hour that was read in part only the rows read in it count; of the others nobody can say.
 priv fn BreakdownEntry.lives_at(entry: BreakdownEntry, table: facts.kit.TableAt, found: Casualties, hour: i32, is_part: bool) -> Vec<PartLife> {
     let lives: Vec<PartLife> = Vec.filled(entry.casualties.lives.len(), PartLife.NOTHING)
@@ -296,7 +292,7 @@ priv fn BreakdownEntry.push_part(entry: BreakdownEntry, row: PartRow, now: [Coun
         let key = answer.word(row.naming)
         answer.ids.push(key)
     } else if row.kind == KIND_ENEMY { answer.ids.push(.Number(kind_of(row.war))) } else { answer.ids.push(.Number(0)) }
-    if row.value.why.is_empty() { push_sum(mut answer, PARTS_VALUE, .Some(row.value.units), if row.doubt.is_empty() { .None } else { .Some((.Partial, row.doubt.clone())) }, "") } else { answer.push(PARTS_VALUE, facts.kit.Figure.missing(row.value.why)) }
+    if row.value.why.is_empty() { push_sum(mut answer, PARTS_VALUE, .Some(row.value.units), "") } else { answer.push(PARTS_VALUE, facts.kit.Figure.missing(row.value.why)) }
     let last: Option<i32> = if row.kind == KIND_WHOLE { gone_at(now[row.owner.to_u64()]) } else if row.kind == KIND_ENEMY && row.enemy != NOBODY { gone_at(now[row.enemy.to_u64()]) } else { row.last }
     answer.push(PARTS_LAST_HOUR, if last is .Some(when) { .Known(when.to_i64()) } else { .Nothing })
 }
@@ -376,7 +372,7 @@ priv fn enemy_identity(desk: facts.shared.Desk, answer: facts.kit.Answer, at: u6
 }
 /// A name for an enemy, also where there is none.
 fn opponent(name: value.Value<value.Text>) -> value.Value<value.Text> {
-    if name is .Absent { gap, reason } && gap != .Pending { if (try value.Text.of(UNNAMED_OPPONENT)) is .Ok(text) { return .Part { value: text, reason: reason.clone(), bound: .Partial } } }
+    if name is .Absent { gap, reason } && gap != .Pending { if (try value.Text.of(UNNAMED_OPPONENT)) is .Ok(text) { return .Known(text) } }
     name.clone()
 }
 /// Names all wars of one country, by the places of their rows.
@@ -478,8 +474,7 @@ priv fn called_by_enemies(enemies: [(str, value.Value<value.Text>, value.Value<v
     let .Ok(name) = try value.Text.of(text) else { return value.not_recorded(value.Reason.of(unnamed)) }
     for at in 0..std.num.min(enemies.len(), 2) {
         match enemies[at].1 {
-            .Part { reason, .. } => return .Part { value: name, reason: reason.clone(), bound: .Partial }
-            .Absent { gap, reason } => if gap == .NotRecorded { return .Part { value: name, reason: reason.clone(), bound: .Partial } }
+            .Absent { gap, reason } => if gap == .NotRecorded { return .Known(name) }
             _ => ()
         }
     }

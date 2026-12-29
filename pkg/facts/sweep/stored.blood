@@ -143,6 +143,19 @@ pub fn is_named_in(on: record.file.Recording, run: record.file.Run, wanted: (str
     let .Some(directory) = run.directory.table(table) else { return false }
     directory.shape != .Log || has_told_all(on, run.directory, directory)
 }
+/// Unpacked size of a stored finding in a run, from the directory alone without reading the file.
+pub fn raw_bytes_in(on: record.file.Recording, run: record.file.Run, wanted: (str, u32)) -> u64 {
+    let .Some(table) = place_in(on, run, wanted) else { return 0 }
+    let .Some(directory) = run.directory.table(table) else { return 0 }
+    if directory.shape == .Log {
+        let total: u64 = 0
+        for block in directory.log_blocks { total += block.section.extent.raw.to_u64() }
+        return total
+    }
+    let extents: Vec<record.file.Extent> = []
+    for column in directory.columns { on.container.sections_of(column, mut extents) }
+    record.file.raw_bytes_of(move extents)
+}
 /// Whether the recorder came to the last parts of its findings. Without them (it was killed, or still went through the hours before a restart) nobody can read the others. The last ones all go into the file
 /// behind the run's last hour, in one commit. A part before them may lie there too, but never one of every finding: most give out none until the end.
 priv fn has_told_all(on: record.file.Recording, run: record.file.RunDirectory, own: record.file.TableDirectory) -> bool {

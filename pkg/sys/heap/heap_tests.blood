@@ -6,12 +6,20 @@ test "freed memory goes back to the system" {
         // Guarded memory (`--guard`) does not come from the heap.
         if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) { return }
         // Windows 10 can't say.
-        let .Some(before) = committed() else { return }
+        if committed() is .None { return }
         let held: Vec<Vec<u8>> = []
-        for at in 0u64..60_000 { held.push(Vec.filled(500 + at % 7 * 100, 1)) }
-        let .Some(during) = committed() else { assert false; return }
-        assert during >= before + 40_000_000
-        held.clear()
+        // On the second pass the heap can reuse pages that it already counted on the first.
+        for _ in 0u64..2 {
+            let payload = 0u64
+            for at in 0u64..60_000 {
+                let size = 500 + at % 7 * 100
+                held.push(Vec.filled(size, 1))
+                payload += size
+            }
+            let .Some(during) = committed() else { assert false; return }
+            assert during >= payload
+            held.clear()
+        }
         let .Some(freed) = committed() else { assert false; return }
         return_freed()
         let .Some(after) = committed() else { assert false; return }

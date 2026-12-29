@@ -202,7 +202,8 @@ fn DetailWatch.end(mut watch: DetailWatch, through: i32, mut details: BattleDeta
 }
 
 /// The tables of which a change of standing has everything looked at again.
-priv const DETAIL_TABLES: [facts.kit.Table; 11] = [
+priv const DETAIL_TABLES: [facts.kit.Table; 12] = [
+    facts.kit.NAVAL_COMBAT_RESULT_DETAILS
     facts.kit.NAVAL_COMBATS, facts.kit.NAVAL_COMBAT_PARTICIPANTS, facts.kit.NAVAL_COMBAT_SHIPS, facts.kit.VARIANT_STATS, facts.kit.NAVAL_RESULT_OBSERVATIONS, facts.kit.NAVAL_RESULT_COUNTRIES
     facts.kit.NAVAL_RESULT_SOURCES, facts.kit.NAVAL_COMBAT_DETAILS, facts.kit.TASK_FORCES, facts.kit.FLEETS, facts.kit.SUNK_SHIPS
 ]
@@ -413,7 +414,9 @@ priv fn DetailWatch.take_results(mut watch: DetailWatch, past: facts.sweep.Past,
             watch.note_combat(origin.combat, place)
             watch.battles[own].add_hours(origin.combat, origin.created ?? at.hour, result_hour)
         }
-        if observed is .Some(there) {
+        if copied_course(past.tables, result, status) is .Some(course) {
+            watch.battles[own].course = course
+        } else if observed is .Some(there) {
             let (sunk, ships, convoys, convoys_sunk) = (pair_in(seen, SEEN_SUNK, there), pair_in(seen, SEEN_SHIPS, there), pair_in(seen, SEEN_CONVOYS, there), pair_in(seen, SEEN_CONVOYS_SUNK, there))
             let ic = lost_ic(watch.battles[own].lost, sunk)
             watch.battles[own].course = FoundCourse { ships, convoys, sunk, convoys_sunk, ic, ..watch.battles[own].course }

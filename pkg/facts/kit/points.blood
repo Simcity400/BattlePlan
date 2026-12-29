@@ -172,7 +172,6 @@ priv fn fill(mut drawn: Drawn, mut sums: [Sum], mut whys: [u32], until: i32, fir
     let held = Sum.held(drawn.now)
     let why = match drawn.now {
         .Missing(reason) => reason
-        .AtLeast { why, .. } => if shift == 0 { why } else { NO_REASON }
         _ => NO_REASON
     }
     let step = step_of(drawn.since, shift)
@@ -254,7 +253,7 @@ fn Points.close_block(mut points: Points) {
         let line = points.order[place]
         let drawn = points.drawn[line]
         // Most lines hold one thing throughout. What came to nothing before it is no reason to look at each step.
-        if drawn.sum.is_empty() && drawn.since.to_i64() <= std.num.max(step_start(base, shift), points.first.to_i64()) && !(drawn.now is .AtLeast { .. }) {
+        if drawn.sum.is_empty() && drawn.since.to_i64() <= std.num.max(step_start(base, shift), points.first.to_i64()) {
             points.drawn[line].since = end
             if to > from && drawn.now != .Absent { block.add_even(points.keys[line], Sum.held(drawn.now), if drawn.now is .Missing(reason) { reason } else { NO_REASON }) }
             // A step that the hours break off in is begun, though no more is drawn.
@@ -310,7 +309,6 @@ pub fn Points.rows(points: Points, scales: [value.number.Scale], at: record.file
             .Absent => continue
             .Value(units) => .Known(units)
             .Missing(why) => Figure.missing(points.reasons[why.to_u64()])
-            .AtLeast { units, why } => .Incomplete { units, remark: .AtLeast, why: points.reasons[why.to_u64()].clone() }
         }
         answer.keys.push(RowKey { high: points.keys[line] >> 32, low: points.keys[line] & 0xffff_ffff })
         answer.ids.push(.Number(points.keys[line] & 0xffff_ffff))

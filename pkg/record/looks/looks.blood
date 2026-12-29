@@ -286,12 +286,15 @@ pub fn reach(on: record.file.Recording, run: u64, first: i32, through: i32) -> (
 pub fn at_hour(on: record.file.Recording, run: u64, hour: i32, looks: [Look], rules: Rules) -> Vec<Result<record.file.Plane, str>> needs { record.file.Reading, std.tasks.Tasks } {
     let unpacker = on.container.unpacker()
     defer unpacker.close()
-    let stop = record.write.Stop.new()
-    let held = held_for(on, run, rules, mut unpacker)
-    if held is .None {
-        let rows = rows_of_looks(on.runs[run].directory)
-        for part in move parts_of(on, run, rules, hour, hour) { if part.first <= hour && hour <= part.through { held = (try joined([part], rows)).ok() } }
+    if move held_at_hour(on, run, hour, looks, rules, mut unpacker) is .Some(planes) {
+        let out: Vec<Result<record.file.Plane, str>> = Vec.with_capacity(planes.len())
+        for plane in move planes { out.push(.Ok(plane)) }
+        return out
     }
+    let stop = record.write.Stop.new()
+    let held: Option<Looks> = .None
+    let rows = rows_of_looks(on.runs[run].directory)
+    for part in move parts_of(on, run, rules, hour, hour) { if part.first <= hour && hour <= part.through { held = (try joined([part], rows)).ok() } }
     if held is .Some(whole) { return [(try plane_at(whole.trace(look), look, hour)).map_err({ move refused => refused.text() }) for look in looks] }
     let made = try rows_over(on, run, hour, hour, looks, rules, stop, .None)
     let all = match move made {
@@ -305,13 +308,27 @@ pub fn at_hour(on: record.file.Recording, run: u64, hour: i32, looks: [Look], ru
     out
 }
 
-/// The cells of one hour of a trace.
+/// The cells of one hour of a trace, computed directly without building eras.
 priv fn plane_at(trace: record.file.Trace, look: Look, hour: i32) -> record.file.Plane fails { record.file.Refused } {
-    let press = record.held.Press.new()
-    let origin = record.held.Origin { first: trace.first, last: trace.last, changes: trace.changes().len().to_u32(), section: record.file.SectionRef { extent: record.file.Extent { offset: 0, stored: 0, raw: 0, codec: .Packed, check: 0 }, slot: .None } }
-    let codes: Vec<u16> = []
-    for era in press.eras(trace, origin, 1) { if era.first <= hour && hour <= era.last { return era.plane(look.kind(), hour, .None, mut codes)? } }
-    record.file.Plane.with_capacity(look.kind(), 0)
+    if hour < trace.first || hour > trace.last { return record.file.Plane.with_capacity(look.kind(), 0) }
+    let rows = trace.rows()
+    let state: Vec<u32> = Vec.filled(rows, 0u32)
+    for row in 0..trace.start.len() { state[row] = trace.start[row] }
+    if hour > trace.first {
+        let target = (hour.to_i64() - trace.first.to_i64()).to_u64()
+        let changes = trace.changes()
+        let at: u64 = 0
+        for run in trace.runs {
+            let row = run.row.to_u64()
+            let end = at + run.changes.to_u64()
+            while at < end {
+                let packed = changes[at]
+                if (packed >> 32) <= target { state[row] = (packed & 0xffff_ffff).to_u32() }
+                at += 1
+            }
+        }
+    }
+    plane_from_cells(look.kind(), trace.cells, state)?
 }
 
 /// What a row of a look holds, from the run's first hour on. The number of a value in a look of lists says which of `lists` it is.

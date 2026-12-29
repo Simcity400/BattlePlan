@@ -159,8 +159,10 @@ pub fn Intel.new(last: Option<u64>, mode: record.file.CaptureMode) -> Intel fail
 pub fn Intel.walk(mut intel: Intel, at: collector.projection.At, events: [collector.core.Event], hooks: Hooks, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     let given = Given { at, hooks, mode: intel.mode }
     intel.hooks = hooks
+    let before = intel.completions.heard
     intel.completions.walk(given, events)
-    let _ = intel.grounds.look(at.game)
+    let changed = intel.grounds.look(at.game)
+    if changed || at.is_forced || before != intel.completions.heard { intel.plain.read_history = true }
     let done = work_off(intel.hand_out(given, events), at.is_forced)
     let .Some(parts) = move done else { return false }
     let is_whole = true

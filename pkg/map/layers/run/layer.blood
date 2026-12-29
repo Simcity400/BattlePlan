@@ -146,3 +146,24 @@ priv fn waves() -> [u8; 42] {
 }
 
 pub const WAVES: u64 = 3
+
+/// A number that this layer shares with all that it needs and all that need it, but for the viewer, whom nearly every one needs: layers of two groups never read each other (`Layers.build`).
+pub fn Layer.group(layer: Layer) -> u64 { GROUP_OF[layer.index()].to_u64() }
+priv const GROUP_OF: [u8; 42] = groups()
+priv fn groups() -> [u8; 42] {
+    let groups: [u8; 42] = [0u8; 42]
+    for at in 0..LAYER_COUNT { groups[at] = at.to_u8() }
+    // A number goes one layer further with each round, down a wave or up.
+    for _ in 0..WAVES * 2 {
+        for at in 0..LAYER_COUNT {
+            for needed in Layer.of(at).after() {
+                let .Some(before) = needed else { continue }
+                if before == .Viewer { continue }
+                let least = std.num.min(groups[at], groups[before.index()])
+                groups[at] = least
+                groups[before.index()] = least
+            }
+        }
+    }
+    groups
+}

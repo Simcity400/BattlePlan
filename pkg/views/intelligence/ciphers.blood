@@ -201,6 +201,5 @@ fn dated_facts(told: [widget.matrix.CellFact]) -> Vec<widget.matrix.CellFact> {
 }
 fn by_day(hour: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
     let day = day_of(hour)
-    if hour is .Part { .. } { if day.measured() is .Some(text) { return fixed_words("By ${text.text()}") } }
     day
 }

@@ -223,7 +223,7 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
         let index = if of_part { facts.kit.NameBook.new() } else { out.lend_index(question.dataset) }
         // A country has thousands of construction projects late in a campaign, and an hour changes a few.
         let older: Option<OlderRows> = .None
-        if ready && question.dataset is .ConstructionLog && place < out.pages.len() && out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && !out.pages[place].page.answer.rows_kept.is_empty() {
+        if ready && question.dataset is .ConstructionLog && place < out.pages.len() && out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && out.pages[place].of_part == of_part && (!of_part || out.pages[place].ask.filter == question.ask.filter) && !out.pages[place].page.answer.rows_kept.is_empty() {
             older = .Some(OlderRows.of(std.mem.replace(mut out.pages[place].page, no_page(question.dataset, at)), out.pages[place].ask.tells_changes))
         }
         let page: Result<facts.kit.Page, record.file.Refused> = if by_newest { .Ok(move early ?? no_page(question.dataset, at)) } else if ready && is_of_moments { try page_of_moments(on, kept, found, places, line, runs, loads, question.ask, at, mut out.known, mut laid, mut moments, mut index, brings) } else if ready { try page_of(on, kept, FoundLog { dataset: question.dataset, found, places: places.view_of(), older: lent(older) }, runs, loads, question.ask, at, mut out.known, mut laid, mut index, brings) } else { .Ok(no_page(question.dataset, at)) }

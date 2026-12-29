@@ -81,26 +81,39 @@ pub struct HostGiven {
     /// Of the recording's map, which some shaders ask for.
     pub map_size: [u32; 2]
     pub shaders: view shade.Store
+    /// For whoever measures.
+    pub marks: Option<view sys.marks.Marks> = .None
 }
 /// Pictures, letters and shaders come from where the interface itself came from.
 priv fn HostGiven.art(given: HostGiven, interface: map.gui.files.Interface) -> map.gui.sprites.ArtGiven from { given, interface } {
     map.gui.sprites.ArtGiven { layers: interface.stack(given.layers), registry: interface.registry, recorded: if interface.recorded is .Some(own) { .Some(own) } else { .None }, decode: given.decode, language: given.language, map_size: given.map_size, shaders: given.shaders }
 }
 
+/// Marks how long a step took and answers when the next one begins.
+priv fn HostGiven.tell(given: HostGiven, since: u64, what: str) -> u64 {
+    let now = std.perf.now_ns()
+    if given.marks is .Some(marks) { marks.tell(since, now, 0, { => "window of the game: host, $what" }) }
+    now
+}
 /// Reads the interface files and what every window needs. The uploads have to be sent before the first window is drawn.
 /// Never in a frame: M11 measured 0.8 to 1.1 s of all threads for the files alone, until blood/content keeps them.
 pub fn Host.open(given: HostGiven, card: wgpu.Card, mut uploads: map.base.Uploads) -> Host needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
+    let since = std.perf.now_ns()
     let interface = map.gui.files.Interface.read_at(given.layers, VIEWPORT)?
+    since = given.tell(since, "the interface")
     let from = given.art(interface)
     let art = map.gui.sprites.Art.begin(from)
     errdefer art.release()
     art.light(card, mut uploads)?
+    since = given.tell(since, "the names of all pictures")
     let assets = map.gui.files.Assets.new()
     let _ = assets.add_window(interface, given.texts, if interface.number(map.gui.files.TOOLTIP) is .Some(_) { map.gui.files.TOOLTIP } else { map.gui.files.TOOLTIP_FALLBACK })
     let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
+    since = given.tell(since, "what the tooltip shows")
     let read = art.read(from, map.gui.sprites.Wanted { sprites, fonts, textures }, true)?
     read.light(card, mut uploads)?
     art.take(move read)
+    since = given.tell(since, "the first pictures")
     let rules: Result<map.gui.sprites.TooltipDefines, str> = match (try map.gui.sprites.TooltipDefines.read(given.defines)) {
         .Ok(own) => .Ok(own)
         .Err(failure) => .Err("The mod stack's tooltip defines fail to load (${failure.why}): a tooltip opens at once and keeps no screen margin.")
@@ -163,10 +176,15 @@ pub fn Host.read(host: Host, given: HostGiven, card: wgpu.Card, move wanted: map
 }
 /// Puts it among what is shown, between two pictures. Every form that waits is filled once more afterwards.
 pub fn Host.arrive(mut host: Host, move arrival: HostArrival, mut card: wgpu.Card) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let uploads = host.put(move arrival)
+    uploads.send(mut card)?
+}
+/// The same for whoever has the host for himself and hands it on: a window can be laid out with it from now on, and drawn once the uploads have been sent.
+pub fn Host.put(mut host: Host, move arrival: HostArrival) -> map.base.Uploads needs { wgpu.Gpu } {
     let HostArrival { read, uploads } = move arrival
     host.art.take(move read)
     host.tell()
-    uploads.send(mut card)?
+    uploads
 }
 pub fn HostArrival.discard(move arrival: HostArrival) needs { wgpu.Gpu } {
     let HostArrival { read, uploads } = move arrival

@@ -86,7 +86,14 @@ pub fn Portraits.arrive(mut portraits: Portraits, move drawn: Vec<Drawn>, mut ho
         let Drawn { ask, picture } = move own
         match move picture {
             .Ok(image) => {
-                let still = host.hold(card, mut uploads, content.image.Texture.from_rgba(move image))?
+                // A picture that can't be one stays with its reason. Asked for again it would be no other.
+                let still = host.hold(card, mut uploads, content.image.Texture.from_rgba(move image)) catch {
+                    content.Failure { why, .. } => {
+                        portraits.held.push((ask, .Err(why.clone())))
+                        continue
+                    }
+                    _ => ?
+                }
                 portraits.held.push((ask, .Ok(still)))
             }
             .Err(why) => portraits.held.push((ask, .Err(why)))

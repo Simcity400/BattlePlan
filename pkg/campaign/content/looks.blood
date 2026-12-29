@@ -224,7 +224,7 @@ priv struct SeenLook { name: str, why: str, colour: i64, flag: str, tag: str }
 priv fn LookList.number(mut list: LookList, made: Made, name: Option<str>, unnamed: Option<str>) -> Behind {
     let look = made.identity(name, unnamed)
     let seen = SeenLook { name: "", why: "", colour: if look.paint is .Some(rgb) { rgb.red.to_i64() << 16 | rgb.green.to_i64() << 8 | rgb.blue.to_i64() } else { -1i64 }, flag: made.flag.clone() ?? "", tag: made.tag.clone() }
-    match look.name { .Known(text) => { seen.name = text.text().to_owned() }, .Part { reason, .. } => { seen.why = reason.text().to_owned() }, .Absent { reason, .. } => { seen.why = reason.text().to_owned() } }
+    match look.name { .Known(text) => { seen.name = text.text().to_owned() }, .Absent { reason, .. } => { seen.why = reason.text().to_owned() } }
     if list.seen.get_cloned(seen) is .Some(number) { return .Country(number) }
     let number = list.all.len().to_u32()
     list.all.push(look)

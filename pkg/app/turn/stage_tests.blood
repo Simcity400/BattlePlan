@@ -1,6 +1,22 @@
 /// What of the battle window in the simulator's page can be told without a card and without the game's files.
 namespace app.turn
 
+test "after a card reset an hour that arrived before a new window is still part of the old lab" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let own = StageKept.new()
+        own.lab = 1
+        own.staged = [app.simulator.host.Staged {
+            scene: map.windows.simulated.Scene { title: "First", hour: 0, report: 1, art: own.lab },
+            made: .Err(map.windows.host.Unshown.Refused("no window")), read: [], setup: naval.setup.Setup.usual()
+        }]
+        let has_hour = own.has_any()
+        own.taken_down().close()
+        let is_clear = !own.has_any() && own.staged.is_empty()
+        own.close()
+        assert has_hour && is_clear
+    }
+}
+
 test "the page is told of each window that comes or goes, also when the new one counts from the beginning" {
     // A theatre that was told three times goes, and one comes that was never told.
     assert stage_version(1, 3) != stage_version(2, 0) && stage_version(2, 0) != stage_version(1, 0) && stage_version(1, 3) == stage_version(1, 3) && stage_version(0, 0xffff_ffff) < stage_version(1, 0)

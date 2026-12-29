@@ -113,7 +113,7 @@ priv fn names_row(facts: CellFacts, label: str) -> Option<widget.core.TipRow> {
     let .List { items, .. } = facts.shape else { return .None }
     let names: Vec<str> = []
     for item in items {
-        if item.is_partial || item.text.look.is_missing() { return .None }
+        if item.text.look.is_missing() { return .None }
         if !item.text.unabbreviated.is_empty() { names.push(item.text.unabbreviated.clone()) }
     }
     if names.len() <= 1 { return .None }

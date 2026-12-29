@@ -6,7 +6,6 @@ priv fn read_reading(mut g: Given) -> widget.upgrades.Reading { if g.word() == "
 priv fn read_whole(mut g: Given) -> value.Value<i32> {
     match g.figure() {
         .Known(own) => .Known(whole_of(own))
-        .Part { value: own, reason, bound } => .Part { value: whole_of(own), reason: reason.clone(), bound }
         .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
     }
 }
@@ -44,7 +43,6 @@ priv fn read_upgrade(mut g: Given) -> widget.upgrades.Upgrade {
 priv fn read_work(mut g: Given) -> widget.upgrades.Work {
     let level: value.Value<u32> = match read_whole(mut g) {
         .Known(own) => .Known(own.to_u32())
-        .Part { value: own, reason, bound } => .Part { value: own.to_u32(), reason: reason.clone(), bound }
         .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
     }
     let done = g.figure()

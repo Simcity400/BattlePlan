@@ -1,0 +1,31 @@
+[[allowed]]
+where = "Power breakdown without the focus modifier, Political Power Spending for Ireland at 60760385, fixture8"
+ours = "The page names the missing game files that prevent the split. All four widths give that reason."
+rust = "Splits 42 points into 41 for daily costs and 1 for national focus with the modifier unavailable."
+why = "The split needs gain_focus political_power_cost from the recorded stack. Rust uses zero for the daily focus price on a failed read (native-politics/src/power_spending.rs:2506). With the files installed both apps returned the same 790 rows at 60759709 on damaged-fixture8 (points-6, E613)."
+approved = true
+agreed = "The lead, 2026-12-28, 22:55, decisions.md:544. The 878 rows in that note were measured without the files."
+
+[[allowed]]
+where = "Air kills and losses without installed names, the two countries at 60760385 in fixture8"
+ours = "The two list items say ITA and IRE."
+rust = "Both country names are empty."
+why = "The recorded tags identify whose aircraft were lost. All 12 timed rows at four widths match in order, values and hour. The country with four losses is ITA, the one with zero is IRE."
+approved = true
+agreed = "The lead, 2026-12-30 at 00:48 after look-app-24 checked all four pairs at 00:18, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Recorded names in the absence of translations, division templates and aircraft and ship types at 60760385 on fixture8"
+ours = "Line Battalions appears in Composition. The six displayed templates have 9, 6, 6, 9, 6 and 9 infantry battalions. Aircraft and ships use the recorded type keys."
+rust = "Hides Line Battalions, so Support Companies fits in the last visible row. Calls every aircraft type and ship class unavailable."
+why = "The template grid supplies the unit type and count even without a translation (facts/land/templates.blood, composition). The two narrower widths expose only the changed group count. The same 27 aircraft and ship rows keep their values and hours."
+approved = true
+agreed = "The lead, 2026-12-30 at 00:48, notes/for/lead-astra.md. See also decisions.md:403."
+
+[[allowed]]
+where = "Navy Size top ten with Ireland selected, mix and race at 60760385 on fixture8"
+ours = "Ten rows including Ireland. The last fleet before Ireland is Spain with 31 ships, including 2 battleships, 12 destroyers, 5 light cruisers and 12 submarines."
+rust = "Nine rows including Ireland. Spain is missing."
+why = "A single selected entry takes one of ten places. All nine common rows keep their totals, class counts, shares and hours. The classes use their recorded names in the absence of translations."
+approved = true
+agreed = "The lead, 2026-12-30 at 00:48, notes/for/lead-astra.md."

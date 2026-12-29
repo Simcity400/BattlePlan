@@ -122,6 +122,21 @@ test "before anything is written a window keeps its place" {
     assert !g.back() && g.press(.Close, .None, window.input.Mods {}) is .Close && g.press(.Region(0), .None, window.input.Mods {}) is .Nothing && g.state.subject == an_organisation().state.subject
 }
 
+test "the pressed picker stays in place until release, then follows focus again" {
+    let g = an_organisation()
+    g.nothing = [map.windows.host.Region { path: "modules[4]/background", rect: [0.0, 0.0, 10.0, 10.0], preview: .Some("try gun"), press: .Some(map.windows.host.Press { act: .Show("gun") }) }]
+    g.hold(.Region(0))
+    assert !g.try_out(.Some(0)) && g.state.preview is .None
+    let was = g.let_go()
+    assert was == .Some(g.act_of(.Region(0)))
+    assert g.try_out(.Some(0)) && g.state.preview == .Some("try gun")
+    g.hold(.Region(0))
+    assert !g.try_out(.None) && g.state.preview == .Some("try gun")
+    let _ = g.let_go()
+    assert g.press(.Region(0), .None, window.input.Mods {}) == .Changed
+    assert g.state.preview is .None && g.state.seen.sub_view == .Some("gun")
+}
+
 test "a press counts when the window was written anew before the button came up" {
     let gun = map.windows.host.Region { path: "modules[4]/background", rect: [0.0, 0.0, 10.0, 10.0], press: .Some(map.windows.host.Press { act: .Show("gun") }) }
     let cannon = map.windows.host.Region { path: "modules[5]/background", ..gun.clone() }

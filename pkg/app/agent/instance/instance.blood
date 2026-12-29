@@ -53,6 +53,19 @@ pub fn hold(config: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { NotCl
         }
     }
 }
+/// Outcome of trying to claim the data folder: either we own it, or a running window answered with its pid and closing state in one round trip.
+pub enum Claimed { Owned(Owner), Running(WindowAt) }
+/// Claims the data folder, or returns the running window's `WindowAt` in a single pipe round trip (avoiding an extra `is_served` connect before `window_at`).
+pub fn claim_or_window(config: str, within: u64) -> Claimed needs { app.agent.Outside } fails { NotClaimed } {
+    let until = std.sys.Clock.now() + std.num.min(2 * SECOND, within)
+    loop {
+        if move hold(config)? is .Some(lock) { return .Owned(owned(move lock, config)?) }
+        let left = until.saturating_sub(std.sys.Clock.now())
+        if window_at(config, std.num.max(left, 200_000_000)) is .Some(found) { return .Running(found) }
+        if std.sys.Clock.now() >= until { fail NotClaimed { why: "$IN_USE: $config", is_held: true } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
 /// Takes the data folder of these settings, or `.None` when a window has it already. Makes the folder if need be. A lock and a pipe.
 pub fn claim(config: str) -> Option<Owner> needs { app.agent.Outside } fails { NotClaimed } {
     // A window that is just starting has the lock a moment before it can be asked, and one that ends stops answering a moment before it lets go.

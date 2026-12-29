@@ -310,10 +310,19 @@ priv const OPEN_WEIGHT: u64 = 150000
 /// What a part took when it was measured last. It orders the work and nothing else, so an old number costs time and no more.
 fn Step.weight(step: Step) -> u64 {
     match step {
-        .Relief => 180000
-        .Borders | .Figures | .Aircraft | .Sprites => 160000
-        .Trees | .Buildings | .Rivers | .Rails | .Raids | .Counters => 60000
-        .Letters | .Intel | .Table | .Sprawl => 40000
+        .Relief => 250000
+        .Borders => 220000
+        .LandCounters => 210000
+        .Sprites => 190000
+        .Counters | .Figures | .Aircraft => 160000
+        .Snow => 130000
+        .UnitRules | .Fills => 120000
+        .Rivers => 110000
+        .Table | .Arrows => 100000
+        .Intel | .Raids => 80000
+        .Trees | .Buildings | .Rails | .Finish => 60000
+        .Letters | .Ground => 50000
+        .Sprawl | .NavalCounters | .Weather | .Trains => 40000
         _ => 20000
     }
 }
@@ -524,7 +533,12 @@ priv fn work(given: LoadGiven, running: std.sync.Mutex<Running>, tickets: std.sy
                 let (step, opens) = running.with { mut now => (now.plan.steps[at], now.plan.opens[at]) }
                 let read = read_one(given, step)
                 if step == .Relief { note_relief(given, running, read) }
-                wanted = if opens { hand_over(unopened, move read) } else { hand_over(arrivals, move read) }
+                if given.basis.mount.has_changed() {
+                    read.discard()
+                    wanted = false
+                } else {
+                    wanted = if opens { hand_over(unopened, move read) } else { hand_over(arrivals, move read) }
+                }
             }
             .Open(_) => {
                 // It lies there before its job does.

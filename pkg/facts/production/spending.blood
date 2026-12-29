@@ -47,6 +47,11 @@ pub fn spending_reads() -> Vec<facts.kit.Field> {
     for field in REWORK_READS { fields.push(field) }
     fields
 }
+/// What `SpendingTotals.handed_on` reads at a join hour.
+pub fn spending_handed_on_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [TOTAL_SPENT, TOTAL_REASON, TOTAL_UNPROVEN, TOTAL_ARCHETYPE, COUNTRY_SPENT, COUNTRY_SPENT_WITHOUT, facts.kit.PRODUCTION_COVERAGE.rows(), facts.kit.TAG_HOLDERS.rows()]
+    fields
+}
 pub fn spending_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
 
 /// The places of the figures: the IC, and whether a type can be converted or refitted, which only the rows of types say.
@@ -91,12 +96,42 @@ pub struct SpendingTotals {
 pub fn SpendingTotals.nothing() -> SpendingTotals { SpendingTotals { lines: [], wholes: [], uncounted: facts.kit.Uncounted.nothing(), missed: false } }
 /// What the next run goes on from. Once for each run of a line, when it is made ready.
 pub fn SpendingTotals.handed_on(before: SpendingTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> SpendingTotals {
-    let lines: Vec<SpentLine> = []
-    let wholes: Vec<SpentWhole> = []
-    for country in before.countries(tables) {
-        for line in before.lines_of(tables, country) { lines.push(line) }
-        if before.whole_of(tables, country) is .Some(whole) { wholes.push(whole) }
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)
+    let now_rows = totals.rows()
+    let lines: Vec<SpentLine> = Vec.with_capacity(before.lines.len() + now_rows.len())
+    let (old, at): (u64, u64) = (0, 0)
+    while at < now_rows.len() {
+        let row = now_rows[at]
+        at += 1
+        let key = totals.key(row)
+        let now = SpentLine {
+            country: (key.high >> 8).to_u32(), variant: (key.high << 56) | (key.low >> 8), purpose: key.low.to_u8()
+            spent: totals.number(TOTAL_SPENT, row), code: small_code(totals.number(TOTAL_REASON, row))
+            unproven: (totals.number(TOTAL_UNPROVEN, row) ?? 0) != 0, archetype: small_token(totals.number(TOTAL_ARCHETYPE, row))
+        }
+        while old < before.lines.len() && before.lines[old].key() < now.key() { lines.push(before.lines[old]); old += 1 }
+        if old < before.lines.len() && before.lines[old].key() == now.key() { lines.push(before.lines[old].then(now)); old += 1 } else { lines.push(now) }
     }
+    while old < before.lines.len() { lines.push(before.lines[old]); old += 1 }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
+    let whole_rows = table.rows()
+    let wholes: Vec<SpentWhole> = Vec.with_capacity(before.wholes.len() + whole_rows.len())
+    let (w_old, w_at): (u64, u64) = (0, 0)
+    while w_at < whole_rows.len() {
+        let row = whole_rows[w_at]
+        w_at += 1
+        let key = table.key(row)
+        if key.high != 0 { continue }
+        let country = key.low.to_u32()
+        let now = SpentWhole { country, all: table.number(COUNTRY_SPENT, row), without: table.number(COUNTRY_SPENT_WITHOUT, row) }
+        while w_old < before.wholes.len() && before.wholes[w_old].country < country { wholes.push(before.wholes[w_old]); w_old += 1 }
+        if w_old < before.wholes.len() && before.wholes[w_old].country == country {
+            let earlier = before.wholes[w_old]
+            w_old += 1
+            wholes.push(SpentWhole { country, all: sum_known(earlier.all, now.all), without: sum_known(earlier.without, now.without) })
+        } else { wholes.push(now) }
+    }
+    while w_old < before.wholes.len() { wholes.push(before.wholes[w_old]); w_old += 1 }
     let uncounted = before.uncounted.clone()
     let lost = uncounted.taken_over(over, spending_refused(tables) is .Some(_))
     SpendingTotals { lines, wholes, uncounted, missed: before.missed || lost }
@@ -104,17 +139,6 @@ pub fn SpendingTotals.handed_on(before: SpendingTotals, tables: facts.kit.Tables
 /// Why hours are missing in the totals, or nothing when none are.
 fn SpendingTotals.lacks(totals: SpendingTotals) -> Option<str> { if totals.missed { .Some(totals.uncounted.reason() ?? SPENDING_MISSED) } else { .None } }
 
-/// Every country that spent something in this run or in one before it, by number.
-fn SpendingTotals.countries(before: SpendingTotals, tables: facts.kit.Tables) -> Vec<u32> {
-    let countries = countries_in(tables.at(facts.kit.PRODUCTION_TOTALS), 8)
-    let wholes: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
-    for row in wholes.rows() { countries.push(wholes.key(row).low.to_u32()) }
-    for whole in before.wholes { countries.push(whole.country) }
-    for line in before.lines { if countries.is_empty() || countries[countries.len() - 1] != line.country { countries.push(line.country) } }
-    countries.sort()
-    countries.dedup()
-    countries
-}
 priv fn SpendingTotals.range_of(before: SpendingTotals, country: u32) -> (u64, u64) {
     let lines = before.lines.view_of()
     (lines.partition_point({ line => line.country < country }), lines.partition_point({ line => line.country <= country }))
@@ -235,7 +259,7 @@ priv fn country_tree(tables: facts.kit.Tables, before: SpendingTotals, countries
             if purposed && line.purpose == UNKNOWN_PURPOSE && line.unproven && scope.holds(kind) { is_unproven = true }
         }
         if !scope.holds(kind) || (why == 0 && units == game.number.Wide.ZERO) { continue }
-        let amount = Amount { units, told: if why == 0 { .Known } else if units == game.number.Wide.ZERO { .Missing } else { .Partial }, why }
+        let amount = if why != 0 && units == game.number.Wide.ZERO { Amount.missing(why) } else { Amount.known(units) }
         let of_type = type_part(archetype_of(definitions, archetype, first.variant))
         let design = design_part_of(first.variant)
         if kind is .Some(own) {
@@ -246,7 +270,6 @@ priv fn country_tree(tables: facts.kit.Tables, before: SpendingTotals, countries
             tree.add([fixed_part(UNRESOLVED_PART), if purposed { purpose_part(scope, first.purpose, true) } else { of_type }, design], amount)
         }
     }
-    if is_unproven { tree.whole.partial = if tree.whole.partial == 0 { whys.of(if scope == .DockyardPurposes { "Whether some of it was refits was not recorded" } else { "Whether some of it was converted was not recorded" }) } else { tree.whole.partial } }
     if is_unassigned { .Unassigned } else { .Summed }
 }
 /// The numbers that the recorder gives purposes.
@@ -293,7 +316,7 @@ priv fn push_tree(tables: facts.kit.Tables, slot: u32, tree: PartTree, told: Who
     shown.push(mut answer, SPENT_IC, mut whys)
     answer.push_said(REWORKS, 0, facts.kit.NOTHING)
     let words = PartWords.new()
-    for node in tree.nodes(bound) {
+    for node in tree.nodes() {
         push_part_row(mut answer, slot, node, mut words)
         node.sum.amount().push(mut answer, SPENT_IC, mut whys)
         let name = node.parts[node.depth - 1].name

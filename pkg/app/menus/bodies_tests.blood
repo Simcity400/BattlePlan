@@ -948,11 +948,22 @@ test "E636: an open panel counts as open, covers outside its box, and blocks inn
             let layers: Vec<ui.route.Layer> = [
                 ui.route.Layer { key: key("page"), places: [ui.route.Place { key: inner_key, rect: draw.marks.Rect.from_size(430.0, 130.0, 40.0, 40.0), sense: ui.route.Sense.INNER }] },
             ]
-            g.s.put_layers(.Over, mut layers)
             let router = ui.route.Router.new()
             let told: Vec<ui.route.Told> = []
             router.turn(layers, [.Moved(window.input.Point { x: outside.x, y: outside.y })], 1.0, mut told)
+            assert router.inner == .Some(inner_key)
+            g.s.put_layers(.Over, mut layers)
+            router.turn(layers, [], 1.1, mut told)
             assert router.inner is .None
+            router.turn(layers, [.Moved(window.input.Point { x: outside.x, y: outside.y })], 1.2, mut told)
+            assert router.inner is .None
+            g.turn(look, .Left) { mut s => s.page(key("page"), WINDOW, draw.marks.Stamp.of(2u64), { mut m => m.note("Behind") }) }
+            assert !g.s.is_any_open(.None) && !g.s.covers(outside)
+            let after: Vec<ui.route.Layer> = [layers[0].clone()]
+            g.s.put_layers(.Over, mut after)
+            assert router.inner_beneath(after) == .Some(inner_key)
+            router.turn(after, [.Moved(window.input.Point { x: outside.x, y: outside.y })], 1.3, mut told)
+            assert router.inner == .Some(inner_key)
         }
     }
 }

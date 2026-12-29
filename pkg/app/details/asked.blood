@@ -58,11 +58,7 @@ priv fn career_read(source: campaign.open.Campaign, line: u64, mut given: facts.
 /// `subject`: an event asks only as long as not all of its texts were told.
 pub fn Kind.datasets(kind: Kind, subject: str) -> Vec<facts.all.Dataset> {
     match kind {
-        .Sinking => {
-            let own: Vec<facts.all.Dataset> = [.Naval(.SinkingsLog)]
-            own.append_copy(facts.all.BATTLE_WINDOW.to_vec())
-            own
-        }
+        .Sinking => [.Naval(.SinkingsLog), .Naval(.BattlesLog), .Naval(.BattleLinks)]
         .Dossier => career_questions().datasets()
         .Faction => faction_questions().datasets()
         .Event => if facts.politics.awaited_log(subject) is .Some(log) { [views.politics.event_dataset(log)] } else { [] }

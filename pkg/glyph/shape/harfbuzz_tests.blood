@@ -12,14 +12,15 @@ priv const RUNS: [(u32, u32); 4] = [(0x61, 26), (0x300, 0x70), (0xc00, 0x80), (0
 
 priv fn put(mut out: std.bytes.Bytes, bytes: u32, n: u32) { for i in 0..bytes { out.push_byte((n >> (8 * (bytes - 1 - i))).to_u8()) } }
 
-/// A font without rules of its own. Every glyph is 500 wide and says that it fills the same box.
-priv fn tiny_font() -> Vec<u8> {
+/// A font without rules of its own. The short version keeps the cmap but ends after b, whose advance differs.
+priv fn tiny_font(short: bool = false) -> Vec<u8> {
     let glyphs: u32 = 1
     let groups = std.bytes.Bytes.new()
     for (first, count) in RUNS {
         for n in [first, first + count - 1, glyphs] { put(mut groups, 4, n) }
         glyphs += count
     }
+    if short { glyphs = 3 }
     let cmap = std.bytes.Bytes.new()
     for n in [0u32, 1, 3, 10] { put(mut cmap, 2, n) }
     for n in [12u32, 12 << 16, 64, 0, 4] { put(mut cmap, 4, n) }
@@ -31,13 +32,14 @@ priv fn tiny_font() -> Vec<u8> {
         put(mut loca, 2, i * 6)
         if i == 0 { continue }
         for n in [0u32, 50, 0, 450, 500, 0] { put(mut glyf, 2, n) }
+        if short { put(mut hmtx, 2, if i == 2 { 700 } else { 500 }) }
         put(mut hmtx, 2, 0)
     }
     let (head, hhea, maxp) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
     for n in [0x10000u32, 0, 0, 0x5f0f_3cf5, 1000, 0, 0, 0, 0, 50 << 16, (450 << 16) | 500, 8, 2 << 16] { put(mut head, 4, n) }
     put(mut head, 2, 0)
     for n in [0x10000u32, 0x320_ff38, 0, 0, 0, 0, 0, 0] { put(mut hhea, 4, n) }
-    for n in [0u32, 1] { put(mut hhea, 2, n) }
+    for n in [0u32, if short { glyphs } else { 1 }] { put(mut hhea, 2, n) }
     for n in [0x10000u32, glyphs << 16, 0, 0, 0, 0, 0, 0] { put(mut maxp, 4, n) }
     let tables = [(0x636d_6170u32, cmap.into_vec()), (0x676c_7966, glyf.into_vec()), (0x6865_6164, head.into_vec()), (0x6868_6561, hhea.into_vec()), (0x686d_7478, hmtx.into_vec()), (0x6c6f_6361, loca.into_vec()), (0x6d61_7870, maxp.into_vec())]
     let (out, body) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
@@ -50,6 +52,18 @@ priv fn tiny_font() -> Vec<u8> {
     }
     out.push_bytes(body.into_vec())
     out.into_vec()
+}
+
+test "a mapped glyph past maxp keeps the last horizontal advance like harfrust" {
+    let font = tiny_font(true)
+    provide { HarfBuzz } {
+        let shaper = Shaper.open(font, 0, .None)
+        let shaped = shaper.shape_alone("abc", 0, 3, TEXT_STARTS | TEXT_ENDS)
+        shaper.close()
+        assert !font.is_empty()
+        assert [info.glyph for info in shaped.infos] == [1u32, 2, 3]
+        assert [p.advance for p in shaped.positions] == [500i32, 700, 700]
+    }
 }
 
 test "marks and vowels stand where harfrust puts them" {

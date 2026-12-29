@@ -7,10 +7,8 @@ namespace facts.players
 const NO_COMMANDS: str = "Player commands were not recorded in this recording."
 const NO_CLOCK_YET: str = "No campaign time was recorded in this history yet."
 const OVERLAP: str = "Overlapping recordings prevent a unique campaign clock total."
-const INCOMPLETE: str = "Clock coverage is incomplete. Totals include only recorded intervals in the selected history."
 const PAUSE_UNKNOWN: str = "Whether the game was paused is not known for some of this time, so playing and paused totals are not known."
 const SPEED_UNRECORDED: str = "This history was recorded before the recorder kept game speed"
-const SPEED_IN_PART: str = "Part of this history was recorded before the recorder kept game speed, so speed changes then are not counted"
 /// How the reason begins that is given for hours without speeds, by which a view knows it.
 pub const SPEED_NOT_KEPT: str = "The recorder did not yet keep game speed"
 const WATCHES: str = "The player was observing, with no country."
@@ -96,19 +94,17 @@ pub fn clock(played: Played, at: record.file.RunHour, first: i32) -> facts.kit.A
         } else { is_known = false }
     }
     let answer = facts.kit.Answer.new(at, CLOCK_DECIMALS)
-    let said: u16 = if is_complete { 0 } else { answer.say(.Partial, value.Reason.of(INCOMPLETE)) }
     for (figure, ticks) in [(CLOCK_RECORDED, recorded_in(regions)), (CLOCK_PLAYING, playing), (CLOCK_PAUSED, resting)] {
         if figure != CLOCK_RECORDED && !is_known { answer.push(figure, facts.kit.Figure.missing(PAUSE_UNKNOWN)); continue }
         match seconds_of(ticks) {
-            .Ok(units) => answer.push_said(figure, units, said)
+            .Ok(units) => answer.push_said(figure, units, 0)
             .Err(why) => return untold(at, CLOCK_DECIMALS, why)
         }
     }
     let (from, to) = played.changes_in(first, at.hour)
     let (pauses, speeds): (u32, u32) = if to == from { (0, 0) } else if from == 0 { (played.changes[to - 1].pauses, played.changes[to - 1].speeds) } else { (played.changes[to - 1].pauses - played.changes[from - 1].pauses, played.changes[to - 1].speeds - played.changes[from - 1].speeds) }
-    answer.push_said(CLOCK_PAUSES, pauses.to_i64(), said)
-    let (has_speeds, lacks_speeds) = (regions.any({ own => own.controls }), regions.any({ own => !own.controls }))
-    if !lacks_speeds { answer.push_said(CLOCK_SPEED_CHANGES, speeds.to_i64(), said) } else if !has_speeds { answer.push(CLOCK_SPEED_CHANGES, facts.kit.Figure.missing(SPEED_UNRECORDED)) } else { answer.push(CLOCK_SPEED_CHANGES, .Incomplete { units: speeds.to_i64(), remark: .AtLeast, why: SPEED_IN_PART }) }
+    answer.push_said(CLOCK_PAUSES, pauses.to_i64(), 0)
+    if regions.any({ own => own.controls }) { answer.push_said(CLOCK_SPEED_CHANGES, speeds.to_i64(), 0) } else { answer.push(CLOCK_SPEED_CHANGES, facts.kit.Figure.missing(SPEED_UNRECORDED)) }
     answer.keys.push(facts.kit.RowKey { high: 0, low: first.to_u32().to_u64() })
     answer.ids.push(.Number(if is_complete { 1 } else { 0 }))
     answer.held = record.hour.Held.at(at.hour)
@@ -122,9 +118,7 @@ pub fn clock_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
     for row in rows {
         let first = answer.keys[row.to_u64()].low.to_u32().to_i32()
         names.texts[0].push(.Some(facts.shared.plain_text(if game.time.game_date(first) is .Some(_) { value.date.format_date_time(first) } else { "Hour $first" })))
-        let coverage: value.Value<value.Text> = facts.shared.plain_text("Complete")
-        if answer.ids[row.to_u64()] == .Number(0) && facts.shared.plain_text("Incomplete") is .Known(text) { coverage = .Part { value: text.clone(), reason: value.Reason.of(INCOMPLETE), bound: .Partial } }
-        names.texts[1].push(.Some(coverage))
+        names.texts[1].push(if answer.ids[row.to_u64()] == .Number(1) { .Some(facts.shared.plain_text("Complete")) } else { .None })
     }
     names
 }
@@ -167,8 +161,7 @@ pub fn clock_changes(played: Played, at: record.file.RunHour, first: i32) -> fac
         let (time, is_complete) = played.time_of(change, first)
         match time {
             .Ok(units) => {
-                let said: u16 = if is_complete { 0 } else { answer.say(.Partial, value.Reason.of(INCOMPLETE)) }
-                answer.push_said(CHANGE_TIME, units, said)
+                answer.push_said(CHANGE_TIME, units, 0)
             }
             .Err(why) => answer.push(CHANGE_TIME, facts.kit.Figure.missing(why))
         }

@@ -270,20 +270,59 @@ test "of the raids only the hours that nobody knows yet are asked for, from the 
     assert memory.lacks(before, 260) is .None && memory.lacks(before, 300) == .Some(RaidGap { run: 5, first: 261, last: 300 })
 }
 
-test "the raids of the last known hour stand in for those of one that nobody knows" {
-    let memory = RaidMemory.of_quiet_hours(5, 250, 260)
-    let (known, unknown) = (record.file.RunHour { run: 5, hour: 255 }, record.file.RunHour { run: 5, hour: 290 })
-    assert memory.shown_at(known, .None) == .Some(known) && memory.shown_at(unknown, .Some(known)) == .Some(known)
-    // Another recording came in between, or nobody has shown any yet.
-    assert memory.shown_at(unknown, .None) is .None && memory.shown_at(unknown, .Some(record.file.RunHour { run: 4, hour: 255 })) is .None
+test "the raid layer never borrows an attack from another hour or run while the new answer is pending" {
+    let parts = map.world.Parts.nothing()
+    parts.raids.push(bare_raids())
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let camera = map.layers.run.Heights { height: 50.0f32, target: .None }
+    let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+    let history = map.hour.History.nothing()
+    let columns = map.hour.HourColumns.nothing()
+    let earlier = map.layers.run.Layers.counted_from(0)
+    let viewer = map.layers.run.LayerSlot.of(.Viewer, map.layers.run.LayerOut.of(.Viewer), 0)
+    viewer.out.viewer[0].ours = 5
+    earlier.waves[map.layers.run.Layer.Viewer.wave()].push(viewer)
+    let memory = RaidMemory.of_quiet_hours(5, 47, 47)
+    memory.runs[0].raids.push(RaidTrack { key: 3u64 << 32, looks: [(47, look_of(6, 9, 0, 4))], moves: [] })
+    let first = record.file.RunHour { run: 5, hour: 47 }
+    let second = record.file.RunHour { run: 5, hour: 48 }
+    let offers = RaidOffers.nothing()
+    offers.country = 5
+    offers.at = .Some(second)
+    offers.provinces.push(offer_at(0, 0))
+    let icons = RaidIcons.nothing()
+    for at in [first, second, record.file.RunHour { run: 6, hour: 47 }, first, second] {
+        columns.begin(map.hour.Moment { at, read_from: 47 })
+        earlier.waves[map.layers.run.Layer.Viewer.wave()][0].stands = .Some(columns.shown)
+        let scene = map.layers.run.Scene {
+            hour: columns.look(history), world: parts.bare(), options, camera, ground
+            raid_memory: .Some(memory), raid_offers: .Some(offers)
+        }
+        let chosen = map.hour.Chosen.nothing()
+        let used = map.layers.run.Used.nothing()
+        let given = scene.given(.Scripts, chosen, used, earlier)
+        provide { sys.process.Native, sys.maths.C, sys.maths.C64, std.tasks.Tasks.Deterministic } { icons.build(given)? }
+        if at == first {
+            assert icons.icons.len() == 1 && icons.icons[0].subject == .Raid { id: 3, reference_type: 0, is_incoming: true }
+        } else if !memory.knows(at) {
+            assert icons.waits && icons.icons.is_empty() && icons.flights.is_empty()
+        } else {
+            assert !icons.waits && icons.icons.len() == 1 && icons.icons[0].subject == .Offer(9)
+        }
+        if at.run == 6 { memory.take_in(RaidMemory.of_quiet_hours(5, 48, 48), memory.begun()) }
+    }
+}
+
+test "the report distinguishes pending raid offers from pending recorded raids" {
     let made = RaidIcons { waits: true, ..RaidIcons.nothing() }
     assert made.warnings() == ["Raid icons for this hour and viewing country are still being built; none are drawn yet."]
     // Offers alone are missing: while time plays nobody works them out.
     made.is_known = true
     assert made.warnings() == ["The raids that could be started at this hour are still being worked out; those under way are drawn."]
-    made.is_known = false
-    made.lags = true
-    assert made.warnings() == ["Raid icons for this hour are still being built; those of an hour before are drawn."]
 }
 
 /// A raid that is there from `first` on, with a reason of its own at the place `why` of the words, and gone at `gone`.

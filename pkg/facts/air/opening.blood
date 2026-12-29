@@ -1,0 +1,168 @@
+/// The game retains air losses by day and region, including the day in progress.
+/// Read the ring at a run boundary. The recorder counts individual events after it.
+namespace facts.air
+
+const DAYS: facts.kit.Table = facts.kit.AIR_NAVAL_PATROL_HISTORIES
+const SUNK: facts.kit.Field = DAYS.field("enemy_ships_sunk_raw")
+const FIGHTERS: facts.kit.Field = DAYS.field("our_fighters_lost_raw")
+const SCENARIOS: facts.kit.Field = DAYS.field("scenario_channels")
+const MENU: facts.kit.Field = DAYS.field("menu")
+const WINDOW: facts.kit.Field = DAYS.field("window")
+
+pub fn opening_reads() -> Vec<facts.kit.Field> {
+    [SUNK, FIGHTERS, SCENARIOS, MENU, WINDOW, facts.kit.COUNTRY_READS[0], facts.kit.TAG_HOLDERS.rows(), DEALT_KNOWN, DEALT_UNKNOWN, TAKEN_KNOWN, TAKEN_UNKNOWN]
+}
+
+priv fn channels_in(table: facts.kit.TableAt, row: u32) -> Option<Vec<i64>> {
+    let .Some(.Ok(menu)) = facts.land.nested<Option<[i64; 80]>>(table, MENU, row) else { return .None }
+    let .Some(.Ok(scenario)) = facts.land.nested<Option<[i64; 7]>>(table, SCENARIOS, row) else { return .None }
+    let day = record.tables.domains.air.AirNavalPatrolHistoryRow {
+        country: 0, area: 0, level: 0, index: 0
+        enemy_ships_sunk_raw: table.number(SUNK, row)?
+        our_fighters_lost_raw: table.number(FIGHTERS, row)?
+        scenario_channels: .Value(scenario), menu: .Value(menu), window: .None
+    }
+    let read = try day.channels()
+    read.ok()
+}
+
+/// The day being written is at current, its predecessor one slot behind. No monthly or yearly
+/// roll-up is a second loss. Missing window metadata means an older, partial history.
+priv fn age_in_days(table: facts.kit.TableAt, key: record.file.Key) -> Option<i64> {
+    let index = key.low.to_u32()
+    if index == std.u32.MAX || (key.low >> 32).to_u8() != 0 { return .None }
+    let marker = table.find(key.high, key.low | 0xffff_ffff)?
+    let .Some(.Ok(.Some(window))) = facts.land.nested<Option<record.tables.domains.air.AirHistoryWindow>>(table, WINDOW, marker) else { return .None }
+    if !window.complete || window.current >= window.capacity || index >= window.capacity || (!window.wrapped && index > window.current) { return .None }
+    .Some((window.current.to_i64() + window.capacity.to_i64() - index.to_i64()) % window.capacity.to_i64())
+}
+
+/// The two sides have separate family totals. Some of the game's reason ranges overlap
+/// other channels. Keep a family without a cause when the split cannot be proved.
+priv fn loss_parts(values: [i64], first: u64) -> [i64; 7] {
+    let counts: [i64; 7] = [0; 7]
+    for offset in [0u64, 7, 14, 21, 27, 37] {
+        let base = first + offset
+        let total = values[base]
+        if total == 0 { continue }
+        let end = if offset == 21 { 6u64 } else { 7u64 }
+        let sum: i64 = 0
+        for cause in 1..end { sum = sum.saturating_add(values[base + cause]) }
+        if sum != total { counts[0] = counts[0].saturating_add(total); continue }
+        for cause in 1..end { counts[cause] = counts[cause].saturating_add(values[base + cause]) }
+    }
+    counts
+}
+
+/// The opening hour can have individual events too. A classified event can account
+/// for a plane whose family is known but whose causes overlap other channels.
+priv fn except_event(mut counts: [i64; 7], cause: u64, amount: i64) {
+    if amount <= 0 { return }
+    let known = std.num.min(amount, counts[cause])
+    counts[cause] -= known
+    let rest = amount - known
+    counts[0] -= std.num.min(counts[0], rest)
+}
+
+priv fn except_events(events: facts.kit.TableAt, holder: u64, area: u32, mut dealt: [i64; 7], mut taken: [i64; 7]) {
+    if !events.complete() { return }
+    for cause in 0u64..7 {
+        let .Some(row) = events.find(holder, (area.to_u64() << 32) | cause) else { continue }
+        let (shot, lost) = event_counts(events, row)
+        except_event(mut dealt, cause, shot)
+        except_event(mut taken, cause, lost)
+    }
+}
+
+priv fn retained(tables: facts.kit.Tables, since: i64, mut overlap: Map<AirLossKey, (i64, i64)>) -> Map<AirLossKey, (i64, i64)> {
+    let amounts: Map<AirLossKey, (i64, i64)> = Map.new()
+    let table: view facts.kit.TableAt = tables.at(DAYS)
+    if !table.complete() { return amounts }
+    let ids = facts.naval.SlotIds.at(tables.at(facts.kit.TAG_HOLDERS))
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let today = game.number.div_euclid(tables.hour.to_i64(), game.time.HOURS_PER_DAY.to_i64())
+    for row in table.rows() {
+        let key = table.key(row)
+        let .Some(age) = age_in_days(table, key) else { continue }
+        if today - age < since { continue }
+        let .Some(values) = channels_in(table, row) else { continue }
+        let raw = (key.high >> 8).to_u32()
+        let area = ((key.high << 24) | (key.low >> 40)).to_u32()
+        let slot = facts.kit.slot_of(links, raw) ?? record.tables.derived.AirLossTotalRow.NONE
+        let countries = ids.of(slot)
+        let country = if countries.is_empty() { raw } else { countries[0] }
+        let taken = loss_parts(values, 3)
+        let dealt = loss_parts(values, 44)
+        if age == 0 {
+            except_events(tables.at(facts.kit.AIR_LOSS_TOTALS), (slot.to_u64() << 32) | country.to_u64(), area, mut dealt, mut taken)
+        }
+        // On the shared day even a cause that vanished from the breakdown must come out.
+        for cause in 0..taken.len() {
+            if taken[cause] == 0 && dealt[cause] == 0 && today - age != since { continue }
+            let own = AirLossKey { slot, country, area, cause: cause.to_u32() }
+            let was = amounts.lookup(own) ?? (0, 0)
+            if today - age == since && overlap.lookup(own) is .Some(prior) {
+                was = (was.0.saturating_sub(prior.0), was.1.saturating_sub(prior.1))
+                let _ = overlap.remove(own)
+            }
+            let difference = (was.0.saturating_add(dealt[cause]), was.1.saturating_add(taken[cause]))
+            if difference != (0, 0) || amounts.contains(own) { amounts.insert(own, difference) }
+        }
+    }
+    amounts
+}
+
+/// The hours of the parent's last day actually included in the carried figures.
+/// 'base' is the opening if that day began this run, otherwise the hour before the day.
+pub struct LastDay { pub base: view facts.kit.Tables, pub last: view facts.kit.Tables }
+
+priv fn event_counts(table: facts.kit.TableAt, row: u32) -> (i64, i64) {
+    let event = count_in(table, row)
+    (small(event.dealt) ?? 0, small(event.taken) ?? 0)
+}
+
+/// Subtract the very causes we added, including any classified opening events. The game's
+/// overlapping channels alone cannot reconstruct the classification of those events.
+priv fn LastDay.counts(day: LastDay, since: i64) -> Map<AirLossKey, (i64, i64)> {
+    let begins = game.number.div_euclid(day.base.hour.to_i64(), game.time.HOURS_PER_DAY.to_i64()) == since
+    let empty: Map<AirLossKey, (i64, i64)> = Map.new()
+    let shared = if begins { retained(day.base, since, mut empty) } else { Map.new() }
+    let previous: view facts.kit.TableAt = day.base.at(facts.kit.AIR_LOSS_TOTALS)
+    let events: view facts.kit.TableAt = day.last.at(facts.kit.AIR_LOSS_TOTALS)
+    if !events.complete() || (!begins && !previous.complete()) { return shared }
+    for row in events.rows() {
+        let raw = events.key(row)
+        let own = loss_key(raw)
+        let (dealt, taken) = event_counts(events, row)
+        if !begins && previous.find(raw.high, raw.low) is .Some(at) {
+            let earlier = event_counts(previous, at)
+            dealt = dealt.saturating_sub(earlier.0)
+            taken = taken.saturating_sub(earlier.1)
+        }
+        if dealt == 0 && taken == 0 { continue }
+        let was = shared.lookup(own) ?? (0, 0)
+        shared.insert(own, (was.0.saturating_add(dealt), was.1.saturating_add(taken)))
+    }
+    shared
+}
+
+/// A line owns the days before the parent's last day already. That last day is replaced
+/// by the opening reading if still in the ring. Keep earlier losses when it has rolled out.
+pub fn AirLossEntry.with_history(move entry: AirLossEntry, opening: facts.kit.Tables, parent: Option<LastDay>) -> AirLossEntry {
+    let since = if parent is .Some(left) { game.number.div_euclid(left.last.hour.to_i64(), game.time.HOURS_PER_DAY.to_i64()) } else { std.i64.MIN }
+    let previous = if parent is .Some(left) { left.counts(since) } else { Map.new() }
+    let fresh = retained(opening, since, mut previous)
+    if fresh.is_empty() { return entry }
+    let keys: Vec<AirLossKey> = []
+    let counts: Vec<i64> = []
+    for key in fresh.keys_view() {
+        let .Some((dealt, taken)) = fresh.lookup(key) else { continue }
+        keys.push(key)
+        counts.push(dealt)
+        counts.push(taken)
+        counts.push(0)
+        counts.push(0)
+    }
+    entry.before = entry.before.including(keys, counts)
+    entry
+}

@@ -1,0 +1,41 @@
+how = """
+Why NEXT11 (57a090dd98) made the game wait 12.3 ms an hour of 1936 on four threads where NEXT9 (a623ed11d1) made it wait 0.37 (29 December 2026). Found in the status.json of the two plays, by table and by hour.
+
+The state window's columns (building_limits, province_limits, slot_queues) came with NEXT10. Each state worked them out from the game by itself, and every key of a modifier copied the whole list of its country: a state cost 1.7 ms behind the shut gate and
+rested on every modifier of its country, so one that moved had all of the country's states read again. The recorded days hold none of those addresses: there each reading ended at its first step, and no player could see it.
+
+  engine/world/building_panel.blood     what states share (rules, terrains, categories, countries) is read once and kept in pieces of its own; a state is read in gathered reads and rests on the values
+  apps/collector/native/word.c          a game that waits at our gate doesn't rest
+"""
+folders = ["apps/collector", "pkg/collector/world/states", "pkg/engine/world"]
+
+cost = """
+FROM THE TWO PLAYS, ms an hour of our threads       NEXT9    NEXT11
+  States, ordinary hour, behind the gate             0.019     8.914
+  States, midnight                                   0.099    95.4
+  States, a whole reading                            1.4    1813
+  all other tables of the ordinary hour, gate         7.4       6.9
+  of the waits: for the reading, for the telling     11.6 s, 0.4    132.8 s, 0.7
+  lines that the world's pictures hold             54,786   522,449
+NOT PLAYED since the repair.
+"""
+
+[[case]]
+name = "limits"
+kind = "comparison"
+what = "the reader of 57a090dd98 against the new one over 400 made-up worlds of four states (eight kinds of building with groups, exclusions, forts, technologies, shared slots, split states, conversions, a third of the worlds torn): 1,600 states, limits, provinces and queues the same. The old reader is not in the repository; it stands in the unit's work folder"
+
+[[case]]
+name = "shared"
+kind = "test"
+what = "pkg/collector/world/states/states_tests: a country's modifiers are read once for all of its states; one that no state asks for walks none (the old reader walked 20 of 40 and read over 300,000 bytes, now under 20,000), a level's key walks that country's states alone, a bonus its one state"
+
+[[case]]
+name = "days"
+kind = "comparison"
+what = "parity_collector over both recorded days, 26 hours, 416 tables, plain, against 57a090dd98: 21,632 of 21,632, cost words too. It can't see the state window's own columns: the days hold none of their addresses"
+
+[[case]]
+name = "word"
+kind = "test"
+what = "apps/parity/recorder-waits/word_test.c, `full speed, and our gate holds the game up`: at rest at 0 of 100 looks, before at 73, and the recorder wrote just then"

@@ -150,15 +150,12 @@ priv fn Drawing.step(mut one: Drawing, own: campaign.open.Campaign, kinds: dash.
 priv fn figure_said(figure: value.Value<value.number.Fixed>) -> str {
     match figure {
         .Known(x) => "$x"
-        .Part { value: x, bound: .AtLeast, .. } => "$x+"
-        .Part { value: x, .. } => "$x~"
         .Absent { reason, .. } => "?${reason.text()}"
     }
 }
 priv fn text_told(text: value.Value<value.Text>) -> str {
     match text {
         .Known(own) => "${own.text()}"
-        .Part { value: own, .. } => "${own.text()}~"
         .Absent { reason, .. } => "?${reason.text()}"
     }
 }

@@ -32,22 +32,20 @@ test "a line that has one reason throughout a block keeps it beside blocks that 
     assert said == [(1, "No time"), (129, "Orders are unknown"), (1, "Nobody was there"), (129, "No time")]
 }
 
-test "point 118: a whole step of one hour keeps the reason of an AtLeast figure while coarser steps do not" {
+test "a recorded step has no reason to compete with the next missing step" {
     let points = Points.new(0, 63, .Some(0))
-    let missed = points.why("Production in missed hours is not counted")
     let other = points.why("Another reason")
     points.hour = 4
-    points.put(7, .AtLeast { units: 100, why: missed })
+    points.put(7, .Value(100))
     points.hour = 5
     points.put(7, .Missing(other))
     let blocks = points.into_blocks(0)
     assert blocks.len() == 1
     let line = blocks[0].line(7) ?? 999
     let (sum4, why4) = blocks[0].step(line, 4)
-    assert sum4.is_partial() && why4 == missed
+    assert sum4 == Sum.held(.Value(100)) && why4 == NO_REASON
     let (sum5, why5) = blocks[0].step(line, 5)
     assert why5 == other && (sum5.flags & value.series.MISSING) != 0
-    // Coarsening into 2-hour steps must not carry the AtLeast reason into VARIED.
     let coarse = joined(blocks, 0, 1, 0, 32)
     let cline = coarse.line(7) ?? 999
     let (csum, cwhy) = coarse.step(cline, 2)

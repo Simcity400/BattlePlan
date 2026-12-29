@@ -418,12 +418,6 @@ fn BattleWindow.lay(mut own: BattleWindow, given: map.view.MapGiven, asked: Batt
         is_other = true
     }
     if !own.window.is_open() { own.closed = if own.at is .Some(screen) && screen.seek == own.epoch { .Some(screen.at.hour) } else { .None } }
-    if own.window.is_loading_art() && !own.has_asked_parts {
-        own.has_asked_parts = true
-        let more = map.gui.sprites.Wanted.nothing()
-        map.windows.land_combat.host.want_later(basis, mut more)
-        own.parts = [move more]
-    }
     let missing: Option<str> = if own.window.drawn() is .Some(drawn) { drawn.missing() } else { .Some("") }
     if missing is .Some(why) {
         own.lose_picture(why)
@@ -566,7 +560,7 @@ pub fn BattleWindow.next_job(mut own: BattleWindow) -> Option<MapJob> {
         own.next_ticket = std.num.max(own.next_ticket + 1, std.perf.now_ns())
         own.pictures = .Some(own.next_ticket)
         let more = take_first(mut own.parts)
-        return .Some(MapJob { lane: .Making, ticket: own.next_ticket, what: .Sprites { more: move more ?? map.gui.sprites.Wanted.nothing(), of_campaign: false } })
+        return .Some(MapJob { lane: .Making, ticket: own.next_ticket, what: .Sprites { more: move more ?? map.gui.sprites.Wanted.nothing() } })
     }
     let first = take_first(mut own.wish)
     let .Some(reads) = move first else { return .None }
@@ -748,7 +742,6 @@ fn read_battle(move reads: BattleReads, mut bench: MapBench, given: map.view.Map
         let moment = map.hour.Moment.of(reads.line, hour) catch { _ => break }
         let engagements = if made.engagements is .Some(told) { told.to_owned() } else { map.reads.Engagements.nothing() }
         let seen = JobSeen { extent: BATTLE_SCREEN, line: reads.line.clone(), moment, viewer: viewer.to_owned(), vision: vision.to_ask(), engagements, style: reads.style, pictures: map.windows.land_combat.host.DesignPictures {} }
-        if reads.ask.selection is .Land(_) { bench.is_warm = true }
         let window = bench.windows.read(window_given(seen, rosters, sized, files), reads.ask)
         window.seek = reads.question.shown.seek
         let flags: Vec<(u64, map.gui.sprites.CountryFlags)> = if made.countries is .Some(countries) { [(countries.flag_stamp, countries.flags.clone())] } else { [] }

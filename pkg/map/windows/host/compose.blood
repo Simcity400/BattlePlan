@@ -380,7 +380,11 @@ priv fn noted_of(window: str, own: map.gui.files.Diagnostic) -> Noted { Noted { 
 /// Ends the filling in. When nothing changed it compares a number for each row, 70 cycles (100 rows: 2 us); else it makes the list of regions anew.
 pub fn Form.finish(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Finish needs { sys.maths.C, sys.maths.C64 } fails { Unshown } {
     if form.fault is .Some(why) { fail why.clone() }
-    if form.is_waiting || form.kit.wants() { return .Waits }
+    if form.is_waiting || form.kit.wants() {
+        // Gather icons of every recorded hover before waiting so they come back in the same fetch.
+        form.want_recorded_hovers(given)
+        return .Waits
+    }
     form.close(given)
     if form.fault is .Some(why) { fail why.clone() }
     if form.finished.len() > 0 && form.shown == form.version { return .Same }
@@ -395,7 +399,22 @@ pub fn Form.finish(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
     form.shown = form.version
     .New
 }
-priv fn Kit.want_hover(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, hover: Option<Hover>) {
+priv fn Form.want_recorded_hovers(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) {
+    for own in form.now.hovers { form.kit.want_hover(given, .Some(own.1.clone())) }
+    for own in form.now.extras {
+        match own {
+            .Own(spot) => form.kit.want_hover(given, spot.hover.clone())
+            .Picture { hover, .. } => form.kit.want_hover(given, hover.clone())
+            .List(_) => ()
+        }
+    }
+    for at in 0..form.rows.len() {
+        std.mem.swap(mut form.kit, mut form.rows[at].form.kit)
+        form.rows[at].form.want_recorded_hovers(given)
+        std.mem.swap(mut form.kit, mut form.rows[at].form.kit)
+    }
+}
+fn Kit.want_hover(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, hover: Option<Hover>) {
     let .Some(own) = hover else { return }
     kit.want_text(given, own.title)
     if own.body is .Some(words) { kit.want_text(given, words) }

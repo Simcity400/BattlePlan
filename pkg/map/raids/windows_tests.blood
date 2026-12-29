@@ -103,14 +103,6 @@ test "an entry is hit where its own elements lie" {
     }
 }
 
-test "of two hits the nearer icon counts, then the higher layer, then the later" {
-    let own = Topmost { at: 0, rank: 1, layer: 5 }
-    assert above(.None, own) == .Some(own)
-    assert above(.Some(own), Topmost { at: 1, rank: 1, layer: 5 }) is .Some(later) && later.at == 1
-    assert above(.Some(own), Topmost { at: 1, rank: 1, layer: 4 }) == .Some(own) && above(.Some(own), Topmost { at: 1, rank: 0, layer: 9 }) == .Some(own)
-    assert above(.Some(own), Topmost { at: 1, rank: 2, layer: 0 }) is .Some(nearer) && nearer.at == 1
-}
-
 test "a rectangle is cut by its clip" {
     assert clipped([0.0f32, 0.0f32, 10.0f32, 10.0f32], .None) == [0.0f32, 0.0f32, 10.0f32, 10.0f32]
     assert clipped([0.0f32, 0.0f32, 10.0f32, 10.0f32], .Some([2, 3, 8, 20])) == [2.0f32, 3.0f32, 6.0f32, 7.0f32]

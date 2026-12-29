@@ -8,7 +8,7 @@
   {"play": [{"opened": "$(second)"}, {"seek": 30}, {"pictured": "alone30"}, {"seek": 65}, {"pictured": "alone65"}, {"seek": 80}, {"pictured": "alone80"}], "so": []},
   {"fresh": "data"},
   {"pages": {"fixture": ["army-size/lines", "army-size/mix", "army-size/race", "army-size/table", "factories/country", "factories/lines", "factories/mix", {"view": "factories/race", "reads": {"Role": 1}}], "second": [{"view": "factories/race", "reads": {"Role": 1}}]}},
-  {"play": [{"opened": "$(first)"}, {"app": {"Load": "$(second)"}}, {"seek": 0}, {"settled": "start"}, {"seek": 30}, {"pictured": "thirty"}, {"seek": 65}, {"settled": "gap"}, {"seek": 80}, {"pictured": "eighty"}, {"app": {"Pages": {"Show": "second"}}}, {"settled": "sheet"}, {"app": {"Pages": {"Show": "fixture"}}}, {"app": {"Campaign": [1, "Close"]}}, {"settled": "closed"}, {"app": {"Load": "$(second)"}}, {"settled": "again"}],
+  {"play": [{"opened": "$(first)"}, {"app": {"Load": "$(second)"}}, {"seek": 0}, {"settled": "start"}, {"measure": {"name": "compared"}}, {"seek": 30}, {"pictured": "thirty"}, {"lap": {"name": "compared"}}, {"seek": 65}, {"settled": "gap"}, {"seek": 80}, {"pictured": "eighty"}, {"app": {"Pages": {"Show": "second"}}}, {"settled": "sheet"}, {"app": {"Pages": {"Show": "fixture"}}}, {"app": {"Campaign": [1, "Close"]}}, {"settled": "closed"}, {"app": {"Load": "$(second)"}}, {"settled": "again"}],
    "so": [
     "len(start.app.campaigns) == 2 and start.app.shown.role == 0",
     "span = lambda seen: (seen.app.playback.first, seen.app.playback.last)",
@@ -23,10 +23,13 @@
     "dash(widget(eighty, 4))",
     "len([entry_ for entry_ in thirty.resources.recordingMemory if entry_.role == 1]) == 1",
     "held = one(thirty.resources.recordingMemory, role=1)",
-    "(held.cacheCap, held.materialisedCap) == (12 << 20, 6 << 20)",
-    "held.cache <= held.cacheCap and held.materialised <= held.materialisedCap",
-    "held.directory + held.cacheCap + held.materialisedCap + held.lexicons + held.facts + held.marks <= 132000000",
-    "sheet.resources.dashboardParts == [{'role': 1, 'sources': 2}] and widget(sheet, 1).campaign == 1",
+    "held_bytes = report.compared.memory.owners.byOwner['campaign 1'] if 'kept' in held else None",
+    "'kept' in held or (held.cacheCap, held.materialisedCap) == (12 << 20, 6 << 20)",
+    "'kept' in held or (held.cache <= held.cacheCap and held.materialised <= held.materialisedCap)",
+    "'kept' in held or held.directory + held.cacheCap + held.materialisedCap + held.lexicons + held.facts + held.marks <= 132000000",
+    "'kept' not in held or 0 < held.directory + held.kept + held.facts <= held_bytes <= 132000000",
+    "widget(sheet, 1).campaign == 1 and values(sheet, 1) == values(eighty, 8)",
+    "[source.instance for source in sheet.dashboard.sources] == [widget(eighty, 8).source] if 'kept' in held else sheet.resources.dashboardParts == [{'role': 1, 'sources': 2}]",
     "widget(closed, 8).body == 'unavailable' and widget(closed, 8).reason.startswith('This widget reads another campaign.') and closed.resources.recordingReaders == 1",
     "widget(again, 8).campaign == 1 and again.resources.recordingReaders == 2"]}
  ]

@@ -451,7 +451,7 @@ test "a page that was just turned to shows each widget as soon as it is there, l
         let plain = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
         let country: dash.countries.Follow = .Country(settings.campaigns.Pick { tag: "GER", slot: 1 })
         let picked = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow: country, groups: [], searches_beside: true, lines_beside: true }
-        let (early, charts, logs, changed): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        let (early, charts, logs, changed, in_play): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
         for shown_page in any_pages(catalogue) {
             let placements: [settings.pages.Placement] = shown_page.view_of()
             opened.prepare(datasets_of(kinds, catalogue, placements, role, role)) catch { why => assert why.text() == "" }
@@ -482,14 +482,14 @@ test "a page that was just turned to shows each widget as soon as it is there, l
                     run_errands(mut page, opened, role, move errands, ticket + 1, ticket + 2)
                 }
                 assert page.played(move job, opened, at) == .Answered
-                let more = PlayErrands { lines: page.lines_job(role, opened, ticket + 3), search: page.search_job(role, opened, ticket + 4, false) }
+                let more = PlayErrands { lines: page.lines_job(role, opened, ticket + 3), search: page.search_job(role, opened, ticket + 4) }
                 if more.lines is .Some(_) { charts += 1 }
                 if more.search is .Some(_) { logs += 1 }
                 run_errands(mut page, opened, role, move more, ticket + 3, ticket + 4)
             }
             // Nothing is left to work out, and nothing is asked of anybody twice.
             let _ = page.read(track, opened, at)
-            assert page.lines_job(role, opened, 1) is .None && page.search_job(role, opened, 2, false) is .None
+            assert page.lines_job(role, opened, 1) is .None && page.search_job(role, opened, 2) is .None
             let _ = read.read(plain, opened, at)
             assert same_page(read, page) && page.is_waiting() == read.is_waiting()
             // Somebody comes back to the page with another country picked, in another hour or while time plays, and changes his mind while its job is away: nothing of before stands there without saying so, whatever comes of the job, also on a
@@ -510,6 +510,7 @@ test "a page that was just turned to shows each widget as soon as it is there, l
                 assert says_what_is_kept(mixed, now_shown, then)
                 let (job, parts): (PlayJob, Vec<PlayPart>) = (sent, [])
                 job.run_in_parts(kinds, opened, { move part => parts.push(move part) })
+                if then.is_playing { for part in parts { in_play += part.widgets.len() } }
                 for tile in mut mixed.leaves[mixed.at].tiles { tile.is_hidden = tile.id.number % 3 == 0 }
                 let count: u64 = 0
                 for part in move parts {
@@ -527,6 +528,7 @@ test "a page that was just turned to shows each widget as soon as it is there, l
             }
         }
         assert early > 0
+        assert in_play > 0
         assert charts > 0
         assert changed > 0
         assert logs > 0

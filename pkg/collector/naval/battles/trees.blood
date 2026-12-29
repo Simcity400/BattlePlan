@@ -17,6 +17,9 @@ struct Trees {
     kept: Vec<KeptTree>
     /// The highest number that a tree has been given. It never comes back.
     number: u64
+    /// Kept bytes of non-carried trees (ships, task forces, weather, terrain).
+    priv picture: collector.raw.Picture
+    priv use_picture: bool
 }
 /// A tree has either nodes that were read this hour or stands as it is kept.
 @derive(Copy)
@@ -27,7 +30,16 @@ struct Owned { kind: u8, owner: u64, sub: u32, root: u64 }
 priv struct KeptTree { accumulator: u64, receiver: u64, looked: u32, number: u64, printed: Vec<record.tables.base.NavalModifierKeyTree> }
 
 priv const NOT_READ: str = "naval modifier trees not captured this hour"
-fn Trees.new() -> Trees { Trees { roots: [], owners: [], raw: engine.naval.RawTrees {}, went: .Unavailable(NOT_READ.clone()), kept: [], number: 0 } }
+priv const TREE_FAULT: u32 = 1
+fn Trees.new() -> Trees { Trees { roots: [], owners: [], raw: engine.naval.RawTrees {}, went: .Unavailable(NOT_READ.clone()), kept: [], number: 0, picture: collector.raw.Picture.new("NavalModifierTrees"), use_picture: false } }
+fn Trees.each_picture(mut trees: Trees, visit: (mut collector.raw.Picture) -> ()) {
+    trees.use_picture = true
+    visit(mut trees.picture)
+}
+fn Trees.forget(mut trees: Trees) {
+    trees.kept.clear()
+    trees.picture.forget()
+}
 /// What was read of one hour never counts for another. The trees that are kept stand.
 fn Trees.clear(mut trees: Trees) {
     trees.roots.clear()
@@ -75,7 +87,29 @@ fn Trees.read_requested(mut trees: Trees, move requests: Vec<engine.naval.NavalM
             if before.accumulator == accumulator && before.receiver == receiver && collector.observe.changes.leaders.MODIFIER_TREES.is_same(receiver, before.looked) { kept = .Some(next) }
         }
         let first = trees.raw.nodes.len()
-        if kept.is_none() { engine.naval.NavalModifierTrees.capture_tree(accumulator, definitions, mut trees.raw)? }
+        if kept.is_none() {
+            if receiver == 0 && trees.use_picture {
+                let has_before = next < trees.kept.len() && trees.kept[next].accumulator == accumulator && trees.kept[next].receiver == 0
+                if !has_before { trees.picture.walk_again(accumulator) }
+                let local = engine.naval.RawTrees {}
+                let read: Vec<Result<(), engine.memory.Refused>> = []
+                let seen = trees.picture.piece(accumulator) { mut log =>
+                    provide { engine.memory.Memory.Noting() } {
+                        read.push(try engine.naval.NavalModifierTrees.capture_tree(accumulator, definitions, mut local))
+                        log.add(collector.raw.Noted.taken())
+                    }
+                    if read[read.len() - 1] is .Err(_) { log.fail_tables(TREE_FAULT) }
+                }
+                if seen == .Same && has_before {
+                    kept = .Some(next)
+                } else {
+                    for one in move read { let _ = (move one)? }
+                    append_raw_tree(mut trees.raw, move local)
+                }
+            } else {
+                engine.naval.NavalModifierTrees.capture_tree(accumulator, definitions, mut trees.raw)?
+            }
+        }
         let root = trees.roots.len()
         trees.roots.push(Root { accumulator, receiver, nodes: [first, trees.raw.nodes.len() - first], kept })
         for i in at..end { trees.owners.push(Owned { kind: requests[i].kind, owner: requests[i].owner, sub: requests[i].sub, root }) }
@@ -89,6 +123,14 @@ fn Trees.read_requested(mut trees: Trees, move requests: Vec<engine.naval.NavalM
     }
 }
 priv fn incomplete<T>() -> T fails { engine.memory.Refused } { refused("naval modifier tree sources incomplete")? }
+priv fn append_raw_tree(mut into: engine.naval.RawTrees, move from: engine.naval.RawTrees) {
+    let text_base = into.text.len()
+    into.text.push_bytes(from.text)
+    for value in from.values { into.values.push(value) }
+    for node in from.nodes {
+        into.nodes.push(engine.naval.RawNode { children: node.children, name: engine.memory.Span { start: text_base + node.name.start, length: node.name.length } })
+    }
+}
 priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
 priv fn is_carried(kind: u8) -> bool { if game.values.naval_modifier_trees.Kind.from_u8(kind) is .Some(known) { known.carried() } else { false } }
 

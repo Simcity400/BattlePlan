@@ -43,7 +43,7 @@ priv fn LogRows.chosen_under(log: LogRows, column: u8, value: u64) -> [Chosen] f
     chosen[from..end]
 }
 /// Whether a row can be found under a value of the filter, by the places of the rows, in rising order and each once.
-priv fn chosen_rows<S: LogSource>(source: S, runs: [RunHours], run: u64, hour: i32, filter: Filter) -> Vec<u32> {
+fn chosen_rows<S: LogSource>(source: S, runs: [RunHours], run: u64, hour: i32, filter: Filter) -> Vec<u32> {
     let log = source.log_of(run)
     let (from, until) = born_within(log, runs[run], hour)
     let rows: Vec<u32> = []

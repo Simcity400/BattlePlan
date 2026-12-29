@@ -383,7 +383,7 @@ fn meant_for_map(told: ui.route.Told, is_covered: bool) -> Option<ui.route.Inner
 priv fn App.hear_popped_reader(mut a: App, request: window.access.Request) needs { Drawing } {
     a.clock.is_due = true
     let .Some((group, key, _)) = a.ui.popped.spoken.who(request.node) else { return }
-    if request.given is .Text(text) && a.ui.popped.surfaces.write_in(key, text) { return }
+    if request.given is .Text(text) && a.ui.popped.surfaces.write_in(key, text) { return a.hear_popped_round([]) }
     if request.given is .TextSelection(marks) && a.ui.popped.surfaces.mark_in(key, marks) {
         if a.ui.popped.surfaces.take_focus_for(key) {
             a.list_popped()
@@ -397,7 +397,7 @@ priv fn App.hear_popped_reader(mut a: App, request: window.access.Request) needs
     a.ui.popped.hearing = []
     if a.ui.popped.router.asked(a.ui.popped.layers, key, pressed_as(key, request.action), mut a.ui.popped.hearing, a.ui.popped.spoken.expanded(request.node)) { return a.hear_popped_owners([]) }
     let by = app.menus.steps_of(request.action)
-    if by != 0 { let _ = a.ui.popped.surfaces.adjust(key, by) }
+    if by != 0 && a.ui.popped.surfaces.adjust(key, by) { a.hear_popped_round([]) }
 }
 
 // Steps 5 and 6.

@@ -30,6 +30,7 @@ static u32 rests_now(u32 before) {
     u64 ms = (u64)second.QuadPart / 1000, over = atomic_load(&over_at), hour = atomic_load(&took), since = atomic_load(&began), load = atomic_load(&loads_at), frame = A_FRAME_MS * ms;
     int is_working = atomic_load(&at_work) != 0;
     u64 then = now();
+    if (core_waiting()) return 0;
     if ((load && then < load + A_LOAD_MS * ms) || !over || then < over + (hour > frame ? hour : frame)) return 0;
     return !is_working || (before && then < since + SHORT_BATCH_MS * ms);
 }

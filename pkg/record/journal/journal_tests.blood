@@ -13,10 +13,38 @@ test "the capture identity selects all the earlier insert widths and refuses an 
     let earlier: Vec<(record.tables.Table, u64)> = [
         (.States, 15), (.Divisions, 10), (.RailwayGunCounterInputs, 32)
         (.StateBuildingInputs, 12), (.NuclearStrikes, 13), (.MapEvents, 7)
+        (.Raids, 21), (.MarketContractTerms, 20), (.IntelligenceAgencies, 15)
     ]
     for (table, count) in earlier { assert widths[table.id().to_u64()] > count }
+    let raids = record.tables.Table.Raids.id().to_u64()
+    assert widths[raids] == 24
+    let mixed = kinds.clone()
+    mixed[raids].truncate(21)
+    let impossible = try capture_columns(mut store, record.columnar.section.schema_digest(mixed))
+    assert impossible.is_err()
     let bad = try capture_columns(mut store, [0; 32])
     assert bad.is_err()
+    let contracts = record.tables.Table.MarketContractTerms.id().to_u64()
+    let agencies = record.tables.Table.IntelligenceAgencies.id().to_u64()
+    assert widths[agencies] == 16 && widths[contracts] == 21
+    kinds[agencies].truncate(15)
+    let market = record.columnar.store.Store.new(store_shapes([]))
+    let sizes = capture_columns(mut market, record.columnar.section.schema_digest(kinds))?
+    assert sizes[agencies] == 15 && sizes[contracts] == 21 && sizes[raids] == 24
+    kinds[contracts].truncate(20)
+    let previous = record.columnar.store.Store.new(store_shapes([]))
+    let before = capture_columns(mut previous, record.columnar.section.schema_digest(kinds))?
+    assert before[agencies] == 15 && before[contracts] == 20 && before[raids] == 24
+    assert previous.tables[contracts].shape.columns.len() == 20
+    kinds[raids].truncate(21)
+    let base = record.columnar.store.Store.new(store_shapes([]))
+    let prior = capture_columns(mut base, record.columnar.section.schema_digest(kinds))?
+    assert prior[agencies] == 15 && prior[contracts] == 20 && prior[raids] == 21
+    assert base.tables[raids].shape.columns.len() == 21
+    for (table, _) in earlier {
+        if table is .Raids | .MarketContractTerms | .IntelligenceAgencies { continue }
+        assert prior[table.id().to_u64()] == widths[table.id().to_u64()]
+    }
     let old = capture_columns(mut store, schema)?
     store.begin_run(1)
     for (table, count) in earlier {

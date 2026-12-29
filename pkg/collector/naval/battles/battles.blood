@@ -1,8 +1,7 @@
 /// The battles at sea that are being fought: both sides with every ship and plane, what makes each better or worse, and the convoys and armies that are caught in them (Rust: `naval_details.rs`, `naval_trees.rs`,
 /// `naval_combat_sources.rs`). That there is a battle, and who fights in it, is in K14's `NavalCombats` and `NavalCombatParticipants`.
 ///
-/// **Kept over the hours:** the trees of countries and admirals (`trees.blood`), and which provinces had a battle. **Kept within a capture,** by the readers of `pkg/engine`: an admiral who leads in several battles, the modifiers of
-/// a task force, of a place and of a kind of terrain, what the game says of each modifier, and the terms of sources that share them.
+/// **Kept over the hours:** the kept pictures of the combat registry, custom seas, commanders, side planes, ships and their weapon contexts, the trees of countries, admirals and ships (`trees.blood`), and which provinces had a battle.
 namespace collector.naval.battles
 
 pub const TABLES: [record.tables.Table; 8] = [
@@ -10,13 +9,13 @@ pub const TABLES: [record.tables.Table; 8] = [
 ]
 /// All are read at every hour. In brackets: what vouches for what is not read again.
 pub struct Tables {
-    /// (nobody)
+    /// (kept picture for combat list, custom sea, commanders and planes; cells told when only day/progress differ)
     pub details: collector.projection.Told<record.tables.domains.land.NavalCombatDetailsRow>
-    /// (nobody)
+    /// (kept picture per ship and per weapon context; cells told)
     pub ships: collector.projection.Told<record.tables.domains.land.NavalCombatShipRow>
     /// The wings on the bases and carriers that take part. (nobody)
     pub air_base_wings: collector.projection.Told<record.tables.domains.land.NavalCombatAirBaseWingHandlesRow>
-    /// Where the modifiers of ships, admirals and countries in a battle come from. (`leaders.MODIFIER_TREES` of `collector.observe.changes`, for countries and commanders; the others nobody)
+    /// Where the modifiers of ships, admirals and countries in a battle come from. (`leaders.MODIFIER_TREES` for countries and commanders; kept picture for the others)
     pub trees: collector.projection.Told<record.tables.base.NavalModifierTreeRow>
     /// Always empty. Rust fills it only in a build that checks itself.
     pub tree_samples: collector.projection.Told<record.tables.base.NavalModifierTreeSampleRow>
@@ -28,9 +27,69 @@ pub struct Tables {
     pub transfer_units: collector.projection.Told<record.tables.domains.weather.NavalTransferUnitRow>
 }
 
+/// One admiral's presentation and timed traits, kept until its piece differs.
+priv struct KeptCommander { row: engine.ship.NavalCommanderInputsRow, timed: Vec<engine.army.TimedTrait> }
+/// The planes of one side of a battle, kept until its piece differs.
+priv struct KeptPlanes {
+    body: u64
+    opponent: u64
+    planes: Vec<engine.ship.NavalAirDetailsRow>
+    wing_types: Vec<u32>
+    plane_wings: Vec<u64>
+    plane_naval_hits: Vec<engine.ship.NavalCombatHitRow>
+    plane_air_hits: Vec<engine.ship.NavalCombatAirHitRow>
+    plane_kills: Vec<engine.ship.WingKill>
+}
+/// One ship or convoy in a battle without its weapon context, kept until its piece differs.
+struct KeptMember {
+    group: u64
+    combat: u64
+    side: u8
+    row: engine.ship.NavalMemberDetailsRow
+    damage: Vec<engine.army.FexDamageEntryRow>
+    air_hits: Vec<engine.ship.NavalCombatAirHitRow>
+    naval_hits: Vec<engine.ship.NavalCombatHitRow>
+    live_ship_ptr: u64
+    live_ship_side: u64
+    last_context_gen: u64
+}
+/// One live ship's weapon modifier context, kept in its own piece so changes to escape or organisation don't re-read or re-note it.
+struct KeptContext {
+    ship: u64
+    side: u64
+    context: engine.ship.ContextRow
+    sources: Vec<engine.ship.SourceRow>
+    terms: Vec<engine.ship.ModifierTerm>
+    gen: u64
+}
+/// One member present in this hour's battles, in walk order.
+@derive(Copy)
+priv struct ActiveMember { pointer: u64, changed: bool, context_gen: u64 }
+
+priv const COMBAT_LIST: u64 = 0
+priv const ITS_MEMBER: u64 = 1
+priv const ITS_CONTEXT: u64 = 2
+priv const ITS_PLANES: u64 = 3
+priv const FAULT: u32 = 1
+
 pub struct Battles {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    priv picture: collector.raw.Picture
+    priv commanders: collector.raw.Picture
+    priv use_picture: bool
+    priv last_game: u64
+    /// True when this hour's battles and members live in the kept shelves rather than `ships`.
+    priv is_kept: bool
+    priv kept_combats: Vec<engine.ship.NavalCombatHeader>
+    priv kept_sea: Map<u64, Result<Vec<i16>, str>>
+    priv kept_commanders: Map<u64, KeptCommander>
+    priv kept_planes: Map<u64, KeptPlanes>
+    priv kept_members: Map<u64, KeptMember>
+    priv kept_contexts: Map<u64, KeptContext>
+    priv next_gen: u64
+    priv active: Vec<ActiveMember>
+    priv told_members: Vec<u64>
     priv fought: Vec<engine.ship.NavalCombatDetailsRow>
     priv ships: Vec<engine.ship.NavalMemberDetailsRow>
     priv buffers: engine.ship.DetailBuffers
@@ -58,7 +117,7 @@ struct Places {
 }
 /// What the last hour told.
 priv struct TellHeld {
-    details: collector.projection.Held<bool>
+    details: collector.projection.Held<BattleNote>
     ships: collector.projection.Held<ShipNote>
     bases: collector.projection.Held<bool>
     trees: collector.projection.Held<u64>
@@ -78,32 +137,54 @@ priv fn not_read() -> engine.memory.Outcome { .Unavailable(NO_HOUR.clone()) }
 
 pub fn Battles.new() -> Battles {
     Battles {
-        withheld: collector.memory.Withheld.nothing(), fought: [], ships: [], buffers: engine.ship.DetailBuffers.new(), went: engine.ship.NavalCombatCapture { combats: not_read(), participants: not_read() }, bases: [], base_wings: []
+        withheld: collector.memory.Withheld.nothing(), picture: collector.raw.Picture.new("NavalCombatDetails, NavalCombatShips"), commanders: collector.raw.Picture.new("NavalCombatCommanders"), use_picture: false, last_game: 0, is_kept: false
+        kept_combats: [], kept_sea: Map.new(), kept_commanders: Map.new(), kept_planes: Map.new(), kept_members: Map.new(), kept_contexts: Map.new(), next_gen: 1, active: [], told_members: []
+        fought: [], ships: [], buffers: engine.ship.DetailBuffers.new(), went: engine.ship.NavalCombatCapture { combats: not_read(), participants: not_read() }, bases: [], base_wings: []
         bases_went: not_read(), trees: Trees.new(), places: Places { rows: [], combats: [], kinds: [], went: not_read(), known: [], header: .None, world: 0, looked: 0 }, caught: engine.naval.NavalCombatTransfersBuffers {}
         caught_went: not_read(), held: TellHeld.new()
     }
 }
+pub fn Battles.each_picture(mut battles: Battles, visit: (mut collector.raw.Picture) -> ()) {
+    battles.use_picture = true
+    visit(mut battles.picture)
+    visit(mut battles.commanders)
+    battles.trees.each_picture(visit)
+}
 
 /// Behind the closed gate.
-///
-/// **Cost,** while the game waits: nothing but a few lists as long as no ship fights. For a battle about 600 bytes and two commanders; for a ship in it about 400 bytes, four texts, its hits, and each source of its modifiers; for a
-/// group of planes about 150 and its hits. A tree of modifiers is walked again only when it was touched, or belongs to a ship or a region.
 pub fn Battles.read(mut battles: Battles, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
     let withheld = std.mem.replace(mut battles.withheld, collector.memory.Withheld.nothing())
     battles.clear()
     // One walk reads both tables, and its time stands with the first.
     times.timed(.NavalCombatDetails, { mut _times => withheld.reading(.NavalCombatDetails, { =>
-        let timed = engine.ship.NavalCombatDetails.walk_details_timed(at.game, mut battles.fought, mut battles.ships, mut battles.buffers, { _ => 0u64 })
-        battles.went = engine.ship.NavalCombatCapture { combats: timed.capture.combats.clone(), participants: timed.capture.participants.clone() }
+        if battles.use_picture {
+            if (try battles.read_with_picture(at.game)).is_err() {
+                battles.forget_pictures()
+                battles.fought.clear()
+                battles.ships.clear()
+                battles.buffers.clear()
+                battles.active.clear()
+                battles.is_kept = false
+                let timed = engine.ship.NavalCombatDetails.walk_details_timed(at.game, mut battles.fought, mut battles.ships, mut battles.buffers, { _ => 0u64 })
+                battles.went = engine.ship.NavalCombatCapture { combats: timed.capture.combats.clone(), participants: timed.capture.participants.clone() }
+            }
+        } else {
+            let timed = engine.ship.NavalCombatDetails.walk_details_timed(at.game, mut battles.fought, mut battles.ships, mut battles.buffers, { _ => 0u64 })
+            battles.went = engine.ship.NavalCombatCapture { combats: timed.capture.combats.clone(), participants: timed.capture.participants.clone() }
+        }
     }) })
     times.timed(.NavalCombatAirBaseWingHandles, { mut _times => withheld.reading(.NavalCombatAirBaseWingHandles, { =>
         let walked = try battles.read_bases()
         battles.bases_went = engine.memory.Outcome.of(walked, mut battles.bases, 0)
     }) })
     times.timed(.NavalModifierTrees, { mut _times => withheld.reading(.NavalModifierTrees, { =>
-        let fought: Option<[engine.ship.NavalCombatDetailsRow]> = if battles.went.combats is .Rows(_) { .Some(battles.fought.view_of()) } else { .None }
-        let ships: Option<[engine.ship.NavalMemberDetailsRow]> = if battles.went.participants is .Rows(_) { .Some(battles.ships.view_of()) } else { .None }
-        battles.trees.read(at.game, fought, ships, battles.buffers)
+        if battles.is_kept {
+            battles.read_trees_kept(at.game)
+        } else {
+            let fought: Option<[engine.ship.NavalCombatDetailsRow]> = if battles.went.combats is .Rows(_) { .Some(battles.fought.view_of()) } else { .None }
+            let ships: Option<[engine.ship.NavalMemberDetailsRow]> = if battles.went.participants is .Rows(_) { .Some(battles.ships.view_of()) } else { .None }
+            battles.trees.read(at.game, fought, ships, battles.buffers)
+        }
     }) })
     times.timed(.NavalProvinceCombats, { mut _times => withheld.reading(.NavalProvinceCombats, { => battles.places.read(at) }) })
     times.timed(.NavalCombatTransfers, { mut _times => withheld.reading(.NavalCombatTransfers, { =>
@@ -113,13 +194,300 @@ pub fn Battles.read(mut battles: Battles, at: collector.projection.At, mut times
     battles.withheld = move withheld
 }
 
+priv fn Battles.read_with_picture(mut battles: Battles, game: u64) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    if battles.last_game != game {
+        battles.forget_pictures()
+        battles.last_game = game
+    }
+    let listed: Vec<Result<Vec<engine.ship.NavalCombatHeader>, engine.memory.Refused>> = []
+    let seen_list = battles.picture.piece(COMBAT_LIST) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            listed.push(try engine.ship.NavalCombatDetails.list_combats(game))
+            log.add(collector.raw.Noted.taken())
+        }
+        if listed[listed.len() - 1] is .Err(_) { log.fail_tables(FAULT) }
+    }
+    if seen_list != .Same {
+        for one in move listed { battles.kept_combats = (move one)? }
+    }
+    let headers = battles.kept_combats.clone()
+    let seen_seas: Vec<u64> = []
+    let seen_commanders: Vec<(u64, u64)> = []
+    let seen_planes: Vec<u64> = []
+    let seen_members: Vec<u64> = []
+    let slots: Vec<engine.ship.MemberSlot> = []
+    for header in headers {
+        let (row, province) = engine.ship.NavalCombatDetails.read_battle_base(game, header.body, header.combat, header.roots, mut battles.buffers)?
+        battles.attach_custom_sea(game, province, mut seen_seas, mut row)
+        for side in 0u64..2 {
+            let admiral = row.sides[side].commander
+            if admiral != 0 { row.sides[side].commander_inputs = battles.attach_commander(admiral, mut seen_commanders)? }
+            row.sides[side].planes = battles.attach_planes(game, header.body, [header.roots[side], header.roots[1 - side]], mut seen_planes)?
+        }
+        battles.fought.push(move row)
+        engine.ship.NavalCombatDetails.list_members(header.combat, header.roots, mut slots)?
+    }
+    for slot in slots { battles.read_member_slot(game, slot, mut seen_members)? }
+    battles.tidy_pictures()
+    battles.is_kept = true
+    battles.went = engine.ship.NavalCombatCapture { combats: .Rows(battles.fought.len()), participants: .Rows(battles.active.len()) }
+}
+
+priv fn Battles.attach_custom_sea(mut battles: Battles, game: u64, province: u64, mut seen_seas: Vec<u64>, mut row: engine.ship.NavalCombatDetailsRow) needs { engine.memory.Game } {
+    if province == 0 { return }
+    if !seen_seas.contains(province) {
+        seen_seas.push(province)
+        if !battles.kept_sea.contains(province) { battles.picture.walk_again(province) }
+        let read: Vec<Result<Vec<i16>, engine.memory.Refused>> = []
+        let seen = battles.picture.piece(province) { mut log =>
+            provide { engine.memory.Memory.Noting() } {
+                read.push(engine.ship.NavalCombatDetails.read_custom_sea(game, province))
+                log.add(collector.raw.Noted.taken())
+            }
+            if read[read.len() - 1] is .Err(_) { log.fail_tables(FAULT) }
+        }
+        if seen != .Same {
+            for one in move read {
+                let kept: Result<Vec<i16>, str> = match move one {
+                    .Ok(values) => .Ok(move values)
+                    .Err(refusal) => .Err(refusal.why.clone())
+                }
+                let _ = battles.kept_sea.insert(province, move kept)
+            }
+        }
+    }
+    if battles.kept_sea.get_view(province) is .Some(kept) {
+        match kept {
+            .Ok(values) => {
+                let start = battles.buffers.custom_sea.len()
+                for v in values { battles.buffers.custom_sea.push(v) }
+                row.custom_sea = .Some([start, values.len()])
+            }
+            .Err(why) => row.custom_sea_error = .Some(why.clone())
+        }
+    }
+}
+
+priv fn Battles.attach_commander(mut battles: Battles, handle: u64, mut seen_commanders: Vec<(u64, u64)>) -> [u64; 2] needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    for (known, place) in seen_commanders { if known == handle { return [place, 1] } }
+    if !battles.kept_commanders.contains(handle) { battles.commanders.walk_again(handle) }
+    let read: Vec<Result<KeptCommander, engine.memory.Refused>> = []
+    let seen = battles.commanders.piece(handle) { mut log =>
+        let timed: Vec<engine.army.TimedTrait> = []
+        let found = provide { engine.memory.Memory.Noting() } {
+            let res = try engine.ship.NavalCombatDetails.read_commander(handle, mut timed)
+            log.add(collector.raw.Noted.taken())
+            res
+        }
+        match move found {
+            .Ok(row) => read.push(.Ok(KeptCommander { row: move row, timed: move timed }))
+            .Err(refused) => {
+                log.fail_tables(FAULT)
+                read.push(.Err(refused))
+            }
+        }
+    }
+    if seen != .Same {
+        for one in move read { let _ = battles.kept_commanders.insert(handle, (move one)?) }
+    }
+    let .Some(kept) = battles.kept_commanders.get_view(handle) else { fail engine.memory.Refused { why: "naval commander not kept" } }
+    let timed_start = battles.buffers.commander_timed_traits.len()
+    for trait_one in kept.timed { battles.buffers.commander_timed_traits.push(trait_one) }
+    let copy = kept.row.clone()
+    copy.timed_traits = [timed_start, kept.timed.len()]
+    let place = battles.buffers.commander_inputs.len()
+    battles.buffers.commander_inputs.push(move copy)
+    seen_commanders.push((handle, place))
+    [place, 1]
+}
+
+priv fn Battles.attach_planes(mut battles: Battles, game: u64, body: u64, roots: [u64; 2], mut seen_planes: Vec<u64>) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let key = roots[0] | ITS_PLANES
+    if seen_planes.contains(key) { fail engine.memory.Refused { why: "duplicate naval combat side root" } }
+    seen_planes.push(key)
+    let matches_before = if battles.kept_planes.get_view(key) is .Some(prev) { prev.body == body && prev.opponent == roots[1] } else { false }
+    if !matches_before { battles.picture.walk_again(key) }
+    let read: Vec<Result<KeptPlanes, engine.memory.Refused>> = []
+    let seen = battles.picture.piece(key) { mut log =>
+        let local = engine.ship.DetailBuffers.new()
+        let found = provide { engine.memory.Memory.Noting() } {
+            let res = try engine.ship.NavalCombatDetails.read_side_planes(game, body, roots, mut local)
+            log.add(collector.raw.Noted.taken())
+            res
+        }
+        match found {
+            .Ok(_) => read.push(.Ok(KeptPlanes {
+                body, opponent: roots[1], planes: move local.planes, wing_types: move local.wing_types, plane_wings: move local.plane_wings
+                plane_naval_hits: move local.plane_naval_hits, plane_air_hits: move local.plane_air_hits, plane_kills: move local.plane_kills
+            }))
+            .Err(refused) => {
+                log.fail_tables(FAULT)
+                read.push(.Err(refused))
+            }
+        }
+    }
+    if seen != .Same {
+        for one in move read { let _ = battles.kept_planes.insert(key, (move one)?) }
+    }
+    let .Some(kept) = battles.kept_planes.get_view(key) else { fail engine.memory.Refused { why: "naval planes not kept" } }
+    let start = battles.buffers.planes.len()
+    let wt_base = battles.buffers.wing_types.len()
+    let pw_base = battles.buffers.plane_wings.len()
+    let nh_base = battles.buffers.plane_naval_hits.len()
+    let ah_base = battles.buffers.plane_air_hits.len()
+    let pk_base = battles.buffers.plane_kills.len()
+    for v in kept.wing_types { battles.buffers.wing_types.push(v) }
+    for v in kept.plane_wings { battles.buffers.plane_wings.push(v) }
+    for v in kept.plane_naval_hits { battles.buffers.plane_naval_hits.push(v.clone()) }
+    for v in kept.plane_air_hits { battles.buffers.plane_air_hits.push(v) }
+    for v in kept.plane_kills { battles.buffers.plane_kills.push(v) }
+    for plane in kept.planes {
+        let p = plane.clone()
+        p.wing_types[0] += wt_base
+        p.wings[0][0] += pw_base
+        p.wings[1][0] += pw_base
+        p.naval_hits[0] += nh_base
+        p.air_hits[0][0] += ah_base
+        p.air_hits[1][0] += ah_base
+        p.kills[0] += pk_base
+        battles.buffers.planes.push(move p)
+    }
+    [start, kept.planes.len()]
+}
+
+priv fn Battles.read_member_slot(mut battles: Battles, game: u64, slot: engine.ship.MemberSlot, mut seen_members: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let key = slot.pointer | ITS_MEMBER
+    if seen_members.contains(key) { fail engine.memory.Refused { why: "duplicate naval combat member" } }
+    seen_members.push(key)
+    let matches_before = if battles.kept_members.get_view(key) is .Some(prev) { prev.group == slot.group && prev.combat == slot.combat && prev.side == slot.side } else { false }
+    if !matches_before { battles.picture.walk_again(key) }
+    let read: Vec<Result<KeptMember, engine.memory.Refused>> = []
+    let seen = battles.picture.piece(key) { mut log =>
+        let local = engine.ship.DetailBuffers.new()
+        let found = provide { engine.memory.Memory.Noting() } {
+            let res = try engine.ship.NavalCombatDetails.read_member_base(slot.pointer, slot.group, slot.combat, slot.side, mut local)
+            log.add(collector.raw.Noted.taken())
+            res
+        }
+        match move found {
+            .Ok(base) => read.push(.Ok(KeptMember {
+                group: slot.group, combat: slot.combat, side: slot.side, row: move base.row, damage: move local.damage, air_hits: move local.air_hits, naval_hits: move local.naval_hits
+                live_ship_ptr: base.live_ship_ptr, live_ship_side: base.live_ship_side, last_context_gen: 0
+            }))
+            .Err(refused) => {
+                log.fail_tables(FAULT)
+                read.push(.Err(refused))
+            }
+        }
+    }
+    let base_changed = seen != .Same
+    let prev_gen: u64 = if battles.kept_members.get_view(key) is .Some(prev) { prev.last_context_gen } else { 0 }
+    if base_changed {
+        for one in move read {
+            let kept = (move one)?
+            kept.last_context_gen = prev_gen
+            let _ = battles.kept_members.insert(key, move kept)
+        }
+    }
+    let .Some(mut_member) = battles.kept_members.remove(key) else { fail engine.memory.Refused { why: "naval member not kept" } }
+    let slot_changed = mut_member.row.member_source != slot.lane || mut_member.row.group_index != slot.group_index || mut_member.row.member_index != slot.member_index
+    mut_member.row.member_source = slot.lane
+    mut_member.row.group_index = slot.group_index
+    mut_member.row.member_index = slot.member_index
+    let (live_ship_ptr, live_ship_side) = (mut_member.live_ship_ptr, mut_member.live_ship_side)
+    let context_gen: u64 = 0
+    let context_changed = false
+    if live_ship_ptr != 0 {
+        let (gen, changed) = battles.read_member_context(game, slot.pointer, live_ship_ptr, live_ship_side)?
+        context_gen = gen
+        context_changed = changed
+    } else {
+        context_changed = prev_gen != 0
+    }
+    mut_member.last_context_gen = context_gen
+    let _ = battles.kept_members.insert(key, move mut_member)
+    battles.active.push(ActiveMember { pointer: slot.pointer, changed: base_changed || slot_changed || context_changed, context_gen })
+}
+
+priv fn Battles.read_member_context(mut battles: Battles, game: u64, member_ptr: u64, ship: u64, side: u64) -> (u64, bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let key = member_ptr | ITS_CONTEXT
+    let matches_before = if battles.kept_contexts.get_view(key) is .Some(prev) { prev.ship == ship && prev.side == side } else { false }
+    if !matches_before { battles.picture.walk_again(key) }
+    let read: Vec<Result<KeptContext, engine.memory.Refused>> = []
+    let seen = battles.picture.piece(key) { mut log =>
+        let weapons = engine.ship.InfluenceBuffers { sources: [], terms: [] }
+        let found = provide { engine.memory.Memory.Noting() } {
+            let res = try engine.ship.NavalCombatDetails.read_weapon_context(game, ship, side, mut weapons)
+            log.add(collector.raw.Noted.taken())
+            res
+        }
+        match move found {
+            .Ok(context) => read.push(.Ok(KeptContext { ship, side, context: move context, sources: move weapons.sources, terms: move weapons.terms, gen: 0 }))
+            .Err(refused) => {
+                log.fail_tables(FAULT)
+                read.push(.Err(refused))
+            }
+        }
+    }
+    if seen == .Same {
+        let .Some(kept) = battles.kept_contexts.get_view(key) else { fail engine.memory.Refused { why: "naval context not kept" } }
+        return (kept.gen, false)
+    }
+    for one in move read {
+        let now = (move one)?
+        let (same_value, old_gen) = if battles.kept_contexts.get_view(key) is .Some(prev) {
+            (prev.context == now.context && prev.sources == now.sources && prev.terms == now.terms, prev.gen)
+        } else { (false, 0u64) }
+        let gen = if same_value && old_gen != 0 { old_gen } else {
+            let g = battles.next_gen
+            battles.next_gen += 1
+            g
+        }
+        now.gen = gen
+        let _ = battles.kept_contexts.insert(key, move now)
+        return (gen, !same_value)
+    }
+    fail engine.memory.Refused { why: "naval context not read" }
+}
+
+priv fn Battles.tidy_pictures(mut battles: Battles) {
+    for key in battles.picture.gone() {
+        match key & 3 {
+            ITS_MEMBER => { let _ = battles.kept_members.remove(key) }
+            ITS_CONTEXT => { let _ = battles.kept_contexts.remove(key) }
+            ITS_PLANES => { let _ = battles.kept_planes.remove(key) }
+            _ => if key != COMBAT_LIST { let _ = battles.kept_sea.remove(key) }
+        }
+    }
+    for key in battles.commanders.gone() { let _ = battles.kept_commanders.remove(key) }
+}
+
+priv fn Battles.forget_pictures(mut battles: Battles) {
+    battles.picture.forget()
+    battles.commanders.forget()
+    battles.kept_combats.clear()
+    battles.kept_sea.clear()
+    battles.kept_commanders.clear()
+    battles.kept_planes.clear()
+    battles.kept_members.clear()
+    battles.kept_contexts.clear()
+    battles.told_members.clear()
+}
+
 /// The bases of the planes that fly for a whole group and not for a carrier, and the carriers that fight.
 priv fn Battles.read_bases(mut battles: Battles) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if !(battles.went.combats is .Rows(_)) || !(battles.went.participants is .Rows(_)) { fail engine.memory.Refused { why: "naval combat air base source incomplete" } }
-    let handles = base_handles(battles.fought, battles.ships, battles.buffers.planes)
+    let handles = if battles.is_kept {
+        let found = base_handles_of_planes(battles.fought, battles.buffers.planes)
+        for one in battles.active {
+            if one.context_gen == 0 { continue }
+            if battles.kept_contexts.get_view(one.pointer | ITS_CONTEXT) is .Some(kept) && kept.context.air_base != 0 { found.insert(kept.context.air_base) }
+        }
+        found
+    } else { base_handles(battles.fought, battles.ships, battles.buffers.planes) }
     engine.naval.NavalCombatAirBaseWings.walk(handles, mut battles.bases, mut battles.base_wings)?
 }
-priv fn base_handles(fought: [engine.ship.NavalCombatDetailsRow], ships: [engine.ship.NavalMemberDetailsRow], planes: [engine.ship.NavalAirDetailsRow]) -> engine.naval.UniqueHandles {
+priv fn base_handles_of_planes(fought: [engine.ship.NavalCombatDetailsRow], planes: [engine.ship.NavalAirDetailsRow]) -> engine.naval.UniqueHandles {
     let handles = engine.naval.UniqueHandles.new()
     for battle in fought {
         for side in battle.sides {
@@ -129,8 +497,73 @@ priv fn base_handles(fought: [engine.ship.NavalCombatDetailsRow], ships: [engine
             }
         }
     }
+    handles
+}
+priv fn base_handles(fought: [engine.ship.NavalCombatDetailsRow], ships: [engine.ship.NavalMemberDetailsRow], planes: [engine.ship.NavalAirDetailsRow]) -> engine.naval.UniqueHandles {
+    let handles = base_handles_of_planes(fought, planes)
     for ship in ships { if ship.live_ship != 0 && ship.weapon_context.air_base != 0 { handles.insert(ship.weapon_context.air_base) } }
     handles
+}
+
+priv const ESCAPING: u32 = 8
+priv fn Battles.read_trees_kept(mut battles: Battles, game: u64) needs { engine.memory.Game, collector.timing.Marking } {
+    let read = try battles.enumerate_trees_kept(game)
+    match move read {
+        .Ok(requests) => {
+            let done = try battles.trees.read_requested(move requests)
+            battles.trees.went = if done is .Err(refusal) { .Unavailable(refusal.why.clone()) } else { .Rows(battles.trees.owners.len()) }
+        }
+        .Err(refusal) => battles.trees.went = .Unavailable(refusal.why.clone())
+    }
+}
+priv fn Battles.enumerate_trees_kept(battles: Battles, game: u64) -> Vec<engine.naval.NavalModifierTreesRequest> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !(battles.went.combats is .Rows(_)) || !(battles.went.participants is .Rows(_)) { fail engine.memory.Refused { why: "naval modifier tree sources incomplete" } }
+    let requests: Vec<engine.naval.NavalModifierTreesRequest> = []
+    let cursor: u64 = 0
+    for combat in battles.fought {
+        let start = cursor
+        while cursor < battles.active.len() {
+            let .Some(kept) = battles.kept_members.get_view(battles.active[cursor].pointer | ITS_MEMBER) else { break }
+            if kept.row.member.combat != combat.combat { break }
+            cursor += 1
+        }
+        engine.naval.NavalModifierTrees.enumerate_sides(game, combat) { req => requests.push(req) }?
+        for side in 0u64..2 {
+            let side_planes = part(battles.buffers.planes, combat.sides[side].planes)
+            for plane in side_planes {
+                if !engine.naval.NavalModifierTrees.is_linked_plane(plane) { continue }
+                let found = false
+                for i in start..cursor {
+                    if battles.kept_members.get_view(battles.active[i].pointer | ITS_MEMBER) is .Some(kept) && kept.row.member.side == side.to_u8() && kept.row.member.battle_slot == plane.carrier_slot.to_u32() {
+                        found = true
+                        break
+                    }
+                }
+                if !found { fail engine.memory.Refused { why: "naval carrier air member has no live ship row" } }
+            }
+        }
+        for i in start..cursor {
+            let one = battles.active[i]
+            let .Some(kept) = battles.kept_members.get_view(one.pointer | ITS_MEMBER) else { continue }
+            if kept.row.live_ship == 0 { continue }
+            let member = kept.row.member
+            let carries = false
+            if member.state != ESCAPING {
+                if member.side > 1 { fail engine.memory.Refused { why: "naval member side invalid" } }
+                for plane in part(battles.buffers.planes, combat.sides[member.side.to_u64()].planes) {
+                    if engine.naval.NavalModifierTrees.is_linked_plane(plane) && plane.carrier_slot.to_u32() == member.battle_slot {
+                        carries = true
+                        break
+                    }
+                }
+            }
+            if member.state != ESCAPING && !carries { continue }
+            let .Some(ctx) = battles.kept_contexts.get_view(one.pointer | ITS_CONTEXT) else { continue }
+            engine.naval.NavalModifierTrees.enumerate_ship(combat.combat, member, ctx.context, part(ctx.sources, ctx.context.sources)) { req => requests.push(req) }?
+        }
+    }
+    if cursor != battles.active.len() { fail engine.memory.Refused { why: "naval modifier member is outside the indexed combat census" } }
+    requests
 }
 
 fn Places.read(mut places: Places, at: collector.projection.At) needs { engine.memory.Game, collector.timing.Marking } {
@@ -159,21 +592,46 @@ fn Places.read(mut places: Places, at: collector.projection.At) needs { engine.m
     } else { places.looked = 0 }
 }
 
-/// The gate is open again. A row is made only when something in it differs from the hour before. Rust makes those of battles, trees and transfers anew at every hour.
+/// The gate is open again. A row is made only when something in it differs from the hour before.
 pub fn Battles.tell(mut battles: Battles, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = at.hour
     times.timed(.NavalModifierTrees, { mut _times => battles.trees.print(at.look) })
     // Out of the way, so that what was read can be looked at while what was told changes.
     let held = std.mem.replace(mut battles.held, TellHeld.new())
+    let details = times.timed(.NavalCombatDetails, { mut _times => held.details.tell_cells(stretch.at(.NavalCombatDetails, hour), battles.went.combats, battles.fought
+        { one, mut lists => (uint.U128.from_u64(one.combat), note_battle(one, battles.buffers, mut lists)) }
+        { before, now, is_same => same_of_battle(before, now, is_same) }
+        { one, _note, left_out => battle_row(one, battles.buffers, left_out) }) })
+    let ships = times.timed(.NavalCombatShips, { mut _times =>
+        if battles.is_kept {
+            let ptrs: Vec<u64> = [one.pointer for one in battles.active]
+            let same_order = !ptrs.is_empty() && ptrs == battles.told_members
+            if same_order { held.ships.expects(.Some([one.changed for one in battles.active])) }
+            let told = held.ships.tell_cells(stretch.at(.NavalCombatShips, hour), battles.went.participants, battles.active
+                { one, mut lists =>
+                    let .Some(member) = battles.kept_members.get_view(one.pointer | ITS_MEMBER) else { assert false }
+                    (member.row.member.key(), note_ship_kept(member, one.context_gen, mut lists))
+                }
+                { before, now, is_same => same_of_ship(before, now, is_same) }
+                { one, _note, left_out =>
+                    let .Some(member) = battles.kept_members.get_view(one.pointer | ITS_MEMBER) else { assert false }
+                    if one.context_gen != 0 && left_out & CONTEXT_BIT == 0 {
+                        if battles.kept_contexts.get_view(one.pointer | ITS_CONTEXT) is .Some(kept) { ship_row_kept(member, kept.context, kept.sources, kept.terms, true, left_out) } else { ship_row_kept(member, engine.ship.ContextRow {}, [], [], false, left_out) }
+                    } else { ship_row_kept(member, engine.ship.ContextRow {}, [], [], false, left_out) }
+                })
+            battles.told_members = if battles.went.participants is .Rows(_) { move ptrs } else { [] }
+            told
+        } else {
+            battles.told_members.clear()
+            held.ships.tell_cells(stretch.at(.NavalCombatShips, hour), battles.went.participants, battles.ships
+                { one, mut lists => (one.member.key(), note_ship(one, battles.buffers, mut lists)) }
+                { before, now, is_same => same_of_ship(before, now, is_same) }
+                { one, _note, left_out => ship_row(one, battles.buffers, left_out) })
+        }
+    })
     let tables = Tables {
-        details: times.timed(.NavalCombatDetails, { mut _times => held.details.tell_noted(stretch.at(.NavalCombatDetails, hour), battles.went.combats, battles.fought, { one, mut lists =>
-            note_battle(one, battles.buffers, mut lists)
-            (uint.U128.from_u64(one.combat), .Some(true))
-        }, { one => battle_row(one, battles.buffers) }) })
-        ships: times.timed(.NavalCombatShips, { mut _times => held.ships.tell_cells(stretch.at(.NavalCombatShips, hour), battles.went.participants, battles.ships
-            { one, mut lists => (one.member.key(), note_ship(one, battles.buffers, mut lists)) }
-            { before, now, is_same => same_of_ship(before, now, is_same) }
-            { one, _note, left_out => ship_row(one, battles.buffers, left_out) }) })
+        details
+        ships
         air_base_wings: times.timed(.NavalCombatAirBaseWingHandles, { mut _times => held.bases.tell_noted(stretch.at(.NavalCombatAirBaseWingHandles, hour), battles.bases_went, battles.bases, { one, mut lists =>
             note_ids(part(battles.base_wings, [one.wings_start, one.wings_len]), mut lists)
             (uint.U128.from_u64(one.base), .Some(true))
@@ -203,6 +661,7 @@ priv fn Battles.caught_outcome(battles: Battles, rows: u64) -> engine.memory.Out
 pub fn Battles.missed(mut battles: Battles, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
     let hour = at.hour
     battles.clear()
+    battles.told_members.clear()
     Tables {
         details: battles.held.details.missed(.NavalCombatDetails, stretch.at(.NavalCombatDetails, hour), at.is_forced, why)
         ships: battles.held.ships.missed(.NavalCombatShips, stretch.at(.NavalCombatShips, hour), at.is_forced, why)
@@ -218,7 +677,8 @@ pub fn Battles.missed(mut battles: Battles, at: collector.projection.At, stretch
 pub fn Battles.settled(mut battles: Battles) { let _ = battles }
 pub fn Battles.forget(mut battles: Battles) {
     battles.clear()
-    battles.trees.kept.clear()
+    battles.forget_pictures()
+    battles.trees.forget()
     battles.places.known.clear()
     battles.places.header = .None
     battles.places.looked = 0
@@ -226,6 +686,8 @@ pub fn Battles.forget(mut battles: Battles) {
 }
 /// What was read of one hour never counts for another.
 priv fn Battles.clear(mut battles: Battles) {
+    battles.is_kept = false
+    battles.active.clear()
     battles.fought.clear()
     battles.ships.clear()
     battles.buffers.clear()

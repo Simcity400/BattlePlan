@@ -151,6 +151,14 @@ priv const CHANGED_LAYER: str = "changed since the recording (content hash misma
 /// Puts the changed layers and the mount's own lines into a list of warnings, in place of those of an earlier mount.
 pub fn Mount.append_changes(mount: Mount, mut warnings: Vec<str>) {
     let own = mount.compared()
+    let mods = mount.standing.held.with { mut held => held.mods.clone() }
+    for check in mods {
+        own.changed.retain({ old => old.kind != "Mod" || old.id != check.id })
+        match check.installed {
+            .Ok(digest) => check_hash(mut own.changed, "Mod", check.id, digest, check.recorded)
+            .Err(why) => own.lines.push("Mod ${check.id} is unavailable: $why")
+        }
+    }
     warnings.retain { line => !(line.ends_with(CHANGED_LAYER) || mount.lines.contains(line) || own.lines.contains(line)) }
     for one in own.changed { warnings.push(one.text()) }
     for line in own.lines { warnings.push(line.clone()) }

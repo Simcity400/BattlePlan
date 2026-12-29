@@ -184,10 +184,19 @@ fn told_on_map(mount: content.layers.Mount) -> (bool, bool) {
 priv fn keep_behind_map(given: LaneGiven, records: record.session.RecordedCampaign, work: std.sync.Channel<campaign.making.Work>) needs { Outside, window.changes.Callbacks } {
     let (own, line): (campaign.content.Content, Option<record.hour.Line>) = (campaign.content.Content.nothing(given.files), .None)
     let keeping = Keeping { memory: content.layers.Memory.new(), places: given.ask.places.clone(), waiting: [], next: [], gives_way: true }
-    let finished = try keep_beside(given, records, mut own, mut line, mut keeping, work, { => compare_beside(given) }, { => () }, { => () }, { => () }, { => () })
+    let finished = try keep_beside(given, records, mut own, mut line, mut keeping, work, { go => compare_beside(given, .Some(go)) }, { => () }, { => () }, { => () }, { => () })
     let read = own.held()
     own.close()
     assert finished is .Ok(.Compared) && read == [facts.kit.ContentPart.Texts]
+}
+/// A keeper started with `needs_compare: false` hashes nothing until `.NeedsCompare` arrives.
+priv fn skips_compare_until_asked(given: LaneGiven, records: record.session.RecordedCampaign, work: std.sync.Channel<campaign.making.Work>) -> bool needs { Outside } {
+    let (own, line): (campaign.content.Content, Option<record.hour.Line>) = (campaign.content.Content.nothing(given.files), .None)
+    let keeping = Keeping { memory: content.layers.Memory.new(), places: given.ask.places.clone(), waiting: [], next: [], gives_way: false, needs_compare: false }
+    let finished = try keep_round(given, records, mut own, mut line, mut keeping, work, std.sync.Atomic.new(false), false)
+    let uncompared = !given.files.is_compared()
+    own.close()
+    finished is .Ok(.Over) && uncompared
 }
 priv fn keep_alone(given: LaneGiven, records: record.session.RecordedCampaign, work: std.sync.Channel<campaign.making.Work>) needs { Outside } {
     let (own, line): (campaign.content.Content, Option<record.hour.Line>) = (campaign.content.Content.nothing(given.files), .None)
@@ -198,6 +207,28 @@ priv fn keep_alone(given: LaneGiven, records: record.session.RecordedCampaign, w
     assert finished is .Ok(.Compared)
     // What a page would show waits for the comparison, so nothing that nobody has asked for was read before it.
     assert read == [facts.kit.ContentPart.Texts]
+}
+/// The round behind the comparison, with nobody who asks: whether it reads what nobody asked for.
+priv fn keeps_on_reading(given: LaneGiven, records: record.session.RecordedCampaign, work: std.sync.Channel<campaign.making.Work>) -> bool needs { Outside } {
+    let (own, line): (campaign.content.Content, Option<record.hour.Line>) = (campaign.content.Content.nothing(given.files), .None)
+    let keeping = Keeping { memory: content.layers.Memory.new(), places: given.ask.places.clone(), waiting: [], next: [] }
+    let finished = try keep_round(given, records, mut own, mut line, mut keeping, work, std.sync.Atomic.new(false), false)
+    let reads_on = own.held().len() > 1
+    own.close()
+    assert finished is .Ok(.Over)
+    reads_on
+}
+/// The same where he hears that scripts are needed, while everything else gives way to a map: what he has read then.
+priv fn reads_scripts_when_told(given: LaneGiven, records: record.session.RecordedCampaign, work: std.sync.Channel<campaign.making.Work>) -> Vec<facts.kit.ContentPart> needs { Outside } {
+    let (own, line): (campaign.content.Content, Option<record.hour.Line>) = (campaign.content.Content.nothing(given.files), .None)
+    let keeping = Keeping { memory: content.layers.Memory.new(), places: given.ask.places.clone(), waiting: [], next: [] }
+    keeping.hear(.GiveWay(true))
+    keeping.hear(.NeedsScripts)
+    let finished = try keep_round(given, records, mut own, mut line, mut keeping, work, std.sync.Atomic.new(false), false)
+    let read = own.held()
+    own.close()
+    assert finished is .Ok(.Over) && keeping.waiting.is_empty()
+    read
 }
 /// Takes what the keeper has said out of the inbox, and of that what the comparison has found.
 priv fn findings(inbox: Inbox, mut out: Vec<content.layers.Finding>) needs { std.sys.Fs, wgpu.Gpu } {
@@ -214,7 +245,7 @@ priv fn findings(inbox: Inbox, mut out: Vec<content.layers.Finding>) needs { std
         }
     }
 }
-test "the keeper compares the installed files before he reads what nobody asked for and says once what he has found, and the map's mount then names the mod that has changed" {
+test "the keeper compares the installed files without reading unrelated parts and says once what he has found, and the map's mount then names the mod that has changed" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } { provide { wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-keeper-finds")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -232,7 +263,8 @@ test "the keeper compares the installed files before he reads what nobody asked 
         let memory = content.layers.Memory.new()
         let files = campaign.content.Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, stops.files, mut memory)
         let (host, found) = (app.simulator.host.Host.new(), Vec.new<content.layers.Finding>())
-        let (waits, before) = (!files.is_compared(), told_on_map(on_map))
+        let (waits, before, goes_on) = (!files.is_compared(), told_on_map(on_map), false)
+        let when_told: Vec<facts.kit.ContentPart> = []
         provide { app.simulator.host.Through(host) } {
             let (inbox, orders, works, lists) = (Inbox.new(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>(), LaneLists.new())
             let (store, artwork) = (shade.Store.open(.None), shade.Artwork.open(Option<wgpu.Card>.None))
@@ -240,8 +272,11 @@ test "the keeper compares the installed files before he reads what nobody asked 
             let given = LaneGiven { since: Since {}, ask, on: hand.recording, files, telling: shared_telling, lists, orders, stops, shades: Shades { store, artwork }, host, inbox }
             // Nobody asks for anything any more, so he ends where he would sleep.
             orders.close()
+            assert skips_compare_until_asked(given, records[0], works)
             keep_alone(given, records[0], works)
             findings(inbox, mut found)
+            goes_on = keeps_on_reading(given, records[0], works)
+            when_told = reads_scripts_when_told(given, records[0], works)
             shared_telling.close()
             lists.close()
             artwork.close()
@@ -257,6 +292,8 @@ test "the keeper compares the installed files before he reads what nobody asked 
         files.close()
         hand.close()
         assert waits && before == (false, true) && found.len() == 1 && heard && after == (true, false)
+        assert !goes_on
+        assert when_told.contains(.Scripts) && !when_told.contains(.Events)
     } }
 }
 test "a keeper who gives way to a map tells what the comparison beside him has found, and reads nothing else for it" {

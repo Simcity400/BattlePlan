@@ -3,7 +3,9 @@ namespace collector.naval
 
 /// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
 pub fn each_picture(mut naval: collector.capture.sampling.Naval, visit: (mut collector.raw.Picture) -> ()) {
+    naval.battles.each_picture(visit)
     naval.counters.each_picture(visit)
+    naval.missions.each_picture(visit)
     naval.theatres.each_picture(visit)
 }
 

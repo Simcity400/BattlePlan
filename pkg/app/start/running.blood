@@ -23,7 +23,7 @@ struct Running {
     leaves: std.sync.Channel<bool>
     /// `true` when the desktop hid the window at the closing click, `false` if the user later chose to stay.
     vanished: std.sync.Channel<bool>
-    /// What went wrong at the end of the window's app, once all is saved; closed when its task has ended. `is_drawn_out`: that it has.
+    /// What went wrong once all is saved, before handing the card back. Closed when the drawing task has ended.
     saved: std.sync.Channel<Vec<str>>
     is_drawn_out: std.sync.Atomic<bool>
     /// Somebody ends the process without its tasks (`end_here`).
@@ -104,19 +104,18 @@ fn play_sound(own: Running) needs { window.sound.Native, sys.threads.Native, std
 priv fn give_sound(mut to: app.turn.App, own: Running) { if move own.lines.try_recv() is .Ok(line) { to.take_sound(move line) } }
 
 /// The app without a window, for hidden sessions and scripts: the same tasks, the same turns. `serves`: the desk whose commands it takes turns for; between two of them time stands still.
-/// Returns when `is_over` says so or the app has closed; answers what went wrong at the end.
-///
-///     // app.agent.Hosted, forked beside `hosted.listen()`
-///     let wrong = run_hidden(running, begins, hosted.desk(), door, is_over)
-///     return hosted.end(if wrong.is_empty() { 0 } else { 1 })
-fn run_hidden(own: Running, begins: Begins, serves: app.agent.Desk, door: app.agent.instance.Door, is_over: std.sync.Atomic<bool>) -> Vec<str> needs { Program } {
+/// Tells the main task when writes are done, even if there was no app to save.
+fn run_hidden(own: Running, begins: Begins, serves: app.agent.Desk, door: app.agent.instance.Door, is_over: std.sync.Atomic<bool>) needs { Program } {
+    defer own.saved.close()
+    if is_over.load(std.sync.Ordering.Acquire) { return }
     let has_recording = begins.args.recording.is_some()
     match move (try prepare(begins.args, own.places.clone(), begins.aside, own.closing.exit(), begins.size, begins.scale, begins.made, begins.prepared)) {
         .Ok(ready) => serve_until_over(move ready, own, serves, door, is_over, has_recording)
-        .Err(refused) => [refused.why.clone()]
+        .Err(refused) => { let _ = own.saved.send([refused.why.clone()]) }
     }
 }
-priv fn serve_until_over(move ready: app.turn.Ready, own: Running, serves: app.agent.Desk, door: app.agent.instance.Door, is_over: std.sync.Atomic<bool>, has_recording: bool) -> Vec<str> needs { Program } {
+priv fn serve_until_over(move ready: app.turn.Ready, own: Running, serves: app.agent.Desk, door: app.agent.instance.Door, is_over: std.sync.Atomic<bool>, has_recording: bool) needs { Program } {
+    if is_over.load(std.sync.Ordering.Acquire) { ready.close(); return }
     provide { app.turn.Hidden(own.beside, own.installed, own.closing, own.cards, own.folders), app.simulator.host.Through(own.simulator) } {
         let app_own = app.turn.App.open(move ready, false)
         // So that scripts and pictures of a hidden session can be held against each other with and without it.
@@ -128,7 +127,8 @@ priv fn serve_until_over(move ready: app.turn.Ready, own: Running, serves: app.a
         }
         let around = app.turn.Around { inbox: own.inbox, desk: serves, door, closing: own.closing, is_over: .Some(is_over) }
         app_own.run_with_maps(around, own.shades())
-        end_with(move app_own, own)
+        let _ = own.saved.send(finish_writes(mut app_own, own))
+        app_own.close()
     }
 }
 /// The task that draws in a window: turns until the app exits, then `App.finish`. Forked before there is a desktop: what the app begins with takes as long to read as the desktop to start, and
@@ -166,7 +166,9 @@ priv fn turn_until_left(move ready: app.turn.Ready, own: Running, asks: std.sync
         app_own.run_with_maps(around, own.shades())
         // An app that ended before its first turn.
         app_own.go_away(around)
-        end_with(move app_own, own)
+        let wrong = finish_writes(mut app_own, own)
+        app_own.close()
+        wrong
     }
 }
 /// Whether one of its tasks is left when `patience` is over.
@@ -196,11 +198,15 @@ priv fn cut_off(own: Running, wrong: Vec<str>) needs { Ending, std.sys.Clock } {
     until_installed(own.closing.exit())
     end_here(own, wrong, false)
 }
+/// At the decision to close, before waiting for the last turn or any saves.
+fn Running.stop_reads(own: Running) {
+    own.ends.request()
+    own.beside.stop_reads()
+}
 /// Once the window has gone: only saves go on, and a small window says so if that takes longer than a moment. A task of its own, which returns when all is saved.
 fn show_saving(own: Running, title: str) needs { update.saving.System, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
     if (try own.leaves.recv()) is .Err(_) { return }
-    own.ends.request()
-    own.beside.stop_reads()
+    own.stop_reads()
     provide { app.turn.Saving(own.closing.link()) } { update.saving.wait_until_empty(title, []) }
 }
 /// Holds new reads the instant the desktop hides the window at a close click, and resumes them if the window comes back and the user stays.
@@ -210,10 +216,8 @@ fn follow_vanish(own: Running) {
         if gone { own.beside.only_save() } else { own.beside.resume() }
     }
 }
-/// What the user has set is written, then everything of the app is let go of.
-priv fn end_with(move own: app.turn.App, running: Running) -> Vec<str> needs { app.turn.Drawing } {
+/// What the user has set is written before the app can be let go of.
+priv fn finish_writes(mut own: app.turn.App, running: Running) -> Vec<str> needs { app.turn.Drawing } {
     own.reads_no_more()
-    let wrong = own.gone_wrong() ?? own.finish(running.inbox, settings.app.FINISH_SECONDS)
-    own.close()
-    wrong
+    own.gone_wrong() ?? own.finish(running.inbox, settings.app.FINISH_SECONDS)
 }

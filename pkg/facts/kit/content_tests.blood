@@ -43,8 +43,8 @@ layer MissingNames: Content {
 test "a name without a text is its key, and one that cannot be read whole says why" {
     provide { MissingNames } {
         assert text_of("MISSING") is .Known(own) && own.text() == "MISSING" && text_in("BLANK", "GER", 0).0 is .Known(blank) && blank.text() == "BLANK"
-        assert text_of("BROKEN") is .Part { value: words, reason, .. } && words.text() == "BROKEN" && reason.text() == "unreadable name"
-        assert text_of("PART") is .Part { value: words, .. } && words.text() == "General"
+        assert text_of("BROKEN") is .Known(words) && words.text() == "BROKEN"
+        assert text_of("PART") is .Known(words) && words.text() == "General"
         // A mod may deliberately use the spelling of its key as the text.
         assert text_of("LITERAL") is .Known(own) && own.text() == "LITERAL"
     }
@@ -71,7 +71,7 @@ test "a name that is only not worked out yet is awaited, and told neither as its
     provide { Waiting(.Ok("Royal Ordnance Factories")) } { assert text_in("royal_ordinance_focus", "ENG", 9).0 is .Known(name) && name.text() == "Royal Ordnance Factories" }
     // What will never be told is shown as far as it goes, as before.
     provide { Waiting(.Err("no such scripted text")) } {
-        assert text_in("royal_ordinance_focus", "ENG", 9).0 is .Part { value: name, .. } && name.text() == "royal_ordinance_focus"
-        assert text_in("half", "ENG", 9).0 is .Part { value: name, .. } && name.text() == "Royal"
+        assert text_in("royal_ordinance_focus", "ENG", 9).0 is .Known(name) && name.text() == "royal_ordinance_focus"
+        assert text_in("half", "ENG", 9).0 is .Known(name) && name.text() == "Royal"
     }
 }

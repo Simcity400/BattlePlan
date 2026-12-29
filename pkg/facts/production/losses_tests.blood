@@ -1,6 +1,58 @@
 /// What the recording says of its own count of losses, on a line that shows the first hour of a run and on one that shows it as the run before has it.
 namespace facts.production
 
+priv fn at_load(opening: bool) -> facts.kit.Tables {
+    let log = facts.kit.COMBAT_LOG_EQUIPMENT.field("amount_raw")
+    let first = facts.kit.key(4u64 << 24, 5u64 << 56 | 12u64 << 32 | 71)
+    let second = facts.kit.key(4u64 << 24, 6u64 << 56 | 12u64 << 32 | 71)
+    let rows = if opening {
+        facts.kit.made_table([log], .Complete, [(first, [.Number(900_000)])])
+    } else {
+        facts.kit.made_table([log], .Complete, [(first, [.Number(700_000)]), (second, [.Number(400_000)])])
+    }
+    let links = facts.kit.made_table([facts.kit.COUNTRY_LINKS.field("canonical_slot")], .Complete, [(facts.kit.key(0, 4), [.Number(3)])])
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(4, 3, 4), [facts.kit.text("TST")])])
+    facts.kit.standing(if opening { 104 } else { 100 }, log_at_load_reads(), [rows, links, holders])
+}
+
+test "the last complete combat count survives until the new run has its first complete army ledger" {
+    let carried = LostTotals.first(101)
+    carried.lost.push(LostBefore { slot: 3, country: 4, source: 0, design: 72, units: 1_100_000, lacks: false })
+    carried.except_shared_log(at_load(false), at_load(true), 101)
+    let early = facts.kit.standing(102, lost_reads(), [])
+    let held = record.hour.Held.EVER
+    let ask = LossAsk { source: .CombatLog, hour: 102, retention: "" }
+    let entries = ask.entries(early, carried, true, 3, 4, mut held)
+    assert entries.len() == 1 && entries[0].own.units == 1_100_000
+    assert held.until == 104
+}
+
+test "only the same army, cause, month and design replace their earlier combat log amounts" {
+    let key = facts.kit.key(3u64 << 9, 4u64 << 41 | 1u64 << 32 | 71)
+    let counted = facts.kit.made_table([LOST_TOTAL, LOST_INCOMPLETE], .Complete, [(key, [.Number(900_000), .Absent])])
+    let tables = facts.kit.standing(104, lost_reads(), [counted])
+    let carried = LostTotals.first(104)
+    carried.lost.push(LostBefore { slot: 3, country: 4, source: 0, design: 72, units: 1_100_000, lacks: false })
+    carried.except_shared_log(at_load(false), at_load(true), 104)
+    let held = record.hour.Held { from: std.i32.MIN, until: std.i32.MAX }
+    let ask = LossAsk { source: .CombatLog, hour: 104, retention: "" }
+    let entries = ask.entries(tables, carried, true, 3, 4, mut held)
+    assert entries.len() == 1 && entries[0].own.units == 1_300_000
+}
+
+test "equipment lost counts the month's convoy snapshot once and in the same units as the writer" {
+    let hour = facts.naval.FEBRUARY + 24
+    let opening = facts.naval.convoy_run(hour, 8, 3)
+    let carried = LostTotals.first(hour).with_convoys(.Some(opening))
+    let ask = LossAsk { source: .CombatLog, retention: "", hour }
+    let held = record.hour.Held { from: std.i32.MIN, until: std.i32.MAX }
+    let tables = facts.kit.standing(hour, lost_reads(), [])
+    let entries = ask.entries(tables, carried, true, 2, 12, mut held)
+    assert entries.len() == 1 && entries[0].own.units == 1_100_000
+    assert entries[0].own.source == record.tables.derived.EquipmentLossTotalRow.SUNK_CONVOYS
+    assert ask.entries(tables, carried, true, 1, 11, mut held).is_empty()
+}
+
 test "losses explain an unread division pool without displaying the game's handle" {
     let words = "Equipment losses may be incomplete because one division's equipment could not be read"
     for why in ["equipment pool unreadable", "equipment pool vtable unreadable or mismatch", "equipment entry unreadable"] {

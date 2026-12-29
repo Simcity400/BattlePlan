@@ -169,6 +169,7 @@ pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign n
     campaign.wants.lacking = known.wants.lacking.clone()
     campaign.wants.line = known.wants.line
     campaign.wants.around = known.wants.around
+    campaign.wants.holds_playback = known.wants.holds_playback
     campaign.wants.shown = known.wants.shown.clone()
     campaign.wants.texts = known.wants.texts
     campaign.wants.before = known.wants.before.clone()
@@ -223,6 +224,7 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
     // The user may have gone to another page or history meanwhile.
     campaign.wants.line = old.wants.line
     campaign.wants.around = old.wants.around
+    campaign.wants.holds_playback = old.wants.holds_playback
     campaign.wants.shown = old.wants.shown.clone()
     campaign.wants.texts = old.wants.texts
     campaign.wants.before = old.wants.before.clone()
@@ -259,10 +261,10 @@ priv fn Campaign.take_findings(mut campaign: Campaign, mut old: Campaign, runs: 
 /// A dataset comes with everything it has or not at all.
 priv fn Campaign.take_brought(mut campaign: Campaign, mut old: Campaign, same: Alike) {
     if campaign.lines.is_empty() || old.lines.is_empty() { return }
+    // Lines that came the same way, and datasets sharing an entry, share a slot in `entries`.
+    let moved: Vec<(u64, u64)> = []
     for dataset in old.wants.every() {
         if campaign.is_made(dataset) || !old.is_made(dataset) || old.unsure.contains(dataset) || !same.keeps(dataset) { continue }
-        // Lines that came the same way share what they bring.
-        let moved: Vec<(u64, u64)> = []
         for line in 0..campaign.lines.len() {
             let id = campaign.lines[line].id
             for stretch in 0..campaign.lines[line].stretches.len() {

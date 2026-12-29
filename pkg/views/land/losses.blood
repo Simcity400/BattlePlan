@@ -65,15 +65,9 @@ fn every_battle(options: views.shared.Options, on: views.shared.Known) -> facts.
 /// `losses`: in the order of `CAUSES`. `opponents`: by slot, in how many battles it was met and at which hour last.
 struct LossPeriod { key: i32, first: i32, last: i32, losses: Vec<value.Value<value.number.Fixed>>, opponents: std.BTreeMap<u32, (u32, i32)> }
 priv const TOTAL_TOO_LARGE: str = "The total is too large to display."
-/// The sum, of which nobody can say more than that it is no less where a part is missing.
-fn sum_at_least(parts: [value.Value<value.number.Fixed>]) -> value.Value<value.number.Fixed> {
+fn loss_sum(parts: [value.Value<value.number.Fixed>]) -> value.Value<value.number.Fixed> {
     let sum = value.sum(parts) catch { std.Overflow {} => return no_figure(TOTAL_TOO_LARGE) }
-    if sum is .Part { value: x, reason, .. } { .Part { value: x, reason: reason.clone(), bound: .AtLeast } } else { sum }
-}
-/// At least nothing is not worth a figure.
-fn shown_count(count: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
-    if count is .Part { value: x, reason, .. } { if x.is_zero() { return value.not_recorded(reason) } }
-    count.clone()
+    sum
 }
 fn LossPeriod.is_quiet(period: LossPeriod) -> bool {
     if period.opponents.len() > 0 { return false }
@@ -102,7 +96,7 @@ fn loss_periods(months: [i32], parts: [views.shared.MonthPart], is_monthly: bool
         for cause in CAUSES {
             let own: Vec<value.Value<value.number.Fixed>> = []
             for part in parts { if part.key == cause.0 { for month in months[from..end] { if part.months.get_view(month) is .Some(amount) { own.push(amount.to_owned()) } } } }
-            losses.push(sum_at_least(own))
+            losses.push(loss_sum(own))
         }
         periods.push(LossPeriod { key: if is_monthly { months[from] } else { year }, first: months[from], last: months[end - 1], losses, opponents: std.BTreeMap.new() })
         from = end
@@ -155,7 +149,6 @@ fn share_of(part: value.Value<value.number.Fixed>, whole: value.Value<value.numb
     let share = value.share(part, whole) catch { std.Overflow {} => return no_figure(SHARE_TOO_LARGE) }
     match share {
         .Known(ratio) => if nine_places(ratio) is .Some(x) { .Known(x) } else { no_figure(SHARE_TOO_LARGE) }
-        .Part { value: ratio, reason, bound } => if nine_places(ratio) is .Some(x) { .Part { value: x, reason: reason.clone(), bound } } else { no_figure(SHARE_TOO_LARGE) }
         .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
     }
 }
@@ -218,15 +211,15 @@ fn army_casualties(options: views.shared.Options, on: views.shared.Ground, mut w
     let totals: Vec<value.Value<value.number.Fixed>> = []
     for cause in 0..CAUSES.len() {
         let own: Vec<value.Value<value.number.Fixed>> = [period.losses[cause].clone() for period in periods]
-        totals.push(sum_at_least(own))
+        totals.push(loss_sum(own))
     }
-    let total = shown_count(sum_at_least(totals))
+    let total = loss_sum(totals)
     table.spec.summary = .Some(widget.table.Summary {
         first, last: std.num.min(game.time.month_last_hour(months[months.len() - 1]), on.hour()), unit: "Casualties", total: total.clone()
-        parts: [widget.table.SummaryPart { label: CAUSES[cause].1.clone(), paint: cause_paint(cause), amount: shown_count(totals[cause]) } for cause in 0..CAUSES.len()]
+        parts: [widget.table.SummaryPart { label: CAUSES[cause].1.clone(), paint: cause_paint(cause), amount: totals[cause].clone() } for cause in 0..CAUSES.len()]
     })
     let largest = value.number.Fixed.ZERO
-    for period in periods { if sum_at_least(period.losses).figure() is .Some(x) { if x > largest { largest = x } } }
+    for period in periods { if loss_sum(period.losses).figure() is .Some(x) { if x > largest { largest = x } } }
     for period in joined_quiet(periods) {
         let key = "${period.key}"
         if !is_monthly && !period.is_quiet() { parts.push((key.clone(), into_year(period.key))) }
@@ -268,11 +261,11 @@ priv fn LossColumns.put(is_monthly: bool, mut table: widget.table.Builder) -> Lo
 }
 /// All cells of a period but the opponents, and its hover card. `largest`: what the longest bar stands for.
 priv fn LossColumns.fill(columns: LossColumns, period: LossPeriod, is_monthly: bool, largest: value.Value<value.number.Fixed>, total: value.Value<value.number.Fixed>, mut line: widget.table.Line) {
-    let amount = shown_count(sum_at_least(period.losses))
+    let amount = loss_sum(period.losses)
     let split: Vec<widget.table.Segment> = []
     if amount.figure() is .Some(_) { for cause in 0..CAUSES.len() { split.push(widget.table.Segment { share: share_of(period.losses[cause], largest).figure() ?? value.number.Fixed.ZERO, paint: cause_paint(cause) }) } }
     line.put(columns.period, widget.table.Words { text: own_words(period.label(is_monthly)) })
     line.put(columns.lost, widget.table.Figure { amount: amount.clone(), is_strong: true, split })
     line.amount(columns.share, share_of(amount, total))
-    for cause in 0..CAUSES.len() { line.info.tips.push(widget.table.TipLine.amount(CAUSES[cause].1, shown_count(period.losses[cause]), .Integer)) }
+    for cause in 0..CAUSES.len() { line.info.tips.push(widget.table.TipLine.amount(CAUSES[cause].1, period.losses[cause].clone(), .Integer)) }
 }

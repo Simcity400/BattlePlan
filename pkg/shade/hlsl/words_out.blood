@@ -204,7 +204,7 @@ fn Printer.step(mut p: Printer, m: Draft, i: u32, labels: Vec<u32>) {
             words.push(p.value(m, m.a(i, k)))
             words.push(labels[m.x(i, k).to_u64()])
         }
-        SAMPLE | SAMPLE_EXPLICIT => {
+        SAMPLE | SAMPLE_EXPLICIT | FETCH => {
             words.push(p.value(m, m.a(i, 0)))
             words.push(p.value(m, m.a(i, 1)))
             if own.extra > 0 {

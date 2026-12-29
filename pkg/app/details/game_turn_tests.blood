@@ -158,6 +158,33 @@ test "the arrows between the copies of a design stand left of the game's own but
     }
 }
 
+test "a tooltip starts at the same whole screen pixels as the window at fractional scale" {
+    let g = app.details.games.GameHeld.of(.Division, "division:1", 50, false)
+    g.spread = app.details.games.Spread { corner: draw.marks.Point {}, scale: 0.9 }
+    let room = draw.marks.Rect.of(232.0, 126.0, 1667.0, 1056.0)
+    let rect = draw.marks.Rect.of(312.0, 208.0, 1392.0, 856.0)
+    let pointer = pointer_over(g, rect, .None, room, 0.9, 0)
+    assert pointer.origin == [103.0f32 / 0.9f32, 95.0f32 / 0.9f32]
+    assert pointer.screen == [1291.0f32 / 0.9f32, 837.0f32 / 0.9f32]
+}
+
+test "a reader hears the game window's text and tooltip without a command to focus them" {
+    let held = a_game_window(.Division, "division:1", 3)
+    held.rect = ROOM
+    held.placed_for = .Some(draw.marks.Stamp.of(1u64))
+    let plan = Plan {}
+    plan.say(.Row(0), .Label, "Stat", .None, ROOM, false)
+    plan.say(.Row(1), .Tooltip, "Explanation", .None, ROOM, false)
+    held.spots = plan.spots
+    held.key_spots()
+    let spoken = ui.spoken.Page.new()
+    spoken.begin("BattlePlan", 1280.0, 800.0, 1.0)
+    held.say(mut spoken, 1.0)
+    let nodes = spoken.whole().nodes
+    assert nodes.any({ node => node.role is .Tooltip && node.actions.is_empty() })
+    assert nodes.any({ node => node.role is .Label && node.actions.is_empty() })
+}
+
 test "the glass of a window shows the ground and nothing of the page below, and a reader finds the window that has the keyboard" {
     provide { std.tasks.PoolTasks, wgpu.Calls, wgpu.Memory, sys.maths.C, sys.maths.C64 } {
         let card = wgpu.Card.on_paper()
@@ -324,6 +351,9 @@ test "the game window asks once for its host and drops that work with the record
         windows.is_shown = true
         windows.open.push(a_game_window(.Event, "event", 5))
         windows.tidy_stage(an_app())
+        windows.lend_card(false)
+        let is_early = windows.next_job(.None) is .Some(_) || windows.has_wishes()
+        windows.lend_card(true)
         let first = windows.next_job(.None)
         let ticket = windows.stages[0].ticket
         let waits = first is .Some(job) && job.prepares_game() && job.needs_files() && windows.wants(ticket)
@@ -332,7 +362,7 @@ test "the game window asks once for its host and drops that work with the record
         windows.close_stage()
         let dropped = !windows.wants(ticket)
         windows.close()
-        assert waits && !repeated && dropped
+        assert !is_early && waits && !repeated && dropped
     }
 }
 
@@ -485,7 +515,8 @@ test "two recordings with the same design id keep their own workers, copies and 
             }
             let saved = windows.open[1].games[0].state.versions[0].save(map.windows.host.WindowView { is_draft: true }, 42)
             windows.close()
-            assert routed == ["A", "A", "B", "B", "B"]
+            // Each campaign has one task beside the frames, and that has one piece of work at a time for all its windows.
+            assert routed == ["A", "B"]
             assert saved is .Some(copy) && copy.recording == "B" && copy.branch == 1 && copy.hour == 42 && copy.source == "design:17"
         }
     }
@@ -493,15 +524,15 @@ test "two recordings with the same design id keep their own workers, copies and 
     assert own.details().windows().len() == 1 && own.details().windows()[0].shown.recording.text == "A"
 }
 
-test "a window hour can run before the host and still needs all the files that name it" {
+test "a window's hour needs all the files that name it and those that the window is tried out with" {
     for (kind, subject) in [(Kind.Division, "template:7"), (.Designer, "design:17"), (.Organisation, "mio:3")] {
         let held = a_game_window(kind, subject, 4)
         held.games[0].find_needs()
-        let tickets = 0u64
-        let .Some(job) = held.next_job(mut tickets) else { assert false; return }
+        let .Some(ask) = held.games[0].next_hour() else { assert false; return }
+        let job = held.game_job(1, move ask)
         assert job.needs_files() && !job.prepares_game()
         let parts = app.details.work.parts_for(job)
-        assert parts.contains(.Keys) && parts.contains(.Scripts)
+        assert parts == app.details.work.GAME_PARTS
         assert app.details.work.parts_for(job.again()) == parts
     }
 }
@@ -509,10 +540,10 @@ test "a window hour can run before the host and still needs all the files that n
 test "a late answer has to name the request, campaign, history and hour" {
     let h = a_game_window(.Organisation, "mio:3", 4)
     h.games[0].find_needs()
-    let tickets = 0u64
-    let .Some(job) = h.next_job(mut tickets) else { assert false; return }
+    let .Some(ask) = h.games[0].next_hour() else { assert false; return }
+    let job = h.game_job(1, move ask)
     h.hour = 76
-    assert h.accepts(job.question) && h.next_job(mut tickets) is .None
+    assert h.accepts(job.question) && h.games[0].next_hour() is .None
     let wrong = job.question.clone()
     wrong.hour = 76
     assert !h.accepts(wrong)
@@ -558,5 +589,35 @@ test "an event that was opened before its texts were told stays off the screen w
             windows.close()
             assert subjects == ["false", "false", whole.subject(), "true", "true"] && held == whole.subject() && app_has == whole.subject()
         }
+    }
+}
+
+test "one answer brings a window its hour with the tables that its effects need, and nothing else is asked for meanwhile" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let windows = DetailWindows.new()
+        windows.is_shown = true
+        for (kind, subject, number) in [(Kind.Division, "template:7", 1u64), (.Organisation, "mio:3", 2)] { windows.open.push(a_game_window(kind, subject, number)) }
+        windows.tidy_stage(an_app())
+        let first = windows.next_job(.None)
+        let .Some(job) = first else { assert false; return }
+        // The stage comes with the window that was opened last; the other one waits for both.
+        let begins = job.prepares_game() && job.kind is .Organisation && job.question.hour == 50 && windows.next_job(.None) is .None
+        let of = app.details.games.HourAsked { hour: 50, what: .Organisation(.Traits) }
+        let read = app.details.games.GameHour.nothing(of, "")
+        read.lost = .None
+        read.tables = 2
+        let brought = Vec.new_linear<app.details.games.GameDone>()
+        brought.push_linear(app.details.games.GameDone.hour(read, [.Countries, .States]))
+        let is_mine = windows.stage_waiting(job.question.ticket) is .Some(_) && windows.waits_for(job.question.ticket) == .Some(1u64)
+        for piece in move brought { windows.open[1].take_game(move piece) }
+        let held: view app.details.games.GameHeld = windows.open[1].games[0]
+        let has_all = held.has_hour() && held.at_target() && held.tables == [.Countries, .States] && held.asked is .None
+        windows.open[0].games[0].find_needs()
+        let other_waits = !windows.open[0].games[0].has_hour() && windows.open[0].ticket == 0
+        windows.close()
+        assert begins
+        assert is_mine
+        assert has_all
+        assert other_waits
     }
 }

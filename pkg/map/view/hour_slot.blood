@@ -49,14 +49,14 @@ pub struct HourSlot {
     needed: map.hour.Chosen
     /// How the hour of this picture follows the one before, for both halves.
     jumps: bool = false
-    /// Whose raids this picture shows (`Held.raids_at`).
-    raids_at: Option<record.file.RunHour> = .None
     /// How often `room` has grown. It counts for this set alone: another one that has grown as often has other columns in other places (`NextHour.fits`).
     rooms: u64 = 0
     /// While time plays (`HourSlot.turn_on`): to which hour this picture goes, whether every layer is built in it, and whether the memory lacks something of the hour that comes next.
     goal: Option<map.hour.Moment> = .None
     is_at_once: bool = false
     lacks_next: bool = false
+    /// Whether the hour that was worked out ahead in it was read from the file (`fill_ahead`).
+    was_read: bool = false
     /// The ground that its layers are made for (`ground_ahead.blood`).
     ground: Option<map.layers.run.Ground> = .None
     /// Whether layers that the camera newly comes near are left to whoever works beside the pictures (`HourSlot.turn_on`).
@@ -123,8 +123,8 @@ pub struct HourAsk {
     pub later: bool = false
     /// Whether the hour is a step of a drag: every layer that is there shows it with this picture, and none an hour before.
     pub jumps: bool = false
-    /// Whether the hand still holds the timeline, as distinct from a single seek.
-    pub is_pulled: bool = false
+    /// Whether time plays there: what the memory lacks of the hour is read from the file, beside the pictures.
+    pub fills: bool = false
     /// Whether somebody has `Held` read what this view needs, also behind the last step (`View.asks_held`). Then no file is read for columns that nobody has read yet: they come.
     pub is_served: bool = false
     /// The state of the shown hour (`MapGiven.state`): what somebody has just clicked needs no more of it than that hour.
@@ -181,7 +181,7 @@ pub fn HourSlot.turn(mut slot: HourSlot, source: Source, hour: i32, ask: HourAsk
         .Front => go_to(mut slot.pair, source, hour, moment, slot.front)?
         .Beside => go_to(mut slot.pair, source, hour, moment, slot.beside)?
     }
-    slot.layers.build(scene_of(slot.pair, source, ask, false, .None), part)
+    slot.layers.build(scene_of(slot.pair, source, ask, false), part)
     slot.show(source.line, hour)
 }
 
@@ -254,7 +254,7 @@ fn HourSlot.go_later(mut slot: HourSlot, source: Source, asked: map.hour.Moment,
         if asked != hand { slot.is_behind = true }
         // Where the hand is counts always, for what lies open around it. A step ends early only for somebody whose columns it brings, and an hour that only lies packed is opened without one.
         let is_awaited = ask.is_served || source.held.awaits_columns()
-        let is_missed = slot.is_behind && (asked == hand || slot.lacks_next)
+        let is_missed = slot.lacks_next || slot.is_behind && asked == hand
         source.held.tell(hand.at, if slot.is_behind && shown is .Some(own) { own.at } else { asked.at }, ask.camera, is_awaited && is_missed && !slot.is_held_back, is_awaited && slot.lacks_layers)
     }
     let .Some(now) = shown else { return .None }
@@ -321,9 +321,8 @@ fn HourSlot.turn_later(mut slot: HourSlot, source: Source, asked: map.hour.Momen
         // Until the hour of another branch is there, what stands is no other one.
         let is_other = !(slot.shown is .Some(last) && (last.line == source.line.id || slot.is_behind) && last.hour == now.at.hour)
         slot.jumps = is_other && slot.shown is .Some(last) && went(slot.shown, ShownHour { line: source.line.id, hour: now.at.hour, viewer: last.viewer }, ask.jumps, source.line) == .Anew
-        slot.raids_at = source.raids_at(now.at, slot.raids_at, slot.jumps)
     }
-    let scene = scene_of(slot.pair, source, ask, true, slot.raids_at)
+    let scene = scene_of(slot.pair, source, ask, true)
     slot.layers.build(map.layers.run.Scene { jumps: slot.jumps || slot.is_at_once, is_renewed: slot.is_renewed && !slot.is_at_once, ..scene }, part)
     // The second half must not show what somebody else saw.
     if slot.shown is .Some(last) && slot.viewer() != last.viewer { slot.jumps = true }
@@ -346,10 +345,10 @@ priv fn HourSlot.show(mut slot: HourSlot, line: record.hour.Line, hour: i32) {
 }
 fn HourSlot.viewer(slot: HourSlot) -> Option<u32> { if slot.layers.slot(.Viewer) is .Some(own) && own.fault is .None && own.version != 0 && !own.out.viewer.is_empty() { .Some(own.out.viewer[0].ours) } else { .None } }
 
-fn scene_of(pair: map.hour.Pair, source: Source, ask: HourAsk, later: bool, raids_at: Option<record.file.RunHour>) -> map.layers.run.Scene from { pair, source, ask } {
+fn scene_of(pair: map.hour.Pair, source: Source, ask: HourAsk, later: bool) -> map.layers.run.Scene from { pair, source, ask } {
     let past: view HeldPast = source.known()
     map.layers.run.Scene {
-        hour: pair.shown.look(source.held.history), world: ask.world, options: ask.options, camera: ask.camera, ground: ask.ground, marks: .Some(past.marks), straits: .Some(past.straits), raid_memory: .Some(past.raids), raids_at
+        hour: pair.shown.look(source.held.history), world: ask.world, options: ask.options, camera: ask.camera, ground: ask.ground, marks: .Some(past.marks), straits: .Some(past.straits), raid_memory: .Some(past.raids)
         scripts: ask.scripts, scripts_version: ask.scripts_version, campaign: ask.campaign, raid_offers: ask.raid_offers, later, jumps: later && ask.jumps
     }
 }
@@ -378,7 +377,7 @@ priv fn HourSlot.build_waiting(mut slot: HourSlot, source: Source, now: map.hour
         } else { go_to(mut slot.pair, source, now.at.hour, .Ok(now), chosen)? }
         if layer.is_front() { slot.front.add(chosen) } else { slot.beside.add(chosen) }
         slot.every.add(chosen)
-        slot.layers.build_one(scene_of(slot.pair, source, ask, true, slot.raids_at), layer)
+        slot.layers.build_one(scene_of(slot.pair, source, ask, true), layer)
     }
 }
 
@@ -392,10 +391,15 @@ fn HourSlot.needed_for(slot: HourSlot, set: map.layers.run.LayerSet) -> map.hour
     out
 }
 
+priv fn slow_read(delay: std.sync.Atomic<u64>) needs { std.tasks.Tasks } {
+    let ms = delay.load(std.sync.Ordering.Acquire)
+    if ms > 0 { let _ = try std.tasks.sleep(std.time.millis(ms.to_i64())) }
+}
 /// Has the chosen columns read for the hour. What was read for it already stays, whichever half asked for it.
 fn go_to(mut pair: map.hour.Pair, source: Source, hour: i32, moment: Result<map.hour.Moment, map.hour.NoHour>, chosen: map.hour.Chosen) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.NoHour } {
+    if moment is .Ok(at) && pair.shown.moment() == .Some(at) && pair.shown.has_all(source.held.history, chosen) { return }
+    if source.read_delay_ms is .Some(delay) { slow_read(delay) }
     if moment is .Ok(at) && pair.shown.moment() == .Some(at) {
-        if pair.shown.has_all(source.held.history, chosen) { return }
         map.hour.show(source.on, source.held.history, source.held.near, at, chosen, mut pair.shown)
         return
     }

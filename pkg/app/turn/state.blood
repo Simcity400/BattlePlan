@@ -5,13 +5,12 @@ namespace app.turn
 
 /// The time of the turns. `now`: seconds since the app began, by the turns' own count, so that a script can hold it. `rested`: what has passed since the last turn that did something, which the
 /// playhead still has to be told. `is_due`: a picture is wanted although no input came. `is_held`: the playhead stands, what glides goes on. `seen`: the system's clock at the last turn. `shown`, `position`: what the last picture was of.
-/// `is_ahead`: the piece that was taken in last is for whoever chooses or types next, and nobody waits for it.
 /// `is_withheld`: a picture is owed that answers nobody: what the last turn has made for a fade alone and didn't hand over, for the picture before it waited for its beat, or the one behind a document that was saved.
 /// `is_undrawn`: something has changed since the last picture, but the turn made none on purpose (`Turn.draws`). `has_drawn`: the last turn made a picture, or tried to. `gave_back`: when freed memory went back to the system last.
 /// `due_at`: when something of the last picture looks different by itself, by `now`. Most owners count that from the picture that they made last, so what they say is right only then: a turn that rests
 /// would hear the same number of seconds again and rest for ever. `pace`: when the next picture has its turn (pacing.blood). `drawn_for`, `motions`: what the last turn made its picture for, by name only while
 /// `is_measured`. `visits`: which place the picture shows and what brought the user there, also only then (visits.blood).
-struct Clock { now: f64 = 0.0, rested: f64 = 0.0, passed: app.base.Passed = app.base.Passed { before: 0.0, after: 0.0 }, dt: f32 = 0.0f32, is_due: bool = true, is_ahead: bool = false, is_withheld: bool = false, is_held: bool = false, turns: u64 = 0, seen: Option<u64> = .None, shown: Option<HourStamp> = .None, position: f64 = -1.0, is_undrawn: bool = false, has_drawn: bool = false, gave_back: f64 = 0.0, due_at: Option<f64> = .None, pace: Pace = Pace {}, drawn_for: DrawnFor = .Nothing, mark_for: DrawnFor = .Nothing, is_measured: bool = false, laps: sys.marks.Laps = sys.marks.Laps.none(), motions: Vec<str> = [], settle_until: Option<u64> = .None, measures: MeasureBook = MeasureBook {}, start: StartTold = StartTold {}, visits: Visits = Visits {} }
+struct Clock { now: f64 = 0.0, begun: u64 = 0, rested: f64 = 0.0, passed: app.base.Passed = app.base.Passed { before: 0.0, after: 0.0 }, dt: f32 = 0.0f32, is_due: bool = true, is_withheld: bool = false, is_held: bool = false, turns: u64 = 0, seen: Option<u64> = .None, shown: Option<HourStamp> = .None, position: f64 = -1.0, is_undrawn: bool = false, has_drawn: bool = false, gave_back: f64 = 0.0, due_at: Option<f64> = .None, pace: Pace = Pace {}, drawn_for: DrawnFor = .Nothing, mark_for: DrawnFor = .Nothing, is_measured: bool = false, laps: sys.marks.Laps = sys.marks.Laps.none(), motions: Vec<str> = [], settle_until: Option<u64> = .None, measures: MeasureBook = MeasureBook {}, start: StartTold = StartTold {}, visits: Visits = Visits {} }
 /// What of the start's end was written down already, for whoever measures (`App.tell_start`). `sent`: the first picture with the map in it, and when it was handed on.
 @derive(Copy)
 struct StartTold { has_map: bool = false, sent: Option<(wgpu.Sent, u64)> = .None, is_uncovered: bool = false, is_seen_whole: bool = false, is_whole: bool = false }
@@ -210,6 +209,8 @@ struct Ui {
     late: Vec<LateInput> = []
     wishes: Vec<app.bars.Wish> = []
     focus_told: settings.app.Surface = .Chrome
+    /// The window whose keyboard the full-screen map borrowed.
+    covered_detail: Option<settings.details.DetailId> = .None
     keys_into: Option<(settings.app.Surface, bool)> = .None
     wants_search: bool = false
     wants_sidebar: bool = false
@@ -246,7 +247,6 @@ struct Said {
     looked_at_room: f64 = -1.0
     is_short: bool = false
     laid: Laid = Laid {}
-    ready: Readying = Readying {}
     /// What the user's pages want of a campaign (wanting.blood).
     wants: WantsKept
     kit_for: Option<LayKitFor> = .None
@@ -337,12 +337,21 @@ linear struct Screen {
     format: wgpu.TextureFormat
     /// What its surface was set up for last.
     fitted: Fitted
+    /// When the surface was configured last, by the marks clock.
+    fitted_at: u64 = 0
+    /// What was written to marks for the surface configuration last.
+    surface_told: Option<Fitted> = .None
     health: SurfaceHealth
     next: Option<wgpu.Texture>
     is_set_up: bool
     has_drawn: bool
     is_awake: bool
     last_sent: Option<wgpu.Sent> = .None
+    /// Somebody measures without the screen's beat (`UNPACED`).
+    is_unpaced: bool = false
+    times: wgpu.FrameTimes
+    /// Pictures without a window that the card has, the oldest first (`Screen.keep_pace`).
+    on_card: Vec<wgpu.Sent> = []
     /// The last picture's way from here to the card and the window, for whoever measures (`App.tell_hand_over`).
     handed: Option<map.view.HandOver> = .None
     laps: sys.marks.Laps = sys.marks.Laps.none()
@@ -374,13 +383,14 @@ struct PicturedLook {
 @derive(Copy, Eq)
 enum PicturedStep { Done, TimedOut, Failed, Yield, Continue }
 
-/// An in-flight `until-pictured` step that yielded across map rounds.
+/// An in-flight `until-pictured` or `surfaced` step that yielded across map rounds.
 struct ActiveMeasure {
     name: str
     start: u64
     limit_ms: f64
     frames: u64 = 0
     first_frame_ms: Option<f64> = .None
+    clear_ms: Option<f64> = .None
     done_ms: Option<f64> = .None
     failed: Option<str> = .None
     page: Option<str> = .None
@@ -392,7 +402,7 @@ struct ActiveMeasure {
 fn ActiveMeasure.begin(name: str, start: u64, limit_s: f64, peak: PeakMemory) -> ActiveMeasure {
     ActiveMeasure { name: name.clone(), start, limit_ms: limit_s * 1000.0, peak }
 }
-fn ActiveMeasure.advance(mut active: ActiveMeasure, now: u64, sample: sys.process.Memory, look: PicturedLook, leaves_round: bool) -> PicturedStep {
+fn ActiveMeasure.advance(mut active: ActiveMeasure, now: u64, sample: sys.process.Memory, look: PicturedLook, leaves_round: bool, surfaces: bool = false) -> PicturedStep {
     active.frames += 1
     active.peak.observe(sample)
     active.page = look.page.clone()
@@ -406,8 +416,13 @@ fn ActiveMeasure.advance(mut active: ActiveMeasure, now: u64, sample: sys.proces
     }
     if look.visible is .Some(count) && count > 0 {
         if active.first_frame_ms is .None { active.first_frame_ms = .Some(elapsed) }
-        if look.pending == .Some(0) {
-            active.done_ms = .Some(elapsed)
+        if look.pending != .Some(0) {
+            active.clear_ms = .None
+        } else if surfaces && active.clear_ms is .None {
+            active.clear_ms = .Some(elapsed)
+        } else {
+            // With nothing to wait for, the second turn only confirms the first (Gate.surfaced).
+            active.done_ms = if surfaces && active.frames == 2 { active.clear_ms } else { .Some(elapsed) }
             return .Done
         }
     }
@@ -746,6 +761,16 @@ fn measure_memory_json(now: sys.process.Memory, peak: PeakMemory, held: Holds, o
         ("owners", move owners),
     ])
 }
+fn surfaced_entry(active: ActiveMeasure, sample: sys.process.Memory, held: Holds, open_readers: u64) -> std.json.Value {
+    game.json.object([
+        ("finishedMs", opt_f64(active.done_ms)),
+        ("failed", opt_text(active.failed.clone())),
+        ("frames", game.json.of_u64(active.frames)),
+        ("pending", opt_u64(active.pending)),
+        ("page", opt_text(active.page.clone())),
+        ("memory", measure_memory_json(sample, active.peak, held, open_readers)),
+    ])
+}
 /// JSON entry for a finished or timed-out `until-pictured` step, matching Rust `measure.rs:until_pictured`.
 fn pictured_entry(active: ActiveMeasure, now: u64, sample: sys.process.Memory, held: Holds, open_readers: u64) -> std.json.Value {
     let ms = active.done_ms ?? round_measure_ms(now.saturating_sub(active.start))
@@ -764,7 +789,7 @@ fn pictured_entry(active: ActiveMeasure, now: u64, sample: sys.process.Memory, h
     ])
 }
 /// Script stopwatches and recorded measurement entries for `measure`, `lap`, `until-pictured`, and `report`.
-struct MeasureBook { watches: Vec<MeasureWatch> = [], entries: Vec<(str, std.json.Value)> = [], active: Option<ActiveMeasure> = .None, is_timing_drag: bool = false, drag_model_ns: u64 = 0, drag_build_ns: u64 = 0 }
+struct MeasureBook { watches: Vec<MeasureWatch> = [], entries: Vec<(str, std.json.Value)> = [], active: Option<ActiveMeasure> = .None, storm: Option<StormWalk> = .None, is_timing_drag: bool = false, drag_model_ns: u64 = 0, drag_build_ns: u64 = 0 }
 fn MeasureBook.start_watch(mut book: MeasureBook, name: str, now: u64, sample: sys.process.Memory) {
     book.watches.retain({ own => own.name != name })
     book.watches.push(MeasureWatch { name: name.clone(), at: now, peak: PeakMemory.of(sample) })

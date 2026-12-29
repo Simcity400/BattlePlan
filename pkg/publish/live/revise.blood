@@ -14,13 +14,15 @@ pub struct Added {
     pub saves: bool
     /// Sections of the recording, by name, such as the looks of the map. They come before the findings, which get what room is left.
     pub named: Vec<(str, Vec<u8>)> = []
+    /// Tail parts appended to existing part logs of runs that have ended.
+    pub parts: Vec<record.write.TailPart> = []
     /// What the recording lacks for good, by `record.write.missing`. The findings that get no room now come to it.
     pub missing: Vec<record.write.LeftOut> = []
     /// Whether the file keeps its date. Nobody recorded anything when only findings and sections come.
     pub keeps_date: bool = false
 }
 
-fn Added.is_nothing(added: Added) -> bool { added.records.is_empty() && added.facts.is_none() && added.found.is_empty() && added.named.is_empty() && added.missing.is_empty() && !added.saves }
+fn Added.is_nothing(added: Added) -> bool { added.records.is_empty() && added.facts.is_none() && added.found.is_empty() && added.named.is_empty() && added.parts.is_empty() && added.missing.is_empty() && !added.saves }
 
 pub fn Added.nothing() -> Added { Added { records: record.records.CampaignRecords.none(), facts: .None, found: [], saves: false } }
 
@@ -99,6 +101,7 @@ priv fn write_added(mut file: record.write.hours.HourWriter, added: Added, chunk
     if !added.records.is_empty() { file.file.chain(record.write.RECORDS_NAME, chunk)? }
     if added.facts is .Some(pack) && !has_facts { file.file.put_facts(FACTS_NAME, FACTS_FORMAT, pack)? }
     for (name, body) in added.named { file.file.put_named(name, body)? }
+    for part in added.parts { file.file.append_part(part)? }
     let missing = added.missing.clone()
     let left_out: u64 = 0
     if !added.found.is_empty() {

@@ -1,5 +1,4 @@
-/// `economy.lend-lease-balance`: what each country has got and given as lend-lease in its wars. A country without a history has got and given
-/// nothing, and that is known.
+/// `economy.lend-lease-balance`: received and sent across the country's retained relations, including those outside current wars.
 namespace facts.economy
 
 const HISTORY_READS: [facts.kit.Field; 4] = [

@@ -43,6 +43,26 @@ priv fn why_not(text: str) -> str {
     }
 }
 
+test "a texture load takes the integer texel and mip level without a sampler" {
+    let source = "Texture2D image : register(t1); float4 main(float4 p : SV_POSITION) : SV_TARGET { return image.Load(int3(p.xy, 3)); }"
+    let words = compile(source, true)?
+    let (at, level, found): (u64, u32, bool) = (5, 0, false)
+    while at < words.len() {
+        let op = words[at] & 0xffff
+        if op == CONSTANT && words[at + 3] == 3 { level = words[at + 2] }
+        assert op != SAMPLED_IMAGE
+        if op == 95 {
+            assert words[at] >> 16 == 7 && words[at + 5] == 2
+            assert level != 0 && words[at + 6] == level
+            found = true
+        }
+        at += (words[at] >> 16).to_u64()
+    }
+    assert found
+    assert why_not("TextureCube image : register(t0); float4 main() : SV_TARGET { return image.Load(int3(0,0,0)); }") != "read"
+    assert why_not("Texture2D image : register(t0); float4 main() : SV_TARGET { return image.Load(); }") != "read"
+}
+
 test "arithmetic comes in the order that DXC gives it" {
     // A division by a constant is a product, and constants meet before what varies.
     let w = finished("", "float4( ( c - 2793.0f ) / 5632.0f, c * 0.5f * 0.25f, ( c + 0.5f ) - 2048.0f, 1 )")?

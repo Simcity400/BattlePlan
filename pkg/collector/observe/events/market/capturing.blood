@@ -148,7 +148,7 @@ priv fn Books.read_request_in(mut books: Books, pointer: u64, number: u64) needs
 /// Puts a contract into the books, of which nothing was delivered yet.
 priv fn Books.keep_contract(mut books: Books, pointer: u64, number: u64, move row: record.tables.domains.economy.MarketContractTermsRow, cost: i64, look: u32) {
     let key = contract_key(row.country, row.id, row.kind)
-    let _ = books.contracts.put(key, HeldContract { pointer, since: number, row: move row, delivered: record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }, cost, looked: look })
+    let _ = books.contracts.put(key, HeldContract { pointer, since: number, row: move row, cost, looked: look })
     books.changed[CONTRACTS].push(key)
 }
 
@@ -188,9 +188,8 @@ priv fn Books.read_contracts(mut books: Books, manager: u64, number: u64, look: 
         let read = try withheld.reading(.MarketContractTerms, { =>
             let row = read_contract(pointer, 1)?
             let (delivered, cost) = read_contract_total(pointer, row)?
-            let own = contract_key(row.country, row.id, 1)
+            row.delivered = move delivered
             books.keep_contract(pointer, number, move row, cost, look)
-            if books.contracts.place(own) is .Some(at) { books.contracts.all[at].delivered = delivered }
         })
         if read is .Err(refusal) { books.refuse(CONTRACTS, refusal.why) }
     }
@@ -320,8 +319,8 @@ priv fn Books.read_marked_contract(mut books: Books, key: uint.U128, marked: Mar
     if engine.memory.read<u64>(pointer) != .Some(table) { return refused(changed)? }
     if missing != 0 {
         let (next, cost) = read_contract_total(pointer, books.contracts.all[at].row)?
-        increments(books.contracts.all[at].delivered.items, next.items, marked.event, CONTRACT_DELIVERED, mut events)
-        books.contracts.all[at].delivered = next
+        increments(books.contracts.all[at].row.delivered.items, next.items, marked.event, CONTRACT_DELIVERED, mut events)
+        books.contracts.all[at].row.delivered = next
         books.contracts.all[at].cost = cost
         missing = 0
     }

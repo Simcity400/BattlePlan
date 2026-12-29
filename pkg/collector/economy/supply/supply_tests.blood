@@ -50,6 +50,20 @@ test "the provinces are copied in one piece and told by what differs" {
         assert first.hubs == .NotRead && first.disrupted == .NotRead && first.homebases == .NotRead
         assert hour(mut supply, world(3).image(), 2, stretch).provinces == .Same { on: 1 }
         assert hour(mut supply, world(9).image(), 3, stretch).provinces == .Changed { on: 2, rows: [row(2, 9)], gone: [], kept: [] }
+        // Every field of a province counts, and what lies between them doesn't.
+        let second = DATA + 2 * engine.production.ProvinceSupplyData.STRIDE
+        let now = world(9)
+        let next: i32 = 20
+        assert hour(mut supply, now.image(), next, stretch).provinces == .Same { on: 3 }
+        for (at, value) in [(second + 0x12, 9u8), (second + 0x14, 3), (second + 0x15, 4), (second + 0x18, 1)] {
+            now.put_8(at, value)
+            next += 1
+            assert hour(mut supply, now.image(), next, stretch).provinces is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].province == 2 && gone.is_empty()
+        }
+        now.put_8(second + 0x16, 77)
+        now.put_8(second + 0x19, 77)
+        assert hour(mut supply, now.image(), next + 1, stretch).provinces == .Same { on: next }
+        supply.forget()
         // The list and the map must have as many provinces.
         let other = world(9)
         other.put_32(ROOT + engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset + 12, 3)

@@ -58,7 +58,8 @@ fn Tile.goes_out(mut tile: Tile, cx: widget.core.Cx, mut spent: u64) -> bool nee
     if tile.is_map || tile.is_preview || tile.lone is .Some(_) || !tile.before.is_empty() || !tile.incoming.is_empty() || tile.given.opened is .Some(_) || tile.shown_hour is .None || !tile.given.body.shows_picture() || tile.bodies.is_pulled() { return false }
     if tile.is_laid(cx) { return false }
     let is_new = tile.laid_for != tile.laid_from(cx)
-    if !is_new { return tile.cost_touched > UNDER_HAND }
+    // A picture that has to say of which hour it is says so in this turn.
+    if !is_new { return tile.cost_touched > UNDER_HAND && tile.turned_at is .None }
     if tile.fits(spent) { spent += tile.cost; return false }
     true
 }
@@ -93,16 +94,31 @@ fn Tile.stand(mut tile: Tile, moment: Moment, cx: widget.core.Cx, mut did: Did, 
 }
 /// Stands for the pictures that it shows, the room it has and the theme: with the same of all three a build only does what somebody has done on it.
 fn Tile.laid_from(tile: Tile, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of((tile.bodies.base.bits, tile.given.width, tile.given.height, (cx.look, tile.has_page()))) }
+/// It is away while somebody turns to its page, and what the card has of it is of before: its own empty form is there until it is back, as for a widget that has no picture yet, and no hole.
+fn Tile.stand_empty(mut tile: Tile, head: HeadOf, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if tile.stands_empty || !tile.bodies.tables.is_empty() { return }
+    let (kept, is_due, steps) = (tile.given.clone(), tile.is_head_due, tile.steps)
+    tile.given = widget.core.WidgetGiven { body: .Loading { label: .Loading, label_shown: false }, data: .None, foot: widget.core.Foot { scope: .None, total: .None, all: .None, share: .None }, counted: .None, heading: .None, opened: .None, busy_after: BUSY_AFTER, ..kept.clone() }
+    // Its header is of this hour and this country.
+    tile.compose(head)
+    tile.bodies.build(tile.given, draw.marks.Fades.NONE, cx, design)
+    tile.given = move kept
+    tile.is_head_due = is_due
+    tile.steps = steps
+    tile.stands_empty = true
+}
 /// It sets out with its body and what that is told of. The page keeps the rest.
 fn Tile.set_out(mut tile: Tile, ticket: u64, fades: draw.marks.Fades, cx: widget.core.Cx) -> LayJob {
     let from = tile.laid_from(cx)
     let (now, next) = tile.bodies.essences()
+    tile.stands_empty = false
     let stand = Bodies.new(tile.bodies.forms)
     stand.folds = tile.bodies.folds.clone()
     stand.is_expanded = tile.bodies.is_expanded
     stand.apart = [Apart { now, next, page_from: tile.bodies.page_from(), zoom: tile.bodies.zoom(), wanted: tile.bodies.wanted_hour() }]
     tile.spoken_as = tile.bodies.own().kept.sheet.spoken_revision()
     tile.laying = .Some(ticket)
+    tile.laid = tile.says()
     let bodies = std.mem.replace(mut tile.bodies, move stand)
     let own = Tile {
         id: tile.id, saved: tile.saved.clone(), drawn: tile.drawn.clone(), drilling: tile.drilling.clone(), head: widget.core.Frame { title: "" }, led: std.BTreeMap.new(), bodies: move bodies, given: tile.given.clone()
@@ -114,6 +130,7 @@ fn Tile.set_out(mut tile: Tile, ticket: u64, fades: draw.marks.Fades, cx: widget
 fn Tile.give_up_laying(mut tile: Tile) {
     if tile.laying is .None { return }
     tile.laying = .None
+    tile.stands_empty = false
     tile.late = ToTell {}
     tile.bodies.apart = []
 }
@@ -141,6 +158,8 @@ priv fn Tile.take_laid(mut tile: Tile, move job: LayJob, is_past: bool, is_left:
     let late = std.mem.replace(mut tile.late, ToTell {})
     tile.laying = .None
     tile.told = told
+    // The card has the empty form that stood there: it gets all of this one, and not what is new since it had it last.
+    if std.mem.replace(mut tile.stands_empty, false) { tile.bodies.resend() }
     // What the body has said of its widget (`Bodies.tell`). Everything else of `given` is the page's, and may be another thing by now.
     tile.given.data = given.data
     tile.given.foot = given.foot

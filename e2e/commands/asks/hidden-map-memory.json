@@ -1,0 +1,24 @@
+{
+ "about": "A map that plays for half a minute in a session without a window takes no more memory than one that has just opened, also on a card that is slower than the session: pictures wait for the card and don't pile up in front of it",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "campaign",
+ "session": "map",
+ "only": "windows",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(changed(defaults.settings, 'folders.game', game), 'map.muted', True))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(user)"}},
+  [["session", "start", "map", "--size", "1600x1000", "--scale", "1", "--idle", "5", "--from-profile", "--data", "$(run)/profile"], "process = it.pid"],
+  [["app", "open", "$(campaign)", "--timeout", "120"], "first = it.recording.first.hour"],
+  [["app", "show", "map", "--timeout", "120"], "it.pictured is True"],
+  [["app", "playback", "--seek", "$(first)", "--timeout", "60"]],
+  [["app", "playback", "--play", "--hours-per-second", "4"]],
+  [["app", "wait", "--seconds", "2"]],
+  {"check": ["once = private_bytes(process)[0]"]},
+  [["app", "wait", "--seconds", "15"]],
+  [["app", "wait", "--seconds", "15"]],
+  {"check": ["grown = private_bytes(process)[0] - once", "grown < 400000000"]},
+  [["app", "playback"], "it.playhead.hour > first + 90"]
+ ]
+}

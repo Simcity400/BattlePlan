@@ -20,7 +20,7 @@ fn put_operation(mut made: engine.country.Made, handle: u64, owner: u64) -> u64 
 fn Operations.new() -> Operations {
     let world = engine.country.World.new(1, 0x1600)
     let country = world.object(1)
-    let manager = world.made.alloc(0x30)
+    let manager = world.made.alloc(0x58)
     let roster = world.made.alloc(16)
     let operation = put_operation(mut world.made, OPERATION_ID, country)
     let made = Operations { world, manager, roster, operation, assigned: 0 }
@@ -51,6 +51,34 @@ fn Operations.new() -> Operations {
     made.world.made.put_list(operation + engine.equipment.OperationInstance.ASSIGNED_OPERATIVES.offset, made.assigned, 2)
     made
 }
+test "the operation manager keeps counts by kind and target independently of the active roster" {
+    let scene = Operations.new()
+    let country = scene.world.object(1)
+    let made = scene.world.made.clone()
+    let kinds = made.alloc(2 * 0x30)
+    let targets = made.alloc(2 * 12)
+    made.put_64(scene.manager + 0x38, kinds)
+    made.put_32(scene.manager + 0x40, 1)
+    made.put_32(scene.manager + 0x44, 1)
+    made.put_8(kinds + 4, 1)
+    made.put_32(kinds + 8, 10)
+    made.put_64(kinds + 0x18, targets)
+    made.put_32(kinds + 0x20, 2)
+    made.put_32(kinds + 0x24, 1)
+    for i in 0..2u64 {
+        made.put_8(targets + i * 12, 1)
+        made.put_32(targets + i * 12 + 4, i.to_u32() + 1)
+        made.put_32(targets + i * 12 + 8, i.to_u32() + 3)
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OPERATIONS_HERE), engine.memory.Known.Nothing } {
+        assert CountryOperationManager.completed(country)? == 7
+    }
+    made.put_32(kinds + 0x20, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OPERATIONS_HERE), engine.memory.Known.Nothing } {
+        assert (try CountryOperationManager.completed(country)).is_err()
+    }
+}
+
 struct Underway { rows: Vec<engine.equipment.OperationInstanceRow>, assigned: Vec<engine.equipment.OperationAssignedOperativeRow>, text: Vec<u8>, parts: Vec<engine.equipment.OperationInstancePart>, walk: CountryOperationManagerWalk }
 priv fn underway_with(made: engine.country.Made, program: exe.sites.Synthetic) -> Underway {
     let rows: Vec<engine.equipment.OperationInstanceRow> = []

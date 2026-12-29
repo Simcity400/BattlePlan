@@ -1,12 +1,11 @@
 /// What the widgets of the user's pages rest on, kept from click to click.
 ///
-/// A page that is turned to is told to the campaign with everything that it and all other pages want. That was worked out from nothing at each click: every option of every widget on every page, four times over, and for each
-/// dataset the parts of the game's files that its names come of. It took the task that draws 20 to 45 million cycles, 5 to 10 ms, before the page itself was begun. A click changes none of it: what a page wants follows from its
-/// widgets, and so it is worked out once for these widgets, whichever they are.
+/// A page that is turned to is told to the campaign with everything that it wants: every option of every widget, four times over, and for each dataset the parts of the game's files that its names come of. That follows from its widgets, so it is worked
+/// out once for these widgets, whichever they are, and never for a page that nobody has opened.
 namespace app.turn
 
 /// What these widgets of one page rest on for one campaign. `on_page`: the campaign that is shown there.
-priv struct PageWants { placements: Vec<settings.pages.Placement>, on_page: settings.campaigns.Role, role: settings.campaigns.Role, datasets: Vec<facts.all.Dataset>, is_used: bool = true }
+priv struct PageWants { placements: Vec<settings.pages.Placement>, on_page: settings.campaigns.Role, role: settings.campaigns.Role, datasets: Vec<facts.all.Dataset> }
 /// `widgets`, `presets`: what else decides which options a widget has. `made`: how many pages were worked out, for tests.
 /// `parts`: the parts of the game's files that the names of a dataset come of, which follow from the dataset alone.
 struct WantsKept { widgets: Option<settings.widgets.WidgetDefaults>, presets: Vec<settings.pages.PresetEntry>, pages: Vec<PageWants>, parts: Map<facts.all.Dataset, Vec<facts.kit.ContentPart>>, made: u64 }
@@ -19,7 +18,6 @@ priv fn WantsKept.of(mut kept: WantsKept, kinds: dash.kinds.Kinds, catalogue: se
         kept.presets = catalogue.presets.clone()
     }
     if kept.pages.find_index({ own => own.role == role && own.on_page == on_page && own.placements.view_of() == placements }) is .Some(at) {
-        kept.pages[at].is_used = true
         return kept.pages[at].datasets.clone()
     }
     kept.made += 1
@@ -27,22 +25,12 @@ priv fn WantsKept.of(mut kept: WantsKept, kinds: dash.kinds.Kinds, catalogue: se
     kept.pages.push(PageWants { placements: placements.to_vec(), on_page, role, datasets: datasets.clone() })
     datasets
 }
-/// What the shown page rests on, and what all others do beside it, in the order of the pages.
-fn WantsKept.of_all(mut kept: WantsKept, pages: settings.pages.Pages, kinds: dash.kinds.Kinds, on_page: settings.campaigns.Role, role: settings.campaigns.Role) -> (Vec<facts.all.Dataset>, Vec<facts.all.Dataset>) {
-    for own in mut kept.pages { own.is_used = own.role != role }
+/// What the shown page rests on. A page that nobody has opened wants nothing.
+fn WantsKept.of_shown(mut kept: WantsKept, pages: settings.pages.Pages, kinds: dash.kinds.Kinds, on_page: settings.campaigns.Role, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
     let shown = kept.of(kinds, pages.catalogue(), pages.placements(), on_page, role)
-    let (others, known): (Vec<facts.all.Dataset>, Set<facts.all.Dataset>) = ([], Set.new())
-    for dataset in shown { let _ = known.insert(dataset) }
-    let document: view settings.pages.PagesDocument = pages.document()
-    for at in 0..document.pages.len() {
-        let id: view settings.pages.PageId = document.pages[at].id
-        if id == pages.shown() { continue }
-        let .Some(placements) = pages.placements_of(id) else { continue }
-        for dataset in kept.of(kinds, pages.catalogue(), placements, on_page, role) { if known.insert(dataset) { others.push(dataset) } }
-    }
     // A page that was changed or deleted.
-    kept.pages.retain({ own => own.is_used })
-    (shown, others)
+    kept.pages.retain({ own => pages.document().pages.any({ page => pages.placements_of(page.id) is .Some(placements) && own.placements.view_of() == placements }) })
+    shown
 }
 /// Those of the datasets whose names wait for a part of the game's files. `lacks`: whether one of these parts was not read yet.
 fn WantsKept.lacking(mut kept: WantsKept, datasets: [facts.all.Dataset], lacks: ([facts.kit.ContentPart]) -> bool) -> Vec<facts.all.Dataset> {

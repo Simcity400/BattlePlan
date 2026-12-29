@@ -4,15 +4,15 @@ namespace parity.w1
 priv fn reading_text(series: value.series.Series, x: Option<value.series.Reading>) -> str { if x is .Some(own) { "${v(series.value(own))}${p(own.drawn())}" } else { "-" } }
 priv fn point_text(series: value.series.Series, x: Option<value.series.Point>) -> str { if x is .Some(own) { "${own.at}=${reading_text(series, .Some(own.reading))}" } else { "-" } }
 priv fn sum_text(s: value.series.Summary) -> str {
-    let floats = [s.first, s.last, s.min, s.max, s.partial_min, s.partial_max, s.drawn_min(), s.drawn_max()]
+    let floats = [s.first, s.last, s.min, s.max, s.drawn_min(), s.drawn_max()]
     "${s.flags}:${std.text.join([p(x) for x in floats], ",")}${if s.is_whole() { "w" } else { "" }}"
 }
 priv fn a_sum(mut d: Draws) -> value.series.Summary {
     let base = d.below(1000).to_f32()
-    let one = value.series.Summary { first: base, last: base + 1.0, min: base - 1.0, max: base + 2.0, partial_min: 0.0, partial_max: 0.0, flags: value.series.VALUE | value.series.EXACT }
+    let one = value.series.Summary { first: base, last: base + 1.0, min: base - 1.0, max: base + 2.0, flags: value.series.VALUE }
     match d.below(5) {
         0 => value.series.Summary { flags: value.series.MISSING | value.series.BREAK_BEFORE | value.series.BREAK_AFTER, ..value.series.Summary.EMPTY }
-        1 => value.series.Summary { partial_min: base - 3.0, partial_max: base, flags: value.series.VALUE | value.series.PARTIAL | value.series.EXACT | value.series.BREAK_BEFORE, ..one }
+        1 => value.series.Summary { min: base - 3.0, flags: value.series.VALUE | value.series.BREAK_BEFORE, ..one }
         2 => value.series.Summary { flags: value.series.ABSENT | value.series.BREAK_BEFORE | value.series.BREAK_AFTER, ..value.series.Summary.EMPTY }
         _ => one
     }

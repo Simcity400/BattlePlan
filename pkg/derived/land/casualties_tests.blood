@@ -1,0 +1,19 @@
+namespace derived.land
+
+test "the opening count includes the losses shared by simultaneous wars once" {
+    let opening = NO_AGREEMENT
+    opening.add(17, .None)
+    opening.add(32, .None)
+    assert opening.total(false, .None) == .Some(32)
+    let later = NO_AGREEMENT
+    later.add(19, .Some(17))
+    later.add(34, .Some(32))
+    later.add(1, .None)
+    assert later.total(true, .Some(32)) == .Some(34)
+    let new_war = NO_AGREEMENT
+    new_war.add(6, .None)
+    assert new_war.total(true, .Some(34)) == .Some(40)
+    assert new_war.total(true, .Some(std.i64.MAX)) is .None
+    later.stay()
+    assert later.total(true, .Some(32)) is .None
+}

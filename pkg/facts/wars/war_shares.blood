@@ -19,7 +19,12 @@ priv const AMBIGUOUS_HISTORY: str = "Which side each delivery went to is not cle
 
 /// By slots: the ledger of the first against the second, or nothing where there are several, and what the first sent to and got from the
 /// second. `failed`: why they could not be read, or nothing.
-struct Ledgers { failed: str, scores: Map<(u32, u32), Option<game.values.war_participation.Scores>>, histories: Map<(u32, u32), game.values.war_participation.DeliveryHistory> }
+struct Ledgers {
+    failed: str
+    scores: Map<(u32, u32), Option<game.values.war_participation.Scores>>
+    histories: Map<(u32, u32), Result<game.values.war_participation.DeliveryHistory, str>>
+    missing_histories: Option<str> = .None
+}
 
 /// The slot of each country by its number in the game, of those that stand somewhere. A pass over the links, for whoever turns many numbers.
 fn slots_by_number(tables: facts.kit.Tables, stands_in: u32 -> bool) -> Map<u32, u32> {
@@ -54,20 +59,30 @@ priv fn read_ledgers(tables: facts.kit.Tables, slots: Map<u32, u32>) -> Ledgers 
         ledgers.scores.insert(pair, if ledgers.scores.contains(pair) { .None } else { .Some(scores) })
     }
     let deliveries: view facts.kit.TableAt = tables.at(facts.kit.WAR_LEND_LEASE_HISTORIES)
-    if !deliveries.complete() { fail game.Refused { why: deliveries.refusal().why } }
+    if !deliveries.complete() {
+        ledgers.missing_histories = .Some(deliveries.refusal().why)
+        return ledgers
+    }
     for row in deliveries.rows() {
         let key = deliveries.key(row)
         let (first, second) = ((key.low >> 32).to_u32(), key.low.to_u32())
-        let .Some(a) = slots.get_cloned(first) else { fail game.Refused { why: "Unresolved participation country $first" } }
-        let .Some(b) = slots.get_cloned(second) else { fail game.Refused { why: "Unresolved participation country $second" } }
-        let history = game.values.war_participation.DeliveryHistory {
-            industry_sent: cell_of(deliveries, DELIVERY_FIELDS[0], row)?, fuel_sent: cell_of(deliveries, DELIVERY_FIELDS[1], row)?
-            industry_received: cell_of(deliveries, DELIVERY_FIELDS[2], row)?, fuel_received: cell_of(deliveries, DELIVERY_FIELDS[3], row)?
+        // A retained delivery may name a former country outside every present war.
+        let .Some(a) = slots.get_cloned(first) else { continue }
+        let .Some(b) = slots.get_cloned(second) else { continue }
+        if ledgers.histories.contains((a, b)) { ledgers.histories.insert((a, b), .Err(AMBIGUOUS_HISTORY)); continue }
+        let reading = try history_at(deliveries, row)
+        match move reading {
+            .Ok(history) => ledgers.histories.insert((a, b), .Ok(history))
+            .Err(refused) => ledgers.histories.insert((a, b), .Err(refused.why))
         }
-        if ledgers.histories.contains((a, b)) { fail game.Refused { why: AMBIGUOUS_HISTORY } }
-        ledgers.histories.insert((a, b), history)
     }
     ledgers
+}
+priv fn history_at(table: facts.kit.TableAt, row: u32) -> game.values.war_participation.DeliveryHistory fails { game.Refused } {
+    game.values.war_participation.DeliveryHistory {
+        industry_sent: cell_of(table, DELIVERY_FIELDS[0], row)?, fuel_sent: cell_of(table, DELIVERY_FIELDS[1], row)?
+        industry_received: cell_of(table, DELIVERY_FIELDS[2], row)?, fuel_received: cell_of(table, DELIVERY_FIELDS[3], row)?
+    }
 }
 priv fn ledger_at(table: facts.kit.TableAt, row: u32) -> game.values.war_participation.Scores fails { game.Refused } {
     game.values.war_participation.Scores {
@@ -100,15 +115,23 @@ priv fn side_now(has_group: bool, ledgers: Ledgers, own: [u32], opponents: [u32]
 /// The sums of one side of a war, a member at a time. `active`: whether two slots fight each other.
 fn Ledgers.side(ledgers: Ledgers, own: [u32], opponents: [u32], active: (u32, u32) -> bool) -> Result<Vec<MemberSums>, str> {
     let sums: Vec<MemberSums> = []
+    let missing: Option<str> = .None
     let told = game.model.war_overview.score_side(own, opponents, active,
         { country, opponent => if ledgers.scores.get_cloned((country, opponent)) is .Some(held) { if held is .Some(scores) { .One(scores) } else { .Ambiguous } } else { .Missing } },
-        { country, ally => ledgers.histories.get_cloned((country, ally)) ?? NO_HISTORY },
+        { country, ally =>
+            let held = ledgers.histories.get_cloned((country, ally))
+            match move held {
+                .Some(.Ok(history)) => history
+                .Some(.Err(why)) => { missing = .Some(why); NO_HISTORY }
+                .None => { if missing is .None { missing = ledgers.missing_histories.clone() }; NO_HISTORY }
+            }
+        },
         { against, deliveries =>
             sums.push(added_up(against, deliveries))
             NO_SCORES
         })
     match told {
-        .Ok(_) => .Ok(sums)
+        .Ok(_) => if missing is .Some(why) { .Err(why.clone()) } else { .Ok(sums) }
         .Err(gap) => .Err(if gap == .Ambiguous { AMBIGUOUS_LEDGER } else { MISSING_LEDGER })
     }
 }

@@ -1,0 +1,29 @@
+namespace wgpu
+
+test "GPU timestamp ticks convert to nanoseconds with exact 1 ns path and scaled origin" {
+    let base: Option<u64> = .None
+    assert ticks_to_ns(1_000_000_000_000, 1_000_001_500_000, 1.0f32, mut base) == (1_500_000, 1_000_000_000_000, 1_000_001_500_000)
+    assert base is .None
+    // Reversed or invalid ticks saturate cleanly to 0 without trapping.
+    assert ticks_to_ns(500, 400, 1.0f32, mut base) == (0, 500, 400)
+    assert ticks_to_ns(10, 20, 0.0f32, mut base) == (0, 0, 0)
+    assert ticks_to_ns(10, 20, std.f32.NAN, mut base) == (0, 0, 0)
+    // Non-1.0 tick period anchors to the first observed tick so large counters keep precision.
+    let scaled_base: Option<u64> = .None
+    let first = ticks_to_ns(10_000_000_000, 10_000_010_000, 80.0f32, mut scaled_base)
+    assert scaled_base == .Some(10_000_000_000) && first == (800_000, 0, 800_000)
+    let second = ticks_to_ns(10_000_020_000, 10_000_035_000, 80.0f32, mut scaled_base)
+    assert second == (1_200_000, 1_600_000, 2_800_000)
+}
+
+test "a card that waits between the halves of a picture has not worked meanwhile" {
+    let base: Option<u64> = .None
+    assert halves_to_ns([1_000, 1_300, 5_000, 5_700], 1.0f32, mut base) == (1_000, 1_000, 5_700)
+    // Nothing went ahead.
+    assert halves_to_ns([1_000, 1_000, 1_000, 1_700], 1.0f32, mut base) == (700, 1_000, 1_700)
+    let scaled: Option<u64> = .None
+    assert halves_to_ns([1_000, 1_010, 1_050, 1_060], 80.0f32, mut scaled) == (1_600, 0, 4_800)
+    // One that the card never wrote, or wrote before: no time.
+    assert halves_to_ns([1_000, 0, 5_000, 5_700], 1.0f32, mut base) == (0, 0, 0)
+    assert halves_to_ns([1_000, 1_300, 1_200, 5_700], 1.0f32, mut base) == (0, 0, 0)
+}

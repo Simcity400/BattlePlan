@@ -202,14 +202,14 @@ priv fn Widget.lifted(w: Widget, given: WidgetGiven) -> Option<Control> {
 priv fn Widget.header_look(w: Widget, given: WidgetGiven) -> HeaderLook { HeaderLook { hover: w.lifted(given), pressed: w.pointing.is_pressed, lit: w.pointing.at is .Some(_) || w.pointing.is_focused, still: w.reduced } }
 
 /// The frame as it is shown: with the view and the number of countries that are drawn, and without a word about an hour
-/// that is only held for the moment.
+/// that is only held for the moment, unless somebody has just turned to it and never saw it come.
 pub fn Frame.shown_with(frame: Frame, drawn: DrawnView, steady: Option<ShownTime>, playing: bool, held: HeldLook) -> Frame {
     let out = frame.clone()
     if frame.views is .Some(views) && drawn.view is .Some(at) { if at < views.choices.len() { out.views = .Some(ViewSwitch { current: at, ..views.clone() }) } }
     if frame.country is .Some(chip) && drawn.shown is .Some(shown) { if chip.count is .Some(chosen) { if chosen != shown { out.country = .Some(chip.showing(shown)) } } }
     if !frame.changing.is_empty() { out.busy = held.spinner }
     if frame.time is .Some(chip) {
-        if chip.time is .Held { .. } {
+        if chip.time is .Held { .. } && !chip.is_dated {
             out.time = .Some(TimeChip { time: steady ?? .Live { playing }, is_static: chip.is_static })
             out.busy = held.spinner
         }

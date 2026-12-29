@@ -251,23 +251,36 @@ pub fn answers_among(on: record.file.Recording, kept: record.hour.Kept, found: [
     }
 }
 /// Reads what these asks look at in one go, each section once and on all threads, so that whoever answers them one after the other (`answers_among`) and names their rows (`names`) reads nothing any more. From hour to hour
-/// each table goes on by its changes instead, and nothing is read here. `places`: those that wait. `coming`: the datasets of the page, each with its hour, that something else is still made for: their tables come in the same
-/// wave, and are there when that is.
+/// each table goes on by its changes instead, and nothing is read here. Over a jump the tables of the same run go on as well, and only those columns are read that say something else there. `places`: those that wait. `coming`: the
+/// datasets of the page, each with its hour, that something else is still made for: their tables come in the same wave, and are there when that is. An hour that the page only passes reads nothing for them.
 pub fn read_together(on: record.file.Recording, kept: record.hour.Kept, asks: [Ask], places: [u64], coming: [(Dataset, record.file.RunHour)], mut out: Answers) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let hours = hours_of(asks)
     for (_, at) in coming { if !hours.contains(at) { hours.push(at) } }
     out.stand_by_hour(hours)
-    if places.len() + coming.len() < 2 { return }
     let fresh: Vec<HourDue> = []
+    let batch = places.len() + coming.len() >= 2
     for hour in 0..hours.len() {
         out.make_room(hour)
-        if out.hours[hour].goes_on_to(hours[hour]) { continue }
+        let is_held = out.hours[hour].are_of_run(hours[hour].run)
+        if is_held {
+            let kept_fields: Vec<facts.kit.Field> = []
+            for ask in asks { if ask.at == hours[hour] || ask.looks_back_to(hours[hour]) { kept_fields.append_copy(out.known.all_shown(ask.dataset)) } }
+            for (dataset, at) in coming { if at == hours[hour] { kept_fields.append_copy(out.known.all_shown(dataset)) } }
+            out.hours[hour].keep_only(facts.kit.wanted(kept_fields))
+        }
+        if !batch || out.hours[hour].goes_on_to(hours[hour]) { continue }
+        let is_passing = is_held && !out.hours[hour].is_of(hours[hour])
         let fields: Vec<facts.kit.Field> = []
-        for place in places { if asks[place].at == hours[hour] || asks[place].looks_back_to(hours[hour]) { fields.append_copy(out.known.all_shown(asks[place].dataset)) } }
-        for (dataset, at) in coming { if at == hours[hour] { fields.append_copy(out.known.all_shown(dataset)) } }
+        for place in places {
+            if asks[place].at != hours[hour] && !asks[place].looks_back_to(hours[hour]) { continue }
+            // Most rows are the ones that were there before, and have their names.
+            let dataset = asks[place].dataset
+            fields.append_copy(if is_passing { out.known.figures(dataset) } else { out.known.all_shown(dataset) })
+        }
+        for (dataset, at) in coming { if !is_passing && at == hours[hour] { fields.append_copy(out.known.all_shown(dataset)) } }
         if fields.is_empty() { continue }
         let wanted = facts.kit.wanted(fields)
-        if out.hours[hour].is_of(hours[hour]) { out.hours[hour].bring(on, kept, wanted, hours[hour])? } else { fresh.push(HourDue { place: hour, at: hours[hour], wanted }) }
+        if is_held { out.hours[hour].bring(on, kept, wanted, hours[hour])? } else { fresh.push(HourDue { place: hour, at: hours[hour], wanted }) }
     }
     // Widgets with hours of their own wait for no other hour.
     let read = std.tasks.par_map(fresh) { own => try facts.kit.read_tables(on, kept, own.wanted, own.at) }
@@ -286,9 +299,8 @@ priv fn Answers.stand_by_hour(mut answers: Answers, hours: [record.file.RunHour]
     for hour in 0..hours.len() {
         answers.make_room(hour)
         if answers.hours[hour].is_of(hours[hour]) { continue }
-        let at = hour + 1
-        while at < answers.hours.len() && !answers.hours[at].is_of(hours[hour]) { at += 1 }
-        if at == answers.hours.len() { continue }
+        // Also at a place before this one: the hour that stands there now has none of its own.
+        let .Some(at) = answers.hours.find_index({ held => held.is_of(hours[hour]) }) else { continue }
         let (tables, desk) = (std.mem.replace(mut answers.hours[at], facts.kit.Tables.none()), std.mem.replace(mut answers.desks[at], facts.shared.Desk.empty()))
         answers.hours[at] = std.mem.replace(mut answers.hours[hour], move tables)
         answers.desks[at] = std.mem.replace(mut answers.desks[hour], move desk)
@@ -362,7 +374,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => return not_ready(ask)
         .ProductionLines => {
             let .Lines(totals) = entries[place].brought else { return not_ready(ask) }
-            facts.production.lines(tables, ask.at, totals.view())
+            facts.production.lines(tables, ask.at, totals.view(), ask.which)
         }
         .ProductionSpending { scope, refits } => {
             let .ProductionSpent(totals) = entries[place].brought else { return not_ready(ask) }
@@ -425,7 +437,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .SpendingMonthTotals { scope } => {
             let .MonthsShown(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = spent_months_of(found, ask.at.run) else { return not_ready(ask) }
-            facts.production.month_totals(tables, ask.at, own, entry.view(), scope, ask.which)
+            facts.production.month_totals(tables, ask.at, found, own, entry.view(), scope, ask.which)
         }
         .BuildingTypes => facts.production.building_types(ask.at)
         .EquipmentTypeNames => {
@@ -436,7 +448,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .EquipmentLossesMonths { ledger, stack } => {
             let .Losses(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
-            facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
+            facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack, ask.which)
         }
         .Leaders { force } => facts.land.leaders(tables, desk, ask.at, force, ask.which)
         .DecoratedDivisions => facts.land.decorated(tables, desk, ask.at, ask.which)
@@ -456,7 +468,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .MenLostMonthTotals { split } => {
             let .Losses(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = men_lost_of(found, ask.at.run) else { return not_ready(ask) }
-            facts.land.men_lost_totals(tables, ask.at, own, entry.view(), split)
+            facts.land.men_lost_totals(tables, ask.at, own, entry.view(), split, ask.which)
         }
         .DivisionChoices => {
             let .Divisions(entry) = entries[place].brought else { return not_ready(ask) }
@@ -466,7 +478,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .LeaderChoices | .LeaderCareer => {
             let .Commanders(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = commanders_of(found, ask.at.run) else { return not_ready(ask) }
-            if ask.dataset == .LeaderCareer { facts.land.career(tables, desk, ask.at, own, entry.view(), ask.which) } else { facts.land.leader_choices(tables, desk, ask.at, own, entry.view()) }
+            if ask.dataset == .LeaderCareer { facts.land.career(tables, desk, ask.at, own, entry.view(), ask.which) } else { facts.land.leader_choices(tables, desk, ask.at, own, entry.view(), ask.which) }
         }
         .LeaderCommandNames => {
             let .CommandNames(names) = entries[place].brought else { return not_ready(ask) }

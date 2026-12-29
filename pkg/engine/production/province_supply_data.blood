@@ -4,10 +4,8 @@ namespace engine.production
 @derive(Copy)
 pub struct ProvinceSupplyData {}
 pub const ProvinceSupplyData.STRIDE: u64 = 0x20
+/// Behind the controller, two bytes, stand the country whose capital it is, two more, the level of the supply node and that of the naval base.
 priv const SUPPLY_CONTROLLER: u64 = 0x10
-priv const SUPPLY_CAPITAL: u64 = 0x12
-priv const SUPPLY_NODE_LEVEL: u64 = 0x14
-priv const SUPPLY_BASE_LEVEL: u64 = 0x15
 priv const SUPPLY_FLAGS: u64 = 0x18
 priv const PROVINCES_AT_ONCE: u64 = 64
 
@@ -23,6 +21,17 @@ pub struct ProvinceSupplyDataRow {
 
 /// Pushes a row for every province but number 0, which stands for none.
 pub fn ProvinceSupplyData.walk(game_state: u64, mut output: Vec<ProvinceSupplyDataRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let words: Vec<u64> = []
+    ProvinceSupplyData.walk_words(game_state, mut words)?
+    for i in 0..words.len() { output.push(ProvinceSupplyDataRow.of_word(i.to_u32() + 1, words[i])) }
+}
+/// All that a row says of a province in one number: two are the same when their numbers are. The bytes between the naval base and the flags say nothing.
+priv const SUPPLY_WORD: u64 = 0xffff_ffff_ffff
+pub fn ProvinceSupplyDataRow.of_word(province: u32, word: u64) -> ProvinceSupplyDataRow {
+    ProvinceSupplyDataRow { province, controller_index: word.to_u16(), capital_country_index: (word >> 16).to_u16(), supply_node_level: (word >> 32).to_u8(), naval_base_level: (word >> 40).to_u8(), flags: (word >> 48).to_u8() }
+}
+/// The same as `walk`, a number for each province from number 1 on. For whoever holds them against those of the hour before.
+pub fn ProvinceSupplyData.walk_words(game_state: u64, mut output: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let root = engine.world.CountrySupplySystemWorld.read_root(game_state)?
     let provinces = need(the<engine.world.GameState>(game_state).list(engine.world.GameState.PROVINCES, 8), "province array unreadable or invalid")?
     let supply = need(engine.memory.List.read(root.wrapping_add(engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset), ProvinceSupplyData.STRIDE), "province supply array unreadable or invalid")?
@@ -36,14 +45,7 @@ pub fn ProvinceSupplyData.walk(game_state: u64, mut output: Vec<ProvinceSupplyDa
         fill(need(supply.element(first, ProvinceSupplyData.STRIDE), "province supply address overflow")?, mut page[..used], "province supply rows unreadable")?
         for i in 0..count {
             let at = i * ProvinceSupplyData.STRIDE
-            output.push(ProvinceSupplyDataRow {
-                province: first + i.to_u32()
-                controller_index: std.bytes.load_u16_le(page, at + SUPPLY_CONTROLLER)
-                capital_country_index: std.bytes.load_u16_le(page, at + SUPPLY_CAPITAL)
-                supply_node_level: page[at + SUPPLY_NODE_LEVEL]
-                naval_base_level: page[at + SUPPLY_BASE_LEVEL]
-                flags: page[at + SUPPLY_FLAGS]
-            })
+            output.push(std.bytes.load_u64_le(page, at + SUPPLY_CONTROLLER) & SUPPLY_WORD | page[at + SUPPLY_FLAGS].to_u64() << 48)
         }
         first += count.to_u32()
     }

@@ -34,7 +34,13 @@ priv fn seen(told: collector.projection.Told<record.tables.domains.projects.Raid
             table.clear()
             for row in rows { table.insert(row.ordinal, row.clone()) }
         }
-        .Changed { rows, .. } => { for row in rows { table.insert(row.ordinal, row.clone()) } }
+        .Changed { rows, .. } => {
+            for row in rows {
+                // None is told that says what it said.
+                if table.get_view(row.ordinal) is .Some(before) { assert before != row }
+                table.insert(row.ordinal, row.clone())
+            }
+        }
         _ => {}
     }
 }

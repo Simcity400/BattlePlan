@@ -1,6 +1,23 @@
 /// How others call this folder. The compiler looks into a body only when something reaches it, so each example is reached from a test.
 namespace map.windows.land_combat.host
 
+test "a grid without an end has rows only where they are seen and at its corners" {
+    let most = std.i32.MAX.to_u64()
+    assert slots_between(most, -100, 10, 10, 0, 30) == (10u64, 13u64) && slots_between(12, -100, 10, 10, 0, 30) == (10u64, 12u64) && slots_between(5, -100, 10, 10, 0, 30) == (5u64, 5u64)
+    // From the right to the left, and slots that all lie on one place.
+    assert slots_between(most, 90, -10, 10, 20, 50) == (5u64, 8u64)
+    assert slots_between(most, 0, 0, 10, 5, 50) == (0u64, most) && slots_between(most, 0, 0, 10, 10, 50) == (0u64, 0u64) && slots_between(most, 0, 5, 10, 50, 50) == (0u64, 0u64)
+    let open = Slots { count: most, along: 2, lines: most / 2 + 1, goes_right: true }
+    let whole = [2u64, most / 2 + 1]
+    assert open.shown(whole, (0, 2), (10, 13)) == [0u64, 1, 20, 21, 22, 23, 24, 25, most - 1]
+    // Nothing of a line is seen: no line is gone through, however many there are.
+    assert open.shown(whole, (0, 0), (0, most / 2)) == [0u64, 1, most - 1]
+    // Lines that no place can be counted for are not there, and the last that is there tells the reach.
+    assert open.shown([2, 1_000], (0, 2), (0, 1)) == [0u64, 1, 1_998, 1_999]
+    assert slots_within(most, 0, 32, 32) == 67_108_863 && slots_within(9, 0, 32, 32) == 9 && slots_within(most, 100, -10, 10) == 214_748_375 && slots_within(most, 0, 0, 5) == most && slots_within(4, std.i32.MAX.to_i64(), 9, 9) == 1
+    assert Slots { count: 7, along: 4, lines: 2, goes_right: true }.shown([4, 2], (0, 4), (0, 2)) == [0u64, 1, 2, 3, 4, 5, 6]
+}
+
 test "a state window releases its factory estimate across either month boundary" {
     let february = state_month(43_800_800)
     assert !february.holds(43_800_743) && february.holds(43_800_744)

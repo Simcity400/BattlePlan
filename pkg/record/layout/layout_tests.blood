@@ -8,6 +8,7 @@ priv fn reader(table: record.tables.Table, field: str) -> Reader {
 test "every column of the list has its reader, and all others have none" {
     assert reader(.Provinces, "owner") != .Nobody
     assert reader(.Clock, "seed") == .Map
+    for field in ["risk", "auto_launch", "launch_threshold"] { assert reader(.Raids, field) == .Both }
     assert reader(.States, "controller_weights") == .Map && reader(.States, "building_limits") == .Map
     assert reader(.States, "province_limits") == .Map && reader(.States, "slot_queues") == .Map
     assert reader(.StateBuildingInputs, "slot_category") == .Map && reader(.CountryStabilityInputs, "recruitment_ratio") == .Map

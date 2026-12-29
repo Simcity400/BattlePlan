@@ -132,9 +132,10 @@ fn LiveMap.has_all(mut own: LiveMap, world: map.world.World, first: [map.world.S
     }
     let has_models = own.is_refused(.Models) || own.view_[0].asks() is .None
     own.lacks_parts_alone = has_pictures && has_models && !own.lacks_scripts && own.is_ground_whole(world) && !own.over[0].loading_hour() && !own.over[0].loading_art() && (own.clicked is .None || own.awaits_offers())
-    own.lacks_parts_alone && parts.awaits(map.world.later([])).is_empty()
+    let awaited = if world.has_basis() { own.needed_steps(world.basis()) } else { map.world.later([]) }
+    own.lacks_parts_alone && parts.awaits(awaited).is_empty()
 }
-/// Behind each `has_all`. Parts that the camera doesn't show are read only once this says yes (`app.turn`), so whoever waits for the picture that is seen must not wait for `is_whole`.
+/// Behind each `has_all`. Parts that nothing asks for are not read at start; once what is needed for what is shown, hovered, clicked or opened is there, the map is whole.
 fn LiveMap.note_whole(mut own: LiveMap, world: map.world.World, first: [map.world.Step]) {
     own.is_whole = own.has_all(world, first)
     own.is_seen_whole = own.is_whole || own.lacks_parts_alone && own.sees_all(world, own.shown_steps(world.basis()))
@@ -163,6 +164,35 @@ fn LiveMap.shown_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.St
     let target: Option<f32> = if own.eye.motion.target() is .Some(place) { .Some(place.height) } else { .None }
     let has_interface = !(own.at is .Film(_)) && (!own.eye.is_free() || own.eye.has_overlays)
     map.world.needed(basis, own.choices.options, map.layers.run.Heights { height: own.view_[0].camera.height, target }, has_interface)
+}
+/// All parts that what is shown, hovered, clicked, unmuted or opened needs. Parts that nothing asks for are not read.
+pub fn LiveMap.needed_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.Step> {
+    let steps = own.shown_steps(basis)
+    if own.eye.mode == .Fly && !steps.contains(.Aircraft) { steps.push(.Aircraft) }
+    let has_open_window = own.over[0].any_open()
+    let wants_sound = (own.clicked is .Some(_) || has_open_window) && own.choices.options.sound
+    if wants_sound && !steps.contains(.Sounds) { steps.push(.Sounds) }
+    if (own.ear.at is .Some(_) || !own.card.wanted.is_empty() || !own.card.asked.is_empty()) && !steps.contains(.Cards) { steps.push(.Cards) }
+    for slot in [MAIN_WINDOW, AIR_WINDOW] {
+        if own.over[0].windows[slot].shown_selection() is .Some(selection) { add_selection_steps(selection, mut steps) }
+    }
+    if own.limits.is_wanted && !steps.contains(.Audit) { steps.push(.Audit) }
+    steps
+}
+priv fn add_selection_steps(selection: map.reads.combat.Selection, mut steps: Vec<map.world.Step>) {
+    let wanted: Vec<map.world.Step> = match selection {
+        .Land(_) => [.UnitRules, .LandCombat, .Cards]
+        .Naval(_) | .NavalResult(_) => [.UnitRules, .NavalCombat, .LandCombat, .Cards]
+        .AirRegion(_) => [.NavalCombat, .Regions, .Cards]
+        .State(_) => [.Regions, .LandCombat, .Cards]
+        .NavalRegion(_) => [.Regions, .Cards]
+        .Raid(_) | .RaidReport(_) => [.Raids, .Cards]
+    }
+    for step in wanted { if !steps.contains(step) { steps.push(step) } }
+}
+/// Whether tooltips, map windows or map diagnostics need the installed files compared with the recording.
+pub fn LiveMap.wants_compare(own: LiveMap) -> bool {
+    own.ear.at is .Some(_) || !own.card.wanted.is_empty() || !own.card.asked.is_empty() || own.clicked is .Some(_) || own.over[0].any_open() || own.limits.is_wanted
 }
 /// A part that could not be read has come as well.
 fn has_come(parts: map.world.Parts, first: [map.world.Step], without_passes: [map.world.Step]) -> bool { parts.awaits(first).is_empty() && !std.slice.any(without_passes, { step => std.slice.any(first, { own => own == step }) }) }
@@ -253,10 +283,10 @@ fn node_of(stop: map.windows.land_combat.host.Stop) -> window.access.Node {
 // Questions.
 
 fn LiveMap.parts_loading(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
-    let _ = own
     let out: Vec<str> = []
-    for at in 0..map.world.STEPS {
-        let step = map.world.Step.of(at)
+    let steps = if given.world.has_basis() { own.needed_steps(given.world.basis()) } else { map.world.later([]) }
+    for step in steps {
+        let at = step.index()
         if !given.world.parts.holds(step) && given.world.parts.faults[at] is .None { out.push("${step.name()}") }
     }
     out
@@ -464,10 +494,6 @@ fn job_name(asked: AskedFor) -> str {
         .Window(slot) => if slot == AIR_WINDOW { "The air region window" } else { "The open window" }
         .Names => "The map's search"
         .NextHour => "The hour that is shown next"
-        .State => "The rows of the shown hour"
-        .Ready => "The windows of the shown hour"
-        .ReadyCard => "The cards of the shown hour"
-        .Warm => "A battle window read ahead"
         .Scripts => "What scripts decide"
         .Models => "Models"
         .Passes => "The shaders of this view"

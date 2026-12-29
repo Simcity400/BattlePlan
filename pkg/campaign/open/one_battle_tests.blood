@@ -117,6 +117,20 @@ priv fn read_alone(opened: Campaign, line: u64, key: facts.all.BattleKey, hour: 
     let names = facts.all.page_names(opened.recording, kept, alone.found, mut given, 1, rows) catch { why => { assert why.text() == ""; return .None } }
     .Some((window_of(given, names, key, hour), alone.hours))
 }
+/// The first section read asks to stop. A result, even a partial one, cannot be used by the next window.
+priv fn interrupt_battle(opened: Campaign, line: u64, key: facts.all.BattleKey, hour: i32) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let stop = std.sync.Shared.new(record.write.Stop.new())
+    defer stop.release()
+    let unpacker = opened.recording.container.unpacker()
+    defer unpacker.close()
+    let result = provide { Hurried(stop) } {
+        std.sync.Shared.with(stop, { asked => try battle_alone(opened.recording, key, opened.lines[line], hour, asked, mut unpacker) })
+    }
+    assert std.sync.Shared.with(stop, { asked => asked.is_asked() })
+    let .Err(why) = result else { assert false; return }
+    assert why.text().contains(record.write.NotWritten.Stopped.text())
+}
+
 priv fn on_land_key(combat: u64, start: i32) -> facts.all.BattleKey { .Land(battle_key(combat, start)) }
 priv fn at_sea_key(first_hour: i32) -> facts.all.BattleKey { .Naval(.Live { combat: FOUGHT_AT_SEA, first_hour }) }
 
@@ -157,6 +171,7 @@ test "a land battle key before an uncarried load still opens its own course afte
         let line = line_over(opened, [0, 1, 2])
         assert line < opened.lines.len()
         let key = on_land_key(12, 1_126)
+        interrupt_battle(opened, line, on_land_key(12, 1_130), 1_155)
         let .Some((alone, _)) = read_alone(opened, line, key, 1_155, mut unpacker) else { assert false; return }
         readied(mut opened, [.LandBattlesLog, .LandBattleLinks, .LandBattleDetails])
         let .Some(whole) = logged(opened, line, key, 1_155) else { assert false; return }
@@ -181,6 +196,7 @@ test "a battle at sea that is read alone is the whole of it over a load, and wha
         readied(mut opened, [.Naval(.BattlesLog), .Naval(.BattleLinks), .Naval(.BattleDetails)])
         let line = opened.lines.len() - 1
         assert opened.lines[line].stretches.len() == 2
+        interrupt_battle(opened, line, at_sea_key(1_130), 2_000)
         let wrong: Vec<str> = []
         for start in [1_110i32, 1_130] {
             for hour in [1_120i32, 1_130, 1_131, 1_134, 1_140, 1_899, 1_900, 2_000] {

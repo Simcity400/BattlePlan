@@ -35,7 +35,7 @@ fn cell_json(cell: Cell, mut reasons: agent.Reasons) -> std.json.Value {
     match cell {
         .Empty => .Null
         .Figure(figure) => match figure {
-            .Known(own) | .Part { value: own, .. } => number_json(own)
+            .Known(own) => number_json(own)
             .Absent { gap, reason } => gap_json(gap, reason, mut reasons)
         }
         .Text(text) => text_json(text, mut reasons)
@@ -50,7 +50,7 @@ fn cell_json(cell: Cell, mut reasons: agent.Reasons) -> std.json.Value {
 }
 priv fn text_json(text: value.Value<value.Text>, mut reasons: agent.Reasons) -> std.json.Value {
     match text {
-        .Known(own) | .Part { value: own, .. } => game.json.of_text(own.text().to_owned())
+        .Known(own) => game.json.of_text(own.text().to_owned())
         .Absent { gap, reason } => gap_json(gap, reason, mut reasons)
     }
 }
@@ -69,7 +69,7 @@ fn cell_csv(cell: Cell) -> Written {
     match cell {
         .Empty => Written { shown: "", state: "empty" }
         .Figure(figure) => match figure {
-            .Known(own) | .Part { value: own, .. } => written("$own")
+            .Known(own) => written("$own")
             .Absent { gap, .. } => gap_csv(gap)
         }
         .Text(text) => text_csv(text)
@@ -89,7 +89,7 @@ fn cell_csv(cell: Cell) -> Written {
 priv fn written(shown: str) -> Written { Written { shown: shown.clone(), state: RECORDED.clone() } }
 priv fn text_csv(text: value.Value<value.Text>) -> Written {
     match text {
-        .Known(own) | .Part { value: own, .. } => written(own.text().to_owned())
+        .Known(own) => written(own.text().to_owned())
         .Absent { gap, .. } => gap_csv(gap)
     }
 }
@@ -110,7 +110,7 @@ fn sort_key(cell: Cell) -> SortKey {
     match cell {
         .Empty => SortKey { rank: 255, by: .Nothing }
         .Figure(figure) => match figure {
-            .Known(own) | .Part { value: own, .. } => SortKey { rank: 0, by: .Number(own) }
+            .Known(own) => SortKey { rank: 0, by: .Number(own) }
             .Absent { gap, .. } => SortKey { rank: 1, by: .Nothing }
         }
         .Text(text) => text_sort_key(text)
@@ -121,7 +121,7 @@ fn sort_key(cell: Cell) -> SortKey {
 }
 priv fn text_sort_key(text: value.Value<value.Text>) -> SortKey {
     match text {
-        .Known(own) | .Part { value: own, .. } => SortKey { rank: 0, by: .Words(own.text().to_owned()) }
+        .Known(own) => SortKey { rank: 0, by: .Words(own.text().to_owned()) }
         .Absent { gap, .. } => SortKey { rank: 1, by: .Nothing }
     }
 }

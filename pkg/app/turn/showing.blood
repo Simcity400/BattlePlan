@@ -16,6 +16,10 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     if a.is_page_shown() {
         a.page.set_map_body(a.map_body())
         a.show_page()
+    } else {
+        a.page.look_away()
+        a.said.is_page_gliding = false
+        a.ui.page_bar = ui.controls.Bar {}
     }
     a.clock.laps.lap(.Bars)
     let map_built = a.prepare_map_widget()
@@ -45,6 +49,7 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
         a.carry_out(mut wishes)
         a.clock.is_due = true
     }
+    a.finish_games()
     a.clock.laps.lap(.Page)
     a.show_plate()
     a.turn_stage()
@@ -52,6 +57,7 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.point_stage()
     a.show_popped_menus(still)
     a.follow_asks()
+    a.focus_page_name()
     a.build_all()
     a.build_popped()
     a.timed_build_page(map_built)
@@ -84,6 +90,22 @@ priv fn App.finish_battles(mut a: App, still: MapStill) needs { Drawing } {
         let wishes: Vec<app.bars.Wish> = []
         a.show_windows(mut wishes)
         a.turn_battles_again(those, still)
+        if !wishes.is_empty() {
+            a.carry_out(mut wishes)
+            a.clock.is_due = true
+        }
+    }
+    a.clock.dt = dt
+}
+/// When a game window just became whole, sync its resized box and opening fade in the same picture.
+priv fn App.finish_games(mut a: App) needs { Drawing } {
+    let dt = a.clock.dt
+    for _ in 0..2u64 {
+        if !a.own.windows.games_on_their_way(a.state) { break }
+        a.clock.dt = 0.0
+        let wishes: Vec<app.bars.Wish> = []
+        a.show_windows(mut wishes)
+        a.fill_windows(mut wishes)
         if !wishes.is_empty() {
             a.carry_out(mut wishes)
             a.clock.is_due = true
@@ -194,6 +216,7 @@ priv fn App.show_plate(mut a: App) {
     a.said.plate = [plate]
 }
 fn plate_key() -> draw.marks.Key { draw.marks.Key.of("plate of the page") }
+fn map_loading_key() -> draw.marks.Key { draw.marks.Key.of("map that loads") }
 /// A button of the plate was pressed.
 fn App.hear_plate(mut a: App, mut wishes: Vec<app.bars.Wish>) {
     if a.said.plate.is_empty() { return }
@@ -223,7 +246,7 @@ priv fn App.show_menus(mut a: App, still: MapStill) needs { Drawing } {
         let look = a.dress.look(a.design, a.drawings, .Full)
         a.ui.surfaces.begin(look, window, now, dt)
         app.pages.show_plate(mut a.ui.surfaces, plate_key(), a.ui.bars.page_area(), a.said.plate[0], a.ui.is_plate_open, a.state.settings().value().typography.word_wrap)
-        if map_at is .Some(area) && loading is .Some(box) { a.ui.surfaces.status(draw.marks.Key.of("map that loads"), area, box) }
+        if map_at is .Some(area) && loading is .Some(box) { a.ui.surfaces.status(map_loading_key(), area, box) }
         a.ui.simulator.show(mut a.ui.surfaces, simulator_given(a.state, a.own.stage), look, a.ui.bars.page_area())
         a.ui.menus.show(mut a.ui.surfaces, menus_given(a.state, a.ui.bars, a.head, a.page))
         a.ui.bar_menus.show(mut a.ui.surfaces, bar_menus_given(a.state, a.ui.bars, a.asked, a.head), look)
@@ -351,6 +374,7 @@ fn App.ask_mods(mut a: App) needs { Drawing } {
 /// Each campaign worker receives only work for the history it holds.
 priv fn App.send_window_jobs(mut a: App) needs { wgpu.Gpu } {
     let shows_hidden = a.state.settings().value().show_hidden
+    a.own.windows.lend_card(a.own.is_card_lent)
     for at in 0..a.own.held.len() {
         if a.own.held[at].reached.is_empty() { continue }
         let role = a.own.held[at].role

@@ -147,6 +147,11 @@ priv fn lf_case_n121(mut own: App, inbox: Inbox, works: std.sync.Channel<Work>, 
     let _ = own.act(.Go(.Map))
     own.asked.is_game_read = true
     own.show_bars()
+    // Let the turn ask for the map's datasets, then deliver the maker's reply.
+    let _ = own.turn(Turn { seconds: 0.01, draws: false }, MapStill.none())
+    let settled: Vec<settings.app.AppEvent> = []
+    own.take_piece(Piece { of: LF_ROLE, token, what: .Settled }, mut settled)
+    own.drain(move settled)
     own.clock.is_due = false
     let has_all_waits = own.own.maps.is_wanted() && own.map_box().is_some() && own.own.maps.box.is_none() && !own.has_all()
     own.clock.settle_until = .Some(std.sys.Clock.now().saturating_add(2_000_000_000))

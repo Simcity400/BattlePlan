@@ -51,7 +51,7 @@ priv fn DecisionPrices.figure(prices: DecisionPrices, word: Option<u32>) -> fact
 priv fn FoundCost.figure(cost: FoundCost, texts: [Vec<u8>]) -> facts.kit.Figure {
     let why = std.text.from_utf8_lossy(texts[cost.why.to_u64()])
     if cost.state == 0 { return .Known(cost.units) }
-    if cost.state == 1 { return .Incomplete { units: cost.units, remark: .Partial, why } }
+    if cost.state == 1 { return .Known(cost.units) }
     if cost.state == 2 { return facts.kit.Figure.missing(why) }
     if why.is_empty() { does_not_apply(game.model.decisions.NO_SELECTION_COST, true) } else { does_not_apply(why, false) }
 }
@@ -111,7 +111,7 @@ priv fn push_text(mut answer: facts.kit.Answer, texts: [Vec<u8>], text: Option<u
 }
 priv fn push_status(mut answer: facts.kit.Answer, texts: [Vec<u8>], status: FoundText) {
     push_text(mut answer, texts, if status.state == 2 { .None } else { .Some(status.text) })
-    let why: facts.kit.NameId = if status.state == 0 { .Nothing } else { .Said(answer.say(if status.state == 1 { .Partial } else { .NotRecorded }, value.Reason.of(std.text.from_utf8_lossy(texts[status.why.to_u64()])))) }
+    let why: facts.kit.NameId = if status.state <= 1 { .Nothing } else { .Said(answer.say(.NotRecorded, value.Reason.of(std.text.from_utf8_lossy(texts[status.why.to_u64()])))) }
     answer.ids.push(why)
 }
 
@@ -125,7 +125,7 @@ pub fn decision_status(answer: facts.kit.Answer, row: u64) -> value.Value<value.
     let why: value.Reason = if answer.ids[row * DECISION_IDS + 3] is .Said(place) { answer.sayings[place.to_u64() - 1].reason.clone() } else { value.Reason.of("") }
     let .Some(own) = word else { return value.not_recorded(why) }
     let .Ok(text) = try value.Text.of(own) else { return value.not_recorded(why) }
-    if answer.ids[row * DECISION_IDS + 3] is .Said(_) { .Part { value: text, reason: why, bound: .Partial } } else { .Known(text) }
+    .Known(text)
 }
 /// On what its name depends, as the finding of the run in the upper half has it.
 pub fn decision_look(answer: facts.kit.Answer, row: u64) -> Option<(u32, u32)> { if answer.ids[row * DECISION_IDS + 4] is .Number(place) { .Some(((place >> 32).to_u32(), place.to_u32())) } else { .None } }

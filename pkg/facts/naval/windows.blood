@@ -262,7 +262,6 @@ priv fn told_text(names: facts.kit.Names, text: u64, row: u64) -> (Option<str>, 
     match names.texts[text][row] {
         .None => (.None, .None)
         .Some(.Known(own)) => (.Some(own.text().to_owned()), .None)
-        .Some(.Part { value: own, reason, .. }) => (.Some(own.text().to_owned()), .Some(reason.text().to_owned()))
         .Some(.Absent { reason, .. }) => (.None, .Some(reason.text().to_owned()))
     }
 }

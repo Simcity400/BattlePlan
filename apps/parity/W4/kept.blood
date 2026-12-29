@@ -26,7 +26,7 @@ priv fn is_in_gap(t: Tale, hour: i32) -> bool { for gap in t.gaps { if gap.0 <= 
 priv fn some_summary(mut d: Dice, most: u64) -> value.series.Summary {
     let (y, z) = ((1 + d.below(most)).to_f32(), (1 + d.below(most)).to_f32())
     if d.one_in(12) { return value.series.Summary { flags: value.series.MISSING | value.series.BREAK_BEFORE | value.series.BREAK_AFTER, ..value.series.Summary.EMPTY } }
-    value.series.Summary { first: y, last: z, min: y.min(z), max: y.max(z), partial_min: y, partial_max: y, flags: value.series.VALUE | value.series.EXACT }
+    value.series.Summary { first: y, last: z, min: y.min(z), max: y.max(z), flags: value.series.VALUE }
 }
 priv fn a_tale(mut d: Dice) -> Tale {
     let form: widget.chart.Form = match d.below(5) { 0 | 1 | 2 => .Lines, 3 => .Stacked, _ => .Share }

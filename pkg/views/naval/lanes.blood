@@ -8,7 +8,6 @@ const TIMELINE_TITLE: str = "Naval Supremacy"
 priv const MOVED: str = "The chosen country changed within these hours; a finer zoom shows each hour."
 priv const UNREASONED: str = "The recording gives no reason."
 priv const NOT_A_STATE: str = "The stored naval control state is not one of contested, friendly or enemy."
-priv const ONLY_A_BOUND: str = "The recording holds only a lower bound here, and a lower bound names no control state."
 priv const TOO_LARGE: str = "This figure is too large to show at this scale."
 priv const NO_NAVAL_ACTIVITY: str = "No Naval Activity"
 priv const IS_FRIENDLY: str = "friendly"
@@ -20,16 +19,13 @@ priv fn unread_tile(why: str) -> widget.lanes.Tile { .Level(value.not_recorded(r
 /// Who controls a region in a stretch of hours, or nothing where there is no line.
 fn control_tile(stretch: views.shared.Stretch) -> Option<widget.lanes.Tile> {
     let .Some(state) = stretch.units else { return if stretch.why is .Some(why) { .Some(unread_tile(why)) } else { .None } }
-    let (key, label): (str, str) = match state { 0 => (IS_CONTESTED.clone(), "Contested"), 1 => (IS_FRIENDLY.clone(), "Friendly"), 2 => (IS_ENEMY.clone(), "Enemy"), _ => return .Some(unread_tile(NOT_A_STATE)) }
-    if stretch.mixed is .Some(why) { return .Some(unread_tile("$label at its last recorded hour. $why")) }
-    .Some(if stretch.is_bound { unread_tile(ONLY_A_BOUND) } else { .Category(key) })
+    let key = match state { 0 => IS_CONTESTED.clone(), 1 => IS_FRIENDLY.clone(), 2 => IS_ENEMY.clone(), _ => return .Some(unread_tile(NOT_A_STATE)) }
+    .Some(.Category(key))
 }
 /// How safe a region is in a stretch, out of thousandths of a percent.
 fn safety_tile(stretch: views.shared.Stretch) -> Option<widget.lanes.Tile> {
     let .Some(units) = stretch.units else { return if stretch.why is .Some(why) { .Some(unread_tile(why)) } else { .None } }
     let share = value.number.Fixed.from_i64(units, 3) catch { _ => return .Some(unread_tile(TOO_LARGE)) }
-    if stretch.mixed is .Some(why) { return .Some(.Level(.Part { value: share, reason: reason_of(why), bound: .Partial })) }
-    if stretch.why is .Some(why) { return .Some(.Level(.Part { value: share, reason: reason_of(why), bound: .AtLeast })) }
     .Some(.Level(.Known(share)))
 }
 

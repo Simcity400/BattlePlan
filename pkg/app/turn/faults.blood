@@ -75,10 +75,14 @@ pub fn open_card(ask: wgpu.CardAsk, window: Option<wgpu.Window>, size: Option<wi
         // For whoever measures: a flight is of this card and of no other.
         inbox.marks.tell(now, now, 0, { => "drawn by: ${about.name} (${about.backend.word()}, ${about.kind.word()})" })
         artwork.take_card(.Some(both.card.again()))
-        inbox.put_now(.CardSoon(both.card.again()))
+        let early_format: wgpu.TextureFormat = .Rgba8Unorm
+        if both.surface is .Some(own) {
+            if (try own.offer(both.card)) is .Ok(offer) && offer.format() is .Some(fmt) { early_format = fmt }
+        }
+        inbox.put_now(.CardSoon { card: both.card.again(), format: early_format })
     }
     from = inbox.marks.begin()
-    let ready: Result<OpenedCard, str> = match move opened { .Ok(both) => both.equipped(size), .Err(why) => .Err(why) }
+    let ready: Result<OpenedCard, str> = match move opened { .Ok(both) => both.equipped(size, Shows.wanted(true, is_unpaced())), .Err(why) => .Err(why) }
     inbox.marks.end(from, { => "card: programs of the window" })
     inbox.put_now(.Card(move ready))
 }

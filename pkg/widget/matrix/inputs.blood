@@ -22,7 +22,7 @@ impl widget.core.Rows for Rows {
     fn track(rows: Rows) -> widget.core.Track { track_of(rows.laid) }
 }
 priv fn track_of(l: Layout) -> widget.core.Track { widget.core.Track.even(l.geo.cell.1, l.geo.extent.1, l.geo.grid.height()) }
-priv fn known_name(name: value.Value<value.Text>) -> str { match name { .Known(text) => "${text.text()}", .Part { value: text, .. } => "${text.text()}", .Absent { .. } => "" } }
+priv fn known_name(name: value.Value<value.Text>) -> str { match name { .Known(text) => "${text.text()}", .Absent { .. } => "" } }
 priv fn row_of_key(own: Matrix, l: Layout, key: draw.marks.Key) -> Option<u64> {
     let .Some(target) = target_at(own, l, key) else { return .None }
     match target {

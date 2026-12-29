@@ -12,15 +12,15 @@ fn spain() -> Countries {
 }
 /// The holder's number, the look's, and its first and last hour.
 fn time(number: u32, look: u32, first: i32, last: i32) -> LookTime { LookTime { number, slot: 7, first, last, look } }
-fn said(look: facts.rules.Identity) -> str { match look.name { .Known(text) => text.text().to_owned(), .Part { value: text, reason, .. } => "${text.text()}: ${reason.text()}", .Absent { reason, .. } => reason.text().to_owned() } }
+fn said(look: facts.rules.Identity) -> str { match look.name { .Known(text) => text.text().to_owned(), .Absent { reason, .. } => reason.text().to_owned() } }
 
 test "a tag names its country, unless two have it or nobody" {
     let all = spain()
     assert said(all.at("SPR", .None, 5)) == "Spain" && said(all.at("SPR", .None, 15)) == "Republican Spain"
-    assert said(all.at("SPR", .None, 25)) == "SPR: $AMBIGUOUS" && said(all.at("SPR", .Some(90), 25)) == "Nationalist Spain" && said(all.at("SPR", .Some(5), 25)) == "Republican Spain"
-    assert said(all.at("SPR", .Some(90), 5)) == VACANT && said(all.at("SPR", .Some(7), 5)) == "SPR: $NO_TAG" && said(all.at("ITA", .None, 5)) == "ITA: $NO_TAG"
-    assert said(all.at("SPR", .None, 35)) == "SPR: $NOT_COVERED" && said(all.at("SPR", .Some(5), 45)) == "SPR: $NOT_THEN"
-    assert said(Countries.unknown("No file").at("SPR", .None, 5)) == "SPR: No file" && all.len() == 1
+    assert said(all.at("SPR", .None, 25)) == "SPR" && said(all.at("SPR", .Some(90), 25)) == "Nationalist Spain" && said(all.at("SPR", .Some(5), 25)) == "Republican Spain"
+    assert said(all.at("SPR", .Some(90), 5)) == VACANT && said(all.at("SPR", .Some(7), 5)) == "SPR" && said(all.at("ITA", .None, 5)) == "ITA"
+    assert said(all.at("SPR", .None, 35)) == "SPR" && said(all.at("SPR", .Some(5), 45)) == "SPR"
+    assert said(Countries.unknown("No file").at("SPR", .None, 5)) == "SPR" && all.len() == 1
 }
 test "the hours are told in which no country looks another way" {
     let all = spain()

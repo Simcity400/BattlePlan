@@ -45,7 +45,7 @@ fn play_pages(plays: std.sync.Channel<PlayTask>, inbox: Inbox) needs { Working }
         play_page(move task, kinds, inbox)
     }
 }
-fn play_page(move task: PlayTask, kinds: dash.kinds.Kinds, inbox: Inbox) needs { Working } {
+fn play_page(move task: PlayTask, kinds: dash.kinds.Kinds, inbox: Inbox) needs { std.sys.Clock, campaign.content.Reading, sys.maths.C64, sys.process.Native } {
     let from = inbox.marks.begin()
     let PlayTask { role, ticket, job, traveller, own, shows_hidden } = move task
     let (count, hour, due) = (job.count(), job.hour.hour, job)

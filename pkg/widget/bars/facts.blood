@@ -323,7 +323,7 @@ priv fn facts_tip_rows(facts: RowFacts, opponent: bool, readout_label: str, bala
             if facts.left is .Some(own) { rows.push(AboutRow { about: .Side(.Left), row: tip_of(own, LEFT) }) }
             if facts.right is .Some(own) { rows.push(AboutRow { about: .Side(.Right), row: tip_of(own, RIGHT) }) }
             if facts.ratio is .Some(ratio) {
-                let tip: widget.core.TipValue = match ratio.0 { .Is(_) | .AtLeast { .. } => .Figure(ratio.0.text(ratio.1)), .Undivided => .NotApplicable, .Unknown(_) => .NotRecorded }
+                let tip: widget.core.TipValue = match ratio.0 { .Is(_) => .Figure(ratio.0.text(ratio.1)), .Undivided => .NotApplicable, .Unknown(_) => .NotRecorded }
                 rows.push(AboutRow { about: .Row, row: widget.core.TipRow { label: facts.ratio_label(), tip, of: .Some(fact_of(RATIO_FACT)) } })
             }
         }

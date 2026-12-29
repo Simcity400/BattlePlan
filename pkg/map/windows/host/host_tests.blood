@@ -30,7 +30,7 @@ struct Bench { interface: map.gui.files.Interface, texts: content.texts.localisa
 fn bench_interface(windows: str) -> map.gui.files.Interface {
     let numbered: Vec<(u32, str)> = []
     let number: u32 = 100
-    for word in "${map.gui.files.WORDS} smoothlistboxtype bordersize pdx_tooltip show_animation_type hide_animation_type show_sound hide_sound".split(" ") {
+    for word in "${map.gui.files.WORDS} smoothlistboxtype pdx_tooltip show_animation_type hide_animation_type show_sound hide_sound".split(" ") {
         numbered.push((number, word.clone()))
         number += 1
     }
@@ -504,4 +504,19 @@ test "flags that a window names are found by their keys, and all have one size" 
 test "equal pictures are known as one" {
     let (one, same, other) = (content.image.Texture.from_rgba(plain_flag(1)), content.image.Texture.from_rgba(plain_flag(1)), content.image.Texture.from_rgba(plain_flag(2)))
     assert digest_of(one) == digest_of(same) && digest_of(one) != digest_of(other)
+}
+
+test "a waiting form still gathers its recorded hover icons in the first pass" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Popup", WindowView {})
+        form.hover("ok", Hover { title: "\u{13}late " })
+        form.wait()
+        assert form.finish(given)? == .Waits
+        let wanted = form.take_wanted()
+        assert wanted.sprites.contains(b"GFX_late")
+    }
 }

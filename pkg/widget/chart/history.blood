@@ -423,7 +423,7 @@ priv fn stack_columns(c: TimeChart, l: ChartLayout, layers: [u64], chunk: u64, n
 /// Whether the shares or the amounts of a column can be drawn.
 priv fn column_shown(made: Option<Composition>, share: bool) -> Option<widget.family.Shown> {
     let .Some(own) = made else { return .None }
-    .Some(match own { .Exact => .Exact, .Partial => if share { .Withheld } else { .Exact }, .Dark | .Missing => .Missing, .Negative | .Nothing => .Withheld })
+    .Some(match own { .Exact => .Exact, .Dark | .Missing => .Missing, .Negative | .Nothing => .Withheld })
 }
 /// Puts the layers of a column on each other; none where the column cannot be drawn.
 priv fn add_knots(column: [value.series.Summary], share: bool, known: bool, mut out: Vec<Knot>) -> Option<Composition> {

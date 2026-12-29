@@ -4,7 +4,7 @@ fn below(mut state: u64, count: u64) -> u64 {
     state = (state * 48_271 + 11) % 2_147_483_647
     state % count
 }
-/// A few hours that hold a figure, an incomplete one, none or no line, as one whole step.
+/// A few hours that hold a figure, none or no line, as one whole step.
 priv fn made_step(mut state: u64, low: i64, spread: u64) -> (Sum, u32) {
     let (sum, why) = (Sum.EMPTY, NO_REASON)
     for _ in 0..below(mut state, 4) {
@@ -12,7 +12,6 @@ priv fn made_step(mut state: u64, low: i64, spread: u64) -> (Sum, u32) {
         let reading: Reading = match below(mut state, 8) {
             0 => .Absent
             1 => .Missing(3)
-            2 => .AtLeast { units, why: 4 }
             _ => .Value(units)
         }
         if reading is .Missing(own) { why = own }
@@ -53,7 +52,7 @@ test "a packed block gives back every step of every line, however far its figure
         for step in 0..64u64 {
             let (sum, why) = block.step(line, step)
             assert sum == put[line][step].0
-            if sum.flags & (value.series.PARTIAL | value.series.MISSING) != 0 { assert why == put[line][step].1 }
+            if sum.flags & value.series.MISSING != 0 { assert why == put[line][step].1 }
             assert block.shows_any(line, step, step + 1) == !sum.is_empty()
         }
     }

@@ -13,7 +13,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import game
-from recordings import TABLES
+from z4_recordings import TABLES
 
 COLLECTOR = Path(__file__).resolve().parents[3] / "pkg" / "collector"
 HOOKS = (COLLECTOR / "native" / "hooks.def").read_text(encoding="utf-8") + 'FAMILY(nobodys_changes, "nobodys_changes", OPTIONAL)\n'

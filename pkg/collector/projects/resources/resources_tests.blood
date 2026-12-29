@@ -33,6 +33,22 @@ test "a state's recruits are missing together, and its places come as pairs" {
     assert row.cores == [10u32, 11] && row.claims == .Value([12u32]) && row.strategic_locations == .Value([(1u64 << 32) | 2]) && row.province_strategic_locations == .Value([(3u64 << 32) | 4, (5u64 << 32) | 6])
 }
 
+test "only a state whose row is new or another one counts as moved, wherever it stands" {
+    let state = engine.raids.InputRow { state: 7, gate: 1, global_factor: -5, origin: 1, infrastructure_level: .Some(3), infrastructure_modifier: 9, supply_route: 0, recruitment: .None }
+    let (second, third) = (engine.raids.InputRow { state: 8, ..state.clone() }, engine.raids.InputRow { state: 9, ..state.clone() })
+    let moved: Set<u32> = Set.new()
+    let before: Result<Vec<engine.raids.InputRow>, engine.memory.Refused> = .Ok([state.clone(), second.clone(), third.clone()])
+    note_moved(before, [state.clone(), second.clone(), third.clone()], mut moved)
+    // The first is gone, and the others change places.
+    note_moved(before, [third.clone(), second.clone()], mut moved)
+    assert moved.is_empty()
+    note_moved(before, [engine.raids.InputRow { global_factor: 1, ..state.clone() }, second.clone(), engine.raids.InputRow { state: 10, ..state.clone() }], mut moved)
+    assert moved.len() == 2 && moved.contains(7) && moved.contains(10)
+    let everybody: Set<u32> = Set.new()
+    note_moved(.Err(engine.memory.Refused { why: "torn" }), [state.clone(), second.clone()], mut everybody)
+    assert everybody.len() == 2
+}
+
 priv fn origin(country: u32, state: u32, route: u64) -> engine.production.OriginRow {
     engine.production.OriginRow { state, country, list: 0, ordinal: 0, efficiency: 0, route_factor: 0, local_resources_factor: 0, bad: false, convoys: [1, 2], convoys_base: 3, route_address: route }
 }
@@ -50,6 +66,52 @@ test "a route that several name is read once, and belongs to the market when one
     map.clients.push(client(0, key, 0x40))
     assert (try all_ways(map)) is .Err(refused) && refused.why == "one trade route key names two routes"
 }
+
+test "a silent trade route edit after a failed read reaches the next hour and midnight" {
+    provide { collector.memory.Keeping, engine.memory.Known.Nothing, exe.sites.Sites.Synthetic(collector.production.SITES) } {
+        let address = collector.production.GROUND + 0x4_0000
+        let (start, end, via) = (address + 0x400, address + 0x800, address + 0xc00)
+        let key = engine.production.RouteKey { class: 0, country: 0, other: 0 }
+        let id = engine.world.State.ID.offset
+        for first in [20i32, 22] {
+            let ground = collector.production.Ground.new(1)
+            ground.table(address, engine.parts.ResourceMap.ROUTE_VTABLE_RVA)
+            ground.word(address + engine.parts.ResourceMap.ROUTE_FROM.offset, start)
+            ground.word(address + engine.parts.ResourceMap.ROUTE_TO.offset, end)
+            ground.pointers(address + engine.parts.ResourceMap.ROUTE_LAND_STATES.offset, address + 0x200, [via])
+            ground.half(start + id, 1)
+            ground.half(end + id, 2)
+            ground.half(via + id, 3)
+            let picture = collector.raw.Picture.new("TradeRoutes")
+            let routes: Map<u64, Result<KeptRoute, engine.memory.Refused>> = Map.new()
+            for hour in first..=25 {
+                // No notice and no change to the list or its address.
+                if hour == 23 { ground.half(via + id, 4) }
+                if hour == 24 { ground.half(via + id, 5) }
+                let image = if hour == 22 { ground.torn(via + id, 4) } else { ground.image() }
+                provide { engine.memory.Memory.Recorded(move image) } {
+                    picture.compare_by_reading()
+                    let moved: Vec<u64> = []
+                    if !look_again(mut picture, collector.production.WORLD, mut routes, mut moved) {
+                        look_at_way(mut picture, collector.production.WORLD, address, mut routes, mut moved)
+                    }
+                    let path: Vec<u32> = []
+                    let read = try engine.production.ResourceMap.read_route(key, address, .None, mut path)
+                    let .Some(found) = routes.get_view(address) else { assert false; return }
+                    if hour == 22 {
+                        assert read is .Err(why) && found is .Err(kept) && kept.why == why.why
+                    } else {
+                        assert read is .Ok(row) && found is .Ok(kept) && kept.row == row && kept.path == path
+                        assert path == [if hour < 23 { 3u32 } else if hour == 23 { 4 } else { 5 }]
+                    }
+                    assert moved == (if hour == 21 || hour == 25 { [] } else { [address] })
+                    picture.settled()
+                }
+            }
+        }
+    }
+}
+
 test "rows with the same key cost their table" {
     let rows: Vec<engine.production.OilRow> = [engine.production.OilRow { country: 5, factor: 1 }, engine.production.OilRow { country: 2, factor: 3 }]
     assert in_order(mut rows, .Rows(2), { row => row.country.to_u64() }) == .Rows(2) && rows[0].country == 2

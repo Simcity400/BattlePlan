@@ -78,7 +78,7 @@ pub fn RaidLaunchInputs.walk(game_state: u64, selected: (u32) -> bool, mut rows:
     }
     let countries: Vec<LaunchCountry> = []
     for place in 0..roots.len() {
-        let own = LaunchCountry { stock: try roots.stock_of(place), inputs: roots.inputs_of(place), sites: .None, planes: .None }
+        let own = LaunchCountry { stock: try roots.stock_of(place), inputs: roots.inputs_of(place), reservations: roots.reservations_of(place), sites: .None, planes: .None }
         if own.stock is .Ok(stock) { own.planes = air.count(stock) }
         if selected(roots.slot(place)) { own.sites = .Some(roots.sites_of(place)) }
         countries.push(move own)
@@ -89,14 +89,34 @@ pub fn RaidLaunchInputs.walk(game_state: u64, selected: (u32) -> bool, mut rows:
 pub struct LaunchCountry {
     pub stock: Result<LaunchStock, engine.memory.Refused>
     pub inputs: Result<LaunchInputs, engine.memory.Refused>
+    /// Pairs of what its convoys are reserved for and how many.
+    pub reservations: Result<Vec<u32>, engine.memory.Refused>
     pub sites: Option<Result<Vec<SiteRow>, engine.memory.Refused>>
     pub planes: Option<i32>
 }
 /// `kinds` are all pieces in the stockpile by their archetype, for a country that may send volunteers.
 pub struct LaunchStock { rows: Vec<ArchetypeRow>, sends_volunteers: bool, kinds: Vec<(u64, i32)> }
-pub struct LaunchInputs { country: RaidLaunchInputsCountryRow, power: CommandPowerRow, reservations: Vec<u32>, aces: Vec<RaidLaunchInputsAceRow> }
+pub struct LaunchInputs { country: RaidLaunchInputsCountryRow, power: CommandPowerRow, aces: Vec<RaidLaunchInputsAceRow> }
 pub fn RaidLaunchInputsWalk.refused(why: str) -> RaidLaunchInputsWalk {
     RaidLaunchInputsWalk { countries: .Unavailable(why.clone()), command_power: .Unavailable(why.clone()), archetypes: .Unavailable(why.clone()), sites: .Unavailable(why.clone()), aces: .Unavailable(why.clone()) }
+}
+/// Whether two readings of a stockpile come to the same rows.
+pub fn LaunchStock.is_alike(before: LaunchStock, now: LaunchStock) -> bool { before.rows == now.rows }
+/// Whether two readings of a country come to the same row of its own, to the same command power and to the same aces.
+pub fn LaunchInputs.are_alike(before: LaunchInputs, now: LaunchInputs) -> [bool; 3] { [before.country == now.country, before.power == now.power, before.aces == now.aces] }
+/// Whether all that the four tables besides the air sites say of it could be read.
+pub fn LaunchCountry.is_whole(own: LaunchCountry) -> bool { own.stock.is_ok() && own.inputs.is_ok() && own.reservations.is_ok() }
+/// The air sites alone, for whoever knows that all else is as it was. `.None` when some can't be read.
+pub fn RaidLaunchInputs.join_sites(countries: [LaunchCountry]) -> Option<Vec<SiteRow>> {
+    let rows: Vec<SiteRow> = []
+    for own in countries {
+        match own.sites {
+            .Some(.Ok(sites)) => rows.append_copy(sites.clone())
+            .Some(.Err(_)) => return .None
+            .None => {}
+        }
+    }
+    .Some(move rows)
 }
 /// Puts the countries together, which stand in the order of their slots. The stockpiles can be had without the rest, and the rest without the stockpiles.
 pub fn RaidLaunchInputs.join(countries: [LaunchCountry], mut rows: RaidLaunchInputsRows) -> RaidLaunchInputsWalk {
@@ -116,9 +136,10 @@ pub fn RaidLaunchInputs.join(countries: [LaunchCountry], mut rows: RaidLaunchInp
 priv fn push_country(own: LaunchCountry, has_planes: bool, mut rows: RaidLaunchInputsRows) fails { engine.memory.Refused } {
     match own.inputs {
         .Ok(inputs) => {
-            rows.countries.push(RaidLaunchInputsCountryRow { volunteer_stockpile_planes: if has_planes { own.planes } else { .None }, reservations_start: rows.reservations.len(), reservations_len: inputs.reservations.len(), ..inputs.country })
+            let reservations = known(own.reservations)?
+            rows.countries.push(RaidLaunchInputsCountryRow { volunteer_stockpile_planes: if has_planes { own.planes } else { .None }, reservations_start: rows.reservations.len(), reservations_len: reservations.len(), ..inputs.country })
             rows.command_power.push(inputs.power)
-            rows.reservations.append_copy(inputs.reservations.clone())
+            rows.reservations.append_copy(reservations.clone())
             rows.aces.append_copy(inputs.aces.clone())
         }
         .Err(end) => { return refused(end.why)? }
@@ -284,7 +305,26 @@ priv const FIRST_SITES: engine.memory.Field<engine.world.StrategicAir, engine.me
 priv const SECOND_SITES: engine.memory.Field<engine.world.StrategicAir, engine.memory.List> = engine.memory.Field { offset: engine.world.StrategicAir.SECOND_AIR_SITES }
 priv const CONVOY_RESERVATIONS: engine.memory.Field<engine.country.Country, engine.memory.List> = engine.memory.Field { offset: engine.country.Country.CONVOY_STATE.offset + engine.parts.Convoys.RESERVATIONS.offset }
 
-/// The modifiers of a country, its command power, the convoys that it has reserved, and its aces.
+/// What a country's convoys are reserved for, a pair of numbers for each. Apart from all else, for the game makes the objects of these anew in every hour, also when they say what they said.
+pub fn LaunchRoots.reservations_of(roots: LaunchRoots, place: u64) -> Result<Vec<u32>, engine.memory.Refused> needs { engine.memory.Game } {
+    try {
+        let reservations: Vec<u32> = []
+        let owner: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: roots.countries[place].pointer }
+        let held = list_of(owner, CONVOY_RESERVATIONS, 8, "convoy reservations invalid")?
+        let next: u32 = 0
+        while next < held.count {
+            let page = pointers_at(held, next, std.num.min(held.count - next, PAGE), "convoy reservation unreadable")?
+            next += page.len().to_u32()
+            for address in page {
+                let pair = need(if address == 0 { .None } else { engine.memory.read<u64>(address) }, "convoy reservation unreadable or null")?
+                reservations.push(pair.to_u32())
+                reservations.push((pair >> 32).to_u32())
+            }
+        }
+        reservations
+    }
+}
+/// The modifiers of a country, its command power, and its aces.
 pub fn LaunchRoots.inputs_of(roots: LaunchRoots, place: u64) -> Result<LaunchInputs, engine.memory.Refused> needs { engine.memory.Game } {
     try {
         let places = known(roots.places)?
@@ -307,24 +347,11 @@ pub fn LaunchRoots.inputs_of(roots: LaunchRoots, place: u64) -> Result<LaunchInp
             let unreadable = "autonomous flag unreadable"
             flag = .Some(need(engine.memory.read<u8>(need(places.autonomous.element(slot, 1), unreadable)?), unreadable)?.to_u32())
         }
-        let reservations: Vec<u32> = []
-        let held = list_of(owner, CONVOY_RESERVATIONS, 8, "convoy reservations invalid")?
-        let next: u32 = 0
-        while next < held.count {
-            let page = pointers_at(held, next, std.num.min(held.count - next, PAGE), "convoy reservation unreadable")?
-            next += page.len().to_u32()
-            for address in page {
-                let pair = need(if address == 0 { .None } else { engine.memory.read<u64>(address) }, "convoy reservation unreadable or null")?
-                reservations.push(pair.to_u32())
-                reservations.push((pair >> 32).to_u32())
-            }
-        }
         let aces: Vec<RaidLaunchInputsAceRow> = []
         push_aces(list_of(owner, engine.country.Country.ACES, 8, "ace roster invalid")?, slot, site(engine.parts.Ace.VTABLE_RVA, NO_LAUNCH_SITE)?, memo, mut aces)?
         LaunchInputs {
             country: RaidLaunchInputsCountryRow { canonical_slot: slot, volunteer_stockpile_planes: .None, modifiers, autonomous: flag, reservations_start: 0, reservations_len: 0 }
             power: CommandPowerRow { canonical_slot: slot, allocated_raw, maximum: modifiers[3], maximum_factor: modifiers[4], ace_effectiveness: modifiers[5], ace_bonuses: modifiers[2] }
-            reservations: move reservations
             aces: move aces
         }
     }

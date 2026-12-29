@@ -286,10 +286,14 @@ priv fn Singer.sing(mut own: Singer, on: record.file.Recording, kept: record.hou
         own.world.learn_roles(given.world.basis().layers())
         own.world.begin_looks()
         let .Some(scripts) = asked_around(own.world, given, own.code) else { return .None }
-        let asker = script.triggers.Evaluator.new()
-        cues.chances_into(mut out, { _, chance => (try asker.mean_time_to_happen(scripts, "music chance", chance, script.triggers.Scopes.of(.Country(country)))).map_err({ move failure => failure.message }) })
+        song_chances(cues, scripts, country, mut out)
         if own.world.unread().is_empty() { return .Some(out) }
     }
+}
+
+fn song_chances(cues: media.sound.Cues, scripts: script.triggers.Given, country: u32, mut out: media.sound.Chances) {
+    let asker = script.triggers.Evaluator.new()
+    cues.chances_into(mut out, { _, chance => (try asker.mean_time_to_happen(scripts, "music chance", chance, script.triggers.Scopes.of(.Country(country)))).map_err({ move failure => failure.message }) })
 }
 
 /// The file did not answer all that was asked of it, so nothing came of it: the view asks again.

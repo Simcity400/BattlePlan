@@ -45,7 +45,7 @@ priv fn researched(span: facts.kit.Span, slot: u32, parts: [Clipped], is_complet
     }
     let days = whole_days(day_number(until) - day_number(started))
     // The day of its end may be known where that of its beginning is not, and the other way round.
-    own.days = if is_completed && journal.took(span.id) is .Some(took) { .Known(whole_days(took)) } else if is_before { value.part(days, label_of(BEFORE_RECORDING), .AtLeast) } else if is_completed { value.part(days, label_of(NOT_EXACT), .Partial) } else { .Known(days) }
+    own.days = if is_completed && journal.took(span.id) is .Some(took) { .Known(whole_days(took)) } else { .Known(days) }
     own
 }
 /// What both tables are made of: the entries whose folder is shown, and the names of their technologies.

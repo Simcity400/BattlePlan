@@ -22,3 +22,11 @@ rust = "The character in this advisor seat was not found in the recording, so th
 why = "The content reader refused the file (missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU), and both say so in the neighbouring cell. Nobody looked for the character, so it was not missed."
 approved = true
 agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
+
+[[allowed]]
+where = "politics.idea-names, omitted officer category list (commands/every-dataset)"
+ours = "The list defaults to empty. An idea without artwork uses the ordinary GFX_idea_unknown sprite. Other cells follow the plain readings and empty cells decision in W4.toml."
+rust = "Refuses an omitted NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU and reports a missing sprite for both advisors at hours 0, 24 and 48."
+why = "The game starts vectors empty (724a at 1420d84a0 and 1420d89e0). Defines.strings therefore succeeds with an empty list. For a missing portrait after a successful read, ideas.rs and facts/politics/idea_looks.blood both use the ordinary sprite."
+approved = true
+agreed = "the lead, 2026-12-29, 18:17 (notes/for/lead-astra.md)"

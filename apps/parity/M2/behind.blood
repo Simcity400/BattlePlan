@@ -45,7 +45,7 @@ priv fn Lateness.look(mut own: Lateness, slot: map.view.HourSlot, asked: i32, sp
         // A second behind the last one who was held up the map is with the hand again.
         if held != 0 && now > held + 1_000_000_000 { own.later.push(asked.to_i64() - shown.hour.to_i64()) }
     }
-    // The layer is of the shown hour, but the raids that it shows may be those of one before (`map.view.Held.raids_at`).
+    // Measure the time on the raid layer itself and count a pending read separately.
     if slot.raids_shown() is .Some(at) { own.raids.push(asked.to_i64() - at.hour.to_i64()) } else { own.bare += 1 }
     let (low, high): (i64, i64) = (std.i64.MAX, std.i64.MIN)
     let is_there: Vec<bool> = Vec.filled(map.layers.run.LAYER_COUNT, false)
@@ -72,6 +72,14 @@ priv fn spread(values: [i64]) -> str {
     all.sort()
     let count = all.len()
     "${all[count / 2]}\t${all[count * 95 / 100]}\t${all[count - 1]}"
+}
+
+/// The same with the tenth of a hundred before it: what the work takes when nobody else uses the computer.
+priv fn spread_low(values: [i64]) -> str {
+    if values.is_empty() { return "-" }
+    let all = values.to_vec()
+    all.sort()
+    "${all[all.len() / 10]}\t${spread(values)}"
 }
 
 /// What drawing a picture takes from the thread that takes the turns.
@@ -308,6 +316,7 @@ priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { A
     let bench = of.bench
     if bench.args.len() < 10 { fail Broken { why: "`behind` needs places, speeds and seconds" } }
     if bench.args.len() > 10 && bench.args[10] == "rounds" { return all_begins()? }
+    if bench.args.len() > 10 && bench.args[10] == "drag-profile" { return drag_profile(of, passes, mut out)? }
     let seconds = (content.parser.scan_f32(std.bytes.of_str(bench.args[9])) ?? 6.0f32).to_u64()
     let stretch = of.line.stretches[0]
     let wrong: Vec<str> = []
@@ -429,4 +438,118 @@ priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { A
     let verdict = if wrong.is_empty() { "VERDICT HOLDS" } else { "VERDICT REFUSED: ${std.text.join(wrong, "; ")}" }
     std.sys.Stdio.eprintln(verdict)
     if !wrong.is_empty() { fail Broken { why: verdict } }
+}
+
+priv fn drag_profile_case(of: WholeHour, passes: shade.Passes, name: str, place: str, heights: map.layers.run.Heights, ground: map.layers.run.Ground, own: map.view.OwnReads, mut held: map.view.Held, hours: [i32], use_ahead: bool) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    if of.bench.args.len() > 11 && !of.bench.args[11].split(",").any({ own => own == name }) { return }
+    let set = map.layers.run.LayerSet.of(of.options, heights, of.bench.basis.limits)
+    let wanted = set.wanted(.Every)
+    wanted.add_all(own.front)
+    wanted.add_all(own.beside)
+    let slot = map.view.HourSlot.new(held.history)
+    let ask = map.view.HourAsk { options: of.options, camera: heights, ground, world: of.world, own: .Some(own), later: true, jumps: true, is_served: true }
+    let source = map.view.Source { on: of.on, held, line: of.line }
+    let given = map.view.MapGiven { world: of.world, passes, shaders: of.bench.shaders, facts: .Some(of.asked.facts) }
+    slot.turn(source, hours[0], map.view.HourAsk { later: false, ..ask }, .Every) catch { refused => fail Broken { why: refused.text() } }
+    let chosen = slot.pair.shown.choose(wanted)
+    let lane = map.view.NextLane.new()
+    if use_ahead {
+        for _ in 0..2u64 {
+            let ask_warm = map.view.HourAsk { plays: .Some(map.view.Plays { speed: 0.0, position: hours[0].to_f64(), is_sought: true }), ..ask }
+            if lane.asks(slot, source, ask_warm, true, 0) is .Some(first) {
+                first.work(source, given)
+                lane.receive(move first)
+            }
+        }
+    }
+    let (go_held_v, go_to_v, build_v, total_v): (Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>) = ([], [], [], [])
+    let layer_v: Vec<Vec<i64>> = [[] for _ in 0..map.layers.run.LAYER_COUNT]
+    let layer_sum: Vec<u64> = Vec.filled(map.layers.run.LAYER_COUNT, 0u64)
+    let (open_n, goto_n, missing_sample): (u64, u64, str) = (0, 0, "")
+    for idx in 1..hours.len() {
+        let h = hours[idx]
+        let moment = map.hour.Moment.of(of.line, h) catch { _ => continue }
+        if held.history.lies_open(moment.at) { open_n += 1 }
+        if use_ahead {
+            let ask_s = map.view.HourAsk { plays: .Some(map.view.Plays { speed: 0.0, position: h.to_f64(), is_sought: true }), ..ask }
+            let t0 = std.perf.now_ns()
+            if lane.asks(slot, source, ask_s, false, 0) is .Some(next) {
+                next.work(source, given)
+                let t1 = std.perf.now_ns()
+                total_v.push((t1 - t0).to_i64() / 1000)
+                lane.receive(move next)
+                let _ = try slot.turn_on(mut lane, source, h, ask_s, .Every)
+            }
+        } else {
+            slot.layers.begin_picture()
+            let t0 = std.perf.now_ns()
+            let ok_held = slot.pair.go_held(of.on, held.history, moment, chosen)
+            let t1 = std.perf.now_ns()
+            let miss = slot.pair.shown.left(chosen)
+            if !ok_held || !miss.is_empty() {
+                goto_n += 1
+                if missing_sample.is_empty() && !miss.is_empty() { missing_sample = "${slot.pair.shown.name_of_column(miss[0])}+${miss.len()}" }
+                slot.pair.shown.finish(of.on, held.history, held.near, chosen)
+            }
+            let t2 = std.perf.now_ns()
+            slot.turn(source, h, map.view.HourAsk { later: false, ..ask }, .Every) catch { refused => fail Broken { why: refused.text() } }
+            let t3 = std.perf.now_ns()
+            go_held_v.push((t1 - t0).to_i64() / 1000)
+            go_to_v.push((t2 - t1).to_i64() / 1000)
+            build_v.push((t3 - t2).to_i64() / 1000)
+            total_v.push((t3 - t0).to_i64() / 1000)
+            for layer in slot.layers.built_here() {
+                if slot.layers.slot(layer) is .Some(s) {
+                    layer_v[layer.index()].push(s.took.to_i64() / 1000)
+                    layer_sum[layer.index()] += s.took
+                }
+            }
+        }
+    }
+    let n = total_v.len()
+    std.sys.Stdio.eprintln("DRAG\t$name\t$place\tt=${std.tasks.Tasks.width()}\tcols=${chosen.columns.len()}\tn=$n\topen=$open_n\tgoto=$goto_n($missing_sample)\ttotal_us=${spread_low(total_v)}\tgo_held_us=${spread_low(go_held_v)}\tgo_to_us=${spread_low(go_to_v)}\tbuild_us=${spread_low(build_v)}")
+    if !use_ahead {
+        let order: Vec<(u64, u64)> = [(at, layer_sum[at]) for at in 0..map.layers.run.LAYER_COUNT if !layer_v[at].is_empty()]
+        order.sort_by { a, b => b.1.cmp(a.1) }
+        for (at, sum_ns) in order {
+            let l = map.layers.run.Layer.of(at)
+            std.sys.Stdio.eprintln("  LAYER\t$name\t${l.name()}\tw=${l.wave()}\trebuilt=${layer_v[at].len()}/$n\tsum_ms=${sum_ns / 1_000_000}.${(sum_ns % 1_000_000) / 100_000}\tus=${spread_low(layer_v[at])}")
+        }
+    }
+}
+
+priv fn drag_profile(of: WholeHour, passes: shade.Passes, mut out: Out) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    let bench = of.bench
+    let stretch = of.line.stretches[0]
+    let span = stretch.last - stretch.first
+    let h30 = stretch.first + (span.to_f64() * 0.3).to_i32()
+    let h70 = stretch.first + (span.to_f64() * 0.7).to_i32()
+    let h05 = stretch.first + (span.to_f64() * 0.05).to_i32()
+    let h95 = stretch.first + (span.to_f64() * 0.95).to_i32()
+    let back_hours: Vec<i32> = [h70 - ((h70 - h30).to_f64() * i.to_f64() / 99.0).to_i32() for i in 0..100u64]
+    let fwd_hours: Vec<i32> = [h30 + ((h70 - h30).to_f64() * i.to_f64() / 99.0).to_i32() for i in 0..100u64]
+    let far_hours: Vec<i32> = [h95 - ((h95 - h05).to_f64() * i.to_f64() / 39.0).to_i32() for i in 0..40u64]
+    std.sys.Stdio.eprintln("PROFILE_SPAN\tfirst=${stretch.first}\tlast=${stretch.last}\tspan=$span\tthreads=${std.tasks.Tasks.width()}")
+    for place in bench.args[7].split(";") {
+        let camera = camera_of(place, bench.basis)?
+        let (x, z, height) = (camera.center[0], camera.center[1], camera.height)
+        let heights = map.layers.run.Heights { height, target: .None }
+        let ground = map.layers.run.Ground { west: x - height, east: x + height, south: z - height * 0.6f32, north: z + height * 0.6f32 }
+        let own = map.view.OwnReads.of(of.options, of.marked, 1)
+        let start_m = map.hour.Moment.of(of.line, h70) catch { refused => fail Broken { why: refused.text() } }
+        let (held, _) = map.view.Held.at_first_with(of.on, of.options, heights, bench.basis.limits, own, start_m)
+        held.hold_near()
+        while held.next() is .Some(step) { let _ = held.take(held.read(of.on, step)) }
+        drag_profile_case(of, passes, "back_nearwin", place, heights, ground, own, mut held, back_hours, false)?
+        drag_profile_case(of, passes, "fwd_nearwin", place, heights, ground, own, mut held, fwd_hours, false)?
+        drag_profile_case(of, passes, "back_ahead", place, heights, ground, own, mut held, back_hours, true)?
+        drag_profile_case(of, passes, "far_nearwin", place, heights, ground, own, mut held, far_hours, false)?
+        let (held_open, _) = map.view.Held.at_first_with(of.on, of.options, heights, bench.basis.limits, own, start_m)
+        held_open.history.packs_from = std.u64.MAX
+        while held_open.next() is .Some(step) { let _ = held_open.take(held_open.read(of.on, step)) }
+        drag_profile_case(of, passes, "ahead_allopen", place, heights, ground, own, mut held_open, back_hours, true)?
+        drag_profile_case(of, passes, "back_allopen", place, heights, ground, own, mut held_open, back_hours, false)?
+        drag_profile_case(of, passes, "fwd_allopen", place, heights, ground, own, mut held_open, fwd_hours, false)?
+    }
+    out.lines("drag-profile", ["ok"])
 }

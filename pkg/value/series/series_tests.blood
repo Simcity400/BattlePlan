@@ -21,7 +21,7 @@ test "a line holds a reading until the next one" {
 }
 test "a stretch comes to the same however it is split" {
     let history = History.new()
-    for at in 0..5000u32 { if at % 7 == 0 { history.push(Point { at, reading: .Figure { x: value.number.Fixed.integer((at * 37 % 101).to_i64()), bound: .None, reason: 0 } }) catch { _ => assert false } } }
+    for at in 0..5000u32 { if at % 7 == 0 { history.push(Point { at, reading: .Figure { x: value.number.Fixed.integer((at * 37 % 101).to_i64()) } }) catch { _ => assert false } } }
     history.fill(5000)
     let whole = history.range(3, 4999)
     let sum = Summary.EMPTY
@@ -29,7 +29,7 @@ test "a stretch comes to the same however it is split" {
     assert whole == sum
 }
 test "a window counts by whole steps" {
-    let step = Summary { first: 1.0, last: 2.0, min: 0.0, max: 4.0, partial_min: 0.0, partial_max: 0.0, flags: VALUE | EXACT }
+    let step = Summary { first: 1.0, last: 2.0, min: 0.0, max: 4.0, flags: VALUE }
     let history = History.after_window(Window.new(4, 0, [step, step, step], .None), .None)
     assert history.filled() == 48
     assert history.range(0, 32) == step

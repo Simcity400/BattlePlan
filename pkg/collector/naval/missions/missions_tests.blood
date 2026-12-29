@@ -364,3 +364,57 @@ fn play_family() needs { collector.timing.Marking, collector.slots.Native } {
     assert ninth.countries == .Changed { on: 8, rows: [], gone: [uint.U128.from_u64(2)], kept: [] } && ninth.commanders is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1 && family.kept.is_empty()
     collector.observe.changes.end([watch])
 }
+
+priv const FLEET: u64 = 0x40_0000
+priv fn put_fleet_game(fuel: i64) -> collector.naval.MadeGame {
+    let made = collector.naval.MadeGame.new()
+    made.countries(3)
+    made.zeros(STATS, 0x200)
+    made.list(collector.naval.made_country(1) + engine.country.Country.FLEETS.offset, 0, 0)
+    made.pointers(collector.naval.made_country(2) + engine.country.Country.FLEETS.offset, 0x41_0000, [FLEET])
+    made.zeros(FLEET, 0x140)
+    made.put_64(FLEET, engine.ship.Fleet.VTABLE_RVA.at)
+    made.put_64(FLEET + engine.ship.Fleet.HANDLE.offset, 501)
+    made.put_64(FLEET + engine.ship.Fleet.OWNER.offset, collector.naval.made_country(2))
+    made.pointers(FLEET + engine.ship.Fleet.TASK_FORCES.offset, 0x42_0000, [task(0), task(1)])
+    for number in 0u64..2 {
+        put_force(mut made, number)
+        made.put_64(task(number), engine.ship.TaskForce.VTABLE_RVA.at)
+        made.put_64(task(number) + engine.ship.TaskForce.SECONDARY_BASE.offset, engine.ship.TaskForce.SECONDARY_VTABLE_RVA.at)
+        made.put_64(task(number) + engine.army.Unit.HANDLE.offset, 70 + number)
+        made.put_64(task(number) + engine.ship.TaskForce.FLEET.offset, FLEET)
+    }
+    made.put_32(task(0) + engine.ship.TaskForce.MISSION.offset, PATROL)
+    made.put_64(task(0) + engine.ship.TaskForceMission.FUEL.offset, fuel.to_u64())
+    made
+}
+
+test "mission task forces are kept by their picture and only a changed one is walked" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let missions = Missions.new(.Full)
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        let fuel: [i64; 3] = [100, 100, 250]
+        for h in 0u64..3 {
+            let made = put_fleet_game(fuel[h])
+            let at = collector.naval.made_hour((h + 1).to_i32(), (h + 1).to_u32())
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let times = collector.timing.TableTimes.new()
+                missions.each_picture() { mut p => p.compare_by_reading() }
+                missions.read(at, mut times)
+            }
+            let times = collector.timing.TableTimes.new()
+            let tables = provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { missions.tell(at, stretch, mut times) }
+            if h == 0 {
+                assert missions.pieces.picture.cost().walked == 4
+                assert tables.task_forces is .Whole(rows) && rows.len() == 1 && rows[0].task_force == 70 && rows[0].fuel == 100
+            } else if h == 1 {
+                assert missions.pieces.picture.cost().walked == 0
+                assert tables.task_forces == .Same { on: 1 }
+            } else {
+                assert missions.pieces.picture.cost().walked == 1
+                assert tables.task_forces is .Changed { rows, .. } && rows.len() == 1 && rows[0].fuel == 250
+            }
+            missions.each_picture() { mut p => p.settled() }
+        }
+    }
+}

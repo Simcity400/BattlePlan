@@ -66,14 +66,26 @@ impl facts.sweep.Lasting for ProjectsFound {
     fn is_sound(found: ProjectsFound, first: i32, through: i32) -> bool {
         let count = found.projects.len()
         for at in 1..std.num.max(count, 1) { if (found.projects[at].hour, found.projects[at].line) <= (found.projects[at - 1].hour, found.projects[at - 1].line) { return false } }
-        let cells = found.cells.rows()
-        for at in 1..std.num.max(cells.len(), 1) { if (cells[at].project, cells[at].hour) < (cells[at - 1].project, cells[at - 1].hour) { return false } }
-        let outputs = found.outputs.rows()
-        for at in 1..std.num.max(outputs.len(), 1) { if (outputs[at].project, outputs[at].hour) < (outputs[at - 1].project, outputs[at - 1].hour) { return false } }
+        let cell_count = found.cells.len()
+        let cell_projects = found.cells.values_of(CELL_PROJECT, cell_count)
+        let cell_hours = found.cells.values_of(CELL_HOUR, cell_count)
+        for at in 0..cell_count {
+            let (p, h) = (cell_projects[at], cell_hours[at])
+            if p < 0 || p.to_u64() >= count || h < first.to_i64() || h > through.to_i64() { return false }
+            if at > 0 && (p < cell_projects[at - 1] || (p == cell_projects[at - 1] && h < cell_hours[at - 1])) { return false }
+        }
+        if !found.cells.all_in(2, { packed => (packed >> 1) >= 0 && (packed >> 1).to_u64() < PROJECT_COLUMNS.len() }) { return false }
+        let out_count = found.outputs.len()
+        let out_projects = found.outputs.values_of(CELL_PROJECT, out_count)
+        let out_hours = found.outputs.values_of(CELL_HOUR, out_count)
+        for at in 0..out_count {
+            let (p, h) = (out_projects[at], out_hours[at])
+            if p < 0 || p.to_u64() >= count || h < first.to_i64() || h > through.to_i64() { return false }
+            if at > 0 && (p < out_projects[at - 1] || (p == out_projects[at - 1] && h < out_hours[at - 1])) { return false }
+        }
         for at in 1..std.num.max(found.buildings.len(), 1) { if found.buildings[at].token <= found.buildings[at - 1].token { return false } }
         if !found.buildings.all({ one => one.hour >= first && one.hour <= through }) { return false }
-        found.projects.all({ one => one.hour >= first && one.hour <= through && one.left > one.hour }) && cells.all({ one => one.project.to_u64() < count && one.column.to_u64() < PROJECT_COLUMNS.len() && one.hour >= first && one.hour <= through })
-            && outputs.all({ one => one.project.to_u64() < count && one.hour >= first && one.hour <= through })
+        found.projects.all({ one => one.hour >= first && one.hour <= through && one.left > one.hour })
             && are_dark_sound(found.dark, 1, first, through) && are_dark_sound(found.lexical_dark, found.texts.len(), first, through)
     }
     fn joined(mut parts: Vec<ProjectsFound>) -> Option<ProjectsFound> {

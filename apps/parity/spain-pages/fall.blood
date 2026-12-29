@@ -199,7 +199,7 @@ priv fn Drawer.send(mut drawer: Drawer, own: campaign.open.Campaign, known: camp
     drawer.ticket += 1
     if drawer.page.lines_job(ROLE, own, drawer.ticket) is .Some(job) { drawer.away += 1; campaign.making.send(hands.maker, campaign.making.Work.lines(drawer.ticket, move job)) }
     drawer.ticket += 1
-    if move drawer.page.search_job(ROLE, own, drawer.ticket, true) is .Some((job, searcher)) {
+    if move drawer.page.search_job(ROLE, own, drawer.ticket) is .Some((job, searcher)) {
         if !job.is_ahead() { drawer.away += 1 }
         send(hands.keeper, .Search { ticket: drawer.ticket, job: move job, searcher: move searcher })
     }

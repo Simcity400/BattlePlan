@@ -8,13 +8,39 @@ priv fn note_ids(ids: [u64], mut lists: collector.projection.Record) {
     for id in ids { lists.number(id) }
 }
 
-fn note_battle(one: engine.ship.NavalCombatDetailsRow, found: engine.ship.DetailBuffers, mut lists: collector.projection.Record) {
-    lists.numbers([one.province.to_i64(), one.day.to_i64(), one.duration.to_i64(), one.progress, if one.custom_sea_error.is_some() { 1 } else { 0 }])
-    if one.custom_sea is .Some(span) {
-        lists.number(1 + span[1])
-        for value in part(found.custom_sea, span) { lists.number(value.to_i64().to_u64()) }
-    } else { lists.number(0) }
+/// The non-key columns of `NavalCombatDetailsRow`.
+priv const BATTLE_SIDES: u64 = 4
+priv const BATTLE_CUSTOM_SEA: u64 = 5
+priv const BATTLE_COLUMNS: u64 = 7
+/// What a battle says besides its two sides, which lie in the record.
+@derive(Eq)
+struct BattleNote {
+    province: u32
+    day: i32
+    duration: i32
+    progress: i64
+    custom_sea: Option<Vec<i16>>
+    custom_sea_error: u8
+}
+
+fn note_battle(one: engine.ship.NavalCombatDetailsRow, found: engine.ship.DetailBuffers, mut lists: collector.projection.Record) -> BattleNote {
     for side in one.sides { note_side(side, found, mut lists) }
+    BattleNote {
+        province: one.province, day: one.day, duration: one.duration, progress: one.progress
+        custom_sea: if one.custom_sea is .Some(span) { .Some(part(found.custom_sea, span).to_vec()) } else { .None }
+        custom_sea_error: if one.custom_sea_error.is_some() { 1 } else { 0 }
+    }
+}
+fn same_of_battle(before: BattleNote, now: BattleNote, is_same: bool) -> u64 {
+    let mask: u64 = 0
+    if before.province == now.province { mask |= 1u64 << 0 }
+    if before.day == now.day { mask |= 1u64 << 1 }
+    if before.duration == now.duration { mask |= 1u64 << 2 }
+    if before.progress == now.progress { mask |= 1u64 << 3 }
+    if is_same { mask |= 1u64 << BATTLE_SIDES }
+    if before.custom_sea == now.custom_sea { mask |= 1u64 << BATTLE_CUSTOM_SEA }
+    if before.custom_sea_error == now.custom_sea_error { mask |= 1u64 << 6 }
+    mask
 }
 priv fn note_side(side: engine.ship.NavalSideDetailsRow, found: engine.ship.DetailBuffers, mut lists: collector.projection.Record) {
     for row in side.damage_history { lists.numbers(row) }
@@ -48,10 +74,21 @@ priv fn note_plane(plane: engine.ship.NavalAirDetailsRow, found: engine.ship.Det
     for metadata in flying.modifier_metadata { lists.ids(metadata) }
 }
 
-fn battle_row(one: engine.ship.NavalCombatDetailsRow, found: engine.ship.DetailBuffers) -> record.tables.domains.land.NavalCombatDetailsRow {
+priv fn empty_side() -> record.tables.domains.land.NavalCombatSideDetails {
+    let nothing = record.tables.domains.land.NavalCombatSummaryModifier { raw: 0, present: 0 }
+    record.tables.domains.land.NavalCombatSideDetails {
+        damage_history: [[0; 6]; 6], original_health: 0, total_damage: 0, damage_by_type: [], commander: 0, engaged: 0, retreating: 0
+        capital_screening: 0, carrier_screening: 0, positioning: 0, anti_air: 0, planes: []
+        summary: record.tables.domains.land.NavalCombatSummaryInputs { recent_join_penalty: 0, escort_bonus: 0, countries: [], secondary_countries: [], modifiers: [[nothing; 5]; 5], modifier_metadata: [[0; 2]; 5], feature_flags: 0, eligibility_callback: 0 }
+        commander_inputs: .None, units: []
+    }
+}
+
+fn battle_row(one: engine.ship.NavalCombatDetailsRow, found: engine.ship.DetailBuffers, left_out: u64) -> record.tables.domains.land.NavalCombatDetailsRow {
+    let sides = if left_out & (1u64 << BATTLE_SIDES) == 0 { [side_row(one.sides[0], found), side_row(one.sides[1], found)] } else { [empty_side(), empty_side()] }
+    let custom_sea: Option<Vec<u8>> = if one.custom_sea is .Some(span) { .Some(if left_out & (1u64 << BATTLE_CUSTOM_SEA) == 0 { sea_bytes(part(found.custom_sea, span)) } else { [] }) } else { .None }
     record.tables.domains.land.NavalCombatDetailsRow {
-        combat: one.combat, province: one.province, day: one.day, duration: one.duration, progress: one.progress, sides: [side_row(one.sides[0], found), side_row(one.sides[1], found)]
-        custom_sea: if one.custom_sea is .Some(span) { .Some(sea_bytes(part(found.custom_sea, span))) } else { .None }, custom_sea_error: if one.custom_sea_error.is_some() { 1 } else { 0 }
+        combat: one.combat, province: one.province, day: one.day, duration: one.duration, progress: one.progress, sides, custom_sea, custom_sea_error: if one.custom_sea_error.is_some() { 1 } else { 0 }
     }
 }
 /// Two bytes for each modifier of the region's own sea, the lower one first.
@@ -113,24 +150,17 @@ priv const DAMAGE: u64 = 34
 priv const AIR_HITS: u64 = 35
 priv const NAVAL_HITS: u64 = 36
 priv const SHIP_COLUMNS: u64 = 37
-/// Those that stand in the record.
-priv const LISTS: u64 = 1 << NAME | 1 << TYPE_NAME | 1 << SPRITE | 1 << SUNK_BY | 1 << CONTEXT | 1 << DAMAGE | 1 << AIR_HITS | 1 << NAVAL_HITS
+/// Texts and hits of a ship, which stand in the record.
+priv const TEXTS_AND_HITS: u64 = 1 << NAME | 1 << TYPE_NAME | 1 << SPRITE | 1 << SUNK_BY | 1 << DAMAGE | 1 << AIR_HITS | 1 << NAVAL_HITS
+priv const CONTEXT_BIT: u64 = 1 << CONTEXT
+/// All non-scalar columns when `context_gen` is 0 (walked without kept context pieces).
+priv const LISTS: u64 = TEXTS_AND_HITS | CONTEXT_BIT
 /// What a ship says besides its lists and texts: each column's number at its place, 0 for the others.
+/// `context_gen`: non-zero when `weapon_context` is tracked by its own kept piece (then `Record` holds only texts and hits); 0 when walked whole or when not a live ship.
 @derive(Copy, Eq)
-struct ShipNote { numbers: [i64; 37], last_target: [i64; 3], received_damage: [i64; 6] }
+struct ShipNote { numbers: [i64; 37], last_target: [i64; 3], received_damage: [i64; 6], context_gen: u64 }
 
-fn note_ship(one: engine.ship.NavalMemberDetailsRow, found: engine.ship.DetailBuffers, mut lists: collector.projection.Record) -> ShipNote {
-    for text in [one.name.view_of(), one.type_name.view_of(), one.sprite.view_of(), one.sunk_by.view_of()] { lists.text(text) }
-    lists.number(one.damage_entries[1])
-    for damage in part(found.damage, one.damage_entries) { lists.numbers([damage.source.to_i64(), damage.country.to_i64(), damage.damage]) }
-    for hits in one.air_hits { collector.naval.note_air_hits(part(found.air_hits, hits), mut lists) }
-    collector.naval.note_naval_hits(part(found.naval_hits, one.naval_hits), mut lists)
-    let fighting: view engine.ship.ContextRow = one.weapon_context
-    lists.numbers([fighting.task_force.to_i64(), fighting.country.to_i64(), fighting.commander.to_i64(), fighting.ship_class.to_i64(), fighting.subunit.to_i64(), fighting.weather_factor, fighting.fuel[0], fighting.fuel[1], fighting.night])
-    lists.numbers([fighting.formation_flags.to_i64(), fighting.detection_base, fighting.air_base.to_i64(), fighting.air_base_maximum.to_i64(), fighting.air_detection_base])
-    lists.numbers(fighting.weapon_bases)
-    lists.text(fighting.terrain_name)
-    collector.naval.note_modifiers(part(found.weapons.sources, fighting.sources), found.weapons.terms, mut lists)
+priv fn note_ship_scalars(one: engine.ship.NavalMemberDetailsRow, context_gen: u64) -> ShipNote {
     ShipNote {
         numbers: [
             one.member.ship.to_i64(), one.member.owner.to_i64(), one.member.state.to_i64(), one.member_source.to_i64(), one.group_index.to_i64(), one.member_index.to_i64(), one.convoy.to_i64(), one.subunit_index.to_i64(), one.formation_type.to_i64()
@@ -139,7 +169,29 @@ fn note_ship(one: engine.ship.NavalMemberDetailsRow, found: engine.ship.DetailBu
         ]
         last_target: [one.last_target.present.to_i64(), one.last_target.is_convoy.to_i64(), one.last_target.target_group_member_count.to_i64()]
         received_damage: one.received_damage
+        context_gen
     }
+}
+priv fn note_texts_and_hits(one: engine.ship.NavalMemberDetailsRow, damage: [engine.army.FexDamageEntryRow], air: [engine.ship.NavalCombatAirHitRow], naval: [engine.ship.NavalCombatHitRow], mut lists: collector.projection.Record) {
+    for text in [one.name.view_of(), one.type_name.view_of(), one.sprite.view_of(), one.sunk_by.view_of()] { lists.text(text) }
+    lists.number(one.damage_entries[1])
+    for entry in part(damage, one.damage_entries) { lists.numbers([entry.source.to_i64(), entry.country.to_i64(), entry.damage]) }
+    for hits in one.air_hits { collector.naval.note_air_hits(part(air, hits), mut lists) }
+    collector.naval.note_naval_hits(part(naval, one.naval_hits), mut lists)
+}
+fn note_ship(one: engine.ship.NavalMemberDetailsRow, found: engine.ship.DetailBuffers, mut lists: collector.projection.Record) -> ShipNote {
+    note_texts_and_hits(one, found.damage, found.air_hits, found.naval_hits, mut lists)
+    let fighting: view engine.ship.ContextRow = one.weapon_context
+    lists.numbers([fighting.task_force.to_i64(), fighting.country.to_i64(), fighting.commander.to_i64(), fighting.ship_class.to_i64(), fighting.subunit.to_i64(), fighting.weather_factor, fighting.fuel[0], fighting.fuel[1], fighting.night])
+    lists.numbers([fighting.formation_flags.to_i64(), fighting.detection_base, fighting.air_base.to_i64(), fighting.air_base_maximum.to_i64(), fighting.air_detection_base])
+    lists.numbers(fighting.weapon_bases)
+    lists.text(fighting.terrain_name)
+    collector.naval.note_modifiers(part(found.weapons.sources, fighting.sources), found.weapons.terms, mut lists)
+    note_ship_scalars(one, 0)
+}
+fn note_ship_kept(member: KeptMember, context_gen: u64, mut lists: collector.projection.Record) -> ShipNote {
+    note_texts_and_hits(member.row, member.damage, member.air_hits, member.naval_hits, mut lists)
+    note_ship_scalars(member.row, context_gen)
 }
 /// A bit for each column that says what it said. A ship that fights is another one in every hour, and mostly by one or two numbers.
 fn same_of_ship(before: ShipNote, now: ShipNote, is_same: bool) -> u64 {
@@ -147,12 +199,18 @@ fn same_of_ship(before: ShipNote, now: ShipNote, is_same: bool) -> u64 {
     for column in 0..SHIP_COLUMNS { if before.numbers[column] == now.numbers[column] { mask |= 1u64 << column } }
     if before.last_target != now.last_target { mask &= ~(1u64 << LAST_TARGET) }
     if before.received_damage != now.received_damage { mask &= ~(1u64 << RECEIVED_DAMAGE) }
-    if is_same { mask } else { mask & ~LISTS }
+    if before.context_gen == 0 && now.context_gen == 0 {
+        if is_same { mask } else { mask & ~LISTS }
+    } else {
+        if !is_same { mask &= ~TEXTS_AND_HITS }
+        if before.context_gen != now.context_gen { mask &= ~CONTEXT_BIT }
+        mask
+    }
 }
 /// `left_out` has a bit for each column that the row needn't say.
 fn ship_row(one: engine.ship.NavalMemberDetailsRow, found: engine.ship.DetailBuffers, left_out: u64) -> record.tables.domains.land.NavalCombatShipRow {
-    // All lists go together, for one record says them all.
-    let is_listed = left_out & LISTS == 0
+    let is_listed = left_out & TEXTS_AND_HITS == 0
+    let is_context = left_out & CONTEXT_BIT == 0
     let damage: Vec<record.tables.domains.land.NavalCombatDamage> = []
     if is_listed { for entry in part(found.damage, one.damage_entries) { damage.push(record.tables.domains.land.NavalCombatDamage { source: entry.source, country: entry.country, damage: entry.damage }) } }
     record.tables.domains.land.NavalCombatShipRow {
@@ -162,15 +220,39 @@ fn ship_row(one: engine.ship.NavalMemberDetailsRow, found: engine.ship.DetailBuf
         received_criticals: one.received_criticals, evacuation_state: one.evacuation_state, detection_state: one.detection_state, escape_progress: one.escape_progress, escape_speed_base: one.escape_speed_base
         last_target: record.tables.domains.land.NavalCombatLastTarget { present: one.last_target.present, is_convoy: one.last_target.is_convoy, target_group_member_count: one.last_target.target_group_member_count }
         received_damage: one.received_damage, live_ship: one.live_ship, live_convoy: one.live_convoy, strength: one.strength, organisation: one.organisation, base_organisation: one.base_organisation
-        maximum_hit_points: one.maximum_hit_points, formation_flags: one.formation_flags, weapon_context: if is_listed { context_row(one.weapon_context, found) } else { context_row(engine.ship.ContextRow {}, found) }, damage_entries: move damage
+        maximum_hit_points: one.maximum_hit_points, formation_flags: one.formation_flags, weapon_context: if is_context { context_row(one.weapon_context, found.weapons.sources, found.weapons.terms) } else { empty_context() }, damage_entries: move damage
         air_hits: if is_listed { air_rows(found.air_hits, one.air_hits) } else { [[], []] }, naval_hits: if is_listed { collector.naval.naval_hit_rows(part(found.naval_hits, one.naval_hits)) } else { [] }
     }
 }
+fn ship_row_kept(member: KeptMember, context: engine.ship.ContextRow, sources: [engine.ship.SourceRow], terms: [engine.ship.ModifierTerm], has_context: bool, left_out: u64) -> record.tables.domains.land.NavalCombatShipRow {
+    let one: view engine.ship.NavalMemberDetailsRow = member.row
+    let is_listed = left_out & TEXTS_AND_HITS == 0
+    let is_context = left_out & CONTEXT_BIT == 0
+    let damage: Vec<record.tables.domains.land.NavalCombatDamage> = []
+    if is_listed { for entry in part(member.damage, one.damage_entries) { damage.push(record.tables.domains.land.NavalCombatDamage { source: entry.source, country: entry.country, damage: entry.damage }) } }
+    let ctx = if is_context && has_context { context_row(context, sources, terms) } else { empty_context() }
+    record.tables.domains.land.NavalCombatShipRow {
+        combat: one.member.combat, side: one.member.side, battle_slot: one.member.battle_slot, ship: one.member.ship, owner: one.member.owner, state: one.member.state, member_source: one.member_source, group_index: one.group_index
+        member_index: one.member_index, convoy: one.convoy, subunit_index: one.subunit_index, formation_type: one.formation_type, build_cost_ic: one.build_cost_ic, cached_strength_ratio: one.cached_strength_ratio, pride: one.pride
+        is_convoy: one.is_convoy, name: text_if(is_listed, one.name), type_name: text_if(is_listed, one.type_name), sprite: text_if(is_listed, one.sprite), sunk_by: text_if(is_listed, one.sunk_by), variant: one.variant, arrival_hours: one.arrival_hours
+        received_criticals: one.received_criticals, evacuation_state: one.evacuation_state, detection_state: one.detection_state, escape_progress: one.escape_progress, escape_speed_base: one.escape_speed_base
+        last_target: record.tables.domains.land.NavalCombatLastTarget { present: one.last_target.present, is_convoy: one.last_target.is_convoy, target_group_member_count: one.last_target.target_group_member_count }
+        received_damage: one.received_damage, live_ship: one.live_ship, live_convoy: one.live_convoy, strength: one.strength, organisation: one.organisation, base_organisation: one.base_organisation
+        maximum_hit_points: one.maximum_hit_points, formation_flags: one.formation_flags, weapon_context: move ctx, damage_entries: move damage
+        air_hits: if is_listed { air_rows(member.air_hits, one.air_hits) } else { [[], []] }, naval_hits: if is_listed { collector.naval.naval_hit_rows(part(member.naval_hits, one.naval_hits)) } else { [] }
+    }
+}
 priv fn text_if(is_told: bool, text: [u8]) -> Vec<u8> { if is_told { text.to_vec() } else { [] } }
-priv fn context_row(one: engine.ship.ContextRow, found: engine.ship.DetailBuffers) -> record.tables.domains.land.NavalShipWeaponContext {
+priv fn empty_context() -> record.tables.domains.land.NavalShipWeaponContext {
+    record.tables.domains.land.NavalShipWeaponContext {
+        task_force: 0, country: 0, commander: 0, ship_class: 0, subunit: 0, weapon_bases: [0; 5], weather_factor: 0, fuel: [0; 2], night: 0
+        formation_flags: 0, detection_base: 0, air_base: 0, air_base_maximum: 0, air_detection_base: 0, terrain_name: [], sources: []
+    }
+}
+priv fn context_row(one: engine.ship.ContextRow, sources: [engine.ship.SourceRow], terms: [engine.ship.ModifierTerm]) -> record.tables.domains.land.NavalShipWeaponContext {
     record.tables.domains.land.NavalShipWeaponContext {
         task_force: one.task_force, country: one.country, commander: one.commander, ship_class: one.ship_class, subunit: one.subunit, weapon_bases: one.weapon_bases, weather_factor: one.weather_factor, fuel: one.fuel, night: one.night
         formation_flags: one.formation_flags, detection_base: one.detection_base, air_base: one.air_base, air_base_maximum: one.air_base_maximum, air_detection_base: one.air_detection_base, terrain_name: one.terrain_name.clone()
-        sources: collector.naval.modifier_rows(part(found.weapons.sources, one.sources), found.weapons.terms)
+        sources: collector.naval.modifier_rows(part(sources, one.sources), terms)
     }
 }

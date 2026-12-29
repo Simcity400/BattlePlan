@@ -36,15 +36,33 @@ pub struct Organisations {
     pub database: Result<content.military.industrial_organisations.Database, str>
     funds: Result<FundsRule, str>
 }
+priv const UNREAD: str = "the organisations' files were not read"
+@derive(Copy)
+priv enum Half { Traits, Database }
+priv enum HalfRead { Traits(Result<content.military.mio_traits.Catalog, content.Failure>), Database(Result<content.military.industrial_organisations.Database, content.Failure>) }
+priv fn Half.read(half: Half, layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> HalfRead needs { content.Reading } {
+    match half {
+        .Traits => .Traits(try layers.kept_after("organisations", "3", ["names"], { stack => try content.military.mio_traits.read(stack, names) }))
+        .Database => .Database(try content.military.industrial_organisations.read(layers, names))
+    }
+}
 pub fn Organisations.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, defines: content.defines_values.Defines) -> Organisations needs { content.Reading } {
-    let traits: Result<content.military.mio_traits.Catalog, str> = match move (try content.military.mio_traits.read(layers, names)) {
+    // Both go through the same files, each with a reader of its own. The traits are those that scripts ask for too.
+    let (traits_read, database_read): (Vec<Result<content.military.mio_traits.Catalog, content.Failure>>, Vec<Result<content.military.industrial_organisations.Database, content.Failure>>) = ([], [])
+    let both = std.tasks.par_map_dynamic([Half.Traits, .Database], 1) { half => half.read(layers, names) }
+    for one in move both {
+        match move one { .Traits(own) => traits_read.push(own), .Database(own) => database_read.push(own) }
+    }
+    let read = traits_read.pop() catch { std.NotFound {} => .Err(content.Failure.invalid(UNREAD)) }
+    let own = database_read.pop() catch { std.NotFound {} => .Err(content.Failure.invalid(UNREAD)) }
+    let traits: Result<content.military.mio_traits.Catalog, str> = match move read {
         .Ok(own) => {
             own.doubt(layers.name_doubts().catalogue(["common/military_industrial_organization"]))
             .Ok(own)
         }
         .Err(lost) => .Err(lost.why)
     }
-    let database: Result<content.military.industrial_organisations.Database, str> = match (try content.military.industrial_organisations.read(layers, names)) { .Ok(own) => .Ok(own), .Err(lost) => .Err(lost.why.clone()) }
+    let database: Result<content.military.industrial_organisations.Database, str> = match move own { .Ok(own) => .Ok(own), .Err(lost) => .Err(lost.why.clone()) }
     let funds: Result<FundsRule, str> = match (try FundsRule.read(defines)) { .Ok(own) => .Ok(own), .Err(lost) => .Err(lost.why.clone()) }
     Organisations { traits, database, funds }
 }

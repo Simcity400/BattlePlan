@@ -92,7 +92,7 @@ priv fn Forces.walk(mut forces: Forces, state: u64) needs { engine.memory.Game }
         forces.had_crews = forces.has_crews
     }
     let own = collector.memory.Withheld.nothing()
-    let looked = own.reading(SHIPS, { => try forces.afloat.look(state) })
+    let looked = own.reading(SHIPS, { => try forces.afloat.look(state, forces.has_crews) })
     forces.withheld.add(own)
     if looked is .Ok(moved) {
         forces.afloat.lay_out(moved, mut forces.counted)
@@ -170,7 +170,7 @@ priv fn Forces.tell_ships(mut forces: Forces, moment: collector.projection.Momen
         { before, now, is_same => same_of_ship(before, now, is_same) }
         { at, _note, left_out => ship_of(shelf[at.0].rows[at.1], shelf[at.0].naming, left_out) })
     forces.held_ships = move held
-    forces.afloat.told(move fleet, !forces.is_walked && forces.went.ships is .Rows(_))
+    forces.afloat.told(!forces.is_walked && forces.went.ships is .Rows(_))
     told
 }
 /// The columns of what `Afloat` only copies of a ship: strength, organisation, experience, category, sunk convoys and the two of its crew.
@@ -227,6 +227,7 @@ priv fn ship_of(row: engine.ship.ShipRow, texts: engine.ship.FleetShipNaming, le
     }
 }
 pub fn Forces.missed(mut forces: Forces, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> ForceTables {
+    forces.afloat.told(false)
     ForceTables {
         fleets: forces.held_fleets.missed(FLEETS, stretch.at(FLEETS, at.hour), at.is_forced, why)
         task_forces: forces.kept_task_forces.missed(TASK_FORCES, stretch.at(TASK_FORCES, at.hour), at.is_forced, why)

@@ -88,3 +88,23 @@ fn rows_of<R: record.rows.Row + std.Clone>(told: collector.projection.Told<R>) -
     }
 }
 fn why_of<R: record.rows.Row>(told: collector.projection.Told<R>) -> str { if told is .Unavailable(why) { why.clone() } else { "" } }
+/// The rows that a recording has of a table, by their keys. False when it says of itself that it has none.
+fn take_in<R: record.rows.Row + std.Eq + std.Clone>(told: collector.projection.Told<R>, mut table: Map<uint.U128, R>) -> bool {
+    match told {
+        .Whole(rows) => {
+            table.clear()
+            for row in rows { table.insert(record.rows.Row.key(row), row.clone()) }
+        }
+        .Changed { rows, gone, .. } => {
+            for key in gone { let _ = table.remove(key) }
+            for row in rows { table.insert(record.rows.Row.key(row), row.clone()) }
+        }
+        .Same { .. } => {}
+        _ => {
+            table.clear()
+            return false
+        }
+    }
+    true
+}
+fn has_all<R: record.rows.Row + std.Eq>(table: Map<uint.U128, R>, rows: Vec<R>) -> bool { table.len() == rows.len() && !rows.any({ row => if table.get_view(record.rows.Row.key(row)) is .Some(own) { own != row } else { true } }) }

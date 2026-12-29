@@ -58,26 +58,20 @@ fn App.do_campaign(mut a: App, role: settings.campaigns.Role, move effect: setti
 priv fn App.begin_opening(mut a: App, role: settings.campaigns.Role, token: settings.machine.Token, move opening: campaign.open.Opening, move follows: Option<campaign.open.Known>) needs { Drawing } {
     a.give_up_opening(.Some(role))
     a.own.opening.push_linear(Underway { role, token, reached: Vec.new_linear(), early: Vec.new_linear(), is_follow: follows.is_some() })
-    let (shown, others) = a.datasets(role)
+    let shown = a.datasets(role)
     let replacing: Option<app.agent.script.Replacement> = .None
     if follows.is_none() && std.mem.replace(mut a.books.replacing, .None) is .Some((from, scratch)) {
         replacing = .Some(app.agent.script.Replacement { from_: from, scratch, data: a.places.data.clone(), protection: a.protection() })
     }
-    Errands.send(.Campaign(Box.new(OpeningAsk { role, token, opening, follows, first: a.state.first_history(role), shown, others, has_map: a.has_map_to_show(), places: a.resolving_later(), shows_hidden: a.state.settings().value().show_hidden, replacing, level: .Some(sys.process.standing()) })))
+    let has_map = a.has_map_to_show()
+    let needs_compare = !shown.is_empty() || !has_map
+    Errands.send(.Campaign(Box.new(OpeningAsk { role, token, opening, follows, first: a.state.first_history(role), shown, has_map, needs_compare, places: a.resolving_later(), shows_hidden: a.state.settings().value().show_hidden, replacing, level: .Some(sys.process.standing()) })))
 }
-/// What the widgets of the shown page and the open windows rest on, and those of all other pages. While no page is on the screen all of its widgets count as others, before those of the other pages. No others while somebody waits
-/// for a map: their sweeps would take every thread from it, for seconds.
-priv fn App.datasets(mut a: App, role: settings.campaigns.Role) -> (Vec<facts.all.Dataset>, Vec<facts.all.Dataset>) {
-    let on_page = a.state.campaigns().shown_role() ?? role
-    let (shown, others) = a.said.wants.of_all(a.state.pages(), a.kinds, on_page, role)
-    let windows = a.window_datasets(role)
-    if !(a.state.page() is .Analytics) {
-        // First of all the page that is one click away, for they are made in this order.
-        for dataset in others { shown.push(dataset) }
-        others = std.mem.replace(mut shown, [])
-    }
-    for dataset in windows { if !shown.contains(dataset) { shown.push(dataset) } }
-    (shown, if a.waits_for_map() { [] } else { others })
+/// What the widgets of the page on the screen and the open windows rest on, and nothing else.
+priv fn App.datasets(mut a: App, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
+    let shown: Vec<facts.all.Dataset> = if a.state.page() is .Analytics { a.said.wants.of_shown(a.state.pages(), a.kinds, a.state.campaigns().shown_role() ?? role, role) } else { [] }
+    for dataset in a.window_datasets(role) { if !shown.contains(dataset) { shown.push(dataset) } }
+    shown
 }
 /// What the open windows ask this campaign.
 priv fn App.window_datasets(a: App, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
@@ -313,7 +307,6 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
         .Drew { ticket, result } => {
             match move result {
                 .Ok(drawn) => {
-                    a.clock.is_ahead = drawn.is_ahead()
                     a.page.drew(role, ticket, a.own.held[at].campaign, .Some(move drawn))
                 }
                 .Err(why) => {
@@ -325,7 +318,6 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
         .Searched { ticket, result } => {
             match move result {
                 .Ok(found) => {
-                    a.clock.is_ahead = found.0.is_ahead()
                     a.page.searched(role, ticket, a.own.held[at].campaign, .Some(move found))
                 }
                 .Err(why) => {
@@ -344,6 +336,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
         }
         .OtherFiles { than_recorded } => {
             // No part of a new mount may be combined with the last one's labels, even at the same hour.
+            a.own.held[at].asked_parts = []
             if !a.own.held[at].has_other_files {
                 a.own.held[at].let_files_go()
                 a.own.held[at].edition += 1
@@ -362,7 +355,12 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
                 if a.state.campaigns().shown_role() == .Some(role) { a.own.maps.load += 1 }
             }
         }
+        .ModChecked(check) => {
+            a.own.held[at].note_mod(check)
+            if a.state.campaigns().shown_role() == .Some(role) { a.own.maps.has_finding = true }
+        }
         .Compared(finding) => {
+            a.own.held[at].mod_checks.clear()
             a.own.held[at].finding = .Some(finding)
             if a.state.campaigns().shown_role() == .Some(role) { a.own.maps.has_finding = true }
         }
@@ -442,6 +440,8 @@ priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Conten
     let role = a.own.held[at].role
     let has_other_files = a.own.held[at].has_other_files
     let was_without = a.own.held[at].no_content is .Some(_)
+    let was_named = a.is_named(at)
+    let had_parts = if a.own.held[at].own.is_empty() { 0u64 } else { a.own.held[at].own[0].held().len() }
     if was_without { a.has_content_again(at) }
     a.own.held[at].has_other_files = false
     // What the definitions say was refused until now, and the files are the ones that were shown: nothing that stands is taken away for it.
@@ -460,10 +460,15 @@ priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Conten
     for left in move telling { left.close() }
     if !a.own.films.runs.is_empty() { a.films_take_content(at) }
     a.own.held[at].edition += 1
+    let has_more_parts = had_parts > 0 && a.own.held[at].own[0].held().len() > had_parts
     if (is_answer || has_other_files) && a.state.campaigns().shown_role() == .Some(role) { a.own.maps.waits_for_designs = false }
     // What was named while the files could not be told may say so.
-    if is_answer && a.own.held[at].is_named_in_part { if was_without || has_other_files { a.is_named_anew(at) } else { a.has_more_names(at) } }
-    let is_made_again = is_answer && a.own.held[at].is_made_in_part
+    if !was_named && a.is_named(at) {
+        if !is_vouched { a.is_named_anew(at) }
+    } else if (is_answer || has_more_parts) && a.own.held[at].is_named_in_part {
+        if was_without || has_other_files { a.is_named_anew(at) } else { a.has_more_names(at) }
+    }
+    let is_made_again = (is_answer || has_more_parts) && a.own.held[at].is_made_in_part
     if is_made_again {
         a.own.held[at].is_made_in_part = false
         for lacked in std.mem.replace(mut a.own.held[at].lacked_in_part, []) { a.own.held[at].campaign.renew_for(lacked) }
@@ -574,9 +579,37 @@ priv fn App.follow_lacking(mut a: App, at: u64) {
     let all = a.own.held[at].campaign.wanted()
     let is_named = a.is_named(at)
     let lacking: Vec<facts.all.Dataset> = if a.own.held[at].no_content is .Some(_) { [] } else if is_named { lacking_of(mut a.said.wants, a.own.held[at], all) } else { a.said.wants.lacking(all, { parts => !parts.is_empty() }) }
+    if is_named { a.own.held[at].ask_parts(lacking) }
     if a.own.held[at].campaign.lacks_just(lacking) { return }
     a.own.held[at].campaign.lacks_content(lacking)
     a.own.held[at].make_missing()
+}
+/// Asks for the parts of the game's files that these datasets still wait for, each once.
+priv fn Held.ask_parts(mut held: Held, lacking: [facts.all.Dataset]) {
+    if held.own.is_empty() || held.no_content is .Some(_) { return }
+    let parts: Vec<facts.kit.ContentPart> = [part for part in held.own[0].lacking(campaign.content.parts_to_begin_with(lacking)) if !held.asked_parts.contains(part)]
+    if parts.is_empty() { return }
+    held.asked_parts.append_copy(parts)
+    held.ask(.Lacked(campaign.content.Lacked { parts }))
+}
+/// Tells the keeper once that scripts are needed: for a map, also one behind a film or in a battle's window, which tells its raids and its cards by them, and for the names that the shown page writes with them (`ask_parts` leaves them out, for
+/// the figures don't wait for them). `shown`: what the page wants, where that is another.
+priv fn App.follow_scripts(mut a: App, at: u64, shown: [facts.all.Dataset]) {
+    if a.own.held[at].has_asked_scripts || a.own.held[at].reached.is_empty() { return }
+    let has_map = a.state.campaigns().shown_role() == .Some(a.own.held[at].role) && (a.own.maps.has_drawn || a.own.maps.is_for_films)
+    if !has_map && !campaign.content.parts_of(shown).contains(.Scripts) { return }
+    a.own.held[at].has_asked_scripts = true
+    a.own.held[at].ask(.NeedsScripts)
+}
+/// Tells the keeper once that installed-file comparison is needed: for any dashboard page, detail window, simulator, film, map tooltip/window or map diagnostics. Opening on the map alone never hashes game files.
+priv fn App.follow_compare(mut a: App, at: u64, shown: [facts.all.Dataset]) {
+    if a.own.held[at].has_asked_compare || a.own.held[at].reached.is_empty() { return }
+    let is_shown_campaign = a.state.campaigns().shown_role() == .Some(a.own.held[at].role)
+    let map_needs = is_shown_campaign && (a.own.maps.is_for_films || !a.own.maps.battles.is_empty() || a.own.maps.choices.is_noted || (!a.own.maps.live.is_empty() && a.own.maps.live[0].wants_compare()))
+    let page_needs = !shown.is_empty() || a.state.page() is .Analytics | .Simulator || !a.state.details().windows().is_empty() || !a.has_map_to_show()
+    if !map_needs && !page_needs && !a.own.held[at].compares_now { return }
+    a.own.held[at].has_asked_compare = true
+    a.own.held[at].ask(.NeedsCompare)
 }
 /// What only the game's files say of a recording: the game's own speeds, and builds, mods and DLC that the notices name.
 priv fn App.has_been_told(mut a: App, at: u64, role: settings.campaigns.Role, told: campaign.open.ToldByContent, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
@@ -639,6 +672,8 @@ fn App.follow_campaigns(mut a: App) needs { Drawing } {
         a.follow_line(at)
         a.follow_hidden(at)
         a.follow_wants(at)
+        a.follow_scripts(at, [])
+        a.follow_compare(at, [])
         a.look_at_file(at)
     }
 }
@@ -701,11 +736,13 @@ priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
     let key = draw.marks.Stamp.of((windows, ((a.state.pages().edition(), a.waits_for_map()), a.state.page() is .Analytics, (a.state.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }).number, a.state.pages().shown().text.clone()))).bits
     if a.own.held[at].wants_at == .Some(key) { return }
     a.own.held[at].wants_at = .Some(key)
-    // Without a window there are no pages one click away, and what is asked for once stays.
+    // Without a window what is asked for once stays.
     if a.is_windowed { let _ = a.own.held[at].campaign.hold_unshown(!a.said.is_short) }
-    let (shown, others) = a.datasets(a.own.held[at].role)
-    if a.own.held[at].campaign.wants_these(shown, others) { return }
-    a.own.held[at].campaign.want(shown, others)
+    let shown = a.datasets(a.own.held[at].role)
+    a.follow_scripts(at, shown)
+    a.follow_compare(at, shown)
+    if a.own.held[at].campaign.wants_these(shown, []) { return }
+    a.own.held[at].campaign.want(shown, [])
     throw_left(a.own.held[at].campaign.take_left())
     a.follow_lacking(at)
     a.own.held[at].is_settled = false
@@ -714,6 +751,7 @@ priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
 /// A widget of the page asks what no page was known to need, for instance behind a step into it. It counts until the pages are others.
 fn App.want_more(mut a: App, at: u64, datasets: [facts.all.Dataset]) {
     a.own.held[at].campaign.want_more(datasets)
+    a.follow_scripts(at, datasets)
     a.follow_lacking(at)
     a.own.held[at].is_settled = false
     a.own.held[at].make_missing()
@@ -793,6 +831,11 @@ fn App.has_looked(mut a: App, of: Of, news: campaign.open.News, mut queue: Vec<s
         _ => {}
     }
 }
+fn Held.note_mod(mut held: Held, move check: content.layers.ModCheck) {
+    held.mod_checks.retain({ old => old.id != check.id })
+    held.mod_checks.push(check)
+}
+
 /// The recorder wrote the file anew, as a question in this turn has found out.
 fn App.is_rewritten(mut a: App, at: u64) { a.own.held[at].is_superseded = true }
 
@@ -803,6 +846,7 @@ pub fn App.change_content(mut a: App) needs { Drawing } {
     let places = a.resolving_later()
     for at in 0..a.own.held.len() {
         a.own.held[at].finding = .None
+        a.own.held[at].mod_checks.clear()
         a.own.held[at].ask(.Anew(places.clone()))
     }
     a.own.maps.has_finding = false

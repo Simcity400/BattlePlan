@@ -191,7 +191,7 @@ fn ModeCard.label(card: ModeCard) -> str {
 
 /// The columns that the card reads, for whoever wants them ready before the pointer comes to rest (Rust: `tables_for`, `TABLES`). `CardRoom.make` reads them itself.
 /// Microseconds, and a list: not for the loop of a frame.
-pub fn Ask.reads(ask: Ask) -> Vec<record.derive.Reads> {
+pub fn Ask.reads(ask: Ask, whole: bool = true) -> Vec<record.derive.Reads> {
     let out: Vec<record.derive.Reads> = []
     // Every card names countries.
     join_reads(mut out, record.derive.names.READS)
@@ -207,7 +207,7 @@ pub fn Ask.reads(ask: Ask) -> Vec<record.derive.Reads> {
             add_modifiers(mut out)
             // Which templates of an enemy we know, for the setting that tells them.
             add_relations(mut out)
-            if own.is_gun { add_ways(mut out) }
+            if own.is_gun || whole && own.can_time_route() { add_ways(mut out) }
             if own.control is .Attrition { add_wear(mut out) }
             if own.control is .Action { add_wars(mut out) }
             if own.control is .Ability { .. } { out.push(record.derive.Reads { table: .CharacterOperatives, columns: "*" }) }
@@ -364,13 +364,29 @@ fn Ask.wants_scripts(ask: Ask) -> bool {
 fn Ask.finds_rows(ask: Ask) -> bool { !ask.wants_ways() && !ask.outlives_hour() }
 /// Whether the card is made out of its own rows alone. Only one that lacks something in them is made of whole tables.
 pub fn Ask.has_own_rows(ask: Ask) -> bool { ask.finds_rows() || ask is .Province { card, routes, wings, .. } && card is .SeaRegion | .StrategicAir && routes.is_empty() && wings.is_empty() }
-/// Whether the card asks where units can go.
+/// Whether the card always asks where units can go.
 fn Ask.wants_ways(ask: Ask) -> bool {
     match ask {
         .Land(own) => own.is_gun
         .Province { card, units, .. } => card is .Location { .. } && !units.is_empty()
         _ => false
     }
+}
+fn LandAsk.can_time_route(own: LandAsk) -> bool {
+    if own.coarse || !own.ours && own.hidden || own.members.is_empty() { return false }
+    match own.control {
+        .Normal | .InvalidOrders | .Supply | .LeaderEnroute => true
+        .Attrition => !own.ours
+        _ => false
+    }
+}
+/// The first division supplies the destination. A stationary counter can still be read from its own rows.
+fn Ask.searches(ask: Ask, frame: record.derive.Frame) -> bool {
+    if ask.wants_ways() { return true }
+    let .Land(own) = ask else { return false }
+    if !own.can_time_route() { return false }
+    let movement = try frame.find_by<record.tables.domains.land.DivisionMovementRow>(own.members[0])
+    movement is .Ok(.Some(row)) && row.path_total.to_i32() > 0 && row.target == 0
 }
 /// Whether the text is the same in every hour in which its rows are. Others tell the time, how long something takes, a guess that changes by month, or what the viewer sees:
 /// that is worked out from rows which the card does not read, so nobody knows here how long it stays.

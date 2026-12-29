@@ -6,7 +6,7 @@ test "each dataset of air and world describes itself once for each of its choice
     let said: Set<str> = Set.new()
     for dataset in every_air_world() {
         let own = air_world_descriptor(dataset)
-        assert !own.name.is_empty() && !own.title.is_empty() && !own.key.is_empty() && !own.missing.is_empty() && !own.columns.is_empty()
+        assert !own.name.is_empty() && !own.title.is_empty() && !own.key.is_empty() && !own.columns.is_empty()
         assert said.insert("${own.name}?${own.choices}")
     }
 }

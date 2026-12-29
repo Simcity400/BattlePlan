@@ -32,6 +32,7 @@ fn Heading.group(heading: Heading) -> str {
     category
 }
 /// How an item of a finding counts. `note`: what is said beside it, a place among the words of the line. `is_upkeep`: the daily cost from which a running focus takes its price.
+@derive(Copy, Eq)
 pub struct Counts { pub heading: u32, pub note: u32, pub is_upkeep: bool }
 
 priv const IDEA: u16 = 2
@@ -48,15 +49,18 @@ priv const ORGANISATION_RESEARCH: u32 = 2
 priv const ORGANISATION_PRODUCTION: u32 = 3
 priv const NO_CAUSE: str = "The cause of this spending was not recorded"
 
-/// The heading of an item, and what is said beside it. `price`: what a running focus costs a day.
-fn heading_of(item: FoundItem, texts: [Vec<u8>], price: Result<i64, str>) -> (Heading, Option<str>, bool) needs { facts.kit.Content } {
+/// Content-derived fields of a heading, shared by every item with the same cause, token and seat.
+struct HeadingClass { category: str, kind: Option<str>, withheld: Option<str>, note: Option<str>, is_upkeep: bool, has_part: bool, word: Option<str> }
+
+/// Content lookups for an item's heading, independent of payer, character, object and target.
+fn heading_class(item: FoundItem, texts: [Vec<u8>], price: Result<i64, str>) -> HeadingClass needs { facts.kit.Content } {
     let told = std.text.from_utf8_lossy(texts[item.token.to_u64()])
-    if item.state != 0 { return (Heading { category: OTHER, kind: .None, part: .None }, .Some(if item.state == 1 { NOT_AMONG } else { told }), false) }
+    if item.state != 0 { return HeadingClass { category: OTHER, kind: .None, withheld: .None, note: .Some(if item.state == 1 { NOT_AMONG } else { told }), is_upkeep: false, has_part: false, word: .None } }
     let category: str = if item.cause == DAILY_GAIN && item.kind == COST {
         if item.component == .Some(ORGANISATION_RESEARCH) || item.component == .Some(ORGANISATION_PRODUCTION) { "organisationUpkeep" } else { "dailyCosts" }
     } else if item.cause.to_u64() < CATEGORIES.len() { CATEGORIES[item.cause.to_u64()].0.clone() } else { "unknown-cause:${item.cause}" }
-    if item.cause == 0 { return (Heading { category, kind: .None, part: .None }, .Some(NO_CAUSE), false) }
-    if item.cause == ABILITY_UPKEEP { return (Heading { category, kind: .None, part: .None }, .None, false) }
+    if item.cause == 0 { return HeadingClass { category, kind: .None, withheld: .None, note: .Some(NO_CAUSE), is_upkeep: false, has_part: false, word: .None } }
+    if item.cause == ABILITY_UPKEEP { return HeadingClass { category, kind: .None, withheld: .None, note: .None, is_upkeep: false, has_part: false, word: .None } }
     let word: Option<str> = if item.worded == 1 { .Some(told) } else { .None }
     if refined(item.cause, word) is .Some(own) { category = own }
     let seat: Option<str> = if item.seat is .Some(place) { .Some(std.text.from_utf8_lossy(texts[place.to_u64()])) } else { .None }
@@ -69,7 +73,18 @@ fn heading_of(item: FoundItem, texts: [Vec<u8>], price: Result<i64, str>) -> (He
         if facts.kit.Content.spending_breakdown(token, item.cause >= DECISION) is .Err(why) { withheld = .Some(why.clone()) }
     }
     if is_upkeep && price is .Err(why) { withheld = .Some(why.clone()) }
-    (Heading { category: category.clone(), kind, part: .Some(part_of(item, category, word)), withheld }, note, is_upkeep)
+    HeadingClass { category, kind, withheld, note, is_upkeep, has_part: true, word }
+}
+
+/// Completes a heading from its cached content class and item-specific identifiers.
+fn heading_from(item: FoundItem, own: HeadingClass) -> (Heading, Option<str>, bool) {
+    let part: Option<(u64, u64)> = if own.has_part { .Some(part_of(item, own.category, own.word)) } else { .None }
+    (Heading { category: own.category.clone(), kind: own.kind.clone(), part, withheld: own.withheld.clone() }, own.note.clone(), own.is_upkeep)
+}
+
+/// The heading of an item, and what is said beside it. `price`: what a running focus costs a day.
+fn heading_of(item: FoundItem, texts: [Vec<u8>], price: Result<i64, str>) -> (Heading, Option<str>, bool) needs { facts.kit.Content } {
+    heading_from(item, heading_class(item, texts, price))
 }
 
 /// Laws stand apart from other ideas, and an idea under its own category.

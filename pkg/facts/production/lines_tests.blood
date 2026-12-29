@@ -27,27 +27,27 @@ test "a place that is only kept free is nobody's, unless several tags claim it" 
     made.push(facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 1), [number(9)]), (facts.kit.key(0, 2), [number(0)]), (facts.kit.key(0, 3), [number(0)])]))
     made.push(facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [number(300)])]))
     provide { facts.kit.Plain(.Ok(12)) } {
-        let answer = lines(facts.kit.standing(50, lines_reads(), move made), at(50), LineTotals.nothing())
+        let tables = facts.kit.standing(50, lines_reads(), move made)
+        let answer = lines(tables, at(50), LineTotals.nothing(), .All)
         assert answer.keys == [facts.kit.RowKey { high: 5, low: 41 }, facts.kit.RowKey { high: 301, low: 43 }]
         assert answer.population.unplaced == 1
+        let one = lines(tables, at(50), LineTotals.nothing(), facts.kit.Which.countries([5]))
+        assert one.keys == [facts.kit.RowKey { high: 5, low: 41 }] && one.population.unplaced == 1
     }
 }
 
-test "what a line made before is added, and an hour that could not be told makes it a lower bound" {
+test "a line carries its recorded output across a gap" {
     let before = LineTotals.nothing()
     let seam = facts.kit.Seam { last: 60, first: 60, handed: 60 }
     let over = facts.kit.Handover { at: at(60), counted_from: 61, whole: true, joined: true, seam: .Some(seam) }
     let tables = facts.kit.Tables { hour: 60, held: [output(41, 30), facts.kit.made_table([facts.kit.CAMPAIGN_START], .Complete, [])] }
     provide { facts.kit.Plain(.Ok(12)) } {
         let handed = before.handed_on(tables, over)
-        assert !handed.missed && produced(handed.made.get_cloned(41), .None, .None) is .Known(units) && units == 30
-        assert produced(handed.made.get_cloned(41), handed.made.get_cloned(41), .None) is .Known(twice) && twice == 60
+        assert produced(handed.made.get_cloned(41), .None) is .Known(units) && units == 30
+        assert produced(handed.made.get_cloned(41), handed.made.get_cloned(41)) is .Known(twice) && twice == 60
         // An hour was missed between the runs.
         let lost = before.handed_on(tables, facts.kit.Handover { seam: .Some(facts.kit.Seam { last: 60, first: 62, handed: 60 }), ..over })
-        assert lost.missed && produced(lost.made.get_cloned(41), .None, lost.uncounted.reason()) is .Incomplete { units, remark, .. } && units == 30 && remark == .AtLeast
-        // What one run lost, the next one does not find again.
-        assert lost.handed_on(tables, over).missed
-        assert before.handed_on(tables, facts.kit.Handover { seam: .None, ..over }).missed
+        assert produced(lost.made.get_cloned(41), .None) is .Known(30)
     }
 }
 
@@ -59,10 +59,7 @@ test "a count is taken over from its own table, whatever else is missing in that
     provide { facts.kit.Plain(.Ok(12)) } {
         assert lines_refused(placeless) is .Some(_)
         let handed = LineTotals.nothing().handed_on(placeless, over)
-        assert !handed.missed && produced(handed.made.get_cloned(41), .None, .None) is .Known(units) && units == 30
-        // The count of an earlier hour is a lower bound, and says for which hours.
-        let earlier = LineTotals.nothing().handed_on(placeless, facts.kit.Handover { at: at(57), whole: false, joined: false, ..over })
-        assert earlier.missed && earlier.uncounted.reason() is .Some(why) && why.starts_with("3 hours")
+        assert produced(handed.made.get_cloned(41), .None) is .Known(units) && units == 30
     }
 }
 

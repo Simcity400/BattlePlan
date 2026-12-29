@@ -80,7 +80,7 @@ priv fn sea_speeds_of(defines: content.defines_values.Defines) -> [i64; 2] fails
 
 /// Something that is read beside the rest.
 @derive(Copy)
-priv enum Piece { Catalog, Groups, Sites, Operations, Phases, Nationality }
+priv enum Piece { Catalog, Groups, Sites, Operations, Phases, Nationality, TagAliases }
 priv enum PieceRead {
     Catalog(content.raids.Catalog)
     Groups(content.names.equipment.groups.Groups)
@@ -88,6 +88,7 @@ priv enum PieceRead {
     Operations(content.military.intelligence.Intelligence)
     Phases(content.military.intelligence.OperationPhases)
     Nationality(i64)
+    TagAliases(Vec<str>)
 }
 
 /// Reads the files of raids, of operations and their phases, and the numbers of the rules. What the basis and `UnitRules` have already (buildings,
@@ -105,7 +106,8 @@ pub fn Raids.read(basis: map.world.Basis, mut notes: Vec<str>) -> Raids needs { 
         sites: [], refused_sites: refused_sites_of(buildings)
     }
     let nationality: Result<i64, str> = .Err("")
-    let pieces = std.tasks.par_map_dynamic([Piece.Sites, .Catalog, .Operations, .Phases, .Groups, .Nationality], 1) { piece => try read_piece(basis, buildings, piece) }
+    let requested = [Piece.Sites, .Catalog, .Operations, .Phases, .Groups, .Nationality, .TagAliases]
+    let pieces = std.tasks.par_map_dynamic(requested, 1) { piece => try read_piece(basis, buildings, piece) }
     let place: u64 = 0
     for read in move pieces {
         let own_place = place
@@ -117,13 +119,14 @@ pub fn Raids.read(basis: map.world.Basis, mut notes: Vec<str>) -> Raids needs { 
             .Ok(.Operations(own)) => { out.operations = .Ok(own) }
             .Ok(.Phases(own)) => { out.phases = .Ok(own) }
             .Ok(.Nationality(own)) => { nationality = .Ok(own) }
-            .Err(failure) => match own_place {
-                0 => { out.refused_sites = .Some("the places of buildings cannot be read: ${failure.why}") }
-                1 => fail failure
-                2 => { out.operations = .Err(failure.why.clone()) }
-                3 => { out.phases = .Err(failure.why.clone()) }
-                4 => { out.groups = .Err(failure.why.clone()) }
-                _ => { nationality = .Err(failure.why.clone()) }
+            .Ok(.TagAliases(unknown)) => for why in unknown { notes.push("Raids: tag aliases: $why.") }
+            .Err(failure) => match requested[own_place] {
+                .Sites => { out.refused_sites = .Some("the places of buildings cannot be read: ${failure.why}") }
+                .Catalog | .TagAliases => fail failure
+                .Operations => { out.operations = .Err(failure.why.clone()) }
+                .Phases => { out.phases = .Err(failure.why.clone()) }
+                .Groups => { out.groups = .Err(failure.why.clone()) }
+                .Nationality => { nationality = .Err(failure.why.clone()) }
             }
         }
     }
@@ -134,6 +137,8 @@ priv fn read_piece(basis: map.world.Basis, buildings: content.names.buildings.Bu
     let layers = basis.layers()
     match piece {
         .Catalog => .Catalog(content.raids.read(layers, basis.names.names, basis.names.equipment, buildings)?)
+        // A withheld catalogue still needs to report the aliases its triggers could not read.
+        .TagAliases => .TagAliases(content.names.tag_aliases.read(layers, basis.names.names)?.unknown)
         .Groups => .Groups(content.names.equipment.groups.Groups.load(layers)?)
         .Sites => .Sites(sites_of(content.map.positions.read_buildings(layers)?, basis, buildings))
         .Operations => .Operations(content.military.intelligence.read(layers, basis.names.names)?)

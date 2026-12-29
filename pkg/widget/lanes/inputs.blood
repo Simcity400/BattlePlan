@@ -38,7 +38,7 @@ impl widget.core.Rows for Rows {
     fn name(rows: Rows, at: u64) -> str { known_name(rows.given.now.lanes[at].name) }
     fn track(rows: Rows) -> widget.core.Track { track_of(rows.laid) }
 }
-priv fn known_name(name: value.Value<value.Text>) -> str { match name { .Known(text) => "${text.text()}", .Part { value: text, .. } => "${text.text()}", .Absent { .. } => "" } }
+priv fn known_name(name: value.Value<value.Text>) -> str { match name { .Known(text) => "${text.text()}", .Absent { .. } => "" } }
 priv fn row_of_key(own: Lanes, l: Layout, key: draw.marks.Key) -> Option<u64> {
     let .Some(target) = target_at(own, l, key) else { return .None }
     if target.lane() is .Some(lane) { return own.position(lane) }
@@ -160,7 +160,6 @@ priv fn card_of(own: Lanes, l: Layout, target: Target, cx: widget.core.Cx) -> Op
     let placed = l.visible.find_index({ p => p.at == i })
     let rows: Vec<widget.core.TipRow> = []
     if lane.name is .Absent { gap: .Pending, .. } { rows.push(widget.core.TipRow { label: "Name", tip: .Pending }) }
-    if lane.name is .Part { .. } { rows.push(widget.core.TipRow { label: "Name", tip: .NotRecorded }) }
     if target is .Run(_, start) {
         let .Some(r) = run_from(lane, start) else { return .None }
         if lane.runs[r].start != start { return .None }

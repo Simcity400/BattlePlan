@@ -37,10 +37,13 @@ priv fn App.do_turn(mut a: App, asked: app.agent.Turn, around: Around, still: Ma
     let done = a.nothing_seen()
     for act in asked.acts {
         if act is .Measure { name, given } && is_turn_measure(name) {
-            if name == "drag" {
+            if name == "storm" {
+                let measured = try a.measure_storm(given, asked, around, still, mut done)
+                if measured is .Err(why) { done.refused = .Some(why.clone()) }
+            } else if name == "drag" {
                 a.measure_drag(given, asked, around, still, mut done)
             } else {
-                a.measure_until_pictured(given, asked, around, still, mut done)
+                a.measure_until_pictured(name == "surfaced", given, asked, around, still, mut done)
             }
             if done.refused is .Some(_) { break }
             continue
@@ -102,11 +105,12 @@ priv fn App.turn_marked(mut a: App, move part: Turn, inbox: Inbox, still: MapSti
     inbox.marks.end(begun, { => a.turn_told(shown) })
     a.tell_visit(inbox.marks, begun, shown)
     a.tell_hand_over(inbox.marks)
+    a.tell_gpu_times(inbox.marks, false)
     a.tell_parts(inbox.marks)
     if shown.drew is .Sent { a.note_picture() }
 }
 priv fn measures(acts: [app.agent.Act]) -> bool { acts.any({ act => act is .Measure { .. } }) }
-fn is_turn_measure(name: str) -> bool { name == "until-pictured" || name == "drag" }
+fn is_turn_measure(name: str) -> bool { name == "until-pictured" || name == "surfaced" || name == "drag" || name == "storm" }
 priv fn App.nothing_seen(a: App) -> app.agent.Seen { app.agent.Seen { size: a.seen_size(), pixels_per_point: a.dress.scale, page: [0.0, 0.0, 0.0, 0.0] } }
 /// Whether a campaign is on its way, or something that pages of an open one want of it is still being made.
 priv fn App.is_updating(a: App) -> bool {
@@ -115,8 +119,6 @@ priv fn App.is_updating(a: App) -> bool {
 }
 priv fn App.seen_size(a: App) -> agent.sessions.Size { agent.sessions.Size { width: a.shell.shape.size.width, height: a.shell.shape.size.height } }
 
-/// Which jobs of the map a script holds back: nobody here can tell them apart yet.
-priv fn not_held() -> agent.Failure { agent.Failure.unavailable("map.hold", "This build of BattlePlan can\u{2019}t hold back the map\u{2019}s jobs.") }
 /// Performs one act. The caller stops the turn on the first refusal.
 priv fn App.do_act(mut a: App, act: app.agent.Act, around: Around, still: MapStill, mut seen: app.agent.Seen) needs { Drawing } fails { agent.Failure } {
     match act {
@@ -147,7 +149,7 @@ priv fn App.do_act(mut a: App, act: app.agent.Act, around: Around, still: MapSti
         }
         .HoldPreviews => a.hold_previews()
         .HoldMap { work, on } => around.inbox.holds.with({ own => own.hold(work, on) })
-        .SlowMapReads { .. } => fail not_held()
+        .SlowMapReads { ms } => around.inbox.read_delay_ms.store(ms, std.sync.Ordering.Release)
         .ReplaceOnOpen { path, scratch } => {
             if !a.places.is_own_data { fail agent.Failure.refused("path.protected", app.agent.script.NEEDS_DATA) }
             a.books.replacing = .Some((path.clone(), scratch.clone()))
@@ -374,7 +376,7 @@ priv fn App.is_map_pending(a: App, wanted_hour: i32) -> bool {
     let is_refused = a.state.map().is_failed() || (!a.own.maps.live.is_empty() && a.own.maps.live[0].clock_refused() is .Some(_))
     if is_refused { return false }
     let .Some(stands) = a.own.maps.stands() else { return true }
-    if stands.is_loading || !stands.is_whole { return true }
+    if stands.is_loading || !stands.is_whole || a.shows_map_loading() { return true }
     match stands.shown {
         .None => true
         .Some(ms) => ms.is_stale || a.own.maps.is_behind || ms.hour != wanted_hour
@@ -486,7 +488,7 @@ priv fn App.drag_census(a: App, hour: i32) -> Vec<DragWidgetRead> {
     reads
 }
 /// Waits for the last submitted frame on the GPU card, matching Rust `measure.rs:presented`.
-priv fn App.wait_presented(mut a: App) needs { Drawing } fails { agent.Failure } {
+fn App.wait_presented(mut a: App) needs { Drawing } fails { agent.Failure } {
     if !a.own.screen.is_empty() {
         let sent = std.mem.replace(mut a.own.screen[0].last_sent, .None)
         if sent is .Some(own) {
@@ -615,7 +617,19 @@ priv fn App.measure_drag(mut a: App, given: std.json.Value, asked: app.agent.Tur
     let held = a.holds()
     a.clock.measures.record(key, drag_entry(a.measure_page_name(), all_exact, all_frames, move runs, sample, peak, held, a.own.held.len()))
 }
-priv fn App.measure_until_pictured(mut a: App, given: std.json.Value, asked: app.agent.Turn, around: Around, still: MapStill, mut done: app.agent.Seen) needs { Drawing } {
+/// A map or a window may start loading more pictures behind its first clear turn.
+priv fn App.surface_look(a: App, still: MapStill) -> PicturedLook needs { Drawing } {
+    let pending = a.own.windows.waiting_for(false).len()
+    let failed = a.failed_open()
+    let seen = a.map_seen(still, false)
+    if seen.is_open && !a.is_map_unseen() {
+        if failed is .None { failed = seen.refused.clone() }
+        pending += seen.loading.len()
+        if pending == 0 && !seen.is_report_ready { pending = 1 }
+    }
+    PicturedLook { page: a.measure_page_name(), failed, visible: .Some(1), pending: .Some(pending) }
+}
+priv fn App.measure_until_pictured(mut a: App, surfaces: bool, given: std.json.Value, asked: app.agent.Turn, around: Around, still: MapStill, mut done: app.agent.Seen) needs { Drawing } {
     let is_first = true
     let active = if move std.mem.replace(mut a.clock.measures.active, .None) is .Some(own) {
         is_first = false
@@ -646,8 +660,8 @@ priv fn App.measure_until_pictured(mut a: App, given: std.json.Value, asked: app
         let _ = a.turn(move part, still)
         around.closing.follow(mut a)
         a.after(around.inbox, still)
-        let look = a.pictured_look()
-        if look.failed is .None && look.visible is .Some(count) && count > 0 && look.pending == .Some(0) {
+        let look = if surfaces { a.surface_look(still) } else { a.pictured_look() }
+        if surfaces || look.failed is .None && look.visible is .Some(count) && count > 0 && look.pending == .Some(0) {
             if (try a.wait_presented()) is .Err(why) {
                 done.refused = .Some(why.clone())
                 return
@@ -656,7 +670,7 @@ priv fn App.measure_until_pictured(mut a: App, given: std.json.Value, asked: app
         let now = std.sys.Clock.now()
         let sample = sys.process.memory()
         a.clock.measures.observe(sample)
-        match active.advance(now, sample, look, a.leaves_round(still)) {
+        match active.advance(now, sample, look, a.leaves_round(still), surfaces) {
             .Yield => {
                 a.clock.measures.active = .Some(active)
                 done.is_settling = true
@@ -665,7 +679,8 @@ priv fn App.measure_until_pictured(mut a: App, given: std.json.Value, asked: app
             .Continue => { let _ = around.inbox.wait(.Some(0.016)) }
             .Done | .TimedOut | .Failed => {
                 let held = a.holds()
-                a.clock.measures.record(active.name, pictured_entry(active, now, sample, held, a.own.held.len()))
+                let entry = if surfaces { surfaced_entry(active, sample, held, a.own.held.len()) } else { pictured_entry(active, now, sample, held, a.own.held.len()) }
+                a.clock.measures.record(active.name, entry)
                 return
             }
         }

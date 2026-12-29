@@ -48,19 +48,21 @@ pub fn BaseWitness.find_hosts(mut witnesses: Vec<BaseWitness>, owner_of: u64 -> 
 }
 
 /// The table `AirReferenceWitnesses`. It is made anew every hour from what the air unit has read, so it has no `read`, and nobody vouches for it.
-pub struct References { priv held: collector.projection.Rows<record.tables.domains.air.AirReferenceWitnessRow> }
-pub fn References.new() -> References { References { held: collector.projection.Rows.new() } }
+///
+/// `order` has the places of the bases by their numbers, as they stood in the last hour: they mostly stand so still.
+pub struct References { priv held: collector.projection.Rows<record.tables.domains.air.AirReferenceWitnessRow>, priv order: Vec<u32> }
+pub fn References.new() -> References { References { held: collector.projection.Rows.new(), order: [] } }
 pub fn References.forget(mut references: References) { references.held.forget() }
 /// `outcome` is how the reading of the witnesses ended. `bases` are the rows of `AirBases` of the same hour, if all were read: a base that stands there just as its witness says
 /// is told by its handle alone. Witnesses without a base are left out.
 pub fn References.tell(mut references: References, at: collector.projection.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, witnesses: [BaseWitness], bases: Option<[engine.air.AirBaseRow]>) -> collector.projection.Told<record.tables.domains.air.AirReferenceWitnessRow> {
     let nothing: Vec<engine.air.AirBaseRow> = []
     let listed: [engine.air.AirBaseRow] = if bases is .Some(all) { all } else { nothing.view_of() }
-    let order = by_id(listed)
+    if !is_order_of(references.order, listed) { references.order = by_id(listed) }
     let rows: Vec<record.tables.domains.air.AirReferenceWitnessRow> = Vec.with_capacity(witnesses.len())
     for witness in witnesses {
         let .Some(base) = witness.base else { continue }
-        let is_listed = if row_of(listed, order, witness.handle) is .Some(row) { says_the_same(row, base) } else { false }
+        let is_listed = if row_of(listed, references.order, witness.handle) is .Some(row) { says_the_same(row, base) } else { false }
         rows.push(record.tables.domains.air.AirReferenceWitnessRow {
             handle: witness.handle
             base_kind: if is_listed { .None } else { .Some(base.kind) }
@@ -81,6 +83,12 @@ pub fn References.tell(mut references: References, at: collector.projection.At, 
 /// A base that names no province stands where the game's first list says, which may be another one in the row.
 priv fn says_the_same(row: engine.air.AirBaseRow, base: engine.raids.BaseReference) -> bool {
     row.kind == base.kind && row.state == base.state && row.host == base.host && (base.state.is_none() || row.province == base.province)
+}
+/// `order` names each place once, or is empty for bases that stand in the order of their numbers themselves.
+priv fn is_order_of(order: [u32], bases: [engine.air.AirBaseRow]) -> bool {
+    if order.is_empty() || order.len() != bases.len() { return false }
+    for i in 1..order.len() { if bases[order[i - 1].to_u64()].id >= bases[order[i].to_u64()].id { return false } }
+    true
 }
 /// The places of the bases by their numbers, or nothing when they stand in that order themselves.
 priv fn by_id(bases: [engine.air.AirBaseRow]) -> Vec<u32> {
@@ -134,6 +142,14 @@ fn Part.covers<R: record.rows.Row>(mut part: Part, selection: collector.workers.
     let before = std.mem.replace(mut part.owners, selection.owners().to_vec())
     if selection.is_whole { return .None }
     let covers = covers_of<R>(selection.read_owners())
+    for owner in before { if !selection.is_there(owner) { covers.push(collector.projection.Range.from_owner<R>(owner)) } }
+    .Some(covers)
+}
+/// The same when it is known of all but these of those who were read that their rows are as they were.
+fn Part.covers_some<R: record.rows.Row>(mut part: Part, selection: collector.workers.owners.Selection, others: [u32]) -> Option<Vec<collector.projection.Range>> {
+    let before = std.mem.replace(mut part.owners, selection.owners().to_vec())
+    if selection.is_whole { return .None }
+    let covers = covers_of<R>(others)
     for owner in before { if !selection.is_there(owner) { covers.push(collector.projection.Range.from_owner<R>(owner)) } }
     .Some(covers)
 }

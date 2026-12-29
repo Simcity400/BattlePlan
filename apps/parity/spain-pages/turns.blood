@@ -191,7 +191,7 @@ fn work_with(mut page: dash.page.Page, mut own: campaign.open.Campaign, mut know
     let line = own.lines[beside.given.line].clone()
     let cpu = beside.meter.thread_ns()
     let lines: Option<campaign.open.LinesJob> = if with_lanes { page.lines_job(ROLE, own, tally.ticket + 1) } else { .None }
-    let search: Option<(campaign.open.SearchJob, campaign.open.Searcher)> = if with_lanes { page.search_job(ROLE, own, tally.ticket + 2, true) } else { .None }
+    let search: Option<(campaign.open.SearchJob, campaign.open.Searcher)> = if with_lanes { page.search_job(ROLE, own, tally.ticket + 2) } else { .None }
     let texts = beside.drawing.due()
     let took = (beside.meter.thread_ns() - cpu) / 1000
     if took >= TOO_LONG { tally.late += 1; say("TURN|${tally.name}|what is sent|${told(took)}||")? }

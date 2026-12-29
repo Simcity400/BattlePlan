@@ -372,12 +372,11 @@ pub fn reading_value(reading: facts.kit.Reading, reasons: [str], scale: value.nu
         .Absent => value.not_applicable(value.Reason.of(unreasoned(absent)))
         .Missing(why) => value.not_recorded(value.Reason.of(reason_at(reasons, why)))
         .Value(units) => if (try scale.fixed(units)) is .Ok(x) { .Known(x) } else { value.not_recorded(value.Reason.of(NOT_IN_SCALE)) }
-        .AtLeast { units, why } => if (try scale.fixed(units)) is .Ok(x) { .Part { value: x, reason: value.Reason.of(reason_at(reasons, why)), bound: .AtLeast } } else { value.not_recorded(value.Reason.of(NOT_IN_SCALE)) }
     }
 }
 priv const NOT_IN_SCALE: str = "The stored value does not fit the chart's number at this scale."
 /// The name of what no country can be given.
 pub fn unattributed_name() -> value.Value<value.Text> {
     let why = value.Reason.of("More than one country held these slots at these hours, so the recording cannot say which of them produced these values; they are drawn together here and in no country's line.")
-    if (try value.Text.of("Not attributed to a country")) is .Ok(name) { .Part { value: name, reason: why, bound: .Partial } } else { value.not_recorded(why) }
+    if (try value.Text.of("Not attributed to a country")) is .Ok(name) { .Known(name) } else { value.not_recorded(why) }
 }

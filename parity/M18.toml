@@ -29,6 +29,19 @@ not_found = """
 The name of losses to anti-air guns: no hour that was asked has one. The pass over the list of air losses 30 days too early: the eight cards
 that tell of losses in the air say the same with it; a unit test in cards_tests.blood asks `visiting_pass` for the right hour."""
 
+[[allowed]]
+case = "counters"
+line = "destination of the first division in a port"
+lines = 3
+shown = "cards-units/ports at hour 60772323: 0 hours, 35 days 10 hours, 0 hours. All other lines are identical."
+reason = """
+The reference reader refuses ModifierDefinitions at this hour and omits the destination line. The game (141962000) uses
+the first member's ordinary path when the counter is detailed, the path has a destination and there is no other target.
+140c53fa0 and 140c540c0 use a fresh search on a cache miss. 140c53cb0 returns zero on a leg without speed and 14049c240
+formats that value too. The recording lacks the game's hover cache, so the fresh result is marked as an estimate."""
+approved = true
+agreed = "Lead, 29-sweep-faults-4.md item 3, game code as above. Windows comparison in sweep-faults-4.md."
+
 [[cost]]
 step = "cards"
 what = "the 3,929 cards of uk8 60818674, both programs in turn on Windows, processor time of a run with all of them less one with a single card, all cards of ours in one room"

@@ -109,7 +109,6 @@ priv fn tell_page(own: campaign.open.Campaign, line: u64, hour: i32, dataset: fa
 priv fn tell_value(mut bytes: Vec<u8>, told: value.Value<value.Text>) {
     match told {
         .Known(text) => bytes.append_copy(std.bytes.of_str("=${text.text()};"))
-        .Part { value: text, reason, .. } => bytes.append_copy(std.bytes.of_str("~${text.text()} ${reason.text()};"))
         .Absent { reason, .. } => bytes.append_copy(std.bytes.of_str("-${reason.text()};"))
     }
 }

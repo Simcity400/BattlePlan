@@ -25,6 +25,12 @@ priv const ALL_ALIKE: u8 = 1
 priv const ALL_EVEN: u8 = 2
 priv const ALL_ONE: u8 = 4
 
+/// Recordings store the extrema of the two old groups separately. Write a single range in
+/// the first group, and fold both ranges together when opening older recordings.
+priv const FIRST_RANGE: u8 = 64
+priv const SECOND_RANGE: u8 = 2
+priv fn file_flags(flags: u8) -> u8 { if flags & value.series.VALUE != 0 { flags | FIRST_RANGE } else { flags } }
+
 /// The whole steps of what was drawn, for the recording.
 /// `until`: the hour behind the last one, which may lie within a step (`Points.keeps_rest`).
 pub struct WholeSteps { blocks: Vec<Block>, reasons: Vec<str>, until: i64 }
@@ -145,7 +151,7 @@ priv fn Block.put_line(block: Block, line: u64, mut told: Vec<u32>, mut out: std
         let (sum, why) = read[step]
         if sum.flags != read[0].0.flags || why != read[0].1 { alike = false }
         if !sum.has_value() { continue }
-        if sum.is_partial() || sum.first != sum.last || sum.first != sum.min || sum.first != sum.max { even = false }
+        if sum.first != sum.last || sum.first != sum.min || sum.first != sum.max { even = false }
         if held is .Some(units) { if units != sum.first { one = false } } else { held = .Some(sum.first) }
     }
     if !even { one = false }
@@ -156,7 +162,7 @@ priv fn Block.put_line(block: Block, line: u64, mut told: Vec<u32>, mut out: std
         let next = step + 1
         while next < read.len() && read[next].0.flags == read[step].0.flags && read[next].1 == read[step].1 { next += 1 }
         if !alike { record.codec.push_varint_u64(mut out, next - step) }
-        out.push_byte(read[step].0.flags)
+        out.push_byte(file_flags(read[step].0.flags))
         record.codec.push_varint_u64(mut out, if read[step].1 == NO_REASON { 0 } else { told_at(mut told, read[step].1) + 1 })
         step = next
     }
@@ -169,14 +175,8 @@ priv fn Block.put_line(block: Block, line: u64, mut told: Vec<u32>, mut out: std
         if even { continue }
         put_apart(mut out, sum.last, sum.first)
         // How far the lowest and the highest lie outside of the first and the last: mostly they don't.
-        if sum.is_exact() {
-            put_apart(mut out, std.num.min(sum.first, sum.last), sum.min)
-            put_apart(mut out, sum.max, std.num.max(sum.first, sum.last))
-        }
-        if sum.is_partial() {
-            put_apart(mut out, sum.partial_min, sum.first)
-            put_apart(mut out, sum.partial_max, sum.partial_min)
-        }
+        put_apart(mut out, std.num.min(sum.first, sum.last), sum.min)
+        put_apart(mut out, sum.max, std.num.max(sum.first, sum.last))
     }
 }
 priv fn put_apart(mut out: std.bytes.Bytes, number: i64, from: i64) { record.codec.push_zigzag(mut out, number.wrapping_sub(from)) }
@@ -232,7 +232,7 @@ priv fn StepBlock.read(bytes: [u8], base: u64) -> StepBlock fails { record.file.
     StepBlock { shift, from: from.to_i64(), until, first, steps, reasons, lights, keys, ends, bytes: c.raw(end)?.to_vec() }
 }
 /// The steps of a line, and the number of the first reason in each.
-priv fn StepBlock.unpack(block: StepBlock, line: u64, mut sums: Vec<Sum>, mut whys: Vec<u32>) fails { record.file.Refused } {
+fn StepBlock.unpack(block: StepBlock, line: u64, mut sums: Vec<Sum>, mut whys: Vec<u32>) fails { record.file.Refused } {
     let c = record.file.Cursor.over(block.bytes.view_of()[(if line == 0 { 0 } else { block.ends[line - 1] })..block.ends[line]])
     let how = c.u8()?
     sums.clear()
@@ -243,11 +243,13 @@ priv fn StepBlock.unpack(block: StepBlock, line: u64, mut sums: Vec<Sum>, mut wh
         if count == 0 || count > block.steps - sums.len() || reason > block.reasons.len() { fail wrong("have a line that is too long or names no reason") }
         for _ in 0..count {
             sums.push(Sum { flags, ..Sum.EMPTY })
-            whys.push(if reason == 0 { NO_REASON } else { (reason - 1).to_u32() })
+            whys.push(if reason == 0 || flags & value.series.MISSING == 0 { NO_REASON } else { (reason - 1).to_u32() })
         }
     }
     let (last, is_known) = (0i64, false)
     for sum in mut sums {
+        let ranges = sum.flags & (FIRST_RANGE | SECOND_RANGE)
+        sum.flags &= ~(FIRST_RANGE | SECOND_RANGE)
         if !sum.has_value() { continue }
         let first = if how & ALL_ONE != 0 && is_known { last } else { last.wrapping_add(c.zigzag()?) }
         is_known = true
@@ -261,13 +263,19 @@ priv fn StepBlock.unpack(block: StepBlock, line: u64, mut sums: Vec<Sum>, mut wh
         }
         sum.last = first.wrapping_add(c.zigzag()?)
         last = sum.last
-        if sum.is_exact() {
-            sum.min = std.num.min(first, last).wrapping_sub(c.zigzag()?)
-            sum.max = std.num.max(first, last).wrapping_add(c.zigzag()?)
+        sum.min = std.num.min(first, last)
+        sum.max = std.num.max(first, last)
+        if ranges & FIRST_RANGE != 0 {
+            let low = sum.min.wrapping_sub(c.zigzag()?)
+            let high = sum.max.wrapping_add(c.zigzag()?)
+            sum.min = std.num.min(sum.min, low)
+            sum.max = std.num.max(sum.max, high)
         }
-        if sum.is_partial() {
-            sum.partial_min = first.wrapping_add(c.zigzag()?)
-            sum.partial_max = sum.partial_min.wrapping_add(c.zigzag()?)
+        if ranges & SECOND_RANGE != 0 {
+            let low = first.wrapping_add(c.zigzag()?)
+            let high = low.wrapping_add(c.zigzag()?)
+            sum.min = std.num.min(sum.min, low)
+            sum.max = std.num.max(sum.max, high)
         }
     }
     c.finish(WHAT)?
@@ -278,7 +286,7 @@ priv fn StepBlock.held(block: StepBlock, line: u64) -> Option<Reading> fails { r
     if c.u8()? != (ALL_ALIKE | ALL_EVEN | ALL_ONE) || block.lights.len() != 1 || block.lights[0].light != .Lit { return .None }
     let (flags, reason) = (c.u8()?, c.varint()?)
     if flags == Sum.dark().flags && reason > 0 && reason <= block.reasons.len() { c.finish(WHAT)?; return .Some(.Missing((reason - 1).to_u32())) }
-    if flags != Sum.held(.Value(0)).flags || reason != 0 { return .None }
+    if flags != file_flags(Sum.held(.Value(0)).flags) || reason != 0 { return .None }
     let units = c.zigzag()?
     c.finish(WHAT)?
     .Some(.Value(units))

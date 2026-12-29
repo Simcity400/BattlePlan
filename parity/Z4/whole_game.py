@@ -67,7 +67,7 @@ sys.path[:0] = [str(HERE), str(HERE.parents[1] / "tools" / "blood"), str(HERE.pa
 import game as first_runs
 import identity
 from game import DAY, MINUS, PLUS, Outcome, Stop
-from recordings import History, World, TABLES, audit, read_recording, require_loads, require_takeover
+from z4_recordings import History, World, TABLES, audit, read_recording, require_loads, require_takeover
 
 STEPS = ["R1", "R3", "R2"]
 OTHERS = ["R3b", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15", "R16", "R17", "R18", "R19", "C1", "D1"]
@@ -1356,7 +1356,7 @@ def pairs_found():
 
 def judge_cases():
     """Wrong recordings and lying summaries, held against the same judges as a play."""
-    from recordings import checked, check_index, spans, sample_hours
+    from z4_recordings import checked, check_index, spans, sample_hours
     from dataclasses import replace
 
     def refuses(what, why, trial, *args):

@@ -8,7 +8,6 @@ priv fn plain_period(measure: Measure, total: facts.kit.Points, line: u64, slot:
     let units: i64 = match (if seen.reads.contains(read) { total.held_at(line, read) } else { facts.kit.Reading.Absent }) {
         .Absent => return if is_there { PERIOD_INCOMPLETE } else { "" }
         .Value(own) => own
-        .AtLeast { why, .. } => return if total.reasons[why.to_u64()] == TYPE_NOT_PLACED { PLACED_IN_PERIOD } else { total.reasons[why.to_u64()].clone() }
         .Missing(why) => return total.reasons[why.to_u64()].clone()
     }
     let .Some(start) = measure.back(read) else { return PERIOD_INCOMPLETE }
@@ -18,7 +17,6 @@ priv fn plain_period(measure: Measure, total: facts.kit.Points, line: u64, slot:
     match total.held_at(line, start) {
         .Absent => "$units"
         .Value(own) => "${units - own}"
-        .AtLeast { why, .. } => if total.reasons[why.to_u64()] == TYPE_NOT_PLACED { PLACED_IN_PERIOD } else { total.reasons[why.to_u64()].clone() }
         .Missing(why) => total.reasons[why.to_u64()].clone()
     }
 }
@@ -27,7 +25,6 @@ priv fn period_told(points: facts.kit.Points, reading: facts.kit.Reading) -> str
         .Absent => ""
         .Value(units) => "$units"
         .Missing(why) => points.reasons[why.to_u64()].clone()
-        .AtLeast { units, why } => "$units or more: ${points.reasons[why.to_u64()]}"
     }
 }
 
@@ -89,7 +86,7 @@ priv fn played(measure: Measure, mut state: u64) -> Played {
         own.total.start_over()
         for at in 0..6u64 {
             if facts.kit.below(mut state, 4) == 0 {
-                held[at] = match facts.kit.below(mut state, 12) { 0 => .Absent, 1 => .Missing(whys[1]), 2 => .AtLeast { units: 5, why: whys[facts.kit.below(mut state, 2)] }, _ => .Value(hour.to_i64() * 7 + at.to_i64()) }
+                held[at] = match facts.kit.below(mut state, 12) { 0 => .Absent, 1 => .Missing(whys[1]), 2 => .Value(5), _ => .Value(hour.to_i64() * 7 + at.to_i64()) }
             }
             own.total.put(facts.shared.part_line((at / 2).to_u32(), (at % 2).to_u32()), if holders[at / 2].is_empty() { .Absent } else { held[at] })
         }

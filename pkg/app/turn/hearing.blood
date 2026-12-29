@@ -595,6 +595,13 @@ priv fn App.tell_focus(mut a: App) needs { Drawing } {
     let speed = a.ui.bars.has_speed_keys(given, a.ui.router)
     if speed != a.state.input().has_speed_keys() { let _ = a.tell_input(.SpeedKeys(speed)) }
 }
+fn App.focus_page_name(mut a: App) needs { Drawing } {
+    if a.ui.surfaces.popups.is_dialog_open() { return }
+    let .Some(key) = a.ui.bars.take_name_focus() else { return }
+    a.list_places()
+    a.ui.router.focus(a.ui.layers, .Some(key), mut a.ui.told)
+    a.tell_focus()
+}
 /// A field can go without an input: whoever names a page or switches sections by a command ends the naming in the same turn. While the state still believes that somebody types, no shortcut counts.
 fn App.leave_ended_field(mut a: App) needs { Drawing } {
     if a.ui.router.focused is .Some(_) {
@@ -607,6 +614,23 @@ fn is_field_over(told: settings.app.Surface, now: settings.app.Surface) -> bool 
 /// The state has given the keyboard to somebody by itself, as to a widget that gets the whole page or whose window closes: the router goes there, and the page follows whoever works with keys.
 priv fn App.follow_focus(mut a: App) {
     let wanted = a.state.input().focus()
+    // The layers of a covered window go away. Remember its owner, never its pressed control.
+    if a.shell.shape.full_screen && a.state.map_place() == .Some(.Page) {
+        if wanted is .Detail(id) {
+            a.ui.covered_detail = .Some(id)
+            a.ui.focus_told = wanted
+            a.ui.router.focus_quietly(a.ui.layers, map_layer(), mut a.ui.told)
+            return
+        }
+    } else if std.mem.replace(mut a.ui.covered_detail, .None) is .Some(id) {
+        if wanted == a.ui.focus_told && (wanted is .Map(0) || wanted is .Chrome && a.ui.router.focused is .None) && a.state.page() is .Map && a.state.details().window(id) is .Some(held) && held.seen {
+            a.ui.router.focus_quietly(a.ui.layers, draw.acts.DetailAct.Body.key(id.number), mut a.ui.told)
+        }
+    }
+    // Find can still have a caret when the map returns from behind Settings.
+    if a.ui.router.focused is .None && wanted is .Chrome && a.state.location() is .Map && a.own.maps.stands() is .Some(map) && map.is_typing {
+        a.ui.router.focus_quietly(a.ui.layers, map_layer(), mut a.ui.told)
+    }
     if wanted == a.ui.focus_told { return }
     a.ui.focus_told = wanted
     if a.key_of(wanted) is .Some(key) { a.ui.router.focus(a.ui.layers, .Some(key), mut a.ui.told) }
@@ -646,7 +670,8 @@ fn pressed_as(key: draw.marks.Key, action: window.access.Action) -> window.acces
 priv fn App.hear_reader(mut a: App, request: window.access.Request) needs { Drawing } {
     a.clock.is_due = true
     let .Some((group, key, _)) = a.ui.spoken.who(request.node) else { return a.announce(app.base.STALE) }
-    if request.given is .Text(text) && a.ui.surfaces.write_in(key, text) { return }
+    // Deliver each edit before the next request can read or replace the same settings.
+    if request.given is .Text(text) && a.ui.surfaces.write_in(key, text) { return a.hear_round([]) }
     if request.given is .TextSelection(marks) {
         let wishes: Vec<app.bars.Wish> = []
         let marked = if a.ui.surfaces.mark_in(key, marks) {
@@ -691,11 +716,15 @@ priv fn App.hear_reader(mut a: App, request: window.access.Request) needs { Draw
 }
 /// A slider goes up or down by one step. False: nobody has this one.
 priv fn App.adjust(mut a: App, key: draw.marks.Key, by: i32) -> bool needs { Drawing } {
+    if a.ui.surfaces.adjust(key, by) {
+        a.hear_round([])
+        return true
+    }
     let look = a.dress.look(a.design, a.drawings, .Full)
     let wishes: Vec<app.bars.Wish> = []
     let adding = adding_given(a.said, a.own.films)
     let film = film_lent(a.own.films, a.state, a.kinds, a.page, a.head, a.said)
-    let is_done = a.ui.surfaces.adjust(key, by) || a.own.windows.adjust(key, by)
+    let is_done = a.own.windows.adjust(key, by)
         || a.ui.bars.adjust(key, by, bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said), look, mut wishes)
         || a.ui.dialogs.adjust(key, by, dialogs_given(a.state, a.shelf, a.said, adding, film), look, mut wishes)
         || a.ui.edit.adjust(key, by, edit_given(a.state, a.ui.surfaces, a.said, a.dress.scale), mut wishes)

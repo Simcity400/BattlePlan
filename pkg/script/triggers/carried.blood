@@ -48,6 +48,8 @@ pub fn HourWorld.nothing() -> HourWorld { HourWorld { tables: record.derive.Carr
 
 /// Has the rows of these tables made with the next hour, for whoever knows that scripts will look at them.
 pub fn HourWorld.expect(mut own: HourWorld, tables: [record.tables.Table]) { for table in tables { if is_in_world(table) { own.asked[place_of(table)] = true } } }
+/// Those that its scripts have looked at, or that somebody expected.
+pub fn HourWorld.looked_at(own: HourWorld) -> Vec<record.tables.Table> { [TABLES[place] for place in 0..TABLES.len() if own.asked[place] || own.world.has_looked(place)] }
 /// One that has read nothing and knows as much of what scripts look at.
 pub fn HourWorld.anew(own: HourWorld) -> HourWorld { HourWorld { asked: own.asked.clone(), ..HourWorld.nothing() } }
 

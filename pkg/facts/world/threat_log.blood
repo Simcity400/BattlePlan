@@ -1,0 +1,113 @@
+/// A source in a saved game can already have a row on this branch. Keep each run's
+/// finding independent of the load that led to it, and join at the chosen save hour.
+namespace facts.world
+
+pub struct ThreatLog {
+    pub log: facts.kit.LogRows
+    pub rows: Vec<u32>
+    pub changes: Vec<ThreatChange>
+    origins: Vec<(u32, u32)>
+    before: Option<(u32, i32)>
+    first: i32
+}
+pub fn ThreatLog.memory(log: ThreatLog) -> u64 {
+    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + facts.sweep.list_bytes(log.origins)
+}
+
+/// The same reason may have different text numbers in two runs.
+priv fn Threats.identity(found: Threats, row: u64, mut words: Map<Vec<u8>, u32>) -> Identity {
+    let source = found.threats[row]
+    let text = if source.words is .Some(at) { found.texts[at.to_u64()].clone() } else { [] }
+    let key = words.get_cloned(text) ?? words.len().to_u32()
+    words.insert(move text, key)
+    Identity { country: source.country, second: source.second, date: source.created ?? std.i32.MIN, words: key, place: source.place }
+}
+
+@derive(Copy)
+priv struct ListedBefore { run: u32, row: u32, added: Option<i64> }
+priv struct PreviousSources { listed: Map<Identity, ListedBefore>, words: Map<Vec<u8>, u32>, last: i32 }
+
+/// Ignore changes after the load point. A completely unreadable run passes on the
+/// last list that could be read, without dating a removal inside the gap.
+priv fn previous_sources(found: [facts.all.Found], before: Option<(u32, i32)>) -> PreviousSources {
+    let earlier = PreviousSources { listed: Map.new(), words: Map.new(), last: std.i32.MIN }
+    let next = before
+    while next is .Some((run, through)) {
+        let .Some(at) = facts.all.place_of_run(found, run) else { break }
+        let .Some(own) = facts.all.lent(found[at].threats) else { break }
+        let .Some(log) = facts.all.lent(found[at].threat_log) else { break }
+        let last = through
+        // Adjacent gaps with different reasons can cover the entire run.
+        let at_gap = own.log.dark.len()
+        while at_gap > 0 {
+            at_gap -= 1
+            let gap = own.log.dark[at_gap]
+            if gap.last < last { break }
+            if gap.first <= last { last = gap.first.saturating_sub(1) }
+        }
+        if last < log.first { next = log.before; continue }
+        earlier.last = last
+        let current: Vec<ThreatChange> = [ThreatChange { added: source.added, until: .None, unseen_from: .None } for source in own.threats]
+        for i in 0..own.log.amended.len() {
+            let change = own.log.amended[i]
+            if change.hour <= last { current[change.row.to_u64()] = own.changes[i] }
+        }
+        for i in 0..own.log.born.len() {
+            if own.log.born[i].hour > last { break }
+            if current[i].until is .Some(_) || current[i].unseen_from is .Some(_) { continue }
+            let (origin, row) = log.origins[i]
+            let key = own.identity(i, mut earlier.words)
+            earlier.listed.insert(key, ListedBefore { run: origin, row, added: current[i].added })
+        }
+        break
+    }
+    earlier
+}
+
+pub fn joined_threats(found: [facts.all.Found], place: u64, hours: facts.all.RunSpan, from: Option<facts.all.GoesOn>) -> Option<ThreatLog> {
+    let own: view Threats = facts.all.lent(found[place].threats)?
+    let before: Option<(u32, i32)> = if from is .Some(way) { .Some((found[way.before].run, way.shown)) } else { .None }
+    let first = hours.first
+    for gap in own.log.dark { if gap.first <= first && first <= gap.last { first = gap.last.saturating_add(1) } }
+    let earlier = previous_sources(found, before)
+    let book = facts.sweep.LogBook.new()
+    let origins: Vec<(u32, u32)> = []
+    let rows: Vec<u32> = []
+    let changes: Vec<ThreatChange> = []
+    for i in 0..own.log.born.len() {
+        let born = own.log.born[i]
+        let source = own.threats[i]
+        if born.hour == first && !earlier.listed.is_empty() {
+            let key = own.identity(i, mut earlier.words)
+            if earlier.listed.remove(key) is .Some(was) {
+                origins.push((was.run, was.row))
+                if source.added != was.added {
+                    book.amend(was.run, was.row, first)
+                    changes.push(ThreatChange { added: source.added, until: .None, unseen_from: .None })
+                }
+                continue
+            }
+        }
+        let row = book.born(born.hour, born.id)
+        origins.push((found[place].run, row))
+        rows.push(i.to_u32())
+        if source.side == .Held { book.choose(row, THREAT_FILTER, source.slot.to_u64(), born.hour) }
+    }
+    if first <= hours.last {
+        let since = earlier.last.saturating_add(1)
+        earlier.listed.for_each { _, was =>
+            book.amend(was.run, was.row, first)
+            changes.push(ThreatChange { added: was.added, until: if first <= since { .Some(earlier.last) } else { .None }, unseen_from: if first > since { .Some(since) } else { .None } })
+        }
+    }
+    for i in 0..own.log.amended.len() {
+        let change = own.log.amended[i]
+        let (run, row) = origins[change.row.to_u64()]
+        book.amend(run, row, change.hour)
+        changes.push(own.changes[i])
+    }
+    let (log, order) = book.finish(hours.last)
+    log.dark = own.log.dark.clone()
+    log.reasons = own.log.reasons.clone()
+    .Some(ThreatLog { log, rows, changes: [changes[at.to_u64()] for at in order], origins, before, first: hours.first })
+}

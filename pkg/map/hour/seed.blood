@@ -275,7 +275,12 @@ pub fn History.look_ahead_if(history: History, on: record.file.Recording, asked:
         }
         let chunk: Vec<record.held.Wanted> = [wanted[i].clone() for i in wave_from..wave_to]
         let next = wave_from
-        for eras in move record.held.eras_in(on, chunk, []) {
+        let batch = record.held.eras_in(on, chunk, [])
+        if batch.any({ eras => eras is .Err(.NoMemory) }) {
+            ahead.is_put_off = true
+            return ahead
+        }
+        for eras in move batch {
             let own = owners[next]
             next += 1
             match move eras {

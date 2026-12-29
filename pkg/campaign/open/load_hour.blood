@@ -24,7 +24,7 @@ fn checks_of(dataset: str) -> Option<[Check; 3]> {
     .Some(CHECKED[at].1)
 }
 /// The tables that it looks at. Logs are asked for apart (`Check.logs`).
-priv fn Check.tables(check: Check) -> Vec<facts.kit.Table> {
+fn Check.tables(check: Check) -> Vec<facts.kit.Table> {
     match check {
         .Air => [facts.kit.AIR_NAVAL_PATROL_HISTORIES, facts.kit.AIR_LOSS_TOTALS]
         .Bombing => [facts.kit.BOMBING_TOTALS]
@@ -113,17 +113,24 @@ priv fn LoadHour.unread(held: LoadHour, root: record.file.Root) -> Option<record
 priv fn table_refusal(root: record.file.Root, table: u16, hour: i32, why: record.file.Refused) -> record.file.Refused {
     record.file.Refused.Damaged { what: "${root.table_name(.Recorded(table))} could not be read at hour $hour:", detail: why.text() }
 }
+/// Whether this check inspects the hour before the save (`hour - 1`).
+priv fn Check.needs_before(check: Check) -> bool { !(check is .Refits | .RepairRates | .Power) }
 priv fn Ground.load_hour(ground: Ground, wanted: [facts.kit.Wanted], check: Check, parent: record.file.Run, child: record.file.Run, hour: i32) -> LoadHour needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let (old, new) = (parent.directory.run, child.directory.run)
-    let hours: Vec<record.file.RunHour> = [record.file.RunHour { run: old, hour: hour - 1 }, record.file.RunHour { run: old, hour }, record.file.RunHour { run: new, hour }]
+    let asks: Vec<(record.file.RunHour, bool)> = []
+    if check.needs_before() { asks.push((record.file.RunHour { run: old, hour: hour - 1 }, true)) }
+    asks.push((record.file.RunHour { run: old, hour }, true))
+    asks.push((record.file.RunHour { run: new, hour }, false))
     let read: Vec<facts.kit.Tables> = []
-    let there = std.tasks.par_map(hours) { at => try facts.kit.read_tables(ground.on, ground.kept, wanted, at) }
+    let there = std.tasks.par_map(asks) { ask => try ground.load_tables_at(wanted, ask.0, ask.1) }
     for one in move there {
-        match move one { .Ok(own) => { let (tables, _) = move own; read.push(move tables) }, .Err(why) => fail why }
+        match move one { .Ok(tables) => read.push(move tables), .Err(why) => fail why }
     }
-    let before = std.mem.replace(mut read[0], facts.kit.Tables.none())
-    let earlier = std.mem.replace(mut read[1], facts.kit.Tables.none())
-    let loaded = std.mem.replace(mut read[2], facts.kit.Tables.none())
+    let (before, earlier, loaded) = if check.needs_before() {
+        (std.mem.replace(mut read[0], facts.kit.Tables.none()), std.mem.replace(mut read[1], facts.kit.Tables.none()), std.mem.replace(mut read[2], facts.kit.Tables.none()))
+    } else {
+        (facts.kit.Tables.none(), std.mem.replace(mut read[0], facts.kit.Tables.none()), std.mem.replace(mut read[1], facts.kit.Tables.none()))
+    }
     let logs = check.logs()
     let (earlier_logs, loaded_logs): (Vec<Born>, Vec<Born>) = ([], [])
     for log in logs {

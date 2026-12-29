@@ -353,7 +353,7 @@ priv fn Ships.look_over(mut ships: Ships, rows: [engine.ship.ShipRow], tasks: [e
             let is_stale = vessel.is_stale(stale)
             if !is_vouched || !vessel.is_whole || is_stale || vessel.is_touched(touched) {
                 let known: Option<Body> = if vessel.place is .Some(at) { .Some(std.mem.replace(mut ships.shelf[at.to_u64()], Body.nothing())) } else { .None }
-                wanted = .Some(.Read { known: move known, may_keep: is_vouched && !touched.has(vessel.base), has_designs: is_vouched && vessel.is_whole && !is_stale })
+                wanted = .Some(.Read { known: move known, may_keep: is_vouched && !touched.has(vessel.base), has_designs: is_vouched && vessel.is_whole && !is_stale, medals_untouched: is_vouched && !touched.has(vessel.medals) })
             } else {
                 if vessel.ordinal != rows[i].roster_ordinal { ships.renumber(i, rows[i].roster_ordinal) }
                 if !(guard is .Some(seen) && seen.0 == vessel.guard) { guard = .Some((vessel.guard, (try engine.ship.Ship.organisation_modifier_guard_matches(vessel.guard, mut memo)) == .Ok(true))) }

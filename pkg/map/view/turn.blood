@@ -207,14 +207,11 @@ pub struct Source {
     pub line: view record.hour.Line
     /// What was found of the shown hour since the hours were lent, with all that they knew before (`Held.read_past_telling`). None: what they know.
     pub past: Option<view HeldPast> = .None
+    /// The script's slow-map-reads delay, shared by the live map and its workers.
+    pub read_delay_ms: Option<view std.sync.Atomic<u64>> = .None
 }
 /// What the hours before tell, for a picture that is made now.
 fn Source.known(source: Source) -> view HeldPast from { source } { if source.past is .Some(own) { own } else { source.held.past } }
-/// As `Held.raids_at`.
-fn Source.raids_at(source: Source, now: record.file.RunHour, before: Option<record.file.RunHour>, jumps: bool) -> Option<record.file.RunHour> {
-    let past: view HeldPast = source.known()
-    past.raids_at(now, before, jumps)
-}
 
 /// How one picture follows another. Rust has three answers for it (`continuity`, `unit_restart`, `crosses_gap`).
 @derive(Copy, Eq)

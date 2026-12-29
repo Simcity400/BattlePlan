@@ -2457,11 +2457,8 @@ production.RocketLine	0x38	0x38	hoi4:0x2742db3
 production.RocketLine	0x40	0x40	hoi4:0x2742c6a
 production.RocketLine	0x60	0x60	recorder-linux/src/native/game/production/deliveries.rs:333
 production.SPEED_STAT	0x3e	0x3e	recorder-linux/src/native/game/air/raids/instances/speed.rs:19
-production.SUPPLY_BASE_LEVEL	0x15	0x15	engine-railways/src/sprovince_supply_data.rs:14
-production.SUPPLY_CAPITAL	0x12	0x12	engine-railways/src/sprovince_supply_data.rs:12
 production.SUPPLY_CONTROLLER	0x10	0x10	engine-railways/src/sprovince_supply_data.rs:11
 production.SUPPLY_FLAGS	0x18	0x18	engine-railways/src/sprovince_supply_data.rs:15
-production.SUPPLY_NODE_LEVEL	0x14	0x14	engine-railways/src/sprovince_supply_data.rs:13
 production.SpeedBonus.DIRECT_STATS	0x38	0x38	recorder-linux/src/native/game/equipment/designs/bonuses.rs:123
 production.SpeedBonus.NAMED_STATS	0x40	0x40	recorder-linux/src/native/game/equipment/designs/bonuses.rs:88
 production.SpeedBonus.NAMED_STRIDE	0xc8	0xc8	recorder-linux/src/native/game/equipment/designs/bonuses.rs:74

@@ -28,43 +28,79 @@ pub struct Member { pub stats: view engine.land.DivisionCombatInputsRow, pub cus
 /// battle leaves them out, and a reader takes them from there.
 pub fn Battles.tell(mut battles: Battles, stretch: collector.projection.Stretch, hour: i32, is_told: Member -> bool) -> TablesTold {
     let held = std.mem.replace(mut battles.held, TellHeld.new())
-    if battles.failures[DIVISIONS].is_none() {
-        // Out of the way, so that each can be changed while its name is looked at.
-        let fighters: Vec<Fighter> = []
-        std.mem.swap(mut fighters, mut battles.fighters)
-        for one in mut fighters {
-            let is_joined = is_told(Member { stats: one.stats, custom: one.stats.naming.custom.of(battles.names), group: one.stats.naming.group.of(battles.names), base_speed: one.context.base_speed })
-            one.is_joined = is_joined
-        }
-        std.mem.swap(mut fighters, mut battles.fighters)
-    }
-    // Each division stands at the same place in both tables, for one walk made them. Where the rows of the divisions are missing, these name the division themselves.
+    battles.mark_joined(is_told)
     let is_named = battles.failures[DIVISIONS].is_none() && is_ordered(battles.fighters)
     let told = TablesTold {
-        details: held.details.tell_noted(stretch.at(.LandCombatDetails, hour), battles.ended(DETAILS, battles.fought.len()), battles.fought, { one, mut record => battles.note_battle(one, mut record) }, { one => battles.battle(one) })
-        divisions: held.divisions.tell_noted(stretch.at(.LandCombatDivisions, hour), battles.ended(DIVISIONS, battles.fighters.len()), battles.fighters, { one, mut record => battles.note_fighter(one, mut record) }, { one => battles.division(one) })
-        modifiers: held.modifiers.tell(stretch.at(.LandCombatModifiers, hour), battles.ended(MODIFIERS, battles.sides.len()), battles.sides.clone())
-        sides: held.sides.tell_noted(stretch.at(.LandCombatSides, hour), battles.ended(SIDES, battles.sets.len()), battles.sets, { one, mut record =>
-            for k in 0u64..4 { record.ids(battles.tags_of(one, k)) }
-            (uint.U128.from_u64(one.combat), .Some((one.indicator, one.flags)))
-        }, { one => battles.countries(one) })
-        division_modifiers: held.division_modifiers.tell_noted(stretch.at(.LandCombatDivisionModifiers, hour), battles.ended(MODIFIERS, battles.modified.len()), battles.modified, { one, mut record =>
-            for value in battles.modifiers[one.first..one.first + one.count] { record.numbers([value.id.to_i64(), value.value_a, value.value_b]) }
-            (place_key(one.combat, one.side, one.ordinal), .Some(if is_named { Option<u64>.None } else { .Some(one.division) }))
-        }, { one => battles.modifiers_of(one, is_named) })
-        trees: held.trees.tell_noted(stretch.at(.ReserveModifierTrees, hour), battles.ended(TREES, battles.trees.rows.len()), battles.trees.rows, { one, mut record =>
-            record.text(one.name)
-            if one.nodes is .Some(nodes) {
-                for node in nodes {
-                    record.numbers([node.children.to_i64(), node.value])
-                    record.text(node.name)
-                }
-            }
-            (uint.U128.from_halves(one.kind.to_u64(), one.owner), .Some(one.nodes.is_some()))
-        }, { one => one.clone() })
+        details: battles.tell_details(mut held.details, stretch, hour)
+        divisions: battles.tell_divisions(mut held.divisions, stretch, hour)
+        modifiers: battles.tell_modifiers(mut held.modifiers, stretch, hour)
+        sides: battles.tell_sides(mut held.sides, stretch, hour)
+        division_modifiers: battles.tell_division_modifiers(mut held.division_modifiers, stretch, hour, is_named)
+        trees: battles.tell_trees(mut held.trees, stretch, hour)
     }
     battles.held = move held
     told
+}
+/// The same with each of the six tables timed in `times`.
+pub fn Battles.tell_timed(mut battles: Battles, stretch: collector.projection.Stretch, hour: i32, mut times: collector.timing.TableTimes, is_told: Member -> bool) -> TablesTold needs { std.sys.Clock } {
+    let held = std.mem.replace(mut battles.held, TellHeld.new())
+    times.timed(.LandCombatDivisions, { mut _times => battles.mark_joined(is_told) })
+    let is_named = battles.failures[DIVISIONS].is_none() && is_ordered(battles.fighters)
+    let told = TablesTold {
+        details: times.timed(.LandCombatDetails, { mut _times => battles.tell_details(mut held.details, stretch, hour) })
+        divisions: times.timed(.LandCombatDivisions, { mut _times => battles.tell_divisions(mut held.divisions, stretch, hour) })
+        modifiers: times.timed(.LandCombatModifiers, { mut _times => battles.tell_modifiers(mut held.modifiers, stretch, hour) })
+        sides: times.timed(.LandCombatSides, { mut _times => battles.tell_sides(mut held.sides, stretch, hour) })
+        division_modifiers: times.timed(.LandCombatDivisionModifiers, { mut _times => battles.tell_division_modifiers(mut held.division_modifiers, stretch, hour, is_named) })
+        trees: times.timed(.ReserveModifierTrees, { mut _times => battles.tell_trees(mut held.trees, stretch, hour) })
+    }
+    battles.held = move held
+    told
+}
+priv fn Battles.mark_joined(mut battles: Battles, is_told: Member -> bool) {
+    if battles.failures[DIVISIONS].is_some() { return }
+    // Out of the way, so that each can be changed while its name is looked at.
+    let fighters: Vec<Fighter> = []
+    std.mem.swap(mut fighters, mut battles.fighters)
+    for one in mut fighters {
+        let is_joined = is_told(Member { stats: one.stats, custom: one.stats.naming.custom.of(battles.names), group: one.stats.naming.group.of(battles.names), base_speed: one.context.base_speed })
+        one.is_joined = is_joined
+    }
+    std.mem.swap(mut fighters, mut battles.fighters)
+}
+priv fn Battles.tell_details(battles: Battles, mut held: collector.projection.Held<bool>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatDetailsRow> {
+    held.tell_noted(stretch.at(.LandCombatDetails, hour), battles.ended(DETAILS, battles.fought.len()), battles.fought, { one, mut record => battles.note_battle(one, mut record) }, { one => battles.battle(one) })
+}
+priv fn Battles.tell_divisions(battles: Battles, mut held: collector.projection.Held<FighterNote>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatDivisionRow> {
+    held.tell_noted(stretch.at(.LandCombatDivisions, hour), battles.ended(DIVISIONS, battles.fighters.len()), battles.fighters, { one, mut record => battles.note_fighter(one, mut record) }, { one => battles.division(one) })
+}
+priv fn Battles.tell_modifiers(battles: Battles, mut held: collector.projection.Rows<record.tables.domains.land.LandCombatModifierRow>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatModifierRow> {
+    held.tell(stretch.at(.LandCombatModifiers, hour), battles.ended(MODIFIERS, battles.sides.len()), battles.sides.clone())
+}
+priv fn Battles.tell_sides(battles: Battles, mut held: collector.projection.Held<(u8, [u32; 2])>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatSideRow> {
+    held.tell_noted(stretch.at(.LandCombatSides, hour), battles.ended(SIDES, battles.sets.len()), battles.sets, { one, mut record =>
+        for k in 0u64..4 { record.ids(battles.tags_of(one, k)) }
+        (uint.U128.from_u64(one.combat), .Some((one.indicator, one.flags)))
+    }, { one => battles.countries(one) })
+}
+priv fn Battles.tell_division_modifiers(battles: Battles, mut held: collector.projection.Held<Option<u64>>, stretch: collector.projection.Stretch, hour: i32, is_named: bool) -> collector.projection.Told<record.tables.domains.land.LandCombatDivisionModifierRow> {
+    // Each division stands at the same place in both tables, for one walk made them. Where the rows of the divisions are missing, these name the division themselves.
+    held.tell_noted(stretch.at(.LandCombatDivisionModifiers, hour), battles.ended(MODIFIERS, battles.modified.len()), battles.modified, { one, mut record =>
+        for value in battles.modifiers[one.first..one.first + one.count] { record.numbers([value.id.to_i64(), value.value_a, value.value_b]) }
+        (place_key(one.combat, one.side, one.ordinal), .Some(if is_named { Option<u64>.None } else { .Some(one.division) }))
+    }, { one => battles.modifiers_of(one, is_named) })
+}
+priv fn Battles.tell_trees(battles: Battles, mut held: collector.projection.Held<bool>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.world.ReserveModifierTreeRow> {
+    held.tell_noted(stretch.at(.ReserveModifierTrees, hour), battles.ended(TREES, battles.trees.rows.len()), battles.trees.rows, { one, mut record =>
+        record.text(one.name)
+        if one.nodes is .Some(nodes) {
+            for node in nodes {
+                record.numbers([node.children.to_i64(), node.value])
+                record.text(node.name)
+            }
+        }
+        (uint.U128.from_halves(one.kind.to_u64(), one.owner), .Some(one.nodes.is_some()))
+    }, { one => one.clone() })
 }
 priv fn Battles.ended(battles: Battles, part: u64, rows: u64) -> engine.memory.Outcome { if battles.failures[part] is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows) } }
 /// A reader finds the division of a modifier by the key of its row, which works only when no key comes twice or too early.

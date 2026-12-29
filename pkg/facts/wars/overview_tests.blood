@@ -2,6 +2,28 @@
 /// France (7), which Italy (8) fights too.
 namespace facts.wars
 
+test "only a delivery between the members being scored can affect a war" {
+    let slots: Map<u32, u32> = Map.new()
+    slots.insert(1, 5)
+    slots.insert(2, 6)
+    slots.insert(3, 7)
+    slots.insert(4, 7)
+    let amounts = [facts.kit.Made.Number(21), facts.kit.Made.Number(0), facts.kit.Made.Number(3), facts.kit.Made.Number(0)]
+    let deliveries = facts.kit.made_table(DELIVERY_FIELDS, .Complete, [
+        (facts.kit.key(0, (1u64 << 32) | 2), amounts.clone())
+        (facts.kit.key(0, (1u64 << 32) | 3), amounts.clone())
+        (facts.kit.key(0, (1u64 << 32) | 4), amounts.clone())
+        (facts.kit.key(0, (1u64 << 32) | 9), amounts)
+    ])
+    let participation = facts.kit.made_table(PARTICIPATION_FIELDS, .Complete, [])
+    let tables = facts.kit.Tables { hour: 40, held: [participation, deliveries] }
+    let ledgers = ledgers_at(tables, slots)
+    assert ledgers.failed.is_empty()
+    let side = ledgers.side([5, 6], [], { _, _ => false })
+    assert side is .Ok(known) && known[0].history.industry_sent == 21 && known[0].history.industry_received == 3
+    assert ledgers.side([5, 7], [], { _, _ => false }) is .Err(_)
+}
+
 /// The relations: Germany with Poland, Germany with France, Italy with France. The groups: the first alone; Germany and Italy against
 /// France; Germany against both. The second group is called after a relation that the third has too, the third after one that the second lacks.
 priv fn two_fronts(again: Vec<u64>) -> WarOverview {

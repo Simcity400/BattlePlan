@@ -254,5 +254,5 @@ priv fn composition(units: [NamedUnits]) -> value.Value<value.Text> {
     let text = std.text.join(parts, " \u{b7} ")
     if missing.is_empty() { return if game.text.trim(text).is_empty() { plain("Empty") } else { plain(text) } }
     let reason = value.Reason.of(std.text.join(missing, "; "))
-    if (try value.Text.of(text)) is .Ok(own) { .Part { value: own, reason, bound: .Partial } } else { value.not_recorded(reason) }
+    if (try value.Text.of(text)) is .Ok(own) { .Known(own) } else { value.not_recorded(reason) }
 }

@@ -40,7 +40,7 @@ fn KeeperWork.lane(work: KeeperWork) -> Option<Lane> {
         .Pictures { .. } | .FilmPictures { .. } | .Simulator(_) => .Some(.Pictures)
         .Search { .. } => .Some(.Feeds)
         .Window { .. } | .BattleWindow(_) => .Some(.Windows)
-        .Lacked(_) | .Line(_) | .State(_) | .Groups { .. } | .Anew(_) | .GiveWay(_) | .Release(_) | .News | .Stop => .None
+        .Lacked(_) | .Line(_) | .State(_) | .Groups { .. } | .Anew(_) | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Release(_) | .News | .Stop => .None
     }
 }
 /// For whoever measures.
@@ -50,7 +50,7 @@ fn KeeperWork.told(work: KeeperWork) -> str {
         .Pictures { wants, .. } => "pictures: ${wants.len()}"
         .FilmPictures { .. } => "pictures of a film"
         .Simulator(_) => "pictures of the simulator"
-        .Search { job, .. } => if job.is_counts() { "feed counts" } else if job.is_ahead() { "names ahead" } else { "a feed" }
+        .Search { job, .. } => if job.is_counts() { "feed counts" } else { "a feed" }
         .Window { .. } => "a window"
         .BattleWindow(_) => "the simulator's battle window"
         .Lacked(lacked) => "what was lacking: ${lacked.told()}"
@@ -209,7 +209,9 @@ priv fn read_surprises(given: LaneGiven, mut lane: LaneOwn, mut own: campaign.co
 
 /// Compares the installed files with the recording's from the moment that they are open, beside everything that is read of them. A map that somebody waits for goes first, on however many processors. What is
 /// read when this round of the keeper is over stays read.
-fn compare_beside(given: LaneGiven) needs { campaign.content.Reading, content.layers.Beside, sys.process.Native, std.sys.Clock } {
+fn compare_beside(given: LaneGiven, go: Option<view std.sync.Channel<bool>> = .None) needs { campaign.content.Reading, content.layers.Beside, sys.process.Native, std.sys.Clock } {
+    if go is .Some(wait) && (try wait.recv()) is .Err(_) { return }
+    if given.lists.has_ended() { return }
     let (marks, order, lists): (view sys.marks.Marks, view sys.order.Order, view LaneLists) = (given.inbox.marks, given.inbox.order, given.lists)
     let from = marks.begin()
     let is_read = given.files.read_beside(given.stops.files, { => order.is_map_first() }, { => !lists.has_ended() })
@@ -232,23 +234,10 @@ fn do_lane(which: Lane, given: LaneGiven) needs { Outside } {
     let (telling, bench) = (given.telling.share(false), app.details.work.Bench.new())
     let kept = record.hour.Kept.nothing()
     let pictures = if which == .Pictures { given.lists.kept.try_recv().ok() ?? campaign.art.Pictures.new() } else { campaign.art.Pictures.new() }
-    // What every picture needs is worked out while nobody waits, so that the first page has it when it is chosen.
-    let is_more = which == .Pictures
     loop {
-        let goes_ahead = is_more && lane.has_begun && lane.next(given.since) is .None && !given.inbox.order.gives_way()
-        let is_idle = lane.next(given.since) is .None && !goes_ahead
+        let is_idle = lane.next(given.since) is .None
         hear_all(given, list, mut lane, mut own, is_idle)
         if lane.is_over || given.stops.files.requested() { break }
-        if goes_ahead && lane.next(given.since) is .None {
-            let from = given.inbox.marks.begin()
-            is_more = pictures.make_ready(given.files, mut own, given.shades.store, given.shades.artwork, given.stops.files)
-            given.inbox.marks.end(from, { => "keep pictures ahead" })
-            if (try given.files.check_reads()) is .Err(why) {
-                given.tell(.Failed(why.clone()))
-                break
-            }
-            continue
-        }
         let .Some(at) = lane.next(given.since) else { continue }
         let .Ok(Ordered { since, work: order }) = move (try lane.waiting.remove(at)) else { continue }
         let left = lane.waiting.len()
@@ -411,6 +400,6 @@ priv fn do_order(
             lane.waiting.push(Ordered { since, work: .BattleWindow(ticket) })
             fail why.clone()
         }
-        .Lacked(_) | .Line(_) | .State(_) | .Groups { .. } | .Anew(_) | .GiveWay(_) | .Release(_) | .News | .Stop => {}
+        .Lacked(_) | .Line(_) | .State(_) | .Groups { .. } | .Anew(_) | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Release(_) | .News | .Stop => {}
     }
 }

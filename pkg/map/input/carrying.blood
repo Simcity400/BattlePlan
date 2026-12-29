@@ -520,16 +520,6 @@ fn LiveMap.hold_click(mut own: LiveMap, move what: map.input.clicks.ClickWhat, m
 fn LiveMap.click_by(own: LiveMap, viewer: Option<u32>, shift: bool, ctrl: bool) -> map.input.clicks.ClickBy {
     map.input.clicks.ClickBy { mode: own.shown_options().mode.clone(), viewer, recorded: own.recorded_slot(), shift, ctrl, is_pinned: own.choices.is_pinned, hears: own.choices.options.sound }
 }
-/// What a click there would open. Figures of units are chosen and open nothing, and whoever walks or flies clicks no ground.
-fn LiveMap.window_under(own: LiveMap, under: Pointed) -> Option<PointedAt> {
-    match under.hit {
-        .Some(.LandBattle(which)) => .Some(.Window(own.over[0].counters.battles.hits[which.to_u64()].selection))
-        .Some(.SeaBattle(which)) => .Some(.Window(own.over[0].counters.canvas.hits.battles[which.to_u64()].selection))
-        .Some(.AirMission(which)) => if own.over[0].counters.canvas.hits.air_missions[which.to_u64()].part.click() is .OpenArea { .Some(.Window(.AirRegion(own.over[0].counters.canvas.hits.air_missions[which.to_u64()].area))) } else { .None }
-        .Some(_) => .None
-        .None => if under.is_ground && !own.eye.is_free() && own.figures.met.figures.is_empty() && under.province is .Some(province) { .Some(.Ground(province)) } else { .None }
-    }
-}
 fn LiveMap.refuse(mut own: LiveMap, why: str) { own.refused.insert(why.clone(), (own.refused.get_cloned(why) ?? 0) + 1) }
 fn LiveMap.click_counter(mut own: LiveMap, unit: map.base.Unit, mods: window.input.Mods) {
     let found: Option<map.gui.sprites.UnitHit> = .None
@@ -605,7 +595,10 @@ fn LiveMap.click_map(mut own: LiveMap, given: map.view.MapGiven, source: map.vie
                 .Nothing => {}
             }
         }
-        .Raid => if own.over[0].canvas.raid_at(own.over[0].painters[0].batch, point) is .Some(raid) { own.click_raid(raid, point, mods) }
+        .Raid(which) => {
+            let raid = own.over[0].canvas.raids[which.to_u64()]
+            own.click_raid(raid, point, mods)
+        }
         _ => {}
     }
 }

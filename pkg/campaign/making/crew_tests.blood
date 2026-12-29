@@ -48,12 +48,12 @@ test "the makers together make what one task makes alone, go on when the page is
             std.tasks.Task.join_ok(move making)
         }
         assert is_settled && is_right && sweeps > 0 && own.missing().left() == 0
-        for dataset in first { assert own.readiness(dataset) == alone.readiness(dataset) }
+        // The shown page (`second`) is made; datasets only on the left page (`first`) are not made ahead.
         for dataset in second { assert own.readiness(dataset) == alone.readiness(dataset) }
         let hour = own.lines[0].through()
         // What is only told of a run that has ended is made by neither: the app says so in its place.
-        let ready: Vec<facts.all.Dataset> = [dataset for dataset in [facts.all.Dataset.ProductionLines, .Raids, .Subjects, .PoliticalPower, .Factories, .Pacts] if own.readiness(dataset) == .Ready]
-        assert ready.len() >= 4
+        let ready: Vec<facts.all.Dataset> = [dataset for dataset in second if own.readiness(dataset) == .Ready && dataset != .LandBattlesLog && dataset != .FactionHistory]
+        assert ready.len() >= 2
         let (one, other) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
         let told = (try own.answers(0, hour, facts.all.Questions.of(ready), mut one)).is_ok() && (try alone.answers(0, hour, facts.all.Questions.of(ready), mut other)).is_ok()
         assert told && one.of.len() == ready.len()
@@ -235,13 +235,14 @@ test "a finished chart queued behind a live save cannot free the new worker" {
             let jobs = std.sync.Channel.unbounded<JobGiven>()
             let ahead = std.sync.Channel.unbounded<JobGiven>()
             let charts = std.sync.Channel.unbounded<ChartWork>()
-            let fresh = Behind.new()
-            let ended = lead(own.recording, mut missing, mut names, work, jobs, ahead, charts, record.write.Stop.new(), fresh, Setting {}, stop, record.write.Stop.new(), out)
+            let (fresh, hours) = (Behind.new(), record.hour.HoursShelf.new())
+            let ended = lead(own.recording, mut missing, mut names, work, jobs, ahead, hours, charts, record.write.Stop.new(), fresh, Setting {}, stop, record.write.Stop.new(), out)
             let pending = fresh.wanted.load(.Acquire)
             jobs.close_drain { move left => left.discard() }
             ahead.close_drain { move left => left.discard() }
             charts.close_drain { move left => left.discard() }
             fresh.close()
+            hours.close()
             work.close_drain { move left => left.discard() }
             out.release()
             for one in move names { one.close() }

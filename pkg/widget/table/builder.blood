@@ -186,7 +186,7 @@ pub fn Builder.go_on_from(mut table: Builder, move before: Model) {
     table.before = [before]
 }
 /// Whether it makes the same cell of what a view gives it.
-priv fn Column.is_known_like(own: Column, other: Column) -> bool { own.key == other.key && own.kind == other.kind && own.missing == other.missing && own.partial == other.partial }
+priv fn Column.is_known_like(own: Column, other: Column) -> bool { own.key == other.key && own.kind == other.kind && own.missing == other.missing }
 /// Whether the model before has this row and it says the same: then `push_same` puts it in, and nobody makes it.
 pub fn Builder.has_same(mut table: Builder, key: str, stamp: u64) -> bool {
     if table.before.is_empty() { return false }
@@ -303,30 +303,11 @@ priv fn first_name(cells: [Cell]) -> Option<value.Value<value.Text>> {
     }
     .None
 }
-/// The cell as its column says it can be known: not at all, or in part.
+/// A missing column has no values in any row.
 priv fn declared(column: Column, move cell: Cell) -> Cell {
     if column.missing is .Some(reason) { return absent_cell(column.kind, value.not_recorded(reason)) }
-    let .Some(reason) = column.partial else { return cell }
-    match cell {
-        .Amount(amount) => .Amount(in_part(amount, reason))
-        .Figure(own) => {
-            let figure = own.get()
-            figure.amount = in_part(own.view().amount, reason)
-            if own.view().of is .Some(of) { figure.of = .Some(in_part(of, reason)) }
-            .Figure(Box.new(figure))
-        }
-        .WinRate(rate) => .WinRate(Box.new(WinRate.of(in_part(rate.view().won, reason), in_part(rate.view().lost, reason))))
-        .Pair(pair) => .Pair(Box.new(Pair { a: in_part(pair.view().a, reason), b: in_part(pair.view().b, reason), split: pair.view().split.clone() }))
-        .Hour(hour) => .Hour(in_part(hour, reason))
-        .Text { text, note } => .Text { text: in_part(text, reason), note: note.clone() }
-        .Who(who) => .Who(Box.new(Who { name: in_part(who.view().name, reason), ..who.get() }))
-        .Status(status) => .Status(Box.new(Status { word: in_part(status.view().word, reason), ..status.get() }))
-        .Flags(list) => .Flags(Listed { items: list.items.clone(), partial: .Some(if list.partial is .Some(why) { why.clone() } else { reason.clone() }) })
-        .Icons(list) => .Icons(Listed { items: list.items.clone(), partial: .Some(if list.partial is .Some(why) { why.clone() } else { reason.clone() }) })
-        _ => cell.clone()
-    }
+    cell
 }
-priv fn in_part<T: std.Clone>(own: value.Value<T>, reason: value.Reason) -> value.Value<T> { if own is .Known(x) { .Part { value: x.clone(), reason: reason.clone(), bound: .Partial } } else { own.clone() } }
 priv fn absent_cell(kind: Kind, own: value.Value<value.number.Fixed>) -> Cell {
     match kind {
         .Text => .Text { text: absent_words(own), note: .None }
@@ -343,7 +324,6 @@ priv fn absent_cell(kind: Kind, own: value.Value<value.number.Fixed>) -> Cell {
 priv fn absent_words(own: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
     match own {
         .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
-        .Part { reason, .. } => value.not_recorded(reason)
         .Known(_) => value.not_recorded(value.Reason.of(NO_NAME))
     }
 }

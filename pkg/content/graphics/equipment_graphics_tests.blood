@@ -91,6 +91,28 @@ test "conditions: a DLC, AND, OR and NOT" {
     assert odd.refusals() == [("0.txt", "Default pool 2 of 2 for gun, limit OR[2] > always[1]: unsupported empty-scope predicate always"), ("0.txt", "Default pool 2 of 2 for gun, limit OR[2] > NOT[2] > has_war[1]: unsupported empty-scope predicate has_war")]
 }
 
+test "graphics without continents still choose the default and faction models" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-graphics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let text = "default = { gun = { pool = { models = { plain } } } } FACTION_ENG = { gun = { pool = { models = { club } } } }"
+        let mount = content.script.sample_mount(folder.join("game")?, [("gfx/interface/equipmentdesigner/graphic_db/test.txt", text)])?
+        defer content.script.close_sample(move mount)
+        let layers = mount.layers()
+        let warnings: Vec<str> = []
+        let map = content.script.terrain.DefaultMap.default()
+        let names = Names.read(layers, map, mut warnings)?
+        let own = Content.load(layers, names, .None)?
+        let context = asked()
+        context.faction_tags = ["ENG"]
+        context.capital_continent = .Err("no lookup")
+        assert models(own, context) == "club 100, plain 100"
+        map.other.push(("continent", "missing.txt"))
+        let missing = try Names.read(layers, map, mut warnings)
+        assert missing is .Err(failure) && failure.why.contains("missing.txt")
+    }
+}
+
 test "a capital that is unknown gives a branch for each continent that would make a difference" {
     let text = "default = { gun = { pool = { icons = { all } } } } europe = { gun = { pool = { weight = 2 icons = { euro } } } } asia = { gun = { pool = { icons = { silk } limit = { has_dlc = other } } } } ice = { ship = { pool = { icons = { cold } } } }"
     let own = pools([text.clone()])?

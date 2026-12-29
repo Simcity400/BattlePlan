@@ -228,14 +228,6 @@ test "whoever rang for a command that is being answered doesn't end the wait for
     }
 }
 
-test "a picture is made for the beat behind the one that takes the last, and for none where no picture is in the row" {
-    let pace = Pace {}
-    assert pace.to_beat(5 * MS) == 0
-    // Taken up at 110, so the one that begins at 101 is made for 120.
-    pace.made(101 * MS, .Some(window.Beat { left: 9 * MS, period: BEAT }), .Some(100.0))
-    assert pace.to_beat(101 * MS) == 19 * MS && pace.to_beat(109 * MS) == 11 * MS && pace.to_beat(110 * MS) == 0 && pace.to_beat(500 * MS) == 0
-}
-
 test "make_room takes a picture only when a visual turn is due and none waits in the row" {
     let pace = Pace {}
     pace.made(102 * MS, .Some(window.Beat { left: 8 * MS, period: BEAT }), .Some(100.0))
@@ -248,14 +240,6 @@ test "make_room takes a picture only when a visual turn is due and none waits in
     // Behind a rest or for a future/background poll (excluded from next_visual), make_room never reserves a texture.
     assert !wants_room(.None, 0) && !wants_room(.Some(0.001), 0) && !wants_room(.Some(1.0), 0)
     assert should_rest_turn(false, false, .None) && should_rest_turn(false, false, .Some(0.001))
-}
-
-test "what is made ahead asks for no picture, unless one was wanted before or the page lacks something" {
-    for (is_ahead, was_due, is_lacking, wants) in [(true, false, false, false), (true, true, false, true), (true, false, true, true), (false, false, false, true)] {
-        // Whoever has taken it in may have asked for a picture.
-        let clock = Clock { is_due: true, is_ahead }
-        assert clock.leaves_ahead(was_due, is_lacking) == is_ahead && clock.is_due == wants
-    }
 }
 
 test "a turn that lacks content or built a layer is never marked as motion, and settling animations keep their bounded name" {
@@ -301,4 +285,55 @@ test "paced playback advances on exact screen beats without drift despite wakeup
     assert raw_51.before > 0.0 && raw_51.after <= 0.01
     pace2.reset_play()
     assert pace2.play_drift == 0.0
+}
+
+priv fn lost_at(count: u64, beat_ns: u64, rate: f64, late: Late, knows: bool, work_ns: u64) -> u64 {
+    let (pace, now, seen, out): (Pace, u64, u64, u64) = (Pace { calm: if knows { 0 } else { CALM } }, 1000 * MS + beat_ns / 5, 0, 0)
+    for at in 0..count {
+        let beat = std.num.max(now / beat_ns + 1, seen + 1)
+        if seen != 0 { out += beat - seen - 1 }
+        seen = beat
+        pace.made(now, .Some(window.Beat { left: (now / beat_ns + 1) * beat_ns - now, period: beat_ns }), .Some(rate))
+        let due = now + pace.left(now)
+        pace.begin(false, due)
+        now = due + late.at(at) + work_ns
+    }
+    out
+}
+
+test "pacing scales cleanly to 240 Hz and 60 Hz screens" {
+    let beat_240: u64 = 4_166_667
+    let beat_60: u64 = 16_666_667
+    let p240 = Pace {}
+    p240.made(100 * MS, .Some(window.Beat { left: beat_240, period: beat_240 }), .Some(240.0))
+    let expected_before_240 = beat_240 / 2
+    assert p240.left(100 * MS + beat_240) == beat_240 - expected_before_240
+    assert p240.spare(100 * MS) > 0 && p240.spare(100 * MS) == beat_240 - beat_240 * 3 / 4
+    let due_240 = p240.until + p240.left(p240.until)
+    p240.begin(false, due_240)
+    let late_now_240 = due_240 + 2 * MS
+    p240.made(late_now_240, .Some(window.Beat { left: beat_240 / 2, period: beat_240 }), .Some(240.0))
+    assert p240.is_full()
+    assert lost_at(600, beat_240, 240.0, .Scattered { most: 3 * MS }, false, 500_000) <= 1
+    assert lost_at(600, beat_240, 240.0, .Scattered { most: 3 * MS }, true, 500_000) == 0
+
+    let p60 = Pace {}
+    p60.made(100 * MS, .Some(window.Beat { left: beat_60, period: beat_60 }), .Some(60.0))
+    assert p60.left(100 * MS + beat_60) == beat_60 - BEFORE_BEAT
+    assert p60.spare(100 * MS) == beat_60 - BEFORE_BEAT * 2
+    assert lost_at(600, beat_60, 60.0, .Scattered { most: 12 * MS }, false, 1 * MS) <= 1
+    assert lost_at(600, beat_60, 60.0, .Scattered { most: 12 * MS }, true, 1 * MS) == 0
+
+    for (beat_ns, jitters) in [(beat_240, [0.0038f64, 0.0045, 0.0040, 0.0043]), (beat_60, [0.0155f64, 0.0178, 0.0162, 0.0171])] {
+        let pace = Pace { period: beat_ns }
+        let beat_s = beat_ns.to_f64() / 1e9
+        let (raw_sum, play_sum) = (0.0f64, 0.0f64)
+        for dt in jitters {
+            raw_sum += dt
+            let step = pace.play_step(dt, true)
+            assert (step - beat_s).abs() < 1.0e-9
+            play_sum += step
+        }
+        assert (raw_sum - (play_sum + pace.play_drift)).abs() < 1.0e-9
+    }
 }

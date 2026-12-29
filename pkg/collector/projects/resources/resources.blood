@@ -15,7 +15,7 @@ pub fn StateTables.untold() -> StateTables { StateTables { inputs: .NotRead, res
 /// What the resources and recruits of each state are worked out from, who has cores and claims there, and what the buildings of a country give instead of the usual.
 ///
 /// **What vouches.** For a state `collector.observe.changes.raids.RAID_STATES`, for a country's buildings `RESOURCE_COUNTRIES`. For the row in `inputs` of a state that sends its resources somewhere nobody does, because its supply and its infrastructure go up and
-/// down by themselves: these are a kept picture (`Sources`). When nobody vouches everything is read.
+/// down by themselves: these are a kept picture (`Sources`), and only a row that is another one is told. When nobody vouches everything is read.
 pub struct States {
     priv inputs: collector.sorties.Part
     priv resources: collector.sorties.Part
@@ -144,7 +144,7 @@ priv fn States.select_all(mut states: States, at: collector.projection.At, found
     let all: Option<Vec<u32>> = if states.sources.census is .Ok(census) { .Some(census.clone()) } else { .None }
     states.scheduled = select(at.hour, at.is_forced || states.wants_states(), mut states.prints, all, found.states.clone())
     // Also one that sends nothing any more.
-    states.origins = collector.workers.owners.Selection.extended(states.scheduled) { state => states.prints.print(state) == .Some(1) || (try states.sources.states.binary_search(state)).is_ok() }
+    states.origins = collector.workers.owners.Selection.extended(states.scheduled) { state => states.prints.print(state) == .Some(1) || states.sources.sends(state) }
     let countries: Option<Vec<u32>> = if states.sources.countries is .Ok(listed) { .Some([country.id for country in listed]) } else { .None }
     states.countries = select(at.hour, at.is_forced || states.buildings.wants_all(), mut states.country_prints, countries, found.countries.clone())
     // A country without buildings of its own kind has no row, and counts as read all the same.
@@ -170,7 +170,10 @@ pub fn States.tell(mut states: States, at: collector.projection.At, stretch: col
     states.select_all(at, found)
     let read: Set<u32> = Set.new()
     for row in found.buffers.inputs { let _ = read.insert(row.state) }
-    states.sources.push_rows({ state => read.contains(state) }, mut found.buffers.inputs)
+    let is_whole = states.origins.is_whole
+    states.sources.push_rows({ state => !read.contains(state) && (is_whole || states.sources.has_moved(state)) }, mut found.buffers.inputs)
+    let told: Set<u32> = Set.new()
+    for row in found.buffers.inputs { let _ = told.insert(row.state) }
     for row in found.buffers.inputs { states.prints.set(row.state, row.origin.to_u64()) }
     let cores = states.tell_cores(at, stretch, found)
     if found.failure is .Some(why) {
@@ -194,7 +197,9 @@ pub fn States.tell(mut states: States, at: collector.projection.At, stretch: col
     for one in found.buffers.overrides {
         buildings.push(record.tables.domains.economy.CountryBuildingResourceRow { country: one.country, ordinal: one.ordinal, entry: one.entry, building: one.building, count: one.count, resource: one.resource, amount: one.amount })
     }
-    let input_covers = states.inputs.covers<record.tables.domains.economy.StateResourceInputRow>(states.origins)
+    // Whoever has no row now although everything of him was read, or his place in the picture is gone, has none any more.
+    let others = [state for state in states.origins.read_owners() if told.contains(state) || states.scheduled.contains(state) || !states.sources.sends(state)]
+    let input_covers = states.inputs.covers_some<record.tables.domains.economy.StateResourceInputRow>(states.origins, others)
     let resource_covers = states.resources.covers<record.tables.domains.economy.StateResourceRow>(states.scheduled)
     let modifier_covers = states.modifiers.covers<record.tables.domains.politics.StateDynamicModifierRow>(states.scheduled)
     let building_covers = states.buildings.covers<record.tables.domains.economy.CountryBuildingResourceRow>(states.countries)

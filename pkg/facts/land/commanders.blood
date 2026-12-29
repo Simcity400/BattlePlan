@@ -14,7 +14,6 @@ const TRAINED_TOKEN: facts.kit.Field = facts.kit.UNIT_LEADER_TRAIT_EXPERIENCE.fi
 const TRAINED_SO_FAR: facts.kit.Field = facts.kit.UNIT_LEADER_TRAIT_EXPERIENCE.field("experience")
 
 const NO_OWNER: str = "This commander's country is not known at this hour"
-const MISSED_BATTLES: str = "Battles in hours the recording missed at a load are not counted"
 const NO_TOP_SKILL: str = "Maximum skill level is not available from recorded definitions"
 const AT_TOP_SKILL: str = "At the highest skill level"
 const NO_TRAIT_NEED: str = "The experience this trait needs is not recorded in content definitions"
@@ -436,7 +435,7 @@ pub fn CommanderEntry.first() -> CommanderEntry {
 /// A count of battles over all runs: `which` is 0 for fought, 1 for won, 2 for lost, and `now` what this run has counted.
 fn CommanderEntry.count(entry: CommanderEntry, found: Commanders, leader: u64, which: u64, now: i64) -> facts.kit.Figure {
     let led: i64 = if entry.begins && which == 0 { led_by(found, leader) } else { 0 }
-    entry.battles.figure(entry.battles.total(leader, which, now.saturating_add(led)), MISSED_BATTLES)
+    .Known(entry.battles.total(leader, which, now.saturating_add(led)))
 }
 priv fn led_by(found: Commanders, leader: u64) -> i64 {
     let at = found.led.view_of().partition_point({ own => own.leader < leader })
@@ -524,32 +523,69 @@ priv fn CommanderEntry.battles_on(entry: CommanderEntry, tables: facts.kit.Table
 }
 priv fn CommanderEntry.dates_on(entry: CommanderEntry, tables: facts.kit.Tables, found: Commanders, hour: i32) -> std.BTreeMap<u64, Vec<TraitGain>> {
     let all = entry.dates.clone()
-    for own in found.trait_dates {
-        if own.hour > hour { continue }
-        let token = found.texts[own.token.to_u64() - 1].view_of()
-        let gains: Vec<TraitGain> = all.get_cloned(own.leader) ?? []
-        let prev: Option<(i32, u8)> = if gains.find_index({ gain => gain.token.view_of() == token }) is .Some(place) { .Some((gains[place].hour, gains[place].class)) } else { .None }
-        let next = game.model.leader_career.fold_trait_date(prev, own.date, own.class)
-        let entry_gain = TraitGain { token: token.to_vec(), hour: next.0, class: next.1 }
-        if gains.find_index({ gain => gain.token == entry_gain.token }) is .Some(place) { gains[place] = entry_gain } else { gains.push(entry_gain) }
-        all.insert(own.leader, gains)
+    let td: u64 = 0
+    while td < found.trait_dates.len() {
+        let leader = found.trait_dates[td].leader
+        let end = td
+        while end < found.trait_dates.len() && found.trait_dates[end].leader == leader { end += 1 }
+        let gains: Vec<TraitGain> = []
+        let loaded = false
+        for at in td..end {
+            let own = found.trait_dates[at]
+            if own.hour > hour { continue }
+            if !loaded { gains = all.get_cloned(leader) ?? []; loaded = true }
+            let token = found.texts[own.token.to_u64() - 1].view_of()
+            let place = gains.find_index({ gain => gain.token.view_of() == token })
+            let prev: Option<(i32, u8)> = if place is .Some(i) { .Some((gains[i].hour, gains[i].class)) } else { .None }
+            let next = game.model.leader_career.fold_trait_date(prev, own.date, own.class)
+            if place is .Some(i) { gains[i].hour = next.0; gains[i].class = next.1 } else { gains.push(TraitGain { token: token.to_vec(), hour: next.0, class: next.1 }) }
+        }
+        if loaded { all.insert(leader, gains) }
+        td = end
     }
     let dates: view facts.kit.TableAt = tables.at(facts.kit.LEADER_TRAIT_DATES)
     let rows: Vec<u32> = if dates.complete() { dates.rows() } else { [] }
+    let gained_class = game.model.leader_career.GAIN_GAINED
     let from: u64 = 0
     while from < rows.len() {
         let leader = leader_in(dates.key(rows[from]))
         let end = from
         while end < rows.len() && leader_in(dates.key(rows[end])) == leader { end += 1 }
-        let gains: Vec<TraitGain> = all.get_cloned(leader) ?? []
+        // Fold this leader's table rows by token in one linear pass.
+        let folded: Vec<(Vec<u8>, Option<i64>, Option<(i64, u8)>)> = []
         for at in from..end {
-            let token = dates.bytes(TRAIT_SPELLING, rows[at]) ?? []
-            if token.is_empty() { continue }
-            let .Some(date) = entry.date_of(leader, token, trait_date(dates, rows.view_of()[from..end], token)) else { continue }
-            let prev: Option<(i32, u8)> = if gains.find_index({ gain => gain.token.view_of() == token }) is .Some(place) { .Some((gains[place].hour, gains[place].class)) } else { .None }
-            let merged = game.model.leader_career.fold_trait_date(prev, date.0, date.1)
-            let own = TraitGain { token: token.to_vec(), hour: merged.0, class: merged.1 }
-            if gains.find_index({ gain => gain.token == own.token }) is .Some(place) { gains[place] = own } else { gains.push(own) }
+            let row = rows[at]
+            let spelling = dates.bytes(TRAIT_SPELLING, row) ?? []
+            if spelling.is_empty() { continue }
+            let (.Some(first), .Some(class)) = (dates.number(TRAIT_FIRST, row), dates.number(TRAIT_CLASS, row)) else { continue }
+            let gain: Option<i64> = if dates.number(TRAIT_GAINED, row) is .Some(h) { .Some(h) } else if class == gained_class.to_i64() { .Some(first) } else { .None }
+            let idx = folded.find_index({ one => one.0.view_of() == spelling })
+            if idx is .Some(i) {
+                if gain is .Some(h) {
+                    if folded[i].1 is .None || h > (folded[i].1 ?? h) { folded[i].1 = gain }
+                } else if folded[i].2 is .None || first < (folded[i].2 ?? (first, 0)).0 {
+                    folded[i].2 = .Some((first, class.to_u8()))
+                }
+            } else {
+                let got: Option<i64> = if gain is .Some(_) { gain } else { .None }
+                let seen: Option<(i64, u8)> = if gain is .None { .Some((first, class.to_u8())) } else { .None }
+                folded.push((spelling.to_vec(), got, seen))
+            }
+        }
+        let prior = entry.dates.get_view(leader)
+        let gains: Vec<TraitGain> = all.get_cloned(leader) ?? []
+        for (token, got, seen) in folded {
+            let now: Option<(i32, u8)> = if got is .Some(h) { .Some((h.to_i32(), gained_class)) } else if seen is .Some(held) { .Some((held.0.to_i32(), held.1)) } else { .None }
+            let date: Option<(i32, u8)> = if now is .Some(own) && own.1 == gained_class { now } else {
+                let from_prior: Option<(i32, u8)> = .None
+                if prior is .Some(list) { for gain in list.view_of() { if gain.token.view_of() == token.view_of() { from_prior = .Some((gain.hour, gain.class)); break } } }
+                if from_prior is .Some(_) { from_prior } else { now }
+            }
+            let .Some(chosen) = date else { continue }
+            let place = gains.find_index({ gain => gain.token.view_of() == token.view_of() })
+            let prev: Option<(i32, u8)> = if place is .Some(i) { .Some((gains[i].hour, gains[i].class)) } else { .None }
+            let merged = game.model.leader_career.fold_trait_date(prev, chosen.0, chosen.1)
+            if place is .Some(i) { gains[i].hour = merged.0; gains[i].class = merged.1 } else { gains.push(TraitGain { token: token.clone(), hour: merged.0, class: merged.1 }) }
         }
         all.insert(leader, gains)
         from = end
@@ -573,14 +609,15 @@ priv fn CommanderEntry.last_on(entry: CommanderEntry, tables: facts.kit.Tables, 
         if !is_commander(leader.kind.to_u32()) { continue }
         let handle = leaders.key(row).low
         if leader.owner == 0 { let _ = all.remove(handle); continue }
-        let before: Option<LastKnown> = all.get_cloned(handle)
-        all.insert(handle, entry.known_now(found, look_at(tables, holding, seats, leader, handle), leader, handle, before))
+        let look = look_at(tables, holding, seats, leader, handle)
+        let before: Option<LastKnown> = if look.name is .Unread(_) || look.portrait is .None { all.get_cloned(handle) } else { .None }
+        all.insert(handle, entry.known_now(found, look, leader, handle, before))
     }
     all
 }
 /// What a run has kept of a commander, in full. What it could not tell itself the runs before may have known.
 priv fn CommanderEntry.known_of(entry: CommanderEntry, found: Commanders, own: FoundCommander) -> LastKnown {
-    let before: Option<LastKnown> = entry.last.get_cloned(own.leader)
+    let before: Option<LastKnown> = if own.how > NAME_TOKEN || own.portrait == 0 { entry.last.get_cloned(own.leader) } else { .None }
     let bytes: Vec<u8> = if own.name > 0 { found.texts[own.name.to_u64() - 1].clone() } else { [] }
     let name: LastName = match own.how {
         NAME_NOBODY => .Nobody
@@ -628,15 +665,25 @@ const CHOICE_TAG_ID: u64 = 4
 
 /// `land.leader-choices`: every commander that the line has seen up to the hour, with what was known last. `RowKey.low` is the commander.
 /// Goes through all of them, some 0.3 ms late in a campaign.
-pub fn leader_choices(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Commanders, entry: CommanderEntry) -> facts.kit.Answer {
+pub fn leader_choices(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Commanders, entry: CommanderEntry, which: facts.kit.Which) -> facts.kit.Answer {
     if leaders_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, CHOICE_DECIMALS, why) }
     let answer = facts.kit.Answer.new(at, CHOICE_DECIMALS)
     let table: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
     let rows = table.rows()
     let seats = Seats.at(tables, desk)
-    let handles: Vec<u64> = [table.key(row).low for row in rows]
-    for own in found.last { if own.hour <= at.hour { handles.push(own.leader) } }
-    entry.last.for_each { leader, _ => handles.push(leader) }
+    let handles: Vec<u64> = []
+    if which is .Of(_) {
+        for row in rows {
+            let owner = or_zero(table.number(LEADER_OWNER, row))
+            if owner != 0 && is_taken(which, seats.of(owner)) { handles.push(table.key(row).low) }
+        }
+        for own in found.last { if own.hour <= at.hour && own.how != LEFT_ALL && is_taken(which, if own.slot > 0 { .Some(own.slot - 1) } else { .None }) { handles.push(own.leader) } }
+        entry.last.for_each { leader, known => if is_taken(which, known.slot) { handles.push(leader) } }
+    } else {
+        for row in rows { handles.push(table.key(row).low) }
+        for own in found.last { if own.hour <= at.hour { handles.push(own.leader) } }
+        entry.last.for_each { leader, _ => handles.push(leader) }
+    }
     handles.sort()
     handles.dedup()
     let (next, kept) = (0u64, 0u64)
@@ -647,18 +694,21 @@ pub fn leader_choices(tables: facts.kit.Tables, desk: facts.shared.Desk, at: rec
             kept += 1
         }
         while next < rows.len() && table.key(rows[next]).low < handle { next += 1 }
-        let before: Option<LastKnown> = if told is .Some(own) { if own.how == LEFT_ALL { .None } else { .Some(entry.known_of(found, own)) } } else { entry.last.get_cloned(handle) }
         if next < rows.len() && table.key(rows[next]).low == handle {
             let leader = LeaderRow.read(table, rows[next])
             if is_commander(leader.kind.to_u32()) {
                 if leader.owner == 0 { continue }
+                let slot = seats.of(leader.owner)
+                if !is_taken(which, slot) { continue }
+                let before: Option<LastKnown> = if told is .Some(own) { if own.how == LEFT_ALL { .None } else { .Some(entry.known_of(found, own)) } } else { entry.last.get_cloned(handle) }
                 let look = look_at(tables, desk.holding(), seats, leader, handle)
                 let serves: i64 = if leader.standing(leader.kind) == .Shown && look.slot is .Some(_) { 1 } else { 2 }
                 push_choice(mut answer, handle, entry.known_now(found, look, leader, handle, before), serves, figure_or(leader.skill, unknown(NO_SKILL)))
                 continue
             }
         }
-        if before is .Some(known) { push_choice(mut answer, handle, known, 0, unknown(NOT_SERVING)) }
+        let before: Option<LastKnown> = if told is .Some(own) { if own.how == LEFT_ALL { .None } else { .Some(entry.known_of(found, own)) } } else { entry.last.get_cloned(handle) }
+        if before is .Some(known) && is_taken(which, known.slot) { push_choice(mut answer, handle, known, 0, unknown(NOT_SERVING)) }
     }
     answer
 }
@@ -971,5 +1021,9 @@ pub fn career_key(answer: facts.kit.Answer, row: u64) -> str {
 }
 pub fn career_reads() -> Vec<facts.kit.Field> {
     all_of([facts.shared.desk_reads(LEADER_DESK), [field for field in LEADER_READS], [field for field in TRAIT_READS], [field for field in BATTLE_READS], [LEADER_LEARNED, TRAINED_TOKEN, TRAINED_SO_FAR, facts.shared.LITERAL]])
+}
+/// What `CommanderEntry.handed_on(..., of_career = true)` reads at a join hour.
+pub fn career_handed_on_reads() -> Vec<facts.kit.Field> {
+    all_of([[facts.kit.UNIT_LEADERS.rows()], [field for field in TRAIT_READS], [field for field in BATTLE_READS]])
 }
 pub fn career_name_reads() -> Vec<facts.kit.Field> { all_of([facts.shared.desk_reads(LEADER_DESK), [field for field in PERSON_READS]]) }

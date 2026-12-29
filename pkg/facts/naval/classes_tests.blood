@@ -10,35 +10,59 @@ priv fn totals_of_italy(reads: [facts.kit.Field], from: i32, ships: i64) -> fact
     let of_the_run = MadeRow { key: SHIPS_OF_THE_RUN, cells: [(IS_KNOWN, cell(1)), (COUNTED_FROM, cell(from.to_i64()))] }
     table_of(reads, facts.kit.NAVAL_LOSS_TOTALS, .Complete, [MadeRow { key, cells: [(TOTAL, cell(ships))] }, of_the_run])
 }
-priv fn classes_in(hour: i32, from: i32, ships: i64, sinkings: NavalSinkings, entry: ClassesEntry, side: LossSide) -> facts.kit.Answer {
+priv fn classes_in(hour: i32, from: i32, ships: i64, sinkings: NavalSinkings, entry: LossesEntry, side: LossSide) -> facts.kit.Answer {
     let reads = classes_reads()
     let tables = made_world(hour, reads, [totals_of_italy(reads, from, ships), class_word(reads), sunk_table(reads, .Complete, [])])
-    let none = NavalCounts { openings: [], tallies: [], missing: [] }
-    provide { facts.kit.Plain(.Ok(12)) } { classes(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant], made_at(hour)), made_at(hour), none, sinkings, entry, side, .Running) }
+    let none = NavalCounts { openings: [], tallies: [], missing: [], convoys: [] }
+    provide { facts.kit.Plain(.Ok(12)) } { classes(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant], made_at(hour)), made_at(hour), none, sinkings, entry.clone().with_ships(.Some(sinkings)), side, .Running) }
 }
 
-test "classes that add up to the ships are shown, and others are not" {
-    let early = classes_in(FEBRUARY + 3, FEBRUARY + 5, 0, two_destroyers(), ClassesEntry.first(), .Lost)
+test "totals and classes use the same retained ships at the requested hour" {
+    let early = classes_in(FEBRUARY + 3, FEBRUARY + 5, 0, two_destroyers(), LossesEntry.first(), .Lost)
     assert early.missing is .Some(why) && why.why == NOT_COUNTING && early.keys.is_empty()
     assert [part.key.clone() for part in early.parts] == ["part:convoys"]
-    let whole = classes_in(FEBRUARY + 3, FEBRUARY, 2, two_destroyers(), ClassesEntry.first(), .Lost)
+    let whole = classes_in(FEBRUARY + 3, FEBRUARY, 2, two_destroyers(), LossesEntry.first(), .Lost)
     assert [part.key.clone() for part in whole.parts] == ["part:ship:destroyer", "part:convoys"]
     assert whole.figures[CLASSES_SHIPS].units == [0, 2] && whole.figures[CLASSES_PARTS].units == [0, 2] && said_at(whole, CLASSES_IDS + 1) is .None
     // Convoys are not counted, so neither are both together.
     assert whole.figure(CLASSES_CONVOYS, 1) is .Absent { .. } && whole.figure(CLASSES_BOTH, 1) is .Absent { .. }
-    let third = classes_in(FEBRUARY + 3, FEBRUARY, 3, two_destroyers(), ClassesEntry.first(), .Lost)
-    assert third.figures[CLASSES_SHIPS].units == [0, 3] && third.figure(CLASSES_PARTS, 1) is .Absent { reason, .. } && reason.text() == CLASSES_NOT_RECONCILED
-    assert said_at(third, CLASSES_IDS + 1) == .Some(CLASSES_NOT_RECONCILED)
+    let third = classes_in(FEBRUARY + 3, FEBRUARY, 3, two_destroyers(), LossesEntry.first(), .Lost)
+    assert third.figures[CLASSES_SHIPS].units == [0, 2] && third.figures[CLASSES_PARTS].units == [0, 2]
     // An hour earlier the list had one ship.
-    let earlier = classes_in(FEBRUARY + 1, FEBRUARY, 1, two_destroyers(), ClassesEntry.first(), .Lost)
+    let earlier = classes_in(FEBRUARY + 1, FEBRUARY, 1, two_destroyers(), LossesEntry.first(), .Lost)
     assert earlier.figures[CLASSES_PARTS].units == [0, 1] && earlier.held.until == FEBRUARY + 2
+}
+
+test "an opening ship counts once after pruning and a return, with another identical ship distinct" {
+    let hood = sunk_ship("Hood", 12, 11, FEBRUARY - 2, 0)
+    let later = found_sinkings([(FEBRUARY, .Complete, [hood.clone()]), (FEBRUARY + 1, .Complete, []), (FEBRUARY + 2, .Complete, [hood.clone(), hood.clone()])], FEBRUARY + 9)
+    let opening = classes_in(FEBRUARY, FEBRUARY, 0, later, LossesEntry.first(), .Lost)
+    assert opening.figures[CLASSES_SHIPS].units == [0, 1] && opening.figures[CLASSES_PARTS].units == [0, 1]
+    let again = classes_in(FEBRUARY + 2, FEBRUARY, 0, later, LossesEntry.first(), .Lost)
+    assert again.figures[CLASSES_SHIPS].units == [0, 2] && again.figures[CLASSES_PARTS].units == [0, 2]
+}
+
+test "a load can restore a ship's missing victim without doubling its known killer" {
+    let reads = classes_reads()
+    let left = made_world(FEBRUARY + 4, reads, [totals_of_italy(reads, FEBRUARY, 1), class_word(reads)])
+    let none = NavalCounts { openings: [], tallies: [], missing: [], convoys: [] }
+    let partial = two_destroyers()
+    partial.copies[1].victim = .None
+    let entry = LossesEntry.first().with_ships(.Some(partial)).handed_on(left, read_again(FEBRUARY + 4), none)
+    let hood = sunk_ship("Hood", 12, 11, FEBRUARY + 1, 0)
+    let barham = sunk_ship("Barham", 12, 11, FEBRUARY + 2, 0)
+    let both = found_sinkings([(FEBRUARY + 5, .Complete, [hood.clone(), barham.clone()])], FEBRUARY + 9)
+    let lost = classes_in(FEBRUARY + 5, FEBRUARY + 5, 0, both, entry, .Lost)
+    assert lost.figures[CLASSES_SHIPS].units == [0, 2] && lost.figures[CLASSES_PARTS].units == [0, 2]
+    let sunk = classes_in(FEBRUARY + 5, FEBRUARY + 5, 0, both, entry, .SunkBy)
+    assert sunk.figures[CLASSES_SHIPS].units == [2, 0] && sunk.figures[CLASSES_PARTS].units == [2, 0]
 }
 
 test "classes count on over a load, though the game still lists the ships" {
     let reads = classes_reads()
     let left = made_world(FEBRUARY + 4, reads, [totals_of_italy(reads, FEBRUARY, 2), class_word(reads)])
-    let none = NavalCounts { openings: [], tallies: [], missing: [] }
-    let entry = ClassesEntry.first().handed_on(left, read_again(FEBRUARY + 4), none, two_destroyers(), .Lost)
+    let none = NavalCounts { openings: [], tallies: [], missing: [], convoys: [] }
+    let entry = LossesEntry.first().with_ships(.Some(two_destroyers())).handed_on(left, read_again(FEBRUARY + 4), none)
     let (hood, barham, nelson) = (sunk_ship("Hood", 12, 11, FEBRUARY + 1, 0), sunk_ship("Barham", 12, 11, FEBRUARY + 2, 0), sunk_ship("Nelson", 12, 11, FEBRUARY + 6, 0))
     let later = found_sinkings([(FEBRUARY + 5, .Complete, [hood.clone(), barham.clone()]), (FEBRUARY + 6, .Complete, [hood.clone(), barham.clone(), nelson.clone()])], FEBRUARY + 9)
     let answer = classes_in(FEBRUARY + 7, FEBRUARY + 5, 1, later, entry, .Lost)

@@ -75,15 +75,13 @@ test "new lanes come first and the others stay where they were" {
 
 test "a tile says what its hours come to" {
     let look = LanesLook { tiles: .Codes([TileCode { units: 2, category: widget.heat.Category { key: "calm", label: "Calm" } }]), scale: .Decimal(0), names: .Countries }
-    let known = Stretch { units: .Some(2), why: .None, is_bound: false, mixed: .None }
+    let known = Stretch { units: .Some(2), why: .None }
     assert tile_of(look, known) == .Some(.Category("calm")) && tile_of(look, Stretch { units: .Some(3), ..known.clone() }) is .Some(.Level(_)) && tile_of(look, Stretch { units: .None, ..known.clone() }) is .None
     let level = LanesLook { tiles: .Level(widget.heat.Scale { format: .Integer }), scale: .Decimal(1), names: .Countries }
     assert tile_of(level, known) == .Some(.Level(figure_like("0.2")))
-    assert tile_of(level, Stretch { mixed: .Some("In part"), ..known.clone() }) is .Some(.Level(.Part { bound: .Partial, .. }))
-    assert stretch_of(.Absent, []) is .None && stretch_of(.AtLeast { units: 4, why: 0 }, ["Lost"]) == .Some(Stretch { units: .Some(4), why: .Some("Lost"), is_bound: true, mixed: .None })
-    // A whole step does not keep why its figure is a lower bound, and is shown all the same.
+    assert stretch_of(.Absent, []) is .None && stretch_of(.Value(4), ["Lost"]) == .Some(Stretch { units: .Some(4), why: .None })
     assert reason_at([], facts.kit.NO_REASON) == "The recording gives no reason." && reason_at(["Lost"], 0) == "Lost"
-    assert reading_value(.AtLeast { units: 4, why: facts.kit.NO_REASON }, [], .Decimal(0), "Gone") is .Part { bound: .AtLeast, .. }
+    assert reading_value(.Value(4), [], .Decimal(0), "Gone") is .Known(_)
 }
 
 test "the window and the axis of a chart follow the options" {

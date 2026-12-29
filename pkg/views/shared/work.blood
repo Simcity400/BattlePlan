@@ -346,6 +346,7 @@ priv fn Work.asked(work: Work) -> draw.marks.Stamp {
 }
 /// Whether the picture is right for another hour without a look at the recording.
 pub fn Made.holds(made: Made, hour: i32) -> bool { made.held.holds(hour) }
+pub fn Made.hours(made: Made) -> record.hour.Held { made.held }
 /// Sets the hour that a picture is drawn for. A chart goes on by being made: it is right for one hour, or its hours are over.
 pub fn Picture.go_to(mut picture: Picture, hour: i32) {
     let own = std.mem.replace(mut picture, .Blocked(value.body.Blocked.not_recorded("")))

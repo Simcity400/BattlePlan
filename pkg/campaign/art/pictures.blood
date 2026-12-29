@@ -62,8 +62,6 @@ struct Known {
     no_shield: [str; 2]
     /// Of the shaders of animated sprites, by file, how many pictures they take.
     slots: Map<str, Result<u32, str>>
-    /// How many pieces of `Pictures.make_ready` are done.
-    ready: u64 = 0
 }
 fn Known.nothing() -> Known { Known { cells: .None, decode: .None, map_size: .None, resources: .None, has_sprites: false, shown_sprites: [], shown_overlay: [], recorded_sprites: [], no_sprites: "", shields: [[], []], no_shield: ["", ""], slots: Map.new() } }
 
@@ -121,23 +119,6 @@ priv fn stand_in_need(sprite: str) -> Need { Need { key: facts.shared.sprite(spr
 pub fn Pictures.load(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, wants: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
     if files.mounts.is_empty() { return pictures.load_in(files, mut own, shaders, artwork, wants, stop) }
     files.mounts[0].loading { => pictures.load_in(files, mut own, shaders, artwork, wants, stop) }
-}
-/// Works out ahead what many pictures need, whichever they are, so that the first page which is opened waits for its own pictures alone. A piece at a time, for whoever has nothing else to do: true while there is more.
-pub fn Pictures.make_ready(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, stop: content.layers.Stop) -> bool needs { Loading } {
-    if files.mounts.is_empty() || pictures.known.ready >= PIECES_AHEAD || stop.requested() { return false }
-    files.mounts[0].loading { => pictures.known.prepare_piece(files, mut own, shaders, artwork, stop) }
-    if !stop.requested() { pictures.known.ready += 1 }
-    pictures.known.ready < PIECES_AHEAD
-}
-priv const PIECES_AHEAD: u64 = 4
-priv fn Known.prepare_piece(mut known: Known, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, stop: content.layers.Stop) needs { Loading } {
-    match known.ready {
-        0 => { let _ = try known.prepare_files(files, mut own, [], true, true, stop) }
-        1 => known.prepare_flags(files, mut own, stop)
-        2 => known.prepare_resources(files, own, stop)
-        _ => known.prepare_shield(.NavalBattle, files, own, shaders, artwork, stop)
-    }
-    if stop.requested() { known.forget_half() }
 }
 priv fn Pictures.load_in(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, wants: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
     pictures.took = Took {}

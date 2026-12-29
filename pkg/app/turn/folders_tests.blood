@@ -159,6 +159,31 @@ test "until-pictured honours watch start deadline, ignores empty first frames, y
     }
 }
 
+test "surfaced needs two quiet turns and keeps the first time only if it never waited" {
+    provide { sys.process.Native } {
+        assert is_turn_measure("surfaced")
+        let sample = sys.process.memory()
+        let clear = PicturedLook { page: .Some("map"), visible: .Some(1), pending: .Some(0) }
+        let busy = PicturedLook { visible: .Some(1), pending: .Some(1) }
+        let quick = ActiveMeasure.begin("whole", 0, 1.0, PeakMemory.of(sample))
+        assert quick.advance(10_000_000, sample, clear, true, true) == .Yield
+        assert quick.advance(20_000_000, sample, clear, false, true) == .Done
+        assert quick.done_ms == .Some(10.0)
+        let slow = ActiveMeasure.begin("whole", 0, 1.0, PeakMemory.of(sample))
+        assert slow.advance(10_000_000, sample, clear, false, true) == .Continue
+        assert slow.advance(20_000_000, sample, busy, true, true) == .Yield
+        assert slow.advance(30_000_000, sample, clear, false, true) == .Continue
+        assert slow.advance(40_000_000, sample, clear, true, true) == .Done
+        let entry = surfaced_entry(slow, sample, Holds { process: 1, card: 0, by_owner: [] }, 0)
+        assert game.json.f64_at(entry, "finishedMs") == .Some(40.0) && game.json.u64_at(entry, "frames") == .Some(4)
+        let late = ActiveMeasure.begin("whole", 0, 0.01, PeakMemory.of(sample))
+        assert late.advance(20_000_000, sample, busy, true, true) == .TimedOut && late.done_ms is .None
+        let failed = ActiveMeasure.begin("whole", 0, 1.0, PeakMemory.of(sample))
+        assert failed.advance(10_000_000, sample, PicturedLook { failed: .Some("map failed"), ..clear }, true, true) == .Failed
+        assert failed.done_ms is .None && failed.failed == .Some("map failed")
+    }
+}
+
 test "drag is dispatched as a turn measurement and builds a 48-frame report with Rust fields and memory" {
     assert is_turn_measure("until-pictured") && is_turn_measure("drag") && !is_turn_measure("map_drag_cold")
     assert drag_sweeps_from(game.json.object([("sweeps", game.json.list([game.json.of_u64(24)]))])) == [24]

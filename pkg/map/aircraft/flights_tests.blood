@@ -142,6 +142,9 @@ test "a mod can give a large wing closely spaced curve points" {
         let room: Vec<u8> = Vec.filled(16, 0u8)
         let way = measured_way([0.0, 10.0, 0.0], [1.0, 10.0, 0.0], [-1.0, 0.0, 0.0], true, flat(room), rules.ways)
         assert way.count == 259 && way.blocks.len() < way.count / 8
+        // One so close that no two of them could be told apart has as many as there are.
+        let closest = Way.curve([0.0, 10.0, 0.0], [1000.0, 10.0, 0.0], [-1.0, 0.0, 0.0], true, WayRules { density: 0.000_000_1, ..rules.ways })
+        assert closest.count == 16_777_217
     }
 }
 

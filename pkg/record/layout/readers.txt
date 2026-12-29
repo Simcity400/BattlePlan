@@ -81,6 +81,7 @@ page ProjectPrograms owner active_project
 page Projects definition_id program_reference
 page Nukes amount_raw
 map Raids parent_slot ordinal phase outcome source.kind source.kind_present source.province source.ship_reference_type source.ship_reference_id source.country source.building_type source.building_location source.building_country show_for unit air_wing travelled preparation_hours end_hour completion_country completion_recorded
+both Raids risk auto_launch launch_threshold
 map WeatherRegions max_snow light_rain heavy_rain snow blizzard sandstorm arctic_water attack combat air_detection map_modifiers_known naval_detection air_attack air_defence air_efficiency custom_sea
 map WeatherProvinces snow permanent_snow display_snow display_mud temperature.temperature raw_mud clock.local_hour clock.night_factor display clock.source temperature.drift temperature.staged temperature.working temperature_pass modifiers daylight static_modifiers
 both LexicalTokens literal

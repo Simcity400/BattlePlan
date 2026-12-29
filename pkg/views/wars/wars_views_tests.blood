@@ -5,19 +5,16 @@ namespace views.wars
 const BEGIN: i32 = 43_800_000
 priv fn whole_figure(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
 priv fn no_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
-priv fn least_figure(units: i64, why: str) -> value.Value<value.number.Fixed> { value.part(value.number.Fixed.integer(units), value.Reason.of(why), .AtLeast) }
 /// A figure as it is with `+` or `~` before one that is not whole, or why there is none.
 priv fn told_figure(own: value.Value<value.number.Fixed>) -> str {
     match own {
         .Known(x) => "$x"
-        .Part { value: x, bound, .. } => if bound == .AtLeast { "+$x" } else { "~$x" }
         .Absent { reason, .. } => reason.text().to_owned()
     }
 }
 priv fn told_words(own: value.Value<value.Text>) -> str {
     match own {
         .Known(text) => text.text().to_owned()
-        .Part { value: text, .. } => "~${text.text()}"
         .Absent { reason, .. } => reason.text().to_owned()
     }
 }
@@ -70,7 +67,7 @@ test "those that share a name are told apart, and the others keep theirs" {
 }
 
 test "a missing part of what a country took says why, and unknown attackers are added" {
-    assert told_figure(taken_with(whole_figure(5), whole_figure(3))) == "8" && told_figure(taken_with(least_figure(5, "gap"), whole_figure(3))) == "+8"
+    assert told_figure(taken_with(whole_figure(5), whole_figure(3))) == "8"
     assert told_figure(taken_with(no_figure("taken"), no_figure("unknown"))) == "taken" && told_figure(taken_with(whole_figure(5), no_figure("unknown"))) == "unknown"
 }
 priv fn made_toll(key: str, tag: str, last: Option<i32>, taken: i64) -> TollBar {
@@ -86,9 +83,9 @@ test "chosen tags show every country that had them, and one that nobody had has 
 }
 test "a sum of casualties is as uncertain as its parts" {
     assert told_figure(added(whole_figure(1), whole_figure(2))) == "3" && told_figure(added(no_figure("a"), no_figure("b"))) == "a" && told_figure(added(whole_figure(1), no_figure("b"))) == "b"
-    let partly = value.part(value.number.Fixed.integer(1), value.Reason.of("in part"), .Partial)
-    let sum = added(partly, least_figure(2, "at least"))
-    assert told_figure(sum) == "+3" && sum is .Part { reason, .. } && reason.text() == "at least"
+    let partly = widget.family.counted(1)
+    let sum = added(partly, whole_figure(2))
+    assert told_figure(sum) == "3"
 }
 test "pairs are found by both countries, and one that has none dealt nothing" {
     let toll = Toll { countries: [], pairs: [TollPair { by: 1, to: 2, dealt: whole_figure(10) }, TollPair { by: 1, to: 3, dealt: whole_figure(5) }, TollPair { by: 2, to: 1, dealt: whole_figure(7) }] }
@@ -118,7 +115,7 @@ test "a part of a pool is told with one decimal, and none where it is whole" {
 test "the line below an upgrade joins what is known and says what is not" {
     assert joined_words([]) is .None
     assert joined_words([words("Germany"), words("Industry")]) is .Some(both) && told_words(both) == "Germany \u{b7} Industry"
-    assert joined_words([words("Germany"), value.not_recorded(value.Reason.of("no group"))]) is .Some(half) && told_words(half) == "~Germany"
+    assert joined_words([words("Germany"), value.not_recorded(value.Reason.of("no group"))]) is .Some(half) && told_words(half) == "Germany"
     assert joined_words([value.not_recorded(value.Reason.of("no member"))]) is .Some(none) && told_words(none) == "no member"
 }
 
@@ -156,10 +153,8 @@ test "the side that attacks stands first, if that is known" {
 }
 
 test "a share says when it is only a part, and why there is none" {
-    assert told_figure(share_value(.Some(6_250), false, .None, "none")) == "0.625" && told_figure(share_value(.Some(0), true, .None, "none")) == "0" && told_figure(share_value(.None, false, .None, "none")) == "none"
-    assert told_figure(share_value(.Some(6_250), false, .Some("group"), "none")) == "~0.625" && told_figure(raw_value(150_000, .None)) == "1.5" && told_figure(raw_value(150_000, .Some("group"))) == "~1.5"
-    assert partial_reason(.None, false) is .None && partial_reason(.Some("Group."), false) == .Some("Group.")
-    assert partial_reason(.Some("Group."), true) == .Some("Group. Part of these casualties the game attributes to no single enemy")
+    assert told_figure(share_value(.Some(6_250), "none")) == "0.625" && told_figure(share_value(.Some(0), "none")) == "0" && told_figure(share_value(.None, "none")) == "none"
+    assert told_figure(raw_value(150_000)) == "1.5"
     assert outside_note(0) is .None && (outside_note(1) ?? "") == "Partial. Figures cover only the countries listed in the recorded group. 1 country on the war roster is outside this group."
 }
 

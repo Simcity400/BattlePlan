@@ -115,6 +115,7 @@ fn read_contract(contract: u64, kind: u8) -> record.tables.domains.economy.Marke
         runtime_history_factory_raw: 0, runtime_history_equipment_raw: 0, runtime_history_collected_raw: 0
         variables: []
         variable_state: 0
+        delivered: record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }
     }
     if !is_request {
         row.runtime_route_equipment = read_route(contract)?

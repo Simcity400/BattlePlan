@@ -128,31 +128,6 @@ pub fn flags_of(hour: map.hour.Hour) -> Vec<Vec<str>> {
     let out = Countries.nothing()
     match (try out.read_flags(hour)) { .Ok(_) => [flag.keys.clone() for one in out.flags.slots if one is .Some(flag)], .Err(_) => [] }
 }
-/// The names of every flag that a country has in any hour of the recording, as `flags_of` gives those of one: for whoever reads their pictures before anybody goes there. They come from the looks that the recorder
-/// wrote down, some milliseconds of reading. What a recording doesn't tell is left out, and is looked for when an hour shows it.
-pub fn flags_of_campaign(on: record.file.Recording, kept: record.hour.Kept) -> Vec<Vec<str>> needs { record.file.Reading, std.tasks.Tasks } {
-    let table = record.tables.Table.LookFacts
-    let look_of = map.hour.bytes(.LookFacts, "look")
-    let hours: Vec<record.file.RunHour> = [record.file.RunHour { run: run.directory.run, hour: run.directory.through } for run in on.runs]
-    let known: std.BTreeSet<Vec<str>> = std.BTreeSet.new()
-    for planes in record.hour.read(on, kept, [record.hour.Wish { table: .Recorded(table.id()), fields: [look_of.column.field], rows: .All }], hours) {
-        if !planes.standing.has_values() || planes.columns.is_empty() { continue }
-        for place in 0..planes.len() {
-            if !planes.shows(place) || planes.columns[0].state(place) != .Value { continue }
-            let .Ok(look) = (try record.derive.names.Look.decode(planes.columns[0].bytes(place))) else { continue }
-            let names = names_of(look)
-            if !names.is_empty() { let _ = known.insert(names) }
-        }
-    }
-    let out: Vec<Vec<str>> = []
-    known.for_each { names => out.push(names.clone()) }
-    out
-}
-/// `Look.chain` begins with the country itself, and has the tag that it goes by where it came from no other one.
-priv fn names_of(look: record.derive.names.Look) -> Vec<str> {
-    let own = if !look.chain.is_empty() && look.chain[0].operands is .Ok(operands) { operands.tag.clone() } else { "" }
-    look.flag.chain(look.id, std.bytes.of_str(own)).candidates.clone()
-}
 priv fn Countries.read_flags(mut out: Countries, hour: map.hour.Hour) fails { map.hour.Withheld } {
     let countries = hour.whole(.Countries)?
     out.name_countries(countries)?

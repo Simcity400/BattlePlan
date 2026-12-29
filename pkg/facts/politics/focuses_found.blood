@@ -93,7 +93,7 @@ priv const FOCUS_DAY: i32 = 24
 priv const NEVER_STEPPED: i32 = std.i32.MIN
 
 impl facts.sweep.Sweep for FocusSweep {
-    fn reads(_sweep: FocusSweep) -> Vec<facts.kit.Field> { [facts.kit.TAG_HOLDERS.rows(), FOCUS_CURRENT, FOCUS_RAW, FOCUS_COUNT, DONE_TOKEN] }
+    fn reads(_sweep: FocusSweep) -> Vec<facts.kit.Field> { focus_handed_on_reads() }
     fn about(mut sweep: FocusSweep, asked: facts.sweep.CountriesAsked) -> bool { sweep.asked = .Some(asked.clone()); true }
     fn only(sweep: FocusSweep) -> Vec<facts.kit.KeyRange> {
         let .Some(asked) = sweep.asked else { return [] }
@@ -378,7 +378,7 @@ pub fn FocusEntry.handed_on(entry: FocusEntry, tables: facts.kit.Tables, over: f
     for country in countries {
         let row: Option<u32> = if goes_on { table.find(0, country.to_u64()) } else { .None }
         let done = entry.list_at(found, country, hour)
-        let follows = if row is .Some(own) { completed_of(tables, country, table.number(FOCUS_COUNT, own)) is .Some(_) } else { false }
+        let follows = if row is .Some(own) { has_all_completed(tables, country, table.number(FOCUS_COUNT, own)) } else { false }
         if follows || !done.is_empty() { lists.push(ListBefore { country, follows, done }) }
         let .Some(own) = row else { continue }
         if focus_word(table, FOCUS_CURRENT, own) is .Some(.Some(word)) && table.number(FOCUS_RAW, own) is .Some(progress) {

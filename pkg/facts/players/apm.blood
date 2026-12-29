@@ -70,25 +70,16 @@ priv fn push_tally(mut answer: facts.kit.Answer, played: Played, before: Stay, n
     let knows_pauses = now.pause_unknown == before.pause_unknown
     let is_complete = is_measured && (paused == .LeftOut || knows_pauses)
     let pace = paused.pace(before, now)
-    let said = bound_of(mut answer, has_gaps, pace.unclear)
     if !is_complete { answer.push(RATE, facts.kit.Figure.missing(RATE_UNKNOWN)) } else if pace.ticks == 0 { answer.push(RATE, .None { remark: .NotApplicable, why: paused.wording().no_time }) } else if pace.rate(played.frequency, 6) is .Some(units) {
-        if units == 0 && pace.orders > 0 { answer.push(RATE, .Incomplete { units: 0, remark: .AtLeast, why: BELOW }) } else { answer.push_said(RATE, units, said) }
+        answer.push_said(RATE, units, 0)
     } else { answer.push(RATE, facts.kit.Figure.missing(RATE_OVERFLOW)) }
-    if is_complete { answer.push_said(ORDERS, pace.orders.to_i64(), said) } else { answer.push(ORDERS, facts.kit.Figure.missing(ORDERS_UNKNOWN)) }
+    if is_complete { answer.push_said(ORDERS, pace.orders.to_i64(), 0) } else { answer.push(ORDERS, facts.kit.Figure.missing(ORDERS_UNKNOWN)) }
     if is_measured && knows_pauses {
-        let bound = bound_of(mut answer, has_gaps, (now.paused_unresolved - before.paused_unresolved).to_u64())
-        answer.push_said(PAUSED_ORDERS, (now.paused - before.paused).to_i64(), bound)
+        answer.push_said(PAUSED_ORDERS, (now.paused - before.paused).to_i64(), 0)
     } else { answer.push(PAUSED_ORDERS, facts.kit.Figure.missing(PAUSED_UNKNOWN)) }
     if is_measured {
-        let bound = bound_of(mut answer, has_gaps, 0)
-        answer.push_said(SECONDS, micros(pace.ticks, played.frequency), bound)
+        answer.push_said(SECONDS, micros(pace.ticks, played.frequency), 0)
     } else { answer.push(SECONDS, facts.kit.Figure.missing(paused.wording().time_unknown)) }
-}
-/// What is said beside a sum: that hours are missing, that orders may be, or nothing.
-priv fn bound_of(mut answer: facts.kit.Answer, has_gaps: bool, unclear: u64) -> u16 {
-    if !has_gaps && unclear == 0 { return 0 }
-    if !has_gaps { return answer.say(.AtLeast, value.Reason.of(unattributed(unclear))) }
-    answer.say(.Partial, value.Reason.of(if unclear == 0 { APM_GAP } else { "$APM_GAP\n${unattributed(unclear)}" }))
 }
 
 /// Why nothing can be told, if so.
@@ -354,6 +345,5 @@ priv fn Played.reading(played: Played, drawn: Drawn, is_whole: bool, paused: Pau
     if axis == .Real && !played.covers(drawn.base, drawn.now, paused) { return .Missing(out.why(words.window_short)) }
     let pace = if axis == .Real { paused.pace(drawn.base, drawn.now) } else { own }
     let .Some(units) = pace.rate(played.frequency, 3) else { return .Missing(out.why(RATE_OVERFLOW)) }
-    if pace.unclear > 0 { return .AtLeast { units, why: out.why(unattributed(pace.unclear)) } }
     if units == 0 && pace.orders > 0 { .Missing(out.why(BELOW)) } else { .Value(units) }
 }

@@ -38,13 +38,10 @@ test "an absent figure is empty and a pending figure still loads" {
 test "all readings use the same printed and spoken number" {
     provide { value.missing.Met.Gathering } {
         value.missing.Gathered.begin("Casualties")
-        for x in [parsed("796198"), parsed("0")] {
-            let options = Options { compact: true }
-            let plain = format_value(.Known(x), .Integer, options)?
-            for kind in [value.Bound.AtLeast, value.Bound.Partial] {
-                assert format_value(value.part(x, value.Reason.of("why"), kind), .Integer, options)? == plain
-            }
-        }
+        let reading = format_value(.Known(parsed("796198")), .Integer, Options {})?
+        assert reading.drawn == "796,198" && reading.spoken == "796,198"
+        let zero = format_value(.Known(parsed("0")), .Integer, Options { compact: true })?
+        assert zero.drawn == "0" && zero.spoken == "0"
         value.missing.Gathered.end()
         assert value.missing.Gathered.taken().is_empty()
     }

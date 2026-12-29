@@ -136,7 +136,7 @@
  "politics.government-changes {} {\"hour\":0}": {"is": "ae60efc8a73a2ee7cdf4a33a8aaad19dcdff4ff4ea8591889a11dfd9e958c9dc", "allowed": "W4.toml: plain readings and empty cells"},
  "politics.government-changes {} {\"hour\":24}": {"is": "b76a95c91521677a858fab22ca8fb7b9943b9a8ac311cd12a376ff6f2dca8d87", "allowed": "W4.toml: plain readings and empty cells"},
  "politics.government-changes {} {\"hour\":48}": {"is": "ea8276245833a131387ec7f60adbcd0dff54f0d26a06c418c0a79ab17540340a", "allowed": "W4.toml: plain readings and empty cells"},
- "politics.idea-names {} {\"from\":0,\"to\":48,\"every\":24}": {"is": "7cd38a490b95c11c1cf00439044644d2e72ea39eef2bb825c40eb4abe1738d2c", "allowed": "sweep-29.toml: politics.idea-names"},
+ "politics.idea-names {} {\"from\":0,\"to\":48,\"every\":24}": {"is": "68f86991999ab002c6435ca6d242f4d8b9fad353d6995078a62b9ff2307cb791", "allowed": "sweep-29.toml: politics.idea-names, omitted officer category list"},
  "politics.political-power {} {\"from\":0,\"to\":48,\"every\":24}": {"is": "d59775d5e8bba1eeca82cbf70b9735dd4340d72b64c900cb4ffb81809a1bcad4", "allowed": "W4.toml: plain readings and empty cells"},
  "politics.power-spending {\"currency\":\"command\"} {\"from\":0,\"to\":48,\"every\":24}": {"is": "b568f0069e2965aef56813ef3a5064f6de6d1127c2572fb5cf5abb8fdcc08bb6", "allowed": "W4.toml: plain readings and empty cells"},
  "politics.power-spending {} {\"from\":0,\"to\":48,\"every\":24}": {"is": "93710c1e35f416f2c573e2ec2660cee0020e88daf4844e146f8c9cc92ae488fc", "allowed": "W4.toml: plain readings and empty cells"},

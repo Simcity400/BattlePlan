@@ -231,6 +231,26 @@ test "windows in a holder are painted where it stands, cut by it, and their regi
     }
 }
 
+test "a text sprite with more frames than any picture has room for lays none of them out" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        // Three frames, then more than fit into a picture, and as many as let the width run over and come out small again.
+        for (frames, laid) in [(3i32, 3u64), (40_000, 0), (1_073_741_825, 0), (std.i32.MAX, 0)] {
+            let bench = Bench.new()?
+            bench.interface = sample_interface("containerWindowType = { name = Made size = { width = 100 height = 50 } buttonType = { name = go quadTextureSprite = GFX_button font = made text = MADE_TEXT borderSize = { x = -4 y = 0 } } }")
+            bench.art.sprites[1].frames = frames
+            bench.art.sprites[1].kind = .Text { textured: true }
+            let given = Given.of(bench.interface, bench.texts, bench.art)
+            let window = Window.new(given, b"made")?
+            let instance = Instance.new(given, window, [800, 600], mut bench.walk)?
+            instance.gui_show(window, window.root())
+            assert instance.lay(given, window, PLAIN, mut bench.walk)
+            let .Some(layout) = instance.layout() else { assert false }
+            assert layout.ends.len() == laid
+            if frames == 40_000 { assert layout.bakes.len() == 1 && layout.bakes[0].size[0] > 32_768 }
+        }
+    }
+}
+
 test "text is broken between words and cut where its box ends; marks take no room" {
     let art = Sample.new()
     let laid = Laid.default()
@@ -245,8 +265,34 @@ test "text is broken between words and cut where its box ends; marks take no roo
     assert drawn is .Ok(_) && pieces.len() == 4 && pieces[0] is .Glyph { color, .. } && color[1] == 1.0 && pieces[2] is .Glyph { glyph, at, color: red } && glyph.letter == 'c' && at == [0, 11] && red == [1.0, 0.0, 0.0, 1.0]
 }
 
+test "a tiled sprite ends where the game has no room for more corners, whatever its size" {
+    let small: Vec<Tile> = []
+    // Four corners, three tiles on each side, nine in the middle.
+    cornered_quads([5, 5], [1, 1], [3, 3], 1, 0, true, [0.0, 0.0], mut small)
+    assert small.len() == 4 + 12 + 9 && small[24].rect == [3.0, 3.0, 1.0, 1.0]
+    let whole: Vec<Tile> = []
+    // 101 tiles a side: 4 + 404 + 10,201 still have room.
+    cornered_quads([103, 103], [1, 1], [3, 3], 1, 0, true, [0.0, 0.0], mut whole)
+    assert whole.len() == 10_609
+    // The first that asks for more keeps its corners, its sides and the upper rows of its middle.
+    let cut: Vec<Tile> = [small[0]]
+    cornered_quads([104, 104], [1, 1], [3, 3], 1, 0, true, [0.0, 0.0], mut cut)
+    assert cut.len() == 1 + 10_666 && cut[3].rect == [103.0, 103.0, 1.0, 1.0] && cut[10_666].rect == [54.0, 101.0, 1.0, 1.0]
+    for (size, border, texture) in [([32_767i32, 32_767], [1i32, 1], [3i32, 3]), ([std.i32.MAX, 2], [1, 1], [3, 3]), ([2, std.i32.MAX], [1, 1], [3, 3]), ([std.i32.MAX, std.i32.MAX], [0, 0], [1, 1])] {
+        for is_tiled in [true, false] {
+            let all: Vec<Tile> = []
+            cornered_quads(size, border, texture, 1, 0, is_tiled, [0.0, 0.0], mut all)
+            assert all.len() == 10_666 && all[2].rect[0] + all[2].rect[2] == size[0].to_f32() && all[2].rect[1] + all[2].rect[3] == size[1].to_f32()
+        }
+    }
+}
+
 test "a scrollbar's values keep to its steps and its thumb to its way" {
     let range = Range.new(0, 1_000_000, 300_000)
+    // The nearest step, the lower of two that are as near, and the end of the range above the last step.
+    assert [range.snap(value) for value in [-7i64, 149_999, 150_000, 150_001, 899_999, 950_000, 999_999, 1_000_000]] == [0i64, 0, 0, 300_000, 900_000, 900_000, 900_000, 1_000_000]
+    // A step of a hundred thousandth, of nothing, and backwards.
+    assert Range.new(0, 20_000 * 100_000, 1).snap(1_234_567_891) == 1_234_567_891 && Range.new(5, 900, 0).snap(700) == 5 && Range.new(5, 900, -10).snap(700) == 5
     assert range.clamp(-5) == 0 && range.clamp(2_000_000) == 1_000_000 && range.snap(400_000) == 300_000
     assert Range.new(0, 1_000_000, 100_000).thumb(500_000, 80) == 40
     let slide = Slide { vertical: true, travel: 100, thumb: 20 }

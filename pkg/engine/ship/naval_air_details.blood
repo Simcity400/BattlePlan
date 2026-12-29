@@ -94,7 +94,8 @@ priv fn plane_details(pointer: u64, group: u64, mut wings: Vec<u64>, mut wing_ty
 
 /// The number of the unit type that a wing flies.
 priv fn wing_type(reference: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let .Some(secondary) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return NO_WING }
+    let resolver = engine.equipment.ScopedResolver.new()
+    let .Some(secondary) = resolver.resolve(reference)? else { return NO_WING }
     if secondary < engine.parts.AirWing.SECONDARY.offset { fail engine.memory.Refused { why: "naval air wing primary address underflow" } }
     let primary = secondary - engine.parts.AirWing.SECONDARY.offset
     let wing = the<engine.parts.AirWing>(primary)

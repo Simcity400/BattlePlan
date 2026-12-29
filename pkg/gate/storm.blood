@@ -33,38 +33,45 @@ fn seek_target(extent: game.time.Extent, hour: i32, roll: u64, is_near: bool) ->
 fn storm(name: str, seed: u64, count: u32, mix: Mix, extent: game.time.Extent, begin: Wanted, pages: [settings.pages.PageId]) -> Vec<Change> fails { NotMeasured } {
     let changes: Vec<Change> = []
     let state = seed
-    let (hour, page, is_map) = (begin.hour ?? extent.first, begin.page.clone(), begin.is_map == .Some(true))
-    let has_span = extent.last > extent.first
+    let before = begin.clone()
     for _ in 0..count {
-        let others = [other.clone() for other in pages if is_map || page != .Some(other.clone())]
-        let open: [(Slot, u32); 4] = [
-            (.Near, if has_span { mix.near } else { 0 }), (.Far, if has_span { mix.far } else { 0 }), (.Page, if is_map || others.is_empty() { 0 } else { mix.page }), (.Place, mix.place),
-        ]
-        let total: u64 = 0
-        for one in open { total += one.1.to_u64() }
-        if total == 0 { fail NotMeasured { why: "The storm \u{201c}$name\u{201d} has no transition it can make here: give it a mix, and another page for page switches." } }
-        let pick = next_random(mut state) % total
-        let kind = Slot.Nothing
-        for one in open {
-            if kind != .Nothing { continue }
-            if pick < one.1.to_u64() { kind = one.0 } else { pick -= one.1.to_u64() }
-        }
-        let roll = next_random(mut state)
-        match kind {
-            .Near | .Far => {
-                hour = seek_target(extent, hour, roll, kind is .Near)
-                changes.push(Change { kind, event: .Playback(.Seek(hour)), shows: Wanted { hour: .Some(hour), is_map: .Some(is_map) }, page: page.clone() })
-            }
-            .Page => {
-                let to = others[roll % others.len()].clone()
-                page = .Some(to.clone())
-                changes.push(Change { kind, event: .Pages(.Show(to.clone())), shows: Wanted { hour: .Some(hour), page: .Some(to), is_map: .Some(false) }, page: page.clone() })
-            }
-            _ => {
-                is_map = !is_map
-                changes.push(Change { kind, event: .Go(if is_map { .Map } else { .Analytics }), shows: Wanted { hour: .Some(hour), is_map: .Some(is_map) }, page: page.clone() })
-            }
-        }
+        let change = next_change(name, mut state, mix, extent, before, pages)?
+        before = Wanted { page: change.page.clone(), ..change.shows.clone() }
+        changes.push(move change)
     }
     changes
+}
+
+fn next_change(name: str, mut state: u64, mix: Mix, extent: game.time.Extent, begin: Wanted, pages: [settings.pages.PageId]) -> Change fails { NotMeasured } {
+    let (hour, page, is_map) = (begin.hour ?? extent.first, begin.page.clone(), begin.is_map == .Some(true))
+    let has_span = extent.last > extent.first
+    let others = [other.clone() for other in pages if is_map || page != .Some(other.clone())]
+    let open: [(Slot, u32); 4] = [
+        (.Near, if has_span { mix.near } else { 0 }), (.Far, if has_span { mix.far } else { 0 }), (.Page, if is_map || others.is_empty() { 0 } else { mix.page }), (.Place, mix.place),
+    ]
+    let total: u64 = 0
+    for one in open { total += one.1.to_u64() }
+    if total == 0 { fail NotMeasured { why: "The storm \u{201c}$name\u{201d} has no transition it can make here: give it a mix, and another page for page switches." } }
+    let pick = next_random(mut state) % total
+    let kind = Slot.Nothing
+    for one in open {
+        if kind != .Nothing { continue }
+        if pick < one.1.to_u64() { kind = one.0 } else { pick -= one.1.to_u64() }
+    }
+    let roll = next_random(mut state)
+    match kind {
+        .Near | .Far => {
+            hour = seek_target(extent, hour, roll, kind is .Near)
+            Change { kind, event: .Playback(.Seek(hour)), shows: Wanted { hour: .Some(hour), is_map: .Some(is_map) }, page: page.clone() }
+        }
+        .Page => {
+            let to = others[roll % others.len()].clone()
+            page = .Some(to.clone())
+            Change { kind, event: .Pages(.Show(to.clone())), shows: Wanted { hour: .Some(hour), page: .Some(to), is_map: .Some(false) }, page: page.clone() }
+        }
+        _ => {
+            is_map = !is_map
+            Change { kind, event: .Go(if is_map { .Map } else { .Analytics }), shows: Wanted { hour: .Some(hour), is_map: .Some(is_map) }, page: page.clone() }
+        }
+    }
 }

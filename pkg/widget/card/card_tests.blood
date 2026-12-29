@@ -37,7 +37,7 @@ test "a card shows nothing from after its hour, and no key twice" {
     assert why_not([late]).contains("dated after the card's hour") && why_not([now]) == ""
 }
 test "a change uses both readings" {
-    let part = value.part(value.number.Fixed.integer(5), value.Reason.of("some"), .Partial)
+    let part = widget.family.counted(5)
     assert change_of(widget.family.counted(9), widget.family.counted(4)) == widget.family.counted(5)
     assert change_of(part, widget.family.counted(4)).figure() == .Some(value.number.Fixed.integer(1))
 }

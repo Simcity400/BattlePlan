@@ -101,6 +101,7 @@ template <typename T> static constexpr uint32_t glyph_flag(T bit) { return 1u <<
 struct glyph_measures {
   hb_blob_t *outlines, *places;
   bool wide_places;
+  unsigned glyphs;
   unsigned count;
   int32_t advances[1];
 };
@@ -112,9 +113,13 @@ static void glyph_measures_free(void *data) {
   free(m);
 }
 
-static hb_position_t glyph_advance(hb_font_t *, void *data, hb_codepoint_t glyph, void *) {
+static hb_position_t glyph_advance(hb_font_t *font, void *data, hb_codepoint_t glyph, void *) {
   const glyph_measures *m = (const glyph_measures *) data;
-  return glyph < m->count ? m->advances[glyph] : 0;
+  if (glyph < m->count) return m->advances[glyph];
+  // A malformed cmap can name a glyph beyond maxp. Harfrust uses the last horizontal
+  // metric there. Keep the glyph ID for shaping and bound only the metric lookup.
+  if (!m->glyphs) return 0;
+  return hb_font_get_glyph_h_advance(hb_font_get_parent(font), hb_min(glyph, m->glyphs - 1));
 }
 
 static uint32_t glyph_place(const uint8_t *at, bool wide) {
@@ -155,10 +160,11 @@ extern "C" hb_font_t *glyph_font_measured(hb_font_t *font, const int32_t *advanc
   const char *at = hb_blob_get_data(head, &head_len);
   m->wide_places = head_len >= 52 && (at[50] || at[51]);
   hb_blob_destroy(head);
+  m->glyphs = hb_face_get_glyph_count(face);
   m->count = count;
   if (count) memcpy(m->advances, advances, (size_t) count * sizeof(int32_t));
   hb_font_funcs_t *funcs = hb_font_funcs_create();
-  if (count) hb_font_funcs_set_glyph_h_advance_func(funcs, glyph_advance, nullptr, nullptr);
+  hb_font_funcs_set_glyph_h_advance_func(funcs, glyph_advance, nullptr, nullptr);
   hb_font_funcs_set_glyph_extents_func(funcs, glyph_box, nullptr, nullptr);
   hb_font_t *measured = hb_font_create_sub_font(font);
   hb_font_set_funcs(measured, funcs, m, glyph_measures_free);

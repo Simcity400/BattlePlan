@@ -30,10 +30,10 @@ test "a bar in a cell goes from nothing to all" {
     assert track_cell(figure_like("50")).bar == .Some(figure_like("0.50")) && track_cell(figure_like("150")).bar == .Some(figure_like("1")) && track_cell(figure_like("-3")).bar == .Some(figure_like("0")) && track_cell(not_read()).bar is .None
 }
 
-test "what goes through a country is a lower bound where something is missing" {
+test "traffic through a country keeps recorded amounts when another amount is missing" {
     assert traffic_of([figure_like("2"), figure_like("-1"), figure_like("3")], "") == figure_like("5")
     let part = traffic_of([figure_like("2"), not_read()], "")
-    assert part is .Part { bound: .AtLeast, .. } && part.figure() == figure_like("2").figure()
+    assert part is .Known(_) && part.figure() == figure_like("2").figure()
     assert traffic_of([not_read(), value.not_applicable(value.Reason.of("None"))], "").is_absent()
 }
 

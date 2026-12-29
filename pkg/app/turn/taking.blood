@@ -30,19 +30,11 @@ fn App.is_scrub_moving(a: App) -> bool { a.state.playback() is .Scrubbing(scrub)
 /// One piece to its owner.
 priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
     match move made {
-        // What is made for whoever chooses or types next changes nothing that can be seen: no reason for a picture.
         .Campaign(piece) => {
-            let (was_due, of) = (a.clock.is_due, piece.of)
-            a.clock.is_ahead = false
             a.take_piece(move piece, mut queue)
-            let is_lacking = a.clock.is_ahead && a.lacks_something()
-            if a.clock.leaves_ahead(was_due, is_lacking) {
-                a.name_ahead(of)
-                return
-            }
         }
         .Card(opened) => a.take_card(move opened)
-        .CardSoon(hand) => a.own.maps.take_early(move hand)
+        .CardSoon { card, format } => a.own.maps.take_early(move card, format)
         .Events(events) => for event in move events { a.take_event(event, mut queue) }
         .Library(answer) => a.take_listing(move answer, mut queue)
         .Saved { document, token, result, shared, file } => {
@@ -110,27 +102,24 @@ priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEve
         .Controls(done) => a.take_controls(move done)
         .Simulated(news) => a.take_news(move news, mut queue)
         .BattleWindow(done) => a.take_stage_work(move done)
-        // What comes for a page that nobody sees yet is no reason for a picture.
+        // What comes behind the map is no reason for a picture, unless a turn has wanted the campaign while it was away (`Held.is_awaited`).
         .Played(done) => {
             let is_awaited = !a.own.awaiting.is_empty() || a.own.held.any({ held => held.role == done.role && held.is_awaited })
-            let is_reason = wants_turn(is_awaited, a.is_page_shown(), a.page.is_beside_shown(done.role, done.ticket))
+            let is_reason = is_awaited || a.is_page_shown()
             a.has_played(move done, mut queue)
             if !is_reason { return }
         }
         .PlayedInPart(part) => {
-            let is_reason = wants_turn(false, a.is_page_shown(), a.page.is_beside_shown(part.role, part.ticket))
             a.has_played_in_part(move part)
-            if !is_reason { return }
+            if !a.is_page_shown() { return }
         }
         .Laid(done) => {
-            let is_reason = wants_turn(false, a.is_page_shown(), a.page.lays_unseen(done.job))
             a.has_laid(move done)
-            if !is_reason { return }
+            if !a.is_page_shown() { return }
         }
         .Picked { ticket, picked } => a.is_picked(ticket, picked)
     }
     a.clock.is_due = true
-    a.said.ready.look_again()
 }
 /// The bars read these directly from the documents. A failed write or a successful retry can change them without sending an event.
 priv fn save_notices(state: settings.app.App) -> [(u32, Option<str>, bool); 4] {
@@ -217,7 +206,10 @@ priv fn App.hear_desktop(mut a: App, told: window.Told, mut turn: Turn) needs { 
         .ReaderLeft(whose) => if whose == MAIN { a.shell.has_reader = false } else if whose == POPOUT { a.popped_reader(false) }
         .ReaderAsks { window: whose, request } => if whose == MAIN { turn.reader.push(request.clone()) } else if whose == POPOUT { turn.popped_reader.push(request.clone()) }
         .Picked { ticket, picked } => a.is_picked(ticket, picked)
-        .Laid(whose) => if whose == MAIN { a.is_laid() }
+        .Laid(whose) => {
+            if whose == MAIN { a.is_laid() }
+            return
+        }
         .Refused { ask, why } => a.post(.Fact(app.bars.ABOUT_FRAME), refused_words(ask, why), .ByUser)
         .Tray(_) => {}
     }

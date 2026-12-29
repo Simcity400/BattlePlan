@@ -56,7 +56,6 @@ pub fn reading_of(figure: facts.kit.Figure, mut out: facts.kit.Points) -> facts.
     match figure {
         .Known(units) => .Value(units)
         .Large(_) => { let reason = out.why(facts.kit.TOO_LARGE); .Missing(reason) }
-        .Incomplete { units, why, .. } => { let reason = out.why(why); .AtLeast { units, why: reason } }
         .None { why, .. } => { let reason = out.why(why); .Missing(reason) }
         .Nothing => .Absent
     }
@@ -187,10 +186,4 @@ pub fn said_beside(answer: facts.kit.Answer, row: u64) -> Option<str> { if answe
 /// The key of a row: `GER#1` for a whole, `GER#1/air/t5031/v77309411334` for a part three deep.
 pub fn parts_row_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str {
     PartKey { owner: country_key(holding, (answer.keys[row].high >> 32).to_u32()), parent: part_above(answer, row), part: part_word(answer, row) }.spelled()
-}
-
-/// A total as a figure: known, at least so much, or not at all. `missed`: what may be missing from it.
-pub fn at_least(units: game.number.Wide, missed: Option<str>) -> facts.kit.Figure { if missed is .Some(why) { incomplete_wide(units, why) } else { facts.kit.Figure.of(units) } }
-priv fn incomplete_wide(units: game.number.Wide, why: str) -> facts.kit.Figure {
-    if (try units.to_i64()) is .Ok(small) { .Incomplete { units: small, remark: .AtLeast, why: why.clone() } } else { facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
 }

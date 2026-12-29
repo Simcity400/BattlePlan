@@ -39,6 +39,7 @@ The GUI files supply positions, size, the open minimap and mode text. 14183ae40 
 
 [[allowed]]
 part = "overprinted names and signed projection"
+where = "overprinted names and signed projection"
 approved = true
 agreed = "the lead, 2026-12-29, 02:00"
 reason = """

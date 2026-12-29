@@ -15,7 +15,6 @@ priv fn rows_text(dataset: facts.all.Dataset, answer: facts.kit.Answer, keys: [s
         while column + 1 < answer.figures.len() && answer.is_nothing(column, row) { column += 1 }
         text.push(match answer.figure(column, row) {
             .Known(units) => "v$units"
-            .Part { value: units, reason, bound } => "${if bound == .Partial { "p" } else { "a" }}$units~${reason.text()}"
             .Absent { gap, reason } => "${if gap == .NotRecorded { "n" } else { "x" }}${reason.text()}"
         })
         text.push("\n")

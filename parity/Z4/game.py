@@ -1413,7 +1413,7 @@ class Run:
         self.expect(not wrong and len([frame for frame in frames if not frame["loaded"]]) == last - first, f"each of the {last - first} hours until then is in the file, once: {'; '.join(wrong[:5]) or 'yes'}")
 
     def b7(self):
-        from recordings import audit
+        from z4_recordings import audit
         self.say("== B7: today's collector, from the same paused save")
         hour = self.present()["hour"]
         if not self.first_paused:

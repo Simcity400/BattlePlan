@@ -136,10 +136,14 @@ fn CardUnder.of(seen: CardSeen) -> Option<CardUnder> {
             let own = seen.hits.pins[at.to_u64()]
             icon(.Of(.FactionTheatre { faction: own.theatre.faction, ordinal: own.theatre.ordinal }), seen, layer, own.rect)
         }
-        .Raid => card_of_raid(seen)
-        .Intel => {
-            let own = seen.hits.raids.intel_at(seen.hits.batch, seen.hits.art, seen.point)?
-            icon(.Raid(.Intel(own.subject)), seen, .Some((.Intel, own.layer)), bounds_of(seen.hits.raids, own))
+        .Raid(at) => {
+            let own = seen.hits.raids.raids[at.to_u64()]
+            let ask = map.raids.RaidAsk.of(own, seen.offers, seen.whose, seen.details)?
+            icon(.Raid(move ask), seen, layer, own.rect)
+        }
+        .Intel(at) => {
+            let own = seen.hits.raids.intel[at.to_u64()]
+            icon(.Raid(.Intel(own.subject)), seen, layer, seen.hits.raids.bounds_of(own))
         }
         .Strait(_) | .Blocked => .None
     }
@@ -148,18 +152,6 @@ fn icon(move ask: CardAsk, seen: CardSeen, layer: Option<(map.gui.sprites.IconFa
 fn local_in(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>) -> [f32; 2] {
     let .Some(own) = layer else { return seen.point }
     if seen.hits.local(own.0, own.1, seen.point) is .Some(found) { found.0 } else { seen.point }
-}
-/// Around all places where a mark of agents is hit.
-fn bounds_of(canvas: map.raids.RaidCanvas, hit: map.raids.IntelHit) -> [f32; 4] {
-    let (low, high): ([f32; 2], [f32; 2]) = ([std.f32.INFINITY, std.f32.INFINITY], [std.f32.NEG_INFINITY, std.f32.NEG_INFINITY])
-    for at in hit.shapes.from.to_u64()..hit.shapes.to.to_u64() {
-        let .Some(own) = canvas.shapes[at].bounds() else { continue }
-        for axis in 0u64..2 {
-            low[axis] = low[axis].min(own[axis])
-            high[axis] = high[axis].max(own[axis] + own[axis + 2])
-        }
-    }
-    if low[0] <= high[0] { [low[0], low[1], high[0] - low[0], high[1] - low[1]] } else { [0.0f32, 0.0f32, 0.0f32, 0.0f32] }
 }
 fn card_of_stack(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>, at: u32) -> Option<CardUnder> {
     let own: view map.counters.land.LandHit = seen.hits.land.counters()[at.to_u64()]
@@ -283,11 +275,6 @@ fn site_card_now(
         }
         .Plain | .Radar(_) => .None
     }
-}
-fn card_of_raid(seen: CardSeen) -> Option<CardUnder> {
-    let own = seen.hits.raids.raid_at(seen.hits.batch, seen.point)?
-    let ask = map.raids.RaidAsk.of(own, seen.offers, seen.whose, seen.details)?
-    icon(.Raid(move ask), seen, .Some((.Raids, own.layer)), own.rect)
 }
 fn card_of_ground(seen: CardSeen, whole: [f32; 4]) -> Option<CardUnder> {
     let province = seen.under?

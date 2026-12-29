@@ -194,7 +194,17 @@ test "units that go to the next province side by side" {
 test "when a unit arrives" {
     let texts = english([("UNIT_MOVING_HOURS", "in $$HOURS$$ hours"), ("UNIT_MOVING_DAYS_HOURS_NONPLAYER", "in $$DAYS$$ days $$HOURS$$ hours"), ("UNIT_COUNTER_MOVE_HOURS", "next in $$HOURS$$"), ("UNIT_COUNTER_MOVE_DAYS_HOURS", "next in $$DAYS$$ and $$HOURS$$")])?
     assert arrival_sentence(texts, 450_000, true)? == "in 5 hours" && arrival_sentence(texts, 2_500_000, false)? == "in 1 days 1 hours" && estimated_sentence(texts, 500_000, true)? == "in 5 hours (estimated)"
+    assert arrival_sentence(texts, 0, true)? == "in 0 hours"
     assert next_location(texts, .Some(5), true)? == "next in 5 (estimated)\n\n" && next_location(texts, .Some(26), false)? == "next in 1 and 2\n\n" && next_location(texts, .None, true)?.is_empty()
+}
+
+test "a division counter can search a new way to the destination" {
+    let counter = land_ask()
+    assert counter.has_own_rows()
+    assert covers(counter, map.reads.moves.MOVE_READS)
+    assert !counter.searches(record.derive.Frame.empty(1))
+    assert counter_goal([], true) == 0
+    assert counter_goal([12, 23], true) == 23 && counter_goal([12, 23], false) == 12
 }
 
 test "how fast a task force sails" {

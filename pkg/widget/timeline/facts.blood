@@ -1,8 +1,6 @@
 /// What is said of lanes and runs: beside the plot, on hover cards and to a screen reader.
 namespace widget.timeline
 
-priv const STARTED_BY: str = "It was first seen after a recording gap, so it started during the gap."
-priv const ENDED_UNSEEN: str = "It was last seen here, so it ended during the recording gap that follows."
 priv const NO_DATE: str = "The date of this hour cannot be written."
 priv const ONGOING: str = "Ongoing"
 priv const NAME: str = "Name"
@@ -15,12 +13,9 @@ priv const ENDED: str = "Ended"
 priv const DURATION: str = "Duration"
 
 priv fn said(words: value.Value<value.Text>, about: str) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(words, value.format.Options { about: about.clone() }) }
-priv fn is_partial(words: value.Value<value.Text>) -> bool { words is .Part { .. } }
-priv fn is_exact(words: value.Value<value.Text>, text: value.format.Formatted) -> bool { text.look is .Figure && !is_partial(words) }
-priv fn dated(hour: i32, partial: Option<str>) -> value.Value<value.Text> {
-    let own = value.text_or(.Some(value.date.format_day(hour)), value.Reason.of(NO_DATE))
-    if own is .Known(text) && partial is .Some(why) { return .Part { value: text.clone(), reason: value.Reason.of(why), bound: .Partial } }
-    own
+priv fn is_exact(words: value.Value<value.Text>, text: value.format.Formatted) -> bool { text.look is .Figure }
+priv fn dated(hour: i32) -> value.Value<value.Text> {
+    value.text_or(.Some(value.date.format_day(hour)), value.Reason.of(NO_DATE))
 }
 priv fn joined(words: [str]) -> str { std.text.join([own.clone() for own in words if !own.is_empty()], ", ") }
 /// Exact words are only words on a card, all others are marked as what they are.
@@ -75,10 +70,10 @@ priv fn blank_words(status: value.Value<value.Text>, span: (i32, i32), hour: i32
 
 // Runs.
 
-priv fn run_began(run: Run) -> value.Value<value.Text> { dated(run.start, if run.since is .By { .Some(STARTED_BY.clone()) } else { .None }) }
+priv fn run_began(run: Run) -> value.Value<value.Text> { dated(run.start) }
 priv fn run_ended(run: Run) -> value.Value<value.Text> {
     let .Some(end) = run.end else { return value.text_or(.Some(ONGOING.clone()), value.Reason.of(NO_DATE)) }
-    dated(end, if run.until is .Unseen { .Some(ENDED_UNSEEN.clone()) } else { .None })
+    dated(end)
 }
 priv fn run_shown(run: Run) -> widget.family.Shown needs { value.missing.Met } {
     let began = widget.family.Shown.of(said(run_began(run), NAME).look)

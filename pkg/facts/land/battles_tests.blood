@@ -33,7 +33,7 @@ priv fn men(amount: i32) -> facts.kit.Made {
     let parts: Vec<record.tables.domains.land.DivisionManpowerContributor> = [record.tables.domains.land.DivisionManpowerContributor { country: 1, amount }]
     kept_as(parts)
 }
-priv fn battle_tables(scene: BattleScene) -> Vec<facts.kit.TableAt> {
+priv fn battle_tables(scene: BattleScene, with_log: bool = true) -> Vec<facts.kit.TableAt> {
     let whole: facts.kit.Stand = if scene.readable { .Complete } else { .Unavailable }
     let battles = facts.kit.made_table([BATTLE_START, BATTLE_EXACT, BATTLE_PEAKS[0], BATTLE_PEAKS[1]], whole, [(facts.kit.key(0, COMBAT), [count(BEGAN.to_i64()), count(1), count(2), count(1)])])
     let attackers: Vec<u64> = if scene.second_there { [11, 12] } else { [11] }
@@ -61,6 +61,7 @@ priv fn battle_tables(scene: BattleScene) -> Vec<facts.kit.TableAt> {
     made.push(facts.kit.made_table([DIVISION_MEN], .Complete, [(facts.kit.key(0, 11), [men(scene.men)]), (facts.kit.key(0, 12), [men(500)]), (facts.kit.key(0, 21), [men(700)])]))
     made.push(facts.kit.made_table([DIVISION_ORGANISATION], .Complete, [(facts.kit.key(0, 11), [count(30)]), (facts.kit.key(0, 12), [count(30)]), (facts.kit.key(0, 21), [count(40)])]))
     let fields = facts.sweep.Sweep.reads(CourseSweep.new(0))
+    if with_log { for field in facts.sweep.Sweep.reads(BattleSweep.new(0)) { fields.push(field) } }
     facts.kit.standing(scene.hour, fields, move made).held.clone()
 }
 /// Leads a sweep through the scenes, as if nothing moved between them.
@@ -96,6 +97,70 @@ priv fn all_of_row(log: facts.kit.LogRows, run: u32, row: u32) -> facts.kit.LogR
 priv fn empty_answer(hour: i32, figures: u64) -> facts.kit.Answer {
     let decimals: Vec<u8> = [0 for _ in 0..figures]
     facts.kit.Answer.new(record.file.RunHour { run: 0, hour }, decimals)
+}
+
+priv fn retained_land(run: u32, hour: i32, ended: i32, delayed: bool = false) -> LandBattles {
+    let held = battle_tables(BattleScene { hour, is_on: false }, false)
+    let pool = held.len()
+    let id = COMBAT
+    held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_BATTLES.field("date"), facts.kit.COMBAT_LOG_BATTLES.field("province")], .Complete, [(facts.kit.key(0, id), [count(ended.to_i64()), count(300)])]))
+    held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_BATTLE_SIDES.field("manpower")], .Complete, [
+        (facts.kit.key(0, id << 8), [count(57)]), (facts.kit.key(0, (id << 8) | 1), [count(42)])
+    ]))
+    held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_BATTLE_COUNTRIES.field("country")], .Complete, [
+        (facts.kit.key(0, id << 40), [count(1)]), (facts.kit.key(0, (id << 40) | (1u64 << 32)), [count(2)])
+    ]))
+    held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_BATTLE_EQUIPMENT.field("variant"), facts.kit.COMBAT_LOG_BATTLE_EQUIPMENT.field("amount_raw")], .Complete, [
+        (facts.kit.key(0, id << 48), [count(RIFLES.to_i64()), count(300_000)])
+    ]))
+    let sweep = BattleSweep.new(run)
+    let past = facts.sweep.Past.starting(held.clone())
+    let first = if delayed { hour - 1 } else { hour }
+    if delayed {
+        let partial = held.clone()
+        partial[pool].stand = .InPart
+        past.becomes(first, first, partial)
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(first)
+    }
+    past.becomes(hour, first, held)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    facts.sweep.Sweep.end(mut sweep, hour)
+    BattleSweep.found(move sweep)
+}
+
+test "the first complete pool still supplies results after an unreadable opening pool" {
+    let recovered = retained_land(0, 1031, 980, true)
+    assert recovered.battles.len() == 1 && recovered.battles[0].start == 980 && recovered.log.born[0].hour == 1031
+}
+
+test "the game can retain an older result that no preceding run saw" {
+    let earlier = battles_in(0, [BattleScene { hour: 1030, is_on: false }], 1030)
+    let all: Vec<facts.all.Found> = [run_with(0, earlier), run_with(1, retained_land(1, 1050, 980))]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        all[0].battle_join = joined_battles(all, 0, 1030, .None)
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1030, last: 1030, ends: true }, seam: facts.kit.Seam { first: 1050, last: 1030, handed: 1030 }, shown: 1030 }
+        assert joined_battles(all, 1, 1050, .Some(way)) is .Some(resumed) && resumed.log.born.len() == 1
+    }
+}
+
+test "a retained land result is counted once across loads without borrowing the pool number as a combat" {
+    let earlier = retained_land(0, 1030, 980)
+    assert earlier.battles.len() == 1 && earlier.links.is_empty()
+    assert earlier.battles[0].said.attacker.men == .Some(57) && earlier.battles[0].said.defender.men == .Some(42)
+    assert earlier.battles[0].said.attacker.work == .Some(150_000)
+    assert [own.value for own in earlier.log.chosen] == [5u64, 6]
+    let all: Vec<facts.all.Found> = [run_with(0, earlier), run_with(1, retained_land(1, 1050, 980)), run_with(2, retained_land(2, 1050, 1040))]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let first = joined_battles(all, 0, 1030, .None)
+        all[0].battle_join = move first
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1030, last: 1030, ends: true }, seam: facts.kit.Seam { first: 1050, last: 1030, handed: 1030 }, shown: 1030 }
+        assert joined_battles(all, 1, 1050, .Some(way)) is .Some(resumed) && resumed.log.born.is_empty()
+        assert joined_battles(all, 2, 1050, .Some(way)) is .Some(later) && later.log.born.len() == 1
+        let answer = empty_answer(1030, 9)
+        let _ = put_battle(all, [0], all_of_row(earlier.log, 0, 0), mut answer)
+        assert answer.figures[0].units[0] == 980 && battle_of(answer, 0) is .None
+    }
 }
 
 test "a battle is one row from its first hour to its end, and changes when more is lost" {
@@ -545,5 +610,41 @@ test "a battle has the same number where of the others only the hour and the pla
         }
         // It holds no more of them than it needs.
         assert facts.all.lent(told_about(first, second, 1010, [83])[1].land_battles) is .Some(held) && held.battles.len() == 2 && held.rows_seen() == 3
+    }
+}
+test "single-country leaf with zero own changes and another battle's amendment across a load joins without crashing" {
+    let first = battles_in(0, [BattleScene { hour: 1000 }], 1010)
+    let second = battles_in(1, [BattleScene { hour: 1011 }, BattleScene { hour: 1012, is_on: false, won: 1 }], 1020)
+    let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1011, handed: 1010 }, shown: 1010 }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let leaf = told_about(first, second, 1010, [])
+        assert facts.all.lent(leaf[1].land_battles) is .Some(held) && held.changes.len() == 0 && !held.log.amended.is_empty() && !held.crowd.stands.is_empty()
+        leaf[0].battle_join = joined_battles(leaf, 0, 1000, .None)
+        leaf[1].battle_join = joined_battles(leaf, 1, 1011, .Some(way))
+        assert leaf[0].battle_join is .Some(_) && leaf[1].battle_join is .Some(_)
+    }
+}
+test "single-country leaf with both own and other battle amendments across a load matches whole numbering and flags" {
+    let first = battles_of(0, [(78, 1002, std.i32.MAX)], 1010)
+    let second = battles_of(1, [(78, 1011, 1012), (83, 1014, 1018)], 1020)
+    // Give battle 78 (other country) a place-naming amendment at 1012 and battle 83 (own country) an amendment at 1016.
+    let named78 = second.battles[0].said
+    let named83 = second.battles[1].said
+    second.battles[0].said.place = 0
+    second.battles[1].said.place = 0
+    second.log.amended = [facts.kit.Amended { run: 1, row: 0, hour: 1012 }, facts.kit.Amended { run: 1, row: 1, hour: 1016 }]
+    second.changes = facts.kit.HeldList.of([BattleSaid { only_place: true, ..named78 }, BattleSaid { only_place: true, ..named83 }])
+    let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1011, handed: 1010 }, shown: 1010 }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let whole = [run_with(0, first.clone()), run_with(1, second.clone())]
+        whole[0].battle_join = joined_battles(whole, 0, 1000, .None)
+        whole[1].battle_join = joined_battles(whole, 1, 1011, .Some(way))
+        let leaf = told_about(first, second, 1010, [83])
+        assert facts.all.lent(leaf[1].land_battles) is .Some(held) && held.changes.len() == 1 && held.log.amended.len() == 2 && !held.crowd.stands.is_empty() && !held.crowd.more.is_empty()
+        leaf[0].battle_join = joined_battles(leaf, 0, 1000, .None)
+        leaf[1].battle_join = joined_battles(leaf, 1, 1011, .Some(way))
+        assert number_at_hour(leaf, 1, 0, 1015) == number_at_hour(whole, 1, 0, 1015)
+        assert number_at_hour(leaf, 1, 0, 1017) == number_at_hour(whole, 1, 0, 1017)
+        assert number_at_hour(leaf, 1, 0, 1017) == .Some(2)
     }
 }

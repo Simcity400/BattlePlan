@@ -93,7 +93,7 @@ fn design_list(options: views.shared.Options, on: views.shared.Ground, ships_onl
                 line.info.parent = .Some(if is_current { key.clone() } else { folded.clone() })
                 line.info.is_muted = !is_current
                 line.info.collect = .Some(widget.table.Collect { into: COMPARISON_KIND.clone(), option: COMPARED_DESIGNS.clone() })
-                if design.can_edit { if design_subject(keys[place]) is .Some(subject) { line.info.detail = .Some(widget.table.Detail { window: DESIGNER_DETAIL.clone(), name: "Equipment Designer", subject }) } }
+                if design_subject(keys[place]) is .Some(subject) { line.info.detail = .Some(widget.table.Detail { window: DESIGNER_DETAIL.clone(), name: "Equipment Designer", subject }) }
                 table.push(move line)
             }
         }

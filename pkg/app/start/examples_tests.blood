@@ -16,7 +16,8 @@ priv fn before_the_tasks(words: [str], made: update.Made, desk: app.agent.Desk, 
     look_at(own.launch()? is .None && resolved("a.battleplan")? == "")
     let size = window.Size { width: 1500, height: 950 }
     let running = Running.new(places, sound_of(true))
-    let wrong = run_hidden(running, Begins { args: own.to_owned(), aside, size, scale: 1.0, made: made.clone(), prepared: prepared.clone() }, desk, door, std.sync.Atomic.new(true))
+    run_hidden(running, Begins { args: own.to_owned(), aside, size, scale: 1.0, made: made.clone(), prepared: prepared.clone() }, desk, door, std.sync.Atomic.new(true))
+    let wrong = (try running.saved.recv()).ok() ?? []
     running.close()
     wrong
 }
@@ -51,7 +52,12 @@ test "a slow close does not spend the next launch's acknowledgement time" {
 test "a hidden session requests the specified card, backend and power preference" {
     let variables = std.sys.EnvMap.from([("WGPU_ADAPTER_NAME", " missing "), ("WGPU_BACKEND", "vk"), ("WGPU_POWER_PREF", "low")])?
     let ask = provide { std.sys.Env.Fixed(variables) } { card_ask() }
-    assert ask.adapter == "missing" && ask.backends == .Some(wgpu.Backends.VULKAN) && ask.power == .Low
+    assert ask.adapter == "missing" && ask.backends == .Some(wgpu.Backends.VULKAN) && ask.power == .Low && !ask.timed
+    // The card's own times cost every picture a hand-over more. A flight that keeps the screen's beat is held against programs without them.
+    let marked = std.sys.EnvMap.from([(sys.marks.MARKS, "1")])?
+    assert !(provide { std.sys.Env.Fixed(marked) } { card_ask() }).timed
+    let unpaced = std.sys.EnvMap.from([(sys.marks.MARKS, "1"), (app.turn.UNPACED, "1")])?
+    assert (provide { std.sys.Env.Fixed(unpaced) } { card_ask() }).timed
 }
 
 test "a driver is known again by the numbers of its card" {

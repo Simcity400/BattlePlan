@@ -21,17 +21,20 @@ pub struct DesignFiles {
     changed: content.layers.reach.Catalogue
 }
 /// Never in a frame: some fifty small files, milliseconds (my guess).
-pub fn DesignFiles.read(layers: content.layers.Layers, lent: DesignContent) -> DesignFiles needs { content.Reading } {
+pub fn DesignFiles.read(layers: content.layers.Layers, rules: Result<view content.defines_values.Defines, view str>) -> DesignFiles needs { content.Reading } {
+    let folders: [str; 2] = ["common/units/names_divisions", "common/units/names_ships"]
+    // The names are most of it, so each folder has a thread beside the rest.
+    let names = std.tasks.par_map_dynamic(folders, 1) { folder => names_in(layers, folder) }
     let resources = try content.names.resources.read(layers)
     let groups = try content.names.equipment.groups.Groups.load(layers)
     let terrain = try content.map.terrain.read_definitions(layers)
-    let (module_costs, upgrade_costs): (Result<content.names.equipment.design.ModuleXpRules, str>, Result<content.names.equipment.design.UpgradeXpRules, str>) = match lent.defines {
+    let (module_costs, upgrade_costs): (Result<content.names.equipment.design.ModuleXpRules, str>, Result<content.names.equipment.design.UpgradeXpRules, str>) = match rules {
         .Err(why) => (.Err(why.to_owned()), .Err(why.to_owned()))
         .Ok(defines) => (told_failure(try content.names.equipment.design.ModuleXpRules.load(defines)), told_failure(try content.names.equipment.design.UpgradeXpRules.load(defines)))
     }
     DesignFiles {
         resources: match move resources { .Ok(own) => .Ok(own.0), .Err(failure) => .Err(failure.why.clone()) }
-        division_names: names_in(layers, "common/units/names_divisions"), ship_names: names_in(layers, "common/units/names_ships")
+        division_names: names[0].clone(), ship_names: names[1].clone()
         groups: told_failure(move groups), terrain: told_failure(move terrain), module_costs, upgrade_costs
         withheld: layers.unsure(["common/units/equipment"]), sub_units: layers.unsure(["common/units"]), terrain_rules: layers.unsure(["common/terrain"])
         changed: layers.name_doubts().catalogue(["common/doctrines", "common/technologies"])

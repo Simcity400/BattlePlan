@@ -1,33 +1,6 @@
-/// Whoever turns to a page that is one click away finds all of it in that very turn.
+/// What somebody finds on a page that he turns to: nothing of another hour, country or campaign, and in the end what one says that was never left.
 namespace dash.page
 
-/// Makes one page ready while another one is shown, with somebody beside the frames, as the app does behind its turns. How many steps it took; none if it didn't come to an end.
-priv fn made_ready(mut page: Page, shown: Shown, track: Track, mut opened: campaign.open.Campaign, moment: Moment, kit: widget.family.Kit, mut ticket: u64) -> Option<u64> needs {
-    std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, draw.text.Plain, draw.icons.Atlas, sys.maths.C, sys.maths.C64
-} {
-    for step in 1u64..40 {
-        let sent: Vec<PlayJob> = []
-        let .Some(aside) = move page.stand_on(shown, kit.cx()) else { return .None }
-        ticket += 1
-        if page.lacks_thought(track, opened, moment) {
-            if move page.think(track, opened, moment, ticket) is .Some(job) { sent.push(move job) }
-        } else {
-            let _ = page.read(track, opened, moment)
-            let _ = page.build(moment, draw.marks.Fades.NONE, kit.cx(), kit.design)
-        }
-        let is_ready = page.is_ready()
-        page.stand_back(move aside)
-        if is_ready { return .Some(step) }
-        for job in move sent {
-            // Behind the map it is the page itself.
-            assert page.is_beside_shown(track.role, ticket) == (page.leaves[page.at].place != shown.place)
-            let own = job
-            own.run(track.kinds, opened)
-            assert page.played(move own, opened, moment) == .Answered
-        }
-    }
-    .None
-}
 /// Three to nine widgets of any view.
 priv fn drawn_page(catalogue: settings.pages.Catalogue, mut seed: u64) -> Vec<settings.pages.Placement> {
     let (out, count): (Vec<settings.pages.Placement>, u64) = ([], 3 + drawn(mut seed) % 7)
@@ -43,93 +16,6 @@ priv fn drawn(mut seed: u64) -> u64 {
 }
 priv fn one_below_another(count: u64) -> Vec<draw.marks.Rect> { [draw.marks.Rect.of(0.0, n.to_f32() * 420.0, 700.0, n.to_f32() * 420.0 + 400.0) for n in 0..count] }
 priv fn words(mut page: Page) -> Vec<Vec<str>> { [told(mut page, at) for at in 0..page.leaves[page.at].tiles.len()] }
-test "a page that was made ready while another one is shown has all of it in the turn that turns to it, and so has the one that was left" {
-    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
-    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
-        std.sys.Fs.write("r", file)?
-        let unpacker = record.file.Unpacker.open()
-        defer unpacker.close()
-        let kit = widget.family.Kit.new()
-        let (kinds, icons, around) = (dash.kinds.Kinds.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
-        let catalogue = kinds.built()
-        let role = settings.campaigns.Role { number: 0 }
-        let on = record.file.Recording.open_newest("r", mut unpacker) catch { why => { assert why.text() == ""; return } }
-        let opened = campaign.open.Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
-        defer opened.close()
-        let extent = game.time.Extent { first: opened.lines[0].stretches[0].first, last: opened.lines[0].through() }
-        let follow: dash.countries.Follow = .Player
-        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
-        // The pages that the app comes with, pages of every view there is, and 60 that a seed has drawn, each beside the one before it.
-        let (all, ticket, turned, held, wrong): (Vec<Vec<settings.pages.Placement>>, u64, u64, u64, Vec<str>) = (any_pages(catalogue), 0, 0, 0, [])
-        let (built_in, seed) = (all.len(), 20_261_229u64)
-        for _ in 0..60 { all.push(drawn_page(catalogue, mut seed)) }
-        for at in 1..all.len() {
-            let (here, there): ([settings.pages.Placement], [settings.pages.Placement]) = (all[at - 1].view_of(), all[at].view_of())
-            // A widget that stands on both goes along as it is, with what was chosen on it, and the page is asked once more behind the picture.
-            let shares = here.any({ own => there.any({ other => own.id == other.id && own.view == other.view && own.options == other.options }) })
-            let (rects, others) = (one_below_another(here.len()), one_below_another(there.len()))
-            // The window ends in the middle of both pages, and the first one is scrolled.
-            let area = draw.marks.Rect.of(0.0, 0.0, 700.0, 1_000.0)
-            let down = (here.len().to_f32() * 420.0 - 1_000.0).clamp(0.0, 300.0)
-            let (one, two) = (place_named("one"), place_named("two"))
-            let first = Shown { kinds, place: one, catalogue, role, placements: here, rects, area, height: here.len().to_f32() * 420.0, icons, around, previews: [], offset: .Some(down) }
-            let second = Shown { kinds, place: two, catalogue, role, placements: there, rects: others, area, height: there.len().to_f32() * 420.0, icons, around, previews: [], offset: .Some(0.0) }
-            let (wanted, beside) = (datasets_of(kinds, catalogue, here, role, role), datasets_of(kinds, catalogue, there, role, role))
-            let both = wanted.clone()
-            both.append_copy(beside)
-            opened.prepare(both) catch { _ => {} }
-            opened.want(wanted, beside)
-            let hours: [i32] = if at < built_in { [5_000, 5_731] } else { [4_000 + (at * 137 % 1_900).to_i32()] }
-            for hour in hours {
-                let moment = Moment { dt: 1.0f32 / 60.0f32, ..Moment.resting(hour) }
-                let page = Page.new()
-                page.show(first, kit.cx())
-                page.scroll_to(down)
-                for _ in 0..3 { whole_turn(mut page, track, opened, first, moment, kit) }
-                let (before, listed) = (words(mut page), page.widgets().to_vec())
-                let .Some(_) = made_ready(mut page, second, track, mut opened, moment, kit, mut ticket) else { wrong.push("page $at at $hour never stood ready"); continue }
-                // Nobody sees any of that.
-                if page.leaves[page.at].place != one || page.offset() != down || words(mut page) != before || page.widgets() != listed.view_of() { wrong.push("page $at at $hour: the shown one is another") }
-                // The app tells the campaign with the click that another page is shown, and what it wants is counted anew.
-                opened.want(beside, wanted)
-                page.show(second, kit.cx())
-                let lacks = page.lacks_thought(track, opened, moment)
-                let turn = page.read(track, opened, moment)
-                let did = page.build(moment, draw.marks.Fades.NONE, kit.cx(), kit.design)
-                if lacks && !shares || turn != .Rested || did.built != 0 || page.offset() != 0.0 { wrong.push("page $at at $hour: thinks $lacks, rests ${turn == .Rested}, laid out ${did.built}, at ${page.offset()}") }
-                // What a page says that nobody made ready, after as many turns as it likes.
-                let plain = Page.new()
-                for _ in 0..4 { whole_turn(mut plain, track, opened, second, moment, kit) }
-                if words(mut page) != words(mut plain) || page.widgets() != plain.widgets() { wrong.push("page $at at $hour says something else than one that was read in the turn") }
-                opened.want(wanted, beside)
-                page.show(first, kit.cx())
-                lacks = page.lacks_thought(track, opened, moment)
-                turn = page.read(track, opened, moment)
-                did = page.build(moment, draw.marks.Fades.NONE, kit.cx(), kit.design)
-                if lacks && !shares || turn != .Rested || did.built != 0 || page.offset() != down || words(mut page) != before { wrong.push("page $at at $hour, back: thinks $lacks, rests ${turn == .Rested}, laid out ${did.built}, at ${page.offset()}, the same ${words(mut page) == before}") }
-                turned += 1
-                // Time began to play since: what stands there is of another hour, and says so until the pictures of this one are there.
-                opened.want(beside, wanted)
-                page.show(second, kit.cx())
-                let later = Moment { position: hour.to_f64() + 90.5, hours_per_second: 720.0, is_playing: true, dt: 1.0f32 / 60.0f32 }
-                ticket += 1
-                if move page.play(track, later, ticket) is .Some(job) {
-                    for tile in page.leaves[page.at].tiles {
-                        if tile.is_hidden || !tile.is_asking || !(tile.drawn.time is .Follow) || tile.shown_hour is .None { continue }
-                        if tile.given.body is .Picture { wrong.push("page $at at $hour: widget ${tile.id.number} shows $hour as if it were ${hour + 90}") }
-                        held += 1
-                    }
-                    let own = job
-                    own.run(kinds, opened)
-                    let _ = page.played(move own, opened, later)
-                } else { wrong.push("page $at at $hour doesn't play") }
-                opened.want(wanted, beside)
-            }
-        }
-        assert std.text.join(wrong, "\n") == ""
-        assert turned > 80 && held > 10
-    }
-}
 test "whoever makes the first pictures of a page beside the frames leaves its charts to those who draw them" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
@@ -164,23 +50,27 @@ test "whoever makes the first pictures of a page beside the frames leaves its ch
     }
 }
 
-/// A clock on which every look takes some milliseconds, so that a step of a page that nobody sees ends after a widget or two.
-priv layer SlowClock(looks: std.sync.Atomic<u64>): std.sys.Clock needs { std.sys.Clock } {
-    fn now() -> u64 { looks.fetch_add(1, .AcqRel) * 2_000_000 }
-    ..
-}
 priv fn known_as(slot: u32, tag: str, name: str) -> campaign.content.LookSpan {
     campaign.content.LookSpan { slot, tag: tag.clone(), first: 0, last: 20_000, goes_on: false, look: facts.rules.Identity { name: value.text_or(.Some(name.clone()), value.Reason.of("")), paint: .None, art: .None } }
 }
-/// Which visible widgets say something else than `right` does, and which of those pass for what belongs there: neither held nor named among those that wait.
+/// What a widget says, wherever it lies.
+priv fn said_by(mut page: Page, at: u64) -> Vec<str> { ["${own.said.name} ${if own.said.value is .Some(value) { value.printed.clone() } else { "" }}" for own in page.leaves[page.at].tiles[at].spoken()] }
+/// What it says that the right one doesn't. That its time goes with the page is right of every hour, also where the right one has no picture and says no time.
+priv fn foreign(mut page: Page, mut right: Page, at: u64) -> Vec<str> {
+    let then = said_by(mut right, at)
+    [own.clone() for own in said_by(mut page, at) if !then.contains(own) && !own.contains(": time, Live")]
+}
+/// Which visible widgets say something else than `right` does, and which of those pass for what belongs there: they say a word that doesn't belong there, or are not named among those that wait.
 priv fn passing_for_right(mut page: Page, mut right: Page) -> (u64, Vec<str>) {
     let (now, then, waiting) = (words(mut page), words(mut right), page.waiting())
     let (others, unsaid): (u64, Vec<str>) = (0, [])
     for at in 0..now.len() {
+        let others_said = foreign(mut page, mut right, at)
         let tile: view Tile = page.leaves[page.at].tiles[at]
         if tile.is_hidden || now[at] == then[at] { continue }
         others += 1
-        if waiting.contains(tile.id) { continue }
+        if waiting.contains(tile.id) && others_said.is_empty() { continue }
+        if !others_said.is_empty() { unsaid.push("${page.leaves[page.at].tiles[at].drawn.view.view}: ${others_said[0]}"); continue }
         let at_first = std.num.min(now[at].len(), then[at].len())
         for n in 0..at_first { if now[at][n] != then[at][n] { at_first = n; break } }
         unsaid.push("${tile.drawn.view.kind} ${tile.drawn.view.view} ${tile.given.body.kind().name()}: ${if at_first < now[at].len() { now[at][at_first].clone() } else { "" }} for ${if at_first < then[at].len() { then[at][at_first].clone() } else { "" }}")
@@ -226,7 +116,8 @@ test "a page that was left at another hour or with another country says so of ev
             // What became another thing while the first page was shown, the hour or the country, and whether the campaign is here when the second one is clicked.
             for (is_hour, is_away) in [(true, true), (true, false), (false, true), (false, false)] {
                 let then = if is_hour { after } else { before }
-                let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow: if is_hour { german } else { english }, countries: .Some(countries_there), groups: [] }
+                let tracks = [Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow: if is_hour { german } else { english }, countries: .Some(countries_there), groups: [] }]
+                let track: view Track = tracks[0]
                 let page = Page.new()
                 for _ in 0..3 { whole_turn(mut page, of_german, opened, second, before, kit) }
                 for _ in 0..3 { whole_turn(mut page, track, opened, first, then, kit) }
@@ -250,57 +141,6 @@ test "a page that was left at another hour or with another country says so of ev
         }
         assert std.text.join(wrong, "\n") == ""
         assert hours > 40 && countries > 40
-    }
-}
-test "a page that was made ready behind the map plays as whole as one that was never left" {
-    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
-    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, SlowClock(std.sync.Atomic.new(0u64)), sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
-        std.sys.Fs.write("r", file)?
-        let unpacker = record.file.Unpacker.open()
-        defer unpacker.close()
-        let kit = widget.family.Kit.new()
-        let (kinds, icons, around, role) = (dash.kinds.Kinds.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {}, settings.campaigns.Role { number: 0 })
-        let catalogue = kinds.built()
-        let on = record.file.Recording.open_newest("r", mut unpacker) catch { why => { assert why.text() == ""; return } }
-        let opened = campaign.open.Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
-        defer opened.close()
-        let extent = game.time.Extent { first: opened.lines[0].stretches[0].first, last: opened.lines[0].through() }
-        let follow: dash.countries.Follow = .Player
-        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
-        let (ticket, sliced, late, seen): (u64, u64, u64, u64) = (0, 0, 0, 0)
-        for placements in any_pages(catalogue) {
-            let (one, rects) = (place_named("one"), one_below_another(placements.len()))
-            let shown = Shown { kinds, place: one, catalogue, role, placements, rects, area: draw.marks.Rect.of(0.0, 0.0, 700.0, 4_000.0), height: placements.len().to_f32() * 420.0, icons, around, previews: [], offset: .Some(0.0) }
-            opened.prepare(datasets_of(kinds, catalogue, placements, role, role)) catch { _ => {} }
-            let page = Page.new()
-            for _ in 0..3 { whole_turn(mut page, track, opened, shown, Moment.resting(5_000), kit) }
-            // The map is shown, an hour is set there, and the page is made ready behind it, some widgets at a time.
-            let there = Moment.resting(5_400)
-            let .Some(steps) = made_ready(mut page, shown, track, mut opened, there, kit, mut ticket) else { assert false; return }
-            if steps > 2 { sliced += 1 }
-            for step in 0..4 {
-                let moment = Moment { position: 5_400.0 + step.to_f64() * 60.0 + 0.5, hours_per_second: 720.0, is_playing: true, dt: 1.0f32 / 60.0f32 }
-                page.show(shown, kit.cx())
-                ticket += 1
-                let .Some(sent) = move page.play(track, moment, ticket) else { assert false; return }
-                let (made_for, job) = (sent.hour.hour, sent)
-                job.run(kinds, opened)
-                assert page.played(move job, opened, moment) == .Answered
-                let then = Moment { position: made_for.to_f64() + 0.5, ..moment }
-                // As in the app, where another task lays the widgets out: no picture waits for the time that this takes.
-                for tile in mut page.leaves[page.at].tiles { tile.cost = 0 }
-                page.show_played(track, then)
-                for tile in page.leaves[page.at].tiles {
-                    if tile.is_hidden || !tile.is_asking || !(tile.drawn.time is .Follow) || tile.shown_hour is .None { continue }
-                    seen += 1
-                    if tile.shown_hour != .Some(made_for) { late += 1 }
-                }
-            }
-        }
-        // Behind the map it did go in slices.
-        assert sliced > 0
-        assert seen > 60
-        assert late == 0
     }
 }
 /// A campaign on which nothing has been made yet, and the hours that it has.
@@ -366,7 +206,7 @@ test "a page at rest whose findings land one by one says in the end what one say
         assert pieces > 300 && looked > 100
     }
 }
-test "while time plays a page that is turned to says of every campaign on it that its pictures are of another hour" {
+test "while time plays a page that is turned to shows of no campaign on it a word of another hour" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
         std.sys.Fs.write("r", file)?
@@ -381,7 +221,7 @@ test "while time plays a page that is turned to says of every campaign on it tha
         defer opened.close()
         let follow: dash.countries.Follow = .Player
         let tracks = [Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }, Track { kinds, catalogue, role: beside, era: 2, line: 0, branch: 0, extent, follow, groups: [], name: .Some("Other") }]
-        let (wrong, seen): (Vec<str>, Vec<u64>) = ([], [0, 0])
+        let (wrong, seen, stood_in_all): (Vec<str>, Vec<u64>, Vec<u64>) = ([], [0, 0], [0, 0])
         for placements in any_pages(catalogue) {
             let both: Vec<settings.pages.Placement> = placements.clone()
             for own in placements { both.push(settings.pages.Placement { id: settings.pages.PlacementId { number: own.id.number + 700_000 }, reads: .Role(beside), ..own.clone() }) }
@@ -391,27 +231,39 @@ test "while time plays a page that is turned to says of every campaign on it tha
             let other = Shown { kinds, place: two, catalogue, role, placements: [], rects: [], area, height: 0.0, icons, around, previews: [], offset: .Some(0.0) }
             opened.prepare(datasets_of(kinds, catalogue, placements, role, role)) catch { _ => {} }
             for is_away in [false, true] {
-                let (page, then) = (Page.new(), Moment.resting(6_600))
+                let (page, right, then) = (Page.new(), Page.new(), Moment.resting(6_600))
+                for _ in 0..3 {
+                    right.show(shown, kit.cx())
+                    for track in tracks { let _ = right.read(track, opened, Moment.resting(300)) }
+                    let _ = right.build(Moment.resting(300), draw.marks.Fades.NONE, kit.cx(), kit.design)
+                }
                 for _ in 0..3 {
                     page.show(shown, kit.cx())
                     for track in tracks { let _ = page.read(track, opened, then) }
                     let _ = page.build(then, draw.marks.Fades.NONE, kit.cx(), kit.design)
                 }
+                let (stood, left) = ([!tile.is_hidden && tile.is_asking && tile.drawn.time is .Follow && tile.shown_hour is .Some(_) for tile in page.leaves[page.at].tiles], [foreign(mut page, mut right, at).len() for at in 0..page.leaves[page.at].tiles.len()])
                 page.show(other, kit.cx())
                 let now = Moment { position: 300.5, hours_per_second: 24.0, is_playing: true, dt: 1.0f32 / 60.0f32 }
                 page.show(shown, kit.cx())
                 for i in 0..2 { if is_away { page.show_played(tracks[i], now) } else { let _ = page.play(tracks[i], now, 1 + i) } }
                 let _ = page.build(now, draw.marks.Fades.NONE, kit.cx(), kit.design)
                 let waits = page.waiting()
-                for tile in page.leaves[page.at].tiles {
-                    if tile.is_hidden || !tile.is_asking || !(tile.drawn.time is .Follow) || tile.shown_hour is .None { continue }
+                for at in 0..stood.len() {
+                    if !stood[at] { continue }
+                    let others_said = foreign(mut page, mut right, at)
+                    let tile: view Tile = page.leaves[page.at].tiles[at]
                     let of: u64 = if tile.role == .Some(beside) { 1 } else { 0 }
-                    seen[of] += 1
-                    if !(tile.given.body is .Held { .. } | .Loading { .. }) || !waits.contains(tile.id) { wrong.push("${tile.drawn.view.view} of campaign $of, ${if is_away { "away" } else { "with a job" }}: ${tile.given.body.kind().name()}, waits ${waits.contains(tile.id)}") }
+                    // The word that somebody would take for one of now.
+                    stood_in_all[of] += 1
+                    if left[at] > 0 { seen[of] += 1 }
+                    if !others_said.is_empty() || !waits.contains(tile.id) { wrong.push("${tile.drawn.view.view} of campaign $of, ${if is_away { "away" } else { "with a job" }}: ${tile.given.body.kind().name()}, waits ${waits.contains(tile.id)}, says ${std.text.join(others_said, ", ")}") }
                 }
             }
         }
         assert std.text.join(wrong, "\n") == ""
-        assert seen[0] > 30 && seen[1] == seen[0]
+        assert stood_in_all[0] > 30 && stood_in_all[1] == stood_in_all[0]
+        // Not the same number: one that shows nothing at the earlier hour doesn't name its campaign there.
+        assert seen[0] > 9 && seen[1] > 9
     }
 }

@@ -34,13 +34,47 @@ test "a day's repairs are a 24th, rounded away from nothing" {
 }
 
 test "whole civilian factories are added up at once and parts of them hour by hour, to the same rule" {
-    let entry = CivilianEntry { from: 0, outputs: [OutputStretch { slot: 5, first: 0, output: 300_000, why: 0, before: 0, lost: 2 }, OutputStretch { slot: 5, first: 10, output: 500_000, why: 0, before: 3_000_000, lost: 2 }, OutputStretch { slot: 5, first: 20, output: 0, why: 1, before: 8_000_000, lost: 2 }], uses: [], held: [], projects: [], texts: ["unknown"] }
-    let two = UseHeld { since: 0, factories: .Some(200_000), unsplit: 0, sums: (0, 0), reached: 0, counted: (0, 0), lost: (0, 0) }
-    assert entry.counted_until(5, two, 12) == (2_400_000i64, 8_000_000i64, 0u32)
+    let entry = CivilianEntry { from: 0, outputs: [OutputStretch { slot: 5, first: 0, output: 300_000, why: 0, before: 0 }, OutputStretch { slot: 5, first: 10, output: 500_000, why: 0, before: 3_000_000 }, OutputStretch { slot: 5, first: 20, output: 0, why: 1, before: 8_000_000 }], uses: [], held: [], projects: [], texts: ["unknown"] }
+    let two = UseHeld { since: 0, factories: .Some(200_000), unsplit: 0, sums: (0, 0), reached: 0, counted: (0, 0), coverage: .Zero }
+    assert entry.counted_until(5, two, 12) == (2_400_000i64, 8_000_000i64, true)
     let part = UseHeld { factories: .Some(150_000), ..two }
-    assert entry.counted_until(5, part, 12) == (1_800_000i64, 6_000_000i64, 0u32)
-    // From hour 20 on nobody knows what a factory gives: it adds nothing, and the sum says so.
-    assert entry.counted_until(5, two, 25) == (5_000_000i64, 16_000_000i64, 1u32) && entry.counted_until(5, two, 20) == (4_000_000i64, 16_000_000i64, 0u32)
+    assert entry.counted_until(5, part, 12) == (1_800_000i64, 6_000_000i64, true)
+    // From hour 20 on nobody knows what a factory gives: only the earlier readings count.
+    let late = UseHeld { reached: 20, ..two }
+    assert entry.counted_until(5, late, 25) == (1_000_000i64, 0i64, false)
+    assert entry.counted_until(5, UseHeld { factories: .Some(0), ..late }, 25) == (0i64, 0i64, true)
+    // A recorded zero before or after actual factory work cannot price it.
+    let active = late
+    entry.advance(5, mut active, 25)
+    assert active.coverage == .Unpriced
+    active.reached = 25
+    active.factories = .Some(0)
+    entry.advance(5, mut active, 30)
+    assert active.coverage == .Unpriced
+    // Loading at the first unpriced hour must give the same sum as one pass.
+    let whole = two
+    entry.advance(5, mut whole, 25)
+    let split = two
+    entry.advance(5, mut split, 20)
+    split.reached = 20
+    entry.advance(5, mut split, 25)
+    assert whole.coverage == .Priced && split.coverage == .Priced
+    assert split.counted == whole.counted && split.counted.1 == 16_000_000
+    // A later priced stretch counts even when the earlier price was unavailable.
+    let back = CivilianEntry { from: 25, outputs: [OutputStretch { slot: 5, first: 25, output: 300_000, why: 0, before: 0 }], uses: [], held: [], projects: [], texts: [] }
+    let later = late
+    entry.advance(5, mut later, 25)
+    later.reached = 25
+    back.advance(5, mut later, 30)
+    assert later.coverage == .Priced && later.counted.1 == 3_000_000
+    // Active work priced at zero is a measurement too, even after a load.
+    let free = CivilianEntry { from: 0, outputs: [OutputStretch { slot: 5, first: 0, output: 0, why: 0, before: 0 }], uses: [], held: [], projects: [], texts: [] }
+    let charged = two
+    free.advance(5, mut charged, 20)
+    charged.reached = 20
+    entry.advance(5, mut charged, 25)
+    assert charged.coverage == .Priced && charged.counted.1 == 0
+    assert entry.counted_until(5, two, 25) == (5_000_000i64, 16_000_000i64, true) && entry.counted_until(5, two, 20) == (4_000_000i64, 16_000_000i64, true)
 }
 
 test "what is put into a project grows once a day" {
@@ -82,11 +116,11 @@ test "the key of a loss says whose, by what and of which design" {
 }
 
 test "a loss costs what the design cost on average" {
-    let price = LostPrice { units: 3, spent: 1_000_000, partial: 0, missing: 0 }
+    let price = LostPrice { units: 3, spent: 1_000_000, missing: 0 }
     assert price.cost(Amount.known(wide(100_000))) == Amount.known(wide(333_333)) && price.cost(Amount.known(wide(200_000))) == Amount.known(wide(666_667))
     // What nobody knows stays unknown, for the reason it had.
     assert price.cost(Amount.missing(4)) == Amount.missing(4) && (LostPrice { missing: 2, ..price }).cost(Amount.known(wide(1))) == Amount.missing(2)
-    assert (LostPrice { partial: 7, ..price }).cost(Amount { units: wide(300_000), told: .AtLeast, why: 1 }) == Amount { units: wide(1_000_000), told: .Partial, why: 7 }
+    assert price.cost(Amount.known(wide(300_000))) == Amount.known(wide(1_000_000))
 }
 
 test "rows of conversions have keys of their own" {
@@ -121,15 +155,6 @@ test "a country that was known lacks its repairs only from the hour on in which 
     // One that the run saw before that lacks nothing, and neither does one that nobody knew.
     found.seen = [FoundRepairer { country: 4, hour: 10 }]
     assert entry.repairer_at(found, 4, 50).gap is .None && RepairEntry.first(10).repairer_at(found, 4, 50).gap is .None
-}
-
-test "a line that converts nothing yet is handed on with the hour since which it was counted" {
-    let before = ConversionTotals.nothing()
-    before.lines = [LineStart { line: 5, since: 100, is_whole: false }]
-    let starts: Vec<FoundLineStart> = [FoundLineStart { hour: 200, line: 7, since: 200, observed: true }, FoundLineStart { hour: 210, line: 5, since: 210, observed: true }, FoundLineStart { hour: 300, line: 9, since: 300, observed: true }]
-    assert before.starts_at(starts, 250, .None) == [LineStart { line: 5, since: 100, is_whole: false }, LineStart { line: 7, since: 200, is_whole: true }]
-    // Whatever was counted since the campaign began misses nothing.
-    assert before.starts_at([FoundLineStart { hour: 200, line: 8, since: 40, observed: false }], 250, .Some(40))[1] == LineStart { line: 8, since: 40, is_whole: true }
 }
 
 test "a sunk ship that the game lists again after a load counts once" {

@@ -151,7 +151,13 @@ fn FindBox.is_typing(own: FindBox) -> bool { own.is_open && own.field.is_focused
 fn FindBox.is_holding(own: FindBox) -> bool { own.slider is .Some(_) || own.board.any({ board => board.window.is_holding() }) }
 fn FindBox.is_active(own: FindBox) -> bool { own.is_open && (own.field.is_focused || own.is_due || own.board.any({ board => board.window.is_active() })) }
 fn FindBox.is_changing(own: FindBox) -> bool { own.is_open && (own.is_due || own.board.any({ board => board.window.is_active() })) }
-fn FindBox.is_reading(own: FindBox) -> bool { own.is_open && (own.is_opening || own.index.is_empty() || own.town_state == .Some(.Loading)) }
+fn FindBox.is_reading(own: FindBox) -> bool {
+    if !own.is_open { return false }
+    if own.is_opening || own.index.is_empty() || own.town_state == .Some(.Loading) { return true }
+    // Edits arrive after the window was laid out. Its old results cannot answer the next click.
+    own.index[0].error is .None && !own.has_searched()
+}
+priv fn FindBox.has_searched(own: FindBox) -> bool { own.searched is .Some(before) && before.1 == own.stamp && before.0 == own.field.text }
 fn FindBox.is_going(own: FindBox) -> bool { own.pending is .Some(_) || own.pending_battle is .Some(_) }
 
 fn FindBox.toggle(mut own: FindBox, now: f32) {
@@ -240,7 +246,7 @@ fn FindBox.search(mut own: FindBox) {
         }
         return
     }
-    if own.searched is .Some(before) && before.1 == own.stamp && before.0 == own.field.text { return }
+    if own.has_searched() { return }
     let index: view SearchIndex = own.index[0]
     let refused: std.BTreeMap<str, u64> = index.refused.clone()
     own.town_refused.for_each { why, count => map.gui.sprites.count_note(mut refused, why, count) }

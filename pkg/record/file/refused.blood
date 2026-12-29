@@ -18,6 +18,8 @@ pub enum Refused {
     Unopened { detail: str }
     /// A read of the open file failed.
     Unreadable { detail: str }
+    /// A temporary refusal by the host allocator, independent of the file's contents.
+    NoMemory
     /// The file ended before the bytes that were asked for.
     CutShort
     /// The recorder has written the file anew since it was opened, so the places held of it are no longer true.
@@ -37,6 +39,7 @@ pub fn Refused.text(refused: Refused) -> str {
         .Inconsistent { why } => why.clone()
         .Unopened { detail } => detail.clone()
         .Unreadable { detail } => "The recording could not be read: $detail"
+        .NoMemory => "There is not enough memory to read this part of the recording"
         .CutShort => "The recording could not be read: unexpected end of file"
         .Superseded { revision } => "The recorder rewrote the recording after its revision $revision was opened; open its newest revision"
     }
@@ -46,7 +49,7 @@ pub fn Refused.text(refused: Refused) -> str {
 /// written anew, or a drive that is gone and may come back.
 pub fn Refused.is_damage(refused: Refused) -> bool {
     match refused {
-        .Superseded { .. } | .Unopened { .. } | .Unreadable { .. } | .CutShort => false
+        .Superseded { .. } | .Unopened { .. } | .Unreadable { .. } | .CutShort | .NoMemory => false
         _ => true
     }
 }

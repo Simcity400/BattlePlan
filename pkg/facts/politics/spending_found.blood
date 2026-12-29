@@ -594,7 +594,7 @@ priv fn SpendingSweep.charge(mut sweep: SpendingSweep, charge: FoundCharge) {
     sweep.charged_last[charge.item.to_u64()] = sweep.found.charges.len().to_u32()
 }
 
-priv fn SpendingSweep.take_gains(mut sweep: SpendingSweep, past: facts.sweep.Past) {
+fn SpendingSweep.take_gains(mut sweep: SpendingSweep, past: facts.sweep.Past) {
     let table: view facts.kit.TableAt = past.at(facts.kit.POWER_SPEND_GAINS)
     if !table.complete() { return }
     let moves = past.moves(facts.kit.POWER_SPEND_GAINS)

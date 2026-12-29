@@ -1,0 +1,193 @@
+/// What the card holds of a page in the pictures behind the click on its tab. Whoever looks sees the sheets, whatever the widgets have been told by then.
+namespace dash.page
+
+/// Words take their room and have no letters, and no icon has a picture: so the card takes every sheet as it is.
+priv layer Mute: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { glyph.ShapedText { glyphs: [], width: (words.char_count().to_f32() * style.size * 0.5).min(max_width ?? std.f32.INFINITY), ascent: style.size * 0.75, descent: style.size * 0.25, truncated: false } }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for own in words { most = most.max(own.char_count().to_f32() * style.size * 0.5) }
+        most
+    }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [own.char_count().to_f32() * style.size * 0.5 for own in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
+}
+priv layer Bare: draw.icons.Atlas {
+    fn sprite(_handle: str, _size: [u32; 2]) -> Option<draw.marks.ArtId> { .None }
+    fn is_coming(_handle: str, _size: [u32; 2]) -> bool { false }
+    fn is_placeholder(_sprite: draw.marks.ArtId) -> bool { false }
+    fn look(_sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { .None }
+    fn revision() -> u64 { 0 }
+    fn invalidation_revision() -> u64 { 0 }
+}
+/// A sheet as the card was last told it: the hour that it was built for and for which others that is right, what stands on it and of which country, and whether it names its hour.
+priv struct OnCard { id: draw.card.SheetId, hour: Option<i32>, right_for: record.hour.Held, body: value.body.Body, follows: Option<str>, is_dated: bool }
+/// `Page.send`, and a list of what went there.
+priv fn sent(mut page: Page, mut store: draw.card.Store, mut card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text, mut list: Vec<OnCard>) -> u64 needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    let own = page.at
+    let refused = page.send(mut store, card, mut ring, mut frame, text)?
+    let _ = frame.send(mut card, mut ring)?
+    for n in 0..page.leaves.len() {
+        if n != own { continue }
+        for tile in mut page.leaves[n].tiles {
+            let .Some(id) = tile.sheet else { continue }
+            if tile.is_hidden || tile.is_out() && !tile.stands_empty || !tile.bodies.own().kept.sheet.is_told() { continue }
+            let is_dated = tile.spoken().any({ one => one.said.name.contains(": time, Held") || (if one.said.value is .Some(value) { value.printed.contains(": time, Held") } else { false }) })
+            list.retain({ held => held.id != id })
+            // Its own empty form stands for one that is away.
+            if tile.is_out() { list.push(OnCard { id, hour: .None, right_for: record.hour.Held { from: 1, until: 0 }, body: .Loading { label: .Loading, label_shown: false }, follows: tile.followed(), is_dated: false }); continue }
+            list.push(OnCard { id, hour: tile.bodies.own().kept.sheet.hour(), right_for: tile.laid.right_for, body: tile.given.body.clone(), follows: tile.followed(), is_dated })
+        }
+    }
+    refused.len()
+}
+/// What was looked at behind the clicks: widgets that were away to be laid out, those of them that weren't drawn, those that were, and sheets that say of which hour they are.
+@derive(Copy)
+priv struct Looked { away: u64 = 0, withheld: u64 = 0, drawn: u64 = 0, dated: u64 = 0 }
+/// The sheets that this picture names and that pass for those of an hour to which they don't belong.
+priv fn passing(page: Page, right: Page, list: Vec<OnCard>, hour: i32, clicked: i32, mut looked: Looked) -> Vec<str> {
+    let (steps, out): (Vec<draw.card.Step>, Vec<str>) = ([], [])
+    page.steps(99, mut steps)
+    for at in 0..page.leaves[page.at].tiles.len() {
+        let (tile, then): (view Tile, view Tile) = (page.leaves[page.at].tiles[at], right.leaves[right.at].tiles[at])
+        if tile.is_hidden || !tile.is_asking || !(tile.drawn.time is .Follow) { continue }
+        let is_drawn = tile.sheet is .Some(id) && steps.any({ step => if step is .Sheet { id: own, .. } { own == id } else { false } })
+        if tile.is_out() { looked.away += 1; if is_drawn { looked.drawn += 1 } else { looked.withheld += 1 } } else if !is_drawn { out.push("${tile.drawn.view.view} isn't drawn and nobody lays it out") }
+        if !is_drawn { continue }
+        let .Some(id) = tile.sheet else { continue }
+        let .Some(i) = list.find_index({ held => held.id == id }) else { out.push("${tile.drawn.view.view}: the card knows nothing of it"); continue }
+        let own: view OnCard = list[i]
+        if own.is_dated { looked.dated += 1; continue }
+        if own.follows != then.followed() { out.push("${tile.drawn.view.view} is of ${own.follows ?? "nobody"} for ${then.followed() ?? "nobody"}"); continue }
+        if own.body is .Loading { .. } | .Waiting | .UpdatingAnalytics { .. } { continue }
+        // Before the recording begins a widget is blank, and claims nothing. One that is away has a picture by now.
+        if !tile.is_out() && own.body is .Unavailable { message } && message == value.missing.BLANK { continue }
+        if !own.body.shows_picture() {
+            if own.body != then.given.body { out.push("${tile.drawn.view.view} says ${own.body.kind().name()} for ${then.given.body.kind().name()}") }
+            continue
+        }
+        // From the hour of the click on it plays as on any other page.
+        let of = own.hour ?? -1
+        if of >= clicked && of <= hour || own.right_for.holds(clicked) || own.right_for.holds(hour) { continue }
+        out.push("${tile.drawn.view.view} is of $of at $hour")
+    }
+    out
+}
+priv fn built(mut page: Page, moment: Moment, kit: widget.family.Kit, mut away: Vec<LayJob>) needs { std.sys.Clock, draw.text.Plain, draw.icons.Atlas, value.missing.Met, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } {
+    page.lay_beside(true)
+    let _ = page.build(moment, draw.marks.Fades.NONE, kit.cx(), kit.design)
+    for job in move page.take_lays() { away.push(move job) }
+}
+/// A turn of the app for the page that the calls go to: a job where somebody beside the frames should do it, else it reads. While time plays it is one that lays in what is there.
+priv fn thought(mut page: Page, track: Track, opened: campaign.open.Campaign, moment: Moment, sends: bool, mut ticket: u64, mut jobs: Vec<PlayJob>) needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, draw.text.Plain, sys.maths.C, sys.maths.C64 } {
+    ticket += 1
+    if moment.is_playing {
+        if sends { if move page.play(track, moment, ticket) is .Some(job) { jobs.push(move job) } } else { page.show_played(track, moment) }
+    } else if page.lacks_thought(track, opened, moment) {
+        if move page.think(track, opened, moment, ticket) is .Some(job) { jobs.push(move job) }
+    } else { let _ = page.read(track, opened, moment) }
+}
+test "no sheet that the card has from before the click passes for one of the hour of the click, also of a widget that is away to be laid out then" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, Mute, Bare, value.missing.Met.Nowhere, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, wgpu.Calls, wgpu.Memory } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let kit = widget.family.Kit.new()
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let frame = draw.Frame.new()
+        defer draw.Frame.close(move frame, mut ring)
+        let text = glyph.Text.open(.BuiltIn)
+        defer glyph.Text.close(move text)
+        let store = draw.card.Store.open(card, .Bgra8Unorm)?
+        defer draw.card.Store.close(move store)
+        for kind in [draw.style.RampKind.Sequential, .Diverging] { store.set_ramp(card, mut ring, mut frame, widget.core.ramp_of(kind), kit.cx().tokens.ramp(kind))? }
+        let (kinds, icons, around, role) = (dash.kinds.Kinds.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {}, settings.campaigns.Role { number: 0 })
+        let catalogue = kinds.built()
+        let .Some((fresh, extent)) = move opened_anew(mut unpacker) else { return }
+        let opened = move fresh
+        defer opened.close()
+        let (german, english): (dash.countries.Follow, dash.countries.Follow) = (.Country(settings.campaigns.Pick { tag: "GER", slot: 1 }), .Country(settings.campaigns.Pick { tag: "ENG", slot: 2 }))
+        let countries_there = dash.countries.Countries.of([known_as(1, "GER", "Germany"), known_as(2, "ENG", "England")], std.BTreeMap.new<u32, Vec<(i32, i32)>>())
+        let of_german = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow: german, countries: .Some(countries_there), groups: [] }
+        let of_english = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow: english, countries: .Some(countries_there), groups: [] }
+        let (all, wrong, refused, ticket): (Vec<Vec<settings.pages.Placement>>, Vec<str>, u64, u64) = (any_pages(catalogue), [], 0, 0)
+        // Since the page was seen last: another hour, at rest and in play, another country, nothing but the width, so that every sheet is right although the widget is away, another hour and back again, and another hour for which the widget is still being laid out.
+        let looks = [Looked {}, Looked {}, Looked {}, Looked {}, Looked {}, Looked {}]
+        for at in 1..all.len() {
+            let (here, there): ([settings.pages.Placement], [settings.pages.Placement]) = (all[at - 1].view_of(), all[at].view_of())
+            let (rects, others, one, two) = (one_below_another(here.len()), one_below_another(there.len()), place_named("one"), place_named("two"))
+            let narrower: Vec<draw.marks.Rect> = [draw.marks.Rect.of(own.x0, own.y0, own.x1 - 60.0, own.y1) for own in others]
+            let area = draw.marks.Rect.of(0.0, 0.0, 700.0, 9_000.0)
+            let first = Shown { kinds, place: one, catalogue, role, placements: here, rects, area, height: here.len().to_f32() * 420.0, icons, around, previews: [], offset: .Some(0.0) }
+            let both = datasets_of(kinds, catalogue, here, role, role)
+            both.append_copy(datasets_of(kinds, catalogue, there, role, role))
+            opened.prepare(both) catch { _ => {} }
+            // `is_early`: its pictures are there and nobody has laid them out yet, so the click itself sends them away.
+            for (before, now, is_playing, is_early, what) in [(300i32, 6_600i32, false, false, 0u64), (300, 6_600, true, false, 1), (6_600, 5_000, false, true, 0), (6_600, 5_000, true, true, 1), (5_000, 5_000, false, false, 2), (5_000, 5_000, false, false, 3), (5_000, 5_000, false, false, 4), (300, 5_000, false, false, 5)] {
+                let track: view Track = if what == 2 { of_english } else { of_german }
+                let second = Shown { kinds, place: two, catalogue, role, placements: there, rects: others, area, height: there.len().to_f32() * 420.0, icons, around, previews: [], offset: .Some(0.0) }
+                let boxes: [draw.marks.Rect] = if what == 3 { narrower } else { others }
+                let turned = Shown { kinds, place: two, catalogue, role, placements: there, rects: boxes, area, height: there.len().to_f32() * 420.0, icons, around, previews: [], offset: .Some(0.0) }
+                let (page, right, list, away): (Page, Page, Vec<OnCard>, Vec<LayJob>) = (Page.new(), Page.new(), [], [])
+                for _ in 0..4 { whole_turn(mut right, track, opened, second, Moment.resting(now), kit) }
+                // The second page is looked at in the hour of before until all of it stands, and then the first one is.
+                for turn in 0..8 {
+                    page.show(if turn < 5 { second } else { first }, kit.cx())
+                    let _ = page.read(of_german, opened, Moment.resting(before))
+                    built(mut page, Moment.resting(before), kit, mut away)
+                    refused += sent(mut page, mut store, mut card, mut ring, mut frame, text, mut list)?
+                    let _ = bring_all(mut page, kit, catalogue, false, mut away)
+                }
+                let moment = if is_playing { Moment { position: now.to_f64() + 0.5, hours_per_second: 24.0, is_playing: true, dt: 1.0f32 / 60.0f32 } } else { Moment { dt: 1.0f32 / 60.0f32, ..Moment.resting(now) } }
+                // The hour is another one by now, and somebody goes from tab to tab: the second page is seen for a picture, is left while its widgets are away, and is clicked again. On the way there the hour may have stood elsewhere.
+                let stops: [(Moment, bool)] = if what >= 4 { [(Moment { dt: 1.0f32 / 60.0f32, ..Moment.resting(6_600) }, false), (moment, true)] } else { [(moment, true)] }
+                for (stands_at, is_last) in stops {
+                    for step in 0..8 {
+                        page.show(first, kit.cx())
+                        if is_playing { page.show_played(track, stands_at) } else { let _ = page.read(track, opened, stands_at) }
+                        built(mut page, stands_at, kit, mut away)
+                        if what != 5 || !is_last { let _ = bring_all(mut page, kit, catalogue, false, mut away) }
+                        let jobs: Vec<PlayJob> = []
+                        page.show(turned, kit.cx())
+                        make_dear(mut page)
+                        thought(mut page, track, opened, stands_at, step == 0, mut ticket, mut jobs)
+                        if jobs.is_empty() || is_playing { built(mut page, stands_at, kit, mut away) }
+                        refused += sent(mut page, mut store, mut card, mut ring, mut frame, text, mut list)?
+                        let has_come = !jobs.is_empty()
+                        for job in move jobs { let own = job; own.run(kinds, opened); let _ = page.played(move own, opened, stands_at) }
+                        if (is_last || what == 5) && (if is_early { has_come } else { !has_come && !away.is_empty() }) { break }
+                    }
+                }
+                // The click, and the pictures behind it: those that were away are back in the second one.
+                let looked = Looked {}
+                for later in 0..4 {
+                    let jobs: Vec<PlayJob> = []
+                    page.show(turned, kit.cx())
+                    make_dear(mut page)
+                    thought(mut page, track, opened, moment, false, mut ticket, mut jobs)
+                    built(mut page, moment, kit, mut away)
+                    refused += sent(mut page, mut store, mut card, mut ring, mut frame, text, mut list)?
+                    for own in passing(page, right, list, moment.hour(), now, mut looked) { wrong.push("page $at, $before to $now, playing $is_playing, early $is_early, case $what, $later pictures behind the click: $own") }
+                    for job in move jobs { let own = job; own.run(kinds, opened); let _ = page.played(move own, opened, moment) }
+                    let _ = bring_all(mut page, kit, catalogue, false, mut away)
+                    if is_playing { moment.position += 1.0 }
+                }
+                if page.leaves[page.at].tiles.any({ tile => !tile.is_hidden && tile.on_card.is_past }) { wrong.push("page $at, $before to $now, playing $is_playing, early $is_early, case $what: a widget is never drawn") }
+                let sum = looks[what]
+                looks[what] = Looked { away: sum.away + looked.away, withheld: sum.withheld + looked.withheld, drawn: sum.drawn + looked.drawn, dated: sum.dated + looked.dated }
+                page.clear()
+                refused += sent(mut page, mut store, mut card, mut ring, mut frame, text, mut list)?
+            }
+        }
+        assert std.text.join(wrong, "\n") == ""
+        assert refused == 0
+        assert looks[0].away > 40 && looks[1].away > 40 && looks[2].away > 5 && looks[3].away > 40 && looks[4].away > 0 && looks[5].away > 40
+        // None of them leaves a hole on the page.
+        for own in looks { assert own.withheld == 0 && own.drawn == own.away }
+    }
+}

@@ -35,7 +35,7 @@ priv fn FoundFeed.amount(found: FoundFeed, amount: FeedAmount) -> facts.kit.Figu
     let wide = game.number.Wide.from_i64(amount.units).wrapping_mul(value.number.power_of_ten(places))
     match amount.state {
         0 => facts.kit.Figure.of(wide)
-        1 => if (try wide.to_i64()) is .Ok(small) { .Incomplete { units: small, remark: .Partial, why: found.text(amount.why) } } else { facts.kit.Figure.missing(found.text(amount.why)) }
+        1 => if (try wide.to_i64()) is .Ok(small) { .Known(small) } else { facts.kit.Figure.missing(found.text(amount.why)) }
         2 => facts.kit.Figure.missing(found.text(amount.why))
         _ => does_not_apply(NOT_A_FIGURE, false)
     }
@@ -102,8 +102,8 @@ priv fn FoundFeed.push_word(found: FoundFeed, mut answer: facts.kit.Answer, word
     if own.code <= DOES_NOT_APPLY {
         let said: facts.kit.NameId = if own.code <= SAID_IN_PART { answer.word(text) } else { .Nothing }
         answer.ids.push(said)
-        let remark: facts.kit.Remark = if own.code == SAID_IN_PART { .Partial } else if own.code == NOT_SAID { .NotRecorded } else { .NotApplicable }
-        let reason: facts.kit.NameId = if own.code == SAID { .Nothing } else { .Said(answer.say(remark, value.Reason.of(why))) }
+        let remark: facts.kit.Remark = if own.code == NOT_SAID { .NotRecorded } else { .NotApplicable }
+        let reason: facts.kit.NameId = if own.code <= SAID_IN_PART { .Nothing } else { .Said(answer.say(remark, value.Reason.of(why))) }
         answer.ids.push(reason)
         answer.ids.push(.Nothing)
     } else { for part in [own.a, own.b, own.c] { answer.ids.push(if part == NOT_THERE { .Nothing } else { .Number(part.to_u64()) }) } }
@@ -130,7 +130,7 @@ pub fn feed_text(answer: facts.kit.Answer, row: u64) -> Option<value.Value<value
     let word = word_in(answer, at + 1) ?? ""
     let read = try value.Text.of(word)
     let .Ok(text) = read else { return .Some(value.not_recorded(why)) }
-    .Some(if code == SAID.to_u64() { .Known(text) } else if code == SAID_IN_PART.to_u64() { .Part { value: text, reason: why, bound: .Partial } } else { value.not_recorded(why) })
+    .Some(if code <= SAID_IN_PART.to_u64() { .Known(text) } else { value.not_recorded(why) })
 }
 /// What the text of a row is made from, and the run whose finding holds the places it names.
 pub fn feed_word(answer: facts.kit.Answer, row: u64) -> (FeedWord, u32) {

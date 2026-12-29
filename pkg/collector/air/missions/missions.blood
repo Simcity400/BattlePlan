@@ -18,6 +18,9 @@ struct Missions {
     priv references: collector.sorties.References
     /// For each pair of a country and a region over which its units may need supply, whether ground crews are at work there.
     priv at_work: Vec<((u64, u64), Option<u8>)>
+    /// The same of the hour that was told last, and the rows of the crews alone.
+    priv were_at_work: Vec<((u64, u64), Option<u8>)>
+    priv were_alone: Vec<record.tables.domains.air.AirGroundCrewRow>
     priv hour: Hour
     priv told_missions: collector.projection.Rows<record.tables.domains.air.AirRegionalMissionRow>
     priv told_patrols: collector.projection.Rows<record.tables.domains.air.AirNavalPatrolCombatRow>
@@ -39,7 +42,7 @@ priv const NOT_READ: str = "air missions not read"
 fn Missions.new() -> Missions {
     Missions {
         lists: Lists.new(), census: Census.new(), bases: Bases.new(), incoming: Incoming.new(), crews: collector.naval.changes.GroundCrews.new()
-        sorties: collector.sorties.Sorties.new(), references: collector.sorties.References.new(), at_work: [], hour: Hour.nothing(NOT_READ)
+        sorties: collector.sorties.Sorties.new(), references: collector.sorties.References.new(), at_work: [], were_at_work: [], were_alone: [], hour: Hour.nothing(NOT_READ)
         told_missions: collector.projection.Rows.new(), told_patrols: collector.projection.Rows.new(), told_crews: collector.projection.Rows.new(), told_transfers: collector.projection.Rows.new()
     }
 }
@@ -107,11 +110,12 @@ priv fn Missions.lack_joins(mut missions: Missions, why: str, has_wings: bool) {
 
 /// Asks for the ground crews wherever a row about supply may come (`collector.air.supply.Supply.pairs`).
 fn Missions.ask_crews(mut missions: Missions, pairs: [(u64, u64)], mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    std.mem.swap(mut missions.at_work, mut missions.were_at_work)
     missions.at_work.clear()
     if missions.hour.crews is .Err(_) { return }
     times.timed(.AirGroundCrews, { mut _times => withheld.reading(.AirGroundCrews, { => for pair in pairs { missions.at_work.push((pair, missions.crews.at_work(pair.0, pair.1))) } }) })
 }
-priv fn crews_at(at_work: [((u64, u64), Option<u8>)], country: u64, area: u64) -> Option<u8> {
+fn crews_at(at_work: [((u64, u64), Option<u8>)], country: u64, area: u64) -> Option<u8> {
     let at = std.slice.partition_point(at_work) { one => one.0 < (country, area) }
     if at < at_work.len() && at_work[at].0 == (country, area) { at_work[at].1 } else { .None }
 }
@@ -124,14 +128,11 @@ struct Told {
     crews: collector.projection.Told<record.tables.domains.air.AirGroundCrewRow>
     transfers: collector.projection.Told<record.tables.domains.air.AirTransferInputRow>
 }
-/// `bases` are the rows of `AirBases` of the same hour, when all were read, and `supply` how well the units of every country are supplied in every region. Without it the rows of the crews stand alone.
-fn Missions.tell(mut missions: Missions, at: collector.projection.At, stretch: collector.projection.Stretch, bases: Option<[engine.air.AirBaseRow]>, supply: Option<[engine.raids.MapAirSupplySummary]>) -> Told {
+/// `bases` are the rows of `AirBases` of the same hour, when all were read, and `supply` how well the units of every country are supplied in every region. Without it the rows of the crews stand alone. `moved` are the slots of the countries
+/// whose supply is another than in the hour before, if that is known: then only the rows of these are put together, and of those whose crews are others.
+fn Missions.tell(mut missions: Missions, at: collector.projection.At, stretch: collector.projection.Stretch, bases: Option<[engine.air.AirBaseRow]>, supply: Option<[engine.raids.MapAirSupplySummary]>, moved: Option<[u32]>) -> Told {
     let hour = std.mem.replace(mut missions.hour, Hour.nothing(NOT_READ))
     let Hour { missions: listed, patrols, witnesses, crews: alone, transfers } = move hour
-    let crews: Result<Vec<record.tables.domains.air.AirGroundCrewRow>, engine.memory.Refused> = match move alone {
-        .Ok(rows) => .Ok(if supply is .Some(summaries) { with_supply(rows, summaries, { country, area => crews_at(missions.at_work, country, area) }) } else { rows })
-        .Err(refused) => .Err(refused)
-    }
     let rows: Result<Vec<record.tables.domains.air.AirRegionalMissionRow>, engine.memory.Refused> = match move listed {
         .Ok(found) => .Ok([record.tables.domains.air.AirRegionalMissionRow { wing: one.wing, ordinal: one.ordinal, active_order: missions.lists.labels.of(one.wing) } for one in found])
         .Err(refused) => .Err(refused)
@@ -145,9 +146,59 @@ fn Missions.tell(mut missions: Missions, at: collector.projection.At, stretch: c
         patrols: tell_rows(mut missions.told_patrols, .AirNavalPatrolCombats, at, stretch, move patrols)
         witnesses: move references
         sorties: missions.sorties.tell(at, stretch)
-        crews: tell_rows(mut missions.told_crews, .AirGroundCrews, at, stretch, move crews)
+        crews: missions.tell_crews(at, stretch, move alone, supply, moved)
         transfers: tell_rows(mut missions.told_transfers, .AirTransferInputs, at, stretch, move transfers)
     }
+}
+fn Missions.tell_crews(mut missions: Missions, at: collector.projection.At, stretch: collector.projection.Stretch, move alone: Result<Vec<record.tables.domains.air.AirGroundCrewRow>, engine.memory.Refused>, supply: Option<[engine.raids.MapAirSupplySummary]>, moved: Option<[u32]>) -> collector.projection.Told<record.tables.domains.air.AirGroundCrewRow> {
+    let before = std.mem.take(mut missions.were_alone)
+    match move alone {
+        .Ok(rows) => {
+            let moment = stretch.at(.AirGroundCrews, at.hour)
+            if supply is .Some(summaries) && moved is .Some(slots) && missions.told_crews.stands(moment) {
+                let others = others_of(slots, before, rows, missions.were_at_work, missions.at_work, summaries)
+                let covers: Vec<collector.projection.Range> = [collector.projection.Range.from_owner<record.tables.domains.air.AirGroundCrewRow>(slot) for slot in others]
+                let some: Vec<record.tables.domains.air.AirGroundCrewRow> = [row for row in rows if holds_slot(others, row.country)]
+                let own: Vec<engine.raids.MapAirSupplySummary> = if others.is_empty() { [] } else { [one for one in summaries if holds_slot(others, one.country)] }
+                missions.were_alone = move rows
+                return missions.told_crews.tell_part(moment, covers, with_supply(some, own, { country, area => crews_at(missions.at_work, country, area) }))
+            }
+            let all = if supply is .Some(summaries) { with_supply(rows, summaries, { country, area => crews_at(missions.at_work, country, area) }) } else { rows.clone() }
+            missions.were_alone = move rows
+            let count = all.len()
+            missions.told_crews.tell(moment, .Rows(count), move all)
+        }
+        .Err(refused) => missions.told_crews.missed(.AirGroundCrews, stretch.at(.AirGroundCrews, at.hour), at.is_forced, refused.why)
+    }
+}
+priv fn holds_slot(rising: [u32], slot: u32) -> bool {
+    let at = std.slice.partition_point(rising) { one => one < slot }
+    at < rising.len() && rising[at] == slot
+}
+/// The slots of all countries whose rows may be others, rising: whose supply is, whose crews are where it says nothing, and whose crews are where it does.
+priv fn others_of(moved: [u32], before: [record.tables.domains.air.AirGroundCrewRow], alone: [record.tables.domains.air.AirGroundCrewRow], were_at_work: [((u64, u64), Option<u8>)], at_work: [((u64, u64), Option<u8>)], summaries: [engine.raids.MapAirSupplySummary]) -> Vec<u32> {
+    let others = moved.to_vec()
+    if before != alone {
+        for (some, all) in [(before, alone), (alone, before)] {
+            for row in some {
+                let at = std.slice.partition_point(all) { one => (one.country, one.area) < (row.country, row.area) }
+                if at == all.len() || all[at] != row { others.push(row.country) }
+            }
+        }
+    }
+    if were_at_work != at_work {
+        let countries: Set<u64> = Set.new()
+        for (some, all) in [(were_at_work, at_work), (at_work, were_at_work)] {
+            for one in some {
+                let at = std.slice.partition_point(all) { other => other.0 < one.0 }
+                if at == all.len() || all[at] != one { let _ = countries.insert(one.0.0) }
+            }
+        }
+        for one in summaries { if countries.contains(one.country_pointer) { others.push(one.country) } }
+    }
+    others.sort()
+    others.dedup()
+    others
 }
 priv fn tell_rows<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kept: collector.projection.Rows<R>, table: record.tables.Table, at: collector.projection.At, stretch: collector.projection.Stretch, move read: Result<Vec<R>, engine.memory.Refused>) -> collector.projection.Told<R> {
     let moment = stretch.at(table, at.hour)
