@@ -40,6 +40,19 @@ class Libraries(unittest.TestCase):
         path.write_text(f'address = "{(self.folder / "lib-1.tar.gz").as_uri()}"\nsha256 = "{sha256 or hashlib.sha256(self.data).hexdigest()}"\ninto = "pkg/lib"\n{more}', encoding="utf-8")
         return path
 
+    def test_signer_installs_both_windows_libraries_on_a_clean_checkout(self):
+        self.pin('[take]\n"lib-1/other" = "unrelated"\n')
+        for name, files in (("accesskit", '"lib-1/a.h" = "libaccesskit.a"\n"lib-1/other" = "accesskit.lib"'),
+                            ("sdl3", '"lib-1/other" = "SDL3.lib"')):
+            manifest = self.tree / "libs" / f"{name}.toml"
+            manifest.write_text(f'address = "lib-1.tar.gz"\nsha256 = "{hashlib.sha256(self.data).hexdigest()}"\n'
+                                f'into = "pkg/{name}"\nlinux_build_root = "/build/"\n[take]\n{files}\n', encoding="utf-8")
+        with mock.patch.object(sys, "argv", ["libs.py", "--signer", "--offline", "--from", str(self.folder)]):
+            self.assertEqual(libs.main(), 0)
+        self.assertEqual((self.tree / "pkg/accesskit/accesskit.lib").read_bytes(), b"x")
+        self.assertEqual((self.tree / "pkg/sdl3/SDL3.lib").read_bytes(), b"x")
+        self.assertFalse((self.tree / "pkg/lib").exists())
+
     def test_an_archive_is_fetched_once_and_only_what_is_wanted_is_laid(self):
         manifest = self.pin('[take]\n"lib-1/a.h" = "include/a.h"\n')
         self.assertEqual(libs.install(manifest, []), "laid into pkg/lib")

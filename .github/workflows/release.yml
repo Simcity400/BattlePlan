@@ -164,6 +164,8 @@ jobs:
         with:
           target: cross
           windows-sdk: 'true'
+      - name: Install Windows imports for the signer
+        run: python tools/blood/libs.py --signer
       - name: Build the signer from this workflow's checkout
         env:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}

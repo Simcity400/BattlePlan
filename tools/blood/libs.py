@@ -276,16 +276,21 @@ def main():
     parser = argparse.ArgumentParser(prog="python tools/blood/libs.py")
     parser.add_argument("--offline", action="store_true", help="use local archives only")
     parser.add_argument("--from", dest="folders", type=Path, action="append", default=[], help="a folder that may hold the archives")
-    parser.add_argument("--linux-runtime", action="store_true", help="install only the reference libraries for the ELF check")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--signer", action="store_true", help="install only the Windows imports for the release signer")
+    group.add_argument("--linux-runtime", action="store_true", help="install only the reference libraries for the ELF check")
     args = parser.parse_args()
     folders = args.folders if args.offline else [*args.folders, *cargo_downloads()]
     ours = os.environ.get("WGPU") or "bgpu"
     try:
         if ours not in ("wgpu-native", "bgpu"):
             raise Refused(f"WGPU is wgpu-native, or nothing for bgpu, and not {ours}")
-        manifests = sorted((TREE / "libs").glob("*.toml"))
-        if args.linux_runtime:
-            manifests = [m for m in manifests if "sysroot" in tomllib.loads(m.read_text(encoding="utf-8"))]
+        if args.signer:
+            manifests = [TREE / "libs/accesskit.toml", TREE / "libs/sdl3.toml"]
+        else:
+            manifests = sorted((TREE / "libs").glob("*.toml"))
+            if args.linux_runtime:
+                manifests = [m for m in manifests if "sysroot" in tomllib.loads(m.read_text(encoding="utf-8"))]
         if not args.offline:
             fetch_missing(manifests, folders)
         for manifest in manifests:
@@ -294,7 +299,7 @@ def main():
             else:
                 result = install(manifest, folders, args.offline)
             print(f"{manifest.stem}: {result}", flush=True)
-        if not args.linux_runtime:
+        if not args.linux_runtime and not args.signer:
             blood.native_names.check(TREE)
     except (Refused, blood.Refused, RuntimeError, subprocess.CalledProcessError, OSError, http.client.IncompleteRead, tarfile.TarError, zipfile.BadZipFile, KeyError) as refusal:
         print(f"libs.py: {refusal}", file=sys.stderr)
