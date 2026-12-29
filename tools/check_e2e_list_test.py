@@ -249,7 +249,10 @@ class Runs(unittest.TestCase):
         import threading
 
         both = threading.Barrier(2, timeout=20)
-        self.assertEqual(sorted(asks.started.beside(["a", "b"], lambda name: (both.wait() >= 0, name), contextlib.nullcontext, 2)), [(True, "a"), (True, "b")])
+        available = asks.started.SPARE + 2 * asks.started.SHARE
+        with unittest.mock.patch.object(asks.started, "promised", return_value=available):
+            answers = asks.started.beside(["a", "b"], lambda name: (both.wait() >= 0, name), contextlib.nullcontext, 2)
+            self.assertEqual(sorted(answers), [(True, "a"), (True, "b")])
 
     @unittest.skipUnless(os.name == "nt", "the work of a job is known on Windows only")
     def test_a_table_whose_programs_work_too_long_is_cut_and_one_that_waits_is_not(self):
