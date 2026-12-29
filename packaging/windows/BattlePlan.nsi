@@ -588,7 +588,10 @@ Section "BattlePlan" SecMain
   AllowSkipFiles on
   IfErrors bp_payload_failed
   StrCpy $BpWriting "$INSTDIR\${BP_UNINSTALL_EXE}"
-  WriteUninstaller "$BpStage\${BP_UNINSTALL_EXE}"
+  StrCpy $1 $INSTDIR
+  StrCpy $INSTDIR $BpStage
+  WriteUninstaller "$INSTDIR\${BP_UNINSTALL_EXE}"
+  StrCpy $INSTDIR $1
   IfErrors bp_payload_failed bp_payload_complete
 
   bp_payload_failed:
