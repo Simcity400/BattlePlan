@@ -107,12 +107,19 @@ def fingerprint(folder):
     """Hash the kit by path, size and SHA-256, omitting FFI summaries the compiler generates during a locked load."""
     folder = long_path(folder)
     summaries = folder / "pkgs/ffi-symbols"
+    alias = folder / "front/std"
+    linked = alias.is_symlink()
+    if linked and alias.readlink() != Path("../std"):
+        raise Refused(f"{alias} must point to the toolchain's std")
     lines = []
     for part in KIT:
         root = folder / part
         for path in (root, *root.rglob("*")):
             if path.is_file() and summaries not in path.parents:
-                lines.append(f"{path.relative_to(folder).as_posix()} {path.stat().st_size} {sha256(path)}\n")
+                line = f"{path.relative_to(folder).as_posix()} {path.stat().st_size} {sha256(path)}\n"
+                lines.append(line)
+                if linked and part == "std":
+                    lines.append("front/" + line)
     return hashlib.sha256("".join(sorted(lines)).encode()).hexdigest()
 
 
@@ -203,6 +210,15 @@ def unpack_kit(archive, out):
         top = min((path.parent for path in members if path.name == PARTS[0]), key=lambda path: len(path.parts), default=None)
         if top is None:
             raise Refused(f"{archive} holds no {PARTS[0]}")
+        alias = top / "front/std"
+        linked = False
+        for member in files:
+            if member.issym() or member.islnk():
+                if linked or not member.issym() or PurePosixPath(member.name) != alias or member.linkname != "../std":
+                    raise Refused(f"Unexpected link in {archive}: {member.name}")
+                linked = True
+        if linked and any(path == alias or alias in path.parents for path in members):
+            raise Refused(f"Conflicting files under {alias}")
         for path, member in members.items():
             if top not in path.parents:
                 continue
@@ -213,6 +229,8 @@ def unpack_kit(archive, out):
             with files.extractfile(member) as held, (out / place).open("wb") as file:
                 shutil.copyfileobj(held, file, 1 << 20)
             (out / place).chmod(0o755 if len(place.parts) == 1 or member.mode & 0o111 else 0o644)
+        if linked:
+            shutil.copytree(out / "std", out / "front/std")
 
 
 def install(source, offline=False):

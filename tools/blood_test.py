@@ -319,6 +319,28 @@ class Tool(Shared):
             with self.assertRaisesRegex(blood.Refused, "toolchain"):
                 blood.install(self.folder, offline=True)
 
+    def test_the_archive_standard_library_is_also_verified_for_the_checker(self):
+        source = self.pin()
+        before = blood.fingerprint(source)
+        self.write(source / "front/std/std.pack", "std/std.pack")
+        pin = self.tree / "toolchain" / "pin.toml"
+        self.write(pin, pin.read_text(encoding="utf-8").replace(before, blood.fingerprint(source)))
+        archive = self.folder / "kit.tar.gz"
+        with tarfile.open(archive, "w:gz") as files:
+            files.add(source, "kit", filter=lambda item: None if item.name == "kit/front/std" else item)
+            alias = tarfile.TarInfo("kit/front/std")
+            alias.type = tarfile.SYMTYPE
+            alias.linkname = "../std"
+            files.addfile(alias)
+        with pin.open("a") as file:
+            file.write(f'archive = "kit.tar.gz"\nsha256 = "{blood.sha256(archive)}"\n')
+        installed = blood.install(self.folder, offline=True)
+        copy = installed / "front/std/std.pack"
+        self.assertEqual(copy.read_bytes(), (installed / "std/std.pack").read_bytes())
+        copy.write_bytes(b"changed")
+        with self.assertRaisesRegex(blood.Refused, "toolchain"):
+            blood.install("", offline=True)
+
     def test_a_runner_can_supply_the_archive_address_but_never_replace_the_pin(self):
         source = self.pin()
         archive = self.folder / "runner.tar.gz"
