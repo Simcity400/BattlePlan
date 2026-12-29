@@ -2,6 +2,7 @@
  "about": "A sea battle seen by a country that fights in it: screening, positioning, ships, commanders",
  "recording": "long8",
  "stack": "campaign",
+ "size": [1500, 1193],
  "looks": ["dark@1", "light@1.5"],
  "steps": [
   ["app", "show", "analytics"],
@@ -15,12 +16,12 @@
   ["app", "map", "--move", "3010,1290,420", "--timeout", "120"],
   ["app", "wait", "--seconds", "1"],
   {"keep": "marker"},
-  ["app", "click", "at:1191,330"],
+  ["app", "click", "map:3077,1365"],
   ["app", "wait", "--seconds", "2"],
   {"keep": "window"},
-  {"hover": [1019, 515], "light@1.5": [834, 541]},
+  {"hover": [1019, 650], "light@1.5": [995.5, 676]},
   {"keep": "ships-hovered", "still": true},
-  {"hover": [700, 450], "light@1.5": [622, 498]},
+  {"hover": [700, 585], "light@1.5": [783.5, 633]},
   {"keep": "value-hovered", "still": true}
  ]
 }

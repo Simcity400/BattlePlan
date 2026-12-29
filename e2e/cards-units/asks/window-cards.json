@@ -15,7 +15,7 @@
   [["app", "map", "--move", "2700,1330,330", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour and it.report.counters.landCombats > 0"]},
   [["app", "ui", "--all", "--limit", "0"],
     "before_land = [n.box for n in it.nodes if n.role == 'button' and n.name == 'Close']"],
   [["app", "click", "at:1067,647"]],
@@ -46,7 +46,7 @@
   [["app", "map", "--move", "3010,1290,420", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour and it.report.counters.navalCombats > 0"]},
   [["app", "ui", "--all", "--limit", "0"],
     "not has(it.nodes, name='Tactics', role='button')",
     "before_naval = [n.box for n in it.nodes if n.role == 'button' and n.name == 'Close']"],
