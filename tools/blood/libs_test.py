@@ -1,5 +1,6 @@
 """How the C libraries come into the tree: python tools/blood/libs_test.py"""
 import hashlib
+import http.client
 import io
 from pathlib import Path
 import shutil
@@ -7,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
@@ -46,6 +48,30 @@ class Libraries(unittest.TestCase):
         shutil.rmtree(self.tree / "pkg" / "lib")
         with mock.patch.object(libs.urllib.request, "urlopen", side_effect=OSError("no network")):
             self.assertEqual(libs.install(manifest, []), "laid into pkg/lib", "another worktree takes the kept archive")
+
+    def test_an_interrupted_download_starts_over_and_only_verified_bytes_are_kept(self):
+        pin = {"address": "https://example.invalid/lib.tar.gz", "sha256": hashlib.sha256(self.data).hexdigest()}
+        kept = libs.shared() / "archives" / pin["sha256"]
+        reset = urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer"))
+        outage = urllib.error.HTTPError(pin["address"], 503, "busy", {}, None)
+        broken = mock.MagicMock()
+        broken.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"part")
+        replies = [reset, outage, broken, io.BytesIO(self.data)]
+        with mock.patch("time.sleep"), mock.patch.object(libs.urllib.request, "urlopen", side_effect=replies):
+            self.assertEqual(libs.archive(pin, []), self.data)
+        self.assertEqual(kept.read_bytes(), self.data)
+
+    def test_permanent_errors_and_wrong_bytes_are_final_and_outages_still_fail(self):
+        pin = {"address": "https://example.invalid/lib.tar.gz", "sha256": hashlib.sha256(self.data).hexdigest()}
+        missing = urllib.error.HTTPError(pin["address"], 404, "missing", {}, None)
+        cases = [(missing, urllib.error.HTTPError, 1), (io.BytesIO(b"wrong"), libs.Refused, 1), (TimeoutError(), TimeoutError, 4)]
+        for result, error, attempts in cases:
+            get = mock.Mock(side_effect=[result] * attempts)
+            with self.subTest(error=error), mock.patch("time.sleep"), mock.patch.object(libs.urllib.request, "urlopen", get):
+                with self.assertRaises(error):
+                    libs.archive(pin, [])
+                self.assertEqual(get.call_count, attempts)
+                self.assertFalse((libs.shared() / "archives" / pin["sha256"]).exists())
 
     def test_other_bytes_than_the_pinned_ones_are_refused_wherever_they_come_from(self):
         manifest = self.pin('[take]\n"lib-1/a.h" = "a.h"\n', "0" * 64)

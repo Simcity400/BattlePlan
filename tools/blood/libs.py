@@ -16,6 +16,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import filecmp
 import hashlib
+import http.client
 import io
 import os
 from pathlib import Path, PurePosixPath
@@ -24,7 +25,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -50,6 +53,26 @@ def shared():
     return git_common_dir(ROOT) / "blood"
 
 
+def download(address, name):
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(address, timeout=60) as answer:
+                return answer.read()
+        except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.IncompleteRead) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                transient = error.code in (408, 429, 500, 502, 503, 504)
+            else:
+                reason = error.reason if isinstance(error, urllib.error.URLError) else error
+                transient = isinstance(reason, (ConnectionError, TimeoutError, http.client.IncompleteRead))
+            if not transient or attempt == 3:
+                raise
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            delay = 2 ** attempt
+            print(f"retrying {name} in {delay}s after {str(error) or type(error).__name__}", flush=True)
+            time.sleep(delay)
+
+
 def archive(pin, folders, offline=False):
     name = urllib.parse.unquote(PurePosixPath(urllib.parse.urlparse(pin["address"]).path).name)
     kept = shared() / "archives" / pin["sha256"]
@@ -61,8 +84,7 @@ def archive(pin, folders, offline=False):
         raise Refused(f"offline: missing {name} ({pin['sha256']})")
     else:
         print(f"fetching {name}", flush=True)
-        with urllib.request.urlopen(pin["address"], timeout=60) as answer:
-            data = answer.read()
+        data = download(pin["address"], name)
     if (held := hashlib.sha256(data).hexdigest()) != pin["sha256"]:
         if found == kept:
             kept.unlink()
@@ -274,7 +296,7 @@ def main():
             print(f"{manifest.stem}: {result}", flush=True)
         if not args.linux_runtime:
             blood.native_names.check(TREE)
-    except (Refused, blood.Refused, RuntimeError, subprocess.CalledProcessError, OSError, tarfile.TarError, zipfile.BadZipFile, KeyError) as refusal:
+    except (Refused, blood.Refused, RuntimeError, subprocess.CalledProcessError, OSError, http.client.IncompleteRead, tarfile.TarError, zipfile.BadZipFile, KeyError) as refusal:
         print(f"libs.py: {refusal}", file=sys.stderr)
         return 1
     return 0
