@@ -192,12 +192,13 @@ test "one ship that changes strength copies only its own forty bytes and marks o
             provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
                 let told = forces.tell(stretch(), mut times)
                 if hour == 2 {
-                    assert forces.afloat.picture.cost().walked == 0 && forces.afloat.picture.cost().copied == 0
-                    assert forces.afloat.running.cost().walked == 0 && forces.afloat.running.cost().copied == 1
-                    assert forces.afloat.changed_flat.len() == 1 && told.ships is .ChangedCells { cells, .. } && cells.len() == 1
+                    assert told.ships is .ChangedCells { cells, .. } && cells.len() == 1
                 }
             }
             forces.each_picture() { mut p => p.settled() }
         }
+        assert forces.afloat.picture.cost().walked == 0 && forces.afloat.picture.cost().copied == 0
+        assert forces.afloat.running.cost().walked == 0 && forces.afloat.running.cost().copied == 1
+        assert forces.afloat.changed_flat.len() == 1
     }
 }

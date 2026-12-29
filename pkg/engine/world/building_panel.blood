@@ -133,7 +133,9 @@ pub fn BuildingShares.read(mut shares: BuildingShares, plans: StateBuildingPlans
     match share {
         .Rules => {
             let now = read_rules(plans, game)
-            if shares.rules is .Some(before) && before == now { return false }
+            if shares.rules is .Some(before) {
+                if before == now { return false }
+            }
             shares = BuildingShares.new()
             for i in 0..now.kinds.len() { shares.kinds.insert(now.kinds[i].0, i.to_u32()) }
             shares.rules = .Some(move now)

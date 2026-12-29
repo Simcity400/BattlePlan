@@ -84,7 +84,9 @@ pub fn Rows.tell_part<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mu
     let last: Option<uint.U128> = .None
     for one in move old {
         let key = record.rows.Row.key(one)
-        if last is .Some(before) && !before.lt(key) { return .Unavailable(NOT_COVERED) }
+        if last is .Some(before) {
+            if !before.lt(key) { return .Unavailable(NOT_COVERED) }
+        }
         last = .Some(key)
         while next < rows.len() && keys[next].lt(key) {
             changed.push(rows[next].clone())
