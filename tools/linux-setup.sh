@@ -17,6 +17,7 @@ BUILD=(
 )
 TEST=(
   "${BUILD[@]}"
+  clang lld
   libvulkan1 mesa-vulkan-drivers
   xvfb xauth libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
 )
