@@ -270,6 +270,18 @@ class Repository(unittest.TestCase):
                     self.assertEqual(ci.report([ci.Outcome(name, "pass", log=str(log))], name), 0)
                 self.assertIn("remaining warning", output.getvalue())
 
+    def test_lint_output_precedes_a_failed_check_so_the_verdict_stays_visible(self):
+        with tempfile.TemporaryDirectory() as place:
+            warnings = Path(place) / "lint.log"
+            errors = Path(place) / "check.log"
+            warnings.write_text("remaining warning", encoding="utf-8")
+            errors.write_text("incomplete compiler result", encoding="utf-8")
+            results = [ci.Outcome("check-linux", "fail", log=str(errors)), ci.Outcome("lint", "pass", log=str(warnings))]
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertNotEqual(ci.report(results, "linux"), 0)
+            text = output.getvalue()
+            self.assertLess(text.index("remaining warning"), text.index("incomplete compiler result"))
+
     def test_windows_checks_lint_and_exercises_the_built_program_with_both_tables(self):
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
         jobs = {job.name: job for job in pipeline.jobs if job.group == "blood-windows"}
