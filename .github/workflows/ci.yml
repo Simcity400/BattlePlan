@@ -207,7 +207,6 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && 2 || 0 }}
           persist-credentials: false
-      - uses: ./.github/actions/windows-vulkan
       - if: needs.changes.outputs.exact != ''
         shell: bash
         env:
@@ -222,6 +221,9 @@ jobs:
           key: ci-windows-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.artifact }}
           enableCrossOsArchive: true
           fail-on-cache-miss: true
+      - uses: ./.github/actions/windows-vulkan
+        with:
+          program-folder: build/release
       - shell: bash
         env:
           TIER: ${{ needs.changes.outputs.tier }}

@@ -343,7 +343,10 @@ class Repository(unittest.TestCase):
         taken = next(step["with"] for step in jobs["windows"]["steps"] if step.get("with", {}).get("path") == "build/release")
         self.assertEqual((saved["path"], saved.get("name"), saved.get("key")), (taken["path"], taken.get("name"), taken.get("key")))
         self.assertIn("matrix.artifact", str(saved))
-        self.assertEqual(jobs["windows"]["steps"][1].get("uses"), "./.github/actions/windows-vulkan")
+        steps = jobs["windows"]["steps"]
+        restored = next(i for i, step in enumerate(steps) if step.get("with") == taken)
+        self.assertEqual(steps[restored + 1], {"uses": "./.github/actions/windows-vulkan",
+                                               "with": {"program-folder": taken["path"]}})
         self.assertIn("--phase execute", jobs["windows"]["steps"][-1]["run"])
         self.assertFalse(any(step.get("uses") == "./.github/actions/blood" for step in jobs["windows"]["steps"]))
 
