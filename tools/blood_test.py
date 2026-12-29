@@ -937,10 +937,21 @@ fastest:
 
 
 class Accept(unittest.TestCase):
+    def test_incomplete_checks_do_not_remove_a_case(self):
+        report = "syntax\tblood/pkg/example/src/example.blood:1:1\tinvalid expression\n"
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "src/example.blood"
+            source.parent.mkdir()
+            source.write_text("pub fn example() {}", encoding="utf-8")
+            with mock.patch.object(accept, "compiler", side_effect=[(76, report), (0, "")]):
+                with self.assertRaisesRegex(SystemExit, "exit 76"):
+                    accept.without_refused(Path(folder))
+            self.assertEqual(source.read_text(encoding="utf-8"), "pub fn example() {}")
+
     def test_a_refused_case_is_taken_out_whole(self):
         lines = ["namespace lines", "pub fn one() -> u64 { 1 }", "pub fn two() -> u64 {", "    2", "}", "priv fn three() {}"]
         self.assertEqual(accept.functions(lines), [(5, 6, "three"), (2, 5, "two"), (1, 2, "one")])
-        said = "[access] rejected call_aliases: call borrows `h` (borrowed at expr 6) (order:order.g) at src/order.blood:122:54 (expr 2)\n   --> src/order.blood:122:54\n"
+        said = "call_aliases\tblood/pkg/order/src/order.blood:122:54\tcall_aliases\n"
         self.assertEqual(accept.REFUSAL.findall(said), [("call_aliases", "order.blood", "122")])
 
 
