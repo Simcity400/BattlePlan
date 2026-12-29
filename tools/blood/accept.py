@@ -25,7 +25,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 import blood
 
 FAULTS = blood.TREE / "toolchain" / "faults"
-REFUSAL = re.compile(r"^(\w+)\tblood/pkg/[^/]+/src/([\w.-]+\.blood):(\d+):\d+\t", re.M)
+REFUSAL = re.compile(r"^(\w+)\tpkg/[^/]+/src/([\w.-]+\.blood):(\d+):\d+\t", re.M)
 REASONS = {"syntax": "syntax_error"}
 CASE = re.compile(r"^pub fn (\w+)\(\) -> ([^{]+?) (?:needs \{ (\w+) \} )?\{", re.M)
 VARYING = re.compile(r"\d+(?= MiB)|(?<=resident )\d+")

@@ -947,7 +947,7 @@ fastest:
 
 class Accept(unittest.TestCase):
     def test_incomplete_checks_do_not_remove_a_case(self):
-        report = "syntax\tblood/pkg/example/src/example.blood:1:1\tinvalid expression\n"
+        report = "syntax\tpkg/example/src/example.blood:1:1\tinvalid expression\n"
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "src/example.blood"
             source.parent.mkdir()
@@ -960,7 +960,7 @@ class Accept(unittest.TestCase):
     def test_a_refused_case_is_taken_out_whole(self):
         lines = ["namespace lines", "pub fn one() -> u64 { 1 }", "pub fn two() -> u64 {", "    2", "}", "priv fn three() {}"]
         self.assertEqual(accept.functions(lines), [(5, 6, "three"), (2, 5, "two"), (1, 2, "one")])
-        said = "call_aliases\tblood/pkg/order/src/order.blood:122:54\tcall_aliases\n"
+        said = "call_aliases\tpkg/order/src/order.blood:122:54\tcall_aliases\n"
         self.assertEqual(accept.REFUSAL.findall(said), [("call_aliases", "order.blood", "122")])
 
 

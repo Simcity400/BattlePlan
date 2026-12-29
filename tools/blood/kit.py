@@ -40,6 +40,18 @@ def sources(root):
 
 
 def check(root, kit, target, paths):
+    for name in paths:
+        path = root / name
+        candidates = path.rglob("*.blood") if path.is_dir() else [path]
+        if not any(source.suffix == ".blood" and source.name not in ("package.blood", "workspace.blood")
+                   and source.is_file() for source in candidates):
+            raise SystemExit(f"No sources matched {name}")
+    command = [sys.executable, "-B", kit / "check.py", "--target", target, "--workspace", root, *paths]
+    return subprocess.run(command).returncode
+
+
+def check_derives(root, kit, target, paths):
+    """The compiler expands derives during lowering. The standalone checker cannot diagnose their implementation."""
     import first
 
     with tempfile.TemporaryDirectory() as folder:
@@ -147,7 +159,7 @@ def run_tests(dest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check", "test", "build", "lint", "run-tests"))
+    parser.add_argument("command", choices=("check", "check-derives", "test", "build", "lint", "run-tests"))
     parser.add_argument("paths", nargs="*")
     parser.add_argument("--kit", type=Path)
     parser.add_argument("--target", default=os.environ.get("BATTLEPLAN_TARGET") or "linux")
@@ -166,9 +178,6 @@ def main():
         parser.error("Build on Ubuntu 24.04, using WSL on Windows.")
     root = Path.cwd()
     kit = args.kit.resolve()
-    sys.path.insert(0, str(kit))
-    import build
-
     target = target_name(args.target)
     if args.command != "build":
         args.paths = selected_paths(root, args.paths)
@@ -176,6 +185,11 @@ def main():
         return check(root, kit, target, args.paths)
     if args.command == "lint":
         return subprocess.run([kit / "lint", "--target", target, *args.paths]).returncode
+    sys.path.insert(0, str(kit))
+    if args.command == "check-derives":
+        return check_derives(root, kit, target, args.paths)
+    import build
+
     if why := build.other_gcc(target == "windows"):
         raise SystemExit(why)
     if args.command == "test":

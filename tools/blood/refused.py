@@ -75,7 +75,7 @@ def check_cases(name, found, out):
     (wrong / "package.blood").write_text(f'Package {{\n    name: "wrong"\n{ffi}    deps: [{", ".join(deps)}]\n}}\n', encoding="utf-8", newline="\n")
     if (TREE / "package.lock").is_file():
         shutil.copy(TREE / "package.lock", out)
-    command = [*blood.driver(blood.toolchain()), "check", "pkg/wrong"]
+    command = [*blood.driver(blood.toolchain()), "check-derives", "pkg/wrong"]
     lost = []
     for reason, text, place in found:
         (wrong / "case.blood").write_text(f"namespace wrong.example\n\n{text}\n", encoding="utf-8", newline="\n")

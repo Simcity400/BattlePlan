@@ -36,6 +36,21 @@ class TestProgram(unittest.TestCase):
             kit.selected_paths(self.root, ["pkg/example", "pkg/missing"])
         self.assertEqual(kit.selected_paths(self.root / "pkg" / "..", ["./pkg/example/"]), ["pkg/example"])
 
+    def test_check_passes_the_target_and_keeps_the_complete_verdict(self):
+        compiler = self.root / "compiler"
+        for code in (0, 1, 4, 76):
+            with self.subTest(code=code), patch.object(kit.subprocess, "run") as run:
+                run.return_value.returncode = code
+                self.assertEqual(kit.check(self.root, compiler, "windows", ["pkg/example"]), code)
+                run.assert_called_once_with([sys.executable, "-B", compiler / "check.py", "--target", "windows",
+                                             "--workspace", self.root, "pkg/example"])
+
+    def test_an_empty_source_selection_is_rejected_before_checking(self):
+        (self.root / "pkg/empty").mkdir()
+        with patch.object(kit.subprocess, "run") as run, self.assertRaises(SystemExit):
+            kit.check(self.root, self.root / "compiler", "linux", ["pkg/empty"])
+        run.assert_not_called()
+
     def run_plan(self, report, *, key=None, code=0):
         target = "windows" if sys.platform == "win32" else "linux"
         plan = dict(target=target, tests=[(self.file, "Always")], key=key)
