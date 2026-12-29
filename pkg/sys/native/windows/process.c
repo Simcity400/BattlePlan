@@ -22,7 +22,7 @@ int32_t sys_process_give_way(int32_t yes) {
         if (now == BELOW_NORMAL_PRIORITY_CLASS) SetPriorityClass(process, own);
         own = 0;
     }
-    return GetPriorityClass(process) == BELOW_NORMAL_PRIORITY_CLASS;
+    return own != 0 && GetPriorityClass(process) == BELOW_NORMAL_PRIORITY_CLASS;
 }
 
 static int lies_in(const WCHAR *path, const WCHAR *folder) {

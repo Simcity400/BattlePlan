@@ -268,7 +268,7 @@ test "recovery stage cleanup matches only damaged or previous with eight lowerca
         let kept = [
             "settings.personal-1.json.$dead.2.tmp",
             "settings.personal-d16fa660.json.$dead.2.tmp",
-            "settings.damaged-D16FA660.json.$dead.2.tmp",
+            "settings.damaged-ABCDEF01.json.$dead.2.tmp",
             "settings.damaged-d16fa66.json.$dead.2.tmp",
             "settings.damaged-d16fa6601.json.$dead.2.tmp",
             "settings.damaged-d16fa66g.json.$dead.2.tmp",

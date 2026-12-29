@@ -109,11 +109,13 @@ priv fn names_file(path: [u8]) -> bool {
     path.len() > 0 && !(name == b"." || name == b"..")
 }
 
+/// A path with this system's separators, so Windows forward- and back-slash spellings compare equal.
+priv fn same_sep(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
 /// A folder and a name in it, as this system writes paths.
 priv fn joined(folder: str, name: str) -> str { sys.files.join(folder, name) }
 /// A folder ending in this system's separator, for prefix checks and stripping.
 priv fn folder_prefix(folder: str) -> str {
-    let clean = sys.files.join(folder, "")
+    let clean = sys.files.join(same_sep(folder), "")
     let mark = if std.os.target() is .Windows { "\\" } else { "/" }
     if clean.ends_with(mark) || clean.ends_with("/") { clean } else { "$clean$mark" }
 }
@@ -139,8 +141,13 @@ priv fn folder_of(path: str) -> str {
         || (sep == 6 && (path.starts_with("\\\\?\\") || path.starts_with("\\\\.\\")) && std.text.is_ascii_alpha(path.byte(4)) && path.byte(5) == ':')
     cut(path, 0, if keep { sep + 1 } else { sep })
 }
+/// Whether two paths name the same place after normalising separators.
+priv fn same_folder(a: str, b: str) -> bool { same_sep(a) == same_sep(b) }
 /// Whether the path is the folder or lies in it, both as this system writes them.
-priv fn lies_below(path: str, folder: str) -> bool { path == folder || path.starts_with(folder_prefix(folder)) }
+priv fn lies_below(path: str, folder: str) -> bool {
+    let (own, base) = (same_sep(path), same_sep(folder))
+    own == base || own.starts_with(folder_prefix(base))
+}
 /// A path as a person writes it: Windows' mark for long paths is no part of it.
 priv fn plain(path: str) -> str {
     if path.starts_with("\\\\?\\UNC\\") { return "\\\\${cut(path, 8, path.len())}" }

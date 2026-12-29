@@ -593,10 +593,11 @@ priv fn Layer.check_mod(layer: Layer, stop: Stop) -> [u8; 32] needs { content.Re
 }
 
 pub fn Mount.check_mods(mount: Mount, folder: (str, bool), stop: Stop) -> Vec<ModCheck> needs { content.Reading } {
+    let watched = (try canonical(folder.0)).ok() ?? folder.0.clone()
     mount.check_matching(stop) { layer =>
         let path = layer.path()
-        let source = if folder.1 { lies_below(path, folder.0) } else { folder_above(path) == folder.0 }
-        source || layer.descriptor is .Some(place) && folder_above(place) == folder.0
+        let source = if folder.1 { lies_below(path, watched) } else { same_folder(folder_above(path), watched) }
+        source || layer.descriptor is .Some(place) && same_folder(folder_above(place), watched)
     }
 }
 /// A write before the folder watch was armed can be seen only by the installation check.
@@ -607,13 +608,14 @@ pub fn Mount.check_missed_mods(mount: Mount, told: Set<str>, stop: Stop) -> Vec<
         paths
     }
     if changed.is_empty() { return [] }
+    let resolved: Vec<str> = [(try canonical(path)).ok() ?? path.clone() for path in changed]
     mount.check_matching(stop) { layer =>
-        !told.contains(layer.id) && layer.changed_under(changed)
+        !told.contains(layer.id) && layer.changed_under(resolved)
     }
 }
 priv fn Layer.changed_under(layer: Layer, paths: [str]) -> bool {
     let source = layer.path()
-    paths.any({ path => lies_below(path, source) || layer.descriptor is .Some(file) && path == file })
+    paths.any({ path => lies_below(path, source) || layer.descriptor is .Some(file) && same_folder(path, file) })
 }
 priv fn Mount.check_matching(mount: Mount, stop: Stop, changed: (Layer) -> bool) -> Vec<ModCheck> needs { content.Reading } {
     let checks: Vec<ModCheck> = []

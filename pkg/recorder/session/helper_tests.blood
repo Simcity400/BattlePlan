@@ -298,11 +298,13 @@ priv fn heard_in_a_step(order: Order) -> str needs { std.sys.Fs, std.sys.Clock, 
 }
 test "nothing is held back from the moment on that the recorder says so, also in the middle of a commit" {
     provide { std.tasks.PoolTasks, std.sys.Host, sys.process.Native } {
+        let can_give_way = sys.process.give_way(true)
+        let _ = sys.process.give_way(false)
         let told = scope {
             let hears = fork { [heard_in_a_step(.GameSaved(GameSaved { campaign: "a", hour: 1 })), heard_in_a_step(.Promote), heard_in_a_step(.Rest)] }
             hears.join_ok()
         }
-        let playing = if std.os.target() is .Windows { "background, rests, waits, below" } else { "background, rests, waits" }
+        let playing = if can_give_way { "background, rests, waits, below" } else { "background, rests, waits" }
         assert told == [playing, "foreground, waits", "foreground, waits"]
     }
 }

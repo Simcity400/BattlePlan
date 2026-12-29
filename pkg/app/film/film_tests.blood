@@ -157,7 +157,7 @@ test "a loop is packed as its quality asks, or as a limit wants it" {
     assert loop_kind(settings.export.ExportConfig { output: .Video, ..config }, .None) is .None
 }
 test "what is left of a film lies beside its place and says how far it goes" {
-    assert partial_name("C:/films/war.mp4", 60_000_123) == "C:/films/war (partial through hour 60000123).mp4"
+    assert partial_name("C:/films/war.mp4", 60_000_123) == game.text.join_path("C:/films", "war (partial through hour 60000123).mp4")
     assert megabytes_of(21_540_000.0) == "21.5 MB"
 }
 test "rows come back without room between them, and opaque" {

@@ -62,14 +62,17 @@ test "only a recording takes more than its folder" {
 
 test "only on Linux a recording is told of the game that it starts" {
     let args = ["--out", "/r", "--game-dir", "/g", "--continue-last-save"]
+    let record_line = ""
+    for line in game.text.lines(usage("")) { if line.starts_with("battleplan-cli dev record ") { record_line = line.to_owned(); break } }
+    assert !record_line.is_empty()
     if std.os.target() is .Linux {
         let options = Options.parse("record", args, "help")?
         assert options.game == .Some("/g") && options.resumes && options.once
         assert why_not(try Options.parse("record", ["--game-dir"], "help")) == "help" && why_not(try Options.parse("detach", ["--continue-last-save"], "help")) == "help"
-        assert usage("").contains("[--game-dir <directory>] [--continue-last-save]")
+        assert record_line.contains("[--game-dir <directory>] [--continue-last-save]")
     } else {
         assert why_not(try Options.parse("record", args, "help")) == "help" && why_not(try Options.parse("record", ["--continue-last-save"], "help")) == "help"
-        assert !Options.parse("record", ["--out", "C:/r"], "help")?.once && !usage("").contains("--game-dir")
+        assert !Options.parse("record", ["--out", "C:/r"], "help")?.once && !record_line.contains("--game-dir") && !record_line.contains("--continue-last-save")
     }
 }
 

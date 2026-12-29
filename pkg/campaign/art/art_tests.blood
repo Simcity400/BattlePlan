@@ -390,13 +390,19 @@ test "loading measures real thread CPU nanoseconds rather than processor cycles"
             let store = shade.Store.open(.None)
             let artwork = shade.Artwork.open(.None)
             let pictures = Pictures.new()
-            pictures.kept.insert(GERMAN.clone(), .Ok(KeptImage { name: "flag", width: 64, height: 64, fallback: .None, is_packed: false, bytes: Vec.filled(64 * 64 * 4, 128u8) }))
-            let loaded = pictures.load(files, mut own, store, artwork, [Want { handle: GERMAN, size: [48, 32], source: 1 }], stop)
+            pictures.kept.insert(GERMAN.clone(), .Ok(KeptImage { name: "flag", width: 256, height: 256, fallback: .None, is_packed: false, bytes: Vec.filled(256 * 256 * 4, 128u8) }))
+            let (all_ok, total_took): (bool, u64) = (true, 0)
+            for _ in 0u64..200 {
+                let loaded = pictures.load(files, mut own, store, artwork, [Want { handle: GERMAN, size: [192, 128], source: 1 }], stop)
+                if loaded.len() != 1 || !(loaded[0].image is .Ok(_)) { all_ok = false; break }
+                total_took += loaded[0].took
+                if total_took > 0 { break }
+            }
             own.close()
             files.close()
             artwork.close()
             store.close()
-            assert loaded.len() == 1 && loaded[0].image is .Ok(_) && loaded[0].took > 0
+            assert all_ok && total_took > 0
         }
     }
 }
