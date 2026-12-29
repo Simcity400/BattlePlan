@@ -123,7 +123,7 @@ fn LiveMap.is_revealing(own: LiveMap) -> bool {
 }
 /// Whether everything that belongs to this hour is in the picture. The cover goes before that, with the first picture (`has_first`): `first` are the parts that it waits for, and counts no more
 /// once it is gone.
-fn LiveMap.has_all(mut own: LiveMap, world: map.world.World, first: [map.world.Step]) -> bool {
+fn LiveMap.has_all(mut own: LiveMap, world: map.world.World, first: [map.world.Step], has_scripts: bool = false) -> bool {
     let parts: view map.world.Parts = world.parts
     let has_pictures = if parts.sprites.is_empty() { parts.awaits([map.world.Step.Sprites]).is_empty() } else { !parts.sprites[0].is_waiting() }
     if !own.is_shown_whole && has_pictures && own.has_first(world, first) {
@@ -131,14 +131,23 @@ fn LiveMap.has_all(mut own: LiveMap, world: map.world.World, first: [map.world.S
         own.revealed = .Some(own.seconds)
     }
     let has_models = own.is_refused(.Models) || own.view_[0].asks() is .None
-    own.lacks_parts_alone = has_pictures && has_models && !own.lacks_scripts && own.is_ground_whole(world) && !own.over[0].loading_hour() && !own.over[0].loading_art() && (own.clicked is .None || own.awaits_offers())
+    own.lacks_parts_alone = has_pictures && has_models && !own.lacks_scripts && own.is_ground_whole(world) && !own.over[0].loading_hour() && !own.over[0].loading_art() && !own.has_outdated_window(world, has_scripts) && (own.clicked is .None || own.awaits_offers())
     let awaited = if world.has_basis() { own.needed_steps(world.basis()) } else { map.world.later([]) }
     own.lacks_parts_alone && parts.awaits(awaited).is_empty()
 }
 /// Behind each `has_all`. Parts that nothing asks for are not read at start; once what is needed for what is shown, hovered, clicked or opened is there, the map is whole.
-fn LiveMap.note_whole(mut own: LiveMap, world: map.world.World, first: [map.world.Step]) {
-    own.is_whole = own.has_all(world, first)
-    own.is_seen_whole = own.is_whole || own.lacks_parts_alone && own.sees_all(world, own.shown_steps(world.basis()))
+fn LiveMap.note_whole(mut own: LiveMap, given: map.view.MapGiven, first: [map.world.Step]) {
+    own.is_whole = own.has_all(given.world, first, given.facts is .Some(_))
+    own.is_seen_whole = own.is_whole || own.lacks_parts_alone && own.sees_all(given.world, own.shown_steps(given.world.basis()))
+}
+/// Whether an open window was read before a part, a picture or the scripts came that it takes something from: the next answer brings it up to date. One whose reading is refused stays as it is.
+fn LiveMap.has_outdated_window(own: LiveMap, world: map.world.World, has_scripts: bool) -> bool {
+    if !own.over[0].any_open() { return false }
+    let still = map.windows.land_combat.host.StillStamp.of(world, has_scripts)
+    for slot in [MAIN_WINDOW, AIR_WINDOW] {
+        if own.over[0].windows[slot].is_outdated(still) && !std.slice.any(own.refusals, { held => held.asked == .Window(slot) && held.again is .None && !held.still.is_behind(still) }) { return true }
+    }
+    false
 }
 fn LiveMap.sees_all(own: LiveMap, world: map.world.World, shown: [map.world.Step]) -> bool { own.lacks_parts_alone && world.parts.awaits(shown).is_empty() }
 /// Whether the ground is drawn in the shape that is wanted, with the passes of all that has arrived and with every layer: a camera that moves may leave some for the next pictures. A view that
@@ -312,6 +321,7 @@ fn LiveMap.what_waits(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
     let out: Vec<str> = []
     if own.over[0].loading_hour() { out.push(if given.world.is_compared() { "the open map window is reading its hour" } else { "the open map window waits until the installed files are compared with the recording's" }) }
     if own.over[0].loading_art() { out.push("the open map window is waiting for its pictures") }
+    if own.has_outdated_window(given.world, given.facts is .Some(_)) { out.push("the open map window is read again with what has just arrived") }
     if own.over[0].windows[own.over[0].tip_source].tip_waits() { out.push("the game's own delay before a tooltip") } else if own.limits.tip is .Some(_) && !own.card.is_whole && !own.is_refused(.Card) { out.push("the map's tooltip is being read") }
     let sprites = try given.world.sprites()
     if sprites is .Ok(own_sprites) && own_sprites.is_waiting() { out.push("the map's flags and pictures are loading") }

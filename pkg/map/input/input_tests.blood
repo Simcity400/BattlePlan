@@ -409,6 +409,51 @@ test "map question: a late state cannot replace the battle opened by the next cl
         assert seen == .Some(.Land(7))
     }
 }
+/// The window of a state at hour 100, read with what of the still map there is.
+priv fn read_state(mut live: LiveMap, still: map.windows.land_combat.host.StillStamp) {
+    let at = map.windows.land_combat.host.OnScreen { at: record.file.RunHour { run: 0, hour: 100 }, seek: 1 }
+    let .Some(ask) = live.over[0].windows[MAIN_WINDOW].ask(.Recorded, true, false) else {
+        assert false
+        return
+    }
+    let read: map.windows.land_combat.host.WindowRead = .Show { is_shown: true, bindings: Box.new(map.windows.land_combat.host.Bindings.new()) }
+    live.over[0].windows[MAIN_WINDOW].offer(map.windows.land_combat.host.WindowHour { ask, at: at.at, seek: 1, held: record.hour.Held { from: 100, until: 101 }, read, still })
+    let _ = live.over[0].windows[MAIN_WINDOW].show(.Some(at))
+}
+test "a map isn't whole while its open window was read before a part that has come since, unless that reading is refused" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let parts = map.world.Parts.nothing()
+        for at in 0..map.world.STEPS { parts.faults[at] = .Some("no file") }
+        let live = without_card()
+        picture(mut live, 1, 100)
+        live.over[0].windows[MAIN_WINDOW].open(.State(3), .None)
+        let before = map.windows.land_combat.host.StillStamp.of(parts.bare(), false)
+        read_state(mut live, before)
+        let stands = live.has_all(parts.bare(), [])
+        // The part of the regions arrives: nothing is awaited any more, and the window still says what it said without it.
+        parts.version += 1
+        let after = map.windows.land_combat.host.StillStamp.of(parts.bare(), false)
+        let lacks = !live.has_all(parts.bare(), []) && !live.sees_all(parts.bare(), []) && !live.over[0].loading_hour()
+        // Only a reading that would be refused once more is over: not one from before the part, nor one that the file has left open.
+        live.refusals = [JobRefused { asked: .Window(MAIN_WINDOW), still: before, ..refused_passes(FINE) }]
+        let is_asked_again = !live.has_all(parts.bare(), [])
+        live.refusals = [JobRefused { asked: .Window(MAIN_WINDOW), still: after, again: .Some(1), ..refused_passes(FINE) }]
+        let is_left_open = !live.has_all(parts.bare(), [])
+        live.refusals = [JobRefused { asked: .Window(MAIN_WINDOW), still: after, ..refused_passes(FINE) }]
+        let is_over = live.has_all(parts.bare(), [])
+        live.refusals.clear()
+        read_state(mut live, after)
+        let is_whole = live.has_all(parts.bare(), [])
+        // The scripts count like a part.
+        let lacks_scripts = !live.has_all(parts.bare(), [], true)
+        live.over[0].windows[MAIN_WINDOW].close()
+        let is_closed = live.has_all(parts.bare(), [], true)
+        close_test_map(move live)
+        assert stands && lacks
+        assert is_asked_again && is_left_open && is_over
+        assert is_whole && lacks_scripts && is_closed
+    }
+}
 test "a click is awaited from the turn that hears it until its window has something to show" {
     provide { wgpu.Calls, wgpu.Memory } {
         let live = without_card()

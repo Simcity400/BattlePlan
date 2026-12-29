@@ -957,6 +957,8 @@ pub fn CombatWindow.is_arriving(own: CombatWindow) -> bool {
     own.is_showing() && !own.filled.is_empty() && (!own.is_drawn || own.root.any({ window => window.root.instance.transitioning() }))
 }
 pub fn CombatWindow.is_loading(own: CombatWindow) -> bool { own.selection is .Some(_) && own.is_loading }
+/// Whether what it shows was read before something came that it calls missing, so that it is about to be read again.
+fn CombatWindow.is_outdated(own: CombatWindow, still: StillStamp) -> bool { own.selection is .Some(_) && !own.answer.is_empty() && own.answer[0].still.is_outdated(still, own.answer[0].is_full) }
 pub fn CombatWindow.is_loading_art(own: CombatWindow) -> bool { own.selection is .Some(_) && own.is_loading_art }
 /// Whether it waits for pictures that its hour names, which come with that hour (`MapDone.bring_pictures`), and not for its own.
 pub fn CombatWindow.is_waiting_for_hour(own: CombatWindow) -> bool { own.is_loading_art() && !own.is_drawn && !own.answer.is_empty() && own.answer[0].is_lacking }
