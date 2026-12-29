@@ -156,7 +156,7 @@ pub linear enum PieceOf {
     /// For a film of this number.
     FilmPictures { number: u64, loaded: Vec<campaign.art.Loaded> }
     /// What a window with details asked for.
-    Window(app.details.Done)
+    Window { done: app.details.Done, written: Option<Box<app.details.games.Draft>> }
     /// Nothing that was asked for is missing any more.
     Settled
 }
@@ -176,7 +176,7 @@ fn PieceOf.discard(move what: PieceOf) needs { std.sys.Fs, wgpu.Gpu } {
             own.close()
             for one in move telling { one.close() }
         }
-        .Window(done) => done.discard()
+        .Window { done, .. } => done.discard()
         .ModChecked(_) => {}
         .NotStarted { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
     }
@@ -931,7 +931,8 @@ priv fn window_work_with(
         loop {
             let (before, since) = (job.again(), on.container.asked())
             let (from, said) = (inbox.marks.begin(), job.said())
-            let next = app.details.work.run(mut bench, mut job, given, mut own)
+            let written: Option<Box<app.details.games.Draft>> = .None
+            let next = app.details.work.run(mut bench, mut job, given, mut own, mut written)
             inbox.marks.end(from, { => "keep a piece of a window$said" })
             is_whole = (try on.container.answered(since)).is_ok() && (try files.check_reads()).is_ok()
             if !is_whole {
@@ -940,7 +941,7 @@ priv fn window_work_with(
                 break
             }
             let .Some(done) = move next else { break }
-            ask.say(.Window(move done), inbox)
+            ask.say(.Window { done: move done, written }, inbox)
         }
     }
     // What the bench keeps may rest on a drive that was silent, so the next one reads everything anew.

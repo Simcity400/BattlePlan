@@ -4,9 +4,10 @@
 ///     // the task that draws, behind `show`
 ///     while windows.next_job(.None) is .Some(job) { jobs.send(job) }
 ///     // the task beside it
-///     while work.run(mut bench, mut job, given, mut own) is .Some(done) { made.send(move done) }
-///     // the task that draws, between two pictures
-///     windows.take(move done, mut card)?
+///     let written: Option<Box<app.details.games.Draft>> = .None
+///     let next = work.run(mut bench, mut job, given, mut own, mut written)
+///     // pass both to the task that draws, between two pictures
+///     if move next is .Some(done) { windows.take(move done, mut card, move written)? }
 ///
 /// Until something came the window shows what it had, with the date of that, or its loading line if it never had anything.
 namespace app.details

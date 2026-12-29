@@ -144,7 +144,7 @@ linear struct Owned {
     lending: Vec<Lending>
     /// What has come for a campaign whose weight is with whoever makes the page's pictures (played.blood).
     awaiting: Vec<Piece>
-    windows_done: Vec<app.details.Done>
+    windows_done: Vec<(app.details.Done, Option<Box<app.details.games.Draft>>)>
     /// Whether whoever makes something beside the turns has a hand on this card.
     is_card_lent: bool = false
     /// The card, one or none.
@@ -741,7 +741,8 @@ priv fn App.take_windows_done(mut a: App, inbox: Option<view Inbox>) needs { Dra
             a.own.windows_done.push_linear(move done)
             continue
         }
-        let taken = try a.own.windows.take(move done, mut a.own.screen[0].card)
+        let (reply, written) = move done
+        let taken = try a.own.windows.take(move reply, mut a.own.screen[0].card, move written)
         if taken is .Err(fault) { if fault.lost { a.card_is_lost(fault.why) } }
         a.clock.is_due = true
     }

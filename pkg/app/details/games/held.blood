@@ -95,7 +95,7 @@ fn GameHeld.into_parts(move g: GameHeld) -> (Vec<GameHour>, Vec<record.tables.Ta
     (hours, tables, Draft { of, events, organisations, designers, divisions, whole })
 }
 /// A window that the task beside the frames has written for its hour: one of the four. `whole`: for which changes of the user and at which scale nothing of it was missing. What was worked out for it counts in any case.
-struct Draft {
+pub struct Draft {
     of: Option<HourAsked>
     events: Vec<map.windows.event.EventWindow>
     organisations: Vec<map.windows.organisation.OrganisationWindow>
@@ -260,10 +260,6 @@ fn GameHeld.take_done(mut g: GameHeld, move piece: GameDone) needs { wgpu.Gpu } 
             let held = own
             if g.asked == .Some(held.view().of) { g.tables = tables }
             g.take_hour(held.take())
-        }
-        .Written(own) => {
-            let held = own
-            g.take_draft(held.take())
         }
         other => other.discard()
     }

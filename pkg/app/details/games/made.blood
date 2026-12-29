@@ -166,8 +166,6 @@ linear enum GameDone {
     Content(campaign.content.Content)
     /// `tables`: those that its effects have asked for by now.
     Hour { own: Box<GameHour>, tables: Vec<record.tables.Table> }
-    /// The window that was written with it, for the one that has asked.
-    Written(Box<Draft>)
     Lost(str)
 }
 fn GameDone.discard(move done: GameDone) needs { wgpu.Gpu } {
@@ -187,14 +185,13 @@ fn GameDone.discard(move done: GameDone) needs { wgpu.Gpu } {
         .Sources(own) => own.release()
         .Files(own) => own.release()
         .Content(own) => own.close()
-        .Hour { .. } | .Written(_) | .Lost(_) => {}
+        .Hour { .. } | .Lost(_) => {}
     }
 }
 /// What is for the one window that has asked goes to `hours`, and what all windows share to `shared`.
 fn GameDone.sort(move done: GameDone, mut hours: Vec<GameDone>, mut shared: Vec<GameDone>) {
     match move done {
         .Hour { own, tables } => hours.push_linear(GameDone.Hour { own, tables })
-        .Written(own) => hours.push_linear(GameDone.Written(own))
         other => shared.push_linear(move other)
     }
 }
@@ -207,7 +204,6 @@ fn GameDone.pictures(move arrivals: Vec<map.windows.host.HostArrival>, move draw
 fn GameDone.sources(move own: std.sync.Shared<GameSources>) -> GameDone { .Sources(own) }
 fn GameDone.content(move own: campaign.content.Content) -> GameDone { .Content(own) }
 fn GameDone.hour(move own: GameHour, tables: Vec<record.tables.Table>) -> GameDone { .Hour { own: Box.new(own), tables: tables.clone() } }
-fn GameDone.written(move own: Draft) -> GameDone { .Written(Box.new(own)) }
 fn GameDone.lost(why: str) -> GameDone { .Lost(why.clone()) }
 /// What the task beside the frames needs and can't be lent, because it works longer than a turn: for each piece of work with pictures a hold on the host, which it only reads. It lets go of the host before it answers, so that what it brings
 /// can be put in.
@@ -388,7 +384,7 @@ fn take_in(mut held: Vec<Stage>, move done: GameDone, mut card: wgpu.Card, mut u
             unsaid.push(why.clone())
             return .Some(why)
         }
-        .Hour { .. } | .Written(_) => {}
+        .Hour { .. } => {}
     }
     .None
 }

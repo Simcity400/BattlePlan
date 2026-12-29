@@ -444,7 +444,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             let era: Option<u64> = if compared is .Some(_) { .Some(a.own.held[at].era) } else { .None }
             for one in move loaded { if one.want.compared == era { a.asked.pictures.push(one) } }
         }
-        .Window(done) => a.own.windows_done.push_linear(move done)
+        .Window { done, written } => a.own.windows_done.push_linear((move done, move written))
         // What was made in part is made once more as soon as its keeper has answered.
         .Settled => a.own.held[at].is_settled = !a.own.held[at].campaign.awaits_content() && a.own.held[at].lacked_in_part.is_empty()
     }

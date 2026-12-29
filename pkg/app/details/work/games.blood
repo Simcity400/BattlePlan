@@ -62,11 +62,11 @@ priv fn Bench.receive(bench: Bench) -> Vec<app.details.games.Handed> needs { wgp
 bundle GameWork = { record.file.Reading, std.tasks.Tasks, campaign.content.Reading, map.world.Loading, facts.kit.Content, sys.maths.C64 }
 
 /// Does one piece. Nothing when it was asked to stop meanwhile.
-fn Bench.work_for_games(mut bench: Bench, move ask: app.details.games.GameAsk, given: WorkGiven, mut own: campaign.content.Content) -> Option<Vec<app.details.games.GameDone>> needs { GameWork } {
+fn Bench.work_for_games(mut bench: Bench, move ask: app.details.games.GameAsk, given: WorkGiven, mut own: campaign.content.Content, mut written: Option<Box<app.details.games.Draft>>) -> Option<Vec<app.details.games.GameDone>> needs { GameWork } {
     let done = Vec.new_linear<app.details.games.GameDone>()
     match move ask {
-        .Begin { of, state, scale, tables, installation } => bench.begin(Trial { of, window: app.details.games.GameHeld.trial(state, scale, tables) }, installation, given, mut own, mut done)
-        .Hour { of, state, scale, tables, before, is_shown } => bench.work_out(Trial { of: .Some(of), window: app.details.games.GameHeld.trial(state, scale, tables) }, move before, is_shown, given, mut own, mut done)
+        .Begin { of, state, scale, tables, installation } => bench.begin(Trial { of, window: app.details.games.GameHeld.trial(state, scale, tables) }, installation, given, mut own, mut done, mut written)
+        .Hour { of, state, scale, tables, before, is_shown } => bench.work_out(Trial { of: .Some(of), window: app.details.games.GameHeld.trial(state, scale, tables) }, move before, is_shown, given, mut own, mut done, mut written)
         .Pictures { wanted, models, icons } => done.push_linear(bench.read_pictures(wanted, models, icons, given, mut own))
         .Sources(more) => done.push_linear(bench.read_sources(more, given, own))
         .Lacked(lacked) => {
@@ -142,9 +142,9 @@ priv fn parts_read(parts: Vec<app.details.games.FilePart>, lent: campaign.conten
 priv struct Trial { of: Option<app.details.games.HourAsked>, window: app.details.games.GameHeld, rounds: u64 = 0, portraits: map.windows.equipment.Portraits = map.windows.equipment.Portraits.new() }
 
 /// Once a campaign: the host and the first window with what it needs of the files, side by side as far as one doesn't need the other.
-priv fn Bench.begin(mut bench: Bench, move shown: Trial, installation: u64, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>) needs { GameWork } {
+priv fn Bench.begin(mut bench: Bench, move shown: Trial, installation: u64, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>, mut written: Option<Box<app.details.games.Draft>>) needs { GameWork } {
     match move (try bench.begun(mut shown, installation, given, mut own)) {
-        .Ok(host) => bench.first_window(move shown, move host, given, mut own, mut done)
+        .Ok(host) => bench.first_window(move shown, move host, given, mut own, mut done, mut written)
         .Err(refused) => done.push_linear(app.details.games.GameDone.lost(refused.why))
     }
 }
@@ -255,7 +255,7 @@ priv fn first_tables(shown: Trial, given: WorkGiven, own: campaign.content.Conte
     [move read]
 }
 /// The host is this task's own until it is handed on: so everything that comes for the first window is put into it here, and the window is looked through once more with it.
-priv fn Bench.first_window(mut bench: Bench, move shown: Trial, move opened: OpenedHost, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>) needs { GameWork } {
+priv fn Bench.first_window(mut bench: Bench, move shown: Trial, move opened: OpenedHost, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>, mut written: Option<Box<app.details.games.Draft>>) needs { GameWork } {
     let OpenedHost { host, uploads, drawings } = move opened
     let sent = Vec.new_linear<map.base.Uploads>()
     sent.push_linear(move uploads)
@@ -294,17 +294,17 @@ priv fn Bench.first_window(mut bench: Bench, move shown: Trial, move opened: Ope
     done.push_linear(app.details.games.GameDone.prepared(bench.stage[0].files.share(), bench.stage[0].sources.share(), own.share(), move drawings, bench.stage[0].lane.sink()))
     done.push_linear(app.details.games.GameDone.opened(move host, move sent, std.mem.replace(mut shown.portraits, map.windows.equipment.Portraits.new())))
     done.push_linear(app.details.games.GameDone.pictures(Vec.new_linear<map.windows.host.HostArrival>(), [], move found, move unread))
-    shown.hand_on(mut done)
+    shown.hand_on(mut done, mut written)
 }
-priv fn Trial.hand_on(move shown: Trial, mut done: Vec<app.details.games.GameDone>) {
+priv fn Trial.hand_on(move shown: Trial, mut done: Vec<app.details.games.GameDone>, mut written: Option<Box<app.details.games.Draft>>) {
     let Trial { window, .. } = move shown
     let (hour, tables, draft) = window.into_parts()
     for one in move hour { done.push_linear(app.details.games.GameDone.hour(move one, tables)) }
-    // Behind its hour, which the window has to have for it.
-    done.push_linear(app.details.games.GameDone.written(move draft))
+    // The draft goes alongside the reply. Its window takes the hour first.
+    written = .Some(Box.new(draft))
 }
 /// An hour for a window, with everything that the window turns out to need for it. `before`: what it had of another hour. The windows draw from the host meanwhile, so what is to be put into it goes along with the answer.
-priv fn Bench.work_out(mut bench: Bench, move shown: Trial, move before: Option<Box<app.details.games.GameHour>>, is_shown: bool, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>) needs { GameWork } {
+priv fn Bench.work_out(mut bench: Bench, move shown: Trial, move before: Option<Box<app.details.games.GameHour>>, is_shown: bool, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>, mut written: Option<Box<app.details.games.Draft>>) needs { GameWork } {
     let .Some(of) = shown.of else { return }
     let refused = try bench.read_for(mut shown, of, move before, given, mut own, mut done)
     if refused is .Err(lost) { shown.window.take_first(app.details.games.GameHour.nothing(of, lost.why)) }
@@ -330,7 +330,7 @@ priv fn Bench.work_out(mut bench: Bench, move shown: Trial, move before: Option<
         lent.release_with { move own => own.close() }
         drawings.release()
     }
-    shown.hand_on(mut done)
+    shown.hand_on(mut done, mut written)
 }
 /// The hour, and beside it what a window of this kind needs of the files and no other one has asked for yet.
 priv fn Bench.read_for(mut bench: Bench, mut shown: Trial, of: app.details.games.HourAsked, move before: Option<Box<app.details.games.GameHour>>, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>) needs { GameWork } fails { content.Refused } {

@@ -875,7 +875,7 @@ pub fn DetailWindows.wants(windows: DetailWindows, ticket: u64) -> bool {
 }
 /// Takes in what came of it, between two pictures. What nobody waits for any more is thrown away. A stretch of a battle's hours 20 us; pictures for the game's windows as long as
 /// it takes to move them.
-pub fn DetailWindows.take(mut windows: DetailWindows, move done: Done, mut card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+pub fn DetailWindows.take(mut windows: DetailWindows, move done: Done, mut card: wgpu.Card, move written: Option<Box<app.details.games.Draft>> = .None) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let Done { question, told, hours, battle, goes_on, game } = move done
     let ticket = question.ticket
     if windows.stage_waiting(ticket) is .Some(i) && windows.stages[i].shown == question.shown {
@@ -885,6 +885,10 @@ pub fn DetailWindows.take(mut windows: DetailWindows, move done: Done, mut card:
         let (hours, shared) = (Vec.new_linear<app.details.games.GameDone>(), Vec.new_linear<app.details.games.GameDone>())
         for piece in move game { piece.sort(mut hours, mut shared) }
         for piece in move hours { if whose is .Some(at) { windows.open[at].take_game(move piece) } else { piece.discard() } }
+        // A prepared window can only be used after the matching hour and before the shared stage is settled.
+        if whose is .Some(at) && windows.open[at].is_game() {
+            if move written is .Some(draft) { windows.open[at].games[0].take_draft(draft.take()) }
+        }
         for piece in move shared {
             let taken = try app.details.games.take_in(mut windows.stages[i].ready, move piece, mut card, mut windows.unsaid)
             match move taken { .Ok(lost) => if lost is .Some(_) && !windows.stages[i].is_ready() { windows.stages[i].lost = lost }, .Err(own) => { fault = .Some(own) } }

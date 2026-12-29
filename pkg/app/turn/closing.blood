@@ -592,7 +592,7 @@ pub fn App.close(move a: App) needs { Drawing } {
     for one in move opening { one.give_up() }
     for one in move lending { one.drop() }
     for one in move awaiting { one.discard() }
-    for one in move windows_done { one.discard() }
+    for (done, _) in move windows_done { done.discard() }
     for one in move paper { one.close() }
     for one in move waiting { one.close() }
     windows.close()
