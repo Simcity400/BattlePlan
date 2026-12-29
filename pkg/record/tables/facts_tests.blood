@@ -28,7 +28,7 @@ test "a column's place and kind by its name are those in the rows, for every tab
 }
 
 test "asking for a column takes one table's names along and not the list of all" {
-    let own = COLUMN_NAMES[std.arena.Ordinal.index(Table.Clock)].clone()
+    let own = column_names_of(std.arena.Ordinal.index(Table.Clock)).clone()
     let (asked, told): (u64, u64) = (std.u64.MAX, std.u64.MAX)
     let found: u64 = 0
     // The shortest of several rounds, so that a busy computer does not matter.

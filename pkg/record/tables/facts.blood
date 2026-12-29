@@ -10,22 +10,12 @@ pub fn Table.id(table: Table) -> u16 { std.arena.Ordinal.index(table).to_u16() }
 pub fn Table.name(table: Table) -> str { record.file.TABLE_NAMES[std.arena.Ordinal.index(table)].clone() }
 
 /// The place of a column in the table, as in `Table.columns`.
-pub fn Table.column_place(table: Table, name: str) -> Option<u64> {
-    // By a name of its own: an element that goes straight into a function takes the whole list along.
-    let words = COLUMN_NAMES[std.arena.Ordinal.index(table)]
-    place_among(words, name)
-}
+pub fn Table.column_place(table: Table, name: str) -> Option<u64> { place_among(column_names_of(std.arena.Ordinal.index(table)), name) }
 /// What the column at a place holds, `.None` behind the last.
-pub fn Table.column_kind(table: Table, at: u64) -> Option<record.file.ColumnKind> {
-    let letters = COLUMN_KINDS[std.arena.Ordinal.index(table)]
-    kind_among(letters, at)
-}
+pub fn Table.column_kind(table: Table, at: u64) -> Option<record.file.ColumnKind> { kind_among(column_kinds_of(std.arena.Ordinal.index(table)), at) }
 priv fn kind_among(letters: str, at: u64) -> Option<record.file.ColumnKind> { if at >= letters.len() { .None } else if letters.byte(at) == 'n' { .Some(.Number) } else { .Some(.Bytes) } }
 /// How many columns the table has.
-pub fn Table.column_count(table: Table) -> u64 {
-    let words = COLUMN_NAMES[std.arena.Ordinal.index(table)]
-    count_of(words)
-}
+pub fn Table.column_count(table: Table) -> u64 { count_of(column_names_of(std.arena.Ordinal.index(table))) }
 /// The place of a word in a list with a space between two. It goes by bytes, so that the compiler works it out for a constant without
 /// making a program of it.
 priv fn place_among(words: str, wanted: str) -> Option<u64> {
