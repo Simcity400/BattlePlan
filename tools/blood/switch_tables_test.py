@@ -2,10 +2,15 @@
 import struct
 import unittest
 
+import microsoft_copy
 import switch_tables
 
 
 class SwitchTables(unittest.TestCase):
+    def test_a_runtime_suffix_is_still_an_instruction(self):
+        suffix = bytes.fromhex("c5f877 c3")
+        self.assertFalse(microsoft_copy.matches(0, suffix, {}, {}))
+
     def test_only_the_offsets_selected_by_a_bounded_dispatch_are_data(self):
         offsets = bytes.fromhex("c505 d305 e105 ef05")
         dispatch = bytes.fromhex("81f8 03000000 7718 488d0d") + struct.pack("<i", 1600 - 15) + bytes.fromhex("0fb70441 4829c1 ffe1")

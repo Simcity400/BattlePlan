@@ -6,6 +6,7 @@ import struct
 import subprocess
 
 import glibc
+import microsoft_copy
 from tickets import Refused
 
 
@@ -54,15 +55,14 @@ def windows(data):
     count = struct.unpack_from("<H", data, head + 6)[0]
     first = head + 24 + struct.unpack_from("<H", data, head + 20)[0]
     image = struct.unpack_from("<Q", data, head + 48)[0]
-    code, rows = [], b""
+    sections = {}
     for index in range(count):
         name, size, rva, length, offset = struct.unpack_from("<8sIIII", data, first + 40 * index)
-        if name.rstrip(b"\0") == b".text":
-            code.append((image + rva, data[offset:offset + min(size, length)]))
-        elif name.rstrip(b"\0") == b".pdata":
-            rows = data[offset:offset + min(size, length)]
+        sections[name.rstrip(b"\0")] = (rva, size, data[offset:offset + min(size, length)])
+    rows = sections.get(b".pdata", (0, 0, b""))[2]
     frames = [(image + a, image + b) for a, b, _ in struct.iter_unpack("<III", rows[:len(rows) // 12 * 12]) if a < b]
-    return code, frames
+    text, _, body = sections.get(b".text", (0, 0, b""))
+    return [(image + text, body)], frames, microsoft_copy.runtime_copies(image, sections, frames)
 
 
 def linux(data, program):
@@ -75,18 +75,18 @@ def linux(data, program):
                 frames.append((int(match[1], 16), int(match[2], 16)))
     if listing.returncode:
         raise Refused(f"readelf could not read the function bounds of {program}")
-    return code, frames
+    return code, frames, set()
 
 
 def instructions(program, hits):
-    """Keep every suspect instruction outside a proven jump table, including hits with no unwind entry."""
+    """Keep every suspect instruction outside a proven jump table or verified runtime function."""
     if not hits:
         return hits
     data = Path(program).read_bytes()
     if data.startswith(b"MZ"):
-        code, frames = windows(data)
+        code, frames, verified = windows(data)
     elif data.startswith(glibc.ELF_MAGIC) and int.from_bytes(data[16:18], "little") in (ET_EXEC, ET_DYN):
-        code, frames = linux(data, program)
+        code, frames, verified = linux(data, program)
     else:
         return hits
     frames.sort()
@@ -96,6 +96,8 @@ def instructions(program, hits):
         index = bisect_right(frames, address, key=lambda frame: frame[0]) - 1
         if index < 0 or address >= frames[index][1]:
             kept.append(line)
+            continue
+        if frames[index] in verified:
             continue
         if index not in seen:
             begin, end = frames[index]
