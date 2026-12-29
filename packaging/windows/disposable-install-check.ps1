@@ -7,7 +7,7 @@ Run ONLY on a disposable Windows x64 VM or test account (NEVER on a developer or
 Verifies against windows-package-manifest.json:
 1. Optional missing VC++ x64 runtime refusal (-ExpectMissingVcRuntime): confirms setup stops before touching
    install files, Start Menu shortcuts or registry keys.
-2. Fresh silent install: verifies exact W1-W8 and W11 files in %LOCALAPPDATA%\Programs\BattlePlan (path, size, SHA-256),
+2. Fresh silent install: verifies the manifest files in %LOCALAPPDATA%\Programs\BattlePlan (path, size, SHA-256),
    zero Start menu or desktop shortcuts, With Windows Run value absent, and owned HKCU
    Uninstall, ProgID, OpenWithProgids, Capabilities and RegisteredApplications keys.
 3. Start a headless session through the installed CLI, then repeat setup and verify it stops the session.
@@ -79,12 +79,18 @@ Assert-Condition (($installedPath -split ';' | ForEach-Object { $_.TrimEnd('\') 
 
 $expectedFiles = @{}
 $expectedShortcuts = @()
+$links = @{}
 foreach ($entry in $manifestObj.entries) {
     if ($entry.location -eq 'install_dir') {
         $expectedFiles[$entry.path] = $entry
     } elseif ($entry.type -eq 'shortcut') {
         $folder = if ($entry.location -eq 'desktop') { $desktop } else { $startMenu }
-        $expectedShortcuts += Join-Path $folder $entry.path
+        $path = Join-Path $folder $entry.path
+        $expectedShortcuts += $path
+        if (($entry.location -eq 'start_menu_programs' -and $entry.target -eq 'battleplan.exe') -or
+            ($entry.location -eq 'desktop' -and $entry.target -eq 'battleplan-recorder.exe')) {
+            $links[$path] = $entry.target
+        }
     }
 }
 
@@ -127,9 +133,7 @@ $regApps = Get-ItemProperty -LiteralPath $regAppsKey
 Assert-Condition ($regApps.BattlePlan -eq 'Software\BattlePlan\Capabilities') "Missing RegisteredApplications BattlePlan entry"
 
 $cli = Join-Path $installDir 'battleplan-cli.exe'
-$menuApp = Join-Path $startMenu ($manifestObj.entries | Where-Object id -eq W9).path
-$desktopRecorder = Join-Path $desktop ($manifestObj.entries | Where-Object id -eq W13).path
-$links = @{ $menuApp = 'battleplan.exe'; $desktopRecorder = 'battleplan-recorder.exe' }
+Assert-Condition ($links.Count -eq 2) "Expected a Start menu app shortcut and a desktop recorder shortcut in the manifest"
 $shell = New-Object -ComObject WScript.Shell
 foreach ($path in $links.Keys) {
     $shortcut = $shell.CreateShortcut($path)
