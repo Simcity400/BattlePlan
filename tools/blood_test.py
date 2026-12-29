@@ -287,8 +287,9 @@ class Tool(Shared):
     def test_offline_setup_checks_the_archive_and_every_installed_component(self):
         source = self.pin()
         before = blood.fingerprint(source)
-        self.write(source / "front/blood-new", "checker").chmod(0o755)
-        self.write(source / "blood-lint", "rules").chmod(0o755)
+        executables = {"front/blood-new": "checker", "lint": "launcher", "lint-front": "reader", "blood-lint": "rules"}
+        for name, content in executables.items():
+            self.write(source / name, content).chmod(0o755)
         pin = self.tree / "toolchain" / "pin.toml"
         self.write(pin, pin.read_text(encoding="utf-8").replace(before, blood.fingerprint(source)))
         archive = self.folder / "kit.tar.gz"
@@ -304,18 +305,14 @@ class Tool(Shared):
             archive.write_bytes(data)
             installed = blood.install(self.folder, offline=True)
             self.assertEqual(installed, blood.toolchain())
-            rules = installed / "blood-lint"
-            self.assertTrue(os.access(rules, os.X_OK))
-            rules.write_bytes(b"changed")
-            with self.assertRaisesRegex(blood.Refused, "toolchain"):
-                blood.install("", offline=True)
-            rules.write_bytes(b"rules")
-            checker = installed / "front/blood-new"
-            self.assertTrue(os.access(checker, os.X_OK))
-            checker.write_bytes(b"changed")
-            with self.assertRaisesRegex(blood.Refused, "toolchain"):
-                blood.install("", offline=True)
-            checker.write_bytes(b"checker")
+            for name, content in executables.items():
+                with self.subTest(name):
+                    program = installed / name
+                    self.assertTrue(os.access(program, os.X_OK))
+                    program.write_bytes(b"changed")
+                    with self.assertRaisesRegex(blood.Refused, "toolchain"):
+                        blood.install("", offline=True)
+                    program.write_bytes(content.encode())
             self.write(installed / "pkgs/ffi-symbols/generated", "summary")
             self.assertEqual(blood.install("", offline=True), installed)
             extra = self.write(installed / "pkgs/changed/source.blood")

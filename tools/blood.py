@@ -45,7 +45,7 @@ from tickets import Refused
 TREE = workspace(ROOT)
 EXE, LIBRARY = (".exe", ".dll") if os.name == "nt" else ("", ".so")
 PARTS = ("blood-new", "build.py", "first.py", "new_side.py", "packages.py", "std", "plain", "win")
-KIT = (*PARTS, "pkgs", "licences", "SHA256SUMS", "check.py", "front", "lint", "blood-lint")
+KIT = (*PARTS, "pkgs", "licences", "SHA256SUMS", "check.py", "front", "lint", "lint-front", "blood-lint")
 ELSEWHERE = {"build", "check", "lint", "test"}
 PROGRAMS = {"battleplan": "battleplan", "cli": "battleplan-cli", "recorder": "battleplan-recorder", "collector": "collector"}
 OWN_TOOLS = {"inputshim": "inputshim", "inputshim-inject": "inputshim-inject"}
