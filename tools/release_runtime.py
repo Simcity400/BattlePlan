@@ -147,8 +147,6 @@ def main():
         work = Path(folder)
         image = args.image.resolve()
         if args.sudo_bwrap:
-            # Host root maps to the guest UID. It needs search access through both temporary
-            # directories, and the runner's own directories may be private.
             work.chmod(0o711)
             image = work / "BattlePlan.AppImage"
             shutil.copyfile(args.image, image)

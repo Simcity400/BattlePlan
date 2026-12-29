@@ -136,7 +136,6 @@ foreach ($path in $links.Keys) {
     $shortcut.TargetPath = Join-Path $installDir $links[$path]
     $shortcut.Save()
 }
-# On a hosted runner the installed app needs the test loader beside it only for the drawing session.
 if ($VulkanLoader) {
     $localLoader = Join-Path $installDir 'vulkan-1.dll'
     [IO.File]::Move($VulkanLoader, $localLoader)
