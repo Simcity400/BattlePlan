@@ -8,8 +8,6 @@ size_t ZSTD_compress(void *to, size_t room, const void *from, size_t size, int l
 size_t ZSTD_compressBound(size_t size);
 unsigned ZSTD_isError(size_t code);
 
-// A round: some hundred kept rows are compared with what was read, in an order that jumps, as rows are found by their keys. What differs goes into fresh memory and is kept; every third round packs what lies around it. That is what the
-// sampler has seen of the telling (a quarter of it in fresh memory) and of the recorder's writer, 50 microseconds or so at a time.
 enum { ROW = 256, AT_A_TIME = 192, CHANGES_ONE_IN = 24, PACKS_EVERY = 3, PACKED = 8 << 10, LEVEL = 6, FRESH = 96 << 10, TRIED = 600 };
 enum { SLICES = 20 };
 enum { ANYWHERE, AWAY, ONE };
@@ -133,7 +131,6 @@ int side_open(const uint8_t *given, uint64_t bytes, uint32_t ms) {
 int side_ready(void) { return (int)atomic_load(&is_ready); }
 
 typedef struct Places { DWORD_PTR away, one; } Places;
-// The processors that the process has, by their cores. `one` has a sibling, which it leaves to the game; both lie on another core than the game's thread. 0: there is no such processor.
 static Places places_beside(uint32_t game) {
     static __declspec(align(8)) uint8_t bytes[64 << 10];
     static struct { uint8_t core; } of[64];

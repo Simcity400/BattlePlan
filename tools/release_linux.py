@@ -191,7 +191,7 @@ def recorder_problems(program, scratch, environment, recording=None):
     launcher.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
-        "print(json.dumps({'schemaVersion': 3, 'ok': True, 'command': 'dev detach', "
+        "print(json.dumps({'schemaVersion': 4, 'ok': True, 'command': 'dev detach', "
         "'result': {'args': sys.argv[1:], 'shim': os.getenv('BATTLEPLAN_CLI_SHIM')}}))\n"
     )
     launcher.chmod(0o755)
@@ -296,7 +296,6 @@ def desktop_problems(share, scratch):
 
     if said := run("desktop-file-validate", entry):
         problems.append(f"battleplan.desktop: {said}")
-    # A desktop lists no entry whose program is not there.
     entry.write_text(entry.read_text().replace("Exec=/usr/bin/battleplan", f"Exec={program}"))
     run("update-mime-database", share / "mime")
     run("update-desktop-database", share / "applications")

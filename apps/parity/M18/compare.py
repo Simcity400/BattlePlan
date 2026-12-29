@@ -22,7 +22,6 @@ import struct
 import subprocess
 import sys
 
-# At sea neither, and in a port not the last: such counters do not exist, and the Rust side has no word for them.
 NO_ASK = ("ask: port\tsupply", "ask: force\tspotting", "ask: force\tunbound")
 
 
@@ -59,7 +58,6 @@ def blood(args, work, *asks):
         at += 8 + size
     whole = "\n".join(texts)
     (work / "ours.txt").write_text(whole, encoding="utf-8", newline="")
-    # The program writes down why it stopped and ends as if all were well.
     if texts and texts[-1].startswith("== refused\n"):
         sys.exit(f"ours stopped: {texts[-1][11:]}")
     return cards(whole, allow_empty=True)
@@ -95,7 +93,6 @@ def cards(text, allow_empty=False):
 def asked(held, path):
     lines = []
     for name, card in held.items():
-        # Repeated hovers, including a change of style, are separate calls through the same room.
         if not card[0].startswith(NO_ASK):
             if blank(card):
                 raise ValueError(f"{name}: empty card")

@@ -208,7 +208,7 @@ fn Stripes.refuse(mut stripes: Stripes, why: str, times: u64) {
 @inline
 priv fn Stripes.paint(mut stripes: Stripes, province: u32, color: u32) { if province.to_u64() < stripes.colors.len() { stripes.colors[province.to_u64()] = color } }
 
-/// The hovered station paints its recorded province list over other stripes (140e8e350, 14194d770).
+/// The hovered station paints its recorded province list over other stripes.
 pub fn Stripes.show_radar(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, station: (u32, u32), modes: Modes) {
     if stripes.colors.len() != modes.areas.region_of.len() { stripes.begin(modes.areas.region_of.len()) }
     if (try stripes.mark_station(hour, viewer, station, modes)) is .Err(refused) { stripes.refuse(refused.why, 1) }
@@ -234,7 +234,7 @@ priv fn Stripes.mark_station(mut stripes: Stripes, hour: map.hour.Hour, viewer: 
     fail map.hour.withheld("RadarCoverage has no station in state ${station.0} for controller ${station.1}")
 }
 
-/// 140c16000 squares in fixed point and then takes the whole number. 140ab45b0
+/// The game squares in fixed point and then takes the whole number; the distance check
 /// measures from the original province's mean pixel, wrapping at the map seam.
 fn gun_distance(width: i32, origin: [i32; 2], end: [i32; 2]) -> i32 {
     let dx = origin[0].wrapping_sub(end[0])
@@ -246,9 +246,9 @@ fn gun_distance(width: i32, origin: [i32; 2], end: [i32; 2]) -> i32 {
 
 fn gun_limit(radius: i64) -> i32 { game.number.div_euclid(radius.wrapping_mul(radius) / 100_000, 100_000).to_i32() }
 
-/// CGameState::InitializeProvinces (1401e40f0) builds an adjacency for each range.
-/// 140c15900 walks neighbours inside the radius, with the origin already visited.
-/// 140c15d30 discards sea and lake provinces only *after* that walk.
+/// Province initialisation builds an adjacency for each range,
+/// walking neighbours inside the radius with the origin already visited,
+/// and discarding sea and lake provinces only *after* that walk.
 pub fn Stripes.of_gun(mut stripes: Stripes, basis: map.world.Basis, province: u32, radius: i64) fails { map.hour.Withheld } {
     let movement = basis.movement()?
     let .Some(origin) = basis.geometry.map_position(province) else { fail map.hour.withheld("railway gun province $province lacks its mean position") }

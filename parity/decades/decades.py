@@ -16,17 +16,12 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 MASK = (1 << 64) - 1
 
-# Objects of these types come and go: divisions and ships 51, templates 52, orders groups 53, production lines 56, constructions 59, fleets and task
-# forces 61, land battles 62, deployment lines 63 and 64, fronts 66, theatres 67 and 68, wings 69, refits 71, contracts 81 and 82.
 COMING = {51, 52, 53, 56, 59, 61, 62, 63, 64, 66, 67, 68, 69, 71, 81, 82}
-# Of these the ones that were there at the beginning stay: air bases 65, designs 70, characters 73, and 4713, the game's counter for nearly everything else.
 LASTING = {65, 70, 73, 4713}
-# What the collector counts through a whole session.
 COUNTED = {
     "sequence", "first_sequence", "next_sequence", "pp_sequence", "cp_sequence", "opener", "result",
 }
 COUNTED_KEYS = {"LandCombatResults.id", "DestroyedDivisions.id", "NavalResultSources.id", "AirLossEvents.id", "BuildingBombingDamage.id", "MarketEvents.id", "LandCombatEdges.id"}
-# They only grow in the real campaign and mean a sum over all of it. The rest of what never falls is a size, a step or an hour.
 TOTALS = {
     "EquipmentLossTotals": ["total", "freed"], "EquipmentLossCoverage": ["exchanges_ended"], "ConstructionSpend": ["total"],
     "ProductionTotals": ["units", "spent"], "ProductionCountryTotals": ["units", "spent", "units_without_refits", "spent_without_refits"],
@@ -69,7 +64,6 @@ def plan(survey, layouts, out):
     for kind in sorted(COMING | LASTING):
         if kind not in handles:
             continue
-        # A number that lies far above the others is no handle but looks like one.
         most, first = handles[kind]
         if most >= 1 << 31:
             most = max([value >> 32 for held in keys.values() for _, type_, _, value in held if "u64" in type_ and value & 0xFFFFFFFF == kind and value >> 32 < 1 << 31] + [96_796 if kind == 4713 else 40_000])
@@ -80,7 +74,6 @@ def plan(survey, layouts, out):
     most_people = next(most for name, _, _, most in keys["Characters"] if name == "id")
     kept_people = most_people - (tables["Characters"][1] - people)
     characters = f"id\t{kept_people}\t{most_people + 1 - kept_people}"
-    # A character's handle has the same number as its row.
     if 73 in rules:
         told = [line for line in told if not line.startswith("handle\t73\t")] + [f"handle\t73\t{kept_people}\t{most_people + 1 - kept_people}"]
     generic = f"id\t{rules[4713][0]}\t{rules[4713][1]}"

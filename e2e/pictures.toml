@@ -1,5 +1,3 @@
-# Only the named scripts, looks and kept shots. Without 'shot', every shot of those scripts.
-# Boxes have exclusive right and bottom edges. SHA-256 covers all decoded bytes in row order.
 [reasons.update]
 why = "The update arrows use the shared icon sheet with rounded ends."
 evidence = "Lead, decisions.md:423 and parity/X2.toml, update button. See app/pages/update.blood:64."
@@ -372,7 +370,6 @@ box = [855, 880, 1442, 935]
 ours = "0d784037c10c580661108629d932e22445312915bdbfce44d1e413d64050ee48"
 reference = "aec30169e488807d302b00a7674825d7945f79923ad1f56d09e221354662c5f0"
 
-# Whole spoken files in order, SHA-256 pairs [ours, reference]. Each requires a matching picture.
 [reasons.reading]
 why = "Read the controls in screen order and expose the loaded saves on the timeline. The group depths differ."
 evidence = "Lead, decisions.md:671. See app/bars/spoken.blood, app/bars/line.blood and sweep-faults-4.md."

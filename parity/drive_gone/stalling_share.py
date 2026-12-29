@@ -37,22 +37,21 @@ def node_of(path):
 
 
 def answer(kind, node, body):
-    if kind == 26:  # INIT
+    if kind == 26:
         return struct.pack("<IIIIHHIIHHI28x", 7, 31, 131072, 0, 12, 10, 131072, 1, 32, 0, 0)
-    if kind == 1:  # LOOKUP
+    if kind == 1:
         found = node_of(os.path.join(paths[node], os.fsdecode(body.rstrip(b"\0"))))
         return struct.pack("<QQQQII", found, 0, 0, 0, 0, 0) + about(found)
-    if kind == 3:  # GETATTR
+    if kind == 3:
         return struct.pack("<QII", 0, 0, 0) + about(node)
-    if kind in (14, 27):  # OPEN, OPENDIR: nothing is kept by the system, so each read comes here (1), and closing asks nothing (32): the system would
-        # wait for that answer when it closes the files of a program that has ended. NFS and SMB have no such question for a file that was only read.
+    if kind in (14, 27):
         return struct.pack("<QII", 0, 33 if kind == 14 else 0, 0)
-    if kind == 15:  # READ
+    if kind == 15:
         at, count = struct.unpack_from("<QI", body, 8)
         with open(paths[node], "rb") as file:
             file.seek(at)
             return file.read(count)
-    if kind == 28:  # READDIR
+    if kind == 28:
         at, count = struct.unpack_from("<QI", body, 8)
         out = b""
         for place, name in list(enumerate(sorted(os.listdir(paths[node])), 1))[at:]:
@@ -63,16 +62,15 @@ def answer(kind, node, body):
                 break
             out += row
         return out
-    if kind == 17:  # STATFS
+    if kind == 17:
         return struct.pack("<QQQQQIIII24x", 1, 0, 0, 1, 0, 4096, 255, 4096, 0)
-    if kind in (18, 29, 34):  # what closes
+    if kind in (18, 29, 34):
         return b""
     raise OSError(errno.ENOSYS, "")
 
 
 pause, taken = None, 0
 while True:
-    # A question that was taken holds even a program that is being ended, which no real share does; so it is left where it is while the drive stalls.
     came = select.select([fuse], [], [], 0.01)[0]
     if not came or os.path.exists(f"{control}/stall"):
         if came:
@@ -93,7 +91,7 @@ while True:
             continue
         break
     _, kind, number, node = struct.unpack_from("<IIQQ", asked)
-    if kind in (2, 42, 36):  # FORGET, BATCH_FORGET, INTERRUPT want no answer
+    if kind in (2, 42, 36):
         continue
     try:
         if kind != 26 and os.path.exists(f"{control}/fail"):

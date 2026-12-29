@@ -488,12 +488,6 @@ priv fn says(session: str, rests: bool, beat: u64) needs { std.sys.Fs } fails { 
     said.push_u64_le(beat)
     std.sys.Fs.write(sys.files.join(session, GAME_WORD), said.into_vec())?
 }
-/// A clock that only goes on while somebody sleeps.
-priv layer Set(now_: std.sync.Atomic<u64>): std.sys.Clock needs { std.sys.Clock } {
-    fn now() -> u64 { now_.load(.Relaxed) }
-    fn sleep(time: std.time.Duration) { let _ = now_.fetch_add(time.ns.to_u64(), .Relaxed) }
-    ..
-}
 /// What the pace says to one word after the other.
 priv fn said_to_words(pace: Pace, session: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let later: u64 = 50_000_000
@@ -532,7 +526,10 @@ test "nothing is done while the game takes all that it can get, unless somebody 
         let folder = std.r#test.TempDir.with_prefix("word")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let pace = Pace.new()
-        let told = provide { Set(std.sync.Atomic<u64>.new(1_000_000_000u64)) } { try said_to_words(pace, folder.path()) }
+        let told = provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            try said_to_words(pace, folder.path())
+        }
         pace.close()
         assert told? == ["no word: false", "full speed: true 100000000", "wanted: false", "called: false", "heard: true", "rests: false true 10000000", "again: true 10000000", "silent for 10 s: false", "back: true", "over: false"]
     }

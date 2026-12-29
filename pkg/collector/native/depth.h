@@ -1,7 +1,6 @@
 #pragma once
 #include <stdint.h>
 
-// What is taken inside another asks for less, so that it never finds too little there.
 enum { STACK_FOR_THE_HEAP = 16 << 10, STACK_FOR_A_LOCK = 32 << 10, STACK_FOR_A_STOP = 64 << 10 };
 #ifdef _WIN32
 enum { STACK_PAGE = 4 << 10 };

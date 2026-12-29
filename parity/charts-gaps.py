@@ -74,7 +74,6 @@ def rows(ours, replies, hours_file=None):
         hours += 1
         count = seen.setdefault(name, [0, 0])
         count[0] += 1
-        # An hour that the app refuses altogether has its words in place of a reply.
         if told.startswith("data."):
             refused += 1
             if body != ["missing " + told.strip().split(": ", 1)[1]]:
@@ -91,7 +90,6 @@ def rows(ours, replies, hours_file=None):
             wrong.append(f"{title} {hour}: ours has {len(body)} rows, the app {json.dumps(reading, default=str)[:200]}")
             continue
         places = {"name": 1} | {column["key"]: at + 2 for at, column in enumerate(reply["columns"])}
-        # A dataset of players calls its rows by the slot alone, and the command line puts the tag before it (`world.countries`).
         is_named = name in ("players.apm", "players.player-apm")
         theirs = {(row[0][row[0].index("#"):] if is_named else row[0]): row for row in reading.get("rows", [])}
         mine = {}
@@ -113,7 +111,6 @@ def rows(ours, replies, hours_file=None):
                     continue
                 if value != other:
                     wrong.append(f"{title} {hour} {key} column {number}: ours {value!r}, the app {other!r}")
-    # Every reply present in `replies` (and every hour in its manifest/asked.txt or --hours) must be covered by ours.
     wanted = expected_hours_map(hours_file)
     for ds_dir in sorted(p for p in replies.iterdir() if p.is_dir()):
         asked_file = ds_dir / "asked.txt"
@@ -230,7 +227,6 @@ def lines(ours, replies, hours_file=None):
                 continue
             whole = [folder / theirs.stem / f"{hour}.txt" for folder in (ours, replies)]
             texts = [path.read_text(encoding="utf-8").splitlines() if path.is_file() else [] for path in whole]
-            # Where the orders have reached no hour of a chart the app gives the frame alone, and ours says besides that nothing is dark.
             if len(texts[1]) == 1 and [line for line in texts[0] if not line.endswith(" known 1")] == texts[1]:
                 empty += 1
             else:

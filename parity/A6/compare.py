@@ -53,7 +53,6 @@ def envelope(reply):
 class Server:
     def __init__(self, run, groups):
         self.run = run
-        # A developer tool can print enough diagnostics to fill an unread pipe.
         self.errors = run.root / "mcp.stderr"
         with self.errors.open("wb") as errors:
             self.process = subprocess.Popen(
@@ -139,8 +138,6 @@ class Run:
         if program.stem == "battleplan":
             self.env["BATTLEPLAN_CLI_SHIM"] = "1"
         if options.lane in {"recorder", "invalid"}:
-            # This lane runs in boat-run's private Wine server. The signed-in user's recorder is unreachable.
-            # With no tray beside the app, record start tests the missing-program failure. Developer tools find it separately.
             if os.name == "nt" or not os.environ.get("WINEPREFIX"):
                 raise RuntimeError("the recorder and invalid-argument comparisons need their own Wine prefix")
             for item in program.resolve().parent.iterdir():
@@ -229,7 +226,6 @@ def checked_registry(run, options, registry):
 
 def exercise(run, options, registry):
     if options.lane == "crash":
-        # Return the Windows access violation status without actually faulting or opening a crash dialog.
         stub = run.root / "battleplan-recorder.exe"
         subprocess.run(["clang", "-x", "c", "-", "-o", stub], input=b"int main(void) { return -1073741819; }\n",
                        cwd=run.root, check=True, env=run.env)
@@ -295,7 +291,6 @@ def exercise(run, options, registry):
                 continue
             if name.startswith(("app ", "session ")) or name in {"recording edit", "render", "export", "dev widgets"}:
                 continue
-            # Rust uses the signed-in user's global pipe even with a private profile.
             if name in TRAY or name == "dev record":
                 continue
             absent = missing(values, str(recording), str(run.root / "missing.battleplan"))
@@ -324,7 +319,6 @@ def exercise(run, options, registry):
 
 
 def session(run, registry, stem, args, focused, transport=None, only=None):
-    # Give CLI and MCP private IDs so neither can modify the other's recording.
     transports = ("mcp",) if focused else ("mcp", "cli")
     for via in ([transport] if transport else transports):
         session_id = f"{via}-{stem}"
@@ -403,7 +397,6 @@ def session(run, registry, stem, args, focused, transport=None, only=None):
                                 states=["default"], hovers=0, size=[960, 600], scale=1.0)
                     run.console(stem + " dev widgets-job", ["dev", "widgets-job", "--plan", json.dumps(plan), "--session", session_id])
         finally:
-            # Always ask the host to exit, including when a slow command exhausted the comparison budget.
             deadline = run.deadline
             run.deadline = max(deadline, time.monotonic() + 30)
             try:
@@ -417,7 +410,6 @@ def session(run, registry, stem, args, focused, transport=None, only=None):
             continue
         for name in (() if only else ("render", "export")):
             path = run.root / (session_id + "-direct" + Path(args[name]["out"]).suffix)
-            # 'recording edit' can rename the session's own copy. Use the original private input here.
             reply = ask(name, dict(args[name], out=str(path)), "direct ")
             check_output(run, f"{via} {stem} direct {name}", path, reply)
         if not only or "dev widgets" in only:

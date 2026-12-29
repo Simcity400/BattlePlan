@@ -19,7 +19,6 @@ __declspec(dllexport) u32 core_reached(u32 place) { return atomic_load(&places[p
 __declspec(dllexport) void core_enlist(void) { hooks_ours_begins(); }
 
 typedef struct Look { u64 inside, gate, waiting, stopped, unread, admitted, callbacks_asked, callbacks_run; i64 reader_priority; u64 reader_ran_on, telling, helped; i64 spool_priority; SideReport side; } Look;
-// The numbers of hooks and places are written into the game as well, and so is this record, so only the two of one tree understand each other.
 __declspec(dllexport) u32 core_shape(void) { return HOOKS | PLACES << 8 | (u32)sizeof(Look) << 16; }
 __declspec(dllexport) void core_look(Look *out) {
     void core_callbacks(u64 *asked, u64 *run);
@@ -49,7 +48,6 @@ static __declspec(noinline) u32 deeper_in_the_heap(u32 depth) {
     core_free(core_zeroed(20000));
     return depth == UINT32_MAX ? 0 : deeper_in_the_heap(depth + 1) + kept;
 }
-// For `passes` milliseconds in every reading until one is through: small steps with pauses between them, or only work.
 static u32 takes_its_time(u32 place, u32 what) {
     atomic_store(&places[place].reached, 1);
     u64 since = GetTickCount64();
@@ -57,9 +55,7 @@ static u32 takes_its_time(u32 place, u32 what) {
     if (!atomic_load(&core_lapsed)) atomic_store(&places[place].what, NOTHING);
     return 0;
 }
-// The game goes on without the reader just here, as if it had stood still for too long.
 void core_goes_without(void);
-// Whether this world, by its number among those that the reader has asked about, is to be left unread.
 u32 core_leaves_world(u64 world) {
     static u64 last, count;
     if (!count || world != last) { last = world; count++; }
@@ -71,10 +67,8 @@ u32 core_reach(u32 place) {
     if (what == ALWAYS) return 1;
     if (what == SLOW || what == COMPUTES) return takes_its_time(place, what);
     if (what == NOTHING || atomic_fetch_sub(&places[place].passes, 1) != 1) return 0;
-    // At the first table the allocation drill needs the actual reader, which can also be the game thread.
     atomic_store(&places[place].reached, place == AT_LOCKED_READ && what == WAIT ? GetCurrentThreadId() : 1);
     if (what == CUT) { core_goes_without(); return 0; }
-    // Whoever comes here stands until somebody has pressed Stop, and traps with what is still to be saved behind him.
     if (what == BEHIND_STOP) { while (core_admitted()) Sleep(5); return 1; }
     if (place == AT_LOCKED_HOOK && what >= BAD_POINTER) Sleep(100);
     if (what == BAD_POINTER) return *(volatile u32 *)(u64)(16 + place);

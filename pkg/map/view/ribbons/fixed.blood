@@ -13,7 +13,7 @@ priv const NO_ANSWER: i64 = 0xffff_ffff
 @derive(Copy, Eq)
 pub struct Smoothing { pub smoothness: i64, pub passes: u32 }
 
-/// How many points a line of the game has at most: it lays them, eight bytes each, into a room of 4 MiB (0x1412fd600, with the size from 0x140128470) and writes behind its end with more.
+/// How many points a line of the game has at most: it lays them, eight bytes each, into a room of 4 MiB and writes behind its end with more.
 pub const MOST_POINTS: u64 = 524_288
 /// How often a line of two points can be divided until it has no more room. Every pass doubles a line, so more of them end the game with its first arrow.
 priv const MOST_PASSES: i32 = 18

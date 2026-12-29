@@ -21,11 +21,7 @@ static void rises(u32 cause) {
     if (cause == BY_THE_NEXT_HOUR) atomic_store(&was_short, 1);
     lift_both(cause == BY_A_LOCK ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL);
 }
-// One of ours that waits for another one of ours keeps nobody of the game waiting.
 void core_side_rises(u32 cause) { if (cause != BY_A_LOCK || (core_side == NO_SIDE && !core_is_ours)) rises(cause); }
-// Where others leave no processor idle, whoever gives way isn't done with an hour before the next one ends, and that one can be read late. So nobody gives way for 1,024 hours behind a late one whose hour before gave way. Behind four in a row that
-// weren't told in time nobody does for sixteen, and twice as many each time that it happens again soon.
-// (On the four threads of a computer that is three quarters busy one hour in six isn't told in time, none is late, and giving way wins all the same.)
 static u32 short_in_a_row, rests, next_rest = LEAST_REST, calm, gave_last, gave_before, was_late;
 void core_side_was_late(void) { was_late = gave_before; }
 static int is_starved(void) {
@@ -42,7 +38,6 @@ static int is_starved(void) {
     if (!late && next_rest < MOST_REST) next_rest *= 2;
     return 1;
 }
-// Both, for a lock can have raised the writer above the game in the hour before.
 static void stand_beside(void) {
     if (core_spool()) SetThreadPriority(core_spool(), THREAD_PRIORITY_NORMAL);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
@@ -81,7 +76,6 @@ void core_side_looks(void) {
 void core_side_ends(void) {
     core_side_rises(BY_THE_END);
     atomic_store(&is_over, 1);
-    // A reader that asked before and is lowering itself now gets no processor on a full computer until it is lifted. One that has fallen never says that it is done.
     for (u32 goes_on = 1; goes_on;) {
         goes_on = atomic_load(&lifting) || (atomic_load(&lowering) && !core_is_gone());
         lift(core_reader());

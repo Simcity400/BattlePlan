@@ -727,8 +727,10 @@ pub linear enum Made {
     BattleWindow(app.simulator.host.WindowDone)
     /// For `App.has_played`.
     Played(PlayDone)
-    /// For `App.has_played_in_part`: what is ready of a page while the rest is made.
+    /// For `App.has_played_in_part`: widgets ready of a page while the rest is made.
     PlayedInPart(dash.page.PlayPart)
+    /// For `App.has_asked_in_part`: errands noted for other lanes while the rest is made.
+    AskedInPart(dash.page.PlayAsked)
     /// For `App.has_laid`.
     Laid(LayDone)
 }
@@ -741,7 +743,7 @@ pub fn Made.discard(move made: Made) needs { std.sys.Fs, wgpu.Gpu } {
         .Simulated(news) => news.discard()
         .BattleWindow(done) => done.close()
         .Played(done) => done.close()
-        .Laid(_) | .PlayedInPart(_) => {}
+        .Laid(_) | .PlayedInPart(_) | .AskedInPart(_) => {}
         .Hand { opened, .. } => match move opened { .Ok(hand) => hand.close(), .Err(_) => {} }
         .Film { end, .. } => end.drop()
         .Events(_) | .Found(_) | .Library(_) | .Saved { .. } | .Filed { .. } | .FolderAnswered { .. } | .Shared(_) | .Detected(_) | .IsGame { .. } | .Looked { .. } | .Changed { .. } | .WatchBegan(_) | .Unwatched { .. } | .Ground { .. } => {}
@@ -761,7 +763,7 @@ pub struct Beside {
     priv films: std.sync.Channel<FilmJob>
     priv reads: std.sync.Channel<ControlsRead>
     priv plays: std.sync.Channel<PlayTask>
-    priv lays: std.sync.Channel<LayTask>
+    priv lays: std.sync.Channel<(LayTask, glyph.Text)>
     priv saving: Atomic<u64>
     priv running: Atomic<u64>
     priv holds: Mutex<HeldBack>
@@ -779,7 +781,7 @@ pub struct Beside {
 }
 pub fn Beside.new() -> Beside {
     Beside {
-        jobs: std.sync.Channel.unbounded<Option<Work>>(), old: std.sync.Channel.unbounded<Old>(), films: std.sync.Channel.unbounded<FilmJob>(), reads: std.sync.Channel.unbounded<ControlsRead>(), plays: std.sync.Channel.unbounded<PlayTask>(), lays: std.sync.Channel.unbounded<LayTask>(), saving: Atomic.new(0u64), running: Atomic.new(0u64), holds: Mutex.new<HeldBack>(HeldBack {})
+        jobs: std.sync.Channel.unbounded<Option<Work>>(), old: std.sync.Channel.unbounded<Old>(), films: std.sync.Channel.unbounded<FilmJob>(), reads: std.sync.Channel.unbounded<ControlsRead>(), plays: std.sync.Channel.unbounded<PlayTask>(), lays: std.sync.Channel.unbounded<(LayTask, glyph.Text)>(), saving: Atomic.new(0u64), running: Atomic.new(0u64), holds: Mutex.new<HeldBack>(HeldBack {})
         cancelled: Mutex.new<Vec<(str, settings.machine.Token)>>([]), is_shut: Atomic.new(false), campaigns: Mutex.new<Vec<CampaignStop>>(Vec.new_linear()), next_campaign: Atomic.new(0u64), findings: campaign.open.SessionFindings.nothing(), stop: record.write.Stop.new(), shut_stop: record.write.Stop.new()
     }
 }
@@ -798,7 +800,7 @@ pub fn Beside.close(move beside: Beside) needs { std.sys.Fs, wgpu.Gpu, glyph.sha
     films.close_drain { move one => one.drop() }
     reads.close_drain { move one => one.close() }
     plays.close_drain { move one => one.close() }
-    lays.close_drain { move one => one.close() }
+    lays.close_drain { move pair => { let (one, text) = move pair; one.close(); text.close() } }
 }
 /// Never waits. 0.3 us and the job's own box. After `shut` nothing is begun any more but what is saved.
 pub fn Beside.send(beside: Beside, move work: Work) {
@@ -818,7 +820,7 @@ pub fn Beside.read(beside: Beside, move part: ControlsRead) needs { wgpu.Gpu } {
 /// Never waits. Whoever makes a page's pictures is awake at once: he sleeps on this list alone.
 pub fn Beside.play(beside: Beside, move task: PlayTask) needs { std.sys.Fs } { match move beside.plays.send(move task) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
 /// The same for a widget that is laid out.
-pub fn Beside.lay(beside: Beside, move task: LayTask) needs { glyph.shape.HarfBuzz } { match move beside.lays.send(move task) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
+pub fn Beside.lay(beside: Beside, move task: LayTask, move text: glyph.Text) needs { glyph.shape.HarfBuzz } { match move beside.lays.send((move task, move text)) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => { let (one, t) = move item; one.close(); t.close() } } }
 /// How much it adds to what runs and to what is saved. The look at the shared folders comes every other second for as long as the app is there, and nobody waits for it: as in the Rust app (`run_apart`)
 /// an app at rest has nothing running.
 fn Work.counts(work: Work) -> (u64, u64) { (if work is .Campaign(_) | .DevFollow(_) | .ClearOldFiles | .ReadShared { .. } { 0 } else { 1 }, if work.is_saved() { 1 } else { 0 }) }

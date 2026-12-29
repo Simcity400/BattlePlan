@@ -6,7 +6,6 @@ timed = "parity_content whole|apart|mount GAME USER CACHE OUT beside the Rust pr
 wrong = "python apps/parity/content/wrong.py TREE"
 note = "What the installed game's files give is kept in the app's cache folder between starts. With each piece lies what its reader asked for: files, folders listed, words of the game's program. Nothing made from a file that a recording carries is ever written, unless every file and folder that the piece rests on is the same in the installed game (decision 7; the lead, 2026-12-25, 19:38). `Layers.kept` and `Layers.kept_after` say how. What a reader makes of many files lies there file by file (`Layers.shelf`, `part`, `parts`): one that is another costs itself alone, in a recording and after an update of the game."
 
-# Every reuse between two starts that the Rust app has, and ours.
 [[reuse]]
 rust = "content-hashes-v4.bin, the digests of files"
 ours = "the same file, opened only for a layer that is not kept: `layers/layer-*.bin` holds a layer with its digests, `layers/mount-*.bin` names the layers of a stack. A later mount lists every folder once and hashes no file"
@@ -32,11 +31,6 @@ ours = "nobody reads these at an opening yet: whoever ports the reader puts `lay
 rust = "unused states of a stack are removed after the first picture"
 ours = "a changed installation or version takes the place of the last one of its stack, a layer whose folder is gone loses its file after the first picture"
 
-# Milliseconds elapsed / of all threads, ours : Rust; first start with an empty cache folder, then the median of the later ones (smallest to
-# largest). Both programs in turn on one computer, Windows, 8 cores that many others used as well. Rust is M1's reference: the mount and the
-# app's readers, one after the other. It reads no windows and no sprites, ours does; and its later rows run the readers without the app's own
-# caches, so that of a later start only the mount compares like with like. The plain game on Windows was timed with the program of the merged
-# state, the large mod, the four cores and Boat with the one before it, which lacked two small readers (4 ms later, 100 at first).
 [[cost]]
 what = "the plain game, first start: mount and all readers"
 table = "2,723 / 9,906 : 12,491 / 20,688, whole processes"

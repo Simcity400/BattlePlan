@@ -9,7 +9,6 @@ import bisect, re, struct, sys
 import numpy as np
 
 
-# What comes to a turn with a campaign, a map or another state of the recording in it, and what lies in these. One that the program hasn't got is a fault: it is called otherwise now, and nobody would look for it.
 CARRIERS = {"PieceOf": ("CampaignStarted", "CampaignCome", "Campaign"), "LiveOpened": ("LiveThere", "LiveMap"), "NewerHours": ("NewerState", "Hand")}
 TAKERS = re.compile(r"app\.turn\.App\.take_(early|late|live|newer)")
 
@@ -34,7 +33,7 @@ def main():
     hit = np.isin(far, np.array(sorted(copiers), np.int64)); bad = 0
     for at, to in zip(calls[hit], far[hit]):
         who = names[bisect.bisect_right(places, int(at) + start) - 1][1]
-        if who.startswith("__blood_"): continue   # a copy within a copy
+        if who.startswith("__blood_"): continue
         if is_turn and not TAKERS.search(who): continue
         bad += 1; print(f"FAIL {who.split('$')[1] if '$' in who else who}: copies {copiers[int(to)][17:]}")
     print(f"{bad} copies of {', '.join(kinds)}"); return 1 if bad else 0

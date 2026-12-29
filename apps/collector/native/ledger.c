@@ -1,7 +1,6 @@
 #include "ledger.h"
 #include <stdio.h>
 
-// Every hook looks at these, and little more than the end of an hour changes them. So they are one line of the processor's cache, and nothing lies beside them that our own threads write while the game goes on.
 #define LOOKED_AT __attribute__((used, section("looked")))
 LOOKED_AT _Alignas(64) _Atomic(u32) core_watching = 0;
 LOOKED_AT _Atomic(u32) core_gate = 0;
@@ -76,11 +75,7 @@ static int ends_reading(u32 consecutive, u64 total) {
 void core_reading_breaks(const char *what) {
     if (!blood_cdylib_last_trap()) { core_trapped(what); return; }
     if (core_refused_bytes) {
-        // A crew member still has the failed allocation in its thread-local
-        // state. Only a terminal refusal belongs in the session's witness.
-        // The gate counts this hour once, after every member has returned.
         if (ends_reading(breaks_in_a_row + 1, atomic_load(&breaks) + 1)) { core_trapped(what); return; }
-        // The spool uses the same gap reason for all unread hours. Keep the cause and hour together in progress.
         char when[sizeof " at -9223372036854775808:"] = "";
         if (core_attempted_hour != NO_HOUR) snprintf(when, sizeof when, " at %lld:", (long long)core_attempted_hour);
         core_step("reading_refused_bytes", when, (i64)core_refused_bytes);
@@ -143,7 +138,6 @@ u32 core_reason(uint8_t *out, size_t room, u64 *length) {
     return atomic_load(&core_stopped);
 }
 
-// The last status when the normal writer could not run. No allocation is safe here.
 void core_tell_plainly(u64 session, int pinned) {
     static const char hex[] = "0123456789abcdef";
     static char text[6 * sizeof words + 256];
@@ -163,7 +157,6 @@ void core_tell_plainly(u64 session, int pinned) {
             text[n++] = hex[c >> 4];
             text[n++] = hex[c & 15];
         } else {
-            // A long explanation may end partway through a UTF-8 character.
             if (c >= 0xc0 && length - i < (c >= 0xf0 ? 4u : c >= 0xe0 ? 3u : 2u)) break;
             if (c == '"' || c == '\\') text[n++] = '\\';
             text[n++] = (char)c;
@@ -227,13 +220,10 @@ static void give_world_up(void) {
 }
 
 enum { A_BLOCK = 63 };
-// An event stays where it was told until its hour is staged, and the hour's order is a chain through the blocks. So it needs no memory, and no refusal can end the recording there.
-// What stands behind `events` is the reader's: how many of them he has gone by, and for how much the block is still held, one for each place and one for the list that it lies in.
 typedef struct Order { struct Order *behind; struct Block *of; const Thread *by; } Order;
 typedef struct Block { _Atomic(struct Block *) next; _Atomic(u32) used; Event events[A_BLOCK]; Order orders[A_BLOCK]; u32 seen, held; Telling *whose; } Block;
 typedef struct Queue { Order *oldest, *newest; u64 count; } Queue;
 static SRWLOCK told_lock = SRWLOCK_INIT;
-// What is told for another thread, or by one that got no memory for a list of its own.
 static Telling for_all;
 static Queue numbered, left_over;
 static u64 events_handed, next_number;
@@ -379,7 +369,6 @@ int core_hour_goes_on(const Thread *t) {
     return goes_on;
 }
 
-// Room for a thousand events is already here when the heap refuses a block. Only the list for all takes of it.
 enum { RESERVED = 16 };
 static Block reserve_blocks[RESERVED];
 static _Atomic(u32) reserve_used;
@@ -455,12 +444,10 @@ static void put(Telling *own, Block *block, const Event *event) {
     atomic_store_explicit(&block->used, used + 1, memory_order_release);
     bump(&own->told);
 }
-// The game does some things on all its threads at once and each of them tells, so nobody here waits for another one.
 static int tell(Telling *own, Event *event) {
     if (!hours.open) return 1;
     Block *block = room_for_one(own);
     if (!block) return 0;
-    // The reader waits for whoever stands between his clock and the end of this, or an event from before the hour's end would come with the next one.
     atomic_store_explicit(&own->is_telling, 1, memory_order_relaxed);
     if (atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic_thread_fence(memory_order_seq_cst); else atomic_signal_fence(memory_order_seq_cst);
     event->number = core_clock_alone();
@@ -486,7 +473,6 @@ void core_event(Event *event) {
     if (!clock) event->thread = GetCurrentThreadId();
     if (by_no_writer) event->hook |= BY_NO_WRITER;
     if (!clock && core_own && tell(&core_own->telling, event)) return;
-    // Without memory for a list of his own he tells in the one for all: its reserve comes back as soon as the hour is staged, not when this thread tells again.
     if (!tell_for_another(event, clock)) core_stop(NO_MEMORY, "an event", "no memory to keep it");
 }
 
@@ -505,7 +491,6 @@ static u64 all_unnumbered(void) {
     for (Thread *t = atomic_load(&core_threads); t; t = t->next) count += unnumbered(&t->telling);
     return count;
 }
-// Of the blocks that no hour has wanted since the last time half go.
 static void give_half_away(Telling *of) {
     Block *unused = atomic_exchange_explicit(&of->spare, NULL, memory_order_acquire);
     for (int stays = 1; unused; stays = !stays) {
@@ -516,7 +501,6 @@ static void give_half_away(Telling *of) {
 }
 
 static u64 clock_of(const Order *order) { return event_of(order)->number; }
-// Cuts the events that rise from here on off from the rest.
 static Order *cut_run(Order *order) {
     Order *behind;
     while ((behind = order->behind) && clock_of(order) <= clock_of(behind)) order = behind;
@@ -554,13 +538,11 @@ static int waits_with_notes(const Order *order) {
     const Thread *by = whose == &for_all ? order->by : (const Thread *)((const char *)whose - offsetof(Thread, telling));
     return notes_were_played && by && by->notes_wait;
 }
-// Who only looked, behind the hour's end, told of the next one.
 static void take_or_leave(Order *order, u64 cut, u64 end, Queue *now, Queue *next) {
     const Event *event = event_of(order);
     if (event->number > cut || (event->hook & BY_NO_WRITER && event->number > end) || waits_with_notes(order)) { add(next, order); return; }
     add(now, order);
 }
-// Goes by the next `most` events of a list.
 static void gather(Telling *from, u64 most, u64 cut, u64 end, Queue *now, Queue *next) {
     u64 taken = 0;
     for (Block *block = atomic_load_explicit(&from->oldest, memory_order_acquire); taken < most; taken++) {
@@ -576,7 +558,6 @@ static void gather(Telling *from, u64 most, u64 cut, u64 end, Queue *now, Queue 
     }
     atomic_store_explicit(&from->taken, atomic_load_explicit(&from->taken, memory_order_relaxed) + taken, memory_order_release);
 }
-// A block of the reserve leaves its list by itself when another one follows it. The last one goes here once all that it held is staged, or the next refusal would find it taken.
 static void give_reserve_back(void) {
     AcquireSRWLockExclusive(&told_lock);
     Block *block = for_all.newest;
@@ -587,7 +568,6 @@ static void give_reserve_back(void) {
     }
     ReleaseSRWLockExclusive(&told_lock);
 }
-// One cut through the notes and all lists, before the first of them is looked at. Who isn't held goes on telling meanwhile, by a note, in his own list or in the one for all, and what he tells later must not be numbered first.
 static u64 cut_at;
 void core_events_cut(void) { cut_at = core_clock(); }
 void core_events_number(void) {
@@ -648,7 +628,6 @@ u32 core_capture(u32 placement, Capture *out) {
     hour |= again;
     atomic_store(&core_world_waits, 0);
     hours.taken = hours.ended;
-    // A look with nothing to read has no matching core_frame_settle to release this snapshot.
     missing.captured = hour || loaded ? missing.count : 0;
     hours.reading = hour;
     events_handed = 0;

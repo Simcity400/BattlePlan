@@ -86,7 +86,6 @@ class Judge:
         self.is_whole = is_whole
         self.folder, self.program, self.env, self.good, self.lines = folder, program, env, True, []
         self.truth = Truth(folder / "truth.txt")
-        # By campaign: what our journals hold, by branch and hour.
         self.journal = {}
 
     def says(self, ok, what):
@@ -131,7 +130,6 @@ class Judge:
         """Between the first and the last hour of a load each hour is there, or the spool says that it is missing."""
         gaps = {(words[2], hour) for words in (line.split(" ") for line in spool.splitlines() if line.startswith("gap ")) for hour in range(int(words[3]), int(words[4]) + 1)}
         silent, branches, loads = [], {}, {branch: signal for (branch, _), (signal, _) in read.items()}
-        # An hour that is missing on one branch and there on another of the same load, and a branch that nothing was recorded on.
         there = {(signal, hour) for (_, hour), (signal, _) in read.items()}
         both, empty = sorted(gap for gap in gaps if (loads.get(gap[0]), gap[1]) in there), sorted({branch for branch, _ in gaps} - set(loads))
         self.says(not both and not empty, f"{name}, campaign {number + 1}: no hour is both missing and there, and no branch has only missing ones{f': {both[:3]}, branches {empty}' if both or empty else ''}")
@@ -386,7 +384,6 @@ def left_unread(run):
         judged.says(missing == wanted, f"the {len(lost)} lost hours stand in the campaign whose clock was read, and nowhere else: {missing}")
         print("\n".join(judged.lines), flush=True)
         good &= judged.good
-    # The game itself holds these against the status: they end by a trap, or are many recordings.
     for what in ("errand-again", "daily-again", "trap-inner"):
         own_folders(run)
         lines, code = run.play(run.WORK / "whole" / "collector.dll", run.WORK / "runs" / f"whole-{what}", f"whole-{what}", 300)
@@ -491,7 +488,6 @@ def broken(run):
         spoil(work)
         judged = Judge(work, run.WORK / "parity_z4.exe", run.apart())
         if spoil is one_campaign_missing:
-            # The disk and cut scenarios ask about just the finalized sessions.
             for name in SESSIONS[:2]:
                 judged.session(name)
             judged.recordings()

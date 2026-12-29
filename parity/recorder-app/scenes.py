@@ -18,7 +18,6 @@ for folder in (out, data / "local", data / "roaming", data / "cache", data / "us
     folder.mkdir(parents=True)
 log = open(out / "log.txt", "w", encoding="utf-8")
 win = lambda path: "Z:" + str(path).replace("/", "\\")
-# Each program has the Rust app's own command line beside it, which starts the recorder that lies there.
 home = room / f"programs-{kind}-{scene}"
 home.mkdir()
 for source in ([room / "ours"] if kind == "ours" else []) + [room / "reference"]:
@@ -50,7 +49,6 @@ def start(words="", name="recorder"):
 def ask(*lines):
     questions = data / "questions.txt"
     questions.write_text("\n".join(one if isinstance(one, str) else json.dumps(one) for one in lines), encoding="utf-8")
-    # Into a file: the first program of a Wine keeps a pipe open for as long as Wine's own programs live.
     answers = data / "answers.txt"
     with open(answers, "wb") as into:
         subprocess.run(bat("ask", room / "ask.exe", win(questions)), stdout=into, stdin=subprocess.DEVNULL, timeout=200, check=False)
@@ -65,7 +63,6 @@ def word(command, **args):
 
 
 def picture(name):
-    # The pipe answers before the panel is there. At sign-in it stays closed.
     until = time.monotonic() + (0 if name == "quiet" else 20)
     while time.monotonic() < until and not subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Recorder"], capture_output=True, check=False).stdout:
         time.sleep(0.2)
@@ -184,7 +181,6 @@ def recovered():
     saves = data / "local" / "BattlePlan" / "captures"
     session = saves / "sessions" / "session-1"
     shutil.copytree(room / "session" / "session-1", session)
-    # What was sent here may not be written.
     for path in session.rglob("*"):
         path.chmod(0o755)
     held = json.loads((session / "bin" / "collector.json").read_text(encoding="utf-8"))
@@ -225,7 +221,6 @@ def rest():
     time.sleep(10)
     for _ in range(2):
         for one in pathlib.Path("/proc").iterdir():
-            # Of this Wine: another scene runs on the same machine.
             if one.name.isdigit() and is_ours(one):
                 parts = (one / "stat").read_text().rsplit(")", 1)[1].split()
                 held = {line.split(":")[0]: line.split()[1] for line in (one / "status").read_text().splitlines() if line.startswith(("VmRSS", "RssAnon", "Threads"))}
@@ -239,7 +234,6 @@ def commands():
     """`battleplan-cli record ..` of the Rust app, which finds the recorder beside itself, asks it, and starts it."""
     program = start("--startup")
     ask(word("status"))
-    # The last one names another folder than the recorder's: refused by ours, passed over by the Rust one.
     for words in (["status"], ["settings"], ["settings", "--set", "autoSave=off"], ["settings", "--set", "autoSave=often"], ["settings", "--set", f"saveFolder={win(data / 'saves')}"], ["settings", "--set", "saveFolder=here"],
                   ["settings", "--set", "nothing=on"], ["settings", "--set", f"gameUserFolder={win(data / 'user')}"], ["settings", "--campaign", "a65471ca-a1de-4239-976c-b1ea62fd4460=off,new-file"], ["settings", "--campaign", "x=on"], ["stop"],
                   ["stop", "--discard"], ["stop", "--waiting", "none"], ["start", "--timeout", "1"], ["status", "--pretty"], ["status"], ["stop", "--discard", "--data", win(data / "user")]):

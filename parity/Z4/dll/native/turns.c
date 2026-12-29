@@ -2,10 +2,8 @@
 #include "beside.h"
 #include <stdlib.h>
 
-// From SIDES on: our work beside the game, in each of the ways of beside.c.
 enum { READS, NOTHING, LINES, BESIDE, DEAF, AUDIT, STAMP, BARE, SIDES, KINDS = SIDES + SIDE_WAYS };
 enum { MOST_PLAYED = 32, SIDE_MS = 10 };
-// What is played in turn, as numbers, a kind as often as it stands there: BATTLEPLAN_TURNS. How much work stands beside the game, in milliseconds of a processor that nobody else uses: BATTLEPLAN_TURN_MS.
 static u32 played[MOST_PLAYED] = {NOTHING, NOTHING, SIDES + SIDE_NORMAL, SIDES + SIDE_IDLE}, plays = 4, side_ms = SIDE_MS;
 static void read_wishes(void) {
     char text[256];
@@ -34,7 +32,6 @@ static _Atomic(u32) kind_now, notes;
 _Atomic(u32) core_deaf;
 static _Atomic(u64) *noted, behind_now;
 static _Atomic(u32) game_on = CORE_NOBODY;
-// The hour behind which the last turn stood, and whether that has begun whatever it does. An hour that ended too soon for its turn counts for none.
 static _Atomic(i64) turn_behind = NO_HOUR;
 static _Atomic(u32) has_begun;
 static _Atomic(u64) usual_hour, moved_at;
@@ -42,7 +39,6 @@ static u64 *lines, line_count, begun_tsc, begun_ticks, hours_read;
 static u32 order[MOST_PLAYED], left;
 static volatile u64 sink;
 
-// 0: today's way through a hook. 1: straight on. Else where in its own block a thread keeps the cursor of its ring (stamps.S, and the front of a tap's bridge).
 __declspec(align(64)) _Atomic(u32) core_stamp;
 static u32 cursor_at;
 static DWORD slot = TLS_OUT_OF_INDEXES;
@@ -57,7 +53,6 @@ void core_stamp_ring(void) {
     if (cursor_at && !TlsGetValue(slot)) TlsSetValue(slot, VirtualAlloc(NULL, RING + BEHIND, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
 }
 #ifdef REHEARSAL
-// For the made-up game: this kind of turn from now on, and where the cursor of the thread that asks stands.
 __declspec(dllexport) u64 core_turn_to(u32 kind) {
     atomic_store(&core_deaf, kind == DEAF || kind == STAMP || kind == BARE);
     atomic_store(&core_stamp, kind == STAMP ? cursor_at : kind == BARE);
@@ -65,7 +60,6 @@ __declspec(dllexport) u64 core_turn_to(u32 kind) {
 }
 #endif
 #ifdef REHEARSAL
-// For the made-up game: of the hours of one kind, how many there were (0), how much of their work was done in the mean (1, in thousandths), and in how many of them something was used (2).
 __declspec(dllexport) u64 core_turn_sum(u32 kind, u32 what) {
     enum { DONE_AT = 24, USED_AT = 34, THOUSAND = 1024 };
     u64 hours = 0, done = 0, used = 0;
@@ -154,7 +148,6 @@ void core_turn_beside(u32 kind) {
 void core_turns_end(void) { side_close(); }
 void core_turn_batch(void) { side_batch(); }
 void core_turn_update(void) { side_update(); }
-// In one number: whether it was played, how long it took, how much of it was done, and what it has used.
 static u64 in_one(const Side *side) {
     enum { WHY = 2, OVER = 22, DONE = 10, USED = 22, PER_MICROSECOND = 1000000, SHIFT = 10 };
     LARGE_INTEGER second;
@@ -191,7 +184,6 @@ void core_turn_hour_ends(i64 hour) {
 u64 core_turns(u64 *out, size_t most) {
     LARGE_INTEGER second;
     QueryPerformanceFrequency(&second);
-    // The list is long and the status is written every second: it is told when the game stands still.
     if (ticks() - atomic_load(&moved_at) < (u64)second.QuadPart) return 0;
     AcquireSRWLockExclusive(&lock);
     u64 head[] = {(u64)second.QuadPart, __rdtsc() - begun_tsc, ticks() - begun_ticks, line_count};

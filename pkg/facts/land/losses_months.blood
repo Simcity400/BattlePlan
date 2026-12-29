@@ -327,16 +327,15 @@ priv fn Added.keep(mut added: Added, found: EquipmentLosses, next: u64, hour: i3
 priv fn Added.each(added: Added, before: LossTotals, which: facts.kit.Which, f: |Shown, [Amount]| -> ()) {
     let own: Vec<Shown> = added.shown.clone()
     own.sort_by_key { shown => shown.key }
+    let before_only: Vec<Shown> = []
     if which is .Of(slots) {
-        let before_only: Vec<Shown> = []
         for slot in slots {
             let at = before.shown.view_of().partition_point({ held => held.key < month_key(slot, std.i32.MIN) })
             while at < before.shown.len() && slot_in(before.shown[at].key) == slot { before_only.push(before.shown[at]); at += 1 }
         }
-        merge_each(before_only.view_of(), before.amounts.view_of(), own.view_of(), added.amounts.view_of(), f)
-    } else {
-        merge_each(before.shown.view_of(), before.amounts.view_of(), own.view_of(), added.amounts.view_of(), f)
     }
+    let previous = if which is .Of(_) { before_only.view_of() } else { before.shown.view_of() }
+    merge_each(previous, before.amounts.view_of(), own.view_of(), added.amounts.view_of(), f)
 }
 priv fn merge_each(before_shown: [Shown], before_amounts: [Amount], own: [Shown], added_amounts: [Amount], f: |Shown, [Amount]| -> ()) {
     let (old, new) = (0u64, 0u64)

@@ -6,7 +6,7 @@ priv layer CaughtBuild(works: view std.sync.Channel<Work>): Errands needs { std.
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { task.close() }
-    fn lay(move task: LayTask) { task.close() }
+    fn lay(move task: LayTask, move text: glyph.Text) { task.close(); text.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(_window: Option<wgpu.Window>) {}

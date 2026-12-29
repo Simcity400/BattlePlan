@@ -18,7 +18,6 @@ from edges import ANVIL, BOILERS, CHARGE, EEL, LONG, PERCH, PICKET, QUICK, ROVER
 ROOT = Path(__file__).resolve().parents[2]
 RULES_BLOOD = ROOT / "pkg/simulator/battle/rules.blood"
 
-# List lengths matching the made-up game's defines (common/defines).
 LIST_LENS = {
     "GUN_HIT_PROFILES": 3,
     "BASE_GUN_COOLDOWNS": 3,
@@ -37,7 +36,6 @@ LIST_LENS = {
     "ORG_COST_WHILE_MOVING_IN_MISSION_ZONE": 5,
 }
 
-# Settings that are only read during hunting or mine/spotting phases.
 HUNT_KEYS = {
     "BASE_SPOTTING", "BASE_SPOTTING_FROM_RADAR", "BASE_SPOTTING_FROM_NAVY", "BASE_SPOTTING_FROM_AIR",
     "BASE_SPOTTING_FROM_DECRYPTION", "NAVY_SPOTTER_DETECTION_FACTOR", "AIR_SPOTTER_DETECTION_FACTOR",
@@ -197,8 +195,6 @@ def setting_edit(section, key, values):
 def values_for(section, key, kind, length, rng):
     """Returns 5 (label, values_list) entries: lowest, highest, zero, negative, random."""
     if kind == "Whole":
-        # Whole settings are encoded as value * SCALE in Setup.edits, divided by SCALE in setting_for, checked against i32.
-        # Avoid spinning 10^9 loop iterations in COMMANDER_LEVEL_UP_STAT_COUNT or AIR_SPOTTER_NORMALIZED_AIRWING_SIZE.
         if key == "COMMANDER_LEVEL_UP_STAT_COUNT":
             lo, hi, neg, rnd = -100 * SCALE, 20 * SCALE, -2 * SCALE, rng.choice([-1, 0, 1, 5, 10]) * SCALE
         else:
@@ -237,10 +233,7 @@ def values_for(section, key, kind, length, rng):
             ("negative", [-50_000 * (i + 1) for i in range(length)]),
             ("random", [rng.choice([-500_000, -10_000, 0, 15_000, 100_000, 500_000, 5_000_000]) for _ in range(length)]),
         ]
-    # Fixed
     if key == "MIN_GUN_COOLDOWN":
-        # Below/equal 0 is refused by Rules.read_with; keep lowest valid positive fast (5_000 = 20 shots/hr max)
-        # and also test negative & zero to verify identical refusal parity with Rust.
         return [
             ("lowest", [5_000]),
             ("highest", [5_000_000_000]),
@@ -340,7 +333,6 @@ def generate():
     settings = discover_settings()
     cases = list(review_cases())
 
-    # 1. Every setting alone across lowest, highest, zero, negative, random.
     all_variants = []
     for idx, (section, key, kind, length) in enumerate(settings):
         hunting = key in HUNT_KEYS
@@ -351,7 +343,6 @@ def generate():
             b["edits"].append(setting_edit(section, key, vals))
             cases.append((f"s-{idx:03d}-{key}-{label}", [0], b))
 
-    # 2. Every setting two at a time (each setting paired with 2 others at extreme values).
     n = len(all_variants)
     order = list(range(n))
     for round_i in range(2):
@@ -361,7 +352,6 @@ def generate():
             b_var = all_variants[order[(i + 1) % n]]
             la, va = rng.choice(a[5])
             lb, vb = rng.choice(b_var[5])
-            # Avoid MIN_GUN_COOLDOWN <= 0 or NAVY_MAX_XP <= 0 refusing a pair before combat runs.
             if a[1] in ("MIN_GUN_COOLDOWN", "NAVY_MAX_XP") and la in ("zero", "negative"):
                 la, va = a[5][0]
             if b_var[1] in ("MIN_GUN_COOLDOWN", "NAVY_MAX_XP") and lb in ("zero", "negative"):
@@ -372,7 +362,6 @@ def generate():
             setup["edits"].append(setting_edit(b_var[0], b_var[1], vb))
             cases.append((f"p{round_i}-{i // 2:03d}-{a[1]}_{la}-{b_var[1]}_{lb}", [round_i], setup))
 
-    # 3. Share-code Factor and Stat edits (lowest, highest, zero, negative, random, alone and paired).
     factors = [
         "naval_attrition", "naval_morale_factor", "experience_gain_navy_unit", "experience_gain_navy_unit_factor",
         "naval_damage_factor", "naval_defense_factor", "naval_hit_chance", "naval_torpedo_cooldown_factor",

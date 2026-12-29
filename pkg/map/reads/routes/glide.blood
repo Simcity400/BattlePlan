@@ -63,7 +63,7 @@ pub struct GlideFrame {
     pub starts: bool
 }
 
-/// CUnitsStackMapIcon (1419a00c0) and CMapIcon (1416e43f0). The application's reference frame is 1/60 s.
+/// Matches the game's stack and map icon updates. The application's reference frame is 1/60 s.
 @derive(Copy, Eq)
 pub struct IconGlide { share: f32, snap_distance: f32 }
 pub fn IconGlide.of(distance_squared: f32, seconds: f32, snap_distance: f32) -> IconGlide {
@@ -513,7 +513,7 @@ pub fn Glides.drawn(mut glides: Glides, unit: map.base.Unit, in_view: bool) -> O
 }
 
 /// The game adds a step along the new direction to the old one, then adds the direction itself
-/// unless the two have cancelled (0x1416e8f60). A heading of zero starts straight along the way.
+/// unless the two have cancelled. A heading of zero starts straight along the way.
 fn turned(previous: f32, dx: f32, dz: f32, elapsed: f32, speed: f32) -> f32 needs { sys.maths.C } {
     let length = (dx * dx + dz * dz).sqrt()
     let (x, z) = (dx / length, dz / length)

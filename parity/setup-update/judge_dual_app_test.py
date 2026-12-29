@@ -89,7 +89,6 @@ class JudgeDualAppTest(unittest.TestCase):
     def test_rejects_reordered_json_keys(self):
         with tempfile.TemporaryDirectory(prefix="bp-dual-order-") as tmp:
             config, docs, files = self._seed(Path(tmp))
-            # Swap key order: "document" before "version" (Rust Stored<T> rejects this).
             (config / "settings.json").write_text('{"theme": "atlas", "version": 1}', encoding="utf-8")
             with self.assertRaises(AssertionError) as ctx:
                 jda.verify_preserved(docs, files, config, "reordered")
@@ -98,7 +97,6 @@ class JudgeDualAppTest(unittest.TestCase):
     def test_rejects_int_to_bool_coercion(self):
         with tempfile.TemporaryDirectory(prefix="bp-dual-bool-") as tmp:
             config, docs, files = self._seed(Path(tmp))
-            # Turn integer 1 into boolean true (Python's 1 == True must NOT fool the judge).
             (config / "settings.json").write_text('{"version": true, "theme": "atlas"}', encoding="utf-8")
             with self.assertRaises(AssertionError) as ctx:
                 jda.verify_preserved(docs, files, config, "bool-int")
@@ -114,7 +112,6 @@ class JudgeDualAppTest(unittest.TestCase):
             expected_docs, expected_files = jda.snapshot_expected(config)
             chosen_rec = [k for k in expected_files if "user-recordings" in k]
             self.assertTrue(chosen_rec, f"Expected recording from user-chosen folders.json folder in {expected_files}")
-            # Planted loss in the user-chosen recording folder MUST fail!
             folders_doc = json.loads((config / "folders.json").read_text(encoding="utf-8"))
             chosen_file = Path(folders_doc["recordings"]) / "chosen.battleplan"
             self.assertTrue(chosen_file.is_file())
@@ -207,7 +204,6 @@ class JudgeDualAppTest(unittest.TestCase):
                 self.assertNotIn(str(orig_earlier), key)
             self.assertTrue(any(k.endswith("main.battleplan") for k in expected_files))
             self.assertTrue(any(k.endswith("old.battleplan") for k in expected_files))
-            # Original folders remain completely untouched if the copy is modified.
             (Path(copied_folders["recordings"]) / "main.battleplan").unlink()
             self.assertEqual((orig_rec / "main.battleplan").read_bytes(), b"ORIG-MAIN")
             with self.assertRaises(AssertionError):

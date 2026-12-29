@@ -336,10 +336,10 @@ class OwnedJob:
         limits.basic.priority = priority
         limits.basic.affinity = affinity or 0
         if job_memory:
-            limits.basic.flags |= 0x200  # JOB_OBJECT_LIMIT_JOB_MEMORY
+            limits.basic.flags |= 0x200
             limits.job_memory = job_memory
         if processes:
-            limits.basic.flags |= 0x8  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+            limits.basic.flags |= 0x8
             limits.basic.active_limit = processes
         checked(self.k.SetInformationJobObject(self.handle, 9, c.byref(limits), c.sizeof(limits)))
 

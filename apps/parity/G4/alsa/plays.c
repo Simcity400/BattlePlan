@@ -1,6 +1,3 @@
-/* Plays through native/sound_os.c as the player does: never more than 60 ms ahead, a sound of 0.5 s, a pause, and one of 20 ms. Says how it went. With a file, loud, and what was put in goes there;
- * without one so faintly that nobody hears it, for a real device:
- *     clang -std=c17 plays.c ../../../../pkg/window/native/sound_os.c -lole32 -o plays.exe */
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -31,7 +28,6 @@ static void rest(void) { struct timespec t = {0, 2000000}; nanosleep(&t, NULL); 
 static uint32_t rate, channels, is_s16;
 static float loudness = 2.4f;
 static uint32_t noise = 0x12345678;
-/* Seconds until it was played, or -1. */
 static double play(uint64_t at, uint64_t frames, FILE *put, char *why) {
     double since = now();
     while (frames > 0 || window_sound_waiting(at) > 0) {

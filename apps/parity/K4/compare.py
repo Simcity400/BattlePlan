@@ -88,12 +88,6 @@ NESTED = "a strike within a strike, which the game doesn't have: the app gives t
 WITHIN = {"loss": {"cb99b9", "cb9a09"}, "bombing": {"1163cd0"}}
 
 
-# Refusals emitted strictly after reading the building health fields in
-# `BuildingDamageSites.snapshot` (`building_damage_sites.blood:60-66`),
-# `applied_damage` (:217-225), `attribution` (:125-190), and
-# `bombing.blood:after_damage` (:61-66). Pre-snapshot errors (game state, clock,
-# building vtable/type/status/template, unhooked, census) happen before health
-# on both sides and are never excused here.
 POST_HEALTH_BOMBING_REFUSALS = frozenset({
     "bombing refused building damage health form unsupported",
     "bombing refused building damage health overflow",

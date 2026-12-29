@@ -14,7 +14,7 @@ pub service Errands {
     /// The pictures of a page that plays (played.blood).
     fn play(move task: PlayTask)
     /// A widget to be laid out (laying_beside.blood).
-    fn lay(move task: LayTask)
+    fn lay(move task: LayTask, move text: glyph.Text)
     fn throw_away(move old: Old)
     /// Without a window it counts for nothing.
     fn ask(move ask: window.Ask)
@@ -41,7 +41,7 @@ pub layer Hidden(beside: view Beside, installed: view std.sync.Channel<Installed
     fn film(move job: FilmJob) { beside.film(move job) }
     fn read(move part: ControlsRead) { beside.read(move part) }
     fn play(move task: PlayTask) { beside.play(move task) }
-    fn lay(move task: LayTask) { beside.lay(move task) }
+    fn lay(move task: LayTask, move text: glyph.Text) { beside.lay(move task, move text) }
     fn throw_away(move old: Old) { beside.throw_away(move old) }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(window: Option<wgpu.Window>) { let _ = cards.send(.Open(window)) }
@@ -58,7 +58,7 @@ pub layer InWindow(beside: view Beside, installed: view std.sync.Channel<Install
     fn film(move job: FilmJob) { beside.film(move job) }
     fn read(move part: ControlsRead) { beside.read(move part) }
     fn play(move task: PlayTask) { beside.play(move task) }
-    fn lay(move task: LayTask) { beside.lay(move task) }
+    fn lay(move task: LayTask, move text: glyph.Text) { beside.lay(move task, move text) }
     fn throw_away(move old: Old) { beside.throw_away(move old) }
     fn ask(move ask: window.Ask) {
         if ask is .Lay { shows, .. } && shows { app.base.reached("first picture painted") }

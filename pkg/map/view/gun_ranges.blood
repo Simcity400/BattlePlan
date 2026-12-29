@@ -7,7 +7,7 @@ priv const GUN_SENDER: map.hour.NumberColumn = map.hour.number(.RailwayGunCounte
 priv const GUN_OWNER: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "roster_owner")
 const GUN_READS: [map.hour.NumberColumn; 5] = [GUN_RANGE, GUN_PROVINCE, GUN_TRANSFER, GUN_SENDER, GUN_OWNER]
 
-/// CRailwayGun::GetRange (140f00970). The stat is a fixed-point index, and the order
+/// Railway gun range lookup. The stat is a fixed-point index, and the order
 /// of the ranges is the one in the mod stack. The greatest index needn't reach farthest.
 fn gun_radius(index: i64, ranges: [i64]) -> i64 fails { map.hour.Withheld } {
     let at = game.number.div_euclid(index, 100_000).to_i32()
@@ -18,9 +18,9 @@ fn gun_radius(index: i64, ranges: [i64]) -> i64 fails { map.hour.Withheld } {
 @derive(Copy, Eq)
 struct GunRing { center: [i64; 2], radius: i64 }
 
-/// 141710f00 visits the hovered stack before the selection, drops guns on ships or at sea,
-/// then collapses identical circles. The stripe lookup in 140eff8f0 takes the first longest
-/// range in the hovered stack alone, before 140e8c840 asks whose gun it is.
+/// The game visits the hovered stack before the selection, drops guns on ships or at sea,
+/// then collapses identical circles. The stripe lookup takes the first longest
+/// range in the hovered stack alone, before checking whose gun it is.
 fn HourShown.gun_ranges(mut own: HourShown, given: HourGiven, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
     let marked = given.marked
     if marked.pointed_guns.is_empty() && !marked.units.any({ unit => unit is .RailwayGun(_) }) { return }

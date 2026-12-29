@@ -663,13 +663,13 @@ priv const NO_RECORDS: str = "The recording was opened for questions alone, so n
 priv fn watch_mods(
     given: LaneGiven, folder: (str, bool), over: Mutex<sys.threads.Stop>, starting: std.sync.Atomic<u64>, pending: std.sync.Atomic<bool>, orders: std.sync.Channel<KeeperWork>, reported: Mutex<Set<str>>
 ) needs { Outside, window.changes.Callbacks } {
-    watch_layer(folder, over, starting, pending, orders) { =>
-        if (try given.files.mount()) is .Ok(mount) {
-            for check in move mount.check_mods(folder, given.stops.files) {
-                reported.with { mut ids => let _ = ids.insert(check.id.clone()) }
-                given.ask.say_of_files(.ModChecked(check), given.inbox)
-            }
-        }
+    watch_layer(folder, over, starting, pending, orders) { => report_mods(given, folder, reported) }
+}
+priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<Set<str>>) needs { Outside, window.changes.Callbacks } {
+    let .Ok(mount) = try given.files.mount() else { return }
+    for check in move mount.check_mods(folder, given.stops.files) {
+        reported.with { mut ids => let _ = ids.insert(check.id.clone()) }
+        given.ask.say_of_files(.ModChecked(check), given.inbox)
     }
 }
 
@@ -1004,6 +1004,7 @@ pub linear struct Held {
     /// While it plays (played.blood): what the task beside the frames has of it, one or none and none while that is away; the job with which its weight is `away`; the job that opens the second hand on its file; and
     /// whether the maker's list was asked for meanwhile.
     travellers: Vec<Traveller>
+    traveller_telling: Vec<campaign.content.Telling>
     away: Option<u64> = .None
     /// A turn has wanted it meanwhile, and another one has to come once it is back.
     is_awaited: bool = false
@@ -1060,7 +1061,7 @@ fn Held.of(role: settings.campaigns.Role, token: settings.machine.Token, move ow
     let was_live = own.is_live()
     Held {
         was_live, files_era: era,
-        role, campaign: move own, own: Vec.new_linear(), names: [], groups: [], telling: Vec.new_linear(), travellers: Vec.new_linear(), reached: move reached, listed: [], era, edition: 0, token, line: .None, names_of: .None, named_line: .None, listed_of: .None, groups_of: .None, asked_groups: .None
+        role, campaign: move own, own: Vec.new_linear(), names: [], groups: [], telling: Vec.new_linear(), travellers: Vec.new_linear(), traveller_telling: Vec.new_linear(), reached: move reached, listed: [], era, edition: 0, token, line: .None, names_of: .None, named_line: .None, listed_of: .None, groups_of: .None, asked_groups: .None
         known_groups: [], presets_of: .None, naming: 0, is_named_in_part: false, is_made_in_part: false, has_other_files: false, shows_hidden: false, unheld: game.values.unheld.Unheld.new(), follow: .Player, told: campaign.open.ToldByContent {}, no_content: .None, wants_at: .None, is_settled: false, is_looked_at: false, looked_at: -1000.0, is_superseded: false,
     }
 }
@@ -1130,7 +1131,8 @@ priv fn make_alone(held: Held, mut missing: campaign.open.Missing, at: Option<u6
 }
 /// Closes its files and lets its two tasks end. Beside the frames where it was open in the app (`Beside.throw_away`).
 pub fn Held.close(move held: Held) needs { std.sys.Fs } {
-    let Held { campaign: own_campaign, own, telling, reached, travellers, .. } = move held
+    let Held { campaign: own_campaign, own, telling, reached, travellers, traveller_telling, .. } = move held
+    for one in move traveller_telling { one.close() }
     for one in move travellers { one.close() }
     for one in move reached { one.stop() }
     for one in move telling { one.close() }

@@ -2,7 +2,6 @@
 #include "beside.h"
 #include <stdlib.h>
 
-// The recorder records every hour as it ships. What goes by turns, from one hour's end to the next, is only how our threads stand beside the game (turns.py says what each kind is).
 enum { AS_BEFORE = 1, FIRST_WAY = 8 + SIDE_WAYS };
 enum { FREE = FIRST_WAY, LOW, LOW_OFF, ALONE, MORE, MORE_LOW, CACHES, KINDS };
 enum { WARM = 48, MOST_PLAYED = 32, MORE_MS = 10, OURS_MB = 32, LINE = 64 };
@@ -64,7 +63,6 @@ static DWORD WINAPI works_more(void *unused) {
         SetThreadPriority(GetCurrentThread(), kind == MORE_LOW ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_NORMAL);
         u64 since = ran(GetCurrentThread());
         if (kind == CACHES) for (size_t i = 0; ours && i < WORDS; i += LINE / sizeof *ours) sum += ours[i];
-        // Dropped when the next hour's turn is another one, so that no turn burdens the one behind it.
         else for (u64 i = 0; ran(GetCurrentThread()) - since < per_ms * more_ms && way() == kind;) for (u32 k = 0; k < 4096; k++, i++) sum += i * sum + 1;
         sink = sum;
         atomic_fetch_add(&more_ran, ran(GetCurrentThread()) - since);
@@ -72,7 +70,6 @@ static DWORD WINAPI works_more(void *unused) {
     if (ours) VirtualFree(ours, 0, MEM_RELEASE);
     return 0;
 }
-// The gate has just opened, on the reader's thread.
 void core_way_opened(void) {
     u32 kind = way();
     if (extra && (kind == MORE || kind == MORE_LOW || kind == CACHES)) { atomic_store(&work, kind); WakeByAddressSingle(&work); }
@@ -114,7 +111,6 @@ void core_turn_hour_ends(i64 hour) {
 u64 core_turns(u64 *out, size_t most) {
     LARGE_INTEGER second;
     QueryPerformanceFrequency(&second);
-    // The list is long and the status is written every second: it is told when the game stands still.
     if (ticks() - atomic_load(&moved_at) < (u64)second.QuadPart) return 0;
     AcquireSRWLockExclusive(&lock);
     u64 head[] = {(u64)second.QuadPart, __rdtsc() - begun_tsc, ticks() - begun_ticks, 0};

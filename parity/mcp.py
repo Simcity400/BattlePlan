@@ -43,7 +43,6 @@ def send(server, *messages):
 
 
 def default_tools(run):
-    # No group selection, a notification between calls and a last line without a newline.
     data = packet(request(1, "tools/list"), {"method": "notifications/initialized"},
                   call(2, "dev_features", {}), call(3, "session_list", {}))
     result = subprocess.run([*run.cli, "mcp"], cwd=run.root, env=run.env, input=data.rstrip(),
@@ -74,7 +73,6 @@ def exercise_tools(run, args):
         name = tool["name"]
         schema = tool["inputSchema"]
         assert "noSettle" not in schema["properties"]
-        # Check argument rejection before dispatch, including commands with side effects.
         reply = run.call("unknown " + name, name, {"unknown": True})
         assert reply["result"]["isError"] and envelope(reply)["error"]["code"] == "args.unknown"
         if schema.get("required"):
@@ -86,8 +84,6 @@ def exercise_tools(run, args):
 
 
 def interleaved(run, args):
-    # A cancelled numeric id must not cancel the concurrent string id. A second process
-    # uses the same id in its own group with the same profile.
     peer = SimpleNamespace(root=run.root / "peer", cli=run.cli, env=run.env, data_args=run.data_args, remaining=run.remaining,
                            deadline=run.deadline, keep=lambda key, *args: run.keep("second " + key, *args))
     peer.root.mkdir()
@@ -112,7 +108,6 @@ def interleaved(run, args):
                     assert reply["method"] == "notifications/progress" and expected[0] not in answers
                     progress.append(reply)
             assert envelope(answers[expected[0]])["ok"]
-            # Both readers report an hour when starting it, including hour zero.
             assert [p["params"]["progress"] for p in progress] == [0], progress
             assert progress[0]["params"]["total"] == 1
             assert progress[0]["params"]["progressToken"] == ("reading" if server is run.server else 0)
@@ -160,8 +155,6 @@ def session(run, fixture):
     saved = folder / "out" / "shot-0001.png"
     assert png == saved.read_bytes() and len(png) == shot["result"]["bytes"]
     assert png.startswith(b"\x89PNG\r\n\x1a\n") and list(struct.unpack(">II", png[16:24])) == shot["result"]["size"]
-    # Compare what the transport owes. Start time, program build and rendered pixels
-    # belong to each app. The raw replies and both PNGs stay in answers.jsonl.
     details = run.replies["mcp start"]["result"]["content"][0]["text"]["result"]
     assert details["started"] and details["build"]
     del details["started"], details["build"]
@@ -172,8 +165,6 @@ def session(run, fixture):
 
 
 def check_build(value, version):
-    # Compare the complete server identity on every frame. The two executables have
-    # distinct release numbers, each of which must match its own discover response.
     if isinstance(value, list):
         for item in value:
             check_build(item, version)

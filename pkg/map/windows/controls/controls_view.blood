@@ -417,7 +417,7 @@ fn OpenList.press(mut open: OpenList, slots: [map.modes.MapMode], changeable: [u
     match control {
         .Slot(slot) => {
             if is_secondary {
-                // Once more on the same slot closes the list (the game's 0x1416147b0).
+                // Once more on the same slot closes the list, as in the game.
                 if may_change(changeable, slot) { open = if open == .Assign(slot) { .Closed } else { .Assign(slot) } }
                 return .Nothing
             }

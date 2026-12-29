@@ -1,5 +1,3 @@
-# Link inputs only. The loader uses the player's libc.so.6 and libm.so.6.
-# A newer libm binds even ordinary hypot and fmod to GLIBC_2.35 and GLIBC_2.38.
 version = "2.34"
 address = "https://old-releases.ubuntu.com/ubuntu/pool/main/g/glibc/libc6_2.34-0ubuntu3_amd64.deb"
 sha256 = "27e68efbb5d27b777a466bfa60f5adbe403131a55ddf74fc7244bcee1755b1b5"

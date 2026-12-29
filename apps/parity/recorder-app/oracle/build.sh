@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# build.sh CHECKOUT OUT: the Rust recorder of 19f46a0997 with `dev panel` (pictures.rs) and `dev content GAME USER CACHE ROUNDS` (content.rs) and nothing else changed, built on Boat into OUT.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); checkout=$(cd "$1" && pwd); out=$(mkdir -p "$2" && cd "$2" && pwd)
 cd "$checkout"

@@ -115,7 +115,6 @@ def difference(folder, slip):
     return first
 
 
-# A tie for the typical battle changes the report, never the outcome of an individual battle.
 TIES = ("sim-aboard-deck-1", "sim-ashore-led-31", "sim-hours-screened-61", "sim-sea-sea-91")
 
 
@@ -146,7 +145,6 @@ def wrong(program, out, *names):
         ("vanilla", range(1, 2), f"--setups {navy}/sim-joined/more.vanilla.jsonl --seeds 0..6"),
         ("plain", range(2, 6), f"--setups {navy}/sim-joined/more.plain.jsonl --seeds 0..12"),
         ("plain", range(6, 10), f"--setups {navy}/setups/made.plain.jsonl --part 0/8 --seeds 0..3"),
-        # Two lanes whose heaviest ships weigh the same, with the first ship in the later lane.
         ("plain", [3], f"--setups {navy}/setups/made.plain.jsonl --part 4/8 --seeds 0..3"),
     ]
     if names:

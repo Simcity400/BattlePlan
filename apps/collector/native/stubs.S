@@ -128,7 +128,6 @@ core_pass_\name:
     mov eax, dword ptr [rip + _tls_index]
     mov r11, qword ptr gs:[0x58]
     mov r11, [r11 + 8 * rax]
-    // GNU as reads @SECREL32 as part of the name in Intel syntax.
     .att_syntax prefix
     movq %r10, core_target@SECREL32(%r11)
     .intel_syntax noprefix

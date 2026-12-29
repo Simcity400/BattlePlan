@@ -213,14 +213,14 @@ test "whoever rang for a command that is being answered doesn't end the wait for
     provide { std.sys.SystemFs, std.sys.Clock.Live, wgpu.Calls, wgpu.Memory } {
         let inbox = Inbox.new()
         inbox.ring()
-        let from = std.sys.Clock.now()
+        let waiting = std.time.Timer.start()
         let first = inbox.wait_out(20 * MS, false)
         // The bell lies in the other list by now.
         let second = inbox.wait_out(20 * MS, false)
-        let slept_out = std.sys.Clock.now() - from
+        let slept_out = waiting.elapsed_ns()
         inbox.wake()
         let news = inbox.wait_out(20_000 * MS, false)
-        let took = std.sys.Clock.now() - from
+        let took = waiting.elapsed_ns()
         let bell = inbox.hear_bell()
         inbox.close()
         assert !first && !second && slept_out >= 40 * MS

@@ -11,7 +11,7 @@ import numpy
 import asks
 
 
-SCHEMA = json.loads((asks.ROOT / "pkg/agent/schema-v3.json").read_text(encoding="utf-8"))
+SCHEMA = json.loads((asks.ROOT / "pkg/agent/schema-v4.json").read_text(encoding="utf-8"))
 
 
 class TableTests(unittest.TestCase):

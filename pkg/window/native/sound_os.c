@@ -1,6 +1,3 @@
-/* The system's default sound output: WASAPI on Windows, ALSA on Linux, which is loaded when it is asked for. A device belongs to the
- * thread that began it, and that thread calls everything here; none of the calls waits for the device to play. The steps are apart
- * (begin, start, name), so that a thread that was left behind while the driver kept one of them goes no further. */
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -22,7 +19,6 @@
 #include <dlfcn.h>
 #endif
 
-/* `why` and `name` have room for 256 bytes and end with a zero. */
 enum { TEXT = 256 };
 
 static void say(char *to, const char *text) {
@@ -32,7 +28,6 @@ static void say(char *to, const char *text) {
     to[length] = '\0';
 }
 
-/* As Rust's `as i16` does it: cut towards zero, and held at the ends. */
 static void to_s16(const float *from, int16_t *to, uint64_t count) {
     for (uint64_t i = 0; i < count; i++) {
         float scaled = from[i] * 32768.0f;
@@ -46,15 +41,11 @@ static const CLSID ENUMERATOR = {0xBCDE0395u, 0xE52Fu, 0x467Cu, {0x8E, 0x3D, 0xC
 static const IID I_ENUMERATOR = {0xA95664D2u, 0x9614u, 0x4F35u, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
 static const IID I_CLIENT = {0x1CB9AD4Cu, 0xDBFAu, 0x4C32u, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
 static const IID I_RENDER = {0xF294ACFCu, 0x3146u, 0x4483u, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
-/* KSDATAFORMAT_SUBTYPE_IEEE_FLOAT and _PCM. */
 static const GUID FLOATS = {0x00000003u, 0x0000u, 0x0010u, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
 static const GUID WHOLE = {0x00000001u, 0x0000u, 0x0010u, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
-/* PKEY_Device_FriendlyName. */
 static const PROPERTYKEY FRIENDLY = {{0xA45C254Eu, 0xDF1Cu, 0x4EFDu, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 14};
 
-/* So many milliseconds lie between two looks at which device is the default one: the question goes to another process. */
 enum { LOOKS = 250 };
-/* The room in front of the device, in units of 100 ns. */
 #define ROOM 2000000
 
 typedef struct {
@@ -140,7 +131,6 @@ void window_sound_name(uint64_t at, char *name) {
     IPropertyStore_Release(told);
 }
 
-/* How many of the frames there was room for, or -1. */
 int64_t window_sound_write(uint64_t at, const float *samples, uint64_t frames, char *why) {
     Out *o = (Out *)(uintptr_t)at;
     UINT32 waiting = 0;
@@ -170,7 +160,6 @@ uint64_t window_sound_waiting(uint64_t at) {
     return 0;
 }
 
-/* The device went away (1), or another one is the default now (2): Rust's library ends a stream of the default device then, too. */
 uint32_t window_sound_lost_kind(uint64_t at) {
     Out *o = (Out *)(uintptr_t)at;
     ULONGLONG now = GetTickCount64();
@@ -191,10 +180,8 @@ bool window_sound_lost(uint64_t at) { return window_sound_lost_kind(at) != 0; }
 
 #else
 
-/* What is used of alsa/asoundlib.h, whose numbers are part of its binary interface. */
 typedef struct snd_pcm snd_pcm_t;
 enum { PLAYBACK = 0, NONBLOCK = 1, INTERLEAVED = 3, S16_LE = 2, FLOAT_LE = 14, PREPARED = 2, AGAIN = -11 };
-/* The room in front of the device, in microseconds. */
 enum { ROOM = 100000 };
 
 static struct {
@@ -219,7 +206,6 @@ typedef struct {
 
 enum { RATE = 44100, CHANNELS = 2 };
 
-/* The library stays loaded: a driver of its own threads may still be in it. */
 static bool load(void) {
     void *library = dlopen("libasound.so.2", RTLD_NOW);
     if (!library) return false;
@@ -271,7 +257,6 @@ void window_sound_name(uint64_t at, char *name) {
     say(name, "Default Audio Device");
 }
 
-/* How many of the frames there was room for, or -1. */
 int64_t window_sound_write(uint64_t at, const float *samples, uint64_t frames, char *why) {
     Out *o = (Out *)(uintptr_t)at;
     int16_t whole[2048];
@@ -282,10 +267,8 @@ int64_t window_sound_write(uint64_t at, const float *samples, uint64_t frames, c
         from = whole;
     }
     long wrote = alsa.writei(o->pcm, from, frames);
-    /* It ran empty, or the computer slept: it is made ready and written to once more. */
     if (wrote < 0 && wrote != AGAIN && alsa.recover(o->pcm, (int)wrote, 1) >= 0) wrote = alsa.writei(o->pcm, from, frames);
     if (wrote == AGAIN) return 0;
-    /* By itself it begins only when its room is full, and so much is never put in. */
     if (wrote >= 0 && alsa.state(o->pcm) == PREPARED) {
         int code = alsa.start(o->pcm);
         if (code < 0) wrote = code;

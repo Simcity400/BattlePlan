@@ -168,7 +168,7 @@ def called(words, named=False):
 
 @cache
 def known_commands():
-    return json.loads((ROOT / "pkg" / "agent" / "schema-v3.json").read_text(encoding="utf-8"))
+    return json.loads((ROOT / "pkg" / "agent" / "schema-v4.json").read_text(encoding="utf-8"))
 
 
 def shader_place(app):

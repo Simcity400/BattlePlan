@@ -551,7 +551,7 @@ fn Collector.settle(mut collector: Collector) {
     let (room, latest) = (std.mem.replace(mut collector.room, SettlingRoom.new()), std.mem.replace(mut collector.latest, []))
     if room.steps.len() < count { room.steps = Vec.filled(count, collector.steps[from]) }
     let copy = room.steps.slice_mut(0, count)
-    let _all = copy.copy_from(collector.steps.view_of()[from..])
+    sys.bytes.copy_items(mut copy, collector.steps.view_of()[from..])
     let heard = room.steps.view_of()[..count]
     let (first, last) = (std.i32.MAX, std.i32.MIN)
     for step in heard {

@@ -30,14 +30,14 @@ test "the folders of a tool are turned, and one that is missing is refused" {
 test "an answer is the last line that is one, with its paths as Linux writes them" {
     let state = "{\"recorder\":\"running\",\"recording\":{\"session\":\"\\\\\\\\?\\\\Z:\\\\s\\\\1\"},\"settings\":{\"gameUserFolder\":\"C:\\\\u\",\"saveFolder\":\"Z:\\\\r\"},\"waiting\":[{\"folder\":\"Z:\\\\r\",\"session\":\"Z:\\\\s\\\\2\"},{\"folder\":null}]}"
     let turned = "{\"recorder\":\"running\",\"recording\":{\"session\":\"/s/1\"},\"settings\":{\"gameUserFolder\":\"C:\\\\u\",\"saveFolder\":\"/r\"},\"waiting\":[{\"folder\":\"/r\",\"session\":\"/s/2\"},{\"folder\":null}]}"
-    let printed = "{\"command\":\"record stop\",\"ok\":true,\"schemaVersion\":3}\nnoise\n{\"command\":\"record status\",\"ok\":true,\"result\":$state,\"schemaVersion\":3}\r\n{\"command\":\"record status\",\"ok\":true}\n{\"command\":\"record status\",\"ok\":1,\"schemaVersion\":3}\n"
+    let printed = "{\"command\":\"record stop\",\"ok\":true,\"schemaVersion\":4}\nnoise\n{\"command\":\"record status\",\"ok\":true,\"result\":$state,\"schemaVersion\":4}\r\n{\"command\":\"record status\",\"ok\":true}\n{\"command\":\"record status\",\"ok\":1,\"schemaVersion\":4}\n"
     let .Some(answer) = last_answer(std.bytes.of_str(printed), "record status") else { assert false; return }
-    assert sys.json.text(answer) == "{\"command\":\"record status\",\"ok\":true,\"result\":$turned,\"schemaVersion\":3}"
+    assert sys.json.text(answer) == "{\"command\":\"record status\",\"ok\":true,\"result\":$turned,\"schemaVersion\":4}"
     // A failure shows the state among its details.
-    let failed = "{\"command\":\"record stop\",\"error\":{\"class\":\"failed\",\"code\":\"recorder.refused\",\"details\":$state,\"message\":\"m\"},\"ok\":false,\"schemaVersion\":3}"
+    let failed = "{\"command\":\"record stop\",\"error\":{\"class\":\"failed\",\"code\":\"recorder.refused\",\"details\":$state,\"message\":\"m\"},\"ok\":false,\"schemaVersion\":4}"
     let .Some(refusal) = last_answer(std.bytes.of_str(failed), "record stop") else { assert false; return }
-    assert sys.json.text(refusal) == "{\"command\":\"record stop\",\"error\":{\"class\":\"failed\",\"code\":\"recorder.refused\",\"details\":$turned,\"message\":\"m\"},\"ok\":false,\"schemaVersion\":3}"
-    for line in ["", "{", "[]", "{\"command\":\"record stop\",\"ok\":false,\"schemaVersion\":3}", "{\"command\":\"record stop\",\"error\":{\"code\":\"c\"},\"ok\":false,\"schemaVersion\":3}"] { assert last_answer(std.bytes.of_str(line), "record stop") is .None }
+    assert sys.json.text(refusal) == "{\"command\":\"record stop\",\"error\":{\"class\":\"failed\",\"code\":\"recorder.refused\",\"details\":$turned,\"message\":\"m\"},\"ok\":false,\"schemaVersion\":4}"
+    for line in ["", "{", "[]", "{\"command\":\"record stop\",\"ok\":false,\"schemaVersion\":4}", "{\"command\":\"record stop\",\"error\":{\"code\":\"c\"},\"ok\":false,\"schemaVersion\":4}"] { assert last_answer(std.bytes.of_str(line), "record stop") is .None }
 }
 
 test "the recorder in the prefix takes only full paths" {
@@ -181,7 +181,7 @@ priv fn made_up(folder: str, name: str, body: str) -> Launch needs { std.sys.Fs 
     Launch { program, args: ["runinprefix", "/f/battleplan.exe", "a b"], set: [("TOLD", "$folder/told"), ("KEPT", "new")], unset: ["PROTON_LOG"] }
 }
 priv fn said_by(answer: Result<std.json.Value, Refused>) -> str { match answer { .Ok(envelope) => sys.json.text(envelope), .Err(refused) => refused.why.clone() } }
-priv const GOOD: str = "{\"command\":\"record status\",\"ok\":true,\"result\":{\"recorder\":\"running\"},\"schemaVersion\":3}"
+priv const GOOD: str = "{\"command\":\"record status\",\"ok\":true,\"result\":{\"recorder\":\"running\"},\"schemaVersion\":4}"
 
 test "a command runs to its end, and what went wrong is told" {
     if !(std.os.target() is .Linux) { return }

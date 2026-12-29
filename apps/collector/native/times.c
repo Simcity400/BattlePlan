@@ -34,7 +34,6 @@ static void note_hour(i64 hour, u64 ticks, int is_longest) {
     if (is_longest) atomic_store_explicit(&longest_hour, hour, memory_order_relaxed);
 }
 
-// The timed calls of each hook, and what they took of ours without the clock: a family says that something is dear, and this says what.
 typedef struct OfHook { _Atomic(u64) calls, ours; } OfHook;
 static OfHook of_hook[HOOKS];
 static void add(_Atomic(u64) *sum, u64 more) { atomic_store_explicit(sum, atomic_load_explicit(sum, memory_order_relaxed) + more, memory_order_relaxed); }

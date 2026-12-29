@@ -2,7 +2,7 @@
 /// overlay.rs and the middle of crates/viewer/src/app.rs).
 namespace map.input
 
-/// The game keeps the strategic air view separately from the window of a state, sea region or battle (0x140bbe060, 0x140bbc660).
+/// The game keeps the strategic air view separately from the window of a state, sea region or battle.
 const MAIN_WINDOW: u64 = 0
 const AIR_WINDOW: u64 = 1
 fn window_of(selection: map.reads.combat.Selection) -> u64 { if selection is .AirRegion(_) { AIR_WINDOW } else { MAIN_WINDOW } }

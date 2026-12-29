@@ -23,8 +23,6 @@ def link_inputs(manifest):
     return inputs
 
 
-# The Windows DLL alone publishes these entries (dll.c, files.c, notes.c, walk.c).
-# The Linux library installs its own hooks and takes its session from the preload.
 WINDOWS_CORE = {
     "core_occupied", "core_family_stands", "core_family_is_there", "core_stay", "core_session_at",
     "core_walk", "core_walk_at", "core_walk_had_run", "core_has_run_since", "core_walk_out",
@@ -53,15 +51,12 @@ def check(root, tree, out):
     engine = tree / "pkg" / "engine"
     if lines := [*linux.left(engine, *linux.numbers(engine))]:
         raise Refused("\n".join(["the native layout is not whole (`python tools/blood.py linux left`)", *lines]))
-    # In a game that nobody knows a column is withheld by what its reader reads. A list of yesterday judges it by something else.
     if (tree / "pkg/exe/linux/readers.blood").is_file():
         import witness
         if not witness.is_current():
             raise Refused("the collector or the engine reads something else than readers.blood says: python tools/blood/witness.py")
     linux.blood.join.join(tree / "pkg")
     packages = graph.packages(root)
-    # These packages supply the native side of the collector. Its other
-    # dependencies include third-party archives installed by the full build.
     collector = {"collector_linux", "collector", "engine", "sys"}
     programs = graph.below(packages, {"battleplan", "battleplan_cli", "battleplan_linux_recorder"})
     objects = []
@@ -80,8 +75,6 @@ def check(root, tree, out):
                         *sources, "-o", target], cwd=folder, check=True)
         objects.append(target)
 
-    # Calls back into Blood are resolved only when Blood links the library. A
-    # call into another C file must already have an implementation on Linux.
     library = out / "native.o"
     subprocess.run(["ld", "-r", *objects, "-o", library], check=True)
     undefined = subprocess.check_output(["nm", "-u", library], text=True)

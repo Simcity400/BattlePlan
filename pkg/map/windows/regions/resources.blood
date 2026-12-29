@@ -1,4 +1,4 @@
-/// 141e47b10, 140a26000 and 140a20750. The state view shows the controller's
+/// State resources. The state view shows the controller's
 /// resource inputs, even where another country receives the output.
 namespace map.windows.regions
 
@@ -88,7 +88,7 @@ fn Facts.resource_hover(facts: Facts, mut names: map.cards.CountryWords, definit
         let lines = facts.source_lines(own.cost, own.keys[2], "")?
         if !lines.is_empty() {
             let label = facts.say("STATE_RESOURCE_COST", [("VALUE", .Fixed5(amounts.cost))])?
-            // 140a26000 renders this block, then the entry calls 140a25d00 again.
+            // The state view renders this block, then the entry formats it again.
             for _ in 0..2u64 {
                 main = map.base.with_newlines(main, 2)
                 main.push(label)

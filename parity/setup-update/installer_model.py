@@ -152,14 +152,11 @@ def choices(s):
     if s.live != EMPTY and not s.held:
         yield "open reader", replace(s, held="reader")
         yield "open writer", replace(s, held="writer")
-    # Old, non-transactional setup is not handed the live directory.
     yield "legacy downgrade", s
     for action, target in (("update", "blood"), ("downgrade", "rust"), ("remove", EMPTY), ("retry", s.last)):
         if busy or not target or (target == EMPTY and s.live == EMPTY):
             yield action, s
             continue
-        # A file held at preflight refuses the operation. A reader that can
-        # coexist with the switch is also allowed to reach commit.
         if s.held:
             yield action + " blocked", replace(s, last=target)
         if s.held in ("writer", "running"):
@@ -175,8 +172,6 @@ def choices(s):
         yield action + " interrupted", replace(pending, phase="idle")
         yield action + " full", replace(s, stage=s.stage if target == EMPTY else "", last=target)
         if s.live != EMPTY:
-            # A new handle opened after the wait can abort the transaction.
-            # When it closes, the user can retry the preceding operation.
             yield action + " locked", replace(s, last=target, stage=s.stage if target == EMPTY else "")
         yield action + " committed", committing(pending)
         yield action + " exit after commit", replace(committing(pending), phase="idle")
@@ -281,7 +276,6 @@ def walk(plans, out):
         for kind in ("rust", "blood"):
             install, remove = plans[kind]
             cuts += verify_instructions(install, old, kind)
-            # Even an uninstaller copied before the last upgrade can run.
             cuts += verify_instructions(remove, old, EMPTY)
     edges = graph()
     commands = command_orders(edges)

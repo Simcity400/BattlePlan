@@ -27,7 +27,7 @@
     "called = called + [tool]",
     "command = tool.replace('_', ' ')",
     "usage = {'class': 'usage', 'code': 'args.unknown', 'details': {'nearest': []}, 'message': '`' + tool + '` has no argument unknown.', 'hint': '`schema` with command: ' + command.replace(' ', ', ') + ' lists them.'}",
-    "told == {'command': command, 'schemaVersion': 3, 'ok': False, 'error': usage, **({'unstable': True} if tool.startswith('dev_') else {})}"]}
+    "told == {'command': command, 'schemaVersion': 4, 'ok': False, 'error': usage, **({'unstable': True} if tool.startswith('dev_') else {})}"]}
   ]},
   {"check": ["sorted(called) == listed"]},
   {"close": "mcp"}

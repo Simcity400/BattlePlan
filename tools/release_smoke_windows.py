@@ -84,8 +84,6 @@ def validate_manifest_against_spec(manifest: dict, spec: dict) -> list[str]:
         if entry.get("origin") != spec_entry["origin"]:
             problems.append(f"{entry['id']} origin is {entry.get('origin')!r}, expected {spec_entry['origin']!r}")
         if spec_entry["origin"] == "library" and not manifest.get("fixture_mode"):
-            # The extracted bytes must match this listing, and the listing
-            # must match the independent pin even when a stale DLL was re-packed.
             pin = spec_entry.get("sha256")
             if not pin or entry.get("sha256") != pin:
                 problems.append(f"{spec_entry['path']}: expected pinned SHA-256 {pin}")
@@ -344,8 +342,6 @@ def check_imports(root: Path, spec: dict):
 
 def compiled_versions(root: Path, version: str, out: Path) -> dict[str, str]:
     """The CLI delegates to the desktop. The recorder has its own compiled update version."""
-    # The signed setup is checked on the publishing runner. Pass only the Windows
-    # process environment the programs need, including for the CLI's child.
     system = {"COMSPEC", "PATH", "PATHEXT", "SYSTEMDRIVE", "SYSTEMROOT", "WINDIR"}
     env = {key: value for key, value in os.environ.items() if key.upper() in system}
     profile = out / "version-profile"

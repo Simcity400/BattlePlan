@@ -96,14 +96,11 @@ NATIVE_PLACE = re.compile(r"(0x[0-9a-f]{1,8})\s*,\s*(.+)")
 NATIVE_JUMP = re.compile(r"(AFTER|PADDING)\s*,\s*(0x[0-9a-f]{1,8})")
 NATIVE_IF = re.compile(r"IF\s+(.+?)\s*(==|!=)\s*(.+)")
 TAKES = re.compile(r"TAKES\(\s*(WORD\(\d\)|\d)\s*,\s*(-?(?:0x[0-9a-f]+|\d+))\s*,\s*(\d)\s*\)")
-# The registers by their numbers in exe.linux.Term: those of collector.core.Register in its order, the stack pointer, and what only a line itself has.
 REGISTERS = {name: at for at, name in enumerate("r15 r14 r13 r12 r11 r10 r9 r8 rdi rsi rbp rbx rdx rcx rax flags rsp".split())}
 REGISTERS |= {f"xmm{at}": 32 + at for at in range(16)}
 ANSWER, EARLIER, NOBODY = 17, 64, 255
-# exe.linux.MOST_TERMS.
 MOST_TERMS = 4
 VALUE = re.compile(r"\s*(0x[0-9a-f]+|\d+|[a-z][a-z0-9]*|[-+*\[\]&])")
-# Where whole numbers are handed over there, and what a Notice calls `call.arguments` on Windows.
 GIVEN = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 NOTICED = ("rcx", "rdx", "r8", "r9")
 ENTERED = ("SAME", "RESULT_FIRST", "RESULT_IN_RAX")
@@ -297,7 +294,6 @@ def callbacks(packages, out):
     if not doors and not any_note:
         return None
     doors.append(f"\n@export(\"core_play\")\npub fn play_notes(_nothing: u64) -> u32 {{\n    provide {{ {NOTES_PROVIDED} }} {{ yes(collector.core.play()) }}\n}}\n")
-    # The DLL and the native game's library each have a door of their own for every callback.
     package = "collector_dll" if out.parent.name == "collector" else out.parent.name
     return f"/// {MADE.format('hooks.def')}\nnamespace {package}\n{''.join(doors)}"
 
@@ -462,7 +458,6 @@ def given(hook, words):
     fills = [row[0] for row in rows]
     if len(fills) != len({*fills}):
         raise Unread("a register is named twice")
-    # Nobody tells a Notice when the function is over, so its place is one like any other.
     return is_entered and hook.kind not in NOTICES, rows, only
 
 

@@ -112,7 +112,7 @@ test "a folder that a script holds is in use" {
 
 test "a launch goes to the window as the command it stands for" {
     let launch = Launch { recording: "C:\\a.battleplan", branch: .Some(3), hour: .Some(1000), camera: .Some(settings.map.Place { x: 2800.5, z: 1200.0, height: 600.0 }) }
-    assert sys.json.text(launch_json(launch)) == "{\"args\":{\"branch\":3,\"camera\":\"2800.5,1200,600\",\"hour\":\"1000\",\"recording\":\"C:\\\\a.battleplan\"},\"command\":\"app open\",\"handoff\":true,\"schemaVersion\":3}"
+    assert sys.json.text(launch_json(launch)) == "{\"args\":{\"branch\":3,\"camera\":\"2800.5,1200,600\",\"hour\":\"1000\",\"recording\":\"C:\\\\a.battleplan\"},\"command\":\"app open\",\"handoff\":true,\"schemaVersion\":4}"
     let request = agent.request.Request.from_wire(launch_json(launch))?
     assert request.command.name() == "app open" && request.whole("branch") == .Some(3) && request.text("hour") == .Some("1000")
 }

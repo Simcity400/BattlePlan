@@ -334,7 +334,6 @@ def looser(theirs, ours):
                 kept.append(line)
         copies.append(path.with_name(path.name + ".both"))
         copies[-1].write_text("\n".join(kept), encoding="utf-8", errors="surrogateescape", newline="\n")
-    # `read` keeps no words.
     for folder in filter(Path.exists, (Path(f"{theirs}.wgsl"), Path(f"{ours}.spv"))):
         for left in os.listdir(folder):
             if left.split(".")[0] in gone: (folder / left).unlink()

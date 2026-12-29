@@ -66,6 +66,9 @@ priv fn at_battle(shift: u64) -> MadeGame {
     made.put_u64(CARRIER_MEMBER + engine.army.FexMember.GROUP.offset, STARBOARD + 0x700)
     made.put_u64(CARRIER_MEMBER + engine.army.FexMember.SHIP_HANDLE.offset, HULL_ID)
     made.put_u32(CARRIER_MEMBER + engine.army.FexMember.OWNER.offset, 1)
+    for field in [MEMBER_NAME, MEMBER_TYPE_NAME, MEMBER_SPRITE, engine.army.FexMember.ATTRIBUTION_NAME.offset] {
+        made.put_text(CARRIER_MEMBER + field, "")
+    }
 
     made.put_u64(HANGAR, engine.parts.AirBase.VTABLE_RVA.at)
     made.put_u64(HANGAR + engine.parts.AirBase.HANDLE.offset, HANGAR_ID)

@@ -22,8 +22,8 @@ import tempfile
 import threading
 import time
 
-LIMIT_MS = 2400    # 2 s for a question to an open file, and what starting a thread takes on a full machine
-NAMED_MS = 16400   # 16 s for one that is asked by name
+LIMIT_MS = 2400
+NAMED_MS = 16400
 AT_ONCE_MS = 100
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -121,13 +121,11 @@ def stall(exe, recording, rounds):
             must(program, "open", "open ok")
             whole = must(program, "read 1", "read ok hour").split(" us=")[0]
             must(program, "list", f"list ok files={turn + 1}")
-            # It stalls: the first question waits its time, all others are refused at once, whatever they ask.
             (control / "stall").touch()
             must(program, "read 2", SILENT)
             for line, wanted in (("read 3", SILENT), ("list", "refused system: .*(timed out|answer)"), ("about", "refused system"), ("name", "refused system"), ("folder", "refused system"), ("small", "refused system"), ("open", "refused .*answer")):
                 must(program, line, wanted, AT_ONCE_MS)
             must(program, "close", "close ok", AT_ONCE_MS)
-            # It answers again: a new file lies there by now, and nobody may get the listing from before.
             shutil.copyfile(recording, source / f"b{turn}.battleplan")
             (control / "stall").unlink()
             until(program, "list", f"ok files={turn + 2}", 5)
@@ -137,26 +135,22 @@ def stall(exe, recording, rounds):
             must(program, "small", f"small ok length={path.stat().st_size} us")
             if must(program, "read 1", "read ok hour").split(" us=")[0] != whole:
                 faults.append("another answer after the stall")
-            # Every question fails, and then none any more: the open recording goes on.
             (control / "fail").touch()
             must(program, "read 4", "refused unreadable")
             must(program, "read 4", "refused unreadable", AT_ONCE_MS)
             (control / "fail").unlink()
             must(program, "read 4", "read ok")
-            # The drive goes and comes back while the recording is open.
             leave(server)
             must(program, "read 5", "refused unreadable")
             must(program, "list", "refused|files=0")
             server = serve()
             until(program, "read 5", "read ok", 5)
             until(program, "list", f"ok files={turn + 2}", 5)
-            # The recorder's own first questions, each to a drive that has just stopped.
             for line in ("name", "folder"):
                 (control / "stall").touch()
                 must(program, line, "refused system")
                 (control / "stall").unlink()
                 until(program, line, f"{line} ok", 5)
-            # Opening while it stalls, and ending the program while a call still hangs.
             (control / "stall").touch()
             must(program, "open", "refused .*answer")
             code, ms = program.quit()
@@ -192,7 +186,7 @@ def opening(exe, recording):
             (control / "pause.new").rename(control / "pause")
             told = without_time(program.ask("start")[0])
             if (control / "pause").exists():
-                break    # it was over before
+                break
             kind = "refused" if told.startswith("start refused") else "right" if told == right else "wrong"
             counts[kind] += 1
             if kind == "wrong":
@@ -281,7 +275,6 @@ def relay(exe, recording, place, rounds):
         program = Program(exe, "\\".join([letter, *folders, recording]))
         if program.first != "ready false":
             raise SystemExit(f"the share is taken for a drive of this computer: {program.first}")
-        # Each of the recorder's own questions is the first one to a share that has just stopped, and all that follow are refused at once.
         for line in ("name", "folder", "list")[: max(rounds, 1)]:
             must(program, "open", "open ok")
             must(program, line, f"{line} ok")

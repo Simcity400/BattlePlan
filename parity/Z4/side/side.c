@@ -1,5 +1,3 @@
-// side.c: how the reader and the writer stand beside the game (apps/collector/native/side.c), tried alone on Linux. alone.py builds and plays it.
-// The threads' priorities are a table here, and the computer can be full: whoever stands below the game then gets no processor until somebody lifts him.
 #include "../../../apps/collector/native/ledger.h"
 #include <pthread.h>
 #include <sys/wait.h>
@@ -27,7 +25,6 @@ BOOL SetThreadPriority(HANDLE thread, int priority) {
         if (GetTickCount64() - since > PATIENCE_MS) { atomic_store(&starved, 1); break; }
     return 1;
 }
-// Asked between the look whether all is over and the lowering.
 u64 core_hours_queued(void) {
     if (atomic_load(&is_full)) {
         atomic_store(&is_between, 1);
@@ -40,7 +37,7 @@ u64 core_hours_queued(void) {
 
 static int bad;
 static void says(int ok, const char *what, i64 number) { bad += !ok; printf("%s %s (%lld)\n", ok ? "PASS" : "FAIL", what, (long long)number); }
-static void hour(void) { // as gate.c goes through it
+static void hour(void) {
     core_side = SIDE_HIGH;
     core_side_rises(BY_THE_GATE);
     SetThreadPriority(core_reader(), THREAD_PRIORITY_HIGHEST);

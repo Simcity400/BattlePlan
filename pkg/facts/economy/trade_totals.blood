@@ -349,12 +349,18 @@ pub fn trade_totals(desk: facts.shared.Desk, at: record.file.RunHour, rates: fac
     answer.held = rates_held(rates, at.hour)
     answer
 }
-/// A measured rate needs its boundary even when another measure is unread.
+/// An active measured rate needs its boundary to extend its total. A stopped
+/// rate alone cannot tell when an unpriced payment last changed.
 fn rate_since(pair: [facts.shared.RateAt], since: i32) -> facts.kit.Figure {
+    let unknown = false
     for one in pair {
-        if one.rates.any({ rate => rate is .Known(_) || rate is .Large(_) }) { return .Known(since.to_i64()) }
+        for rate in one.rates {
+            if rate is .Known(0) { continue }
+            if rate is .Known(_) || rate is .Large(_) { return .Known(since.to_i64()) }
+            unknown = true
+        }
     }
-    facts.kit.Figure.missing("Rate not recorded")
+    if unknown { facts.kit.Figure.missing("Rate not recorded") } else { .Known(since.to_i64()) }
 }
 /// One of the rates of a pair, or nothing a day for a resource that it never dealt in.
 priv fn push_measure(mut answer: facts.kit.Answer, columns: (u64, u64), pair: [facts.shared.RateAt], of: u64, since: i32) {

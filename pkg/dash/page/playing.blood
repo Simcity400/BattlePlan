@@ -150,12 +150,14 @@ pub fn PlayJob.run(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign: campaign
     job.field.given = given
 }
 
-/// What a job has ready while it goes on with the rest: widgets that are whole, the charts that somebody else is to draw, and the page of a log that somebody else is to look for, with the searcher that the page had for it.
-pub struct PlayPart { pub role: settings.campaigns.Role, pub ticket: u64, priv widgets: Vec<(settings.pages.PlacementId, Coming)>, priv lines: Option<campaign.open.LinesJob>, priv search: Option<(campaign.open.SearchJob, Option<campaign.open.Searcher>)> }
+/// What a job has ready while it goes on with the rest: widgets that are whole.
+pub struct PlayPart { pub role: settings.campaigns.Role, pub ticket: u64, priv widgets: Vec<(settings.pages.PlacementId, Coming)> }
+/// The charts and log searches a job notes for other lanes while it goes on with the rest.
+pub struct PlayAsked { pub role: settings.campaigns.Role, pub ticket: u64, priv lines: Option<campaign.open.LinesJob>, priv search: Option<(campaign.open.SearchJob, Option<campaign.open.Searcher>)> }
 /// What a part asks of other lanes, for whoever sends it.
 pub struct PlayErrands { pub lines: Option<campaign.open.LinesJob> = .None, pub search: Option<(campaign.open.SearchJob, campaign.open.Searcher)> = .None }
 /// `run`, and what is ready goes out at once: nobody waits for the slowest widget of the page, and charts and logs are begun by their own lanes while this one works out the rest.
-pub fn PlayJob.run_in_parts(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign: campaign.open.Campaign, tell: (move PlayPart) -> ()) needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
+pub fn PlayJob.run_in_parts(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign: campaign.open.Campaign, tell: (move PlayPart) -> (), ask: (move PlayAsked) -> ()) needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
     if job.way != .InParts { job.run(kinds, campaign); return }
     let given = std.mem.replace(mut job.field.given, [])
     if given.is_empty() || given[0].line >= campaign.lines.len() { job.field.given = given; return }
@@ -181,7 +183,8 @@ pub fn PlayJob.run_in_parts(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign:
         if move job.field.board.search_job(campaign, false) is .Some(wanted) {
             search = .Some((move wanted, match move std.mem.replace(mut job.field.search, .Empty) { .Ready(own) => .Some(move own), .Empty | .Busy(_) => .None }))
         }
-        if !widgets.is_empty() || lines is .Some(_) || search is .Some(_) { tell(PlayPart { role: job.role, ticket: job.ticket, widgets: move widgets, lines: move lines, search: move search }) }
+        if !widgets.is_empty() { tell(PlayPart { role: job.role, ticket: job.ticket, widgets: move widgets }) }
+        if lines is .Some(_) || search is .Some(_) { ask(PlayAsked { role: job.role, ticket: job.ticket, lines: move lines, search: move search }) }
     }
     job.field.board.answer_one_by_one(false)
     job.field.minds = tiles
@@ -189,11 +192,11 @@ pub fn PlayJob.run_in_parts(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign:
     job.field.given = given
 }
 priv fn Bodies.has_deeds(bodies: Bodies) -> bool { bodies.apart.any({ own => !own.deeds.is_empty() }) }
-/// Takes in what a job has ready before it is back: its widgets come onto the page with the next turn (`show_played`). `lines`, `search`: the numbers that the errands get, if there are any.
-pub fn Page.played_in_part(mut page: Page, move part: PlayPart, lines: u64, search: u64) -> PlayErrands {
-    let PlayPart { role, ticket, widgets, lines: charts, search: log } = move part
+/// Takes in the widgets a job has ready before it is back: they come onto the page with the next turn (`show_played`).
+pub fn Page.played_in_part(mut page: Page, move part: PlayPart) {
+    let PlayPart { role, ticket, widgets } = move part
     for n in 0..page.leaves.len() {
-        let .Some(at) = page.leaves[n].fields.find_index({ field => field.role == role && field.away == .Some(ticket) }) else { continue }
+        let .Some(_) = page.leaves[n].fields.find_index({ field => field.role == role && field.away == .Some(ticket) }) else { continue }
         // Those of a page that was left are made anew when somebody comes back to it.
         if n == page.at {
             for (id, coming) in move widgets {
@@ -201,6 +204,14 @@ pub fn Page.played_in_part(mut page: Page, move part: PlayPart, lines: u64, sear
                 if !page.leaves[n].tiles[i].is_touched() { page.leaves[n].tiles[i].coming.push(move coming) }
             }
         }
+        return
+    }
+}
+/// Takes in the errands a job has noted before it is back. `lines`, `search`: the numbers that the errands get, if there are any.
+pub fn Page.asked_in_part(mut page: Page, move asked: PlayAsked, lines: u64, search: u64) -> PlayErrands {
+    let PlayAsked { role, ticket, lines: charts, search: log } = move asked
+    for n in 0..page.leaves.len() {
+        let .Some(at) = page.leaves[n].fields.find_index({ field => field.role == role && field.away == .Some(ticket) }) else { continue }
         if charts is .Some(_) { page.leaves[n].fields[at].drawing = .Some(lines) }
         let errands = PlayErrands { lines: move charts }
         if move log is .Some((job, given)) {

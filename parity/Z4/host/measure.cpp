@@ -68,7 +68,6 @@ static double cost(int kind, int threads, bool hooked) {
     return rounds[ROUNDS / 2];
 }
 
-// One call after the processor has forgotten the hook, its code and its data, as it has when the game comes to a function once an hour.
 double through_a_tap(int i);
 constexpr int COLD_KINDS = 7, COLD_ROUNDS = 150;
 static const char *const cold_names[COLD_KINDS] = {"looks, one event", "writes, marks a row", "noted, marks a row", "noted, reads later", "noted by the C frame", "empty", "tap, looks"};
@@ -119,7 +118,6 @@ void measure(Recorder &r) {
     printf("COST the processor was %.0f%% busy with other things\n", busy);
 }
 
-// The shortest way through a hook against today's, by turns from round to round, in the DLL that takes turns. What the game's functions do has to be the same in each.
 void stamps(Recorder &r) {
     constexpr int LIVE = 1, DEAF = 4, STAMP = 6, BARE = 7, SAME_CALLS = 1000, STAMP_ROUNDS = 40, STAMPED = 5;
     constexpr int turns[] = {LIVE, DEAF, STAMP, BARE}, note_bytes[STAMPED] = {64, 48, 64, 48, 48};
@@ -184,7 +182,6 @@ void stamps(Recorder &r) {
     check(r.leave(), "called off, done and gone");
 }
 
-// Our work beside the game in each of the ways of dll/native/beside.c, by turns: BATTLEPLAN_TURNS names them (run.py).
 void beside(Recorder &r) {
     constexpr uint32_t NORMAL = 8, YIELD = 21, HOURS_READ = 72, BLOCKS = 40, NOTHING_TWICE = 2;
     check(r.attach(), "ready");

@@ -148,7 +148,7 @@ pub fn Desk.province_name(desk: Desk, province: u32) -> str fails { content.Refu
     let .Some(area) = desk.world.basis().regions.get_view(id) else { return "$province" }
     desk.region_word(area) catch { content.Refused { why } => fail content.Refused { why: "province $province's region name: $why" } }
 }
-/// The name that a province has for itself, its own or that of its town, or nothing (CProvince::GetDisplayName, 0x140ef0c90, asked without the state's).
+/// The name that a province has for itself, its own or that of its town, or nothing (asked without the state's).
 pub fn Desk.own_name(desk: Desk, province: u32) -> str fails { content.Refused } {
     if renamed(desk.frame, province)? is .Some(name) {
         return desk.words.token(name, []) catch { content.Refused { why } => fail content.Refused { why: "province $province's recorded rename: $why" } }

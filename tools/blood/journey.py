@@ -64,50 +64,31 @@ import drivers
 SCRIPT = ROOT / "e2e" / "journey" / "steps.json"
 SPOKEN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 PAGES = ("Campaign Overview", "Country Overview", "Politics", "Diplomacy", "Economy", "Research", "Army", "Air", "Navy", "Occupation", "Intelligence")
-# A change of so few of the looked-at pixels is a caret or a pointer; FAR: so much a block's colour has to be off to count.
 FEW, FAR = 40, 10
-# Seconds: how long somebody waits for the first picture after a click; how long nothing may change on a page at the end; how long the map is followed behind its end; how long a step may take.
 HEARD, QUIET, BEHIND, PATIENCE = 1.5, 0.7, 3.0, 120
-# How long a question may stay open, and the pause to the next. Up to blood/raw-map 7767367409 our app takes over nothing that was loaded for the map while one is open: with 5 s the question itself
-# made waits of 5, 10 and 16 s, with 0.2 s still up to 0.2 s for each round of the map.
 ASKED, PAUSE = 0, 0.02
 BEHIND_TAB = 1.0
-# A program that says yes and within so many seconds no again hasn't been done: more of the same had only not begun yet.
 STEADY = 0.3
-# Seconds between the two pictures that are held against each other to tell what comes from what drifts.
 LAG = 0.1
-# So long, in seconds, before and behind a jump the colour of a block is followed, to tell the jump from what goes on there anyway.
 WIDE = 1.0
-# So many blocks that hang together are a thing that was opened, 128 pixels square, and not something that goes on the map; pictures of one glide follow each other within so many seconds.
 PIECE, GLIDES = 16, 0.025
-# So long, in seconds, what a click marks may flash before it stands.
 FLASH = 0.3
-# The last seconds of a film, from which the drift is taken: nothing comes in them but what comes late.
 CALMEST = 2.0
-# How a program says that it works on, although what is shown may stand; and what a widget is that shows nothing but this. Rust's app counts such a widget as done.
 BACKGROUND, UPDATING = "analytics up to date in the background", "updating-analytics"
-# What the marks tell of that is no work of its own: the turns, their rounds and what lasts as long as the program.
 FRAME = ("round", "take", "job campaign")
 SIZE = (1536, 864)
 CORNER = (40, 40)
-# How many seconds a step may wait for the map to stand before it begins; then it begins all the same, as somebody would.
 CALM = 30
-# So long the map is followed behind the start when the first page is clicked at once.
 BRIEF = 0.5
-# Where the pointer rests, in parts of the window: a place of the side bar that has nothing on it.
 REST = (0.085, 0.824)
 HELD = " held"
-# Side of a marked cell in the kept picture, and the difference in one colour channel that marks it.
 CELL, APART = 8, 25
-# The side bar's part of the window.
 SIDE = 10 / 64
-# Two cameras stand at the same height when neither is so much higher than the other: a program that has lost notches of the wheel has less to load.
 HEIGHTS = 1.15
 MOVES = ("wheel", "pan", "play", "line")
 BEHIND_START = ("keep the installed files compared",)
 AMBIENT = frozenset({"map", "map.ambient", "ahead", "other", "simulator", "windows.playing"})
 UNPACED_MODES, LONGEST, STANDS = ("Immediate", "Mailbox"), 4.17, 250
-# A hand clicks something that opens (`Flight.press_at`): what the map does by itself meanwhile is no part of it.
 CLICKS = ("ground", "division", "row")
 
 
@@ -115,7 +96,6 @@ class Refused(Exception):
     pass
 
 
-# What is reckoned from what was seen. Nothing here needs Windows.
 
 def moved_blocks(one, other, far=FAR):
     """Which blocks have another colour."""
@@ -154,12 +134,11 @@ def news_of(film, end=float("inf")):
         change = numpy.abs(colours[at] - colours[from_]).max(axis=2)
         if time_ + 3 * LAG > end:
             change = change * 0
-        elif to < len(film):   # else it stands there until the end
+        elif to < len(film):
             goes = drift(at, to)
             before = out[from_][0] if from_ else 0
             if passed > 1.5 * LAG and before < from_:
                 goes = numpy.maximum(goes, drift(before, from_))
-            # A block that moves at all, or lies beside one that does, may be so much further off as the hitch was long.
             change = change - 1.5 * goes * passed - numpy.where(around(goes > 0), FAR * max(0, passed / LAG - 1.3), 0)
         out.append((from_, change > FAR))
     return out
@@ -176,8 +155,6 @@ def lasting(times, colours, before, at, last):
     places = moved.any(axis=2).nonzero()
     if len(places[0]) < (PIECE if fading else 1):
         return None
-    # A new layer can start fading as soon as the previous one is drawn. For a sustained change, measure
-    # the drift over the preceding fade interval so that the previous layer's arrival is outside it.
     first = bisect_left(times, times[before] - (FLASH if fading else WIDE))
     drift = sum(numpy.ptp(colours[(slice(*part), *places)], axis=0) for part in ((first, before + 1), (at, last)))
     stays = (moved[places] & (numpy.abs(change[places]) - drift > FAR)).any(axis=1)
@@ -201,7 +178,6 @@ def sprung(film, end, least=0):
             continue
         last = bisect_right(times, times[at] + WIDE)
         marked = lasting(times, colours, at - 1, at, last)
-        # The last part of a fade can fall in a gap between pictures. Look back from the last unfinished picture.
         before = max(0, bisect_right(times, times[at - 1] - FLASH) - 1)
         if marked is None and before < at - 1:
             marked = lasting(times, colours, before, at, last)
@@ -235,7 +211,6 @@ def settled(film, since, end=None):
     news = staying(times, news, end)
     lives = share([number for time_, number in zip(times, much) if end - CALMEST < time_ <= end - 3 * LAG], .75) > 0
     late = [at for at, one in enumerate(news) if one.sum() > 1 and not (lives and times[at] <= end - WIDE)]
-    # It is there in the picture that is the first behind the one that it was held against.
     first, came = (min(back[late[-1]] + 1, late[-1]), news[late[-1]]) if late else (0, None)
     first, came = sprung(film, end, max(first, sum(time_ < since for time_, _ in film) - 1)) or (first, came)
     if came is None:
@@ -265,7 +240,6 @@ def opened(film, since, end=None, about=None):
         news[at] = marked, whole_
     if not things:
         return None
-    # The largest, with all that it was on its way: a window that glides in begins as a strip.
     place, left = max(things, key=lambda one: one.sum()), things
     while True:
         near = [one for one in left if (around(one) & place).any()]
@@ -276,7 +250,6 @@ def opened(film, since, end=None, about=None):
     if about:
         high, wide = place.shape
         place[max(0, int(about[1] * high)):int(numpy.ceil(about[3] * high)), max(0, int(about[0] * wide)):int(numpy.ceil(about[2] * wide))] = True
-    # What is news against a tenth of a second before came with the picture in which it jumped.
     came = [None] + [(numpy.abs(colours[at] - colours[at - 1]).max(axis=2) > FAR) & (news[at][0] & place | news[at][1]) if isinstance(news[at], tuple) else None for at in range(1, len(film))]
     much = [0 if one is None else int(one.sum()) for one in came]
     drift = share([number for time_, number in zip(times, much) if time_ > end - CALMEST], .75)
@@ -286,7 +259,6 @@ def opened(film, since, end=None, about=None):
         return times[late[0]] - since, box_of(late[1]), times[late[0]] - since
     if not seen:
         return None
-    # Back to the picture with which this stretch of new pictures began.
     first = len(seen) - 1
     while first > 0 and times[seen[first]] - times[seen[first - 1]] <= GLIDES:
         first -= 1
@@ -361,8 +333,6 @@ def count_drops(rows, marks):
             continue
         begin, end, beat = row["began"], row["ended"], row["turn"] / 1000
         times = drawn[bisect_left(drawn, begin):bisect_right(drawn, end)]
-        # With one picture a beat, including both ends, the driver can hold the program to the screen.
-        # Its small variations around that beat are no evidence of a loss. Keep the desktop count.
         if (len(times) - 1) * beat <= end - begin:
             continue
         screen = row.setdefault("screen_dropped", row["dropped"])
@@ -544,7 +514,6 @@ def marks_of(text):
             raw.append((begin, end, cycles, thread, parts[5]))
             if end - begin > 200_000 and cycles:
                 rate.append(cycles / (end - begin))
-    # A thread never runs longer than the time that passes, so the highest rate is the clock of the cycles.
     clock = sorted(rate)[int(len(rate) * .98)] if rate else 0
     out = Marks((begin / 1e9, end / 1e9, cycles / clock / 1e6 if clock else None, thread, what) for begin, end, cycles, thread, what in raw)
     out.clock = clock
@@ -697,7 +666,6 @@ def real_rate_of(marks, begin, end, leg):
         if min(rows["card_done"]) <= 0 or any(later[0] <= one[0] for one, later in zip(card, card[1:])):
             wrong.append("the card's clock goes back")
         lags, half = [(one[1] - at) / 1e6 for one, at in zip(card, sent)], len(card) // 2
-        # The two clocks began at different times, but in both halves the quickest picture lies as far behind its hand-over, unless one clock runs faster. Where the card is the brake two more may wait for it by then.
         apart = abs(min(lags[half:]) - min(lags[:half]))
         if apart > 2 * sorted(rows["thread"])[len(rows["thread"]) // 2]:
             wrong.append(f"the card's clock and the thread's go apart by {apart:.1f} ms")
@@ -981,7 +949,7 @@ def _lag(asked, shown):
     return next((back for back in steps if min(asked[-back - 1], asked[-back]) <= shown <= max(asked[-back - 1], asked[-back]) and shown != asked[-back]), len(asked))
 
 
-FADES = 0.06, 0.17   # seconds behind a click in which hardly anything but its fades and slides asks for pictures
+FADES = 0.06, 0.17
 
 
 def filled(marks, since, beat):
@@ -1197,7 +1165,6 @@ def misses(script, rows):
             out.append(f"{row['step']}: {drops_told(row)} turns of the screen without a new picture")
         late = row.get("together", 0)
         if late and "screen_dropped" in row:
-            # A beat without a sample may have had no picture to take. Older flights kept only the number of samples.
             samples = round(row["a_second"] * (row["ended"] - row["began"]))
             late = row.get("unsampled", row["of_turns"] + 1 - samples) - row["dropped"]
         if late > row.get("of_turns", 0) / 100:
@@ -1209,7 +1176,6 @@ def misses(script, rows):
             continue
         if row.get("handed") and row["handed"][0]:
             out.append(f"{row['step']}: {row['handed'][0]} pictures stood for more than a beat and a half in the hand-over to the card, the longest for {row['handed'][1]:.0f} ms")
-        # A single one may be the system's, which stops a thread now and then: once in seventeen flights without any such sleep.
         if row["dropped"] and row.get("slept") and row["slept"][0] > 1:
             out.append(f"{row['step']}: {row['slept'][0]} pictures came late because the program slept while something moved, the longest for {row['slept'][1]:.0f} ms")
         if low := [f"{library} at {level}" for library, level in row.get("drivers") or () if level < drivers.HIGHEST]:
@@ -1325,7 +1291,6 @@ def cell(row):
     return text
 
 
-# The flight.
 
 class Agent:
     """One connection that stays. A question costs the app a turn and nobody a new program."""
@@ -1421,12 +1386,9 @@ class Flight:
             self.environment["BATTLEPLAN_UNPACED"] = "1"
         started.MEMORY = memory << 30
         self.programs = started.Programs(memory_gib=memory)
-        # As a user starts it: with a class of the job's own the program could not put the thread that draws first (`go_first` in app/start).
         self.programs.job.configure(affinity=(1 << cores) - 1 if cores else 0, priority=0, kill_on_close=True, memory=memory << 30, job_memory=memory << 30)
         self.screen, self.kernel, self.rows, self.script = screen.Screen(round(self.size[0] * SIDE)), self.programs.job.k, [], None
         self.agent = self.window = self.hand = self.app = self.film = self.uncalm = None
-        # When the program last named its work in the background, whether it did so in this step, since when nothing else is awaited beside it, and whether that ever lasted as long as a yes has to: ours names
-        # it for a widget that waits, and alone only for some hundredths of a second while a page turns.
         self.began, self.named, self.is_behind, self.alone, self.works, self.at_once = 0.0, None, False, None, False, False
         self.behind, self.over, self.is_over = film, 0, threading.Event()
 
@@ -1463,7 +1425,6 @@ class Flight:
         self.over = 0
         self.screen.begin(keeps)
 
-    # When everything stands.
 
     def ready(self, since, on_map, heard=True, aside=False, behind=None):
         """`aside`: the side bar is no part of what is to stand. `behind`: how long the map is followed behind its end, if not as long as always."""
@@ -1549,14 +1510,13 @@ class Flight:
         return self.opens() or (self.map_lacks() if self.on_map() else None)
 
     def map_lacks(self):
-        report = self.agent.ask("app_map", report=True, timeout=0).get("report") or {}   # without a limit it waits, too
+        report = self.agent.ask("app_map", report=True, timeout=0).get("report") or {}
         hour = ((report.get("shown") or {}).get("hour") or {}).get("hour")
         late = [one["name"] for one in report.get("layers", []) if not one["refused"] and (not one["ready"] or one["hour"] not in (None, hour))]
         if hour is None or not report.get("loaded") or report["shown"]["stale"] or report["waiting"] or late or report["counters"]["hour"] != hour:
             return f"loaded {report.get('loaded')}, waiting {report.get('waiting')}, late {late}, counters {(report.get('counters') or {}).get('hour')} of {hour}"[:600]
         return None
 
-    # What a hand does.
 
     def nodes(self, **given):
         """What stands in the window, with places in pixels of its inner part."""
@@ -1602,7 +1562,7 @@ class Flight:
         before = self.there() if "expects" in step else None
         self.begin()
         since = self.hand.click(at)
-        if on_map:   # as somebody does it: the pointer goes away behind the click, not within its picture. Nobody waits for it, or every click would take so long.
+        if on_map:
             threading.Timer(0.06, self.rest).start()
         row.update(self.ready(since, on_map))
         if self.film:
@@ -1648,7 +1608,6 @@ class Flight:
             raise Refused("no map is shown")
         return ground["at"]
 
-    # The steps, by their `do`.
 
     def start(self, step):
         self.begin()
@@ -1718,7 +1677,6 @@ class Flight:
             time.sleep(every)
 
     def drag(self, at, by, seconds, button="middle"):
-        # As often as a common mouse tells of itself, and more often than any screen turns: a turn in which the hand stood still would count against the program.
         count, began = max(1, int(seconds * (1000 if self.unpaced else 250))), time.perf_counter()
         self.hand.take_hold(at, button)
         for step in range(1, count + 1):
@@ -1787,7 +1745,6 @@ class Flight:
         def act():
             began, due = time.perf_counter(), 0.0
             while (now := time.perf_counter() - began) < step["seconds"]:
-                # A campaign that is over in less than this begins again. The question is only put then.
                 if now >= due:
                     sent_back.append(time.perf_counter())
                     self.agent.ask("app_playback", seek=str(first), noSettle=True)
@@ -1799,7 +1756,6 @@ class Flight:
                 self.turn_wheel(-6, 0.05)
                 self.drag(at, (420, -60), 0.7)
                 self.turn_wheel(-6, 0.05)
-                # Behind the first round of the hand, for the program raises them on a thread of the system once time has begun to play.
                 if not levels:
                     levels.extend(drivers.levels(self.app.pid))
             self.agent.ask("app_playback", pause=True, noSettle=True)
@@ -1857,7 +1813,7 @@ class Flight:
     def time_line(self):
         """Its box, once the whole campaign is on it."""
         before = None
-        for _ in range(20):   # until the whole campaign is on it
+        for _ in range(20):
             now = [(node["name"], node.get("value"), node.get("state")) for node in self.nodes() if node["name"] in ("Zoom Out", "Campaign Timeline")]
             if now == before:
                 break

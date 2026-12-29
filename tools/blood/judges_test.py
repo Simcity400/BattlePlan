@@ -97,7 +97,6 @@ class Evidence(unittest.TestCase):
             self.addCleanup(table.end)
             with self.assertRaisesRegex(runner.asks.Cut, "elapsed"), table.limited(0, wall=0.05):
                 table.over = "more than 0.05 s elapsed"
-                # Step accepts any exit code (ends=None) and returns without raising.
                 child = mock.Mock(returncode=1)
                 table.ended_run(child, {"play": [], "ends": None}, "end", [], Path(folder) / "end.json", b"", b"")
 
@@ -105,7 +104,6 @@ class Evidence(unittest.TestCase):
         import subprocess
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            # 1. stop_sessions raises Wrong on TimeoutExpired even if the session folder disappears afterwards.
             (root / "agent" / "sessions" / "hung").mkdir(parents=True)
             table = runner.asks.Table({"steps": []}, Path("unused"), root, {"BATTLEPLAN_AGENT_DIR": str(root / "agent")}, None,
                                       schema={"commands": [{"name": "app click", "args": {"properties": {"timeout": {"type": "number"}}}}], "exitCodes": {}}, patience=3)
@@ -119,10 +117,8 @@ class Evidence(unittest.TestCase):
                 with self.assertRaisesRegex(runner.asks.Wrong, "timed out"):
                     table.stop_sessions()
 
-            # 2. Table.words clamps scaled --timeout to MAX_TIMEOUT (3600) on a busy machine.
             self.assertEqual(table.words(["app", "click", "Play", "--timeout", "3000"]), ["app", "click", "Play", "--timeout", "3600"])
 
-            # 3. widgets-shares/ring-by-hand share_of handles >99% and <1% without failing.
             ring = runner.read(TREE / "e2e/widgets-shares/asks/ring-by-hand.json")
             share_line = next(line for step in ring["steps"] if isinstance(step, dict) for line in step.get("check", []) if line.startswith("share_of = "))
             table.true([share_line], "ring")
@@ -144,15 +140,11 @@ class Evidence(unittest.TestCase):
             self.addCleanup(table.end)
             busy_start = runner.asks.fields({"ok": False, "command": "record start", "error": {"code": "recorder.busy", "class": "busy", "message": "busy"}})
             busy_stop = runner.asks.fields({"ok": False, "command": "record stop", "error": {"code": "recorder.busy", "class": "busy", "message": "busy"}})
-            # Declared recorder.busy with exit 5 passes.
             table.expect(["fails *", "error.code == 'recorder.busy' and error['class'] == 'busy' and exit == 5"], ["record", "start"], (5, busy_start, "", ""))
-            # Wrong exit code (1 instead of 5) is refused.
             with self.assertRaisesRegex(runner.asks.Wrong, "its class busy is 5"):
                 table.expect(["fails *"], ["record", "start"], (1, busy_start, "", ""))
-            # Undeclared recorder.busy on record stop (matches answers.blood:288 gap on `record finish`) is refused by schema check.
             with self.assertRaisesRegex(runner.asks.Wrong, "which its schema doesn't list"):
                 table.expect(["fails *"], ["record", "stop", "--waiting", "old"], (5, busy_stop, "", ""))
-            # Retired switches checks in record-refused.json refuse --capture-mode, --compression, captureMode, compression, and tools/list errors.
             script = runner.read(TREE / "e2e/commands/asks/record-refused.json")
             table.true(script["steps"][0]["check"], "setup")
             help_check = next(step["so"][1] for step in script["steps"] if isinstance(step, dict) and "each" in step)
@@ -216,8 +208,6 @@ class Rest(unittest.TestCase):
         arrived = ({"inFlight": 0, "arrived": 1}, None)
         for later in (False, True):
             with self.subTest(later=later):
-                # The first frame can start work even after a previous look came to rest.
-                # Hold the read past the old two-second timeout, then deliver a chain of 38 updates.
                 stages = [working] * int(2.1 / runner.e2e.BETWEEN_LOOKS) + [working, arrived] * 38
                 app = self.app(*([idle, idle] if later else []), *stages, idle, idle)
                 if later:
@@ -233,7 +223,7 @@ class Rest(unittest.TestCase):
                     app.still()
                 self.assertGreater(now, 2.0)
                 self.assertEqual(self.asked[-1], "app shot")
-                self.assertGreater(self.asked.count("state"), len(stages))  # a turn past the 38th arrival
+                self.assertGreater(self.asked.count("state"), len(stages))
 
     def test_a_program_that_does_not_say_what_it_does_is_refused(self):
         with self.assertRaisesRegex(runner.inputs.Refused, "outstanding work"):

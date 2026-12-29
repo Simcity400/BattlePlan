@@ -1,8 +1,6 @@
 #include "scenarios.h"
 #include <psapi.h>
 
-// A game in which a recorder that stopped has left its collector, for blood/parity/recorder-app/take_over.py: a program called hoi4.exe that plays on
-// until the file `ends` lies in the folder. The session lies in FOLDER\sessions\1, as a recorder finds it, and `dll` may be any other than the one that comes after it.
 static std::vector<std::wstring> collectors() {
     HMODULE modules[1024];
     DWORD size;
@@ -48,7 +46,6 @@ void left() {
     }
     printf("PLAYED %llu ASKED %llu READ %llu SESSIONS %zu HOLES %llu LOST %llu LEFT-BY-ITSELF %d OTHERS %llu AT-ONCE %zu STILL-THERE %zu\n", hours, asked, frames, recording.sessions.size(), holes, lost, has_left, others, most, collectors().size());
 }
-// The same game without a collector: the first recorder comes to it.
 void bare() {
     uint64_t hours = 0;
     size_t most = 0;

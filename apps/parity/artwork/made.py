@@ -46,7 +46,6 @@ MAP = "Out.vTexCoord.xy = FlagCoords.xy; Out.vTexCoord.xy += v.vTexCoord.xy * Fl
 FRONT = f"{PLACE} {MASK}"
 VERTEX = f"{FRONT} {MAP}"
 PIXEL = "float4 c = tex2D( BaseTexture, v.vTexCoord.xy ); c.a = tex2D( MaskTexture, v.vTexCoord.zw ).a; return c;"
-# What stands in the vertex stage, in the pixel stage and in the constant block, where it isn't what the game has.
 FLAGS = {
     "plain": {},
     "one_line": {"vertex": f"{FRONT} Out.vTexCoord.xy = FlagCoords.xy + v.vTexCoord.xy * FlagCoords.zw;"},

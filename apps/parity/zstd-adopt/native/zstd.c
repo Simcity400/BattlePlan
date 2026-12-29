@@ -4,7 +4,6 @@
 #define XXH_PRIVATE_API
 #define XXH_INLINE_ALL
 #define ZSTD_TRACE 0
-/* Use zstd's portable implementation for the comparison on every processor. */
 #define DYNAMIC_BMI2 0
 
 #include "common/debug.c"

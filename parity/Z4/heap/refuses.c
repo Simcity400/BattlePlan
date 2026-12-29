@@ -1,4 +1,3 @@
-// The DLL's heap (apps/collector/native/heap.c) on a Windows that has only so much memory left.
 #include <windows.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -37,7 +36,6 @@ static void after_release(PSRWLOCK lock);
 #include "../../../apps/collector/native/heap.c"
 #undef ReleaseSRWLockExclusive
 
-// Take the same block at the earliest instant another thread can acquire it.
 static int take_immediately;
 static void *received;
 static uint64_t reported;

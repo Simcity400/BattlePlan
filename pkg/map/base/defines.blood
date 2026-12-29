@@ -19,7 +19,7 @@ pub fn Projection.scale_for(projection: Projection, viewport: [u32; 2]) -> Optio
     }
 }
 
-/// The campaign camera starts at 310 (1412f3690), inside the limits applied by 1412f3a00.
+/// The campaign camera starts at 310, inside the limits applied by the camera clamp.
 pub fn MapDefines.campaign_height(rules: MapDefines) -> f32 { 310.0f32.clamp(rules.heights[0], rules.heights[1]) }
 
 priv const TILT_SCALE: f32 = 0.3f32

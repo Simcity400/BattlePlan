@@ -21,7 +21,6 @@ import cv2
 import numpy as np
 from PIL import Image
 
-# It says for every picture that it gives the brightness alone, which is what is asked of it.
 cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
 COUNT, FPS = 60, 30
 WRONG = ("order", "colours", "late", "range", "flipped")

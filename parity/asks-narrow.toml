@@ -1,16 +1,5 @@
 folders = ["pkg/facts/sweep", "pkg/facts/all", "pkg/facts/naval", "pkg/facts/politics", "pkg/facts/production", "pkg/facts/research", "pkg/facts/wars", "pkg/facts/land", "pkg/campaign/open", "apps/parity/asks-narrow"]
 
-# `parity_asks_narrow compare|sweep|part RECORDING ..` (its head says what each prints).
-#
-# Compared, `compare` (state cb71f5d608 before the join of 9293e91ccd; the program finds the datasets by asking every dataset whether one of its findings comes by country): what a widget is told out of a part against out of the
-# whole, every row, spelled key, figure, reason, name, the note beside the rows, pages of a log in full, its first forty and sorted by a figure, histories. uk8, long8 and 22 years with loads (also the hours around each load), one
-# country, two at once and one that nobody holds: 240 cases, 4,049,205 rows, 0 differ, no part missing. loads8 and fixture8 at the state before: equal but for the numbers behind the keys of the casualty breakdown, which no
-# widget goes by. damaged-long8: conversions have no part there and the whole tells them, the rest is equal in the same way.
-# `sweep` against pages-now-28's program: event choices, which go through stretches of a run side by side now, have the same bytes on uk8, fixture8, loads8, long8 and 22 years with loads; so have the whole findings of research,
-# decisions, own wars, civilian use on uk8.
-# Seen by the comparison: naval battles asked for all rows of a table of which some are named (the program ended), and repairs in part didn't count those of a country that no tag holds (5 hours of 22 years). The second had come
-# from pages-now-28, whose comparison didn't look at that note.
-# NOT done: the pages themselves (parity_spain_pages, any_page.py) before and after: their program found no machine. No wrong value was planted by hand.
 
 [[cost]]
 what = "whole finding and its part for one country in an open campaign, runs put together, 22 years with loads, ms by the clock (of processors), one round on a sandbox of 8 threads with other work; the middle of three asks: two countries (slots 147, 293) and a slot that nobody holds"

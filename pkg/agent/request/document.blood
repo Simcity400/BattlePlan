@@ -135,7 +135,7 @@ pub fn group_help(word: str) -> str {
 pub fn version(build: str) -> str { "battleplan-cli ${if halves(build, "+") is .Some((before, _)) { before } else { build.clone() }} (schema ${agent.SCHEMA_VERSION})\n" }
 
 pub fn overview() -> str {
-    let out: str = "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":3,\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":3,\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n"
+    let out: str = "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":${agent.SCHEMA_VERSION},\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":${agent.SCHEMA_VERSION},\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n"
     for group in agent.registry.GROUPS {
         out.push("${group.title()}:\n")
         for command in agent.registry.shown_commands() {

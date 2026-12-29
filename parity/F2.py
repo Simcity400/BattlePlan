@@ -114,7 +114,7 @@ def same_line(own, other):
     left, right = own.split("\t"), other.split("\t")
     if len(left) == len(right) == 8:
         if left[5].startswith("partial|Country event|") and left[5].endswith(": ?") and right[5] in ("Country event", "Air ace event"):
-            left[5] = right[5]  # the picture of the game's files was not asked about this event
+            left[5] = right[5]
         return own == other or left[7] == "?" and left[:7] == right[:7]
     if own == other or len(left) != 9 or len(right) != 9 or left[:8] != right[:8]:
         return own == other

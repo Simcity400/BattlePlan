@@ -27,18 +27,15 @@ WINDOWS, LINUX = "windows-x86_64", ("linux-deb-amd64", "linux-appimage-x86_64")
 BESIDE = "usr/lib/battleplan/"
 PROTON = BESIDE + "proton/"
 SETUP = ("packaging/windows/BattlePlan.nsi", "packaging/windows/setup_coordination.nsh", "packaging/windows/setup_recovery.nsh")
-# Every file must be staged, flushed, published and removable on both success and failure.
 ACTIONS = ("BP_LAY_FILE", "BP_DELETE_FILE", "BP_WAIT_FILE", "BP_FLUSH_FILE", "BP_PUBLISH_FILE", "BP_DROP_FILE")
 INSTALLER, TRAY, PIPE = "pkg/update/install/windows.blood", "pkg/tray/program/program.blood", "pkg/update/control/control.blood"
 FEED, FLAGS = "pkg/update/feed/feed.blood", "pkg/update/install/install.blood"
-# A name of setup, its place in packaging/windows/shipped.json, and the Blood file that has to write it the same way.
 NAMES = (
     ("BP_SETUP_MUTEX", "setup_mutex", INSTALLER), ("BP_RUN_KEY", "run_key", TRAY), ("BP_RUN_VALUE", "run_value", TRAY),
     ("BP_UNINST_KEY", "uninstall_key", INSTALLER), ("BP_PROG_ID", "prog_id", None), ("BP_FILE_EXT", "extension", None),
     ("BP_FILE_DESC", "file_description", None), ("BP_CAPABILITIES_KEY", "capabilities_key", None), ("BP_PRODUCT_NAME", "name", None),
     ("BP_RECORDER_PRODUCT_NAME", "recorder_name", None),
 )
-# Words that one side says and the other hears: what they are, how setup writes them, and where and how Blood does.
 WORDS = (
     ("the pipe that asks a program to close", "\\\\.\\pipe\\BattlePlan.$BpMySession.${role}", PIPE, "pipe\\\\BattlePlan.$session."),
     ("the role of the app at that pipe", '"dashboard"', PIPE, '"dashboard"'),
@@ -171,7 +168,6 @@ def linux(root):
             if path not in held:
                 yield f"{platform} lacks {path}, which starts the native game"
     if any(path in files(platform, root) for platform in LINUX for path in native):
-        # A number of the native game that nobody has looked up yet would end the player's game.
         asked = subprocess.run([sys.executable, str(root / "tools" / "blood" / "linux.py"), "left"], cwd=root, capture_output=True, text=True)
         if asked.returncode:
             yield f"the Linux packages hold the native recorder, but numbers of that game are missing: {(asked.stdout + asked.stderr).strip()[:300]}"

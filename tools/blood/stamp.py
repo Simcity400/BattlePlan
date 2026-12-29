@@ -65,8 +65,6 @@ SETTINGS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   </application>
 </assembly>
 """
-# Windows' newer heap, for the app alone, as the Rust app asks for it. After the pages and some visits to the map of fixture8 the app held 50 to 170 MB
-# less with it, in three pairs. A program that only opens recordings holds more with it (pkg/sys/heap), so no other one asks.
 SEGMENT_HEAP = '      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>\n'
 
 
@@ -185,7 +183,7 @@ def version_resource(version, look, channel):
     core = [int(number) for number in version.partition("+")[0].partition("-")[0].split(".")]
     major, minor, patch = core
     high, low = major << 16 | minor, patch << 16
-    file_type = 2 if look.file.endswith(".dll") else 1  # VFT_DLL or VFT_APP
+    file_type = 2 if look.file.endswith(".dll") else 1
     fixed = struct.pack("<13I", 0xFEEF04BD, 0x10000, high, low, high, low, 0x3F, 2 if "-" in version else 0, 0x40004, file_type, 0, 0, 0)
     texts = {
         "CompanyName": "BattlePlan", "FileDescription": f"{look.name} ({channel})", "FileVersion": version, "InternalName": look.file,
@@ -253,7 +251,6 @@ def relative_sources(data, start, length):
         width = len(".".encode(encoding))
         for slash in ("\\", "/"):
             drive = (":" + slash).encode(encoding)
-            # Clang can append a backslash to a forward-slash include directory in __FILEW__.
             harfbuzz = "/pkg/glyph/native/harfbuzz/src".replace("/", slash)
             registry = "/.cargo/registry/src/index.crates.io-".replace("/", slash)
             for root in (harfbuzz + "/", harfbuzz + "\\", registry):
@@ -358,7 +355,6 @@ def finish(program, name, made, dev=False, root=ROOT):
         if look.icons is not None:
             icon = look.icons if isinstance(look.icons, str) else look.icons[channel]
             path = Path(root) / ASSETS / icon
-            # Sparse checkouts may leave the Windows assets in the index alone.
             blocks.update(icon_resources(path.read_bytes() if path.is_file() else in_git(Path(root), path)))
             blocks[MANIFEST, 1] = manifest(look).encode("utf-8")
         finished = windows_image(data, blocks, look.has_window)

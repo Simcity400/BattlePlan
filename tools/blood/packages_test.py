@@ -10,7 +10,6 @@ import packages
 
 HELD = ("tools/shipped.json", "packaging/windows/shipped.json", "packaging/linux/deb/shipped.json", "packaging/linux/appimage/shipped.json", "packaging/updater.pub", *packages.SETUP)
 KEY = "the public key"
-# What our programs write, by the file that the check reads it in.
 BLOOD = {
     "apps/battleplan/main.blood": "app.start.run(words, shipped.MADE)",
     "apps/recorder/main.blood": "tray.program.run(words, shipped.MADE)",
@@ -133,7 +132,6 @@ class Check(Fixture):
         self.assertEqual(self.said(packages.licences), ["LICENSES/bgpu-THIRD-PARTY-NOTICES.txt does not match vendor/bgpu/THIRD-PARTY-NOTICES.md"])
         self.write("LICENSES/bgpu-THIRD-PARTY-NOTICES.txt", "# Notices\n")
         self.assertEqual(self.said(packages.licences), [])
-        # Also verify the real repository carries vendor/bgpu's notices in LICENSES and notices.json.
         shipped = packages.ROOT / "blood" / "switch" / "new"
         repo_notices = shipped / "packaging" / "notices.json" if (shipped / "packaging" / "notices.json").is_file() else packages.ROOT / "packaging" / "notices.json"
         import json

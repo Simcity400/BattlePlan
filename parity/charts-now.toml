@@ -1,14 +1,5 @@
 folders = ["pkg/facts/all", "pkg/facts/air", "pkg/facts/production", "pkg/facts/shared", "pkg/views/air", "pkg/views/production", "pkg/views/shared", "pkg/views/world", "apps/parity/charts-now"]
 
-# `parity_charts_now RECORDING GAME USER CACHE time|same|alone|said|views N [DATASET ..]` (its head says what each prints). It asks every question for lines over time that any view of the
-# catalogue asks with any two of its choices, whether a built-in page has it or not. Nothing of the Rust app is held against it: its charts of whole datasets are held in charts.toml, and
-# here what a chart asks for is held against the chart of the whole dataset.
-#
-# uk8, 28 December 2026:
-# - narrow charts against those of all lines (`same`): 344 charts, 55,623,235 figures, 0 differ (569fd7e8ef); 172 charts, 28,480,058 figures, 0 differ (f681bbd960).
-# - each line as it was drawn on from hour to hour against the same hour alone (`alone`): 531 charts, 448,330 lines, 0 differ, at both.
-# - the picture of each view out of the lines that it asks for against the one out of all (`views`): 824 pictures, 0 differ (25baeb2d7d); the run ended before Ships Produced and Naval Supremacy.
-# - planted, each figure moved by one: found (b36f8326fe).
 
 [[cost]]
 what = "one chart from nothing, uk8, the shortest of 15 on a sandbox of eight threads that others used too (f681bbd960), before: all lines of the dataset (535b2c1c64 and before)"

@@ -126,7 +126,7 @@ test "charts of a page that is opened while those of another are drawn come whol
         let counts = (left.count(), shown.count())
         let (charts, out, hurry) = (std.sync.Channel.unbounded<ChartWork>(), std.sync.Channel.unbounded<Told>(), record.write.Stop.new())
         let work = std.sync.Channel.unbounded<Work>()
-        let (came, last, behind): (Vec<u64>, Vec<u64>, Behind) = ([], [], Behind.new())
+        let (came, last, behind, ahead_charts): (Vec<u64>, Vec<u64>, Behind, std.sync.Channel<ChartWork>) = ([], [], Behind.new(), std.sync.Channel.unbounded<ChartWork>())
         // The jobs of this test go by nobody who counts them.
         for _ in 0..2u64 { behind.wait() }
         // The recording alone: a campaign has a shelf that only one may close, so it isn't lent to another task.
@@ -138,7 +138,7 @@ test "charts of a page that is opened while those of another are drawn come whol
             send_chart(charts, .Names(move names))
         }
         scope {
-            let drawing = fork { draw_all(on, charts, hurry, work, behind, false, Setting {}, out) }
+            let drawing = fork { draw_all(on, charts, ahead_charts, hurry, work, behind, false, Setting {}, out) }
             // Again and again, wherever the drawing is: nothing is lost by it and nothing comes twice.
             for _ in 0..20 { hurry.ask(); let _ = try std.tasks.sleep(std.time.millis(1)) }
             send_chart(charts, .Lines { ticket: 2, job: move shown })
@@ -173,18 +173,18 @@ test "charts of a page that is opened while those of another are drawn come whol
         let (shown_now, told) = (std.sync.Channel.unbounded<ChartWork>(), std.sync.Channel.unbounded<Told>())
         let order: Vec<u64> = []
         assert behind.wanted.load(.Acquire) == 0
-        if move behind.charts.try_recv() is .Ok(word) { word.discard() } else { assert false }
+        if move ahead_charts.try_recv() is .Ok(word) { word.discard() } else { assert false }
         behind.wait()
-        send_chart(behind.charts, .Lines { ticket: 4, job: move ahead })
+        send_chart(ahead_charts, .Lines { ticket: 4, job: move ahead })
         scope {
-            let behind_them = fork { draw_all(on, behind.charts, behind.hurry, work, behind, true, Setting {}, told) }
+            let behind_them = fork { draw_all(on, ahead_charts, ahead_charts, behind.hurry, work, behind, true, Setting {}, told) }
             // As long as somebody waits it isn't begun, whatever comes.
             let _ = try std.tasks.sleep(std.time.millis(50))
-            send_chart(behind.charts, .Free)
+            send_chart(ahead_charts, .Free)
             let _ = try std.tasks.sleep(std.time.millis(50))
             if told.try_recv() is .Ok(_) { order.push(0) }
             send_chart(shown_now, .Lines { ticket: 3, job: move wanted })
-            let drawing = fork { draw_all(on, shown_now, hurry, work, behind, false, Setting {}, told) }
+            let drawing = fork { draw_all(on, shown_now, ahead_charts, hurry, work, behind, false, Setting {}, told) }
             while order.len() < 3 {
                 let next = try told.recv()
                 let .Ok(one) = move next else { break }
@@ -192,7 +192,7 @@ test "charts of a page that is opened while those of another are drawn come whol
             }
             send_chart(shown_now, .Stop)
             hurry.ask()
-            send_chart(behind.charts, .Stop)
+            send_chart(ahead_charts, .Stop)
             behind.hurry.ask()
             std.tasks.Task.join_ok(move drawing)
             std.tasks.Task.join_ok(move behind_them)
@@ -201,7 +201,7 @@ test "charts of a page that is opened while those of another are drawn come whol
         while move work.try_recv() is .Ok(own) { match move own { .Drawn => over += 1, left => left.discard() } }
         work.close_drain { move one => one.discard() }
         assert over == 4
-        behind.close()
+        ahead_charts.close_drain { move one => one.discard() }
         told.release()
         assert order == [3u64, 3, 4]
     }
@@ -232,16 +232,17 @@ test "a finished chart queued behind a live save cannot free the new worker" {
             let stop = record.write.Stop.new()
             let later = make_all(own.recording, mut missing, mut names, work, Setting {}, stop, out)
             assert later is .Some(_)
-            let jobs = std.sync.Channel.unbounded<JobGiven>()
-            let ahead = std.sync.Channel.unbounded<JobGiven>()
+            let jobs = std.sync.Channel.unbounded<(campaign.open.Job, Vec<Named>)>()
+            let ahead = std.sync.Channel.unbounded<(campaign.open.Job, Vec<Named>)>()
             let charts = std.sync.Channel.unbounded<ChartWork>()
+            let ahead_charts = std.sync.Channel.unbounded<ChartWork>()
             let (fresh, hours) = (Behind.new(), record.hour.HoursShelf.new())
-            let ended = lead(own.recording, mut missing, mut names, work, jobs, ahead, hours, charts, record.write.Stop.new(), fresh, Setting {}, stop, record.write.Stop.new(), out)
+            let ended = lead(own.recording, mut missing, mut names, work, jobs, ahead, hours, charts, ahead_charts, record.write.Stop.new(), fresh, Setting {}, stop, record.write.Stop.new(), out)
             let pending = fresh.wanted.load(.Acquire)
-            jobs.close_drain { move left => left.discard() }
-            ahead.close_drain { move left => left.discard() }
+            jobs.close_drain { move left => discard_job(move left) }
+            ahead.close_drain { move left => discard_job(move left) }
             charts.close_drain { move left => left.discard() }
-            fresh.close()
+            ahead_charts.close_drain { move left => left.discard() }
             hours.close()
             work.close_drain { move left => left.discard() }
             out.release()

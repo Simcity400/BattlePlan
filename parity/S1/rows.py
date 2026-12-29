@@ -22,8 +22,6 @@ CountryResources CountryBuildingResources SliceReads StateBaseResources StateRes
 LocalPlayer ProvinceNames IntelligenceAgencies Factions PowerBalances PowerBalanceMembers PowerBalanceModifierBreakdowns Autonomy Clock
 RaidTooltipOperands""".split()
 
-# Of these tables only the columns that scripts ask for, as in the Rust app: a recording from before a column that no script reads was there still
-# answers. Nobody can read another one, because the row does not have it.
 NARROW = {
     "Provinces": "id state owner controller victory_points controller_area".split(),
     "CountryFactories": "country military_levels naval_levels civilian_levels".split(),
@@ -47,9 +45,6 @@ ONLY = {
     "SliceReads": ("table", "record.tables.Table.StateResourceInputs.id().to_u32()"),
 }
 
-# Tables of which some columns move every day while the others stand still for months: those that stand still, and those that move and are asked for.
-# Whoever needs one of the latter looks at it as at a table of its own (`World.look_at_moving`); so a text that only names a country holds until its
-# name changes. No script asks for the columns that are in neither list, and they are blank in the rows.
 MOVING = {
     "Countries": ("canonical_slot tag".split(), ["manpower_residual"]),
     "PoliticalParties": ("is_ruling token tag name_default name long_name".split(), ["popularity"]),

@@ -400,7 +400,6 @@ class Tool(Shared):
                      "    Line { site: 0x40, place: 0x500, way: .Here, jump: 0x500, is_end: false, is_entered: false, is_tap: false, only: .Always, first: 2, givens: 1 }\n"
                      "    Line { site: 0x40, place: 0x540, way: .After, jump: 0x53b, is_end: true, is_entered: false, is_tap: false, only: .Always, first: 3, givens: 1 }\n"
                      "    Line { site: 0x50, place: 0x800, way: .Here, jump: 0x800, is_end: false, is_entered: true, is_tap: false, only: .Always, first: 4, givens: 4 }\n",
-                     # The answer in RAX is argument 1 by its address, and what was second here is third on Windows.
                      "    Given { into: .Argument(2), is_short: true,", "    Term { kind: .Copy, first: 17, times: 1, second: 255, seconds: 0, number: 0 }\n",
                      "    Term { kind: .Load, first: 11, times: 1, second: 255, seconds: 0, number: 8 }\n    Term { kind: .Sum, first: 64, times: 1, second: 255, seconds: 0, number: 16 }\n",
                      "SPOKEN_FOR: [(u32, u32); 1] = [\n    (0x60, 0x30)\n]", "TAKEN: [(u32, u32, i64, u32); 0] = []"):
@@ -778,8 +777,6 @@ class Tool(Shared):
 
     @unittest.skipUnless(all(blood.llvm(tool) for tool in ("clang", "lld-link", "llvm-objdump")), "link a Windows DLL")
     def test_the_finished_dll_asks_the_cpu_word_and_exports_only_the_checked_entry(self):
-        # Both words begin at -1. Only one gets the CPU decision. The export
-        # is an RVA in the PE directory, with no call or pointer in the code.
         source = """
 .data
 choice: .long -1

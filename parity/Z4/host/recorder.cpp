@@ -86,7 +86,6 @@ bool Recorder::come_back() {
     return ready && detach && done && idle;
 }
 
-/* A folder as the real recorder names it. In this form Windows takes no slash for a separator. */
 
 void Recorder::prepare(Lies lies) {
     static uint32_t nonce;
@@ -128,7 +127,6 @@ void Recorder::prepare(Lies lies) {
     std::wstring out_dir = lies.verbatim ? long_form(session) : session;
     std::wstring rep_dir = lies.verbatim ? long_form(replay) : replay;
     std::wstring cancel_path = (lies.verbatim ? long_form(bin) : bin) + L"\\collector.cancel";
-    /* What `lay_content` has mounted. */
     std::string content = lies.content ? lies.content : "\"content_order_notes\":[],\"expected_mounts\":[\"M:/mods/a\",\"M:/game/dlc/dlc001\",\"M:/game\"],\"mount_layers\":[{\"mod\":\"2819901234\"},{\"dlc\":\"dlc001\"},null],\"mod_descriptors\":[\"a.mod\"]";
     std::string json = "{\"session_id\":" + std::to_string(start) + ",\"output_dir\":" + quoted(out_dir) + ",\"replay_dir\":" + quoted(rep_dir) + ",\"session_start\":[" + bytes + "],\"ready_event\":" + quoted(prefix + L"ready")
         + ",\"detach_event\":" + quoted(prefix + L"detach") + ",\"done_event\":" + quoted(prefix + L"done") + ",\"idle_event\":" + quoted(prefix + L"idle") + ",\"cancel_file\":" + quoted(cancel_path)
@@ -181,7 +179,6 @@ int serve_injections(DWORD id) {
     }
     return 0;
 }
-// Whoever looks for games takes every hoi4.exe for one, so what loads the DLL into a program of that name has another.
 static std::wstring loader_path() {
     std::wstring own = self_path(), folder = own.substr(0, own.rfind(L'\\') + 1), loader = folder + L"loader.exe";
     return !_wcsicmp(own.c_str() + folder.size(), L"hoi4.exe") && CopyFileW(own.c_str(), loader.c_str(), FALSE) ? loader : own;
@@ -228,7 +225,6 @@ bool Recorder::inject() {
     rehearse = module ? (decltype(rehearse))GetProcAddress(module, "core_rehearse") : nullptr;
     reached = module ? (decltype(reached))GetProcAddress(module, "core_reached") : nullptr;
     look_at = module ? (decltype(look_at))GetProcAddress(module, "core_look") : nullptr;
-    // Those that ship have no such places, and are asked for nothing. The build with every unit has other hooks.
     auto shape = look_at ? (uint32_t (*)())GetProcAddress(module, "core_shape") : nullptr;
     uint32_t ours = HOOKS | PLACES << 8 | (uint32_t)sizeof(Look) << 16, its = shape ? shape() : 0;
     if (look_at && (its >> 16 != ours >> 16 || (its != ours && !has_every_unit))) { printf("FAIL the DLL and this game aren't of one tree: %x and %x\n", its, ours); ExitProcess(4); }
@@ -310,8 +306,6 @@ Verdict judge(const Session &session, bool events_go) {
     std::map<uint32_t, bool> misses_strikes, misses_decrees;
     uint64_t number = session.first_number;
     std::map<uint32_t, uint64_t> after_strike, after_decree;
-    // Each gap ends at the next retained event. Claims arrive in deadline order.
-    // Spend the earliest available numbers after this writer was last seen.
     std::map<uint64_t, uint64_t> gaps;
     auto lost_calls = [&](uint64_t after, uint64_t calls) {
         auto room = gaps.upper_bound(after);
@@ -382,7 +376,6 @@ Verdict judge(const Session &session, bool events_go) {
                 if (there == 15) v.holes += (uint16_t)(e.fields[4] >> 32) != (uint16_t)number || (uint8_t)(e.fields[4] >> 48) != (uint8_t)(number >> 3) || (strikes.count(striker) && strikes[striker] != struck);
                 continue;
             }
-            // The reader takes the kept text out of the event once it has looked at it.
             if (e.hook == RENAME) { v.holes += e.fields[2] != 0 || e.fields[3] != 0; continue; }
             if (e.hook == PROCLAIM) { v.holes += e.fields[1] != 7 || e.fields[2] != (uint64_t)game_proclaim + 5; continue; }
             if (e.hook != STRIKE) continue;
@@ -401,8 +394,6 @@ Verdict judge(const Session &session, bool events_go) {
             v.holes += damage != (double)serial / 7 || accuracy != 0.75f || (int32_t)e.fields[3] != -(int32_t)(serial % 1000) || e.fields[4] != 0xffffffff00000006
                 || result != damage * 0.75f - (double)(serial % 1000) + (double)(5 + 0xffffffff00000006) + (double)serial + striker;
         }
-        // A whole frame gives a lower bound even for writers that have stayed silent.
-        // Charge that prefix now so it cannot be spent again when the next call arrives.
         if (!f.halfway) {
             auto require = [&](auto &seen, auto &missing, auto &after, const auto &made) {
                 for (auto &[striker, serial] : seen) {

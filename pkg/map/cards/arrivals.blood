@@ -26,7 +26,7 @@ struct Timed { unit: u64, province: u32, steps: u32, timing: Timing }
 
 fn Desk.terms(desk: Desk) -> record.derive.movement.HourTerms from { desk } fails { content.Refused } { (record.derive.movement.HourTerms.read(desk.frame(), desk.cards.modifier_names) catch { record.Invalid { why } => fail content.Refused { why } }) }
 /// The counter searches from here to the last province for our unit, or to the next one for a visible foreign unit.
-/// CUnitCounterItem (141962000) calls ForwardCachedPathCost (140c53fa0). The game's previous hover cache is not recorded.
+/// The unit counter item reads the forward cached path cost. The game's previous hover cache is not recorded.
 fn counter_goal(path: [u32], ours: bool) -> u32 {
     if path.is_empty() { 0 } else if ours { path[path.len() - 1] } else { path[0] }
 }

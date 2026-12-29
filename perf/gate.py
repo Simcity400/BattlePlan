@@ -452,13 +452,11 @@ def seconds_of(options, planned):
         row = row_named(name)
         a_round, inputs = OUTSIDE_S + row["baseline_ms"] / 1000, row["inputs"]
         if name in BESIDE_A_GOAL:
-            # Rust's one turn, and three of ours with an opening of a second in each round. Rust's later openings are guessed as well.
             theirs, ours = BESIDE_A_GOAL[name]
             a_start += theirs * (row["baseline_ms"] / 1000 if name == OPENING else OPENS_S / 3) + 3 * ours
         elif row["baseline_ms"] >= LONG_MS:
             a_start += 6 * inputs * a_round
         else:
-            # The first turns of Rust and its control, then pairs, in one of four three turns of Rust more. Ours do a third of that outside of the clock.
             count = inputs if row.get("slowest") else min(20, inputs * math.ceil(5 / inputs))
             pairs = max(4 if inputs <= count else 1, math.ceil(inputs / count))
             a_start += max(A_ROW_S, count * ((2 + pairs + 3 * math.ceil(pairs / PROOF_EVERY)) * a_round + (1 + 2 * pairs) * OUTSIDE_S / 3))
@@ -515,7 +513,6 @@ def free_runs(options, rows):
     with tempfile.TemporaryDirectory(prefix="battleplan-alone-") as stage:
         stage = Path(stage)
         shutil.copytree(HERE, stage / "perf", ignore=shutil.ignore_patterns("__pycache__", "scenarios"))
-        # The rows lie there as here, below another folder after the switch than before it.
         rows_file = GATE_ROWS.relative_to(ROOT)
         (stage / rows_file).parent.mkdir(parents=True)
         shutil.copy2(GATE_ROWS, stage / rows_file)
@@ -582,7 +579,6 @@ def once(options, side, rows, kept, *more):
                     program = program or Fresh(app_command(options, side, *more), 0, within, kept=kept).ready()
                     for at in range(0, row["inputs"], A_TURN):
                         count = min(A_TURN, row["inputs"] - at)
-                        # Before the others, which leave everything read. Pictures are only of the last ones.
                         quick = program.turn(row["number"], at, 0, count)[0] if "--pictures" not in more else []
                         rounds, _ = program.turn(row["number"], at, 0, count, settled=True)
                         empty = [place for place, whole in enumerate(rounds) if whole["answer"] is None]

@@ -3,7 +3,7 @@
  "from": ["agent_cli.rs every_command_answers_its_help_and_the_schema_lists_it"],
  "ours": true,
  "steps": [
-  [["schema"], "it.schemaVersion == 3", "printed({**it, 'build': ''}) + '\\n' == committed('pkg/agent/schema-v3.json')", "all(has(it.commands, name=name) for name in ['data read', 'render', 'export', 'session start', 'app click', 'record status', 'dev record'])", "one(it.commands, name='dev inspect').unstable is True"],
+  [["schema"], "it.schemaVersion == 4", "printed({**it, 'build': ''}) + '\\n' == committed('pkg/agent/schema-v4.json')", "all(has(it.commands, name=name) for name in ['data read', 'render', 'export', 'session start', 'app click', 'record status', 'dev record'])", "one(it.commands, name='dev inspect').unstable is True"],
   [["schema", "data", "read"], "len(it.commands) == 1"],
   [["render", "--help"], "exit == 0", "'Effect: writes the --out file.' in out"],
   [["--help"], "'Developer (unstable' in out"],

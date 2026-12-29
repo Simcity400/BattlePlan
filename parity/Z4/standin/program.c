@@ -69,7 +69,6 @@ static LRESULT CALLBACK heard(HWND window, UINT message, WPARAM what, LPARAM mor
     return DefWindowProcW(window, message, what, more);
 }
 
-/* The trace belongs to whoever opens it first, as in the real collector. */
 static void write_trace(void) {
     static wchar_t path[MAX_PATH * 2];
     if (!GetEnvironmentVariableW(L"BATTLEPLAN_TRACE", path, ARRAYSIZE(path))) return;

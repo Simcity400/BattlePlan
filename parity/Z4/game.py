@@ -495,7 +495,6 @@ def judge_hour_stages(status, required_stages=SHIP_HOUR_STAGES):
             errors.append(f"reading has {reading_hours} hours while status reports hours={hours}")
         expected_calls = reading_hours
     elif by_stage:
-        # Costs.stages assigns one shared call count to every stage.
         counts = list(by_stage.values())
         expected_calls = max(set(counts), key=lambda value: (counts.count(value), value))
     else:
@@ -731,7 +730,7 @@ def is_ours_to_record(folder):
 
 
 class Run:
-    placeless = frozenset()  # hooks that hooks.def names without a place in this build
+    placeless = frozenset()
     essential = frozenset()
     last_flavour = "ship"
     HUNG_DUMP_S = 5
@@ -1147,8 +1146,6 @@ class Run:
         self.folder, self.kept, self.kept_session, self.known = into or self.out / "sessions" / f"{self.sessions:02} {name or flavour}", {}, None, {}
         self.folder.mkdir(parents=True, exist_ok=into is not None)
         earlier = {one.name for one in (self.folder / "sessions").glob("*-*")}
-        # A dead recorder can leave both "recording" and a full day in its status.
-        # Take the baseline before the heir starts and wait for a new written hour.
         inherited = self.status().get("hours", 0) if replacing else None
         if replacing:
             self.say(f"INFO replacement starts with {inherited} written hours in {self.session().name}")
@@ -1543,7 +1540,6 @@ def build(asked):
         return False
     ok = True
     for name, flavour in FLAVOURS.items():
-        # A longer name takes the compiler's own files beyond the 260 letters that Windows allows a path: `rejected emit: I/O errno 2`.
         to = z4.sources(name)
         z4.stage(flavour, to)
         folder, log = out / f"bin_{name}", z4.WORK / f"{flavour}.log"

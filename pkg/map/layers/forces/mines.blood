@@ -26,7 +26,7 @@ fn MineRules.read(defines: content.defines_values.Defines) -> MineRules fails { 
     rules
 }
 
-/// 1415eae70 rounds fixed5 to the nearest whole figure (1425766c0). Only a displayed
+/// The game rounds fixed5 to the nearest whole figure. Only a displayed
 /// count has the one-figure minimum. The number of places to reserve has none.
 fn MineRules.count(rules: MineRules, amount: i64, shown: bool) -> u64 {
     let scaled = amount.wrapping_mul(rules.ratio) / 100000
@@ -38,7 +38,7 @@ fn MineRules.count(rules: MineRules, amount: i64, shown: bool) -> u64 {
 struct MineRun { z: u32, west: u32, east: u32 }
 
 /// Only even pixels are candidates. The eight neighbours, two pixels away, must
-/// have no land. The test stops at the map edge even at the seam (1415ea650).
+/// have no land. The test stops at the map edge even at the seam.
 struct MineGrid {
     width: u64 = 0
     height: u64 = 0
@@ -80,7 +80,7 @@ fn MineGrid.eligible(grid: MineGrid, x: u32, z: u32) -> bool {
     true
 }
 
-/// Which side gives a province the extra weight of nearby territory (1415ea8e0).
+/// Which side gives a province the extra weight of nearby territory.
 /// Our mines favour our own coast. Enemy mines favour land outside the enemy roster.
 @derive(Copy, Eq)
 struct MineCoast { province: u32, near: [bool; 2] }
@@ -112,7 +112,7 @@ fn MineGrid.patches(grid: MineGrid, coasts: [MineCoast]) -> Vec<MinePatch> {
     patches
 }
 
-/// 1415e9540 clears the first draw's weights but leaves every occupied cell excluded.
+/// The game clears the first draw's weights but leaves every occupied cell excluded.
 fn MinePatch.reset(mut patch: MinePatch, side: u64, coast: i32) {
     patch.total = 0
     let value = 1 + if patch.near[side] { std.num.min(32767, coast) } else { 0 }
@@ -123,7 +123,7 @@ fn MinePatch.reset(mut patch: MinePatch, side: u64, coast: i32) {
     }
 }
 
-/// 1415e96c0 chooses the first nonempty cell whose cumulative weight reaches the draw.
+/// The draw chooses the first nonempty cell whose cumulative weight reaches the draw.
 /// A stored weight includes the base point as well as the game's signed 16-bit bonus.
 fn MinePatch.draw(mut patch: MinePatch, ticket: i64, cluster: i32) -> Option<(u32, u32)> {
     let left = ticket
@@ -149,7 +149,7 @@ fn MinePatch.draw(mut patch: MinePatch, ticket: i64, cluster: i32) -> Option<(u3
     .None
 }
 
-/// 1415eb8f0 samples the height before displacing X and Z, and uses the next fraction
+/// The placement samples the height before displacing X and Z, and uses the next fraction
 /// modulo a whole turn. The fraction is already smaller than a turn.
 fn mine_instance(area: u32, at: u32, cell: (u32, u32), heights: map.base.HeightField) -> map.models.Instance {
     let (x, z) = (cell.0.to_f32(), cell.1.to_f32())
@@ -214,7 +214,7 @@ fn mine_rules(layers: content.layers.Layers, visual: Option<view content.defines
     layers.graphics_define("naval mines", visual, drawing, { defines => try MineRules.read(defines) })
 }
 
-/// The two passes of 1415eb4d0 and 1415ea8e0 visit coastal land once, then
+/// The two passes visit coastal land once, then
 /// increase a sea province's weight only once per side regardless of how many neighbours it has.
 priv fn mine_coasts(field: content.map.regions.StrategicRegion, movement: content.map.movement.MovementMap, hour: map.hour.Hour, viewer: map.reads.Viewer, enemies: [u32]) -> Vec<MineCoast> fails { map.hour.Withheld } {
     let provinces = hour.known(.Provinces)?

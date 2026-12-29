@@ -1,16 +1,5 @@
 folders = ["pkg/campaign/making", "pkg/campaign/open", "pkg/app/turn", "pkg/facts/kit", "pkg/facts/all", "pkg/facts/production", "apps/parity/spain-pages"]
 
-# The one maker behind all pages. `parity_spain_pages RECORDING GAME USER CACHE HOUR shows N` says every word of every widget of the eleven pages at N hours; `.. fall PAGE` is the waterfall of a
-# page, with the app's own makers (`campaign.making`).
-#
-# Compared: every word, the maker before (one task, piece after piece) against this one, everything else in both programs the same: uk8 at ten hours 1,900 of 1,900 widgets equal, the converted
-# Spain (8 runs, 9 lines) at three hours 570 of 570. No widget of a page that stood while it was made says anything else than one made from nothing (STALE: none in all four files).
-# `shows` makes the pieces one after the other (`make`). That the makers side by side come to the same is held by a unit test on a small recording, and by nothing larger.
-# NOT compared: F2's kept replies of the Rust app. Spain at ten hours (the unoptimised program ran past ten minutes). Spending by month for one country against the chart of all
-# (`parity_page_speed` says it for every dataset that `draws_countries`): not run since that chart joined them. No wrong values were planted.
-#
-# Goals: a page whole within 0.5 s with nothing kept: NOT reached. Within 50 ms with our findings in the file: NOT measured, for the findings in both files that hold some are of older versions
-# and are swept anew. Memory not above before: uk8 yes, Spain NO.
 
 [[cost]]
 what = "first look of a page until the last widget stands, ms by the clock, nothing kept, optimised builds, before (fall0: one maker, the new sweep) and after (fall2), in turn on one sandbox of 8 threads with a load of 12 to 20, two rounds. Not flown beside Rust"

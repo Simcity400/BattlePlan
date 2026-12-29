@@ -76,7 +76,7 @@ fn set_switches(mut values: map.windows.land_combat.host.Values, raid: record.ta
         values.hide("auto_launch_options")
     }
 }
-/// The threshold names a success level, not a percentage (0x141074530).
+/// The threshold names a success level, not a percentage.
 fn launch_title(raid: record.tables.domains.projects.RaidRow) -> Option<str> fails { content.Refused } {
     let .Some(on) = automatic(raid) else { return .None }
     if !on { return .Some("raid_inst_auto_complete_disabled") }

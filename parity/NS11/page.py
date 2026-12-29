@@ -29,10 +29,8 @@ STEPS = [
     ("saved", [("key", "Escape"), ("click", "Saved Battles"), ("wait", "--seconds", "2")]),
     ("recorded", [("key", "Escape"), ("click", "Recorded Battles"), ("wait", "--seconds", "20")]),
     ("share", [("key", "Escape"), ("click", "Share"), ("wait", "--seconds", "2")]),
-    # Longer than any battle lasts on the page: both stand at its last hour then. Nothing is touched meanwhile.
     ("play", [("key", "Escape"), ("click", "Play The Battle"), ("wait", "--seconds", "60")]),
 ]
-# What only one side tells: ours names groups, windows and dialogs for a reader; egui tells the letters inside a field a second time.
 OURS_ALONE = {"window", "radio-group", "group", "dialog"}
 RUST_ALONE = {"text-run"}
 

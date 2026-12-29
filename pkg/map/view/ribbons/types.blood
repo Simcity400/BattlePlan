@@ -193,7 +193,7 @@ pub fn arrow_text_font(layers: content.layers.Layers) -> Option<str> needs { con
     font_in(content.parser.parse(bytes)?)
 }
 
-/// The four links from a deployed headquarters to its front, in increasing order of distance (141650e70).
+/// The four links from a deployed headquarters to its front, in increasing order of distance.
 pub const GENERAL_LINES: [str; 4] = ["deployed_general_front_line_on_front", "deployed_general_front_line_close", "deployed_general_front_line_medium", "deployed_general_front_line_far"]
 
 @derive(Copy, Eq)

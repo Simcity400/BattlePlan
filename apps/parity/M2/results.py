@@ -8,8 +8,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "blood"))
 from alike import changed, pixels
 
 
-# Rust centres at 1500 x 950. The last column accounts for run12 truncating
-# the left edge of the page. A fixed build must match the original positions.
 WORLD = [(779, 206, 0), (761, 245, 0), (832, 281, -1), (890, 247, 0),
          (925, 225, -1), (950, 224, -1), (1130, 417, -1), (613, 541, -1)]
 NORTH = [(715, 287, -1)]
@@ -49,13 +47,10 @@ def compare(ours, rust, name, camera, centres, run12):
         elif changed(actual[here], expected[there]).any():
             faults.append(f"{name}: different marker at {label}")
 
-    # Opaque interiors exclude the moving water behind the soft edges.
     for x, y, shift in centres:
         check(f"{x},{y}", x - 9, y - 9, x + 9, y + 9, shift)
     if name == "01-world":
         check("Channel overlap", 935, 217, 943, 231, -1)
-        # The clipped rim is translucent. Its shadow darkens every channel
-        # of the water underneath, which moves between captures.
         left = 709 if run12 else 710
         if not (expected[114, 710:720] < background[114, 710:720]).all():
             sys.exit("01-world: Rust reference lacks the northern rim")
@@ -72,7 +67,6 @@ def main():
     args = parser.parse_args()
     faults = compare(args.ours, args.rust, "01-world", (2700, 1100), WORLD, args.run12)
     faults += compare(args.ours, args.rust, "north", (2700, 1360), NORTH, args.run12)
-    # In 01-world the mode picker covers the icon off East Africa.
     faults += compare(args.ours, args.rust, "south", (3040, 600), SOUTH, args.run12)
     if faults:
         sys.exit("\n".join(faults))

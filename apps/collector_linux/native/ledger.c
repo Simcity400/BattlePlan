@@ -23,7 +23,6 @@ void core_ledger_anew(void) {
     AcquireSRWLockExclusive(&lock);
     drop_events(&numbered, numbered.count);
     ReleaseSRWLockExclusive(&lock);
-    // Whoever told here before may be gone in the middle of it. The blocks go only now, for what was numbered lay in them.
     AcquireSRWLockExclusive(&told_lock);
     forget_told(&for_all);
     ReleaseSRWLockExclusive(&told_lock);

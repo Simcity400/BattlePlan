@@ -49,7 +49,6 @@ NO_HOUR = 2 ** 64 - 1
 PATIENCE = 20
 
 LIBRARY = f"{APP}/native"
-# What is broken, in which file, and words of the line that must fail.
 BROKEN = {
     "wide-halves": (f"{LIBRARY}/stubs.S", "vmovaps ymm\\n, ymmword ptr [rsp + ZMM + 64 * \\n]", "vmovaps xmm\\n, xmmword ptr [rsp + ZMM + 64 * \\n]", "every piece alone"),
     "direction-flag": (f"{LIBRARY}/stubs.S", "    popfq\n", "    popfq\n    cld\n", "every piece alone"),
@@ -177,7 +176,6 @@ def tells_times(judge, process, path, name, threads_of, roles):
         time.sleep(0.01)
     new = path.read_bytes()
     now, rows = worked(process), threads_of(json.loads(new))
-    # The system counts user and kernel in whole ticks each.
     loose, faults = 2 * 10 ** 9 // os.sysconf("SC_CLK_TCK"), [] if new != old else ["no status came any more"]
     for row in rows:
         own = row["thread_id"]

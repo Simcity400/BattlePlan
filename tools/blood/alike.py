@@ -310,7 +310,6 @@ def folders(ours, theirs, diffs=None, texts=text, *, approved=None):
     others = {}
     for name in [name for name in right if VERSION.search(name)]:
         others.setdefault(VERSION.sub("", name), []).append(right.pop(name).read_bytes())
-    # A spoken sequence can qualify only once the corresponding picture has passed.
     rules = approved or {}
     sequences = {name for name in rules if name.endswith(".nodes.json")}
     for name in sorted(left.keys() | right.keys(), key=lambda name: (name in sequences, name)):

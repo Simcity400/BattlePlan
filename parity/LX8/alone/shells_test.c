@@ -119,8 +119,6 @@ static void *thread_that_pauses(void *unused) {
     return NULL;
 }
 
-// Hold a new thread after it acquired a record, before it counted its first call.
-// Let it enter on the first wait for old calls and return on the second.
 static _Thread_local int arriving_here, waiting_here;
 static _Atomic(u32) adopted, may_enter;
 extern int __real_pthread_setspecific(pthread_key_t key, const void *value);

@@ -9,7 +9,6 @@ import subprocess
 
 from game import DAY, Stop
 
-# The schema and the shared/audit protocols must agree, including the log tables.
 TABLES = int(re.search(r"pub const TABLE_COUNT: u64 = (\d+)", (
     Path(__file__).resolve().parents[2] / "pkg/record/tables/table.blood").read_text(encoding="utf-8"))[1])
 
@@ -119,8 +118,6 @@ def checked(said, runs, chosen, say):
                 raise Stop(f"branch {branch}: gap, overlap or different world at {a.last} -> {b.first}")
         runs_in_branch = tuple(part.runs[0] for part in parts)
         result.append(History(parts[0].session, parts[0].world, parts[0].first, parts[-1].last, runs_in_branch))
-    # Distinct loads may revisit a date. A second branch of the very same
-    # game and load must not own it too, even if both tips look sound.
     through = {}
     for history in sorted(result, key=lambda one: one.first):
         owner = history.session, history.world

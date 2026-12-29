@@ -121,7 +121,7 @@ priv fn Waited.job(mut waited: Waited, lane: map.input.MapLane, is_for_still: bo
     let took = (std.perf.now_ns() - began) / 1000
     waited.work += took
     waited.count += 1
-    waited.jobs.push("${match lane { .Telling => "telling", .Cards => "card", .Scripts => "scripts", .Making => "making", .Ahead => "ahead", .Hours => "hours" }}${if is_for_still { " (still)" } else { "" }} $took")
+    waited.jobs.push("${match lane { .Telling => "telling", .Cards => "card", .Scripts => "scripts", .Making => "making", .Hours => "hours" }}${if is_for_still { " (still)" } else { "" }} $took")
 }
 priv fn Waited.tell(waited: Waited, name: str, how: str) needs { All } { std.sys.Stdio.eprintln("$name $how after ${millis_since(waited.began)}, ${waited.turns} turns, jobs ${waited.work} us: ${std.text.join(waited.jobs, ", ")}") }
 

@@ -387,7 +387,6 @@ def probe_lock(rust_app: Path, blood_probe: Path) -> None:
         quick_script = root / "quick.json"
         quick_script.write_text(json.dumps([{"wait": 50}]), encoding="utf-8")
 
-        # Direction 1: Blood holds config/instance.lock -> Rust battleplan.exe --headless --data DIR must refuse with IN_USE.
         holder = subprocess.Popen(
             [str(blood_probe), "hold", str(config), "15"],
             stdin=subprocess.PIPE,
@@ -421,7 +420,6 @@ def probe_lock(rust_app: Path, blood_probe: Path) -> None:
             except subprocess.TimeoutExpired:
                 holder.kill()
 
-        # Direction 2: Rust holds config/instance.lock -> Blood try-lock must see WOULDBLOCK.
         wait_script = root / "hold.json"
         wait_script.write_text(json.dumps([{"say": "READY"}, "wait-input"]), encoding="utf-8")
         rust_holder = subprocess.Popen(
@@ -470,7 +468,6 @@ def probe_lock(rust_app: Path, blood_probe: Path) -> None:
                 except subprocess.TimeoutExpired:
                     rust_holder.kill()
 
-        # After Rust exits, Blood must acquire instance.lock cleanly again.
         after = subprocess.run([str(blood_probe), "try", str(config)], capture_output=True, text=True, env=env, timeout=10)
         assert after.returncode == 0 and after.stdout.strip() == "ACQUIRED", f"Lock stayed held after Rust exited: {after.stdout!r} {after.stderr!r}"
         print("PASS Lock released cleanly after Rust exited")
@@ -498,7 +495,6 @@ def run_dual_apps(rust_app: Path, blood_app: Path, seed_data: Path | None) -> No
                 seed_default_profile(config)
             expected_docs, expected_files = snapshot_expected(config)
 
-            # 1. Start first app holding the data folder; confirm second app refuses while first holds it.
             holder = subprocess.Popen(
                 [str(first_exe), "--headless", "--data", str(data), "--script", str(wait_script)],
                 stdin=subprocess.PIPE,
@@ -539,8 +535,6 @@ def run_dual_apps(rust_app: Path, blood_app: Path, seed_data: Path | None) -> No
                 except subprocess.TimeoutExpired:
                     holder.kill()
 
-            # 2. Run first app cleanly (taking a snapshot to catch any unreadable-document notices) and verify nothing expected was lost/altered,
-            #    then run second app and verify again.
             snap1 = config / ".dual-app-check-1.json"
             script1 = root / f"{order_name}-1.json"
             script1.write_text(json.dumps([{"wait": 50}, {"snapshot": str(snap1)}]), encoding="utf-8")
@@ -581,7 +575,6 @@ def run_dual_apps(rust_app: Path, blood_app: Path, seed_data: Path | None) -> No
             )
 
 
-# What each program changes in turn: a colour scheme, a campaign's name and a page of its own.
 ROUNDS = (("Light", "a" * 32, "Named in the first round"), ("Dark", "b" * 32, "Named in the second round"))
 
 

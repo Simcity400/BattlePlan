@@ -42,8 +42,8 @@ for call, back, takes in (
 user.SetProcessDPIAware()
 Each = C.WINFUNCTYPE(W.BOOL, H, W.LPARAM)
 CLOAKED, WHOLE_CONTENT, CLOSE, ENDS_AFTER, MOST_MEMORY = 14, 2, 0x10, 12.0, 8 << 30
-GONE_WITHIN = 200   # milliseconds from the click that closes until no window of the program can be seen
-CLOSES_WITHIN = 5000   # milliseconds, also on a computer where a hundred others compute; it took ten thousand while a map was being read
+GONE_WITHIN = 200
+CLOSES_WITHIN = 5000
 
 
 def window_of(pid):
@@ -101,9 +101,8 @@ class Program:
     def __init__(self, path, words, env, said, is_far_away, processors=0):
         handle = msvcrt.get_osfhandle(said.fileno()); os.set_handle_inheritable(handle, True)
         told = StartUp(flags=0x100, output=handle, error=handle); told.size = C.sizeof(told)
-        if is_far_away: told.flags |= 0x1 | 0x4; told.show = 0; told.x = told.y = 0x100000000 - 30000   # hidden, and far to the left of and above every screen
+        if is_far_away: told.flags |= 0x1 | 0x4; told.show = 0; told.x = told.y = 0x100000000 - 30000
         line = C.create_unicode_buffer(" ".join(f'"{word}"' for word in (path, *words))); block = C.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in env.items()) + "\0"); got = (C.c_uint64 * 3)()
-        # It holds 8 GB at most and ends with this program, whatever it does: one that leaked has taken a whole computer down.
         self.job = kernel.CreateJobObjectW(None, None); limits = (C.c_uint64 * 18)(); limits[2] = 0x100 | 0x800 | 0x2000; limits[14] = MOST_MEMORY
         if processors: limits[2] |= 0x10; limits[6] = (1 << processors) - 1
         kernel.SetInformationJobObject(self.job, 9, limits, C.sizeof(limits))
@@ -199,7 +198,7 @@ def always(o):
     return 1 if bad else 0
 
 
-GAPS, STAYS = (0.0, 0.1, 0.3, 0.7, 1.0), (0.2, 0.4, 1.5)   # seconds from closing to the second start, and from the first window to closing it
+GAPS, STAYS = (0.0, 0.1, 0.3, 0.7, 1.0), (0.2, 0.4, 1.5)
 
 
 def again_once(o, home, words, processors, stays, gap):
@@ -220,7 +219,6 @@ def again_once(o, home, words, processors, stays, gap):
                 if ended is None and first.code() is not None: ended = passed()
                 if second is not None:
                     new = window_of(second.pid)
-                    # The first one's window counts once the second one has ended with the word that it was taken.
                     now = "the second" if new else "the first" if old and gone is not None and second.code() == 0 else ""
                     if now != whose: whose, came = now, passed()
                     if whose and passed() - came > 1000: stood = came; break
@@ -247,7 +245,6 @@ def again(o):
         for kind in ("nothing", "recording"):
             for n in range(o.each):
                 for k, gap in enumerate(GAPS):
-                    # Every other one in a new home, where the first save is still under way.
                     home = folder / f"again-{kind}"; is_new = count % 2 == 0; stays = STAYS[count % len(STAYS)]
                     if is_new: shutil.rmtree(home, ignore_errors=True)
                     wrong, seen = again_once(o, home, [str(pathlib.Path(o.file).resolve())] if kind == "recording" else [], processors, stays, gap)
@@ -256,7 +253,7 @@ def again(o):
     return 1 if bad else 0
 
 
-DEADLINE, BOX, BOX_TEXT, LATE = 10.0, "#32770", 0xffff, "stopped waiting at its closing deadline for"   # settings.app.FINISH_SECONDS; the class of the system's boxes and the number of the text in one
+DEADLINE, BOX, BOX_TEXT, LATE = 10.0, "#32770", 0xffff, "stopped waiting at its closing deadline for"
 SAVED = ("settings", "campaign-notes")
 
 
@@ -311,7 +308,6 @@ def unsaved_once(o, kind, held_for):
     with open(home / "said.txt", "wb") as said:
         running = Program(pathlib.Path(o.program).resolve(), [str(pathlib.Path(o.file).resolve())] if o.file else [], env, said, False); h = None
         while running.now() < o.within * 1000 and running.code() is None and h is None: h = window_of(running.pid); time.sleep(0.01)
-        # A first start saves by itself within a second of its window.
         if not held_for:
             try:
                 if not h or not light_scheme(o.program, env, True):
@@ -364,7 +360,7 @@ def unsaved(o):
 
 
 TAKES_A_WIDGET_OFF = (("app", "show", "page:research"), ("app", "click", "Edit Layout"), ("app", "click", "Configure Active Research"), ("app", "click", "Remove Widget"))
-FRONT_WITHIN, MINIMISED = 1000, 6   # milliseconds from the second start until the question is in front; ShowWindow's word
+FRONT_WITHIN, MINIMISED = 1000, 6
 
 
 def until(true, seconds):
@@ -382,7 +378,6 @@ def asks_once(o, home, words):
             if not until(lambda: window_of(first.pid) or first.code() is not None, o.within) or first.code() is not None: return "the first start had no window", ""
             h = window_of(first.pid)
             for command in TAKES_A_WIDGET_OFF:
-                # The recording may still be opening, and then there is no such page yet.
                 for _ in range(20):
                     said = subprocess.run([str(program), *command], env={**env, "BATTLEPLAN_CLI_SHIM": "1"}, capture_output=True, timeout=90)
                     if said.returncode == 0: break

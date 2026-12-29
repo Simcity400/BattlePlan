@@ -45,15 +45,13 @@ static void *got(void *block, size_t size) {
     return block;
 }
 
-// Windows gives the pages of a large block back at once and takes them anew for the next one: two calls, a fault for each page, and every thread of the game forgets where its own pages lie.
-// So large blocks go round among us, in eight sizes for each doubling. Nobody waits for a shelf: whoever finds it taken goes to the heap.
 enum { SMALLEST_BIT = 12, DOUBLINGS = 14, STEP_BITS = 3, SHELVES = DOUBLINGS << STEP_BITS, SHELVES_AN_HOUR = 8, HOURS_KEPT = 26 };
 typedef struct Kept { struct Kept *next; uint64_t given; } Kept;
 typedef struct Shelf { __declspec(align(64)) SRWLOCK lock; Kept *first; } Shelf;
 static Shelf shelves[SHELVES];
 static _Atomic(uint64_t) hours, reused, kept_bytes;
 static size_t size_on(uint32_t shelf) { return ((size_t)(1u << STEP_BITS) + (shelf & ((1u << STEP_BITS) - 1)) + 1) << (SMALLEST_BIT - STEP_BITS + (shelf >> STEP_BITS)); }
-static uint32_t shelf_for(size_t size) { // the first whose blocks are large enough, or SHELVES
+static uint32_t shelf_for(size_t size) {
     unsigned long bit;
     if (size <= (size_t)1 << SMALLEST_BIT || size > size_on(SHELVES - 1)) return SHELVES;
     _BitScanReverse64(&bit, size - 1);
@@ -79,20 +77,18 @@ static int put_on(uint32_t shelf, void *block) {
     ReleaseSRWLockExclusive(&to->lock);
     return 1;
 }
-// Another hour is told. What no hour has wanted for more than a day goes back to Windows, a few shelves at a time.
 void core_heap_hour(void) {
     uint64_t hour = atomic_fetch_add(&hours, 1) + 1;
     for (uint32_t i = 0; i < SHELVES_AN_HOUR; i++) {
         uint32_t shelf = (uint32_t)((hour * SHELVES_AN_HOUR + i) % SHELVES);
         Kept *old = NULL;
         if (!shelves[shelf].first || !TryAcquireSRWLockExclusive(&shelves[shelf].lock)) continue;
-        for (Kept **at = &shelves[shelf].first; *at; at = &(*at)->next) // the oldest lie last
+        for (Kept **at = &shelves[shelf].first; *at; at = &(*at)->next)
             if ((*at)->given + HOURS_KEPT < hour) { old = *at; *at = NULL; break; }
         ReleaseSRWLockExclusive(&shelves[shelf].lock);
         for (Kept *next; old; old = next) { next = old->next; atomic_fetch_sub(&kept_bytes, size_on(shelf)); give(old); }
     }
 }
-// Windows refuses memory: all that lies here goes back before anybody is told so. Who is refused beside us waits, or he would find the shelves empty and their blocks not yet given back.
 static void empty_shelves(void) {
     static SRWLOCK one_at_a_time = SRWLOCK_INIT;
     HANDLE to = ours();
@@ -109,7 +105,7 @@ static void empty_shelves(void) {
 typedef struct HeapReport { uint64_t reused, kept_bytes; } HeapReport;
 void core_heap_report(HeapReport *out) { *out = (HeapReport){atomic_load(&reused), atomic_load(&kept_bytes)}; }
 
-typedef struct Before { uint64_t shelf; void *start; } Before; // in front of each block: its shelf, counted from 1, or 0
+typedef struct Before { uint64_t shelf; void *start; } Before;
 void *_aligned_malloc(size_t size, size_t alignment) {
     if (alignment < sizeof(Before)) alignment = sizeof(Before);
     if (size > SIZE_MAX - alignment - sizeof(void *)) return NULL;
@@ -145,7 +141,6 @@ void core_free(void *block) { if (block) give(block); }
 typedef struct Reservation { struct Reservation *next; void *base; } Reservation;
 static SRWLOCK guard = SRWLOCK_INIT;
 static Reservation *reservations;
-// Blood's runtime asks for a place of its choice first and is often told that it is taken: only what Windows has no memory for is a refusal.
 static void *reserve_in(void *at, size_t size, DWORD type, DWORD protect) {
     void *base = VirtualAllocEx(GetCurrentProcess(), at, size, type, protect);
     DWORD why = base ? ERROR_SUCCESS : GetLastError();

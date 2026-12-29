@@ -7,7 +7,7 @@ priv layer LfCaught(works: view std.sync.Channel<Work>): Errands needs { std.sys
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { task.close() }
-    fn lay(move task: LayTask) { task.close() }
+    fn lay(move task: LayTask, move text: glyph.Text) { task.close(); text.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(_window: Option<wgpu.Window>) {}
@@ -222,7 +222,7 @@ priv fn lf_run_with(which: u32, works: std.sync.Channel<Work>, orders: std.sync.
 
 test "look faults in app.turn: E639, E632, N121, 71, and E386" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(LF_FILE, file.clone())?
         std.sys.Fs.write("r2.battleplan", file)?
         let host = app.simulator.host.Host.new()

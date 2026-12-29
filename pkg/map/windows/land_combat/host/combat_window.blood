@@ -120,7 +120,7 @@ pub struct CombatWindow {
     leaving: Vec<Former>
     /// What windows sounded like that have opened or closed since the last picture.
     heard: Vec<Vec<u8>>
-    /// Whether the open window has made the sound of its opening. The game makes it only where the window was not to be seen before (0x1423353e0), so not at another size, and not for one that stands or comes back.
+    /// Whether the open window has made the sound of its opening. The game makes it only where the window was not to be seen before, so not at another size, and not for one that stands or comes back.
     has_sounded: bool
     /// The size of the screen that both were made for, and what the window covers there, counted from its corner. The picture in which that changes was still pointed at by what it covered before.
     screen: [i32; 2]
@@ -182,7 +182,7 @@ struct Former {
     /// Covers the ground while the next selection is read. Its old buttons no longer take presses.
     cover: Footprint
 }
-/// Which selections fill a single window anew (states 0x1417e5250, sea 0x1417d1af0, air 0x140bbe060, battles 0x141678200 and 0x14187e4f0).
+/// Which selections fill a single window anew (states, sea, air, and land or naval battles).
 priv fn is_same_window(a: map.reads.combat.Selection, b: map.reads.combat.Selection) -> bool {
     match a {
         .State(_) => b is .State(_)

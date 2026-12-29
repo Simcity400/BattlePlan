@@ -742,7 +742,7 @@ fn read_battle(move reads: BattleReads, mut bench: MapBench, given: map.view.Map
         let moment = map.hour.Moment.of(reads.line, hour) catch { _ => break }
         let engagements = if made.engagements is .Some(told) { told.to_owned() } else { map.reads.Engagements.nothing() }
         let seen = JobSeen { extent: BATTLE_SCREEN, line: reads.line.clone(), moment, viewer: viewer.to_owned(), vision: vision.to_ask(), engagements, style: reads.style, pictures: map.windows.land_combat.host.DesignPictures {} }
-        let window = bench.windows.read(window_given(seen, rosters, sized, files), reads.ask)
+        let window = bench.windows.read(window_given(seen, rosters, sized, files), files.scripts, reads.ask)
         window.seek = reads.question.shown.seek
         let flags: Vec<(u64, map.gui.sprites.CountryFlags)> = if made.countries is .Some(countries) { [(countries.flag_stamp, countries.flags.clone())] } else { [] }
         out.push(BattleHour { hour, at: .Some(moment.at), read: .Ok(move window), flags })

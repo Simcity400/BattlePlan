@@ -30,7 +30,6 @@ MISTAKES = [
     ("collector/observe/changes/looks/looks.blood", "    if is_read && !has_round && opinions.pieces.stands { return true }\n", "    if is_read && opinions.pieces.stands { return true }\n", "RelationOpinions", "nobody looks at the opinions behind the daily round, which has no hook"),
 ]
 READS = "void cp_read(uint64_t address, uint64_t length);\n"
-# Whose reads these are goes to C by the hint for the caches, which every reader may give: 2 to the 63rd and a label begins, the 62nd bit as well ends.
 ENTER = "    engine.memory.Memory.hint(0x8000000000000000 + {0}, 0)\n    defer engine.memory.Memory.hint(0xc000000000000000, 0)\n"
 COUNTED = [
     ("sys/native/windows/reads.c", "#define ALONE static __declspec(noinline)", READS + "#define ALONE static __declspec(noinline)"),
@@ -41,7 +40,6 @@ COUNTED = [
     ("engine/native/windows/rows.c", "    Spans all = {spans, count, to, room, 0};", "    Spans all = {spans, count, to, room, 0};\n    for (size_t i = 0; i < count; i++) cp_read(spans[i].address, spans[i].length);"),
     ("engine/native/windows/rows.c", "void engine_hint(uint64_t address, uint64_t length) {\n", "void engine_hint(uint64_t address, uint64_t length) {\n    if (address >> 63) { cp_label(address); return; }\n"),
     ("collector/memory/withheld.blood", "read: () -> T from { read } fails E) -> T needs { exe.sites.Sites } fails E {\n", "read: () -> T from { read } fails E) -> T needs { exe.sites.Sites, engine.memory.Memory } fails E {\n" + ENTER.format("std.arena.Ordinal.index(table)")),
-    # Four readers have a copy and not the game: they keep a `reading` without a label.
     ("collector/memory/withheld.blood", "priv fn Withheld.note(", "pub fn Withheld.reading_apart<T>(mut withheld: Withheld, table: record.tables.Table, read: () -> T from { read } fails E) -> T needs { exe.sites.Sites } fails E {\n    let (site, word) = (exe.sites.Sites.take_taint(), exe.sites.Sites.take_tainted_token())\n    defer withheld.note(table, site, word)\n    read()?\n}\npriv fn Withheld.note("),
     ("collector/world/map/combats.blood", "is .Some(site) { withheld.reading(", "is .Some(site) { withheld.reading_apart("),
     ("collector/world/map/combats.blood", "is .Some(word) { withheld.reading(", "is .Some(word) { withheld.reading_apart("),
@@ -49,7 +47,6 @@ COUNTED = [
     ("collector/economy/supply/supply.blood", "    withheld.reading(.ProvinceSupply, { =>\n        let read = provide", "    withheld.reading_apart(.ProvinceSupply, { =>\n        let read = provide"),
     ("collector/projects/listed.blood", "Result<(), engine.memory.Refused>) needs { exe.sites.Sites } {", "Result<(), engine.memory.Refused>) needs { exe.sites.Sites, engine.memory.Memory } {"),
     ("collector/capture/sampling/costs.blood", "    let clock = std.time.Timer.start()\n    defer costs.note_reading(", ENTER.format("1000 + std.arena.Ordinal.index(unit)") + "    let clock = std.time.Timer.start()\n    defer costs.note_reading("),
-    # The pass over the one list stands as `nobody`: `J` has its lines by unit.
     ("collector/native/list.c", "void engine_guard_again(uint64_t at);\n", READS + "void engine_guard_again(uint64_t at);\n"),
     ("collector/native/list.c", "    __try { list_over(work, c, next, from); return c->lines; }\n", "    for (uint32_t i = from; i < c->lines; i++) cp_read((uint64_t)(uintptr_t)address_of(c, i), LINE);\n    __try { list_over(work, c, next, from); return c->lines; }\n"),
 ]
@@ -104,14 +101,12 @@ def excuses(out, day):
         changed = [(why, text.replace(found[0], line, 1)) for why, line in worse]
         if same:
             changed.append(("one hour more", text.replace(same[0], re.sub(r"^T \d+", f"T {same[1]}", found[0]), 1)))
-        # The words that bear out the claim: the rows of the next hour, or the rows that prove the values.
         for kind in (kind for claim, kind in (("next", "L"), ("rows", "C"), ("only", "C")) if any(one.split()[0] == claim for one in may[table])):
             if proof := re.search(rf"^{kind} {found[1]} {table} (\d+) of (\d+).*$", text, re.M):
                 changed.append(("a row that the claim doesn't fit", text.replace(proof[0], proof[0].replace(f" {proof[1]} of ", f" {int(proof[1]) * 9 // 10 - 1} of "), 1)))
                 if kind == "L":
                     denom = int(proof[2])
                     changed.append(("L numerator exceeds denominator", text.replace(proof[0], proof[0].replace(f" {proof[1]} of {denom}", f" {denom + 1} of {denom}"), 1)))
-        # The second time the player would tell the entry as well, and its proof would still be good.
         if alone := re.search(r"^G .*\n", text, re.M) if table == "EventFeedHistory" else None:
             changed.append(("the same entry twice", text.replace(alone[0], alone[0] * 2, 1)))
             changed.append(("another decision", text.replace(alone[0], alone[0].rstrip("\n") + "_2\n", 1)))
@@ -211,8 +206,6 @@ def retry(out):
     plain = compare.Run(out)
     run = compare.Run(out)
     first_hour = min(hour for _, hour in run.told)
-    # Simulate a valid forced-whole recovery in an eligible table other than Provinces.
-    # The faults below must be caught even though Provinces was never refused.
     def eligible_since(table, hour):
         if (table, hour) not in run.told:
             return False

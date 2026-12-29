@@ -233,7 +233,7 @@ priv layer ActiveStanding(profile: str, data: str, stopped: std.sync.Atomic<bool
 }
 priv fn serve_active(listeners: std.sync.Channel<agent.channel.Listener>, profile: str, data: str, changed: std.sync.Atomic<bool>, stopped: std.sync.Atomic<bool>) needs { agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let .Ok(listener) = move listeners.try_recv() else { return }
-    let attendance = tray.answers.Attendance.new(std.sys.Clock.now())
+    let attendance = tray.answers.Attendance.new(0)
     provide { ActiveRecorder(changed), ActiveStanding(profile, data, stopped) } { tray.answers.serve(mut listener, .None, attendance) }
     listener.close()
 }

@@ -221,11 +221,8 @@ def scenarios_cmd(args):
     data = [game, user, rec, guns, other]
     zedland = f"{DRIVE}/reference/inputs/made/navy-of-zedland.battleplan"
     data.append(zedland)
-    # With the same campaign the program opens the file again and goes on. With another one it may not, and as the two are answered otherwise in
-    # everything, an answer that is made of both would be seen.
     pairs = {"same": (guns, ""), "other": (zedland, " --differ yes")}
     write = {
-        # In place, so that a reader also meets half a file, and by another file under the same name.
         "in-place": f"cat B > W; sleep 0.004; cat {rec} > W; sleep 0.004",
         "renamed": f"cat B > W.new; mv -f W.new W; sleep 0.004; cat {rec} > W.new; mv -f W.new W; sleep 0.004",
     }

@@ -15,7 +15,6 @@ import sys
 import datasets
 
 KEY = re.compile(r"(land|combat|result):[\d:]+")
-# Below a battle on land and at sea: which cells of a row are figures that the window shows.
 FIGURES = {"run": (1, 5), "loss": (1, 5), "terminal": (1, 5), "progress": (1, 2), "course": (2, 11), "ship": (3, 4)}
 
 
@@ -57,7 +56,6 @@ def main():
             last = began[-1] + int(until)
             end = read("land.battle-links" if on_land else "naval.battle-links", began[-1], last)[sessions[-1]]["cells"][3 if on_land else 4]
             rows = read("land.battle-details" if on_land else "naval.battle-details", began[0], last)
-            # On land the app counts a row that begins in the hour of a load and doesn't give it. Then its last losses are read in the list, and the course behind the load isn't held.
             silent = [(began[at], began[at + 1] if at + 1 < len(sessions) else last) for at, key in enumerate(sessions) if key not in rows]
             wanted = []
             for at, key in enumerate(sessions):
@@ -77,7 +75,7 @@ def main():
                     kind, hour, figures = line.split(" ", 2)
                     if not any(first <= int(hour) < final for first, final in silent):
                         told_too.append(line)
-                    elif kind == "terminal":   # The end may be told an hour after the battle was over.
+                    elif kind == "terminal":
                         told_too.append(f"{kind} {figures}")
                 same = has[0] == began[0] and has[1] == (str(end) if type(end) is int else "not told") and sorted(told_too) == sorted(wanted)
                 failed += not same

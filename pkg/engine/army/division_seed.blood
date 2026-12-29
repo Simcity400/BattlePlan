@@ -2,9 +2,9 @@
 /// could not be read is missing.
 namespace engine.army
 
-/// The angle is updated between game hours by 1416e8f60. For an idle land
-/// division 1416e80e0 returns it plus the mesh quarter turn. Take the angle
-/// and its unit link together, including the sentinel that selects this case.
+/// The angle is updated between game hours by the game's entity update. For an
+/// idle land division the facing read returns it plus the mesh quarter turn. Take
+/// the angle and its unit link together, including the sentinel that selects this case.
 priv const ENTITY_TURN: u64 = 0x3c
 priv const ENTITY_TARGET: u64 = 0x50
 priv const ENTITY_PATH_COUNT: u64 = 0x14

@@ -165,8 +165,8 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
 }
 priv const CONTROLLER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
 
-/// 14170f9f0 and 14170f450 walk the viewer's own theatres. For a provider belonging to the viewer
-/// 1416b6560 returns full visibility. A borrowed provider needs the same visibility check as its counter.
+/// The plan renderer walks the viewer's own theatres. For a provider belonging to the viewer
+/// it returns full visibility. A borrowed provider needs the same visibility check as its counter.
 priv fn Drawing.generals(own: Drawing, groups: [u64], made: std.BTreeMap<OrderPlace, Drawn>, mut out: Plans, mut tally: Tally) {
     let rules = own.arrows.orders.generals
     if !rules.lines && !rules.plates { return }
@@ -211,7 +211,7 @@ priv fn Drawing.general(own: Drawing, group: record.tables.domains.land.OrdersGr
     let _ = out.ribbons.add(own.arrows.types, first, map.view.ribbons.Ribbon { is_general: true, borrowed, ..ribbon })
 }
 
-/// 14170d330 passes X and the still-zero Y slot to 140ab4180 for the height, then sets Y and keeps the HQ's Z.
+/// The game passes X and the still-zero Y slot to the ground-height lookup, then sets Y and keeps the HQ's Z.
 fn general_plate(heights: map.base.HeightField, start: [i64; 2], country: u32, radius: f32, color: [f32; 4]) -> map.aircraft.Symbol {
     let (x, z) = (start[0].to_f32() / SCALE.to_f32(), start[1].to_f32() / SCALE.to_f32())
     let fixed = ((if radius >= 0.0f32 { 1.0f32 } else { 0.0f32 }) + radius * SCALE.to_f32() - 0.5f32).to_i64()
@@ -234,7 +234,7 @@ fn PlanRows.staff_order(rows: PlanRows, handle: u64, parent: u64, provider: u64)
     .None
 }
 
-/// 1412fae40 finds the nearest control of the army's part of the drawn front, or of its whole line.
+/// The game finds the nearest control of the army's part of the drawn front, or of its whole line.
 fn general_end(points: [[i64; 2]], sections: [Section], group: u64, start: [i64; 2], width: i64) -> [i64; 2] {
     for part in sections {
         if part.group == group { return nearest_point(part.points, start, width) ?? start }

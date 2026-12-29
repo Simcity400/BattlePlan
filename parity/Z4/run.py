@@ -155,14 +155,11 @@ def stage(flavour, to):
     if flavour == "game":
         shutil.rmtree(core / "workers" / "commands")
     if flavour == "written":
-        # The writer takes the players' commands from there. Nobody gives any here, and what the hooks do needs the real game's sites.
         (core / "workers" / "commands" / "hooks.def").unlink()
         places = core / "workers" / "commands" / "places.blood"
         places.write_text(places.read_text(encoding="utf-8").partition("/// The game's threads wait for each other here")[0], encoding="utf-8", newline="\n")
-        # Taking what they did traps on demand, as it does when a hook of theirs has trapped.
         asks = "pub fn {}(mut taken: Taken) -> bool needs {{ collector.slots.Native {}}} {{\n{}"
         edit(places, *((asks.format(name, "", ""), asks.format(name, ", collector.core.Rehearsal ", trap)) for name, trap in (("take", "    collector.core.rehearse(.LockedHook)\n"), ("end", ""))))
-        # A trap in each of the three values that the writer, the reader and the status share.
         edit(core / "spool" / "spool.blood", ("QUEUE.with({ mut queue => queue.verification.clone() })", "QUEUE.with({ mut queue =>\n        collector.core.rehearse(.Queue)\n        queue.verification.clone()\n    })"),
              ("QUEUE.with({ mut queue => queue.ask(token, campaign, asked, begun) })", "QUEUE.with({ mut queue =>\n        collector.core.rehearse(.Queue)\n        queue.ask(token, campaign, asked, begun)\n    })"),
              ("pub fn ask(token: str, campaign: str, asked: Asked) -> Answered needs { collector.core.Core, collector.slots.Native } {", "pub fn ask(token: str, campaign: str, asked: Asked) -> Answered needs { collector.core.Core, collector.slots.Native, collector.core.Rehearsal } {"),
@@ -173,7 +170,6 @@ def stage(flavour, to):
         shutil.rmtree(core / "workers" / "battles")
     if flavour == "ship-rehearsal":
         shutil.copy(HERE / "dll" / "core" / "world_now.blood", core / "core")
-        # A trap of the reader in the list of the hours that wait, for R17.
         edit(core / "spool" / "spool.blood", ("pub fn hand_over(move hour: Hour) -> bool needs { collector.core.Core, ", "pub fn hand_over(move hour: Hour) -> bool needs { collector.core.Core, collector.core.Rehearsal, "),
              ("        let number = queue.push(mut given)\n", "        collector.core.rehearse(.Writer)\n        let number = queue.push(mut given)\n"))
     if is_test or flavour == "ship-rehearsal":
@@ -199,7 +195,6 @@ def stage(flavour, to):
         for name in ("hooks.def",) if is_whole else ("places.blood", "hooks.def"):
             shutil.copy(HERE / "dll" / "core" / name, core / "core")
         if not is_whole:
-            # The native game's library alone asks these, and it needs the real places.blood.
             for name in ("loading.blood", "native_hookup.blood", "native_session.blood"):
                 (core / "core" / name).unlink()
         if is_whole:
@@ -237,13 +232,11 @@ INNER = """    provide {{ collector.core.Core, collector.core.Rehearsal }} {{
 def with_hours_unread(core):
     """The real reader leaves an hour unread behind its clock on demand, and hands over tables that the real writer has to refuse: they are told as of the hour itself, which the recording can't hold yet."""
     owed, handed = "    if capture.loaded == 0 && head.hour.to_i64() != capture.hour { return reader.give_up_in(world, seen) }\n", "    if !collector.spool.hand_over(move hour) { return false }\n"
-    # Stop the whole reader at the copy of the campaign ID, after the optional preparations.
     header = "    let head = collector.spool.Head {\n"
     edit(core / "capture" / "capture.blood",
          (header, "    collector.core.rehearse(.LockedRead)\n" + header),
          (owed, owed + "    if collector.core.leaves_unread(seen.campaign, seen.load_signal) { return reader.give_up_in(world, seen) }\n"),
          (handed, "    if collector.core.spoils_some() { hour.spoil([.RelationOpinions, .RelationTuples, .ResearchTechnologies, .CountryStabilityInputs, .CountryStabilityLines]) }\n" + handed))
-    # A trap, or a game that goes on, in each job of the reading and of the telling.
     for path, place in (("sampling/dealt.blood", "Part"), ("extended/jobs.blood", "Job")):
         source = core / "capture" / path
         text = source.read_text(encoding="utf-8")
@@ -253,7 +246,6 @@ def with_hours_unread(core):
         if (found, others, door) != (1, 2 if place == "Part" else 1, 1):
             raise SystemExit(f"{source}: the jobs look otherwise: {found} {others} {door}")
         source.write_text(text, encoding="utf-8", newline="\n")
-    # The jobs that a job of the reading deals out itself: `Errand` in one that every hour has, `Daily` in one that most hours don't, `Inner` in each of them, by name.
     doors = 0
     for path in core.rglob("*.blood"):
         text = path.read_text(encoding="utf-8")
@@ -284,7 +276,6 @@ def with_every_unit(to):
     names, written = "names strikes forecasts looks points politics_changes worlds".split(), core / "testgame" / "hooks.def"
     is_out = re.compile(rf"^\w+\((?:{'|'.join(names)}),|^\w+\((\w+), (?:{'|'.join(names)})[,)]")
     lines = written.read_text(encoding="utf-8").splitlines(True)
-    # A hook goes with its NOTE line.
     gone = {found[1] for line in lines if (found := is_out.search(line)) and found[1]}
     kept = (line for line in lines if not is_out.search(line) and not ((note := re.match(r"NOTE\((\w+)", line)) and note[1] in gone))
     written.write_text("".join(kept).replace(", USES(points))", ")"), encoding="utf-8", newline="\n")
@@ -307,7 +298,6 @@ def with_every_unit(to):
         if made != text:
             path.write_text(made, encoding="utf-8", newline="\n")
     edit(core / "capture" / "families.blood", ("        .WorldLifetime | .Batches | .Hours => .Nothing\n", "        .WorldLifetime | .Batches | .Hours | .Stocks | .Forts | .Widenings | .Orders | .CommandsAlike => .Nothing\n"))
-    # A hook of the test's reads what the game was started with, as the one of the players' commands does in the real game: it only looks, so no capture waits for it. It breaks off in the middle on demand.
     with written.open("a", encoding="utf-8", newline="\n") as lines:
         lines.write('FAMILY(commands_alike, "commands_alike", OPTIONAL)\nCOUNTED(passage, commands_alike, NO_MARKS, LOOKS, NOTICE, BY_NAME)\n')
     edit(callbacks, ("    let sum = work_widely(notice)\n    notice.call.report([sum, notice.register(.Rcx), notice.register(.R11), notice.call.caller, 0, 0])\n",
@@ -347,13 +337,11 @@ def with_turns(to):
         shutil.copy(HERE / "dll" / "native" / name, app / "native")
     edit(app / "package.blood", ('"native/moments.c",', '"native/moments.c", "native/turns.c", "native/beside.c", "native/stamps.S",'))
     edit(app / "native" / "notes.c", ("    core_moment_comes();\n", "    core_moment_comes();\n    void core_turn_batch(void);\n    core_turn_batch();\n"))
-    # Behind the reader's end, for the reader begins their work.
     edit(app / "native" / "crews.c", ("int core_crew_stop(u32 crew) { ", "void core_turns_end(void);\nint core_crew_stop(u32 crew) { core_turns_end(); "))
     with_stamps(core, app)
     edit(app / "native" / "ledger.c", ("void core_hour_ends(i64 number) {\n", "void core_turn_hour_ends(i64 hour);\nvoid core_hour_ends(i64 number) {\n    core_turn_hour_ends(number);\n"),
          ("u32 core_hour_begins(void) {\n", "void core_turn_update(void);\nu32 core_hour_begins(void) {\n    core_turn_update();\n"))
     reader, head = next((path, found[0]) for path in (core / "capture").glob("*.blood") if (found := re.search(r"^pub fn read\(capture: collector\.core\.Capture\) -> collector\.core\.Answer needs \{[^}\n]*\} \{\n", path.read_text(encoding="utf-8"), re.M)))
-    # The hooks of hours, batches and loads are always heard, for the turns themselves go by them.
     edit(app / "native" / "shells.c", ("static const Rules *rules_of(u32 hook);\n", "static const Rules *rules_of(u32 hook);\nextern _Atomic(u32) core_deaf;\nstatic __forceinline int is_deaf(const Rules *rules) { return atomic_load_explicit(&core_deaf, memory_order_relaxed) && rules->duty != HOUR && rules->duty != BATCH && rules->duty != VOIDS; }\n"),
          ("    call->watched = atomic_load_explicit(&core_watching, memory_order_acquire) ? ASKED : 0;\n", "    call->watched = atomic_load_explicit(&core_watching, memory_order_acquire) && !is_deaf(rules) ? ASKED : 0;\n"),
          ("    call->watched = atomic_load_explicit(&core_watching, memory_order_acquire);\n", "    call->watched = atomic_load_explicit(&core_watching, memory_order_acquire) && !is_deaf(rules);\n"))
@@ -720,8 +708,6 @@ def leaves_a_stranger(dll, name):
 
 
 def starts_pool(code):
-    # A required Tasks effect inherits its caller's provider. The collector supplies
-    # Deterministic, so those readers run on the calling thread.
     code = re.sub(r"(\bneeds\s*\{[^{}]*?)\bstd\.tasks\.Tasks(?=\s*[,}])", r"\1", code)
     return bool(re.search(r"std\.tasks(?!\.Tasks\.Deterministic\b)|par_map|PoolTasks", code))
 

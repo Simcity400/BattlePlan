@@ -727,7 +727,7 @@ priv fn first_hour_of(tables: facts.kit.Tables, origins: Origins) -> FirstHour {
     FirstHour { hour: tables.hour, ships: afloat, combats: going, sources: origins.told(tables) }
 }
 /// A saved result owns a copy of each participant. The game counts a loss by
-/// the nonempty sunk-by field, including for convoys (140d48000).
+/// the nonempty sunk-by field, including for convoys.
 fn copied_course(tables: facts.kit.Tables, result: u64, status: u8) -> Option<FoundCourse> {
     let details: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_RESULT_DETAILS)
     if !details.complete() { return .None }

@@ -79,10 +79,7 @@ u32 core_family_refused(u32 family);
 u32 core_family_withdraw(u32 family, const char *cause);
 
 typedef struct Timed { _Atomic(u64) calls, ours, original, clock, longest; } Timed;
-// Side by side, for every call writes the first two.
 typedef struct Passed { _Atomic(u64) entered, left, escaped, waited; } Passed;
-// What the thread has told. The thread adds behind `newest`, the reader goes on from `oldest`, and neither waits for a lock. A block is the reader's alone once another one follows it. Through `spare` it comes
-// back when all its events are staged, so a hook allocates only in an hour that tells more than those before; of what an hour didn't need half goes.
 typedef struct Telling {
     _Atomic(u32) is_telling;
     struct Block *newest;

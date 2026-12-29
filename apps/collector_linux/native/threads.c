@@ -95,8 +95,6 @@ static int is_free(const Thread *t) {
     return over == begun;
 }
 static int calls_left(void) {
-    // A new owner publishes its record before it counts its first call.
-    // After waiting for that arrival, inspect the counts afresh.
     if (atomic_load(&arriving)) return 1;
     for (const Thread *t = atomic_load(&core_threads); t; t = t->next)
         if (!is_free(t)) return 1;

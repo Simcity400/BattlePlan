@@ -316,8 +316,8 @@ fn Facts.show_buildings(facts: Facts, mut out: map.windows.land_combat.host.Bind
     if is_refused { out.refuse(ENABLED) }
     yard.show_modifiers(mut out)
 }
-/// State rows use the construction ceiling for every viewer (141e4a1a0). Only the
-/// clicked province switches ceilings for another country (141e49a00).
+/// State rows use the construction ceiling for every viewer. Only the
+/// clicked province switches ceilings for another country.
 fn capacity(level: i32, maximum: i32, ours: bool, say: (i32, i32) -> str fails E) -> str fails E {
     let text = say(level, maximum)?
     if ours && level > 0 && level == maximum { "\u{11}G$text\u{11}!" } else { text }
@@ -447,7 +447,7 @@ priv fn Yard.railway_row(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     values
 }
 
-/// The state view (1417e86b0) takes the best indexed level outside cooldown.
+/// The state view takes the best indexed level outside cooldown.
 /// Damage uses the supply network, which can reach a different set of provinces.
 fn railway_peak(row: record.tables.domains.land.RailCooldownRow, hour: i32) -> i32 fails { content.Refused } {
     if row.cooldown_ticks > 0 { return 0 }
@@ -474,7 +474,7 @@ priv fn Facts.railway_capacity(facts: Facts) -> str fails { content.Refused } {
         for row in standing.rows { if row.country.to_i32() > 0 { country = row.country; break } }
     } else { country = province_limits_of(facts.state.province_limits, facts.province.id)?.country }
     if peak == 0 { peak = levels_of(standing.of(RAILWAY)).0.to_i32() }
-    // 1409f66f0 clamps the define before the window reads it.
+    // The game clamps the define before the window reads it.
     let maximum = map.cards.lent(part_of(facts.desk.world)?.railway_maximum)?.to_owned()
     facts.capacity(peak, std.num.max(maximum, 1), facts.slot(country)? == facts.ours())?
 }
@@ -548,8 +548,8 @@ fn queue_entries(recorded: record.rows.Recorded<Option<record.tables.domains.wor
     }
 }
 
-/// 1414d0f60 salts the monthly estimate with the state ID and 0x240.
-/// 141e47fa0 displays one less than its rounded lower bound, at least zero.
+/// The game salts the monthly estimate with the state ID and 0x240,
+/// displaying one less than its rounded lower bound, at least zero.
 fn known_factories(planned: i32, intel: i64, seed: u32, state: u32, hour: i32, limits: [i64; 3]) -> i32 {
     let salt = seed.wrapping_add(state).wrapping_add(0x240)
     let range = map.base.guessed_count(planned, intel, salt, hour, limits)

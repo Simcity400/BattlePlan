@@ -87,7 +87,6 @@ static void load_meanwhile() {
     check_game();
 }
 
-// A save every twelve hours at top speed, while the hour before is told for up to six milliseconds.
 static void load_often() {
     constexpr int HOURS_HERE = 11801, BETWEEN = 12, LONGEST_US = 6000;
     Recorder r(dll, folder);
@@ -362,7 +361,6 @@ static void name_quietly() {
     game_rename(&game_world.countries[QUIET_ROW], name, (uint64_t)snprintf(name, sizeof name, "8/%llu %0220d", ++serial, 0));
 }
 static void changes_and_names() { change_quietly(); strike(0, truth.struck[0] + 1); name_quietly(); }
-// The game goes on without the reader at every step that a reading has, each several times in one run. Nobody stands still for it, so the test costs no time and hits just that step.
 static void cut_steps() {
     struct Step { Place place; int64_t pass; const char *where; };
     constexpr int ROUNDS = 3, WHOLE = 2, NAMES = 250;
@@ -380,7 +378,7 @@ static void cut_steps() {
         bool reached = wait_until([&] { return r.reached(step.place) != 0; }, 5000);
         if (!reached) { missed++; printf("INFO never came %s\n", step.where); r.rehearse(step.place, NOTHING, 0); }
         cuts++;
-        Sleep(20); // until he is back no hook is heard, and nothing else says so
+        Sleep(20);
         for (int i = 0; i < WHOLE && goes_on; i++) hour();
         if (!goes_on) { Sleep(1000); printf("INFO it ended behind a cut %s, round %d: %s\n", step.where, round, r.file(L"bin\\collector.error.txt").c_str()); break; }
     }
@@ -456,7 +454,6 @@ static void cut_short() {
     check_game();
 }
 
-// A reader that is slow and gets on is waited for once, for as long as it takes, and costs no hour.
 static void slow_reader() {
     struct Slow { Place place; What what; int ms; const char *how; };
     constexpr double MORE = 700;

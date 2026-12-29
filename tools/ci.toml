@@ -49,7 +49,7 @@ group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["pkg/agent/schema-v3.json", "tools/check-agent-schema.py"]
+inputs = ["pkg/agent/schema-v4.json", "tools/check-agent-schema.py"]
 command = ["{python}", "tools/check-agent-schema.py", "--against", "{base}"]
 
 [[job]]
@@ -146,7 +146,7 @@ name = "e2e-list"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["e2e/**", "pkg/agent/schema-v3.json", "tools/check-e2e-list.py", "tools/blood/asks.py", "tools/blood/shapes.py", "tools/blood/shown.py", "tools/blood/started.py"]
+inputs = ["e2e/**", "pkg/agent/schema-v4.json", "tools/check-e2e-list.py", "tools/blood/asks.py", "tools/blood/shapes.py", "tools/blood/shown.py", "tools/blood/started.py"]
 command = ["{python}", "tools/check-e2e-list.py"]
 
 [[job]]

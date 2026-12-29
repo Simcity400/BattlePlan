@@ -7,7 +7,6 @@ static __declspec(thread) u32 kept_from = CORE_NOBODY;
 static __declspec(thread) u32 confined;
 _Atomic(u64) core_away_captures, core_away_failures;
 
-// Only what the game may use: whoever holds it to four processors has a computer with four, for the game and for us.
 void core_cores_read(void) {
     static __declspec(align(8)) uint8_t bytes[64 * 1024];
     ULONG length = 0;

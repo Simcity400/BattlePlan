@@ -1,4 +1,3 @@
-// cc -std=c17 -O2 -pthread catch.c ../../pkg/sys/native/linux/reads.c -Wl,--wrap=sigaction
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -81,8 +80,6 @@ static void chain(void) {
     require(calls == 2 && later == 2 && current(SIGSEGV).sa_sigaction == also);
     require(!sigaction(SIGSEGV, &(struct sigaction){.sa_handler = heard}, NULL));
 }
-// A crash reporter installed after the collector calls its predecessor with
-// the original fault context. The game's handler can jump out of that chain.
 static sigjmp_buf resume;
 static void report(int number, siginfo_t *info, void *context) {
     require(number == SIGSEGV && info->si_code == SEGV_ACCERR && context);
@@ -98,7 +95,6 @@ static void crash(void) {
     require(!sigaction(SIGSEGV, &first, NULL));
     require(sys_catch_begin());
     require(!sigaction(SIGSEGV, &next, &previous));
-    // The one refused read before we know of the later handler is heard as well.
     for (volatile int hour = 1, own = 0; hour <= 2; hour++, own = 1) {
         if (hour == 2) require(sys_catch_begin());
         if (!sigsetjmp(resume, 1)) {
@@ -114,7 +110,6 @@ static void crash(void) {
     require(!munmap(guard, page));
     require(!sigaction(SIGSEGV, &(struct sigaction){.sa_handler = heard}, NULL));
 }
-// Asks for the handler while ours is in, and sets its own between two hours.
 static void circle(void) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     void *guard = mmap(NULL, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -139,7 +134,6 @@ static void circle(void) {
     require(!munmap(guard, page));
     require(!sigaction(SIGSEGV, &(struct sigaction){.sa_handler = heard}, NULL));
 }
-// Two handlers set above ours, each within an hour: the reports pass both, ours and then the game's.
 static volatile sig_atomic_t second;
 static struct sigaction before_second;
 static void third(int number, siginfo_t *info, void *context) {

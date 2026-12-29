@@ -635,3 +635,24 @@ test "hours that a play has to read from the file are aimed at where the hand wi
     lane.receive(NextHour { fills: true, ..made(12, 7, 0.004) })
     assert (lane.lead() - usual).abs() < 1.0e-6 && !lane.lacks && !lane.holds_off(memory(5, 1), 1, 0)
 }
+
+test "a hand that doesn't come to the hour that lies ready for it gets the one on which it is" {
+    let (lane, step) = (NextLane.new(), 0.00002f64)
+    // The picture shows 1,072, 1,074 is ready since 10 ms, and time crawls behind 1,073.
+    for n in 0..5u64 { lane.follow(Plays { speed: 24.0, position: 1_073.1 + n.to_f64() * 0.02 }) }
+    lane.asked = .Some(at_hour(1_074))
+    lane.receive(NextHour { asked_ns: 0, ..NextHour { made_ns: 10 * MS, ..made(1_074, 7, 0.0) } })
+    let hand = Plays { speed: 24.0, position: 1_073.2 }
+    assert lane.goal(.Some(at_hour(1_072)), 1, 7, at_hour(1_073), hand) == .Before && lane.come.len() == 1
+    assert lane.wants(at_hour(1_072), hand, 0, { hour => .Some(at_hour(hour)) }) is .None
+    // A play as it should be: the hand is there with the next picture.
+    assert !lane.lacks_own(at_hour(1_072), hand, 0, 20 * MS)
+    // It hasn't come for a tenth of a second.
+    assert !lane.lacks_own(at_hour(1_072), hand, 1, 200 * MS)
+    assert lane.lacks_own(at_hour(1_072), hand, 0, 200 * MS)
+    lane.receive(NextHour { made_ns: 220 * MS, asked_ns: 200 * MS, ..made(1_073, 7, 0.0) })
+    assert lane.goal(.Some(at_hour(1_072)), 1, 7, at_hour(1_073), Plays { position: 1_073.2 + step, ..hand }) == .Come(at_hour(1_073))
+    // The other one still waits for its time, and nobody asks for the hour that is shown.
+    assert lane.come.len() == 1 && !lane.lacks_own(at_hour(1_073), hand, 0, 900 * MS)
+    assert lane.goal(.Some(at_hour(1_073)), 1, 7, at_hour(1_074), Plays { position: 1_074.0, ..hand }) == .Come(at_hour(1_074))
+}

@@ -1,14 +1,5 @@
 folders = ["pkg/facts/sweep", "pkg/facts/land", "pkg/facts/politics", "pkg/facts/wars", "pkg/facts/economy", "pkg/facts/shared", "pkg/facts/kit", "pkg/game/model", "pkg/campaign/open", "pkg/app/turn", "apps/parity/raw-reckoning", "apps/parity/spain-pages"]
 
-# `parity_raw_reckoning find|each|bytes RECORDING` (its head says what each prints). `find` prints length and digest of every finding of every run: two programs that print the same lines find the same.
-#
-# Compared: the sweep of blood/app-sixth c57a4fb5d4 (rr0) against that of e017d32635 (rr3). NOT against the Rust app: F2's kept replies were not run again.
-# uk8 (54), long8 (432 of eight runs), loads8 (162), fixture8 (54) and damaged-uk8 (54): every finding the same bytes, and the same runs told as whole or not.
-# Not compared: long6, spain1, damaged-long8 and damaged-fixture8 (those two only with the state before, bb1c0f6ac2). The 22 years were swept once and compared with nothing.
-# Wrong values: eight, each in one finding of uk8. Seen, six: rows that are gone not told (land-battles; not seen in division-events), told again an hour later (service-records; not seen in own-wars), the second change
-# of an hour lost (leader-commands), the first change of a year lost (research), two keys swapped from the second year on (power-spending), the divisions of a battle kept when they moved (battle-courses).
-# NOT seen: a missing value told as not recorded (focuses, trade-rates), no call in the last hour of the run (casualties, civilian-use). Whether these folds cannot tell the difference was not looked into.
-# The maker's case (temperatures and a turned page) fails with the old `go_on_from` and passes with the new one.
 
 [[cost]]
 what = "all findings of uk8 in one pass, nothing kept, rr0 and rr2 in turn on one sandbox of 8 threads with other work on it, two rounds; the goal was 0.4 s and 2.4 s of processors"

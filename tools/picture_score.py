@@ -19,7 +19,6 @@ import zlib
 
 import numpy
 
-# x, y, width and height of what the game draws over the map, by the size of its window.
 GAME_UI = {
     (2560, 1440): ((0, 0, 2560, 100), (890, 100, 190, 66), (2440, 980, 120, 460), (1186, 1286, 216, 154)),
     (3440, 1440): ((0, 0, 3440, 100), (1990, 100, 276, 8), (3280, 100, 160, 16), (3345, 997, 95, 443), (1584, 1301, 200, 139)),

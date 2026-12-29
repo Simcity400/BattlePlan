@@ -57,9 +57,18 @@ test "a process sees its own program and memory, and on Windows its modules" {
         defer process.close()
         assert is_file(process.path) && process.start_time > 0 && !process.has_exited()?
         assert local_clock(process.start_time) is .Some((hour, minute)) && hour < 24 && minute < 60
-        let now = std.sys.Clock.wall().ns
-        let stamp = if std.os.target() is .Windows { (now / 100 + 116_444_736_000_000_000).to_u64() } else { now.to_u64() }
-        assert process.start_stamp() is .Some(started) && started > 0 && started <= stamp
+        let same = Process.open(sys.places.process(), .Look)?
+        defer same.close()
+        let .Some(started) = process.start_stamp() else { assert false; return }
+        let .Some(other) = same.start_stamp() else { assert false; return }
+        let gap = if other > started { other - started } else { started - other }
+        let folder = std.r#test.TempDir.with_prefix("battleplan-start")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("after")?
+        std.sys.Fs.write(path, b"x")?
+        let (after, _, _) = sys.files.read_dated(path)?
+        assert started > 0 && started <= after.modified && other <= after.modified && gap < 1_000_000_000
+        if std.os.target() is .Windows { assert started == process.start_time && other == started }
         if std.os.target() is .Linux {
             let magic: [u8; 4] = [0; 4]
             let base = process.image_base()?

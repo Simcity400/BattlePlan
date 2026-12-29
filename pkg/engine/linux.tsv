@@ -3073,8 +3073,8 @@ world.CONSTRUCTION_LEVEL	0x48	0x48	recorder-linux/src/native/game/air/missions/b
 world.CONTINENTS	0x58	0x58	recorder-linux/src/native/game/cores/territory.rs:12
 world.CONTINENT_IDENTITY	0x28	0x28	recorder-linux/src/native/game/cores/territory.rs:36
 world.CONVERSION	0x94	0x94	recorder-linux/src/native/game/air/missions/bases.rs:18
-world.CONVERSION_PAIR	0x3c0	0x3c0	hoi4:0x885c7c
-world.CONVERSION_PAIR	0x3c8	0x3c8	hoi4:0x885c83
+world.CONVERSION_FROM	0x3c0	0x3c0	hoi4:0x885c7c
+world.CONVERSION_TO	0x3c8	0x3c8	hoi4:0x885c83
 world.COOLDOWN_DAYS	0x38	0x38	recorder-linux/src/native/game/air/raids.rs:202
 world.COOLDOWN_SCOPE	0x10	0x10	recorder-linux/src/native/game/air/raids.rs:201
 world.COOLDOWN_STRIDE	0x40	0x40	recorder-linux/src/native/game/air/raids.rs:187

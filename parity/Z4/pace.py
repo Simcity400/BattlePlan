@@ -73,9 +73,7 @@ from game import DAY, Stop, fence, last_of
 import whole_game
 import machine
 
-# So many days are played before anything counts, by every arm.
 SETTLED = 5
-# What a build for the experiment leaves out, by the number of its event (ledger.h there), and whose threads get processors that the game doesn't have.
 CAUSES, APART = {"hooks": 1, "told": 3, "open": 4, "read-level": 5, "read-low": 6, "lines": 7, "stream": 8, "marks": 9}, ("apart", "apart-recorder")
 STEPS = (("hooks", "none", "the hooks, and the gate without a reading"), ("told", "hooks", "reading an hour behind the gate, and telling it"), ("ours", "told", "writing it, and the recorder"))
 ASIDE = (("lines", "hooks", "what the game loses when somebody has read the lines that we compare, and our copies of them"), ("stream", "hooks", "what it loses when 32 MB of our own have gone through the caches"), ("marks", "hooks", "what it costs that the hooks' marks are taken each hour, and set again"), ("ours", "read-level", "of all that: that the hour is read above the game and not beside it"), ("ours", "read-low", "of all that: that it is read above the game and not below it"), ("ours", "open", "of all that: that the game waits while the gate is shut"), ("ours", "apart", "of all that: the processors that all of ours take from the game"), ("ours", "apart-recorder", "of all that: those that the recorder takes"))
@@ -281,7 +279,6 @@ def own_words(status):
     families = (status.get("hook_timing") or {}).get("families") or {}
     capture = status.get("capture") or {}
     by = {name: [one.get("calls") or 0, one.get("sampled_calls") or 0, one.get("sampled_detour_ns") or 0, one.get("estimated_detour_ns") or 0] for name, one in families.items()}
-    # Of a build that leaves hours out only the gate knows how many went by.
     return {"hours": (status.get("gate") or {}).get("readings") or status.get("hours") or 0, "families": by, "waited_ns": capture.get("writer_wait_ns") or 0, "longest_ns": capture.get("writer_wait_max_ns") or 0,
             "capture_ns": capture.get("beside_ns") or 0, "lost": status.get("dropped_frames") or 0, "late": capture.get("hours_late") or 0}
 
@@ -446,7 +443,6 @@ class Pace(first_runs.Run):
             let_go_there(self.game.process, self.cause)
             k.CloseHandle(self.cause)
         self.cause = k.CreateEventW(None, True, False, f"Local\\battleplan-cause-{CAUSES[arm]}") if arm in CAUSES else None
-        # One that is there already would make the library leave something out in a stretch that asks for nothing.
         k.OpenEventW.restype, k.OpenEventW.argtypes = w.HANDLE, [w.DWORD, w.BOOL, w.LPCWSTR]
         left = [name for name, number in CAUSES.items() if name != arm and k.OpenEventW(0x100000, False, f"Local\\battleplan-cause-{number}")]
         self.expect(not left, f"nobody holds the event of another arm: {left}", stop=True)
@@ -603,7 +599,6 @@ def judge_one(where, stretches):
     lines += table_of_causes(rounds) if any(of[arm] for arm in CAUSES) else []
     ours, today = found.get(("ours", "none", "hour"), nothing), found.get(("today", "none", "hour"), nothing)
     if of["ours"] and of["none"]:
-        # The user, 26 December 2026: "It must be under 5%", on four threads and with everything of ours in it.
         plain = sum(one["hour"] for one in of["none"]) / len(of["none"])
         limit = 0.05 * plain
         lines.append(f"{'PASS' if ours[2] < limit else 'FAIL' if ours[1] >= limit else 'NOT SHOWN'} ours slows an hour by less than 5 %: {ours[0] / plain * 100:+.1f} %, {ours[1] / plain * 100:+.1f} to {ours[2] / plain * 100:+.1f}; an hour without a recorder takes {plain:.2f} ms")
@@ -621,7 +616,6 @@ def let_go_there(process, event):
     k.GetProcessHandleCount.argtypes, k.CloseHandle.argtypes, base.CompareObjectHandles.argtypes = [w.HANDLE, c.POINTER(w.DWORD)], [w.HANDLE], [w.HANDLE, w.HANDLE]
     there, count, own, closed = k.OpenProcess(0x0440, False, process), w.DWORD(), k.GetCurrentProcess(), 0
     k.GetProcessHandleCount(there, c.byref(count))
-    # Handles are multiples of four, and a program that has closed many has some beyond its count.
     for number in range(4, 16 * count.value + 0x4000, 4):
         here = w.HANDLE()
         if k.DuplicateHandle(there, number, own, c.byref(here), 0, False, 2):

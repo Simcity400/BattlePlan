@@ -173,7 +173,7 @@ priv fn contributing(tree: Result<Vec<game.values.modifier_breakdown.Node>, engi
 }
 
 /// One walk of the base tree for all kinds, including newly defined resources.
-/// The controller's state tree can differ and has no part in 140a1efa0.
+/// The controller's state tree can differ and is not consulted for resource sources.
 priv fn resource_sources(root: u64, descriptors: [engine.raids.ResourceDescriptor]) -> Option<StateResourceTrees> needs { engine.memory.Game } {
     let keys: Vec<u32> = [game.values.modifier_keys.STATE_RESOURCES_FACTOR]
     for definition in descriptors { for key in definition.keys { keys.push(key) } }
@@ -192,8 +192,8 @@ priv fn resource_sources(root: u64, descriptors: [engine.raids.ResourceDescripto
     .Some(StateResourceTrees { global_factor: contributing(trees[0])?, resources: move resources })
 }
 
-/// 140d5fcf0 prints the two factor headers on presence, including an
-/// explicitly recorded zero. 1405a77b0 still checks feature eligibility.
+/// The tooltip prints the two factor headers on presence, including an
+/// explicitly recorded zero, while still checking feature eligibility.
 priv fn population_trees(root: u64, keys: [u32; 4], factor: u32) -> Option<([Vec<game.values.modifier_breakdown.Node>; 4], bool)> needs { engine.memory.Game } {
     let present = (try ModifierAccumulator.requested_operand_at(root, factor)).ok()?.raw.is_some()
     let trees = (try engine.politics.ModifierBreakdown.printed_keys(root, keys)).ok()?
@@ -218,7 +218,7 @@ priv fn population_sources(game_state: u64, countries: engine.country.CountryRea
 }
 
 /// A country's tree for a key need only be read once during a census. An empty tree
-/// means that the game skips the block altogether (140a1ed70, 140edd5d0).
+/// means that the game skips the block altogether.
 priv struct InputSources {
     countries: view engine.country.CountryReader
     national: Map<u64, Option<Vec<game.values.modifier_breakdown.Node>>>
@@ -238,7 +238,7 @@ priv fn InputSources.country(mut sources: InputSources, raw: u32, key: u32, tota
     .Some(nodes.clone())
 }
 
-/// 1417e1770 appends the category's own display name, in parentheses, only for a present category.
+/// The game appends the category's own display name, in parentheses, only for a present category.
 priv const CATEGORY_DISPLAY: u64 = 0xb8
 priv fn InputSources.category(mut sources: InputSources, state: u64) -> Option<Vec<u8>> needs { engine.memory.Game } {
     let at = engine.memory.Object<State> { address: state }.read(State.CATEGORY)?

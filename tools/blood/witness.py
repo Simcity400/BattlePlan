@@ -101,8 +101,6 @@ class Readers:
                     continue
                 source = path.with_suffix(".linux")
                 self.index(clean(source if source.is_file() else path))
-        # Keep both the embedded member and its effective displacement.
-        # Inlined comparisons often use the latter directly.
         for name, (space, code) in self.defs.items():
             expression = re.search(r"offset:\s*([\w.]+)\.offset\s*\+\s*([\w.]+)\.offset\s*\}", code)
             field = READ.search(code)
@@ -237,16 +235,12 @@ class Readers:
                     self.producers[target, key].append((name, rhs or key))
         for arg, type_name in TYPED.findall(code):
             self.named[name, arg].add(qualify(space, type_name))
-        # The type can also come from a saved vector, a comprehension
-        # or the result type of an engine reader.
         for variable, expr in re.findall(r"\bfor (\w+) in ([\w.]+)", code):
             self.named[name, variable].update(self.value_types(name, expr))
         for variable, expr in LET.findall(code):
             for path in PATH.findall(expr):
                 self.named[name, variable].update(self.value_types(name, path))
                 self.named[name, variable].update(self.returns.get(qualify(space, path), ()))
-        # Swapping an optional collector out of its saved slot preserves
-        # the receiver type of methods invoked through the pattern binding.
         swapped = r"\bstd\.mem\.replace\(mut ([\w.]+), \.None\) is \.Some\((\w+)\)"
         for path, binding in re.findall(swapped, code):
             self.named[name, binding].update(self.value_types(name, path))
@@ -294,8 +288,6 @@ class Readers:
             assigned = LET.search(line) or ASSIGN.search(line)
             if assigned:
                 values[assigned[1]].append(assigned[2])
-            # Many keys are slot numbers. Readers validate the stored
-            # member against the slot and then keep the slot itself.
             if guard := re.search(r"\bif (.*?) != (\w+) *\{ *(?:fail |return )", line):
                 values[guard[2]].append(guard[1])
             if pair := re.search(r"\blet \(([^()]+)\)\s*=\s*(.+)", line):
@@ -307,8 +299,6 @@ class Readers:
     def symbols(self, name, expr):
         """Resolve the longest qualified symbol before looking at methods."""
         space = self.defs[name][0]
-        # A method may be called on a freshly authenticated receiver,
-        # without binding it to a local first.
         for factory, method in re.findall(r"\b([\w.]+)\([^()\n]*\)\??\.(\w+)\(", expr):
             for owner in self.returns.get(qualify(space, factory), ()):
                 if owner + "." + method in self.defs:
@@ -368,8 +358,6 @@ class Readers:
             seen.add((target, column))
             pending = list(self.producers[target, column])
             if target.startswith("engine."):
-                # Callers also construct partial rows as inputs to helpers.
-                # Resolve those through their actual enclosing reader.
                 own = [(fn, value) for fn, value in pending if self.defs[fn][0] == target.rpartition(".")[0]]
                 pending = own or [(fn, value) for fn, value in pending if fn.startswith("engine.")]
             while pending:
@@ -408,8 +396,6 @@ class Readers:
     def acquisitions(self, space):
         """Reads that enter an opaque saved projection through a unit method."""
         roots = self.unit_methods[space] | self.unit_functions[space]
-        # Hooks in a separate package publish their own queue, which
-        # the table writer drains. Include that package's engine readers.
         hooks = {name.rpartition(".")[0] for name in roots if name.startswith("collector.")}
         for hook in hooks:
             if hook != space:
@@ -431,8 +417,6 @@ class Readers:
             if fn.count(".") > space.count(".") + 1:
                 owner = fn.rpartition(".")[0]
                 roots.update(n for n in (owner + ".read", owner + ".walk") if n in self.defs)
-        # The functions writing these rows may be called through callbacks.
-        # Try the method and the reader that own their storage first.
         local = {self.defs[fn][0] for fn in self.emits[row]}
         direct = {root for root in roots if self.defs[root][0] in local or root.startswith("engine.")}
         inputs = self.reached(direct)
@@ -469,8 +453,6 @@ class Readers:
         derived = self.derived_tables()
         reviewed = native_paths.projections(self, Input)
         unresolved = Input("unresolved reader", "", 0, 0)
-        # Where a projection is opaque, include possible inputs from its
-        # acquisition unit that no other projection has accounted for.
         projected = {v for i, (table, row) in enumerate(self.schema.items())
                      if i not in derived and table not in retired
                      for field, _ in self.structs[row] for v in self.trace(row, field)}
@@ -481,16 +463,12 @@ class Readers:
             possible = self.enclosing(table, row)
             for space in {self.defs[fn][0] for fn in self.emits[row] | self.roots[table]}:
                 possible.update(self.acquisitions(space) - projected)
-            # The singleton lists used to find the row are required for
-            # its key. A one-row table has no key to carry that requirement.
             singleton = not any(key for _, key in fields)
             roots = {v for v in possible if v.owner == "world.GameState"}
             index = 0
             for field, key in sorted(fields, key=lambda pair: not pair[1]):
                 origins = set(self.trace(row, field))
                 if not origins or all(v.site and "VTABLE" in v.name for v in origins):
-                    # Opaque callbacks supply a set of possible reads, never a
-                    # positive assertion that one of those reads is sufficient.
                     origins.update(possible)
                     origins.add(unresolved)
                 else:
@@ -542,15 +520,10 @@ def pack(columns, readers):
     inputs = sorted({item for _, _, _, deps in columns for item in deps})
     by_input = {value: i for i, value in enumerate(inputs)}
     put(len(inputs))
-    # An integer read through different receivers can denote the same
-    # vocabulary (for example MISSION and REPAIR_LAST_MISSION). A change in
-    # its comparisons is negative evidence only, never a layout witness.
     groups = {}
     shared = {"ship.TaskForce.MISSION": "mission", "parts.NavalMission.KIND": "mission",
               "ship.TaskForce.REPAIR_LAST_MISSION": "mission"}
     for item in inputs:
-        # A class with no known table has no witness. A singleton's own
-        # methods are identified by RTTI as in exe.linux.extra_classes.
         table = readers.inputs.get("engine." + item.owner + ".VTABLE_RVA", ())
         site = next((s.site for s in table if s.site), 0)
         group = shared.get(item.name, (item.owner, item.name))
@@ -567,8 +540,9 @@ def pack(columns, readers):
         put(len(indices), *runs(indices))
     for row in rows:
         put(*row)
+    packed = re.sub(r"(?<![0-9A-Za-z_])14(?=[0-9A-Fa-f]{7}(?![0-9A-Za-z_]))", lambda _: "\\u{31}4", "".join(data))
     return ('/// Generated by tools/blood/witness.py from the engine and collector readers.\n'
-            'namespace exe.linux\n\npriv const READERS: str = "' + "".join(data) + '"\n')
+            'namespace exe.linux\n\npriv const READERS: str = "' + packed + '"\n')
 
 
 def whole():

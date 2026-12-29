@@ -1,9 +1,7 @@
 #include "core.h"
 
-// Many calls of some hooks come to nothing, and one look at the game's memory says so: a list that doesn't grow, or a count that is 0. Of others a number of the thread's own says it, that a hook around them sets. Those never reach Blood. `kept` is what the callback would have left there, so it can't tell who looked before.
 enum { NEVER_IDLE, WHILE_AS_LONG, WHILE_NO_BYTE, WHILE_NO_INT, WHILE_NO_LOCAL };
 typedef struct Idle { u32 what, argument; i64 offset; } Idle;
-// The first line of the cache holds what each call asks for. `idle` is written before any hook stands.
 typedef struct Rules {
     _Alignas(64) const char *name;
     void *before, *after;
@@ -318,7 +316,6 @@ static inline __attribute__((always_inline)) void comes_back(Call *call, u64 *an
 #define PACK_6 PACK_5, a->p5
 #define PACK_7 PACK_6, a->p6
 #define PACK_8 PACK_7, a->p7
-// The Windows unwinder finds this record at the saved argument of core_through.
 typedef struct ThroughCall {
     Call *call;
     const Rules *rules;
@@ -363,7 +360,6 @@ EXCEPTION_DISPOSITION core_through_unwind(EXCEPTION_RECORD *fault, void *frame, 
     THROUGH(value = original(NAMES_##count); returned = 1;)
 #endif
 
-// The way in and the way out are the same code for all hooks. As long as each had its own copy of it, 3 KB, a hook that the game passes some ten times an hour found none of it in the processor's cache.
 static __declspec(noinline) void goes_in(Call *call, const Rules *rules, u64 *answer) {
     count_in(call, rules->family);
     arrives(call, answer);
@@ -403,7 +399,6 @@ static __declspec(noinline) void comes_out(Call *call, const Rules *rules, u64 *
         comes_out(&call, rules, ITS_ANSWER); \
         return value; \
     }
-// Whoever only looks and has nothing to say while a number of his thread is 0 goes straight on then, without a frame of ours. A writer never does: he has to wait at the gate. The other hooks don't pay for the look (`way_in`).
 #define HOOK(name, family, marks, duty, asks, site, type, count, types) \
     type quick_##name(TYPES_##count types); \
     SHELL(name, family, marks, duty, asks, INLINE, enter_##name, (duty) == LOOKS ? (void *)quick_##name : NULL, site, type, count, types, original_##name, 0) \

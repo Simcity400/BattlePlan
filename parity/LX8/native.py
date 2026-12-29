@@ -36,11 +36,9 @@ SESSION, FRAME, END = 1, 2, 3
 STOCKS_CARRIED, FORTS_CARRIED, OTHER_PICTURE, LATE = 1, 2, 16, 32
 HALFWAY = 1 << 6
 """Read while somebody was in the middle of a change, so what he was changing may be half done."""
-# A line of hooks.def that is a hook.
 HOOK = re.compile(r"^(?!FAMILY|MARKS|NOTE|OWN)[A-Z_]+\((\w+)", re.M)
 COMPILED = ["-O2", "-g", "-fPIE", "-Wall", "-Wextra", "-Werror"]
 
-# What is broken, in which file of the library's sources (or in places.def), and the scenario and the words of its line that must fail.
 BROKEN = {
     "wrong-result": ("places.def", "END(strike, {at_struck}, xmm0)", "END(strike, {at_struck}, xmm1)", "places", "strike"),
     "wrong-register": ("places.def", "rbx=r14, rax=r12)", "rbx=r14, rax=rcx)", "places", "build"),
@@ -154,7 +152,6 @@ def stage(to, breaks=None):
         (core / folder / "linux.def").write_text(native_half(hooks, places, at), encoding="utf-8", newline="\n")
     z4.join.join(top / "pkg")
     z4.names_nothing_left_out(top, "game")
-    # The test's callbacks may sleep, as in the DLL's test.
     doors = app / "callbacks.blood"
     doors.write_text(doors.read_text(encoding="utf-8").replace("collector.core.Rehearsal }", "collector.core.Rehearsal, std.sys.Clock.Live, std.mem.Arena }"), encoding="utf-8", newline="\n")
     (to / "hooks.json").write_text(json.dumps([found[1] for found in HOOK.finditer((core / "native" / "hooks.def").read_text(encoding="utf-8"))]), encoding="utf-8")

@@ -23,7 +23,8 @@ pub fn Cx.missing_hatch(cx: Cx, radius: f32) -> draw.marks.Hatch { draw.marks.Ha
 pub fn Cx.gap_hatch(cx: Cx) -> draw.marks.Hatch {
     let paper = cx.ink(.GlassPanelFlat).with_alpha(1.0)
     let ink = cx.ink(.TextPrimary)
-    draw.marks.Hatch { ground: mix(paper, ink, 0.12), ..cx.hatch(mix(paper, ink, 0.48), 0.0) }
+    let m = cx.styles.missing
+    draw.marks.Hatch { ground: mix(paper, ink, m.gap_ground_ratio), ..cx.hatch(mix(paper, ink, m.gap_line_ratio), 0.0) }
 }
 /// The closer hatch of a cell, where the cell is large enough for it.
 pub fn Cx.missing_cell_hatch(cx: Cx, rect: draw.marks.Rect, radius: f32) -> Option<draw.marks.Hatch> {

@@ -1,5 +1,3 @@
-# How the app moves: nothing that was asked for waits for a motion, and a motion is even on a full computer. What the Rust app does otherwise stands below; the rest is held by unit tests, by `filled` and
-# `dropped` of tools/blood/journey.py and by the table e2e/shell/asks/whole-at-once.json (names_tests `whatever is done ..` asks the same and needs 34 GB).
 unit = "motion-2"
 
 [[allowed]]

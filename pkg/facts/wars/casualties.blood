@@ -48,7 +48,7 @@ const IN_PART: facts.kit.Field = TOTAL_FIELDS[3]
 /// What the finding looks at: who holds what, and the two tables of casualties.
 priv fn casualty_columns() -> Vec<facts.kit.Field> { [facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1], TAKEN_A, TAKEN_B, IN_PART] }
 /// Only the columns `CasualtyEntry.handed_on` reads at a join hour.
-pub fn casualties_handed_on_reads() -> Vec<facts.kit.Field> { [TAKEN_A, TAKEN_B, UNKNOWN_TAKEN] }
+pub fn casualties_handed_on_reads() -> Vec<facts.kit.Field> { [TAKEN_A, TAKEN_B, UNKNOWN_A, UNKNOWN_B, UNKNOWN_TAKEN] }
 
 pub struct CasualtySweep {
     found: Casualties

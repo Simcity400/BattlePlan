@@ -88,7 +88,7 @@ fn Times.of(turn: ViewTurn, before: Option<(Clocks, Pace)>) -> Times {
     }
     out
 }
-/// How much of the hour has passed whose raids are shown: between this and the next one the game moves a raid's planes and ships evenly (CRaidArrow::UpdateUnitMovement, 0x141d7a9a0). In a step of a drag they stand where the hour has them.
+/// How much of the hour has passed whose raids are shown: between this and the next one the game moves a raid's planes and ships evenly. In a step of a drag they stand where the hour has them.
 fn Times.raids_passed(times: Times, shown: Option<record.file.RunHour>) -> f32 {
     let .Some(at) = shown else { return 0.0f32 }
     if times.jumps { 0.0f32 } else { (times.clock - at.hour.to_f64()).clamp(0.0, 1.0).to_f32() }

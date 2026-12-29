@@ -1,5 +1,3 @@
-# Campaigns of 22 years, made out of a real one of 3.4 (uk8), and what grows with the length. 27 December 2026.
-# How they are made and how they differ from a real one: notes/how-to-measure-decades.md; the program: apps/parity/decades; the scripts: parity/decades.
 
 [made]
 decades = "192,960 hours in one run, 1,771,896,982 bytes; 55 hours read back: 313,748,866 cells of 52,555,966 rows, 0 wrong, 0 missing"
@@ -10,8 +8,6 @@ not_compared = "rows of logs; 63 shapes of hand-written values keep the first la
 in_parts = "1,200 hours made in three parts and in one go: the same bytes"
 fault_found_by_the_read_back = "totals below zero in EquipmentLossTotals.total: 99 of 136,030,427 cells wrong before the mend"
 
-# The writer over the same hours of uk8 in ONE run, three rounds by turns on one sandbox, a compaction every 168 hours. A round's figure is the mean of
-# its six; middle, least and most of the rounds.
 [writer]
 commit_ms = { behind_17136_hours = "210 (164 to 234)", behind_122136_hours = "317 (272 to 330)" }
 compaction_ms = { behind_17136_hours = "1,549 (1,508 to 1,815)", behind_122136_hours = "2,942 (2,892 to 3,848)" }

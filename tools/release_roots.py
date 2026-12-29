@@ -39,8 +39,6 @@ def packages(folder, suite, names):
     out.mkdir()
     dist = f"{archive}dists/{suite}/"
     release = fetch(dist + "InRelease", out / "InRelease")
-    # Debian signs the same index with several releases' keys. The build host may know
-    # only the Bookworm key. Require a validated signature from the archive keyring.
     signed = subprocess.run(["gpgv", "--status-fd", "1", "--keyring",
                              f"/usr/share/keyrings/{keyring}-archive-keyring.gpg", release],
                             text=True, stdout=subprocess.PIPE)
@@ -80,8 +78,6 @@ def prepare(folder):
 
 
 def roots(folder, oldest, jammy, bookworm, steam):
-    # Steam imports drivers from the provider. Use Debian's software driver and its
-    # dependencies. The runtime supplies its own loader, libc, C++ runtime and Vulkan.
     for name, version, files in [
         ("impish", "2.34", {**jammy, **oldest}),
         ("jammy", "2.35", jammy),

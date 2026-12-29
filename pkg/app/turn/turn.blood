@@ -365,17 +365,19 @@ fn App.turn_told(a: App, shown: Shown) -> str {
 /// How long the picture's hand-over to the card took. A line of its own: what a turn waits for there is another thread that sends, or the driver.
 fn App.tell_hand_over(mut a: App, marks: sys.marks.Marks) {
     if !marks.is_on() || a.own.screen.is_empty() { return }
+    a.tell_surface(marks)
+    let .Some(own) = std.mem.replace(mut a.own.screen[0].handed, .None) else { return }
+    marks.tell(own.from, own.to, own.cycles, { => "hand-over" })
+    // A picture that nobody holds back counts only while something moves, so each says from where it was drawn.
+    if a.own.screen[0].is_unpaced && a.own.maps.stands() is .Some(stands) && stands.drawn_from is .Some(from) { marks.tell(own.from, own.from, 0, { => "camera ${from.x} ${from.z} ${from.height}" }) }
+}
+priv fn App.tell_surface(mut a: App, marks: sys.marks.Marks) {
     if a.own.screen[0].is_set_up && a.own.screen[0].surface_told != .Some(a.own.screen[0].fitted) {
         let fitted = a.own.screen[0].fitted
         a.own.screen[0].surface_told = .Some(fitted)
         let at = if a.own.screen[0].fitted_at != 0 { a.own.screen[0].fitted_at } else { std.perf.now_ns() }
         marks.tell(at, at, 0, { => "surface ${present_mode_word(fitted.present)} ${fitted.size.width}x${fitted.size.height}" })
     }
-    let .Some(own) = a.own.screen[0].handed else { return }
-    a.own.screen[0].handed = .None
-    marks.tell(own.from, own.to, own.cycles, { => "hand-over" })
-    // A picture that nobody holds back counts only while something moves, so each says from where it was drawn.
-    if a.own.screen[0].is_unpaced && a.own.maps.stands() is .Some(stands) && stands.drawn_from is .Some(from) { marks.tell(own.from, own.from, 0, { => "camera ${from.x} ${from.z} ${from.height}" }) }
 }
 /// Completed GPU frame timestamps collected without blocking (or drained on exit).
 fn App.tell_gpu_times(mut a: App, marks: sys.marks.Marks, wait_all: bool) needs { Drawing } {

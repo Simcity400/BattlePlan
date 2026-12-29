@@ -1,5 +1,3 @@
-// heap.c: large blocks of the DLL's own heap (apps/collector/native/heap.c) go round from hour to hour, tried alone on Windows, and go back when it refuses memory (refuses.c). alone.py builds and plays it.
-//   heap HOURS   exit 0 when all holds
 #include <windows.h>
 #include <intrin.h>
 #include <psapi.h>
@@ -24,11 +22,11 @@ void core_heap_leaves(uint32_t own) { (void)own; }
 
 enum { THREADS = 4, BLOCKS = 200, SWAPS = 64 };
 typedef struct Block { uint8_t *at; size_t size; uint8_t mark; } Block;
-static Block *_Atomic passed[SWAPS]; // what one thread took another one gives back
+static Block *_Atomic passed[SWAPS];
 static _Atomic(uint32_t) wrong;
 static uint32_t roll(uint64_t *dice) { *dice = *dice * 0x5851f42d4c957f2dull + 0x14057b7ef767814full; return (uint32_t)(*dice >> 33); }
 static void looks_right(const Block *b) { for (size_t i = 0; i < b->size; i += i + 1 < b->size && i + 4096 >= b->size ? b->size - 1 - i : 4096) if (b->at[i] != b->mark) { atomic_fetch_add(&wrong, 1); return; } }
-static void hour(uint64_t dice) { // the same dice take the same sizes in the same order
+static void hour(uint64_t dice) {
     static __declspec(thread) Block own[BLOCKS];
     for (uint32_t i = 0; i < BLOCKS; i++) {
         size_t alignment = (size_t)8 << roll(&dice) % 5, size = ((size_t)1 << (6 + roll(&dice) % 15)) + roll(&dice) % 5000;

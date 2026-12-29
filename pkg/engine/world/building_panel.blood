@@ -18,16 +18,17 @@ priv const NATIONAL_LEVEL: u64 = 0x394
 priv const NATIONAL_TERRAIN_LEVELS: u64 = 0x3a0
 priv const LOCAL_LEVEL: u64 = 0x398
 priv const LOCAL_TERRAIN_LEVELS: u64 = 0x3b8
-/// The window (1417e86b0) subtracts conversions to the opposite factory from the source kind.
-priv const CONVERSION_PAIR: [u64; 2] = [0x3c0, 0x3c8]
+/// The state window subtracts conversions to the opposite factory from the source kind.
+priv const CONVERSION_FROM: u64 = 0x3c0
+priv const CONVERSION_TO: u64 = 0x3c8
 
 /// Only a queue that changes a slot needs an entry.
 @derive(Copy, Eq)
 pub struct SlotQueue { pub kind: u32, pub occupied: i16, pub converting: i16 }
-/// 141e47fa0 sums 141166c70 for every shared building before the visible slots deduct conversions to the other factory type.
+/// The game sums active construction lines for every shared building before the visible slots deduct conversions to the other factory type.
 @derive(Eq)
 pub struct SlotQueues { pub planned: i32, pub entries: Vec<SlotQueue> }
-/// State rows show the construction maximum (141e4a1a0). In a province only the status country sees it. Other viewers see the current limit (141e49a00).
+/// State rows show the construction maximum. In a province only the status country sees it; other viewers see the current limit.
 @derive(Eq, Copy)
 pub struct StateBuildingLimit { pub kind: u32, pub bonus: i16, pub current: i32, pub maximum: i32 }
 @derive(Eq)
@@ -219,7 +220,7 @@ priv fn LevelKeys.push_to(keys: LevelKeys, mut to: Vec<u32>) {
 }
 priv fn read_rules(plans: StateBuildingPlans, game: u64) -> PanelRules needs { engine.memory.Game } {
     let rules = PanelRules { fort: (try largest_fort(game)).ok(), largest_shared: global_i32(MAXIMUM_SHARED_SLOTS), pair: .None, kinds: [], ordinals: [], national: [], local: [], national_keys: [], flags: [] }
-    if engine.memory.read<u64>(plans.database.wrapping_add(CONVERSION_PAIR[0])) is .Some(one) && engine.memory.read<u64>(plans.database.wrapping_add(CONVERSION_PAIR[1])) is .Some(other) { rules.pair = .Some([one, other]) }
+    if engine.memory.read<u64>(plans.database.wrapping_add(CONVERSION_FROM)) is .Some(one) && engine.memory.read<u64>(plans.database.wrapping_add(CONVERSION_TO)) is .Some(other) { rules.pair = .Some([one, other]) }
     if (try kinds_of(plans, mut rules)).is_err() {
         rules.kinds.clear()
         rules.ordinals.clear()
@@ -548,7 +549,7 @@ priv fn local_entries(game: u64, state: u64, raw: u32) -> Vec<(u32, i64)> needs 
     ModifierAccumulator.entries_at(State.country_modifier_accumulator(game, state, raw)?) { key, value => entries.push((key, value)) }?
     entries
 }
-/// 141207720 floors each fixed-point modifier before adding it, including negative fractions. Both terrain key arrays use the terrain database index.
+/// The game floors each fixed-point modifier before adding it, including negative fractions. Both terrain key arrays use the terrain database index.
 priv fn whole_levels(first: i64, second: i64) -> i32 { game.number.div_euclid(first, 100_000).to_i32().wrapping_add(game.number.div_euclid(second, 100_000).to_i32()) }
 /// The key for everywhere and the one of this terrain.
 priv fn LevelKeys.at(keys: LevelKeys, index: u64) -> Option<(u32, u32)> {

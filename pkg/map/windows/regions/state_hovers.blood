@@ -65,7 +65,7 @@ priv fn Facts.province_hover(facts: Facts, mut names: map.cards.CountryWords) ->
     let key = if facts.slot(facts.state.owner)? == controller { "STATE_PROVINCE_DESC" } else { "STATE_PROVINCE_OCCUPIED_DESC" }
     facts.say(key, [("CONTROLLER", .Text(names.name(facts.frame(), facts.desk.words.texts, controller)?))])?
 }
-/// 1417e1770 shows the heading and category on empty slots only. The count gets just
+/// The game shows the heading and category on empty slots only. The count gets just
 /// the explanation. It is the controller's civilian intel that gates the owner's sources.
 fn Facts.slot_hover(facts: Facts, heading: bool) -> str fails { content.Refused } {
     let desk = facts.desk
@@ -97,7 +97,7 @@ fn Facts.slot_hover(facts: Facts, heading: bool) -> str fails { content.Refused 
     let .Some(trees) = sources else { fail map.cards.refused("the state's slot sources could not be read") }
     let category = facts.state.category.require("States.category") catch { record.Invalid { why } => fail map.cards.refused(why) }
     let .Some(token) = category else { fail map.cards.refused("the state category could not be read") }
-    // The executable compares the category name with this literal (140a21460).
+    // The executable compares the category name with this literal.
     if map.cards.token_word(facts.frame(), token)? == "wasteland" { text.push("${facts.say("wasteland", [])?}: \u{11}R0\u{11}!\n") }
     let lines: Vec<str> = []
     let names = ["local_building_slots", "global_building_slots", "local_building_slots_factor", "global_building_slots_factor"]
@@ -109,8 +109,8 @@ fn Facts.slot_hover(facts: Facts, heading: bool) -> str fails { content.Refused 
     "$text${slot_lines(lines, extra)}"
 }
 
-/// Local trees ensure a line end before them (140a25a10), national ones after
-/// them (140a1ed70). The extra-slot line starts with a new line of its own.
+/// Local trees ensure a line end before them, national ones after
+/// them. The extra-slot line starts with a new line of its own.
 fn slot_lines(lines: [str], extra: str) -> str {
     let text = ""
     for i in 0..lines.len() {
@@ -154,8 +154,8 @@ priv fn Facts.energy_hover(facts: Facts) -> str fails { content.Refused } {
     text
 }
 
-/// 140ed63b0 appends the national explanation to the string still holding the
-/// local one (14012b3c0), then appends that whole string to the hover again.
+/// The game appends the national explanation to the string still holding the
+/// local one, then appends that whole string to the hover again.
 fn energy_heading(efficiency: str, local: str, national: str, infrastructure: str) -> str {
     let text = efficiency.clone()
     for block in [local.clone(), "$local$national", infrastructure.clone()] {

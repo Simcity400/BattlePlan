@@ -17,8 +17,7 @@ pub struct WindowGiven {
     pub settled: record.hour.Held
     /// Which countries the air pass of midnight has visited.
     pub rosters: view map.cards.AirRosters
-    /// What scripts and their texts need of the files, or why nobody has read it; and the rules that `Facts.read` was given.
-    pub scripts: Result<map.cards.CardScripts, view str>
+    /// The rules that `Facts.read` was given.
     pub rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
     /// The events of the files, one for the campaign: they keep what was read of them.
     pub events: view content.events.LazyEvents
@@ -337,9 +336,9 @@ fn state_month(hour: i32) -> record.hour.Held {
 /// Reads and writes a window. It never fails: what cannot be told stands in the answer.
 ///
 /// It reads the file, so it takes milliseconds and memory: for a thread beside the pictures, 0 in a frame.
-pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk) -> WindowHour needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, ask: WindowAsk) -> WindowHour needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let at = given.moment.at
-    let made = WindowHour { ask: ask.clone(), at, held: record.hour.Held.at(at.hour), read: .Close, viewer: given.viewer.ours, still: StillStamp.of(given.world, given.scripts is .Ok(_)) }
+    let made = WindowHour { ask: ask.clone(), at, held: record.hour.Held.at(at.hour), read: .Close, viewer: given.viewer.ours, still: StillStamp.of(given.world, scripts is .Ok(_)) }
     if ask.strict && given.viewer.resolution is .Absent(country) {
         made.read = .Refused("$country is not in the recording at hour ${at.hour}, so the game shows it no battle window")
         return made
@@ -352,7 +351,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
     if ask.selection is .AirRegion(_) | .Raid(_) | .RaidReport(_) {
         room.designers = match (try facts.shared.DesignHour.read(room.rows.frame)) { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) }
     }
-    if ask.selection is .Raid(_) | .RaidReport(_) { return room.read_raid(given, ask, move made) }
+    if ask.selection is .Raid(_) | .RaidReport(_) { return room.read_raid(given, scripts, ask, move made) }
     if ask.selection is .NavalRegion(_) { room.rows.note_dominance(given.on, given.moment) }
     let sampled_state = false
     if ask.selection is .State(_) && given.on.run(at.run) is .Some(run) && run.directory.table(.Recorded(record.tables.Table.StateBuildingInputs.id())) is .Some(table) {
@@ -376,7 +375,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
     made.lacks_tactics = ask.selection is .Land(_) && !ask.tactics
     let wants_scripts = ask.tactics && map.windows.land_combat.wants_scripts(ask.selection) || map.windows.regions.wants_scripts(map.cards.RowsGiven { world: given.world, frame: room.rows.frame, links: room.rows.links }, given.viewer.ours, ask.selection)
     room.note("tactics", mut clock)
-    if wants_scripts { room.scripts.tune(given, if ask.selection is .Land(_) { script.triggers.TableSet.of(LAND_TABLES) } else { script.triggers.TableSet {} }) }
+    if wants_scripts { room.scripts.tune(given, scripts, if ask.selection is .Land(_) { script.triggers.TableSet.of(LAND_TABLES) } else { script.triggers.TableSet {} }) }
     room.note("scripts", mut clock)
     if given.gives_way() { return made }
     if ask.selection is .State(_) {
@@ -389,7 +388,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
     loop {
         room.lacks.store(0, .Relaxed)
         let (bindings, asked) = (Bindings.new(), ask.clone())
-        match (try room.desk(given, ask, wants_scripts)) {
+        match (try room.desk(given, scripts, ask, wants_scripts)) {
             .Err(refused) => made.read = .Refused(refused.why.clone())
             .Ok(desk) => {
                 if ask.selection is .AirRegion(area) {
@@ -416,7 +415,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
         if given.gives_way() { break }
         // The first window of a campaign that tells effects is written twice or three times: only then it is known what to read for them.
         let lacks = [own.0.clone() for own in room.scripts.world.unread().each()]
-        if !room.scripts.catch_up(mut speech, given) { break }
+        if !room.scripts.catch_up(mut speech, given, scripts) { break }
         room.note(if lacks.is_empty() { "caught up" } else { "caught up for ${std.text.join(lacks, " ")}" }, mut clock)
     }
     speech.wants_scripts = false
@@ -440,21 +439,21 @@ priv fn WindowRoom.bring_temperatures(mut room: WindowRoom, given: WindowGiven) 
 }
 priv fn number_of(selection: map.reads.combat.Selection) -> u64 { match selection { .Land(id) | .Naval(id) | .NavalResult(id) | .Raid(id) | .RaidReport(id) => id, .AirRegion(id) | .State(id) | .NavalRegion(id) => id.to_u64() } }
 /// The same for the two windows of a raid, which `map.raids` writes with the room of the cards. They tell hours that pass, so they stand for their own hour.
-priv fn WindowRoom.read_raid(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk, move made: WindowHour) -> WindowHour needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+priv fn WindowRoom.read_raid(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, ask: WindowAsk, move made: WindowHour) -> WindowHour needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     room.know(given, true)
     let ours = map.cards.CardGiven {
-        on: given.on, kept: given.kept, line: given.line, moment: given.moment, world: given.world, viewer: given.viewer, vision: given.vision, rules: given.rules, scripts: given.scripts, rosters: given.rosters
+        on: given.on, kept: given.kept, line: given.line, moment: given.moment, world: given.world, viewer: given.viewer, vision: given.vision, rules: given.rules, scripts, rosters: given.rosters
         style: map.cards.CardStyle { nato: ask.nato, diagnostics: false }
     }
     // Only a report tells what effects do.
     let tells_effects = ask.selection is .RaidReport(_)
-    if tells_effects { room.scripts.tune(given, script.triggers.TableSet {}) }
+    if tells_effects { room.scripts.tune(given, scripts, script.triggers.TableSet {}) }
     // They change while the window is written, and the desk looks at the rest of the room.
     let (cards, speech) = (std.mem.replace(mut room.cards, map.cards.CardRoom.new()), std.mem.replace(mut room.speech, Speech.new()))
     let out = made
     loop {
         room.lacks.store(0, .Relaxed)
-        match (try room.desk(given, ask, tells_effects)) {
+        match (try room.desk(given, scripts, ask, tells_effects)) {
             .Err(refused) => out.read = .Refused(refused.why.clone())
             .Ok(desk) => {
                 let bindings = Bindings.new()
@@ -469,7 +468,7 @@ priv fn WindowRoom.read_raid(mut room: WindowRoom, given: WindowGiven, ask: Wind
                 }
             }
         }
-        if !tells_effects || !room.scripts.catch_up(mut speech, given) { break }
+        if !tells_effects || !room.scripts.catch_up(mut speech, given, scripts) { break }
     }
     room.cards = cards
     room.speech = speech
@@ -495,15 +494,15 @@ priv fn write_window(mut out: Bindings, desk: Desk, mut speech: Speech) {
 }
 
 /// Everything that the writer of a window looks at. Refused where the map has no pictures at all.
-priv fn WindowRoom.desk(room: WindowRoom, given: WindowGiven, asked: WindowAsk, has_scripts: bool) -> Desk from { room, given, asked } fails { content.Refused } { room.desk_over(room.rows, given, asked, has_scripts)? }
-priv fn WindowRoom.desk_over(room: WindowRoom, rows: map.cards.HourRows, given: WindowGiven, asked: WindowAsk, has_scripts: bool) -> Desk from { room, rows, given, asked } fails { content.Refused } {
+priv fn WindowRoom.desk(room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, asked: WindowAsk, has_scripts: bool) -> Desk from { room, given, scripts, asked } fails { content.Refused } { room.desk_over(room.rows, given, scripts, asked, has_scripts)? }
+priv fn WindowRoom.desk_over(room: WindowRoom, rows: map.cards.HourRows, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, asked: WindowAsk, has_scripts: bool) -> Desk from { room, rows, given, scripts, asked } fails { content.Refused } {
     given.world.vouched() catch { map.hour.Withheld { why } => fail content.Refused { why } }
     let sprites = given.world.sprites() catch { map.hour.Withheld { why } => fail content.Refused { why } }
     let basis = given.world.basis()
     Desk {
         at: given.moment.at, world: given.world, frame: rows.frame, links: rows.links, viewer: given.viewer, vision: given.vision, engagements: given.engagements, rosters: given.rosters
         words: map.windows.land_combat.texts.Wording { coming: given.coming, ..map.windows.land_combat.texts.Wording.of_later(basis.texts, sprites.art, asked.is_unseen) }, flags: room.flags, at_sea: room.at_sea, definitions: room.known.definitions, tactic_words: room.known.tactic_words, asked, commanders: room.known.commanders, medals: room.known.medals, tag: room.tag
-        scripts: room.scripts.texts(has_scripts, given, given.world.basis()), effects: room.scripts.lent(given.world.basis()), events: room.scripts.events, program: given.program, lacks: room.lacks, designers: room.designers, pictures: given.pictures
+        scripts: room.scripts.texts(has_scripts, given, scripts, given.world.basis()), effects: room.scripts.lent(given.world.basis()), events: room.scripts.events, program: given.program, lacks: room.lacks, designers: room.designers, pictures: given.pictures
     }
 }
 
@@ -533,8 +532,8 @@ priv fn ScriptRoom.new() -> ScriptRoom {
 }
 /// Takes their world to the hour, with the tables that the texts of the last hour looked at: `catch_up` reads the others. `likely`: those that the first texts of all will
 /// look at, which would else be found out one round of writing after the other. Nothing as long as nobody has read the scripts: `texts` says why.
-priv fn ScriptRoom.tune(mut own: ScriptRoom, given: WindowGiven, likely: script.triggers.TableSet) needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    let .Ok(files) = given.scripts else { return }
+priv fn ScriptRoom.tune(mut own: ScriptRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, likely: script.triggers.TableSet) needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let .Ok(files) = scripts else { return }
     let at = given.moment.at
     if own.at == .Some(at) { return }
     own.bring(given, files, if own.at is .None { likely } else { script.triggers.TableSet {} })
@@ -548,11 +547,11 @@ priv fn ScriptRoom.bring(mut own: ScriptRoom, given: WindowGiven, files: map.car
 }
 /// Reads what the last writing asked for and nobody had read. False: nothing came of it, so what was written stands. Each time it is true something is there that was not, also where the effects ask again for
 /// what they cannot have, so whoever writes again until it is false comes to an end.
-priv fn ScriptRoom.catch_up(mut own: ScriptRoom, mut speech: Speech, given: WindowGiven) -> bool needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+priv fn ScriptRoom.catch_up(mut own: ScriptRoom, mut speech: Speech, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>) -> bool needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let missing = speech.teller.take_missing()
     let events = std.mem.replace(mut speech.wanted_events, [])
     // What was asked for in a world without some of its tables is asked again in the one that has them.
-    if !own.world.unread().is_empty() && given.scripts is .Ok(files) {
+    if !own.world.unread().is_empty() && scripts is .Ok(files) {
         own.bring(given, files, script.triggers.TableSet {})
         return true
     }
@@ -570,7 +569,7 @@ priv fn ScriptRoom.catch_up(mut own: ScriptRoom, mut speech: Speech, given: Wind
     let sources = [source for source in missing.sources if !own.effects.has(source) || source == .UnitLeaders && own.leaders_at != own.at]
     let tables = [table for table in missing.tables if !own.operands.has(table)]
     let traits = script.triggers.TableSet.of(script.texts.TRAIT_TABLES)
-    if sources.contains(.UnitLeaders) && !own.world.has_read(traits) { if given.scripts is .Ok(files) { own.bring(given, files, traits) } }
+    if sources.contains(.UnitLeaders) && !own.world.has_read(traits) { if scripts is .Ok(files) { own.bring(given, files, traits) } }
     if !sources.is_empty() {
         own.effects.read(basis.layers(), script.effects.ReadBefore { defines: basis.rules, products: basis.names, rules: given.rules }, own.world, sources)
         if sources.contains(.UnitLeaders) { own.leaders_at = own.at }
@@ -591,9 +590,9 @@ priv fn ScriptRoom.catch_up(mut own: ScriptRoom, mut speech: Speech, given: Wind
 /// What telling an effect takes besides the texts.
 priv fn ScriptRoom.lent(own: ScriptRoom, basis: map.world.Basis) -> script.effects.Lent from { own, basis } { script.effects.Lent { content: own.effects, operands: own.operands, products: basis.names } }
 /// The texts as the country that looks reads them, behind `tune`; or why they are not there: the window asks for none, or nobody has read them.
-priv fn ScriptRoom.texts(own: ScriptRoom, is_wanted: bool, given: WindowGiven, basis: map.world.Basis) -> Result<script.texts.Texts, view str> from { own, given, basis } {
+priv fn ScriptRoom.texts(own: ScriptRoom, is_wanted: bool, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, basis: map.world.Basis) -> Result<script.texts.Texts, view str> from { own, given, scripts, basis } {
     if !is_wanted { return .Err(own.unasked) }
-    let files = match given.scripts { .Ok(there) => there, .Err(why) => return .Err(why) }
+    let files = match scripts { .Ok(there) => there, .Err(why) => return .Err(why) }
     .Ok(script.texts.Texts {
         given: script.triggers.Given { world: own.world, facts: files.facts, words: basis.mount.words, battle: .None, code: own.code, texts: .Some(basis.texts) }
         content: files.content, names: own.names[0], key_names: basis.names.names, localisation: basis.texts, country: given.viewer.ours, viewer: .Some(given.viewer.ours)
@@ -603,24 +602,24 @@ priv fn ScriptRoom.texts(own: ScriptRoom, is_wanted: bool, given: WindowGiven, b
 /// A card that is written from a desk, such as M20's card over the marker of a battle at sea. `reads` names the columns that `write` asks for besides `DESK_READS`.
 ///
 /// ```blood
-/// room.card(given, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) })
+/// room.card(given, scripts, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) })
 /// ```
-pub fn WindowRoom.card(mut room: WindowRoom, given: WindowGiven, reads: [record.derive.Reads], write: Desk -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, .None, reads, false, false, { desk, mut _ => write(desk) })
+pub fn WindowRoom.card(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, reads: [record.derive.Reads], write: Desk -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    room.written(given, scripts, .None, reads, false, false, { desk, mut _ => write(desk) })
 }
 /// The card over the marker of a battle on land (Rust: `land_marker_tooltips::build`). A border war adds what its countries win and lose.
-pub fn WindowRoom.land_card(mut room: WindowRoom, given: WindowGiven, battle: u64, nato: bool) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, .Some(battle), map.windows.land_combat.card_reads(), nato, false, { desk, mut speech => map.windows.land_combat.marker_card(desk, mut speech, battle) })
+pub fn WindowRoom.land_card(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, battle: u64, nato: bool) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    room.written(given, scripts, .Some(battle), map.windows.land_combat.card_reads(), nato, false, { desk, mut speech => map.windows.land_combat.marker_card(desk, mut speech, battle) })
 }
 /// What the card of a division gets below M18's text: its numbers, its history, its experience and the template that it changes to (Rust: `division_panel`).
-pub fn WindowRoom.division_card(mut room: WindowRoom, given: WindowGiven, division: u64) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, .None, map.windows.land_combat.division_reads(), false, true, { desk, mut speech => map.windows.land_combat.division_panel(desk, mut speech, division) })
+pub fn WindowRoom.division_card(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, division: u64) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    room.written(given, scripts, .None, map.windows.land_combat.division_reads(), false, true, { desk, mut speech => map.windows.land_combat.division_panel(desk, mut speech, division) })
 }
 /// A card stands for its own hour: battles and divisions tell how long something takes. The scripts' world is read when somebody asks for it: few cards tell what a script does.
 ///
 /// `battle`: a battle on land, whose card is written from the rows that it asks for, and only where one of them can't be had from whole tables, which say why. Of a battle at sea or a division that cost more: their texts are written again for each row that
 /// is missing, five to nine times.
-priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, battle: Option<u64>, reads: [record.derive.Reads], nato: bool, wants_medals: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, battle: Option<u64>, reads: [record.derive.Reads], nato: bool, wants_medals: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let asked: Vec<record.derive.Reads> = []
     join(mut asked, DESK_READS)
     join(mut asked, reads)
@@ -635,17 +634,17 @@ priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, battle: Opt
         let asks = map.cards.FoundAsk { kind: "battle on land", wanted, is_same: room.found_for == .Some(id) }
         room.found.begin(given.on, given.kept, given.moment, asks, OF_BATTLE, [id])
         room.found_for = .Some(id)
-        if room.card_over(given, .Some(asks), nato, write) is .Some(tip) { return BattleCard { tip, held } }
+        if room.card_over(given, scripts, .Some(asks), nato, write) is .Some(tip) { return BattleCard { tip, held } }
     }
     let _ = room.fill(given, asked)
-    BattleCard { tip: room.card_over(given, .None, nato, write) ?? map.base.Tooltip.default(), held }
+    BattleCard { tip: room.card_over(given, scripts, .None, nato, write) ?? map.base.Tooltip.default(), held }
 }
 /// As `CardRoom.went_through`.
 pub fn WindowRoom.went_through(room: WindowRoom) -> Vec<str> { room.found.went_through() }
 /// The tables that have a row for the battle itself.
 priv const OF_BATTLE: [record.tables.Table; 2] = [.LandCombats, .LandCombatSides]
 /// The card, out of the rows that it asks for (`asks`) or of the room's whole tables. None: some of those rows can't be had.
-priv fn WindowRoom.card_over(mut room: WindowRoom, given: WindowGiven, asks: Option<map.cards.FoundAsk>, nato: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> Option<map.base.Tooltip> needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+priv fn WindowRoom.card_over(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, asks: Option<map.cards.FoundAsk>, nato: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> Option<map.base.Tooltip> needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let ask = WindowAsk { is_unseen: given.way is .Some(_), ..WindowAsk.unseen(.Land(0), nato) }
     let speech = std.mem.replace(mut room.speech, Speech.new())
     let (tip, has_scripts) = (map.base.Tooltip.default(), false)
@@ -653,7 +652,7 @@ priv fn WindowRoom.card_over(mut room: WindowRoom, given: WindowGiven, asks: Opt
     room.writings = 0
     while !given.gives_way() {
         speech.names = map.cards.CountryWords.new()
-        let ready = if is_found { try room.desk_over(room.found.rows, given, ask, has_scripts) } else { try room.desk_over(room.rows, given, ask, has_scripts) }
+        let ready = if is_found { try room.desk_over(room.found.rows, given, scripts, ask, has_scripts) } else { try room.desk_over(room.rows, given, scripts, ask, has_scripts) }
         match ready {
             .Ok(desk) => tip = write(desk, mut speech)
             .Err(refused) => {
@@ -674,10 +673,10 @@ priv fn WindowRoom.card_over(mut room: WindowRoom, given: WindowGiven, asks: Opt
         }
         let wants_scripts = std.mem.replace(mut speech.wants_scripts, false) && !has_scripts
         if wants_scripts {
-            room.scripts.tune(given, script.triggers.TableSet {})
+            room.scripts.tune(given, scripts, script.triggers.TableSet {})
             has_scripts = true
         }
-        if !room.scripts.catch_up(mut speech, given) && !wants_scripts { break }
+        if !room.scripts.catch_up(mut speech, given, scripts) && !wants_scripts { break }
     }
     room.speech = speech
     if is_found && room.fell is .None { room.fell = map.cards.lack_in(tip) }

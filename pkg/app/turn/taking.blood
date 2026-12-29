@@ -113,6 +113,10 @@ priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEve
             a.has_played_in_part(move part)
             if !a.is_page_shown() { return }
         }
+        .AskedInPart(asked) => {
+            a.has_asked_in_part(move asked)
+            if !a.is_page_shown() { return }
+        }
         .Laid(done) => {
             a.has_laid(move done)
             if !a.is_page_shown() { return }

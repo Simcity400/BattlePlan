@@ -156,7 +156,6 @@ static Chunk *take_spare(u32 stay) {
     ReleaseSRWLockExclusive(&spare_lock);
     return chunk;
 }
-// The last ones are only for whoever Windows refuses memory.
 static Chunk *take_chunk(void) {
     Chunk *chunk = take_spare(LIE_READY);
     if (!chunk) chunk = add_chunk();
@@ -334,7 +333,6 @@ static u64 world_at(u64 clock, u64 now) {
 }
 
 typedef struct List { Thread *thread; Chunk *chunk; u64 at, end; } List;
-// A game has some dozens of threads. More than these ask for memory.
 static List first_lists[256], *lists = first_lists, *now;
 static u32 list_room = ARRAYSIZE(first_lists), list_count;
 static Call *under_way;

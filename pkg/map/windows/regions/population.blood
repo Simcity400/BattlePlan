@@ -1,9 +1,9 @@
-/// The population hover, 140d5fcf0. Both maxima use the controller's mobilisation today.
+/// The population hover. Both maxima use the controller's mobilisation today.
 namespace map.windows.regions
 
-/// 140d61250 converts a percentage to a fraction. 14148a280 scales the additions first,
+/// The game converts a percentage to a fraction, scales the additions first,
 /// then applies the local factor and finally the non-core limit, truncating at each step.
-/// 14148a500 and 14148a540 split the population, leaving the remainder in the locked pool.
+/// and splits the population, leaving the remainder in the locked pool.
 @overflow(wrap)
 fn recruitable(mobilisation: i64, add: i64, factor: i64, local: i64, non_core: Option<i64>) -> i64 {
     let ratio = if mobilisation == std.i64.MAX || mobilisation <= std.i64.MIN + 1 { 0xffff_ffffi64 } else { mobilisation * 100_000 / 10_000_000 }
@@ -17,14 +17,14 @@ fn population_limits(population: i32, ratio: i64) -> (i32, i32) {
     (available, population - available)
 }
 
-/// 140d5f7d0 divides the yearly define before applying the national factor.
+/// The game divides the yearly define before applying the national factor.
 @overflow(wrap)
 fn monthly_growth(yearly: i64, modifier: i64) -> (i64, i64) {
     let base = if yearly == std.i64.MAX || yearly <= std.i64.MIN + 1 { 0xffff_ffffi64 } else { yearly * 100_000 / 1_200_000 }
     (base, base * (100_000 + modifier) / 100_000)
 }
 
-/// 14148a760 forecasts on a copy of the current pools. 14148a9b0 adds at
+/// The game forecasts on a copy of the current pools and adds at
 /// least one to each, then moves excess to the other pool up to its ceiling.
 /// Only after the two transfers does the faction receive its share.
 @overflow(wrap)
@@ -166,7 +166,7 @@ priv fn Facts.national_people(facts: Facts, local: record.tables.domains.economy
     map.cards.present(other.national, "missing national population sources")?
 }
 
-/// 1422ddfe0 colours the final factor relative to one.
+/// The game colours the final factor relative to one.
 fn conscription_percent(modifier: i64) -> str {
     let colour = if modifier == 0 { "Y" } else if modifier > 0 { "G" } else { "R" }
     "\u{11}$colour${game.values.fixed5.fixed5_percent(100_000i64.wrapping_add(modifier), 0, true)}\u{11}!"

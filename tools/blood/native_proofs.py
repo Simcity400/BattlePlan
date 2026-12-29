@@ -15,8 +15,6 @@ from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_REG_RIP
 TARGET = Path(__file__).resolve().parents[2] / "pkg/exe/linux/proofs.blood"
 IDENTITY = "a81f82331a2b3a46e8d47546deadffbc5f4fdb4990dfb3cce7fe14589ed7e297"
 
-# The two serialisation slots are on the persistent base, sometimes behind
-# adjusting thunks. Pin the base adjustment as well as each concrete slot.
 PAIRS = {
     "10CGameState": (0x20ec3e0, 0x20eeaf0),
     "8CCountry": (0xd4d300, 0xd42c60),
@@ -66,8 +64,6 @@ for owner, pair in PAIRS.items():
     for slot, entry in zip((3, 5), pair):
         METHODS[entry] = (owner, 16 if secondary else 0, slot)
 
-# A target is reached only by this edge of an already identified method.
-# A common helper is checked on every concrete path to it.
 EDGES = {
     0x20ec3e0: (0x20ec5b0, 0x20ec460),
     0x20ec460: (0x215d2c0,),
@@ -75,8 +71,6 @@ EDGES = {
     0x20ec5b0: (0xdaa9e0, 0xd566c0, 0xd241d0, 0xfd1ab0, 0xfd38c0),
     0x20eeaf0: (0x2f1dda0, 0xd566d0, 0xd241e0, 0xfd1ac0, 0xfd38d0),
     0x2505660: (0xd566a0,),
-    # Country insertions and state save/setters must use the same tag
-    # translation and link lookups as the verified registry.
     0x210df60: (0xdaa9e0,),
     0xdbbaa0: (0xdaa9e0,),
     0xdbc0f0: (0xdbc900, 0xdbd370, 0xdd49c0),
@@ -104,22 +98,15 @@ EDGES = {
     0x1bf3590: (0x1bea7b0,), 0x1bf2fc0: (0x1bea5d0, 0x1bee7a0),
     0x1bea5d0: (0x1bee7a0,),
 }
-# These routines must be unique by their whole form, including the type
-# words of the references they allocate. Never select a generic getter here.
 FREE = (0x20dbdc0, 0x2175580, 0x2536160, 0x2157bb0, 0x215d2c0, 0x215ca20,
         0x21b6200, 0x28ba850, 0xdaa230, 0xdaa3c0, 0x210df60,
         0x23d3f20, 0x2354090, 0x251c810, 0x250df60, 0xfd1a70, 0xfd3880,
         0xd14ce0, 0x2044440, 0x2ef3cf0, 0x2f1daa0, 0x2f1dd00)
-# A serializer changing signedness or width can have identical call-site
-# bytes after relocation. Check the destination too.
 CONVERSIONS = {0x3609500, 0x360a800, 0x360aa20, 0x3608b40, 0x3608c20, 0x3608cc0, 0x360b820,
                0x360b1c0, 0x360ad60, 0x3610b90, 0x3610830,
                0x36108e0, 0x3610c20, 0x3610e60, 0x3610720, 0x3614b50, 0x2ef4ca0, 0x2ef4d10,
                0x2ef4ce0, 0x2ef4d40, 0x2ef58d0}
 
-# A signed and an unsigned wrapper can be byte-for-byte alike after
-# relocation. Their converters write different type tags or use different
-# scan strings. Inspect the call and the conversion at its destination.
 SCALAR_FORMATS = {
     0x360a800: 0x3614230, 0x360aa20: 0x36140f0, 0x3609500: 0x3614860,
     0x360ad60: 0x3614390, 0x360b1c0: 0x3614230, 0x3610b90: 0x3614af0,
@@ -128,8 +115,6 @@ SCALAR_FORMATS = {
 }
 SCAN_SPECIFIERS = {0x3615190: "%u", 0x3614fd0: "%i", 0x3614d00: "%lli"}
 
-# The active state overrides other virtual functions. Its read and write
-# slots and the specified inherited slots must still reach the same bodies.
 INHERITED = {
     "17CCurrentGameState": (0x20ec3e0, 0x20eeaf0, 0x2134eb0, 0x2134ef0),
     "20CLandBorderWarCombat": (0x1c02530, 0x1c06050, 0x1bed5a0),
@@ -138,8 +123,6 @@ INHERITED = {
     "10CTaskForce": (0x142b970,),
 }
 
-# Each word is identified independently of its neighbours. The references
-# from the save, load and allocation paths must all lead to the same word.
 COUNTERS = {
     0x453cd08: ("theater_group_index", (0xd566c0, 0xd566d0, 0xd566a0)),
     0x453cd00: ("equipment_variant_index", (0xd241d0, 0xd241e0, 0xd1bba0, 0xd14ce0)),
@@ -150,13 +133,10 @@ COUNTERS = {
     0x454f5f8: ("front_index", (0x20ec5b0, 0x20eeaf0, 0x251c810)),
     0x454f5fc: ("theatre_index", (0x20ec5b0, 0x20eeaf0, 0x250df60)),
     0x453ce38: ("country_leader_index", (0x20ec5b0, 0x20eeaf0, 0x2044440)),
-    # The live word is consumed by the reference allocator's lock xadd.
     0x45be658: ("debug_current_ref_id", (0x20ec5b0, 0x2ef3cf0)),
     0x45d4d08: ("multiplayer_random_count", (0x20ec5b0, 0x2f1dda0, 0x2f1daa0, 0x2f1dd00)),
     0x45b6d20: ("", (0x215d2c0, 0x215ca20)),
 }
-# Functions that clock.blood follows when their form has changed, and the
-# known callers that lead there. What they have to do to the state stands there.
 CLOCK = {
     0x2157bb0: (0x21b6200, 0x28ba850),
     0x20f7c10: (0x2175580, 0x2536160),

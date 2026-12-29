@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "blood"))
 
 import asks
 
-SCHEMA = "pkg/agent/schema-v3.json"
+SCHEMA = "pkg/agent/schema-v4.json"
 VIEWS = "e2e/views.txt"
 LIST = "e2e/tests.txt"
 FATES = ("path", "script", "unit", "dropped")
@@ -173,7 +173,6 @@ def main():
     folder, text = asked.root / "e2e", lambda path: (asked.root / path).read_text(encoding="utf-8")
     surfaces, sections = read_list(text(LIST))
     schema = json.loads(text(SCHEMA))
-    # The four simulator commands belong to #2060 (5cab099c3a). The other commands and definitions match the base schema.
     extra = folder / "naval-simulator/commands/schema-v3.json"
     if extra.is_file():
         existing = {command["name"] for command in schema["commands"]}

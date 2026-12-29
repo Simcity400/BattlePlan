@@ -30,16 +30,12 @@ def put(path, pairs):
 shutil.copy(here / "Cargo.toml", crate / "Cargo.toml")
 for name in ("main.rs", "tell.rs"):
     shutil.copy(here / name, crate / "src" / name)
-# The pictures of a window have numbers; its files say which is which.
 put("crates/viewer-window-host/src/lib.rs", [
     ("    pub textures: IconTextures,\n    pub lazy: Arc<LazyTextures>,\n    pub effects:", "    pub textures: IconTextures,\n    pub images: Vec<viewer_gpu::textures::GuiSource>,\n    pub lazy: Arc<LazyTextures>,\n    pub effects:"),
     ("            textures: IconTextures::new(device, queue, &[])?,\n", "            textures: IconTextures::new(device, queue, &[])?,\n            images: Vec::new(),\n"),
     ("            textures,\n            lazy: Arc::clone(&cached.lazy),\n            effects:", "            textures,\n            images: cached.images.clone(),\n            lazy: Arc::clone(&cached.lazy),\n            effects:"),
-    # DP_NO_DLC: bits of the recorded DLC that count as not there, because no recording of ours lacks By Blood Alone or Man the Guns.
     ("        let frame: Arc<DecodedFrame> = Arc::from(read_through(frames, branch, request.hour, tables)?);\n", "        let mut frame = read_through(frames, branch, request.hour, tables)?;\n        if let Some(hidden) = std::env::var(\"DP_NO_DLC\").ok().and_then(|own| own.parse::<u32>().ok()) {\n            let own = &mut frame.tables[TableId::SimulationFeatures.index()];\n            if let replay_frame::frame::TableView::Complete(replay_data::rows::TableRows::SimulationFeatures(rows)) = own.held() {\n                let mut rows = rows.clone();\n                for row in &mut rows { row.dlc_mask &= !hidden }\n                *own = replay_frame::frame::TableView::Complete(replay_data::rows::TableRows::SimulationFeatures(rows)).into();\n            }\n        }\n        let frame: Arc<DecodedFrame> = Arc::from(frame);\n"),
 ])
-# DP_WHOLE_GRIDS: a template's grids get the empty squares that the game doesn't keep. Without them the app takes a unit that is set behind the last one and does nothing, a fault of its own
-# (bugs-found.md); with them everything else about a changed template can be compared.
 put("crates/viewer-game-windows/src/division_designer.rs", [
     ("        Recorded::Value(Some(layout)) => Ok(layout.as_ref().clone()),\n        _ => Err(NOT_READ.to_owned()),\n    });\n    let grids", "        Recorded::Value(Some(layout)) => Ok({\n            let mut whole = layout.as_ref().clone();\n            if std::env::var_os(\"DP_WHOLE_GRIDS\").is_some() { for grid in [&mut whole.regiments, &mut whole.support, &mut whole.regimental_support] { grid.cells.resize((grid.columns * grid.rows) as usize, TemplateCell::default()) } }\n            whole\n        }),\n        _ => Err(NOT_READ.to_owned()),\n    });\n    let grids"),
 ])

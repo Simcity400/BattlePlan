@@ -792,7 +792,7 @@ SectionEnd
         payload = install[install.index('CreateDirectory "$INSTDIR"'):install.index(r'Delete "$INSTDIR\replay-desktop.exe"')]
         launch = r"""nsExec::Exec /TIMEOUT=120000 '"$BpStage\battleplan-cli.exe" --help'"""
         self.assertEqual(payload.count(launch), 1)
-        payload = payload.replace(launch, "Push 0")  # The synthetic PEs cannot run.
+        payload = payload.replace(launch, "Push 0")
         needed = "System::Int64Op $2 * 1024"
         self.assertEqual(rollback.count(needed), 1)
         probe = self.root / "rollback.nsi"
@@ -826,7 +826,6 @@ FunctionEnd
 Section "Uninstall"
 SectionEnd
 '''
-        # On a nearly full volume a lock must still be diagnosed as a lock.
         for name, text in (("rollback", script), ("full-disk", script.replace(needed, needed.replace("1024", "1125899906842624")))):
             probe.write_text(text.replace('OutFile "rollback.exe"', f'OutFile "{name}.exe"'), encoding="utf-8")
             subprocess.run([str(makensis), "/V1", str(probe)], check=True, timeout=30)

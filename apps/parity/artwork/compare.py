@@ -72,7 +72,6 @@ class Case:
         out.unlink(missing_ok=True)
         places = [str(place).replace("\\", "/") for place in (self.recording, self.args.game, self.user, self.work)]
         program = [self.args.rust, kind, *places] if side == "rust" else [self.args.blood, kind, *places]
-        # Both programs then take the recording for one whose content nobody verified. None of ours is.
         withheld = {"ARTWORK_WITHHELD": "1"} if self.name == "withheld" else {}
         done = subprocess.run([*map(str, program), str(given), str(out), *(self.mods if mods is None else mods)], env={**quiet(self.args.work), **withheld, **(env or {})}, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=1500)
         said = [line for line in done.stderr.splitlines() if line.strip()]
@@ -88,7 +87,6 @@ class Case:
         return [line.split("\t") for line in out.read_text(encoding="utf-8").splitlines()]
 
 
-# What is asked for
 
 
 def size_of(path):
@@ -144,17 +142,14 @@ def asks(case, listed, plain=600, moving=260):
     out += ["picture\t50\t50\tstand-in/1/GFX_goal_unknown/sprite/1/0/GFX_nobody", "picture\t50\t50\tstand-in/1/GFX_nobody/sprite/1/0/GFX_nobody_else", "picture\t50\t50\tstand-in/1/GFX_idea_unknown/missing/1/Not recorded", "picture\t50\t50\tnonsense"]
     flags = flags_of(case.args.game)
     out += [f"picture\t41\t26\tflag-chain/1/{flag}_nowhere;{flag}" for flag in flags[:12]]
-    # A mod can take the shield away; then the recorded one is drawn.
     shield = next(row for row in [*listed, *case.listed([])] if row[0] == "shield" and row[1] == "GFX_shield_medium")
     natural = [max(both) for both in zip(*(size_of(case.args.game / file.replace("\\\\", "/")) for file in shield[5:7] if (case.args.game / file.replace("\\\\", "/")).exists()))]
     for width, height in (natural, (30, 20), (200, 160)):
         out += [f"shield\t{width}\t{height}\tflag-chain/1/{flag}" for flag in flags]
     out += ["shield\t40\t40\tflag-chain/1/NOBODY", "shield\t40\t40\tsprite/1/0/GFX_closebutton"]
-    # The Rust app holds a limited number of finished pictures and refuses one that it has let go, so all asks for one stand together.
     return sorted(out, key=lambda line: line.rsplit("/", 1)[-1])
 
 
-# Lines and pixels
 
 def told(path):
     """The lines about pictures by their number, with the place of their pixels, and the notes."""
@@ -291,7 +286,6 @@ def held(case):
     return int(code != 0), [line for line in case.said if line.startswith("FAIL")]
 
 
-# What it costs
 
 
 def pages(case, listed):
@@ -327,7 +321,6 @@ def cost(case):
     for turn in range(-1, case.args.rounds):
         for side in (("rust", "blood") if turn % 2 else ("blood", "rust")):
             out = case.run(side, "cost", given, f"cost.{side}")
-            # The first turn fills the folders in which both keep their compiled shaders.
             if turn < 0:
                 continue
             for line in out.read_text(encoding="utf-8").splitlines():
@@ -352,7 +345,6 @@ def cost(case):
     return int(above), []
 
 
-# Wrong values, all in one program: file, right, wrong, and the case and kind that have to find it, with what differs there.
 WRONG = [
     ("campaign/art/drawings.blood", "(0.0f32 - (shown - 1).to_f32() * playing.seconds_per_frame)", "(0.0f32 - shown.to_f32() * playing.seconds_per_frame)", "look", "pictures", "pixels: .*GFX_look_waiting"),
     ("campaign/art/drawings.blood", 'draw.defines = ["MASKING"]', "draw.defines = []", "look", "pictures", "pixels: .*GFX_look_masked"),
@@ -409,7 +401,6 @@ def main():
     for kind in args.kinds or ["pictures", "find", "flags", "held"]:
         ran = 0
         for name in args.cases.split(","):
-            # Without names there is no player's file for shaders to come from, and one look at the shaders is enough.
             if kind == "flags" and name not in ("plain", "mod") or kind in ("held", "cost") and name not in ("plain", "look", "withheld"):
                 print(f"SKIP {name} {kind}: not applicable to case {name}", flush=True)
                 continue

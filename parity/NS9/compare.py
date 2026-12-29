@@ -147,7 +147,6 @@ def check_codes(ours, cli, work):
         "pride": False,
     })
 
-    # Encode setups via Rust CLI first to get ground-truth BPN1 codes.
     rust_codes = {}
     for label, setup in [("rich", rich), ("hostile", hostile)]:
         p = work / f"setup-{label}.json"
@@ -163,7 +162,6 @@ def check_codes(ours, cli, work):
     flipped = code_rich[:-2] + ("A" if code_rich[-2] != "A" else "B") + code_rich[-1]
     wrapped = f"  {code_rich[:9]}\\r\\n\\t{code_rich[9:30]} \u00a0{code_rich[30:]}\\n"
 
-    # Build batch for parity_ns9 codes.
     lines = [
         f"ENCODE\t{json.dumps({'Battle': rich}, separators=(',', ':'))}",
         f"ENCODE\t{json.dumps({'Battle': hostile}, separators=(',', ':'))}",
@@ -203,7 +201,6 @@ def check_codes(ours, cli, work):
     assert len(out_lines) == len(lines), f"line count mismatch: {len(out_lines)} vs {len(lines)}"
 
     diffs = 0
-    # 1. Compare our encoded Battle codes byte-for-byte with Rust CLI.
     our_rich_code = out_lines[0].split("\t", 1)[1]
     our_hostile_code = out_lines[1].split("\t", 1)[1]
     if our_rich_code != code_rich:
@@ -212,7 +209,6 @@ def check_codes(ours, cli, work):
     if our_hostile_code != code_hostile:
         print(f"DIFF hostile code: ours={our_hostile_code[:40]}... rust={code_hostile[:40]}...")
         diffs += 1
-    # 2. Check our Fleet & Design codes decode identically in BOTH Rust CLI (`battleplan-cli simulator setup`) and ours.
     fleet_expected = {"Fleet": sample_side()}
     design_expected = {"Design": sample_design()}
     for idx, expected_shared, label in [(2, fleet_expected, "fleet"), (3, design_expected, "design")]:
@@ -230,7 +226,6 @@ def check_codes(ours, cli, work):
         if not reply.get("ok") or reply["result"]["held"] != expected_shared or reply["result"]["code"] != our_code:
             print(f"DIFF {label} code vs Rust CLI: ok={reply.get('ok')} code_eq={reply.get('result', {}).get('code') == our_code}")
             diffs += 1
-        # Also verify our own decoder round-trips our Fleet/Design code cleanly.
         dec_batch = work / f"decode-{label}.txt"
         dec_batch.write_text(f"DECODE\t{our_code}\n", encoding="utf-8")
         dr = run_exe(ours, ["codes", str(dec_batch)], env=env)
@@ -238,7 +233,6 @@ def check_codes(ours, cli, work):
         if dr.returncode != 0 or dparts[0] != "OK" or dparts[1] != our_code or json.loads(dparts[2]) != expected_shared:
             print(f"DIFF our decoder failed on {label} code: {dr.stdout!r}")
             diffs += 1
-    # 3. Check decoded Battle JSON matches Rust CLI's decoded Shared JSON (`held`).
     for idx, expected_shared, label in [(4, rust_codes["rich"][1], "rich"), (5, rust_codes["rich"][1], "wrapped"), (6, rust_codes["hostile"][1], "hostile")]:
         parts = out_lines[idx].split("\t", 2)
         assert parts[0] == "OK", f"decode {label} failed: {parts}"
@@ -246,13 +240,11 @@ def check_codes(ours, cli, work):
         if decoded != expected_shared:
             print(f"DIFF decoded {label}")
             diffs += 1
-    # 4. Check hostile billion-carrier lazy enumeration.
     cparts = out_lines[7].split("\t")
     assert cparts[0] == "CARRIERS" and cparts[1] == "4294967295" and cparts[2] == "Tirpitz" and cparts[3] == "Bismarck 4294967295", f"bad carriers: {cparts}"
     assert int(cparts[4]) < 200, f"too many carrier allocs: {cparts[4]}"
     print(f"  hostile billion-carrier code: count={cparts[1]}, first={cparts[2]!r}, last={cparts[3]!r}, allocs={cparts[4]}")
 
-    # 5. Compare every damaged/cut/newer code's error message against Rust CLI.
     offset = 8
     for i, (label, text) in enumerate(bad_codes):
         our_err = out_lines[offset + i].split("\t", 1)[1]
@@ -262,7 +254,6 @@ def check_codes(ours, cli, work):
         if our_err != rust_err:
             print(f"DIFF bad code {label} ({text!r}): ours={our_err!r} vs rust={rust_err!r}")
             diffs += 1
-    # 6. Check non-codes error text in ours.
     offset += len(bad_codes)
     for i, text in enumerate(non_codes):
         our_err = out_lines[offset + i].split("\t", 1)[1]
@@ -369,7 +360,6 @@ def check_documents(ours, app, navy_dir, work, skip_app):
         print(f"  documents checked in ours: {len(valid_cases)} valid, {len(bad_cases)} damaged/newer, {diffs} differ (Rust app skipped)")
         return diffs
 
-    # Feed OUR re-saved documents (Battle/Fleet/Design, 20 saved, hostile billions) into Rust and verify 0 simulator notices.
     open_names = ["01-empty.json", "03-current-and-saved.json", "04-twenty-saved.json", "05-hostile-billions.json"]
     bad_names = ["10-newer-v2.json", "11-older-v0.json", "12-bad-json.json", "13-wrong-root.json", "14-wrong-order.json", "15-extra-field.json", "16-bad-current.json"]
 
@@ -406,7 +396,6 @@ def check_documents(ours, app, navy_dir, work, skip_app):
                 print(err)
                 diffs += 1
 
-    # Rust -> Ours -> Rust real saved-battle round-trip via AppEvent!
     rt_dir = work / "rt1"
     rt_data = rt_dir / "d"
     rt_data.mkdir(parents=True, exist_ok=True)
@@ -434,7 +423,6 @@ def check_documents(ours, app, navy_dir, work, skip_app):
             print(f"DIFF ours could not open Rust's naval-simulator.json: {rr.stdout} {rr.stderr}")
             diffs += 1
         else:
-            # Feed OUR written naval-simulator.json back into Rust, load saved slot 0 ("Zed Clash" over "After Save"), and settle.
             back_dir = work / "rt2"
             back_data = back_dir / "d"
             (back_data / "BattlePlan").mkdir(parents=True, exist_ok=True)

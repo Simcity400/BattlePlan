@@ -16,7 +16,7 @@
     "it == {'jsonrpc': '2.0', 'id': tool, 'result': {'_meta': server, 'resultType': 'complete', 'isError': True, 'content': [{'type': 'text', 'text': it.result.content[0].text}]}}",
     "command = tool.replace('_', ' ')",
     "usage = {'class': 'usage', 'code': 'args.unknown', 'details': {'nearest': []}, 'message': '`' + tool + '` has no argument unknown.', 'hint': '`schema` with command: ' + command.replace(' ', ', ') + ' lists them.'}",
-    "told == {'command': command, 'schemaVersion': 3, 'ok': False, 'error': usage, **({'unstable': True} if tool.startswith('dev_') else {})}"]}
+    "told == {'command': command, 'schemaVersion': 4, 'ok': False, 'error': usage, **({'unstable': True} if tool.startswith('dev_') else {})}"]}
   ]},
   {"close": "mcp"},
   {"for": "verb", "in": ["catalogue", "setup", "run", "search"], "do": [

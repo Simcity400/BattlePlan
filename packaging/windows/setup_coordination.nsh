@@ -359,7 +359,6 @@ FunctionEnd
 
 !macro BP_STOP_SESSIONS again
   ${If} ${FileExists} "$INSTDIR\${BP_CLI_EXE}"
-    ; The same two minutes as BP_CLOSE_OWNED. A hung CLI cannot hold setup indefinitely.
     nsExec::Exec /TIMEOUT=120000 '"$INSTDIR\${BP_CLI_EXE}" session stop --all --keep'
     Pop $0
     ${If} $0 == "timeout"
@@ -415,7 +414,6 @@ FunctionEnd
       StrCpy $BpLegacyInstallDir "${BP_LEGACY_TAURI_INSTALL_DIR}"
     ${EndIf}
   ${EndIf}
-  ; Its entry can outlive its files.
   StrCpy $BpOlderDir "${BP_LEGACY_TAURI_INSTALL_DIR}"
   ${If} $BpLegacyInstallDir != ""
     StrCpy $BpOlderDir $BpLegacyInstallDir

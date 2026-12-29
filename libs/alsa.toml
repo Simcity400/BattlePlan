@@ -1,4 +1,3 @@
-# Supply the symbols of the oldest supported ALSA for the ELF check.
 version = "1.2.4-1.1ubuntu3"
 address = "https://old-releases.ubuntu.com/ubuntu/pool/main/a/alsa-lib/libasound2_1.2.4-1.1ubuntu3_amd64.deb"
 sha256 = "d620fcafed652ef5f5ad32cd83a73ee769e2d75a8da171eb579a51d257c07a18"

@@ -49,7 +49,7 @@ class Controls:
                     temporary.write_text(json.dumps(completed), encoding="utf-8")
                     temporary.rename(self.session / "completed.json")
                     return
-                if waited != 258:  # WAIT_TIMEOUT
+                if waited != 258:
                     raise ctypes.WinError(ctypes.get_last_error())
                 if not (self.session / "received").exists():
                     for request in (self.session / "refresh-requests").glob("*.request"):
@@ -131,7 +131,7 @@ def answer(executable, group, tool, *args):
         print(fixture["comparison"])
     else:
         raise ValueError(tool)
-    print(json.dumps({"command": f"dev {tool}", "schemaVersion": 3, "unstable": True,
+    print(json.dumps({"command": f"dev {tool}", "schemaVersion": 4, "unstable": True,
                       "ok": True, "result": {"exitCode": 0}}))
 
 

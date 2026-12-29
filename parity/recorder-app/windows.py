@@ -50,12 +50,10 @@ def note(line):
 
 def nobody_else():
     told = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='hoi4.exe' or Name='battleplan-recorder.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.Name) $($_.CommandLine)\" }"], capture_output=True, text=True, check=True).stdout
-    # `dev ..` is a tool that takes no name and shows nothing.
     return [line for line in told.splitlines() if line.strip() and " dev " not in line]
 
 
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
-# As tray.program.Identity names it. The second recorder of `names` is never asked to start with Windows.
 OWN_ENTRY = f"BattlePlan Recorder {MARK}"
 
 
@@ -86,7 +84,6 @@ def start(words=(), mark=MARK, name="recorder"):
     return own
 
 
-# The two pipes.
 
 def endpoint(mark=MARK):
     if kind == "ours":
@@ -162,7 +159,6 @@ def ended(own, name, seconds=20):
         own.wait()
 
 
-# Windows and the icon.
 
 def windows_of(pid):
     found = []
@@ -189,7 +185,6 @@ def area(at):
 
 
 def panel(own):
-    # The window that hears the end of the session, and the icon's, are never seen.
     return next((at for at, _, title, seen in windows_of(own.pid) if seen and title.startswith("BattlePlan Recorder")), None)
 
 
@@ -291,7 +286,6 @@ def menu(own, name):
         note("the menu needed WM_CANCELMODE to go")
 
 
-# What it costs.
 
 class Counters(ctypes.Structure):
     _fields_ = [("size", wt.DWORD), ("faults", wt.DWORD), *((name, ctypes.c_size_t) for name in ("peak", "working", "a", "b", "c", "d", "pagefile", "peak_pagefile", "private"))]
@@ -344,7 +338,6 @@ def look():
     note(f"it opened the panel: {bool(until(lambda: panel(own), 5))}")
     time.sleep(0.8)
     ended(start(["--startup"], name="fourth"), "a second start at sign-in")
-    # The title bar, right of the name.
     held = area(there(own))
     old = wt.POINT()
     user.GetCursorPos(ctypes.byref(old))
@@ -368,7 +361,6 @@ def look():
     time.sleep(0.8)
     note(f"it opens where it was put: {panel(own) is not None and area(panel(own)) == moved}")
     note(f"status: {json.dumps(ask('status'), sort_keys=True)}")
-    # What Windows says when somebody signs out: may it end, and that it ends.
     answers = []
     for at, _, title, _ in windows_of(own.pid):
         result = ctypes.c_size_t()
@@ -400,7 +392,6 @@ def settings():
     scale = user.GetDpiForWindow(ctypes.c_void_p(there(own))) / 96
     picture("main", box)
     for name, right in (("settings", 30), ("list", 65)):
-        # The two buttons in the foot, as in scenes.py.
         press(int(box[2] - right * scale), int(box[3] - 24 * scale))
         time.sleep(1.5)
         now = area(there(own))
@@ -409,7 +400,6 @@ def settings():
         press(int(now[0] + 24 * scale), int(now[1] + 60 * scale))
         time.sleep(1)
         box = area(there(own))
-    # A minute after the start without a game the finished recordings are packed.
     changed = until(lambda: any((saves / name).is_file() and (saves / name).read_bytes() != original for name, original in before.items()), 90 - (time.perf_counter() - began), 0.5)
     time.sleep(8)
     note(f"packed: {bool(changed)}")
@@ -440,7 +430,6 @@ def rest():
         time.sleep(0.7)
         click_icon(own)
         closed(own)
-    # A second picture for the hidden window waits up to a second; no other scene sees that.
     note(f"a click shows it within a tenth of a second, three times of five at least: {sorted(took)[2] < 100}")
     time.sleep(8)
     first = cost(own)
@@ -499,7 +488,6 @@ def names():
     one, other = start(name="one"), start(mark=MARK + "b", name="other")
     note(f"two beside each other: {ask('status')['ok']} {ask('status', MARK + 'b')['ok']}, panels {bool(until(lambda: panel(one)))} {bool(until(lambda: panel(other)))}, icons {tray(one) is not None} {tray(other) is not None}")
     time.sleep(1)
-    # The recorder looks at the file after each change, while the next one puts a new file in its place. Wine refuses that now and then.
     changes = [ask("settings", set={"autoSave": "on" if turn % 2 else "off"}) for turn in range(200)]
     note(f"settings changed 200 times in a row, refused: {sum(not one['ok'] for one in changes)}")
     said = ask("settings", set={"startWithWindows": "on"})

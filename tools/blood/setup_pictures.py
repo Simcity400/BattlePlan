@@ -32,12 +32,10 @@ from tickets import Refused
 
 PAGES = ("shortcuts", "installing", "stopped", "ready", "uninstall", "removing", "uninstall-stopped")
 MESSAGES = ("not-64-bit", "runtime", "running", "busy", "in-use", "not-written", "switch-failed")
-# What stands at the head of each page, by which it is known.
 HEADS = {
     "shortcuts": "Install BattlePlan", "installing": "Installing BattlePlan", "stopped": "Setup stopped", "ready": "BattlePlan is ready",
     "uninstall": "Uninstall BattlePlan", "removing": "Removing BattlePlan", "uninstall-stopped": "Uninstall stopped",
 }
-# These two come behind the question whether to uninstall, which is answered for them.
 BEHIND = ("removing", "uninstall-stopped")
 PATIENCE = 60
 DIALOG = "#32770"
@@ -265,7 +263,6 @@ class Hidden:
                     self.user.PostMessageW(question, WM_COMMAND, 1, self.user.GetDlgItem(question, 1) or 0)
                 window = self.wait(HEADS.get(name), process, name)
                 until, before = time.monotonic() + PATIENCE, None
-                # A page is finished once it is drawn the same twice.
                 while (now := self.picture(window)) != before:
                     if time.monotonic() > until:
                         raise Refused(f"{name} never stood still")

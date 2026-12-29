@@ -167,7 +167,6 @@ uint64_t sys_read_on(uint64_t file, uint8_t *to, size_t room) {
 
 void sys_shut_file(uint64_t file) { close((int)file - 1); }
 
-// Which drive a path lies on, without asking the drive: `record.drives` keeps whoever draws or closes away from one that may go or stop answering.
 enum { DRIVE_OTHER, DRIVE_KEPT, DRIVE_LOOSE, DRIVE_SHARED };
 struct mount { uint32_t kind; size_t length; char *place; };
 static pthread_mutex_t mounts_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -188,7 +187,6 @@ static uint32_t kind_of_mount(const char *type, const char *device) {
     if (is_named(type, shared)) return DRIVE_SHARED;
     if (is_named(type, loose)) return DRIVE_LOOSE;
     if (!strncmp(device, "0:", 2)) return is_named(type, within) ? DRIVE_KEPT : DRIVE_OTHER;
-    // A part of a disk has the answer one folder up.
     static const char *const at[] = {"/sys/dev/block/%s/removable", "/sys/dev/block/%s/../removable"};
     for (int way = 0; way < 2; way++) {
         char path[128], answer = 0;
@@ -202,7 +200,6 @@ static uint32_t kind_of_mount(const char *type, const char *device) {
     return DRIVE_KEPT;
 }
 
-// The system's own list, read again after a second. It writes a space in a name as \040.
 static void read_mounts(void) {
     struct timespec clock;
     clock_gettime(CLOCK_MONOTONIC, &clock);
@@ -242,7 +239,6 @@ static void read_mounts(void) {
     fclose(list);
 }
 
-// The kind, and into `to` the folder that the drive is mounted at. `told` gets how long that name is.
 uint32_t sys_drive_of(const uint8_t *path, size_t length, uint8_t *to, size_t room, uint64_t *told, size_t counted) {
     if (!counted) return DRIVE_OTHER;
     told[0] = 0;
@@ -268,7 +264,6 @@ uint32_t sys_drive_of(const uint8_t *path, size_t length, uint8_t *to, size_t ro
     pthread_mutex_lock(&mounts_lock);
     read_mounts();
     const struct mount *own = NULL;
-    // The last one mounted at a place hides those before it.
     for (size_t i = 0; i < mounts_held; i++) {
         const struct mount *one = &mounts[i];
         if (one->length > length || memcmp(one->place, whole, one->length) || (one->length < length && whole[one->length] != '/')) continue;
@@ -284,7 +279,6 @@ uint32_t sys_drive_of(const uint8_t *path, size_t length, uint8_t *to, size_t ro
     return kind;
 }
 
-// Whether a folder of the path, or its end, leads elsewhere. Asks only up to there.
 uint32_t sys_drive_has_link(const uint8_t *path, size_t length) {
     char *text = text_of(path, length);
     if (!text) return 1;
@@ -303,7 +297,6 @@ uint32_t sys_drive_has_link(const uint8_t *path, size_t length) {
     return leads;
 }
 
-// The drives that let somebody wait too long: how many calls still hang there, and whether one has answered since.
 struct hanging { struct hanging *next; uint32_t calls; size_t length; uint8_t name[]; };
 static pthread_mutex_t hanging_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct hanging *hanging_on;
@@ -314,7 +307,6 @@ static struct hanging **place_of_hanging(const uint8_t *name, size_t length) {
     return place;
 }
 
-// Twice the calls that hang there, and one more while nobody has had an answer in time since.
 uint32_t sys_drive_hanging(const uint8_t *name, size_t length, int32_t change) {
     pthread_mutex_lock(&hanging_lock);
     struct hanging **place = place_of_hanging(name, length);
@@ -331,7 +323,6 @@ uint32_t sys_drive_hanging(const uint8_t *name, size_t length, int32_t change) {
     return told;
 }
 
-// It has answered: the next question may take its time again.
 void sys_drive_answers(const uint8_t *name, size_t length) {
     pthread_mutex_lock(&hanging_lock);
     struct hanging **place = place_of_hanging(name, length), *own = *place;
@@ -342,7 +333,6 @@ void sys_drive_answers(const uint8_t *name, size_t length) {
     pthread_mutex_unlock(&hanging_lock);
 }
 
-// Runs `work` on a thread that may wait as long as a drive likes. A thread that is done stays for ten seconds for the next one.
 struct errand { struct errand *next; uint64_t (*work)(uint64_t); uint64_t given; };
 static pthread_mutex_t errands_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t errands_came = PTHREAD_COND_INITIALIZER;
@@ -360,7 +350,6 @@ static void *run_errands(void *given) {
         pthread_mutex_lock(&errands_lock);
         threads_free++;
         while (!errands && pthread_cond_timedwait(&errands_came, &errands_lock, &until) != ETIMEDOUT) {}
-        // Whoever left an errand has counted a thread off for it.
         own = errands;
         if (own) errands = own->next;
         else threads_free--;

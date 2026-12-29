@@ -64,8 +64,6 @@ static Place *place_at(uint32_t number) {
     return first ? first + (at - ((uint64_t)FIRST << chunk)) : NULL;
 }
 
-/* pkg/wgpu reserves the low bit for storage on the CPU. Keep all 32 bits of the
-   place number and retire a slot before its 31-bit generation would repeat. */
 static uint32_t number_of(uint64_t handle) {
     return handle & 1 ? 0 : (uint32_t)(handle >> 1);
 }
@@ -149,13 +147,11 @@ int32_t bgpu_c_release(uint64_t handle, uint32_t kind, uint64_t *out) {
     return loosen(place, number_of(handle), out);
 }
 
-/* Even a refused submission consumes its own loans. A foreign queue cannot take them back. */
 void bgpu_c_spend(uint64_t handle, uint64_t queue) {
     Place *place = living(handle, LENT);
     if (place && place->device == queue) place->epoch = 0;
 }
 
-/* Encoders live in runtime boxes, passes in their own pool. Neither has a Place. */
 void bgpu_c_encoder_begins(void) { atomic_fetch_add_explicit(&held[ENCODER], 1, memory_order_relaxed); }
 void bgpu_c_encoder_ends(void) { atomic_fetch_sub_explicit(&held[ENCODER], 1, memory_order_relaxed); }
 uint32_t bgpu_c_held(uint32_t kind) { return atomic_load_explicit(&held[kind], memory_order_relaxed); }

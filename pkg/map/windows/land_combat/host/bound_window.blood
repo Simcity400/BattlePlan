@@ -125,13 +125,13 @@ priv fn opened(given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: ma
     Piece.new(0, window.root(), 0, instance)
 }
 pub fn BoundWindow.name(own: BoundWindow) -> str { own.name.clone() }
-/// Hides it as the game does (CContainerWindow::Hide, 0x14233d810): what its file lets slide or fade away does so with the next pictures, and nobody can press it meanwhile. False: it does neither, and is gone.
+/// Hides it as the game does: what its file lets slide or fade away does so with the next pictures, and nobody can press it meanwhile. False: it does neither, and is gone.
 pub fn BoundWindow.leave(mut own: BoundWindow) -> bool {
     let window: view map.gui.files.Window = own.templates[0].window
     own.root.instance.hide(window, window.root())
     own.is_drawn && own.root.instance.is_leaving(window)
 }
-/// Shows one that is still leaving again: it comes in from where it was going, as the game has it (0x142344c70).
+/// Shows one that is still leaving again: it comes in from where it was going, as the game has it.
 pub fn BoundWindow.come_back(mut own: BoundWindow) {
     let window: view map.gui.files.Window = own.templates[0].window
     own.root.instance.gui_show(window, window.root())

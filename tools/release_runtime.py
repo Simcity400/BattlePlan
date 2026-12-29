@@ -43,7 +43,6 @@ def isolated(root):
 
 def require(command, expected, exits=(0,)):
     done = subprocess.run(command, timeout=60, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    # ld.so can skip a failed preload and still run the program successfully.
     if done.returncode not in exits or expected not in done.stdout or "ERROR: ld.so:" in done.stdout:
         raise RuntimeError(f"{command[-2:]} exited {done.returncode}, expected {expected!r}\n{done.stdout}")
     print(f"{command[-2:]}: {expected}", flush=True)
@@ -80,7 +79,6 @@ class Display:
         return None
 
     def close(self, window):
-        # XClientMessageEvent, Xlib's LP64 layout, padded to an XEvent.
         message = (c.c_long * 24)()
         message[0], message[3], message[4] = 33, self.display.value, window
         message[5] = self.x.XInternAtom(self.display, b"WM_PROTOCOLS", 0)
@@ -100,7 +98,6 @@ def panel(command):
                 window = display.drawn()
                 if window:
                     display.close(window)
-                    # No recorder service in the empty profile. The unavailable panel exits 1.
                     if child.wait(timeout=15) == 1:
                         return
                     break
@@ -117,15 +114,10 @@ def panel(command):
 def exercise(root, version, deb, image):
     base = isolated(root)
     require([*base, LOADER, "--version"], f" {version}")
-    # Exercise the complete image, including AppRun, before installing the deb.
-    # No file in the other format can satisfy a missing dependency.
     application = [*base, "--ro-bind", str(image), "/BattlePlan.AppImage", "/BattlePlan.AppImage"]
     require([*application, "--dev-check-shader"], "BattlePlan compiled SPIR-V")
     panel(application)
     package = ["dpkg", "--force-not-root", "--root", str(root)]
-    # apt resolves Depends in release_smoke_deb. The driver roots only contain
-    # libraries and no distribution package database. This package has no maintainer
-    # scripts: dpkg places every installed file, including both launcher links.
     subprocess.run([*package, "--unpack", str(deb)], check=True)
     app = [*base, "/usr/bin/battleplan"]
     require([*app, "--dev-check-shader"], "BattlePlan compiled SPIR-V")

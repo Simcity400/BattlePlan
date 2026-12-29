@@ -178,7 +178,7 @@ pub fn band(value: f32, low: f32, high: f32) -> f32 {
     saturate((value - low) / width)
 }
 
-/// 14131a940 walks the game-state vector by id. 140e94e40 appends each province
+/// The game walks the game-state vector by id and appends each province
 /// once in template order. The last overlapping land province supplies the snow.
 fn records_under(volume: BoxVolume, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>, extents: [Extent]) -> Vec<SnowRecord> {
     let (west, south) = (volume.position[0] - volume.size[0] * 0.5f32, volume.position[2] - volume.size[2] * 0.5f32)

@@ -404,8 +404,6 @@ def main(argv):
         print(f"{'FAIL' if error else 'pass'} {index} {case[0]} {case[2] or 'asks'} "
               f"{result['passed']}/{result['planned']} steps {result['seconds']:.1f} s"
               + (f" {error}" if error else ""), flush=True)
-    # The release and the content stack are shared across the batch. An interruption
-    # before their second reading must leave nothing that --collect could count.
     changed = ["the release"] if release(program)[1] != digest else []
     for stack, expected in sorted(before.items()):
         if stack not in inputs.stacks() or inputs.stack_bytes(stack) != expected:

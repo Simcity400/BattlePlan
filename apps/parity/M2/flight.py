@@ -41,10 +41,10 @@ DRAGGED = {"dragged": 250, "let go": 250}
 FLUNG = {"flung": 340}
 LEAPT = {"leapt": 600}
 STEPPED = {"stepped": 500}
-BEHIND = 12   # pictures, a fifth of a second
-FLIGHTS = {"cold": 1000, "warm": 1000, "playing": 300}   # and how many pictures each has at least
-MOST_BYTES = 4 << 20   # above this no buffer for sending is kept (wgpu/ring.blood), and filling one takes a picture's whole time
-OPENING = 2   # the first pictures of a view belong to opening the map
+BEHIND = 12
+FLIGHTS = {"cold": 1000, "warm": 1000, "playing": 300}
+MOST_BYTES = 4 << 20
+OPENING = 2
 
 
 def answers(path):
@@ -77,7 +77,7 @@ def farthest(first, second):
 def weigh(running, weights):
     """Writes down the private memory of the program as long as it runs, in MB, twice a second."""
     import ctypes
-    room = (ctypes.c_size_t * 10)()   # PROCESS_MEMORY_COUNTERS_EX, whose last word it is
+    room = (ctypes.c_size_t * 10)()
     while running.poll() is None:
         room[0] = ctypes.sizeof(room)
         if ctypes.windll.kernel32.K32GetProcessMemoryInfo(ctypes.c_void_p(int(running._handle)), ctypes.byref(room), ctypes.sizeof(room)) and room[9]:
@@ -94,7 +94,6 @@ def fly(words, cores, name, said_too):
     kept = str(folder / "env")
     env = dict(os.environ, LOCALAPPDATA=kept, APPDATA=kept, BATTLEPLAN_CACHE=kept)
     command = [str(folder / "ours.exe"), name, game, user, str(folder / "cache"), str(folder / "answer.bin"), recording, hour, places] + said_too
-    # One step above the usual, as a window in front has it.
     running = subprocess.Popen(command, cwd=folder, env=env, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "ABOVE_NORMAL_PRIORITY_CLASS", 0))
     if cores:
         import ctypes
@@ -114,7 +113,6 @@ def judge(path, limit, worst, column, requested=()):
     if "flight" not in told:
         sys.exit(f"no flight in {path}: {told.get('refused', 'and no word why')}")
     lines = [line.split("\t") for line in told["flight"].split("\n") if line]
-    # Match both_flights in flight.blood. A lost group must never shorten the requested course.
     present = {line[0] for line in lines}
     if "opens" in requested:
         flights = {"opened near": NEAR["opened near"]}
@@ -147,14 +145,13 @@ def judge(path, limit, worst, column, requested=()):
         own = [row for row in rows if row["flight"] == flight]
         free = sorted(row[column] for row in own if row["leg"] == "free")
         own = [row for row in own if row["leg"] != "free"]
-        if flight == "cold" or flight in NEAR or flight in STEPPED or flight == "dragged":   # these begin with the opening of the map, or go back to its first hour
+        if flight == "cold" or flight in NEAR or flight in STEPPED or flight == "dragged":
             own = own[OPENING:]
         if flight in ("playing", "late") or flight in NEAR or flight in DRAGGED or flight in STEPPED or flight in FLUNG or flight in LEAPT:
             pass
         elif not free:
             faults.append(f"the {flight} flight has no free camera")
         else:
-            # Somebody who flies sees the land up to the horizon, thousands of figures at once: what counts is that no picture stands out, the first one least of all.
             print(f"{flight}, a free camera at 60: middle {free[len(free) // 2] / 1000:.1f} ms, longest {free[-1] / 1000:.1f}")
             if free[-1] >= 16700:
                 faults.append(f"{flight}: a picture of a free camera took {free[-1] / 1000:.1f} ms")
@@ -174,7 +171,6 @@ def judge(path, limit, worst, column, requested=()):
                 print(f"    from {low} up: {len(part)}, middle {part[len(part) // 2] / 1000:.1f}, 95 of 100 {part[len(part) * 95 // 100] / 1000:.1f}, longest {part[-1] / 1000:.1f}")
         late, waited, before_it = 0, 0, None
         for row in own:
-            # While time plays a picture shows the hour that was worked out for it, just before the one that the playhead has reached. It waits when it shows the same one again.
             waited = waited + 1 if row["shown"] != row["asked"] and row["shown"] in (before_it, 0) else 0
             before_it = row["shown"]
             row["late"] = max(waited, row["behind"])
@@ -220,7 +216,6 @@ def judge(path, limit, worst, column, requested=()):
             played = [row for landings in landed.values() for row in landings if " played" in row["waits"]]
             if played:
                 faults.append(f"flung: {len(played)} pictures took the hours that were jumped over for time that had played")
-        # While the recording is opened nothing can be shown that nobody has read: then the whole picture waits (the lead, 26 December, 14:55). Behind that it may not.
         chosen = next((at for at, row in enumerate(own) if row["ground"] != "asked"), None)
         bare = sum(row["ground"] == "bare" for row in own)
         if chosen is not None:
@@ -231,7 +226,6 @@ def judge(path, limit, worst, column, requested=()):
                 faults.append(f"{flight}: the colours of the chosen map mode never came")
         if bare:
             faults.append(f"{flight}: the ground had no colours in {bare} pictures")
-        # What is chosen, or comes near, behind the opening holds no hour up.
         behind = max((row["waited"] for row in own if row["leg"] in ("steps down", "steps low")), default=0) if flight in STEPPED else max((row["waited"] for row in own[chosen:]), default=0) if chosen is not None else 0
         if behind > BEHIND:
             faults.append(f"{flight}: the whole picture was {behind} pictures behind the hour that was asked for, and may be {BEHIND}")
@@ -275,7 +269,6 @@ def judge(path, limit, worst, column, requested=()):
             faults.append(f"{flight}: a picture took {longest / 1000:.1f} ms, and none may take {limit}")
         if limit <= 8 and high >= 4000:
             faults.append(f"{flight}: 95 of 100 pictures take up to {high / 1000:.1f} ms and not 4")
-        # Whatever is large goes to the card a piece at a time. This holds on a computer that is busy as well.
         largest = max(own, key=lambda row: row["bytes"])
         print(f"    most bytes in one picture: {largest['bytes']} at {largest['height']}, {largest['leg']}")
         if largest["bytes"] >= MOST_BYTES:

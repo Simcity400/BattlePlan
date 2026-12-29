@@ -181,12 +181,13 @@ priv fn card_played(bench: Bench, hour: Hour, division: u64, parts: map.world.Pa
     for back in 0..hours + 1 {
         let then = hour.moment.at.hour - hours + back
         let moment = map.hour.Moment.of(hour.line, then) catch { _ => continue }
+        let scripts: Result<map.cards.CardScripts, view str> = .Ok(map.cards.CardScripts { facts: hour.asked.facts, content: hour.asked.content })
         let given = map.windows.land_combat.host.WindowGiven { moment, settled: record.hour.Held.at(then), ..window_given(bench, hour, world, pictures)? }
         let began = std.perf.now_ns()
-        let played = room.division_card(given, division)
+        let played = room.division_card(given, scripts, division)
         took.push((std.perf.now_ns() - began) / 1000)
         let anew = map.windows.land_combat.host.WindowRoom.new()
-        if played != anew.division_card(given, division) { fail Broken { why: "at hour $then the card of division $division tells something else than one that opens there" } }
+        if played != anew.division_card(given, scripts, division) { fail Broken { why: "at hour $then the card of division $division tells something else than one that opens there" } }
         out.push("$then ${word(std.bytes.of_str(played.tip.body))}")
     }
     let first = took[0]
@@ -243,7 +244,8 @@ priv fn window(bench: Bench, hour: Hour, name: str, selection: map.reads.combat.
                 ask.tactics = with_tactics
                 rested = 0
                 let began = std.perf.now_ns()
-                let made = room.read(window_given(bench, hour, world, pictures)?, ask)
+                let scripts: Result<map.cards.CardScripts, view str> = .Ok(map.cards.CardScripts { facts: hour.asked.facts, content: hour.asked.content })
+                let made = room.read(window_given(bench, hour, world, pictures)?, scripts, ask)
                 reading = std.perf.now_ns() - began
                 if made.designs.is_empty() { own.offer(move made) } else { answer_designs(bench, hour, made.designs, mut pictures)? }
             }
@@ -299,12 +301,13 @@ priv fn play_to(bench: Bench, hour: Hour, selection: map.reads.combat.Selection,
     for back in 0..hours {
         let then = last - (hours - back).to_i32()
         let moment = map.hour.Moment.of(hour.line, then) catch { _ => continue }
+        let scripts: Result<map.cards.CardScripts, view str> = .Ok(map.cards.CardScripts { facts: hour.asked.facts, content: hour.asked.content })
         let given = map.windows.land_combat.host.WindowGiven { moment, settled: record.hour.Held.at(then), ..window_given(bench, hour, world, pictures)? }
         let began = std.perf.now_ns()
-        let played = room.read(given, ask)
+        let played = room.read(given, scripts, ask)
         took.push((std.perf.now_ns() - began) / 1000)
         let anew = map.windows.land_combat.host.WindowRoom.new()
-        if told_of(played) != told_of(anew.read(given, ask)) { wrong += 1 }
+        if told_of(played) != told_of(anew.read(given, scripts, ask)) { wrong += 1 }
     }
     took.sort()
     if !took.is_empty() { std.sys.Stdio.eprintln("  played ${took.len()} hours: ${took[took.len() / 2]} us each, at most ${took[took.len() - 1]}; $wrong hours told otherwise than by a window that opens there") }
@@ -342,7 +345,7 @@ priv fn window_given(bench: Bench, hour: Hour, world: map.world.World, pictures:
     let program: Option<view exe.auxiliary.Tables> = if (try bench.installed.tables.auxiliary.get_view()) is .Ok(tables) { .Some(tables) } else { .None }
     map.windows.land_combat.host.WindowGiven {
         on: hour.on, kept: hour.kept, line: hour.line, moment: hour.moment, world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], engagements: battles.out.engagements[0]
-        settled: record.hour.Held.at(hour.moment.at.hour), rosters: hour.rosters, rules: hour.asked.rules, scripts: .Ok(map.cards.CardScripts { facts: hour.asked.facts, content: hour.asked.content }), events: hour.events, program, pictures
+        settled: record.hour.Held.at(hour.moment.at.hour), rosters: hour.rosters, rules: hour.asked.rules, events: hour.events, program, pictures
     }
 }
 

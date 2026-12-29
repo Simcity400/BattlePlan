@@ -84,57 +84,56 @@ pub layer NothingRead: facts.kit.Content {}
 /// Makes everything on the list and whatever is asked for behind it, until somebody says `.Stop`: then the answer is nothing. When something is asked of another state of the file the answer is
 /// that state, `missing` is what it lacks, and whoever called opens it and calls again. `out`: where everything is told. `on`: an opened recording of the state that `missing` is of. `names`: none before the first.
 pub fn make_all(on: record.file.Recording, mut missing: campaign.open.Missing, mut names: Vec<Named>, work: std.sync.Channel<Work>, setting: Setting, stop: record.write.Stop, out: std.sync.Channel<Told>) -> Option<campaign.open.Known> needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.heap.Native, sys.process.Native } {
-    let (jobs, ahead_jobs, charts) = (std.sync.Channel.unbounded<JobGiven>(), std.sync.Channel.unbounded<JobGiven>(), std.sync.Channel.unbounded<ChartWork>())
+    let (jobs, ahead_jobs, charts, ahead_charts) = (std.sync.Channel.unbounded<(campaign.open.Job, Vec<Named>)>(), std.sync.Channel.unbounded<(campaign.open.Job, Vec<Named>)>(), std.sync.Channel.unbounded<ChartWork>(), std.sync.Channel.unbounded<ChartWork>())
     // What a line leaves its runs with lies there for all who fly.
     let hours = record.hour.HoursShelf.new()
     let behind = Behind.new()
     let later: Option<campaign.open.Known> = .None
     if !names.is_empty() {
         send_chart(charts, .Names(names[0].share()))
-        send_chart(behind.charts, .Names(names[0].share()))
+        send_chart(ahead_charts, .Names(names[0].share()))
     }
     let (hurry, ahead) = (record.write.Stop.new(), record.write.Stop.new())
     scope {
         let flying = fork { fly_all(on, jobs, hours, work, setting, stop, out) }
         let flying_ahead = fork { fly_all(on, ahead_jobs, hours, work, setting, ahead, out) }
-        let drawing = fork { draw_all(on, charts, hurry, work, behind, false, setting, out) }
-        let drawing_ahead = fork { draw_all(on, behind.charts, behind.hurry, work, behind, true, setting, out) }
-        later = lead(on, mut missing, mut names, work, jobs, ahead_jobs, hours, charts, hurry, behind, setting, stop, ahead, out)
+        let drawing = fork { draw_all(on, charts, ahead_charts, hurry, work, behind, false, setting, out) }
+        let drawing_ahead = fork { draw_all(on, ahead_charts, ahead_charts, behind.hurry, work, behind, true, setting, out) }
+        later = lead(on, mut missing, mut names, work, jobs, ahead_jobs, hours, charts, ahead_charts, hurry, behind, setting, stop, ahead, out)
         // What nobody has begun is not begun any more.
-        while move jobs.try_recv() is .Ok(own) { own.discard() }
-        while move ahead_jobs.try_recv() is .Ok(own) { own.discard() }
+        while move jobs.try_recv() is .Ok(own) { discard_job(move own) }
+        while move ahead_jobs.try_recv() is .Ok(own) { discard_job(move own) }
         jobs.close()
         ahead_jobs.close()
         ahead.ask()
         send_chart(charts, .Stop)
         hurry.ask()
-        send_chart(behind.charts, .Stop)
+        send_chart(ahead_charts, .Stop)
         behind.hurry.ask()
         std.tasks.Task.join_ok(move flying)
         std.tasks.Task.join_ok(move flying_ahead)
         std.tasks.Task.join_ok(move drawing)
         std.tasks.Task.join_ok(move drawing_ahead)
     }
-    jobs.close_drain { move left => left.discard() }
-    ahead_jobs.close_drain { move left => left.discard() }
+    jobs.close_drain { move left => discard_job(move left) }
+    ahead_jobs.close_drain { move left => discard_job(move left) }
     charts.close_drain { move left => left.discard() }
-    behind.close()
+    ahead_charts.close_drain { move left => left.discard() }
     hours.close()
     later
 }
 
-/// A job for those who fly. `names`: one where it may ask for some and there are any, else none.
-linear struct JobGiven { job: campaign.open.Job, names: Vec<Named> }
-fn JobGiven.of(move job: campaign.open.Job, names: Vec<Named>) -> JobGiven {
+/// A job for those who fly, with a share of names where it may ask for some and there are any.
+priv fn job_given(move job: campaign.open.Job, names: Vec<Named>) -> (campaign.open.Job, Vec<Named>) {
     let own = Vec.new_linear<Named>()
     if job.asks_names() && !names.is_empty() { own.push_linear(names[0].share()) }
-    JobGiven { job, names: move own }
+    (move job, move own)
 }
-fn JobGiven.discard(move given: JobGiven) {
-    let JobGiven { names, .. } = move given
+priv fn discard_job(move given: (campaign.open.Job, Vec<Named>)) {
+    let (_, names) = move given
     for one in move names { one.close() }
 }
-priv fn give(to: std.sync.Channel<JobGiven>, move given: JobGiven) { match move to.send(move given) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() } }
+priv fn give(to: std.sync.Channel<(campaign.open.Job, Vec<Named>)>, move given: (campaign.open.Job, Vec<Named>)) { match move to.send(move given) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => discard_job(move item) } }
 priv fn Named.share(named: Named) -> Named { Named.of(named.own, named.countries, named.line) }
 /// The next thing that was asked. `waits`: sleeps until there is one, and says `.Stop` when there will be none any more.
 priv fn next_work(work: std.sync.Channel<Work>, waits: bool) -> Option<Work> {
@@ -142,7 +141,7 @@ priv fn next_work(work: std.sync.Channel<Work>, waits: bool) -> Option<Work> {
     if move (try work.recv()) is .Ok(own) { return .Some(move own) }
     .Some(.Stop)
 }
-fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names: Vec<Named>, work: std.sync.Channel<Work>, jobs: std.sync.Channel<JobGiven>, ahead_jobs: std.sync.Channel<JobGiven>, hours: record.hour.HoursShelf, charts: std.sync.Channel<ChartWork>, hurry: record.write.Stop, behind: Behind, setting: Setting, stop: record.write.Stop, ahead: record.write.Stop, out: std.sync.Channel<Told>) -> Option<campaign.open.Known> needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.heap.Native, sys.process.Native } {
+fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names: Vec<Named>, work: std.sync.Channel<Work>, jobs: std.sync.Channel<(campaign.open.Job, Vec<Named>)>, ahead_jobs: std.sync.Channel<(campaign.open.Job, Vec<Named>)>, hours: record.hour.HoursShelf, charts: std.sync.Channel<ChartWork>, ahead_charts: std.sync.Channel<ChartWork>, hurry: record.write.Stop, behind: Behind, setting: Setting, stop: record.write.Stop, ahead: record.write.Stop, out: std.sync.Channel<Told>) -> Option<campaign.open.Known> needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.heap.Native, sys.process.Native } {
     // `rests`: there is nothing to be done before something comes. `is_halted`: something could not be made, and nobody has asked again since.
     // `lacked`: what those who fly asked for in vain and nobody was told yet.
     let (asked, rests, is_halted, is_told): (u64, bool, bool, bool) = (0, false, false, false)
@@ -161,7 +160,7 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
                     if known.revision != on.container.revision() { return .Some(known) }
                 }
                 .Lines { ticket, job } => {
-                    if job.is_ahead() { send_chart(behind.charts, .Lines { ticket, job }); continue }
+                    if job.is_ahead() { send_chart(ahead_charts, .Lines { ticket, job }); continue }
                     behind.wait()
                     // Those of the page that was left go on behind these. Sent before the word, so that whoever hears that finds them.
                     send_chart(charts, .Lines { ticket, job })
@@ -172,7 +171,7 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
                 .Lacked(own) => lacked.push(own)
                 .Names(news) => {
                     send_chart(charts, .Names(news.share()))
-                    send_chart(behind.charts, .Names(news.share()))
+                    send_chart(ahead_charts, .Names(news.share()))
                     // What was asked of it in vain and nobody was told yet.
                     tell_lacked(names, mut lacked, out)
                     replace_names(mut names, move news)
@@ -180,7 +179,7 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
                 // Names come with all parts that there are, so nothing is lost before the first.
                 .Parts(news) => if names.is_empty() { news.close() } else {
                     send_chart(charts, .Parts(news.share()))
-                    send_chart(behind.charts, .Parts(news.share()))
+                    send_chart(ahead_charts, .Parts(news.share()))
                     names[0].own.take(move news)
                 }
                 .Landed(one) => {
@@ -221,7 +220,7 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
         if !missing.works_ahead() { ahead.again() }
         for job in move missing.to_fly_if(on, { bytes => sys.process.memory_fits(bytes) }) {
             let is_ahead = job.is_ahead()
-            let given = JobGiven.of(move job, names)
+            let given = job_given(move job, names)
             if is_ahead { give(ahead_jobs, move given) } else { give(jobs, move given) }
         }
         match missing.ahead(behind.is_held()) { .GoesOn => ahead.go_on(), .Waits => ahead.hold(HELD_FOR_EACH_THREAD * std.tasks.Tasks.width()), .Ends => ahead.ask() }
@@ -294,7 +293,7 @@ priv fn tell_refused(why: campaign.open.NotMade, out: std.sync.Channel<Told>) { 
 /// So many of a held pass sleep for each thread of the computer. With those who fly, and as many who work, that is under half of the threads that the pool may start (16 for each, 256 at least).
 priv const HELD_FOR_EACH_THREAD: u64 = 4
 /// Those who fly. A function of its own, for the build refuses a loop of forks before what else a scope does.
-priv fn fly_all(on: record.file.Recording, jobs: std.sync.Channel<JobGiven>, hours: record.hour.HoursShelf, work: std.sync.Channel<Work>, setting: Setting, stop: record.write.Stop, out: std.sync.Channel<Told>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
+priv fn fly_all(on: record.file.Recording, jobs: std.sync.Channel<(campaign.open.Job, Vec<Named>)>, hours: record.hour.HoursShelf, work: std.sync.Channel<Work>, setting: Setting, stop: record.write.Stop, out: std.sync.Channel<Told>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
     scope {
         let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..std.tasks.Tasks.width() { all.push_linear(fork { fly(on, jobs, hours, work, setting, stop, out) }) }
@@ -302,11 +301,11 @@ priv fn fly_all(on: record.file.Recording, jobs: std.sync.Channel<JobGiven>, hou
     }
 }
 /// Does one job after the other, until the list of them is closed.
-priv fn fly(on: record.file.Recording, jobs: std.sync.Channel<JobGiven>, hours: record.hour.HoursShelf, work: std.sync.Channel<Work>, setting: Setting, stop: record.write.Stop, out: std.sync.Channel<Told>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
+priv fn fly(on: record.file.Recording, jobs: std.sync.Channel<(campaign.open.Job, Vec<Named>)>, hours: record.hour.HoursShelf, work: std.sync.Channel<Work>, setting: Setting, stop: record.write.Stop, out: std.sync.Channel<Told>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
     loop {
         let next = try jobs.recv()
         let .Ok(given) = move next else { return }
-        let JobGiven { job, names } = move given
+        let (job, names) = move given
         let from = setting.now()
         let told = if setting.watch is .Some(_) { job.told() } else { "" }
         let landed = if names.is_empty() { provide { NothingRead } { job.fly_beside_owned(on, hours, stop) } } else {
@@ -324,19 +323,15 @@ priv fn fly(on: record.file.Recording, jobs: std.sync.Channel<JobGiven>, hours: 
 linear enum ChartWork { Lines { ticket: u64, job: campaign.open.LinesJob }, Names(Named), Parts(campaign.content.Content), Free, Stop }
 fn ChartWork.discard(move work: ChartWork) { match move work { .Names(named) => named.close(), .Parts(own) => own.close(), .Lines { .. } | .Free | .Stop => {} } }
 /// The lane of the charts that nobody waits for. `wanted`: how many jobs that somebody waits for are not done; none of these is begun before they are, and `.Free` wakes it then.
-struct Behind { charts: std.sync.Channel<ChartWork>, hurry: record.write.Stop, wanted: std.sync.Atomic<u64> }
-fn Behind.new() -> Behind { Behind { charts: std.sync.Channel.unbounded<ChartWork>(), hurry: record.write.Stop.new(), wanted: std.sync.Atomic.new(0) } }
+struct Behind { hurry: record.write.Stop, wanted: std.sync.Atomic<u64> }
+fn Behind.new() -> Behind { Behind { hurry: record.write.Stop.new(), wanted: std.sync.Atomic.new(0) } }
 /// Somebody waits for charts now. Counted before the word, so that whoever hears that knows.
 fn Behind.wait(behind: Behind) {
     let _ = behind.wanted.fetch_add(1, .AcqRel)
     behind.hurry.ask()
 }
 priv fn Behind.is_held(behind: Behind) -> bool { behind.wanted.load(.Acquire) > 0 }
-priv fn Behind.is_done(behind: Behind) { if behind.wanted.fetch_sub(1, .AcqRel) == 1 { send_chart(behind.charts, .Free) } }
-fn Behind.close(move behind: Behind) {
-    let Behind { charts, .. } = move behind
-    charts.close_drain { move left => left.discard() }
-}
+priv fn Behind.is_done(behind: Behind, ahead_charts: std.sync.Channel<ChartWork>) { if behind.wanted.fetch_sub(1, .AcqRel) == 1 { send_chart(ahead_charts, .Free) } }
 fn send_chart(to: std.sync.Channel<ChartWork>, move work: ChartWork) { match move to.send(move work) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() } }
 priv fn next_chart(charts: std.sync.Channel<ChartWork>, waits: bool) -> Option<ChartWork> {
     if !waits { if move charts.try_recv() is .Ok(own) { return .Some(move own) }; return .None }
@@ -345,7 +340,7 @@ priv fn next_chart(charts: std.sync.Channel<ChartWork>, waits: bool) -> Option<C
 }
 priv struct ChartsDue { ticket: u64, job: campaign.open.LinesJob }
 /// `hurry`: charts of another page are wanted now, or it is over. Whoever asks for that has sent it before. `is_ahead`: it is the one behind the other.
-fn draw_all(on: record.file.Recording, charts: std.sync.Channel<ChartWork>, hurry: record.write.Stop, work: std.sync.Channel<Work>, behind: Behind, is_ahead: bool, setting: Setting, out: std.sync.Channel<Told>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
+fn draw_all(on: record.file.Recording, charts: std.sync.Channel<ChartWork>, ahead_charts: std.sync.Channel<ChartWork>, hurry: record.write.Stop, work: std.sync.Channel<Work>, behind: Behind, is_ahead: bool, setting: Setting, out: std.sync.Channel<Told>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
     let (names, waiting): (Vec<Named>, Vec<ChartsDue>) = (Vec.new_linear(), [])
     let is_over = false
     while !is_over {
@@ -367,7 +362,7 @@ fn draw_all(on: record.file.Recording, charts: std.sync.Channel<ChartWork>, hurr
         let .Ok(ChartsDue { ticket, job: due }) = move (try waiting.pop()) else { continue }
         // One of another state of the file is of no use to anybody: its page asks again.
         if due.revision != on.container.revision() {
-            if !is_ahead { behind.is_done() }
+            if !is_ahead { behind.is_done(ahead_charts) }
             send(work, .Drawn)
             continue
         }
@@ -382,7 +377,7 @@ fn draw_all(on: record.file.Recording, charts: std.sync.Channel<ChartWork>, hurr
             .Err(why) => say(out, .Drew { ticket, result: .Err(why) })
         }
         if !is_stopped {
-            if !is_ahead { behind.is_done() }
+            if !is_ahead { behind.is_done(ahead_charts) }
             send(work, .Drawn)
         }
         if lacked_of(names) is .Some(lacked) { say(out, .MadeInPart(lacked)) }

@@ -29,7 +29,6 @@ static int cross(void (*house)(void *)) {
     }
     return differ;
 }
-// 0: behind a tap everything is as it was before it.
 double through_a_tap(int i) { return cross(i % 2 ? game_enter_full_house_odd : game_enter_full_house); }
 static __declspec(noinline) void fill_the_stack() { volatile uint64_t words[4096]; for (auto &word : words) word = 0x5a5a5a5a5a5a5a5a; }
 static bool has_wide() { return IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE); }
@@ -541,7 +540,6 @@ static void witness_slow() {
     refuse_all(r.module, 1);
     std::thread poor([] { strike(1, truth.struck[1] + 1); });
     check(wait_until([&] { return r.reached(AT_WITNESS) != 0; }), "memory has run out, and what we say of it is on its way to a slow disk");
-    // Longer than we look for a thread that is still in a hook.
     bool early = r.wait_done(15000);
     check(!early, "the end waits for it");
     if (!early) r.rehearse(AT_WITNESS, NOTHING, 0);
@@ -657,10 +655,9 @@ static decltype(&SetThreadSelectedCpuSets) real_select;
 static std::vector<ULONG> asked_for;
 static BOOL WINAPI select_seen(HANDLE thread, const ULONG *sets, ULONG count) {
     BOOL done = real_select(thread, sets, count);
-    if (done && count) asked_for.assign(sets, sets + count); // none: somebody hurries and runs anywhere
+    if (done && count) asked_for.assign(sets, sets + count);
     return done;
 }
-/* `few`: the game may use so many of the computer's processors, its last ones, and everything has to be as on a computer that has no more. */
 static void cores(int few) {
     Recorder r(dll, folder);
     ULONG length = 0;
@@ -891,7 +888,6 @@ static void paused(bool reader) {
     check_game();
 }
 static void foreign() {
-    // A finished DLL has the hooks of the real game, also the one that can fail on purpose.
     has_every_unit = true;
     Recorder r(dll, folder);
     for (int i = 0; i < 3; i++) play_hour();
@@ -1027,7 +1023,6 @@ static void double_world() {
         play_batch(&batch);
     });
     while (!sits) Sleep(1);
-    // The batch goes on only below, and nobody can read inside it. The writer may come a little later.
     check(wait_until([&] { return read_recording(r.replay).sessions.at(0).frames.size() == 1; }), "the world we came into is read before the first batch begins");
     Commands nothing{[] {}, 1};
     play_batch(&nothing);
@@ -1124,7 +1119,6 @@ static void opens_first() {
     check_game();
 }
 
-// A function that is only worth a word while the thread's own number says so, and a list that mostly doesn't grow: only a call in which it did, or whose list can't be read, may cost a way into Blood. Whoever gets there tells it.
 static void idle_calls() {
     enum { CALLS = 5000, EACH = 100, ROOM = 60 };
     static const uint64_t names[ROOM] = {1};
@@ -1163,13 +1157,11 @@ static void idle_calls() {
     check_left(r, nullptr);
 }
 
-// What tells and writes beside the game goes below it, and comes up again whenever somebody needs it.
 static void name_anew(Country *country) {
     static std::atomic<int> serial{0};
     char name[40];
     game_rename(country, name, (uint64_t)snprintf(name, sizeof name, "9/%d held up", ++serial));
 }
-// On a full computer nobody gives way for some hours (side.c): these go by, each told before the next one ends.
 static bool gives_way_again(Recorder &r) {
     for (int i = 0; i < 40; i++) {
         uint64_t before = r.look().gave_way;
@@ -1244,7 +1236,6 @@ static void gives_way() {
     r.rehearse(AT_TELL, NOTHING, 0);
     r.settle();
 
-    // Two processors, and three times as many threads that never rest: whoever is below them has no turn.
     DWORD_PTR own = 0, all = 0;
     GetProcessAffinityMask(GetCurrentProcess(), &own, &all);
     DWORD_PTR first = own & (0 - own), two = first | ((own ^ first) & (0 - (own ^ first)));
@@ -1270,20 +1261,17 @@ static void gives_way() {
     check_game();
 }
 
-// What the writer has in hand while no hour waits: the world behind a load, and what it does behind an hour's record.
 static void gives_way_paused() {
     Recorder r(dll, folder);
     game_world.wants_loads = 1;
     for (int i = 0; i < 3; i++) play_hour();
     check(r.attach() && r.reads(), "ready, and the game is paused");
     Commands idle{[] {}, 1};
-    // It gave way before there was a record to write, so what counts is how long it stays there.
     auto is_raised = [&] { return r.look().gave_way > 0 && wait_until([&] { return r.look().spool_priority >= THREAD_PRIORITY_NORMAL; }, 3000); };
     r.rehearse(AT_WRITE, WAIT, 1);
     check(wait_until([&] { play_batch(&idle); return r.reached(AT_WRITE) != 0; }), "a paused game's first world is on its way to the file");
     check(is_raised(), "half a second later the writer stands beside the game's threads");
     printf("INFO its priority is %lld\n", r.look().spool_priority);
-    // The world's own record is the first to be written, the hour's the second.
     r.rehearse(AT_WRITTEN, WAIT, 2);
     r.rehearse(AT_WRITE, NOTHING, 0);
     play_hour();

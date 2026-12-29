@@ -75,8 +75,6 @@ def manifest(root):
 
 
 def command(root, flavour):
-    # Drive the Blood recorder directly so the harness owns the process that
-    # records. The installed CLI also starts it for the recorder's developer tools.
     if flavour == "today":
         return CLI
     return manifest(root)["entry"]
@@ -125,7 +123,6 @@ class Images:
         if set(self.images.values()) == {"stand-in"}:
             self.program = self.collector = "stand-in"
         elif flavour == "today" and run.programs(flavour) != run.made / "bin_today":
-            # trace_day supplies instrumented Rust programs before the child starts.
             for name in (CLI, RECORDER, APP, DLL):
                 self.images[digest(run.programs(flavour) / name)] = "Rust"
 
@@ -138,7 +135,6 @@ class Images:
         return owner
 
     def starting(self, pid):
-        # Inspect the suspended process even when an attachment is refused immediately.
         path = process_path(self.k, pid)
         self.identify("CLI" if self.program == "Rust" else "CLI/recorder", pid, path, self.program)
 

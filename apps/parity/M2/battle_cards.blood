@@ -42,15 +42,15 @@ priv fn Rooms.new(only_whole: bool) -> Rooms {
 }
 priv fn Rooms.fell(own: Rooms) -> Option<str> { if own.of_windows { own.windows.fell.clone() } else { own.cards.fell.clone() } }
 priv fn Rooms.writings(own: Rooms) -> u64 { if own.of_windows { own.windows.writings } else { own.cards.writings } }
-priv fn BattleAsk.make(ask: BattleAsk, mut rooms: Rooms, given: map.windows.land_combat.host.WindowGiven) -> map.base.Tooltip needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+priv fn BattleAsk.make(ask: BattleAsk, mut rooms: Rooms, given: map.windows.land_combat.host.WindowGiven, scripts: Result<map.cards.CardScripts, view str>) -> map.base.Tooltip needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let ours = map.cards.CardGiven {
-        on: given.on, kept: given.kept, line: given.line, moment: given.moment, world: given.world, viewer: given.viewer, vision: given.vision, rules: given.rules, scripts: given.scripts, rosters: given.rosters, style: map.cards.CardStyle { nato: false, diagnostics: true }
+        on: given.on, kept: given.kept, line: given.line, moment: given.moment, world: given.world, viewer: given.viewer, vision: given.vision, rules: given.rules, scripts, rosters: given.rosters, style: map.cards.CardStyle { nato: false, diagnostics: true }
     }
     rooms.of_windows = ask is .Division(_) | .Land(_) | .Sea(_)
     match ask {
-        .Division(id) => rooms.windows.division_card(given, id).tip.clone()
-        .Land(id) => rooms.windows.land_card(given, id, false).tip.clone()
-        .Sea(id) => rooms.windows.card(given, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, id) }).tip.clone()
+        .Division(id) => rooms.windows.division_card(given, scripts, id).tip.clone()
+        .Land(id) => rooms.windows.land_card(given, scripts, id, false).tip.clone()
+        .Sea(id) => rooms.windows.card(given, scripts, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, id) }).tip.clone()
         .Mission { area, mission, part, entry } => {
             let hit = map.counters.naval.MissionHit { area, mission, part, rect: [0.0f32; 4], layer: 0 }
             let topic = map.cards.CardTopic { kind: match part { .Button => "naval mission", .Status => "state of a naval mission", .Pride => "pride of the fleet" }, numbers: [area.to_u64(), mission.to_u64()] }
@@ -176,17 +176,18 @@ fn battle_cards(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs 
     let (.Some(viewers), .Some(sights), .Some(battles)) = (slot.layers.slot(.Viewer), slot.layers.slot(.Vision), slot.layers.slot(.Engagements)) else { fail Broken { why: "the layers of the hour have no viewer" } }
     let events = content.events.LazyEvents.new()
     let (kept, rosters, pictures) = (record.hour.Kept.nothing(), map.cards.AirRosters.nothing(), map.windows.land_combat.host.DesignPictures.answered())
+    let scripts: Result<map.cards.CardScripts, view str> = .Ok(map.cards.CardScripts { facts: asked.facts, content: asked.content })
     let given = map.windows.land_combat.host.WindowGiven {
         on: of.on, kept, line: of.line, moment: of.moment, world: of.world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], engagements: battles.out.engagements[0], settled: record.hour.Held.at(of.moment.at.hour)
-        rosters, rules: asked.rules, scripts: .Ok(map.cards.CardScripts { facts: asked.facts, content: asked.content }), events, program: .None, pictures
+        rosters, rules: asked.rules, events, program: .None, pictures
     }
     let most = whole_number(bench.args[7]) ?? 1
     let asks = if bench.args[0].ends_with("others") { other_asks(of, slot, most) } else { battle_asks(of, most) }
-    let done = if bench.args[0].starts_with("battles-damaged") { try battles_damaged(of, given, asks, mut out) } else { try battles_played(of, given, asks, mut out) }
+    let done = if bench.args[0].starts_with("battles-damaged") { try battles_damaged(of, given, scripts, asks, mut out) } else { try battles_played(of, given, scripts, asks, mut out) }
     events.close()
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
 }
-priv fn battles_played(of: WholeHour, all: map.windows.land_combat.host.WindowGiven, asks: Vec<BattleAsk>, mut out: Out) needs { All } fails { Broken } {
+priv fn battles_played(of: WholeHour, all: map.windows.land_combat.host.WindowGiven, scripts: Result<map.cards.CardScripts, view str>, asks: Vec<BattleAsk>, mut out: Out) needs { All } fails { Broken } {
     let bench = of.bench
     let count = whole_number(bench.args[9]) ?? 1
     let (apart, fallen, unsaid): (u64, u64, u64) = (0, 0, 0)
@@ -200,7 +201,7 @@ priv fn battles_played(of: WholeHour, all: map.windows.land_combat.host.WindowGi
             let given = map.windows.land_combat.host.WindowGiven { moment, settled: record.hour.Held.at(moment.at.hour), ..all }
             for place in 0..asks.len() {
                 let since = begun()
-                let made = asks[place].make(mut room, given)
+                let made = asks[place].make(mut room, given, scripts)
                 if at == 0 { spent_on[place].once = spent(since) } else if at < count {
                     spent_on[place].first.push(spent(since))
                     spent_on[place].writings += room.writings()
@@ -211,7 +212,7 @@ priv fn battles_played(of: WholeHour, all: map.windows.land_combat.host.WindowGi
                     std.sys.Stdio.eprintln("${asks[place].name()} ${moment.at.hour}: made of whole tables: $why")
                 }
                 since = begun()
-                let whole = asks[place].make(mut other, given)
+                let whole = asks[place].make(mut other, given, scripts)
                 if at > 0 && at < count { spent_on[place].rows.push(spent(since)) }
                 let lines: Vec<str> = ["title: ${made.title}", made.body.clone()]
                 made.refused.for_each { why, times => lines.push("refused $times: $why") }
@@ -231,10 +232,10 @@ priv fn battles_played(of: WholeHour, all: map.windows.land_combat.host.WindowGi
                 let .Ok(moment) = known else { continue }
                 let given = map.windows.land_combat.host.WindowGiven { moment, settled: record.hour.Held.at(moment.at.hour), ..all }
                 let since = begun()
-                let one = asks[place].make(mut alone, given)
+                let one = asks[place].make(mut alone, given, scripts)
                 let took = spent(since)
                 since = begun()
-                let two = asks[place].make(mut plain, given)
+                let two = asks[place].make(mut plain, given, scripts)
                 if at > 0 {
                     spent_on[place].resting.push(took)
                     spent_on[place].plain.push(spent(since))
@@ -250,12 +251,12 @@ priv fn battles_played(of: WholeHour, all: map.windows.land_combat.host.WindowGi
     if apart + fallen > 0 { fail Broken { why: "$apart cards differ from those of whole tables, $fallen were made of whole tables" } }
 }
 /// One bit is changed in every column that a card reads, one after the other, and mended again.
-priv fn battles_damaged(of: WholeHour, all: map.windows.land_combat.host.WindowGiven, asks: Vec<BattleAsk>, mut out: Out) needs { All } fails { Broken } {
+priv fn battles_damaged(of: WholeHour, all: map.windows.land_combat.host.WindowGiven, scripts: Result<map.cards.CardScripts, view str>, asks: Vec<BattleAsk>, mut out: Out) needs { All } fails { Broken } {
     let bench = of.bench
     let (silent, silent_whole, changed, missed): (u64, u64, u64, u64) = (0, 0, 0, 0)
     for ask in asks {
         let first = Rooms.new(false)
-        let truth = ask.make(mut first, all)
+        let truth = ask.make(mut first, all, scripts)
         let done: Vec<u64> = []
         for (name, place) in places_of(of, ask.reads()) {
             if done.contains(place) { continue }
@@ -264,8 +265,8 @@ priv fn battles_damaged(of: WholeHour, all: map.windows.land_combat.host.WindowG
             let kept = record.hour.Kept.nothing()
             let given = map.windows.land_combat.host.WindowGiven { kept, ..all }
             let (room, other) = (Rooms.new(false), Rooms.new(true))
-            let made = ask.make(mut room, given)
-            let whole = ask.make(mut other, given)
+            let made = ask.make(mut room, given, scripts)
+            let whole = ask.make(mut other, given, scripts)
             change_bit(bench.args[5], place)?
             changed += 1
             let (is_told, is_whole_told) = (says_so(truth, made), says_so(truth, whole))

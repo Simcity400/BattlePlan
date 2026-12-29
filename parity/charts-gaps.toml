@@ -1,21 +1,5 @@
 folders = ["pkg/campaign/open", "pkg/facts/world", "pkg/facts/all", "pkg/dash/page", "pkg/views/world"]
 
-# The Rust side is the exporter of blood/F2-reference (82cd26d78b): `reference answers RECORDING --only DATASET --full on`, a dataset a call, with the game's
-# files of the recording's stack. `parity_charts_gaps rows` prints the same rows at the same hours, for every history; `charts-gaps.py rows` holds each cell
-# against the reply: figures with their reasons and bounds, players' names, the words of the clock. Not compared here: the names of countries and regions,
-# which no program could be given when this was written (`campaign.content.Recorded`). It also counts at each hour whether the lines of the temperatures end
-# at the rows of that hour.
-#
-# `parity_charts_gaps asks` prints which datasets each of the 213 views asks with its switches on, and `charts-gaps.py asks` holds that against the reads in
-# the app's source. The list of reads is made by a script out of `crates/native-*`; about 40 views that the app derives from another one are not in it.
-#
-# `parity_f1.main charts` and `reference charts` (blood/F1-reference, 2a3cb82c9a) write the lines of `players.apm` at five reaches; `charts-gaps.py lines`
-# holds them against each other. open8 is a recording that is still being written and that no orders have reached: the app refuses each of its hours.
-#
-# What stands in tests alone: that orders are read a history at a time behind the rest of a page, which of them go over to a newer campaign, to a film and
-# through `release` (`campaign/open/line_facts_tests.blood`); a running recording whose orders have come up to some hour, for none of ours is one
-# (`facts/players/played_tests.blood`); what a board and a page count (`board_tests.blood`, `page_tests.blood`); sprites and shields are the unit artwork's
-# (`artwork.toml`).
 
 [[allowed]]
 case = "orders-lines"
@@ -42,7 +26,6 @@ rust = "1.4 to 1.7 s more than world.score for ONE hour, on one thread, twice"
 what = "a page with the Campaign Clock and no other dataset of players, long8, history 7, one Boat machine, three rounds: the piece with its orders"
 ours = "83, 89 and 294 ms on the clock, 70 to 130 ms of all threads (some 60 of them unpack the recorder's records); with all orders 384, 599 and 832 ms, 380 to 410 of all threads. Not ten times quicker than the app (0.10 to 0.17 s more than `world.score`, when a reader took it)"
 
-# The clock read out of the packets' clocks alone (`campaign.content.clock_of`) against the one that comes with all orders, every history, one of so many hours.
 [[case]]
 name = "clock"
 kind = "parts"

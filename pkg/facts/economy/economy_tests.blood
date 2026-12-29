@@ -146,6 +146,18 @@ test "the totals stay as they are until a rate changes or becomes unreadable, an
         assert trade_totals(desk_at(tables), hour_of(105), rates, facts.shared.RateEntry.nothing()).held == first
     }
 }
+test "an idle rate cannot date another rate with no price" {
+    let key = facts.shared.RateKey { from: 1, to: 2, of: 0 }
+    let idle = facts.shared.RateAt { key, since: 110, rates: [.Known(0)], totals: [] }
+    let unknown = facts.shared.RateAt { key, since: 100, rates: [facts.kit.Figure.missing("No price")], totals: [] }
+    let active = facts.shared.RateAt { key, since: 110, rates: [.Known(50)], totals: [] }
+    let rates = [idle, unknown, active]
+    assert rate_since(rates[..1], 110) is .Known(110)
+    assert rate_since(rates[1..], 110) is .Known(110)
+    assert rate_since(rates[..2], 110) is .None { .. }
+    let mixed = facts.shared.RateAt { key, since: 110, rates: [.Known(0), facts.kit.Figure.missing("No price")], totals: [] }
+    assert rate_since([mixed], 110) is .None { .. }
+}
 test "trade banks the hours observed and leaves an unmeasured resource empty" {
     let blind = trade_found([trade_tables(100, .Number(50_000), .Number(0), .Complete), trade_tables(105, .Number(50_000), .Number(0), .InPart), trade_tables(107, .Number(50_000), .Number(0), .Complete)], 130)
     provide { Speeds(200_000, 500_000) } {

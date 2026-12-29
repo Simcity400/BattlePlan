@@ -54,7 +54,6 @@ def check_shlibdeps_probe(laid_root: Path, elf: Path | None) -> None:
             assert "libwgpu_native" not in deps, f"own library leaked into shlibs:Depends: {deps}"
             print(f"PASS dpkg-shlibdeps on {elf.name}: {deps}")
         if cc is not None:
-            # Build an unversioned package-owned libwgpu_native.so + an app that links it with $ORIGIN.
             (work / "own.c").write_text("int wgpu_probe(void) { return 42; }\n")
             (work / "app.c").write_text("extern int wgpu_probe(void); int main(void) { return wgpu_probe() - 42; }\n")
             own_so = work / "libwgpu_native.so"
@@ -68,7 +67,6 @@ def check_shlibdeps_probe(laid_root: Path, elf: Path | None) -> None:
             assert "libc6" in deps and "libwgpu_native" not in deps, f"unexpected shlibs:Depends: {deps}"
             print(f"PASS dpkg-shlibdeps with unversioned libwgpu_native.so: {deps}")
 
-            # Negative check: a versioned library with no Debian package MUST fail dpkg-shlibdeps (proving --ignore-missing-info is absent).
             bad_dir = work / "bad"
             bad_dir.mkdir()
             bad_so = bad_dir / "libforeign_unowned.so.3"

@@ -99,7 +99,7 @@ def ends(way, turn, cut=None):
     (root / "recordings").mkdir()
     shutil.copytree(source / "bin", session / "bin")
     told = json.loads((session / "bin" / "collector.json").read_text(encoding="utf-8"))
-    (session / "bin" / "collector.json").unlink()  # the copy of a file that nobody may write is one too
+    (session / "bin" / "collector.json").unlink()
     (session / "bin" / "collector.json").write_text(json.dumps({**told, "replay_dir": path_of(root / "recordings")}), encoding="utf-8")
     shutil.copy(source / "collector-failure.bin", session)
     (root / "cache").mkdir()
@@ -168,7 +168,6 @@ def ends(way, turn, cut=None):
     for path in sorted((source / campaign).glob("columnar.0.*.h4j"), key=lambda one: int(one.name.split(".")[2])):
         magic, held = records(path)
         if is_over:
-            # Nothing is played any more, but the collector's last word is wanted.
             finish = next(((newest, data) for kind, data in held if kind == FINISH), finish)
             continue
         with open(session / campaign / path.name, "ab", buffering=0) as journal:
@@ -210,7 +209,7 @@ def ends(way, turn, cut=None):
             journal.write(finish[1])
     rested, _ = hear("rested")
     if power:
-        os.sync()  # the collector's last word is on the disk before it lets go
+        os.sync()
     time.sleep(leaves / 1000)
     tell({"finish": {"decisions": [], "admitted": ([campaign] if is_let_in else []) if is_tray else None, "ending": {"discard": False, "campaign": campaign} if way == "hand" else None, "was_read_at_stop": False, "read_at_stop": None, "current": campaign if is_tray else None, "saves_by_itself": True if is_tray else None,
                      "terminal": {"session": number, "drain_complete": None if way == "killed" else True, "issues": [], "warnings": [], "witness": None, "recovery_allowed": True, "capture_failed": False},
@@ -220,7 +219,6 @@ def ends(way, turn, cut=None):
     later, first_recording = done.get("later", []), [one.stat().st_size for one in (root / "recordings").glob("*.battleplan")]
     failed, added, more = word.get("failed") if "failed" in word else done["failed"], None, ""
     if later:
-        # The recorder writes the session's record, and only then the rest comes.
         record = {**done["completed"], "detached": False, "collector_loaded": False, "process_exited": True, "unload_pending": False}
         with open(session / "completed.json", "w", encoding="utf-8") as file:
             file.write(json.dumps(record))

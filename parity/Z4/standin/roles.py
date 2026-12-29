@@ -231,7 +231,6 @@ def answer_history(session, made):
         try:
             token, action, subject, *rest = path.read_text(encoding="utf-8").split()
         except PermissionError:
-            # The rename that published it can still have the file open.
             return True
         ack = path.with_suffix(".ack")
         if not ack.exists():
@@ -272,7 +271,6 @@ def record_whole(out, user, flavour, fault):
     standin, found = Standin(), places(os.environ["STANDIN_GAME"])
     running, families = game.Game(standin.process), left_out(flavour)
     hooked = [at for name, at in found.items() if name not in {site for family in families for site in family["site"].split(", ")}]
-    # The DLL that a dead recorder left behind has recorded until now, whoever takes it over or ends it.
     was_there = bool(standin.dll)
     is_taken_over = was_there and (out / "owner").is_file() and (out / "owner").read_text(encoding="utf-8") == flavour
     if standin.dll and not is_taken_over and FAULT != "shares":

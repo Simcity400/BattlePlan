@@ -71,7 +71,7 @@ from z4_recordings import History, World, TABLES, audit, read_recording, require
 
 STEPS = ["R1", "R3", "R2"]
 OTHERS = ["R3b", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15", "R16", "R17", "R18", "R19", "C1", "D1"]
-SPOILT = {"RelationOpinions", "RelationTuples", "ResearchTechnologies", "CountryStabilityInputs", "CountryStabilityLines"}  # run.py, with_hours_unread
+SPOILT = {"RelationOpinions", "RelationTuples", "ResearchTechnologies", "CountryStabilityInputs", "CountryStabilityLines"}
 RECOVERED_30 = frozenset({
     "CountryIntel", "LogisticsEquipment", "StateBaseResources", "AirStatistics", "DecisionCounts", "ProductionLines",
     "Stockpiles", "ResearchSlots", "UnitLeaderTraitExperience", "StateBuildingInputs", "CountryExperience", "HubMotorization",
@@ -80,7 +80,7 @@ RECOVERED_30 = frozenset({
     "AvailableAdvisors", "StateCores", "StateResources", "Focus", "CompletedFocuses", "CountryStabilityInputs",
 })
 RECOVERED = SPOILT | RECOVERED_30
-UNREAD = "collector queue overflow"  # the words of today's app for an hour that nobody read
+UNREAD = "collector queue overflow"
 MOD = "BattlePlan proof"
 CLOSE = 0x10
 
@@ -191,7 +191,6 @@ def unread_world(files, session, first, second, third):
     gaps = [(number, gap) for number, (_, own) in enumerate(files) for gap in own]
     if {gap[4] for _, gap in gaps} != {UNREAD} or {gap[0] for _, gap in gaps} != {session}:
         return f"the second world isn't told as unread: {gaps}"
-    # A paused world is shown before an hour of it ends, so its first number may be missing or not.
     lost = [hour for _, gap in gaps for hour in range(gap[2], gap[3] + 1)]
     if lost not in ([*range(second[0] + 1, second[1] + 1)], [*range(second[0], second[1] + 1)]):
         return f"hours {second[0]} to {second[1]} of the second world are to be missing, once each: {lost}"
@@ -200,8 +199,6 @@ def unread_world(files, session, first, second, third):
     return None
 
 
-# What says since when a recorder has watched the game, and not how the game is: behind a gap another moment than for one that has only just come.
-# EventFeedHistory and FeedEvents are judged semantically by `parity_z4 compared-gap` (feed.blood), never suppressed by column name here.
 WATCHED_SINCE = {"CombatLogState": {"prune_observed"}, "LandEventCoverage": {"epoch", "from_hour"}, "MapEvents": {"epoch"}, "EquipmentLossCoverage": {"land"}}
 
 
@@ -462,7 +459,6 @@ class Whole(first_runs.Run):
         end = next(hour for hour in range(first + 1, first + 32 * DAY) if first_runs.date_of(hour).endswith(".1.1"))
         self.say(f"== R4: over the month's end at {first_runs.date_of(end)}, then the same paused hour read anew")
         self.expect(self.attach("ship", name="month"), "it records", stop=True)
-        # Leave a day to slow down. At top speed even one clock query can span several slots.
         target = end + DAY + self.asked.ends_at
         self.play(target - DAY - first)
         self.slow_down()
@@ -882,7 +878,6 @@ class Whole(first_runs.Run):
         self.slow_down()
         self.play(trapped - 1 - first)
         self.expect(self.present()["hour"] == trapped - 1, f"the game stands an hour before the trap: {self.present()['hour']}, {trapped - 1}", stop=True)
-        # With nothing in the list the trap has only its own hour to spoil.
         self.wait(lambda: self.status().get("last_hour") == trapped - 1, 180, "every hour before the trap is written")
         self.play(2)
         again = self.present()["hour"]
@@ -891,7 +886,6 @@ class Whole(first_runs.Run):
         self.wait(lambda: self.recorder.poll() is not None or self.session().name != broken and self.status().get("state") == "recording", 300, "the recorder records again")
         self.expect(self.recorder.poll() is None, f"nobody has to press Record: {self.log().strip()[-300:]}", stop=True)
         self.expect(SPOILT_LIST in self.log(), f"it was the list that a trap has spoilt: {self.failed_tries()}")
-        # Fewer than 30: the library that comes again fails at its own thirtieth hour.
         self.play(12)
         last = self.present()["hour"]
         self.detach()
@@ -947,8 +941,6 @@ class Whole(first_runs.Run):
     def c1(self):
         self.say(f"== C1: {self.asked.commands} commands of a player in one paused hour")
         self.expect(self.attach("ship", name="commands"), "it records", stop=True)
-        # He plays the save's own country, as a user does. The console's `tag` behind `observe` changes who plays, and the game's list of players, from which both
-        # recorders take the country of a command, goes on naming none.
         self.expect(not (now := self.who_plays()).alone, f"somebody plays: {now.said}", stop=True)
         hour = self.present()["hour"]
         seen, unheard, begun = 0, 0, time.monotonic()
@@ -1047,7 +1039,6 @@ class Whole(first_runs.Run):
         self.with_hooks = first_runs.families_in((self.made / "hooks.def").read_text(encoding="utf-8"))
         _, listed, _ = self.ask_program(self.made / "parity_z4.exe", "sites", self.asked.game, self.made / "hooks.def", timeout=900)
         self.placeless = first_runs.absent_in(listed)
-        # Each has a game of its own: R3 compares the hour of the save, and R1 has played on behind it.
         for step in (step for step in STEPS + OTHERS if step in steps):
             self.doing = f"starting the game for {step}"
             nobody_plays()
@@ -1560,7 +1551,6 @@ def judge_cases():
             yield f"a status with lost parts {lost_parts} fails {bad} times", run.bad == bad
         path = Path(folder) / "lent.battleplan"
         path.write_bytes(b"held")
-        # R6 needs an exclusive borrower even when the live writer shares all access.
         with first_runs.Kept(path, writing=True).file:
             yield refuses("R6 even a shared writer prevents the loan probe", "32", first_runs.Kept, path, 0)
         import msvcrt

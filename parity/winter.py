@@ -58,7 +58,6 @@ def photograph(run, hour, phase):
 
 
 def capture_day(run, span):
-    # Each sample is taken at the end of its hour. Let the last hour finish too.
     with (run.out / "pictures.jsonl").open("x", encoding="utf-8") as index:
         for hour in span:
             run.doing = f"waiting for {hour}"
@@ -70,7 +69,6 @@ def capture_day(run, span):
             run.pause(True)
             time.sleep(1)
             settled = photograph(run, hour, "settled")
-            # File compression and disk writes happen only once the clock is paused.
             for image, row in (first, moving, settled):
                 if not image.convert("L").getbbox():
                     raise game.Stop(f"Black frame at {row['image']}")
@@ -88,13 +86,11 @@ class Winter(Whole):
         return self.made / "bin_today"
 
     def aim(self, delta):
-        # smoke takes outer-window coordinates, also at fractional desktop scales.
         user = ctypes.windll.user32
         hwnd = wintypes.HWND(self.game.window)
         outer, client = wintypes.RECT(), wintypes.RECT()
         if not user.GetWindowRect(hwnd, ctypes.byref(outer)) or not user.GetClientRect(hwnd, ctypes.byref(client)):
             raise game.Stop("Cannot locate the game window")
-        # Move the pointer out of the centre after zooming so tooltips miss the front.
         point = wintypes.POINT(client.right // (2 if delta else 8), client.bottom // 2)
         if not user.ClientToScreen(hwnd, ctypes.byref(point)):
             raise game.Stop("Cannot locate the centre of the map")
@@ -105,7 +101,6 @@ class Winter(Whole):
     def prepare(self, start):
         self.launch()
         check_clock(self.present(), start, True)
-        # Clock speed 0 is the first of the game's five GAME_SPEED_SECONDS entries.
         while self.present()["speed"] > 0:
             speed = self.present()["speed"]
             self.game.key(game.MINUS)
@@ -138,7 +133,6 @@ def play(args, span):
         if not path.is_file():
             raise game.Stop(f"Missing {path}")
     ctypes.windll.user32.SetProcessDPIAware()
-    # Z4 keeps its compiled programs in out. Give every run a separate writable root.
     args.runs, args.out = args.out, args.z4
     run = Winter(args)
     try:

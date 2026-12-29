@@ -245,7 +245,7 @@ priv fn silent_check(answer_first: bool, timing: RelayTiming) -> bool needs { Sy
         let went_idle = match move (try connect(name, 5_000_000_000, .None)) {
             .Ok(silent) => {
                 let req = game.json.object([("command", game.json.of_text("app ui")), ("hold", game.json.of_bool(true)), ("cancellable", game.json.of_bool(true))])
-                let sent_at = std.sys.Clock.now()
+                let sent = std.time.Timer.start()
                 let _ = try write_frame(silent, req)
                 let saw_working = wait_state(observer, 1, .Working)
                 // An unanswered cancellation check gets a named timeout before the host hangs up.
@@ -256,7 +256,7 @@ priv fn silent_check(answer_first: bool, timing: RelayTiming) -> bool needs { Sy
                 } else { true }
                 let wait = if answer_first { timing.progress_reply } else { timing.cancel_reply }
                 let refusal = try read_frame_within(mut silent, wait + 2_000_000_000)
-                let waited = std.sys.Clock.now() - sent_at >= wait
+                let waited = sent.elapsed_ns() >= wait
                 let ended = try read_frame_within(mut silent, 2_000_000_000)
                 let failure = agent.Failure.timeout("The client did not answer cancelCheck within ${wait / 1_000_000} ms.")
                 let closed = refusal is .Ok(.Some(reply)) && reply == agent.Reply.failed(failure).envelope("app ui") && ended is .Ok(.None)

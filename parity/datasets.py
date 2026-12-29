@@ -77,9 +77,6 @@ def server(program, folder, game, user, profile, show_hidden=False):
             if child.wait():
                 raise RuntimeError(f"{program} exited {child.returncode}: {(folder / 'stderr').read_bytes()[-600:]}")
 
-# Branch ids are the command's ids, including the two late reloads on long8.
-# Tables are sampled at the endpoints. Logs include every birth in the requested
-# windows, and histories include runs which were already in force at the start.
 CASES = {
     "fixture8": ("vanilla", "GER", 0, [(60759392, 60759748)]),
     "long8": ("campaign", "GER", 7, [(60820082, 60822765)]),
@@ -105,13 +102,10 @@ def questions(case, descriptor):
     _, country, branch, windows_ = CASES[case]
     name = descriptor["name"]
     for first, last in windows_:
-        # Log ranges are contiguous. Ask for the full last two days, and include
-        # an earlier window with a known event choice on the long recording.
         ranges = [(first, last)]
         if descriptor["kind"] == "log":
             ranges = [(max(first, last - 47), last)]
             if case == "long8":
-                # The battle and service lists must account for the repeated hour itself.
                 since = LOADS[-1] if name in ("land.battles-log", "land.service-record") else 60820082
                 ranges += [(60808633, 60808656), (60814641, 60814664), (since, 60820105)]
                 if name == "naval.sinkings-log":
@@ -160,12 +154,8 @@ def differences(reference, candidate, path="$"):
         yield path, reference, candidate
 
 
-# What the lead has approved as faults of the app (charts.toml, F2.toml, datasets.toml). Each rule changes a copy of the app's reply where it
-# meets just that fault, and everything is then compared as strictly as anywhere else.
 WHY = {"reason", "notRecorded", "notApplicable", "pending"}
 KEPT_FREE = {"politics.focus", "politics.active-ideas", "production.civilian-use"}
-# The app's `data` skips hours of these on long recordings and then says so or counts too little (bugs-found.md, 19 and 25). They are held against
-# its own mode that reads every hour, which no command offers. Here their differences are named and counted for nobody.
 SKIPS_HOURS = {"land.equipment-losses-months", "land.losses-month-totals"}
 LOAD_READ_AGAIN = 60820082
 MONTH_DOUBTED = "Losses this month before the last load are not counted"
@@ -189,7 +179,7 @@ def prev_month_end(hour):
 def name_pools(folders):
     """Parse common/names/*.txt into {tag: (male_first_names, male_surnames)} matching content/politics/names.blood."""
     raw_countries = {}
-    default_entry = [set(), set(), set(), set()]  # male_names, male_surnames, female_names, female_surnames
+    default_entry = [set(), set(), set(), set()]
     default_general = [set(), set()]
     token_re = re.compile(r'#[^\n]*|"([^"]*)"|([={}]|[^\s={}"#]+)')
     for folder in folders:
@@ -407,12 +397,10 @@ def approved(reference, candidate, helper):
             if column["key"] == own["key"] and column["label"] == "Resource" and re.match(r"(banked:)?ic:.", column["key"]):
                 column["label"] = own["label"]
     if name == "land.battle-details":
-        # The app counts these from wherever it began to read.
         for side in (reference, candidate):
             for row in side["result"].get("occurrences", ()):
                 row["id"] = None
             if reference["result"]["from"]["hour"] == LOAD_READ_AGAIN and reference["result"]["branch"] == CASES["long8"][2]:
-                # In the first hour behind a load the app's battles of that hour are missing or stand as the session before left them.
                 side["result"]["occurrences"] = [row for row in side["result"]["occurrences"] if row["born"] > LOAD_READ_AGAIN]
                 side["result"].pop("hidden", None)
     if name in ("land.battles-log", "land.service-record") and reference["result"]["branch"] == CASES["long8"][2] and reference["result"]["to"]["hour"] >= LOADS[0] and reference["result"]["occurrences"]:
@@ -445,8 +433,6 @@ def approved(reference, candidate, helper):
                     sum_at_hour(row, keys, hour)
         elif name == "politics.power-spending":
             other = {row[0] for row in rows}
-            # Two kinds of one category were paid for the same thing: the app lost one of the two rows, and ours has the kind in the keys of both.
-            # Prove both the surviving row and every extra row against the app's own parent subtotal row.
             def amount(cell):
                 if isinstance(cell, (int, float)) and not isinstance(cell, bool):
                     return float(cell)
@@ -528,7 +514,6 @@ def approved(reference, candidate, helper):
             theirs["rows"] = [row for row in rows if row[0] in own or tuple(row[0].split("/")[::2]) not in matched]
             ours["rows"] = [row for row in ours["rows"] if row[0] in other or tuple(row[0].split("/")[::2]) not in matched]
         if name in ("politics.idea-names", "politics.active-ideas", "politics.power-spending"):
-            # The app has no surnames for ideas that are named after somebody whom the game makes up.
             valid_name = getattr(helper, "valid_name", None)
             for row in theirs["rows"]:
                 mine = own.get(row[0])
@@ -540,7 +525,6 @@ def approved(reference, candidate, helper):
             ships = {key: row[2 + LOST_SHIPS] for key, row in helper("naval.losses", hour).items()}
             ships_counted_again(rows, own, keys, ships)
         if name == "production.produced-models":
-            # A design that an earlier session had and never built is a part of nothing in the app's packed text.
             for side in (rows, ours["rows"]):
                 for row in side:
                     if isinstance(row[-1], str) and ":" in row[-1]:
@@ -556,7 +540,6 @@ def approved(reference, candidate, helper):
             for row in rows:
                 for at, mine in enumerate(own.get(row[0], ())):
                     cell = row[at] if at < len(row) else None
-                    # The app's "at least" leaves out what was sunk in the month before the load; hold it to the difference of its own running totals.
                     if isinstance(cell, dict) and isinstance(mine, int) and set(str(cell.get("reason")).split(MONTH_DOUBTED)) <= {"", " "}:
                         if running_now is None:
                             running_now = helper(name, hour, **running_param)
@@ -572,7 +555,7 @@ def approved(reference, candidate, helper):
 
 def sum_at_hour(row, keys, hour):
     """A sum that a rate raises is told as it stood in some hour `since`. The app takes one an hour later where a rate begins; both say the same at the asked hour."""
-    cells = dict(zip(keys, row[2:]))   # behind the key and the name
+    cells = dict(zip(keys, row[2:]))
     if "since" not in cells or type(cells["since"]) is not int:
         return
     for at, key in enumerate(keys, 2):
@@ -582,7 +565,6 @@ def sum_at_hour(row, keys, hour):
     row[2 + keys.index("since")] = "the asked hour"
 
 
-# The hours of the loads on that line of long8, by which the later session dates every battle that it finds going on.
 LOADS = (60788115, 60790276, 60794450, 60801317, 60806475, 60819936, 60820081)
 GONE = {"notRecorded": "Battle ended without a recorded result"}
 KEY, PLACE, NUMBER, PROVINCE, RESULT = 12, 1, 13, 14, 10
@@ -692,7 +674,6 @@ def is_country_look(row, side, other, named):
         return False
     plain = "#" + idea.partition("@")[0]
     as_all = side.get(plain)
-    # Scripted text that names the country: the row for all says the same words but for the country's.
     if as_all and row[2:] == as_all[2:] and isinstance(row[1], str) and isinstance(as_all[1], str):
         words = [row[1].split(), as_all[1].split()]
         if len(words[0]) == len(words[1]) and sum(a != b for a, b in zip(*words)) == 1:
@@ -757,7 +738,6 @@ def proof(reply, country):
     row = next(row for row in rows if row[0].startswith(country + "#"))
     if not isinstance(row[1], str) or row[1] == country:
         raise ValueError(f"{country} has no name from the game: {row}")
-    # Change exactly one real name in an otherwise equal answer.
     original = row[1]
     expected = json.loads(json.dumps(reply))
     row[1] += " (wrong)"
@@ -817,7 +797,6 @@ def compare(args):
                 record.update(left, approved=record["differences"] - left["differences"])
             if tool == "data_datasets":
                 record["catalogue"] = expected["result"]["datasets"]
-                # Preserve the chain even if this retry stops before the completion record.
                 if prior_resumed:
                     record["resumed_from"] = prior_resumed
             if tool == "data_describe":
@@ -1055,7 +1034,6 @@ def on_boat(args):
     shutil.copyfile(args.profile, profile)
     script = Path(__file__).resolve()
     reference = "reference/programs/19f46a0997"
-    # UK has by far the longest histories. Spread its readers across machines.
     batches = [
         [("uk8", 0, 4), ("long8", 0, 3), ("fixture8", 0, 2)],
         [("uk8", 2, 4), ("long8", 1, 3), ("fixture8", 1, 2)],

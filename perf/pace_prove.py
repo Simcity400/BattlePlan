@@ -290,7 +290,6 @@ def prove_rows(check):
     fails("the first opening of each start alone takes 4 s, one of twenty", {first_goal}, load, 1, ratio=0.0005, starts=5, pairs=1, count=20, first={"blood": 100})
     fails("the first opening hides 4.8 s of aside work outside the chain", {whole, turn_goal, first_goal}, load, 1, ratio=40 / load["baseline_ms"], starts=5, pairs=1, count=20, outside=(0.0, 4800.0))
     fails("the first opening hides 4.8 s of aside work in-round in process time", {whole, turn_goal, first_goal}, load, 1, ratio=40 / load["baseline_ms"], starts=5, pairs=1, count=20, others=(1.0, 121.0))
-    # T138: map_drag_warm_p50 beside (op 142) is judged at p95 so 3/48 slow frames fail instead of averaging out.
     later = row_named("map_drag_warm_p50 beside")
     run_142 = made_up(row=later["name"], operation=later["number"], recording=spain, clock="chain", at=later["at"], inputs=48, count=48, rust_ms=10.0, ratio=0.05, past=0.9, answers=lambda side, pair, place: str(place % 48))
     check("map_drag_warm_p50 beside clean passes at p95", tell(Run(run_142), quiet)["code"], COUNTS, 0)
@@ -307,12 +306,10 @@ def prove_rows(check):
                         r = line["sides"][side]["rounds"][idx]
                         r["chain"] += 5.5e6; r["thread"] += 5.5e6; r["process"] += 5.5e6; r["wall"] = r["chain"] / 0.9
     check("map_drag_warm_p50 beside fails at p95 when 3 of 48 frames spike to 6 ms", tell(Run(run_142), quiet)["code"], NOT_MET, 0)
-    # T138: Run.held() and memory_ratios() take the true maximum for peak_* memory across starts and pairs.
     run_peak = row_run(ordinary, 0.8, memory=(100.0, 40.0), peak=(100.0, 40.0))
     run_peak[1]["first"]["blood"]["memory"]["peak_private"] = 500 * 1048576
     told_peak = tell(Run(run_peak), quiet)
     check("a single 500 MiB peak_private spike in one start fails memory beside Rust instead of averaging to 40 MiB", float(told_peak["code"] == NOT_MET and told_peak["memory"]["peak_private"][0] == 5.0), 1, 0)
-    # Slow first pass in a median row still fails the first round after the start.
     fails("slow first pass in a median row fails first-round check", {first, slowest}, row_named("dashboard_seek_warm_p50"), 1, ratio=0.05, first={"blood": 30})
     stays_open("the first opening of each start alone waits 4 s longer than what for", {first_goal}, load, 1, ratio=0.0005, starts=5, pairs=1, count=20, untold_ms=in_rounds(4000, 1, ("first", 0)))
     fails("an opening of 14 ms whose 100 ms of added work read as 115", set(), load, 1, ratio=14 / load["baseline_ms"], added=1.15, count=20)

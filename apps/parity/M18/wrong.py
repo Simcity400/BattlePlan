@@ -6,7 +6,6 @@ What was found stands in parity/M18.toml."""
 from pathlib import Path
 import sys
 
-# The file, the right words and the wrong ones.
 WRONG = [
     ("arrivals.blood", '("DAYS", .Int32(own / 24)), ("HOURS", .Int32(own % 24))', '("DAYS", .Int32(own / 24)), ("HOURS", .Int32(own % 23))'),
     ("marks.blood", '("NUM_REGIONS", .Int32(every.0))', '("NUM_REGIONS", .Int32(every.0 + 1))'),

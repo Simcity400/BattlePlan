@@ -65,6 +65,5 @@ int serve_injections(DWORD process);
 void write_file(const std::wstring &path, const void *bytes, size_t length);
 
 struct Verdict { size_t frames = 0, events = 0, names = 0, torn = 0, stale = 0, holes = 0, carried = 0, held = 0, broken_hours = 0, numbers = 0, loaded = 0, pictures = 0, newer = 0, late = 0, skipped = 0; uint64_t lost = 0; };
-// `events_go`: a trap has cost hours together with their events, so behind a lost hour the numbers may go on further up.
 Verdict judge(const Session &session, bool events_go = false);
 void check_session(const Session &session, const Verdict &v, uint32_t stopped);

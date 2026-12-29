@@ -50,16 +50,12 @@ ELSEWHERE = {"build", "check", "lint", "test"}
 PROGRAMS = {"battleplan": "battleplan", "cli": "battleplan-cli", "recorder": "battleplan-recorder", "collector": "collector"}
 OWN_TOOLS = {"inputshim": "inputshim", "inputshim-inject": "inputshim-inject"}
 LIBRARIES = {"collector", "inputshim"}
-# The two that go with the native Linux game: the folder below apps and the file. tools/blood/linux.py builds them with that game's numbers.
 NATIVE = {"linux-recorder": ("recorder_linux", "battleplan-linux-recorder"), "linux-collector": ("collector_linux", "libbattleplan_collector.so")}
 LINUX_PROGRAMS = {"linux-app": "battleplan", "linux-cli": "cli", **{name: folder for name, (folder, _) in NATIVE.items()}}
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 SETTINGS = {"from": "", "boat": "", "quiet": "", "heavy": "2", "card": "2"}
 FINAL = ("--opt", "2")
-# BMI2 has its own CPU bit. Even the AVX2 route has not asked for it.
 BMI2 = rb"\t(?:bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx)[lq]?\b"
-# Include instructions that only touch mask registers or control state.
-# The old protected-mode instructions VERR and VERW have no vector operands.
 WIDE = re.compile(rb"\tv(?!err\b|erw\b)\w+\b|\tk\w+\b|" + BMI2)
 
 
@@ -283,8 +279,6 @@ def setup(arguments):
     return 0
 
 
-# `core_keep_wide` in apps/collector/native/stubs.S keeps the upper halves of the game's registers over a tap, behind its own question
-# whether the processor has AVX. The finished DLL names no function, so this one is known by all it does with them: 33 instructions, in this order.
 CORE_KEEP_WIDE = [*(("vextractf128", {f"ymm{number}"}) for number in range(16)), ("vzeroupper", set()), *(("vinsertf128", {f"ymm{number}"}) for number in range(16))]
 
 
@@ -304,7 +298,6 @@ def native_watch_wide():
             *every("zmm"), end, *every("ymm"), *every("xmm")]
 
 
-# What each library may do with registers that an older processor lacks.
 KEEPS_WIDE = {"collector": CORE_KEEP_WIDE, "linux-collector": native_watch_wide()}
 
 
@@ -323,11 +316,7 @@ def without(allowed, found):
     return found
 
 
-# Compiled code for a processor with AVX lies in the section `wide`, and its first four instructions are the only door: they ask a number for which
-# the processor and the system were asked (pkg/collector/native/list.c). Nothing else of the program may lead in there.
 DOOR = re.compile(r"cmpl\t\$0x1, \S+\(%rip\)\s+# (0x[0-9a-f]+).*\nje\t(0x\w+).*\njg\t(0x\w+).*\njmp\t(0x\w+).*")
-# EVEX can encode an unmasked operation on xmm or ymm too. Only segment
-# and address-size overrides can precede the prefix in a valid instruction.
 EVEX = re.compile(r"^[0-9a-f]+:\s+(?:(?:26|2e|36|3e|64|65|67)\s+)*62\s")
 
 
@@ -344,7 +333,6 @@ def behind_the_door(start, end, lines, choices):
     wrong = []
     for line in lines[4:]:
         at = int(line.partition(":")[0], 16)
-        # Both ways lie one behind the other, and whoever has AVX2 alone gets nothing wider.
         if (re.search(BMI2, line.encode())
                 or at < min(avx2, avx512) and WIDE.search(line.encode())
                 or avx2 <= at and not avx2 < avx512 <= at and (EVEX.match(line) or re.search(r"%zmm|%k\d", line))):
@@ -387,8 +375,6 @@ def from_outside(start, end, lines, data):
     return wrong
 
 
-# list_compares initializes list_widest by storing the return value of
-# best_way. Match both ends of that call even in the stripped DLL.
 CPU_STORE = re.compile(rb"\tmovl\t%eax, \S*\(%rip\)\s+# (0x[0-9a-f]+)")
 
 
@@ -431,7 +417,6 @@ def wide_code(program, allowed=()):
     wide = switch_tables.instructions(program, wide)
     wrong = without(allowed, wide)
     if end:
-        # A direct call has to enter before xgetbv and reach cpuid without a return.
         choices = {word for target, word in stores if any(before < target <= read for before, read in probes)}
         wrong.extend(behind_the_door(start, end, inside, choices))
         wrong.extend(from_outside(start, end, wide + others, Path(program).read_bytes()))
@@ -552,11 +537,9 @@ def build(arguments):
     out.parent.mkdir(parents=True, exist_ok=True)
     entry = [package, "--emit", "cdylib"] if library else [f"{package}.main"]
     if name == "linux-app":
-        # The sandbox queues this workspace member with the large builds.
         entry = ["apps/battleplan"]
     if linux:
         entry.extend(["--target", LINUX_TARGET])
-    # The nested native build checks the executable before returning.
     if name in ("linux-app", "linux-recorder") and linux_libraries(out.parent):
         return 1
     command = [*entry, *arguments[1:], *settings, "-o", str(out)]

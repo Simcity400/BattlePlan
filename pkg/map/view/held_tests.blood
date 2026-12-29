@@ -1928,7 +1928,7 @@ test "a jump through NextHour reads unpacked far near-only columns straight from
             job.is_made = job.slot.go_ahead(source, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.is_awaited())
             assert job.is_made
             // A picture sleeps for this one, so it gets every thread there is; an hour of a play leaves them to the pictures.
-            assert job.is_awaited() && !job.slot.scene_beside(source, pull, job.is_awaited()).is_ahead && job.slot.scene_beside(source, pull, false).is_ahead
+            assert job.is_awaited() && !scene_beside(job.slot.pair, source, pull, job.is_awaited()).is_ahead && scene_beside(job.slot.pair, source, pull, false).is_ahead
             assert job.slot.pair.shown.read_from_file() > 0
             lane.receive(move job)
             assert lane.goal(.Some(shown), line.id, slot.rooms, at, plays) == .Come(at)

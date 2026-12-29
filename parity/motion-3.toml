@@ -1,5 +1,3 @@
-# When pictures are made and what they wait for. What the Rust app does otherwise stands below; the rest is held by unit tests (pkg/app/turn/pacing_tests, pkg/app/agent/agent_tests,
-# pkg/app/bars/turns_tests), by the table e2e/shell/asks/whole-at-once.json and by `dropped` and `filled` of tools/blood/journey.py.
 unit = "motion-3"
 
 [[allowed]]

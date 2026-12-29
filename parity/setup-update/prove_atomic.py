@@ -98,8 +98,6 @@ def hold(path, mode):
         return path.open(mode)
     import msvcrt
 
-    # A reader that allows deletion still has its old file object after a
-    # successful switch. The live name must be free for the next generation.
     create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
     create.restype = ctypes.c_void_p
     handle = create(str(path), 0x80000000, 7, None, 3, 0, None)
@@ -165,8 +163,6 @@ def guard(section, unique):
         name = scope + r"\BattlePlan.Setup"
         assert code.count(name) == 1, name
         code = code.replace(name, scope + "\\" + unique)
-    # A different owner can appear between the early check and commit.
-    # Exercise the transactional check alone with a conflicting key.
     return re.sub(r"(?m)^Call (un\.)?BpRepairRegistration$",
                   r'StrCmp $StopAt "ownership" +2' + "\n" + r"\g<0>", code)
 
@@ -220,7 +216,6 @@ def build(compiler, out, kind, env, unique, *, locked_license=False):
     payload = interrupt_cleanup(payload[:begin], retries, "retry") + payload[begin:]
     failed_at = payload.index("bp_transaction_failed:")
     payload = payload[:failed_at] + interrupt_cleanup(payload[failed_at:], stops, "undo")
-    # The explicit rollback closes its handle before the failure hook runs.
     cleanup = rollback.index('SetOutPath "$INSTDIR"')
     rollback = rollback[:cleanup] + interrupt_cleanup(rollback[cleanup:], stops, "undo")
     variables = "\n".join(line for line in expanded.splitlines() if line.startswith("Var Bp"))
@@ -307,7 +302,6 @@ def check_removal(run, live, old, new, plans, expected, edges, unique):
             run(remove, stop=stop, full=commit)
             assert files(live) == good, (old, "undo removal", stop)
     for stop in plans[old].clean_remove:
-        # Both a current stage and an older setup's abandoned backup.
         run(new, stop=plans[new].commit_at())
         backup = live / "recovery-1-2"
         backup.mkdir(exist_ok=True)
@@ -330,8 +324,6 @@ def check_removal(run, live, old, new, plans, expected, edges, unique):
             if status == 0:
                 run(old)
 
-    # Simulate another login by holding only the global guard, then a
-    # previous local setup by holding only its original guard.
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateMutexW.restype = ctypes.c_void_p
     for scope in ("Global", "Local"):
@@ -365,8 +357,6 @@ def check_removal(run, live, old, new, plans, expected, edges, unique):
                 raise AssertionError(action)
             assert files(live) == expected[state.live], (old, action, state, files(live))
         print(f"PASS {old}: " + ", ".join(action for action, _ in path), flush=True)
-    # A stale copy of the other generation's uninstaller can also acquire
-    # the guard after a switch. It must leave neither generation's files.
     run(old)
     run("remove-" + new)
     assert not files(live)
@@ -378,7 +368,6 @@ def check_removal(run, live, old, new, plans, expected, edges, unique):
 
 PATHS = ("InstallLocation", "UninstallString", "QuietUninstallString", "DisplayIcon")
 
-# Setup commits after the repair has looked and before it writes.
 RACE = r"""
 #include <windows.h>
 void (*before_first_write)(void);
@@ -466,7 +455,6 @@ def check_app_repair(clang, out, live, unique, env):
     def start(folder=live, version=current):
         return call(unique, str(folder), "BattlePlan (Alpha)", version)
 
-    # The app's version stands in its resources. The uninstaller stand-in has the same ones.
     program = (live / "battleplan.exe").read_bytes()
     shutil.copyfile(live / "uninstall.exe", live / "battleplan.exe")
     other = out / "Copy"
@@ -492,17 +480,14 @@ def check_app_repair(clang, out, live, unique, env):
         lay(unique, entry)
         for version in (current, older):
             assert start(version=version) == 1307 and listing(unique) == entry, (what, version, listing(unique))
-    # What is there is never written over, also when a newer version wrote it.
     for name, value in (("DisplayVersion", "0.9.9"), ("DisplayName", "BattlePlan (Nightly)")):
         for missing in ((), ("QuietUninstallString",)):
             lay(unique, without(own | {name: value}, *missing))
             assert start() == 0 and listing(unique) == own | {name: value}, (name, missing, listing(unique))
-    # Records of a removed installation are no entry.
     records = {"AddedToPath": str(other), "MigratedProgId": "BattlePlan.Old"}
     lay(unique, records)
     assert start() == 0 and listing(unique) == own | records
 
-    # Another version's setup commits while this app repairs.
     wanted = own | {"DisplayVersion": VERSIONS["rust"]}
     seen = []
 
@@ -535,7 +520,6 @@ def check_ownership(run, live, unique):
                 run(kind, stop=stop, conflict=True)
                 assert listing(unique) == entry and files(live) == before, (kind, what, stop, listing(unique))
     print("PASS both setups and both removers refuse entries that are not shown to be theirs", flush=True)
-    # Older and newer setup alike: the words are those of the installed program.
     program = (live / "battleplan.exe").read_bytes()
     shutil.copyfile(live / "uninstall.exe", live / "battleplan.exe")
     before = files(live)
@@ -545,8 +529,6 @@ def check_ownership(run, live, unique):
             run(kind, full=1)
             assert listing(unique) == own and files(live) == before, (kind, what, listing(unique))
     (live / "battleplan.exe").write_bytes(program)
-    # The WebView app's entry keeps its words until the new files are committed.
-    # Neither remover may touch it, and neither setup when it is another folder's.
     run("remove-blood")
     for kind in ("rust", "blood"):
         for folder in (live.parent / "older", other):
@@ -566,7 +548,6 @@ def check_ownership(run, live, unique):
                 check_listing(unique, live)
                 run("remove-" + kind)
     print("PASS both setups take over the entry of the older BattlePlan they move, and no other", flush=True)
-    # Records of a removed installation are no entry.
     records = {"AddedToPath": str(other), "MigratedProgId": "BattlePlan.Old"}
     lay(unique, records)
     run("blood")
@@ -594,10 +575,8 @@ def check_registration(run, live, unique, plans, expected, only):
         run(new, full=1)
         before = listing(unique)
         if only:
-            # The full sweep below already includes these steps.
             for operation, steps in ((new, plans[new].steps), (remove, plans[old].deletes)):
                 cuts = [i for i, line in enumerate(steps, 1) if "advapi32::Reg" in line]
-                # Open, seven ownership reads, ten writes/deletions, close.
                 assert len(cuts) == len(LISTING) + 9
                 for i in cuts:
                     for _ in range(2):
@@ -656,7 +635,6 @@ def exercise_in(compiler, out, unique, registration_only, clang):
     def run(kind, stop="", full="", start=0, locked=False, conflict=False):
         command = [out / (kind + ".exe"), "/S"]
         if kind.startswith("remove-"):
-            # Run a copy of the generated uninstaller itself, synchronously.
             command = f'"{command[0]}" /S _?={out}'
         result = subprocess.run(command, cwd=out, timeout=30,
                                 env=dict(env, BP_STOP_AT=str(stop), BP_FULL_AT=str(full), BP_START_RESULT=str(start)))
@@ -693,7 +671,6 @@ def exercise_in(compiler, out, unique, registration_only, clang):
         assert files(live) == good
         for mode in ("rb", "r+b", "shared"):
             for path in good:
-                # NTFS can retain a reader's old object while giving the name to a new one.
                 with hold(live / path, mode) as held:
                     status = run(new, locked=True)
                     assert hashlib.sha256(held.read()).digest() == good[path], (old, path, mode)

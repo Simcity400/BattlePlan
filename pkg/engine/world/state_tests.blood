@@ -781,8 +781,8 @@ test "a factory being converted uses one shared slot and the target type gets th
     made.put_list(0x6000 + engine.parts.BuildingDatabase.TEMPLATES.offset, 0x5ba0, 3)
     made.put_u64(0x5ba8, OTHER_KIND)
     made.put_u64(0x5bb0, MAP_KIND)
-    made.put_u64(0x6000 + CONVERSION_PAIR[0], MAP_KIND)
-    made.put_u64(0x6000 + CONVERSION_PAIR[1], OTHER_KIND)
+    made.put_u64(0x6000 + CONVERSION_FROM, MAP_KIND)
+    made.put_u64(0x6000 + CONVERSION_TO, OTHER_KIND)
     made.put_list(MAP_STATE + State.BUILDING_STATUS.offset + ProvinceBuildings.BUILDINGS.offset, 0x5820, 2)
     made.put_u64(0x5828, OTHER_BUILDING)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {

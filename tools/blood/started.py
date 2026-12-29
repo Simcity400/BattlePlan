@@ -19,18 +19,14 @@ import time
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "local")]
 
 NORMAL = 0x20
-# On 26 December 2026 an app under test grew to 38 GB and took the computer down with everything on it. The Rust app never needed 3 GB for a page.
 MEMORY = 8 << 30
-# On 28 December 2026 an app and a command line of different ages began each other without end. The parts of the sweep need 12 at the most.
 PROCESSES = 64
 ENDS_WITHIN = 30
 TURN = 180
 YOUNG = 45
 GIB = 1 << 30
 SPARE, SHARE = 6 * GIB, 4 * GIB
-# What each closed job of this process took at the most, for whoever plans how many fit beside each other.
 PEAKS = []
-# What notes the functions that the programs run (touched.py), or None.
 WATCH = None
 
 
@@ -108,7 +104,7 @@ class Limits:
         while self.job.k.GetQueuedCompletionStatus(self.port, c.byref(code), c.byref(key), c.byref(pid), 0xFFFFFFFF):
             if not key.value:
                 return
-            if code.value in (3, 10):  # JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT
+            if code.value in (3, 10):
                 self.hit = f"{PROCESSES} processes" if code.value == 3 else f"{self.gib} GiB memory"
                 self.job.terminate()
                 return

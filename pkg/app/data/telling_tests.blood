@@ -390,7 +390,7 @@ test "the text of a table inside a text of JSON, and more than can be sent" {
 }
 test "the envelope that a command line prints has its warnings before the result" {
     let head = Head { recording: "a", branch: 1, warnings: [agent.Warning { code: "recording.damaged", message: "torn" }] }
-    assert head.envelope("data read") == "{\"schemaVersion\":3,\"ok\":true,\"command\":\"data read\",\"warnings\":[{\"code\":\"recording.damaged\",\"message\":\"torn\"}],\"result\":"
+    assert head.envelope("data read") == "{\"schemaVersion\":4,\"ok\":true,\"command\":\"data read\",\"warnings\":[{\"code\":\"recording.damaged\",\"message\":\"torn\"}],\"result\":"
 }
 test "adjacent equal log gaps merge across load seams" {
     let merged = merge_log_gaps([

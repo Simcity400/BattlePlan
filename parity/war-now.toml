@@ -1,15 +1,5 @@
 folders = ["pkg/facts/all", "pkg/facts/land", "pkg/facts/kit", "pkg/facts/sweep", "pkg/facts/naval", "pkg/campaign/open", "apps/parity/war-now", "apps/parity/spain-pages"]
 
-# `parity_war_now table|sweep|part|battle|open|compare RECORDING ..` (its head says what each prints).
-#
-# Compared, `compare` (state 8e64772862): a widget's answer out of the part of a finding against that out of the whole one, every row, figure, reason and name, also in the hours around each load. uk8 (25,459 rows), long8 (152,683),
-# fixture8 (546), loads8 (1,794) and 22 years with loads (861,886): 0 differ. Hours known to charts of months without their lines against those with them: 164,877 steps, 0 differ.
-# `sweep` (state 6befdb008d) against rr3 of raw-reckoning: all 54 findings of uk8 and of long8's eight runs have the same bytes, but service-records, whose shape is another one since rr3 (version 2). Those have NOT been held
-# against the state before; that sweep changed only in what it looks at when it is about one division. Eight findings also over fixture8, loads8 and 22 years; the same digests again at 8e64772862.
-# NOT compared: the damaged recordings, and the pictures of the pages.
-# Wrong values: eight planted, two seen: the battles in which a division defended (service-records, 23 rows of uk8), and the orders above an army (the program ends on long8).
-# NOT seen on uk8, for want of a case or because long8 ended first: dropped equipment, the place by which a battle is known again over a load, hours in which spending is not known, refits when their table stops being whole,
-# commanders who came later and lose their portrait, divisions that are hidden before they leave.
 
 [[cost]]
 what = "whole picture of a page alone in an empty process after the opening, nothing kept, ms by the clock; 79b6cb1d0e and the join a9070d21b8 by turns on one sandbox of 8 threads with other work; 22 years with loads, one round. The goal was 16"

@@ -39,28 +39,24 @@ class Manifest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("3 names, 4 files verified (16 bytes)", out)
 
-        # Same-length byte change fails by file name.
         (self.home / "one.battleplan").write_bytes(b"alphb")
         code, _, err = self.run_verify()
         self.assertEqual(code, 1)
         self.assertIn("one.battleplan: SHA-256", err)
         (self.home / "one.battleplan").write_bytes(b"alpha")
 
-        # Missing file fails by file name.
         (self.home / "world" / "game" / "a.txt").unlink()
         code, _, err = self.run_verify()
         self.assertEqual(code, 1)
         self.assertIn("world/game/a.txt: missing", err)
         (self.home / "world" / "game" / "a.txt").write_bytes(b"gamma")
 
-        # Extra file inside a named folder fails by file name.
         (self.home / "world" / "stray.txt").write_bytes(b"x")
         code, _, err = self.run_verify()
         self.assertEqual(code, 1)
         self.assertIn("world/stray.txt: unexpected file", err)
         (self.home / "world" / "stray.txt").unlink()
 
-        # Extra sibling NAME.battleplan or NAME.json beside a folder NAME fails.
         for stray in ("world.battleplan", "world.json"):
             (self.home / stray).write_bytes(b"stray")
             code, _, err = self.run_verify()
@@ -68,7 +64,6 @@ class Manifest(unittest.TestCase):
             self.assertIn(f"{stray}: unexpected file", err)
             (self.home / stray).unlink()
 
-        # Extra folder NAME/ beside a file NAME.battleplan fails.
         (self.home / "one").mkdir()
         (self.home / "one" / "stray.battleplan").write_bytes(b"stray")
         code, _, err = self.run_verify()
@@ -77,11 +72,9 @@ class Manifest(unittest.TestCase):
         (self.home / "one" / "stray.battleplan").unlink()
         (self.home / "one").rmdir()
 
-        # Unlisted sibling outside the named entries is ignored.
         (self.home / "other.battleplan").write_bytes(b"outside")
         self.assertEqual(self.run_verify()[0], 0)
 
-        # Missing name in manifest fails.
         code, _, err = self.run_verify(["one", "absent"])
         self.assertEqual(code, 1)
         self.assertIn("absent: missing from made.sha256", err)

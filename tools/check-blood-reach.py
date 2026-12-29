@@ -102,7 +102,7 @@ def constants_over_every_table(everything):
 
     def who_asks(name):
         if name not in asks:
-            asks[name] = None  # a function that calls itself
+            asks[name] = None
             space, body = bodies[name]
             if EVERY_TABLE.search(body):
                 asks[name] = name

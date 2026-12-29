@@ -17,7 +17,7 @@ pub const State.CONTROLLER: engine.memory.Field<State, u32> = engine.memory.Fiel
 pub const State.CONTESTED_OWNERS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0xd0 }
 pub const State.SECONDARY_DISPLAY_NAME: engine.memory.Field<State, engine.memory.Text> = engine.memory.Field { offset: 0xe8 }
 pub const State.BUILDING_STATUS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x120 }
-/// 140a24d20 visits the country and weight in each eight-byte entry, in this order, dividing by the state's own total.
+/// The game visits the country and weight in each eight-byte entry, in this order, dividing by the state's own total.
 pub const State.CONTROLLER_GROUPS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0x198 }
 pub const State.CONTROLLER_TOTAL: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x1b0 }
 pub const State.CONTROLLER_GROUP_COUNT: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x1a4 }

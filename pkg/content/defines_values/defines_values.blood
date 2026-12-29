@@ -55,7 +55,7 @@ priv fn Defines.value(defines: Defines, section: str, name: str) -> lua.Value fa
 }
 
 pub fn Defines.number(defines: Defines, section: str, name: str) -> f64 fails { content.Failure } {
-    // 1420da6d0 and 1420dc250 clear the output before testing the Lua value.
+    // The game clears the output before testing the Lua value.
     let value = defines.value(section, name)?
     if value.is_nil() && defines.notes is .Some(_) { return 0.0 }
     value.as_number() ?? fail content.Failure.content("NDefines.$section.$name is not a number")

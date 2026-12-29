@@ -119,7 +119,6 @@ def taken_over(play, stops):
         time.sleep(2.5)
     else:
         time.sleep(max(0.0, begun + stops - time.monotonic()))
-    # Before the recorder has the session nobody could carry the wish out, and `dev detach` says so: it is asked again until it is heard, and then it holds.
     asked, refused = time.monotonic(), 0
     while True:
         done = subprocess.run([str(program), "dev", "detach", "--out", str(play.root)], capture_output=True, text=True, encoding="utf-8", errors="replace", env=play.env, timeout=90, stdin=subprocess.DEVNULL)
@@ -130,7 +129,6 @@ def taken_over(play, stops):
         if not re.search("no active recorder here|recording controller unavailable", said) or time.monotonic() - asked > 60:
             raise RuntimeError(f"dev detach: {said[-900:]}")
     code = play.recorder.wait(30)
-    # Whoever attached anew would do it now.
     time.sleep(0.5)
     hours, at, seen, sessions, holes, lost, by_itself, others, at_once, still = play.ends(r"PLAYED (\d+) ASKED (\d+) READ (\d+) SESSIONS (\d+) HOLES (\d+) LOST (\d+) LEFT-BY-ITSELF (\d) OTHERS (\d+) AT-ONCE (\d+) STILL-THERE (\d+)")
     completed = json.loads(read(session / "completed.json"))
@@ -155,7 +153,6 @@ def asks_for_end(active):
 def called_off(play, wait, has_left):
     if has_left:
         play.says("LEFT\n")
-        # Its recorder had asked it to leave already: such a session is ended, and another one begins.
         (play.leaves_session() / "bin" / "collector.cancel").write_text("cancelled\n")
     else:
         play.says("BARE\n")

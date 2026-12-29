@@ -66,7 +66,6 @@ def main(names):
         wrong = rooms.differing(plain(told["o"][0]), plain(told["r"][0]), 12) + rooms.differing(plain(told["o"][1]), plain(told["r"][1]), 12)
         if told["o"][2] and told["r"][2]:
             wrong += rooms.differing(plain(rooms.digests(told["o"][2])), plain(rooms.digests(told["r"][2])))
-            # The same file, told by both.
             one, two = dev("o", f"{base}-o", "inspect", told["r"][2]), dev("r", f"{base}-r", "inspect", told["r"][2])
             wrong += rooms.differing(plain(one), plain(two), 12)
             print(f"inspect: {len(two)} lines")

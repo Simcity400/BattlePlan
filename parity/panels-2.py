@@ -32,9 +32,7 @@ from whole_game import Whole
 
 SAVES = ("plain_USA_1.hoi4", "plain_USA_1942_06_15.hoi4")
 SIZE = (1280, 720)
-# countryproductionlineview.gfx and topbar.gfx. Each strip contains several frames.
 LINES = {"tank": "armour", "plane": "aircraft", "ship": "naval", "gun": "inf_art"}
-# Each of the four line buttons in its own part of the row: their artwork is alike enough to be mistaken for its neighbour.
 LINE_BOXES = {"gun": (15, 235, 105, 295), "tank": (95, 235, 185, 295), "plane": (175, 235, 268, 295), "ship": (340, 235, 432, 295)}
 TOP = {"officer-corps": "staff_office", "intelligence": "intelligence", "research": "science"}
 TOOLBAR = (90, 30, 710, 80)
@@ -56,7 +54,6 @@ def buttons(root):
         **{key: strip("topbar/toolbar/" + name + "_button", 2) for key, name in TOP.items()},
         "variant": strip("create_variants_button", 5),
         "increase": strip("naval_increase_amount", 1),
-        # The name covers the middle of the option. Match only its unlettered left end.
         "option": [frame.crop((0, 0, 48, frame.height)) for frame in strip("event_option_entry", 1)],
         "masthead": [strip("event_news_bg", 1)[0].crop((95, 17, 405, 65))],
         "victory": [strip("peace_conference/top_art_winning_conference", 1)[0].crop((112, 8, 470, 78))],
@@ -71,13 +68,11 @@ def locate(image, frames, box):
     area = np.asarray(image.crop(box).convert("RGB"))
     points = []
     for frame in frames:
-        # Use the inner artwork to avoid transparent edges and unrelated backgrounds.
         w, h = frame.size
         tile = np.asarray(frame.convert("RGB"))[4:h-4, 4:w-4]
         scores = cv2.matchTemplate(area, tile, cv2.TM_CCOEFF_NORMED)
         score = scores.max()
         if score >= 0.65:
-            # The same frame may occur several times, with slightly different brightness.
             candidates = np.argwhere(scores >= max(0.65, score - 0.06))
             y, x = min(candidates, key=lambda p: (p[0] // 8, -scores[tuple(p)]))
             points.append((int(y) + h // 2 - 4 + box[1], int(x) + w // 2 - 4 + box[0], scores[y, x]))
@@ -88,8 +83,6 @@ def locate(image, frames, box):
 
 
 def classic(run):
-    # equipmentupgradedesignerwindow.gui puts this X at (1009,135). The
-    # underlying production list has a different X at (1000,99).
     close = run.find("close", (977, 115, 1040, 164))
     if not close:
         return
@@ -98,12 +91,9 @@ def classic(run):
     run.shot("gun-save", "Classic Save caption, XP and reason for disabling")
     run.click(left + 96, top + 376)
     run.shot("organisations", "Design team list, size, bonuses and availability")
-    # industrial_organization_list.gui, position_equipment_designer. Its
-    # window can be moved up to fit the 720-pixel client.
     roster = run.find("close", (750, 40, 835, 130))
     if roster:
         x, y = roster
-        # The first organisation's Details button; its art is drawn over by its caption.
         run.click(x - 72, y + 239)
         run.await_close((1190, 0, 1280, 60))
         run.shot("organisation", "Organisation size, progress bar, policy and unlocked traits")
@@ -128,19 +118,14 @@ def classic(run):
 
 
 def designer(run, name, war=False):
-    # The production list opens on the right. The left icon belongs to the industrial
-    # organisation. The variant button is near the far right in both entry templates.
     if not run.button(name, LINE_BOXES[name]):
         return
     run.shot(name + "-list", "Available patterns, current and obsolete flags, variant and organisation icons")
-    # The 1942 list starts with the classic Sherman T1E3. The third row is the M4 Sherman.
     box = (925, 400 if name == "ship" else 175, 1025, 695)
     if not run.button("variant", SHERMAN if war and name == "tank" else box):
         return
     run.await_close((977, 115, 1040, 164) if name == "gun" else (1110, 65, 1210, 155))
     run.shot(name, "Selected design, slot pictures, roles, costs, all three columns and Save caption")
-    # Locate the editor before sending any input relative to it. Its close button is
-    # 32 x 33, offset from the top right in each of the four GUI files.
     if name == "gun":
         classic(run)
         return
@@ -153,7 +138,6 @@ def designer(run, name, war=False):
     run.shot(name + "-save", "Enabled state, XP cost, duplication and unmet prerequisites")
     run.move(left + 650, top + 80)
     run.shot(name + "-speed", "Displayed speed, breakdown, units and colour of first value")
-    # equipment_modules at (13,146), slot zero is on the lower row on ships.
     run.click(left + 51, top + (469 if name == "ship" else 170))
     run.shot(name + "-slot", "First slot, categories, incompatible and locked modules")
     run.wheel(left + 268, top + 327)
@@ -222,7 +206,6 @@ def tour(run, war):
     run.click(602, 368)
     run.shot("state", "State buildings, province, supply, ownership and intel at the saved camera")
     run.misses("A peace conference requires a save with an active conference")
-    # Last, so no popup can intercept another panel's clicks. Leave the choice unanswered.
     run.event("news.1" if war else "usa.1")
     run.shot("news" if war else "event", "Game-generated choices, picture, wrapping, option positions and paper height")
 
@@ -231,15 +214,11 @@ def offer(run, war):
     name, key = ("news", "news.1") if war else ("event", "usa.1")
     run.event(key)
     run.shot(name, "Offered options, art, text wrapping and window height")
-    # EventWindow_News and EventWindow have different left margins. Their bottom
-    # sections follow the description, so find the button after the text has wrapped.
     box = NEWS_REPLY if war else EVENT_REPLY
     if war and not run.find("masthead", NEWS_TITLE):
         return
     if not run.find("option", box):
         return
-    # Give the recorder one whole hour with the offer outstanding. Locate the
-    # option again in case another popup came to the front at the hour boundary.
     run.advance()
     run.shot(name + "-held", "Offer still visible one hour later")
     if war and not run.find("masthead", NEWS_TITLE):
@@ -270,10 +249,8 @@ def follow_up(run, war):
     offer(run, war)
     run.advance()
     run.shot("after", "First hour after the reply, including political power and alerts")
-    run.advance()  # Finish sampling the hour shown in after.png.
+    run.advance()
     if not war:
-        # Liberia has only state 298. Monrovia (7959) is its sole victory point.
-        # Hand over control, not ownership. Annexation would skip the conference.
         run.console("eval_effect declare_war_on = { target = LIB type = annex_everything }")
         run.console("setcontroller USA 7959")
         run.console("setcontroller USA 8006")
@@ -307,7 +284,6 @@ class Panels(Whole):
 
     def stage(self):
         super().stage()
-        # Z4 normally suppresses newspapers. Change only this launch's private profile.
         settings = self.profile / "settings.txt"
         settings.write_bytes(settings.read_bytes().replace(b"popup_news=no", b"popup_news=yes"))
 
@@ -318,8 +294,6 @@ class Panels(Whole):
         self.ready()
 
     def scroll_stocks(self):
-        # Only the left-hand names and icons move here. Exclude tooltips, the
-        # animated map and resource numbers. Stop when the list stops moving.
         def rows():
             return np.asarray(self.image.crop((10, 200, 135, 476)).convert("L"), dtype=np.int16)
 
@@ -336,8 +310,6 @@ class Panels(Whole):
             page += 1
 
     def conference(self):
-        # A player conference stops the clock. Leave it open for a fresh paused
-        # sample. The first midnight after the declaration decides capitulation.
         start = self.saved_hour
         self.pause(False)
         self.wait(lambda: self.present()["paused"] or self.hour() >= start + game.DAY,
@@ -420,7 +392,6 @@ class Panels(Whole):
                         "-BinaryDirectory", self.asked.bin, "-X", px, "-Y", py, *extra)
 
     def click(self, x, y):
-        # The game takes the press at once and acts on it with the next movement of the pointer only: a designer stood ready and unseen for as long as the pointer lay still.
         self.mouse("Click", x, y)
         time.sleep(0.15)
         self.mouse("Move", x - 3, y - 3)
@@ -441,7 +412,6 @@ class Panels(Whole):
 
     def record(self, war):
         player = self.who_plays()
-        # Both named saves have the USA at 68 (Z4 next2 run01 and run07).
         self.expect(player.said.startswith("played 68,") and "people play 68," in player.said,
                     player.said, stop=True)
         while self.present()["speed"] > 0:
@@ -461,7 +431,6 @@ class Panels(Whole):
         self.go_on()
         self.say(f"Compare {recording} with the player pictures")
         if not war:
-            # PeaceConferences is daily. A new recording samples the paused window now.
             if not self.attach("today", name="peace"):
                 raise game.Stop(f"Paused recorder failed to start: {self.complaint()}")
             try:
@@ -481,7 +450,6 @@ def play(asked, save, art):
         raise game.Stop("The game splits userdir at a hyphen. Use a hyphen-free scratch path for --profiles.")
     if not (asked.bin / "battleplan-cli.exe").is_file():
         raise game.Stop("A clock-capable battleplan-cli.exe is required in --bin")
-    # Run normalises its path arguments to strings. Give each save its own copy.
     launch = argparse.Namespace(**vars(asked), save=save, other_save=None)
     if asked.follow_up:
         launch.out, launch.runs = asked.bin.parent, asked.out
@@ -524,7 +492,6 @@ class Rehearsal:
         print(f"{name}.png  {purpose}")
 
     def find(self, control, box):
-        # Simulate a 125% DPI round trip with a button pasted inside the search area.
         strip = self.art[control]
         tile = strip[0]
         image = Image.new("RGB", SIZE, "#444444")
@@ -639,7 +606,7 @@ def main():
                 parser.error(f"Use the Z4 bin_today folder for --follow-up, missing {path}")
     ctypes.windll.user32.SetProcessDPIAware()
     for save in saves[1:] if args.war else saves:
-        for _ in range(60):  # the game before needs some seconds to go
+        for _ in range(60):
             if not subprocess.run(["tasklist", "/FI", "IMAGENAME eq hoi4.exe", "/NH"], capture_output=True, text=True).stdout.count("hoi4.exe"):
                 break
             time.sleep(2)

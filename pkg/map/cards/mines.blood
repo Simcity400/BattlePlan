@@ -92,7 +92,7 @@ fn MineField.penalty(field: MineField, raw: u32, enemies: [u32], levels: record.
     field.penalty_by(raw, enemies, levels, cards_of(field.given.world)?.navy)?
 }
 
-/// 1415eae70 uses our raw mine vector, but enemy density after the same reduction as the map card.
+/// The game uses our raw mine vector, but enemy density after the same reduction as the map card.
 /// Return the simulation's regional maximum with both amounts, even before the tooltip files arrive.
 pub fn mine_amounts(given: RowsGiven, simulation: content.defines_values.Defines, viewer: u32, enemies: [u32], areas: [u32]) -> (i64, Vec<[i64; 2]>) fails { content.Refused } {
     let levels = told(try record.derive.naval.MineLevels.read(given.frame, given.links))?

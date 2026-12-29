@@ -285,7 +285,7 @@ class Repository(unittest.TestCase):
         self.assertIsNotNone(found)
         for job in pipeline.jobs:
             for path in (*job.inputs, *job.shared):
-                if "*" not in path and not path.endswith("schema-v1.json") and not path.endswith("schema-v3.json"):
+                if "*" not in path and not path.endswith("schema-v1.json") and not path.endswith("schema-v4.json"):
                     self.assertTrue((ROOT / path).exists(), f"{job.name}: {path}")
 
     def test_what_compiles_or_tests_is_left_to_ci(self):

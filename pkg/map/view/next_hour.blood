@@ -239,10 +239,12 @@ priv fn fill_ahead(mut pair: map.hour.Pair, source: Source, at: map.hour.Moment,
 }
 /// All layers of the hour, whole.
 priv fn HourSlot.build_ahead(mut slot: HourSlot, source: Source, ask: HourAsk, is_awaited: bool) needs { SlotWork } {
-    slot.layers.build(slot.scene_beside(source, ask, is_awaited), .Every)
+    slot.layers.build(scene_beside(slot.pair, source, ask, is_awaited), .Every)
 }
 /// `is_awaited`: a picture sleeps until the hour is there, so its threads are free for it, also where there are few of them.
-fn HourSlot.scene_beside(slot: HourSlot, source: Source, ask: HourAsk, is_awaited: bool) -> map.layers.run.Scene from { slot, source, ask } { map.layers.run.Scene { is_ahead: !is_awaited, ..scene_of(slot.pair, source, ask, false) } }
+fn scene_beside(pair: map.hour.Pair, source: Source, ask: HourAsk, is_awaited: bool) -> map.layers.run.Scene from { pair, source, ask } {
+    map.layers.run.Scene { is_ahead: !is_awaited, ..scene_of(pair, source, ask, false) }
+}
 
 /// The hour that the hand comes to with the next picture, if somebody is to work it out. None while two are under way or wait for their time, where the time stands, and while it goes so slowly that the next picture
 /// is of the same hour. `rests`: the time stands, so there is no next hour, and at most the shown one is made for more of the map.
@@ -302,6 +304,11 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
         if !plays.is_sought && lane.holds_off(held_now(source), away, std.perf.now_ns()) { return .None }
         // A hand that came to the last hour stays there, and in a gap there is nothing to work out.
         let wanted = lane.wants(before, plays, away, { hour => (try map.hour.Moment.of(source.line, std.num.min(hour, source.line.through()))).ok() })
+        if wanted is .None && lane.lacks_own(before, plays, away, std.perf.now_ns()) {
+            // No more of them than there are otherwise.
+            if lane.come.len() >= ABREAST { lane.lay_back() }
+            wanted = (try map.hour.Moment.of(source.line, std.num.min(plays.position.floor().to_i32(), source.line.through()))).ok()
+        }
         if wanted is .None && !lane.wants_near(slot, near, ask, away) { return .None }
         is_near = wanted is .None
         at = wanted ?? before
@@ -380,6 +387,15 @@ fn NextLane.wants(mut lane: NextLane, shown: map.hour.Moment, plays: Plays, away
     lane.asked = .Some(moment)
     .Some(moment)
 }
+/// Whether the hour on which the hand is has to be asked for by itself: all that is ready lies ahead of it, and the hand doesn't come there, for time goes slower than it was thought, as in a session whose clock moves by next to nothing from question to
+/// question. The picture would stay an hour behind until then, for ever if need be.
+fn NextLane.lacks_own(lane: NextLane, shown: map.hour.Moment, plays: Plays, away: u64, now: u64) -> bool {
+    if plays.is_sought || away != 0 || lane.come.is_empty() { return false }
+    let hand = plays.position.floor().to_i32()
+    hand != shown.at.hour && std.slice.all(lane.come, { own => own.at.at.hour > hand && now.saturating_sub(own.made_ns) >= WAITS_NS })
+}
+/// So long an hour lies ready at most before the hand that plays comes to it.
+priv const WAITS_NS: u64 = 100_000_000
 fn NextHour.new(slot: HourSlot, source: Source, at: map.hour.Moment, ask: HourAsk) -> NextHour {
     let own = HourSlot.new(source.held.history)
     own.room = slot.room.clone()

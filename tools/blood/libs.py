@@ -137,7 +137,6 @@ def files_of(data):
 def lay(data, take, folder):
     """Writes the wanted files of an archive, and nothing else of it, below `folder`."""
     if data.startswith(b"!<arch>\n"):
-        # The signed Ubuntu archive's libc package. Windows' bsdtar reads both ar and zstd.
         if os.name == "nt":
             payload = subprocess.check_output(["tar", "-xOf", "-", "data.tar.zst"], input=data)
             for name, place in take.items():
@@ -210,7 +209,6 @@ def install(manifest, folders, offline=False, kit=None):
             prefix = pin["linux_build_root"].encode()
             library.write_bytes(library.read_bytes().replace(prefix, b"./".rjust(len(prefix))))
         if manifest.stem == "glibc":
-            # Match the system linker script: atexit and pthread_atfork live in libc_nonshared.a.
             (new / "libc.so").write_bytes(b"GROUP ( libc.so.6 libc_nonshared.a AS_NEEDED ( ld-linux-x86-64.so.2 ) )\n")
         (new / MARK).write_text(f"{mark} {contents(new)}")
         old = Path(staged) / "previous"

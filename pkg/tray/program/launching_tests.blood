@@ -243,10 +243,15 @@ test "a stop during Held.start prevents recording after launch completes" {
             let blocker = fork { hold_launches(held, entered, release) }
             let _ = entered.wait_timeout(5 * SECOND)
             let starter = fork { try held.start(tray.state.Launch {}) }
-            let until = std.sys.Clock.now() + 5 * SECOND
-            while !held.snapshot().is_launching && std.sys.Clock.now() < until { let _ = try std.tasks.sleep(std.time.millis(5)) }
+            for _ in 0..1000u32 {
+                if held.snapshot().is_launching { break }
+                let _ = try std.tasks.sleep(std.time.millis(5))
+            }
             let stopper = fork { try held.stop_any(false, 5 * SECOND) }
-            while held.known.with({ mut known => known.waiting.is_empty() }) && std.sys.Clock.now() < until { let _ = try std.tasks.sleep(std.time.millis(5)) }
+            for _ in 0..1000u32 {
+                if !held.known.with({ mut known => known.waiting.is_empty() }) { break }
+                let _ = try std.tasks.sleep(std.time.millis(5))
+            }
             release.notify_all()
             std.tasks.Task.join_ok(move blocker)
             let _ = std.tasks.Task.join_ok(move starter)

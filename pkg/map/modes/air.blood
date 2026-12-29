@@ -22,7 +22,7 @@ priv const AIR_GOOD: u64 = 1
 priv const AIR_AVERAGE: u64 = 2
 priv const AIR_NEUTRAL: u64 = 3
 
-/// The game sets both the colour's alpha and the strength of the band (0x140e85590).
+/// The game sets both the colour's alpha and the strength of the band.
 fn Area.for_wings(area: Area, targets: [u32], fade: f32) -> Area {
     if targets.is_empty() || area.alpha == 0 { return area }
     let at = std.slice.partition_point(targets, { key => key < area.key })

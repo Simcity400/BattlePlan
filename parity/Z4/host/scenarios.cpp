@@ -147,7 +147,6 @@ static void trap(Place place, const char *error, bool reader, What what = TRAP) 
     check_game();
 }
 
-// A trap in the reading or the telling costs its hour, by count and by name, and the hours behind it are whole in the same run. `KEPT`: the frame is staged already, so it costs none. `HAS_EVENTS`: the reader had its events by then, and they go with the hour.
 enum Cost { AN_HOUR, HAS_EVENTS, KEPT };
 static void outlives(Place place, bool reader, Cost cost = AN_HOUR) {
     enum { TRAPS = 2, WHOLE = 5 };
@@ -238,7 +237,6 @@ void family_goes(const char *family, const char *cause, const std::function<void
 }
 static void trap_before() { family_goes("stocks", "set_stock: ", [](const Recorder &r) { r.rehearse(AT_BEFORE, TRAP, 1); set_stock(3, 1, 0); }, {}); }
 static void trap_after() { family_goes("strikes", "strike: ", [](const Recorder &r) { r.rehearse(AT_AFTER, TRAP, 1); strike(0, truth.struck[0] + 1); }, {STRIKE}); }
-// Three families trap at once, on several threads and with everybody at work.
 static void storm() {
     size_t wrong = 0, gone = 0, frames = 0;
     uint64_t lost = 0;
@@ -660,7 +658,6 @@ static void overrun() {
     check_game();
 }
 
-// Look before writers_are_out. A premature take can deadlock the longer double-hour race.
 static void hour_pending() {
     Recorder r(dll, folder);
     check(r.attach() && r.reads(), "ready");
@@ -923,7 +920,6 @@ static void lingering() {
     check_game();
 }
 
-/// What this process holds: committed memory that is in no heap, and the blocks of all heaps. How much a heap has committed says nothing about a leak: the process's own, with all that the game writes into strings, swings by hundreds of KiB.
 struct Holding { size_t outside; long long blocks; };
 template <typename Each> static void each_heap_entry(Each each) {
     HANDLE heaps[64];
@@ -936,7 +932,6 @@ template <typename Each> static void each_heap_entry(Each each) {
 }
 static Holding holding() {
     Holding all{};
-    // Counted first, for the list of pieces below lies in a heap itself.
     each_heap_entry([&](const PROCESS_HEAP_ENTRY &entry) { all.blocks += (entry.wFlags & PROCESS_HEAP_ENTRY_BUSY) != 0; });
     std::map<uintptr_t, size_t> pieces;
     MEMORY_BASIC_INFORMATION part{};
@@ -1043,7 +1038,6 @@ static void repeat() {
         if (cycle == settled - 1) { first_handles = handles(); first_threads = threads(); first_heaps = heap_count(); }
         if (cycle % settled == settled - 1) held[cycle / settled] = holding();
     }
-    // What a recording leaves behind it leaves in every stretch; Windows and the game take something once.
     double grown = 1e9, blocks = 1e9;
     for (int i = 1; i < cycles / settled; i++) {
         grown = (std::min)(grown, ((double)held[i].outside - (double)held[i - 1].outside) / 1024 / settled);
@@ -1174,8 +1168,6 @@ static void refuse_memory(HMODULE module, int64_t from, int64_t count) {
     replace_import(module, "VirtualAllocEx", poor_reserve, real_reserve);
 }
 void refuse_all(HMODULE module, int64_t from) { refuse_memory(module, from, INT64_MAX / 2); }
-// The reader's heap retries a failed allocation once, with exactly the same arguments.
-// Other threads, a reallocation and a virtual reservation cannot stand in for that retry.
 struct HeapRequest {
     HANDLE heap;
     DWORD flags;
@@ -1261,7 +1253,6 @@ static void poor_thread() {
     check_session(s, judge(s), 3);
     check_game();
 }
-// A trap of the thread that answers the recorder, which spoils nothing that the hours need.
 static bool ask_history(const Recorder &r, const std::string &token, const std::string &question) {
     std::wstring name(token.begin(), token.end()), to = r.session + L"\\history-requests";
     std::string wish = token + " " + question;
@@ -1303,7 +1294,6 @@ static void question_trap() {
     check(s.hours == 45 && s.lost == 0, "all %llu hours are recorded", s.hours);
     check_game();
 }
-// A restarted recorder has its own token. Losing the list of questions must not let both have the file.
 static void look_loans() {
     Recorder r(dll, folder);
     check(r.attach() && r.reads(), "ready");
@@ -1324,7 +1314,6 @@ static void look_loans() {
     check(r.leave() && r.is_folder_free(), "done and gone");
     check_game();
 }
-// With the finished writer, and in the middle of the list of the hours that wait.
 static void question_spoils() {
     Recorder r(dll, folder);
     check(r.attach() && r.reads(), "ready");
@@ -1342,14 +1331,12 @@ static void question_spoils() {
     check(!r.file(L"history-requests\\detached").empty() && r.is_folder_free(), "the recorder reads that every recording was let go of");
     check_game();
 }
-// Whoever has no memory writes his word to a slow disk, so somebody else finds what he has spoilt before he has spoken.
 static decltype(&WriteFile) quick_write;
 static BOOL WINAPI slow_word(HANDLE file, LPCVOID bytes, DWORD size, LPDWORD written, LPOVERLAPPED how) {
     if (std::string((const char *)bytes, size).find("worker_panic the recorder's questions") != std::string::npos) Sleep(4000);
     return quick_write(file, bytes, size, written, how);
 }
 
-// One request for memory is refused, in one session the first behind the start of the trial, in the next the second, and never again. The game stands still, and in half of the trials the recorder asks something just then.
 static void one_refused(bool asks, bool slowly = false) {
     constexpr int sessions = 16, later = 40;
     auto field = [](const std::string &s, const char *name) {
@@ -1379,9 +1366,7 @@ static void one_refused(bool asks, bool slowly = false) {
         std::string after = r.status();
         long long hours = atoll(field(after, "hours").c_str()), lost = atoll(field(after, "dropped_frames").c_str());
         std::string error = field(after, "error"), detail = r.file(L"collector-failure-detail.json");
-        // An hour or two may be lost by count, for memory was refused where they were told.
         bool goes_on = error == "null" && lost <= 2 && hours + lost == 5 + played;
-        // Where the word goes to a slow disk all hours may be over before it is said.
         uint8_t phase = 0;
         bool is_told = error != "null" && error != "-" && witness_of(r, &phase) == 1 && has(detail, "\"requested_bytes\":") && hours >= 5;
         bool is_named = field(after, "session") == field(before, "session") && field(after, "recognised") == "true" && has(after, "politics_capture disabled by attach config");

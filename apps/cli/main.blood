@@ -37,7 +37,7 @@ priv fn run(command: Command, options: Vec<str>) -> std.bytes.Bytes needs { reco
         .Inspect => inspect(options)?
         .Sizes => sizes(options)?
     }
-    out.push_str("{\"command\":\"${command.words()}\",\"ok\":true,\"result\":{\"exitCode\":0},\"schemaVersion\":3,\"unstable\":true}\n")
+    out.push_str("{\"command\":\"${command.words()}\",\"ok\":true,\"result\":{\"exitCode\":0},\"schemaVersion\":4,\"unstable\":true}\n")
     out
 }
 
@@ -45,6 +45,6 @@ priv fn failure_line(command: Command, message: str) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"command\":\"${command.words()}\",\"error\":{\"class\":\"failed\",\"code\":\"dev.failed\",\"details\":{\"exitCode\":1},\"message\":")
     std.json.push_str(mut out, message)
-    out.push_str("},\"ok\":false,\"schemaVersion\":3,\"unstable\":true}\n")
+    out.push_str("},\"ok\":false,\"schemaVersion\":4,\"unstable\":true}\n")
     out
 }

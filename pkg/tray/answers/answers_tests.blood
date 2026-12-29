@@ -245,8 +245,10 @@ test "shutdown lets a reply that fills the pipe finish before stopping its liste
             scope {
                 let work = fork { serve_first(callers, attendance) }
                 let ending = fork {
-                    let until = std.sys.Clock.now() + 5 * SECOND
-                    while attendance.quiet_for(std.sys.Clock.now()) > 0 && std.sys.Clock.now() < until { let _ = try std.tasks.sleep(std.time.millis(5)) }
+                    for _ in 0..1000u32 {
+                        if attendance.quiet_for(1) == 0 { break }
+                        let _ = try std.tasks.sleep(std.time.millis(5))
+                    }
                     stopper.share().stop()
                 }
                 let seen = try asks_and_waits(name, attendance)

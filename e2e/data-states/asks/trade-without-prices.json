@@ -37,6 +37,11 @@
     "unpriced = it.readings[0].rows",
     "keys == [col.key for col in it.columns]",
     "[(row[0], row[factories]) for row in work] == [(row[0], row[factories]) for row in unpriced]",
-    "all(b[output] is None for a, b in zip(work, unpriced) if a[output])"]
+    "all(b[output] is None for a, b in zip(work, unpriced) if a[output])",
+    "since = 2 + keys.index('since')",
+    "used = 2 + keys.index('banked:factories')",
+    "any(row[factories] and row[since] is None for row in unpriced)",
+    "all(row[used] is None for row in unpriced if row[factories] and row[since] is None)",
+    "all(a[used] == b[used] for a, b in zip(work, unpriced) if b[factories] == 0 and b[since] == a[since])"]
  ]
 }

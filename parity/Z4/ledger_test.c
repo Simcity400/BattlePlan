@@ -1,6 +1,3 @@
-// Run on Linux, from blood/parity/Z4:
-// clang -std=c17 -O1 -ffunction-sections -Wl,--gc-sections -pthread ledger_test.c -o ledger
-// The real ledger, with the clock, memory and the gate supplied by this game.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -66,7 +63,6 @@ static u64 now;
 u64 GetTickCount64(void) { return now; }
 void Sleep(DWORD milliseconds) { now += milliseconds; usleep(milliseconds * 1000); }
 BOOL SwitchToThread(void) { return !sched_yield(); }
-// Whose number is `is_held` stands here, with his clock in hand and his event untold.
 static _Atomic(u32) is_held, stands;
 u64 core_clock(void) {
     u64 clock = __rdtsc();
@@ -121,7 +117,6 @@ static u32 blocks_ready(void) {
     return count;
 }
 static void stage(void) { drop_events(&numbered, numbered.count); give_reserve_back(); }
-// Behind a staged hour: no list has a block, and the reserve is back.
 static void nothing_ready(void) {
     for_all = (Telling){0};
     atomic_store(&reserve_used, 0);
@@ -139,7 +134,6 @@ static void end_tellers(void) {
     number_of_this = 100;
     atomic_store(&core_threads, NULL);
 }
-// Each time on another thread, which then tells no more: the reserve must not stay with him. In the last hour four threads are refused one behind the other.
 static void many_are_refused(void) {
     enum { HOURS = 5, AT_ONCE = 4 };
     begin_tellers();
@@ -148,7 +142,6 @@ static void many_are_refused(void) {
     for (u32 hour = 1; hour <= HOURS + 1; hour++) {
         u32 many = hour > HOURS ? AT_ONCE : 1, as_told = 1;
         core_hour_begins();
-        // Each one's own request, and the first one's for the list of all.
         refuse_at = 1;
         refuse_more = (int)many;
         for (u32 i = 0; i < many; i++) {
@@ -168,7 +161,6 @@ static void many_are_refused(void) {
     expect(refusals - before == 2 * HOURS + 1 + AT_ONCE, "in each of six hours another thread is refused twice, in the last one four of them");
     expect(kept == HOURS + 1, "and every event of all six is kept");
 
-    // The whole reserve filled to its last place, in one hour behind the other.
     enum { ALL = RESERVED * A_BLOCK };
     int filled = 0;
     for (u32 hour = 1; hour <= 3; hour++) {
@@ -191,7 +183,6 @@ static void many_are_refused(void) {
     end_tellers();
 }
 
-// A thousand events on eight threads, and nothing lies ready: every request of the hour is refused once, by itself and with the one behind it.
 static void a_busy_hour_is_refused(void) {
     enum { EACH = 128, EVENTS = EACH * TELLERS };
     static Event out[EVENTS + 1];
@@ -228,7 +219,6 @@ static void a_busy_hour_is_refused(void) {
     end_tellers();
 }
 
-// One thread stands with his clock in hand while the reader has gone by the list for all. Another is refused, tells there, and then in a list of his own.
 static void one_cut_goes_through_all(void) {
     enum { REFUSED = TELLERS + 1, STANDS = TELLERS + 2 };
     begin_tellers();
@@ -259,7 +249,6 @@ static void one_cut_goes_through_all(void) {
     atomic_store(&stands, 0);
     end_tellers();
 }
-// Who isn't held writes a note behind the reader's look at the notes, and then tells in a list of his own.
 static void a_note_comes_first(void) {
     begin_tellers();
     Event note = {.hook = 7, .fields = {1}}, own = {.hook = 7, .fields = {2}}, out[3];
@@ -269,7 +258,6 @@ static void a_note_comes_first(void) {
     core_event(&own);
     core_events_number();
     int first = (int)numbered.count;
-    // The next look plays it.
     core_events_cut();
     core_own = NULL;
     teller = 1;
@@ -331,7 +319,6 @@ static void many_tell_at_once(void) {
     pthread_t threads[TELLERS + 1], reader;
     begin_tellers();
 
-    // One stands in the middle of telling. Nobody else waits for him but the reader, for his clock is from before the hour's end.
     core_hour_begins();
     atomic_store(&is_held, 1);
     atomic_store(&at_work, 1);
@@ -357,7 +344,6 @@ static void many_tell_at_once(void) {
     drop_events(&numbered, count);
     expect(!all_unnumbered(), "nothing is left for the next hour");
 
-    // All tell at once, and the reader numbers what is there again and again.
     u64 next[TELLERS + 1] = {0}, number = 3, all = 0;
     int in_order = 1, by_clock = 1;
     take_hour();
@@ -424,7 +410,6 @@ int main(void) {
     expect(core_hours_unread_since(left, 2) == 2 && left[0].world == 1 && left[0].first == 100 &&
            left[1].world == 2 && left[1].first == 50, "both clocks survive a final load");
 
-    // Three independent tellers each put one note on either side of two hour boundaries.
     core_number_from(8, 3);
     for (u32 cut = 0; cut < 2; cut++) {
         core_hour_begins();
@@ -454,7 +439,6 @@ int main(void) {
     Event last_notes[3];
     expect(core_events_take(last_notes, 3) == 3 && last_notes[2].number == 19 && last_notes[2].world == 4, "the three final notes survive the load");
     drop_events(&numbered, numbered.count);
-    // Refuse the list for all its first block, then let the game go on.
     nothing_ready();
     core_number_from(20, 5);
     int continuous = 1;

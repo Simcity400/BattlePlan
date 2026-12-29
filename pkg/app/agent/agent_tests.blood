@@ -139,7 +139,8 @@ test "a desk that somebody waits at is not idle" {
     desk.close()
 }
 test "a session hears requests until stop, with or without an idle deadline" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        std.sys.Clock.Test.advance(std.time.seconds(1))
         for idle in [0u64, 60 * SECOND] {
             let desk = Desk.new(NOWHERE)
             let bell = std.sync.Channel.unbounded<bool>()

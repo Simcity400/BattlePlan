@@ -16,11 +16,8 @@ import sys
 
 import datasets
 
-# The children of the details that name countries, and where: of a battle on land, and of one at sea.
 CHILDREN = {"run": (5, 6), "who": (1, 2)}
-# Where a row of `naval.battle-links` names its result.
 RESULT = 14
-# How many hours of details are read at once, so that the app has the memory for it.
 WINDOW = 2_000
 SLOTS = re.compile(r"(?:cn:)?(\d+(?:,\d+)*)")
 
@@ -84,7 +81,6 @@ def main():
             if key.startswith("combat:"):
                 combats[key.split(":")[1]].append((int(key.split(":")[2]), key))
 
-        # A session behind a load tells a result of the one before as a row of its own; the app's links name the battle that it ended.
         ended = {row["cells"][RESULT].split(":")[0]: row["cells"][0] for row in log("naval.battle-links", first, last)
                  if isinstance(row["cells"][RESULT], str) and row["cells"][0].startswith("combat:")}
 
@@ -126,7 +122,6 @@ def main():
                         kept_in = CHILDREN.get(cells[0], ())
                         ever[called(row["cells"][0])].update(*(slots(cells[at]) for at in kept_in))
             unproved = [(slot, key) for slot, key in alone if slot not in ever[key]]
-            # The details can leave out what the row of the list said for some hours: each state of that row, from the last to the first.
             for key in {key for _, key in unproved if key in spans}:
                 low, to = spans[key]
                 while to >= low:

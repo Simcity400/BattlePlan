@@ -229,7 +229,7 @@ fn holder_of(instance: map.gui.files.Instance, path: map.gui.files.Spot) -> Opti
     .None
 }
 
-/// A grid with more slots than this has rows only about the screen, and one that would still have more there is refused. The game makes a window for each slot whatever their number (0x1417e55c0) and ends when it has no
+/// A grid with more slots than this has rows only about the screen, and one that would still have more there is refused. The game makes a window for each slot whatever their number and ends when it has no
 /// memory left, so it gives no number for a grid. This is the one that it has for the rectangles of a single sprite.
 priv const MOST_ROWS: u64 = map.gui.files.SPRITE_TILES
 

@@ -6,7 +6,7 @@ namespace map.gui.files
 /// The seconds of the picture's clock, and since the last picture.
 @derive(Copy, Eq)
 pub struct Tick { pub time: f32, pub dt: f32 }
-/// The seconds of a clock and since it was last asked. The game gives its windows the time since its last picture and never more than a tenth of a second (0x1402b84f0): one that takes longer, or that nobody has asked for a while, lets a slide or a fade end later.
+/// The seconds of a clock and since it was last asked. The game gives its windows the time since its last picture and never more than a tenth of a second: one that takes longer, or that nobody has asked for a while, lets a slide or a fade end later.
 pub fn Tick.since(mut last: Option<f32>, time: f32) -> Tick {
     let dt = if last is .Some(before) { (time - before).clamp(0.0f32, 0.1f32) } else { 0.0f32 }
     last = .Some(time)
@@ -886,7 +886,7 @@ priv fn Instance.hide_all(mut instance: Instance, window: Window, at: u64) {
     instance.hide_now(window, at)
     for child in window.elements[at].children { instance.hide_at(window, child.to_u64()) }
 }
-/// CContainerWindow::update_fade (0x142345ae0) adds each frame's eased step to the current opacity.
+/// The container window's fade update adds each frame's eased step to the current opacity.
 /// A designer is laid out once. Its panel uses the same clock as a container in a live window.
 @derive(Copy)
 pub struct Fade {

@@ -832,7 +832,6 @@ def _drag_frame_faults(prefix, item):
         if missing:
             faults.append(f"{prefix}: missing exact-hour drag evidence ({', '.join(missing)})")
             return faults, 0
-        # measure.rs counts exactly one widget in each map frame.
         if widget_frames < frames_count or item.get("map") and widget_frames != frames_count:
             return [f"{prefix}: {widget_frames} widget observations for {frames_count} frames"], 0
         lagging = [

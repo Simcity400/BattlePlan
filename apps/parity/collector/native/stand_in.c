@@ -197,7 +197,6 @@ uint64_t cp_strange(uint64_t *out, size_t room) {
     return all;
 }
 
-// What hooks read before today's app did: by the end of the hour it is known whether the app found it in that same hour.
 enum { AHEAD = 1 << 18, HOOKS = 4096 };
 static struct { uint64_t address; uint32_t length, hook; } ahead[AHEAD];
 static struct { uint64_t reads, soon, late, address; } by_hook[HOOKS];
@@ -209,7 +208,6 @@ void cp_reads_ahead(uint32_t hook, uint64_t address, uint64_t length) {
     ahead[ahead_count].length = (uint32_t)length;
     ahead[ahead_count++].hook = hook;
 }
-// Behind the hour's last read. The next hook with its reads, those that the app has read in this hour, those that it hasn't, and one of these. 0 behind the last.
 uint32_t cp_ahead(uint64_t *out, size_t room) {
     for (uint32_t i = 0; i < ahead_count; i++) {
         uint32_t hook = ahead[i].hook;
@@ -233,13 +231,11 @@ uint32_t cp_ahead(uint64_t *out, size_t room) {
     return 0;
 }
 
-// What is read, by whom: a label is a table's number, or 1000 and a unit's. One place for each line and label, so that a line counts once for each label in an hour.
 enum { LABELS = 1024, ALL = LABELS - 2, NOBODY = LABELS - 1, SEEN = 1 << 24 };
 static struct { uint64_t reads, bytes, lines, alone; } counted[LABELS];
 static struct { uint64_t line; uint32_t hour; uint16_t is_first, has_more; } seen[SEEN];
 static uint32_t label = NOBODY, counting = 1, told_label, places;
 static uint32_t outer[64], depth;
-// `wrong.py` says how a label comes here.
 void cp_label(uint64_t label_or_end) {
     if (label_or_end >> 62 & 1) label = outer[--depth % 64];
     else {
@@ -289,7 +285,6 @@ uint32_t cp_counted(uint64_t *out, size_t room) {
     return 0;
 }
 
-// What this program holds of the computer's memory, with everything given back that it has only kept.
 #ifdef _WIN32
 typedef struct Counters { DWORD size, faults; SIZE_T most, now, u[6], private_bytes; } Counters;
 __declspec(dllimport) BOOL WINAPI K32GetProcessMemoryInfo(HANDLE, Counters *, DWORD);
@@ -305,7 +300,7 @@ uint64_t cp_memory(void) {
     malloc_trim(0);
     FILE *file = fopen("/proc/self/statm", "r");
     if (!file) return 0;
-    while (fgetc(file) > ' ') {} // the second number: pages that are there
+    while (fgetc(file) > ' ') {}
     for (int c; (c = fgetc(file)) >= '0' && c <= '9';) there = there * 10 + (uint64_t)(c - '0');
     fclose(file);
     return there * 4096;

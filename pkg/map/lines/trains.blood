@@ -91,7 +91,7 @@ pub fn Trains.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mu
     trains
 }
 
-/// The game measures the root mesh before applying the wagon's own scale (1423049a0, 141cf91e0).
+/// The game measures the root mesh before applying the wagon's own scale.
 fn wagon_span(mesh_z: Option<[f32; 2]>, scale: f32) -> Option<f32> {
     let ends = mesh_z?
     let span = (ends[1] - ends[0] + 0.1f32) * scale

@@ -158,7 +158,6 @@ def same_place(old, was, new, now, deep=0):
     if not ours or not theirs or was in old.ends or now in new.ends:
         return False
     if ours[:16] == theirs[:16] or deep and ours[:8] == theirs[:8]:
-        # A text ends where the next one begins, and its length stands in the code: eight letters tell it.
         return True
     said, told = ours.partition(b"\0"), theirs.partition(b"\0")
     if said[1] and said[:2] == told[:2] and all(TEXT.match(held[0] + held[2][:4]) for held in (said, told)):
@@ -170,9 +169,7 @@ def same_place(old, was, new, now, deep=0):
         return False
     one, other = struct.unpack("<6i", ours.ljust(24, b"\0")), struct.unpack("<6i", theirs.ljust(24, b"\0"))
     if one[1] == other[1] == -2:
-        # Where a program stops: how far away its text lies, and how far what it is part of.
         return same_place(old, was + one[0], new, now + other[0], deep=1)
-    # A table of distances, each from the table's own beginning.
     return all(a == b or 0 < abs(a) < 1 << 28 and 0 < abs(b) < 1 << 28 and same_place(old, was + a, new, now + b, deep=1) for a, b in zip(one[:2], other[:2]))
 
 
@@ -212,7 +209,6 @@ def difference(old, was, new, now):
     left, right = list(reader.disasm_lite(ours, was)), list(reader.disasm_lite(theirs, now))
     if len(left) != len(right) or not left:
         return "code"
-    # A jump inside a function counts by the instruction that it leads to.
     inside, within = ({row[0]: at for at, row in enumerate(rows)} for rows in (left, right))
     found = None
     for (place, size, does, given), (other_place, other_size, too, taken) in zip(left, right):
@@ -230,7 +226,6 @@ def difference(old, was, new, now):
                 if not same_place(old, place + size + a, new, other_place + other_size + b):
                     return "code"
             elif a != b:
-                # A number in brackets is the place of a field. One that stands alone may be the size of a type, or a constant.
                 field = given.rfind("[", 0, one.start()) > given.rfind("]", 0, one.start())
                 if not field and (min(abs(a), abs(b)) < SIZE or (a - b) % 8 or abs(a - b) > 1 << 16):
                     return "code"
@@ -371,7 +366,6 @@ class Watch:
 
     def follow(self, job, command, options, answer, met, programs):
         try:
-            # Windows gives a program under a debugger a heap that checks itself, unless it is told not to.
             options["env"] = {**(options.get("env") or os.environ), "_NO_DEBUG_HEAP": "1"}
             process = subprocess.Popen(command, creationflags=DEBUG_PROCESS, **options)
             job.assign(int(process._handle))
@@ -380,7 +374,6 @@ class Watch:
             return
         answer.put(process)
         event = c.create_string_buffer(176)
-        # A CONTEXT lies at a multiple of 16.
         room = c.create_string_buffer(1232 + 16)
         context = c.addressof(room) + -c.addressof(room) % 16
         live, threads = {}, {}
@@ -388,7 +381,7 @@ class Watch:
         while k.WaitForDebugEvent(event, 0xFFFFFFFF):
             code, pid, tid = struct.unpack_from("<III", event, 0)
             how = CONTINUE
-            if code == 3:  # a process: its file, itself, its first thread and where it lies
+            if code == 3:
                 file, itself, thread, base = struct.unpack_from("<QQQQ", event, 16)
                 name = c.create_unicode_buffer(1024)
                 k.GetFinalPathNameByHandleW(file, name, 1024, 0)

@@ -37,7 +37,6 @@ import stamp
 import blood
 from tickets import Refused
 
-# The small ones first: what is wrong with the version or the tree shows there.
 PROGRAMS = {name: stamp.LOOKS[name].file for name in ("cli", "collector", "recorder", "battleplan")}
 NSIS = "https://downloads.sourceforge.net/project/nsis/NSIS%203/{version}/nsis-{version}.zip"
 
@@ -145,7 +144,6 @@ def ship(asked):
     out.mkdir(parents=True, exist_ok=True)
     root = ROOT
     if (ROOT / "blood" / "switch").is_dir():
-        # This helper is retired together with the comparison sources.
         import switch
 
         root = out / "root"

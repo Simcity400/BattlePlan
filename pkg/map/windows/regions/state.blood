@@ -191,7 +191,7 @@ priv fn Facts.province_title(facts: Facts) -> str fails { content.Refused } {
     let .Some(kind) = land_of(facts.desk, id) else { fail map.cards.refused("province $id has no terrain in the content") }
     facts.desk.words.checked(province_line(facts.desk.words.texts, name, is_taken, flag, kind)?)?
 }
-/// The line as the game writes it (0x1417e6820): a province without a name of its own is called Province, for the state's name stands above, and the land has the name that the texts give its key (0x14066b710).
+/// The line as the game writes it: a province without a name of its own is called Province, for the state's name stands above, and the land has the name that the texts give its key.
 fn province_line(texts: content.texts.localisation.Localisation, name: str, is_taken: bool, flag: str, kind: str) -> str fails { content.Refused } {
     let called = if name.is_empty() { map.base.localised(texts, "STATE_PROVINCE", [])? } else { name.clone() }
     if is_taken { called = map.base.localised(texts, "STATE_PROVINCE_NAME_OCCUPIED_COLOR", [("PROVINCE", .Text(called.clone()))])? }

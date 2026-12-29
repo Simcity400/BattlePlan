@@ -7,7 +7,6 @@ void core_rehearse(u32 place, u32 what, i64 pass) {
 }
 u32 core_reach(u32 place) { return atomic_load(&places[place].is_armed) && atomic_fetch_sub(&places[place].passes, 1) == 1; }
 
-// Nobody here leaves a world unread.
 u32 core_leaves_world(u64 world) { (void)world; return 0; }
 
 u32 core_native_open(u32 which, const uint8_t *path, size_t length, u32 empties, u32 adds);

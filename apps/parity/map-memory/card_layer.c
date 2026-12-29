@@ -1,7 +1,3 @@
-// A Vulkan layer that writes down every image, buffer, block of memory and pipeline as it is made and let go of, with its size: LAYER_OUT names the file.
-// The same for any program: ours and the Rust app's viewer. compare.py tells what lived when it was the most.
-//   clang -O1 -shared -o card_layer.dll card_layer.c
-//   VK_ADD_LAYER_PATH=(this folder) VK_INSTANCE_LAYERS=VK_LAYER_COUNT_pieces LAYER_OUT=ours.txt parity_map_memory memory ..
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>

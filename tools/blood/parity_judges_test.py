@@ -53,7 +53,6 @@ class Made(unittest.TestCase):
         import subprocess
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            # T1-made/judge.py refuses empty outputs, replayed answers, sharded extra recordings, and handles Wine prefix on POSIX.
             import hashlib
 
             def fake_run(cmd, **_):
@@ -141,12 +140,10 @@ class Made(unittest.TestCase):
                     (root / "rust/a.battleplan").write_text(text_r, encoding="utf-8")
                     (root / "ours/a.battleplan").write_text(text_o, encoding="utf-8")
                     self.assertEqual(t1_made_judge.main(root / "rust", root / "ours", "ref", "cli", root / "work"), want)
-                # Wine-prefixed (POSIX/Boat) invocation works identically.
                 (root / "rust/a.battleplan").write_text("ok", encoding="utf-8")
                 (root / "ours/a.battleplan").write_text("ok", encoding="utf-8")
                 with mock.patch.object(t1_made_judge, "runner_prefix", return_value=["wine"]):
                     self.assertEqual(t1_made_judge.main(root / "rust", root / "ours", "ref", "cli", root / "work"), 0)
-                # Sharded run still catches surplus recordings in ours.
                 (root / "ours/surplus.battleplan").write_text("extra", encoding="utf-8")
                 self.assertEqual(t1_made_judge.main(root / "rust", root / "ours", "ref", "cli", root / "work", 0, 2), 1)
 
@@ -308,7 +305,6 @@ class Logs(unittest.TestCase):
         self.assertTrue(charts.differences(7, json.dumps(bad_second_999999), json.dumps(rust_ps), set(), {}, {}).wrong)
         self.assertTrue(charts.differences(7, json.dumps(bad_vals), json.dumps(rust_ps), set(), {}, {}).wrong)
         self.assertTrue(charts.differences(7, json.dumps(wrong_kind_no_collision), json.dumps(rust_ps), set(), {}, {}).wrong)
-        # Without a parent total proving the second row, a differing second spending amount (999999) is also rejected.
         rust_no_parent = {"dataset": "politics.power-spending", "reasons": [], "columns": [{"key": "cost", "kind": "value"}],
                           "readings": [{"rows": [["GER#1/adv/foo", "Foo", 150]]}]}
         ours_no_parent_999 = {"missing": None, "refused": None, "unplaced": 0, "breakdown": None,
@@ -341,7 +337,6 @@ class Logs(unittest.TestCase):
             (rust / "politics.active-ideas@0" / "7.json").write_text(json.dumps(good_active))
             with mock.patch.object(sys, "argv", ["charts", str(ours), str(rust), "--only", "politics.idea-names"]), mock.patch.object(sys, "stdout"):
                 self.assertEqual(charts.main(), 0)
-            # --hours enforces every asked hour even if removed from both sides.
             hours_file = root / "uk8.txt"
             hours_file.write_text("0 7\n0 60819710\n", encoding="utf-8")
             with mock.patch.object(sys, "argv", ["charts", str(ours), str(rust), "--only", "politics.idea-names", "--hours", str(hours_file)]), mock.patch.object(sys, "stdout"):
@@ -350,14 +345,12 @@ class Logs(unittest.TestCase):
     def test_charts_gaps_and_f2_refuse_absent_datasets_empty_lines_and_duplicate_blocks(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
             root = Path(folder)
-            # asks() fails on missing datasets, unknown views, or missing views; passes when exact.
             (root / "ours.txt").write_text("bars/foo\tdataset.a\nbars/bogus\tdataset.x\n", encoding="utf-8")
             (root / "reads.txt").write_text("bars/foo\tdataset.a dataset.b\nbars/missing\tdataset.c\n", encoding="utf-8")
             self.assertTrue(charts_gaps.asks(root / "ours.txt", root / "reads.txt"))
             (root / "ours.txt").write_text("bars/foo\tdataset.a dataset.b\nbars/missing\tdataset.c\n", encoding="utf-8")
             self.assertFalse(charts_gaps.asks(root / "ours.txt", root / "reads.txt"))
 
-            # rows() fails when any dataset in ours is absent from replies; passes when all present and equal.
             replies = root / "replies"
             (replies / "world.a" / "world.a@0").mkdir(parents=True)
             (replies / "world.a" / "world.a@0" / "7.json").write_text(json.dumps({"reasons": [], "columns": [{"key": "v"}], "readings": [{"rows": [["GER", "Germany", 5]]}]}))
@@ -367,7 +360,6 @@ class Logs(unittest.TestCase):
             ours_rows.write_text("@ world.a@0 7\nGER\tv:0=5\n", encoding="utf-8")
             self.assertFalse(charts_gaps.rows(ours_rows, replies))
 
-            # lines() fails on all-empty hours, extra files in ours, removed hour (60819710) still on disk or in --hours; passes when populated hour matches.
             l_ours, l_rep = root / "l_ours", root / "l_rep"
             (l_ours / "a@0").mkdir(parents=True)
             (l_rep / "a@0").mkdir(parents=True)
@@ -382,7 +374,6 @@ class Logs(unittest.TestCase):
             (l_ours / "a@0.txt").write_text("7\thash_same\n")
             (l_rep / "a@0.txt").write_text("7\thash_same\n")
             self.assertFalse(charts_gaps.lines(l_ours, l_rep))
-            # Removing 60819710 from both index files while 60819710.txt exists on disk or is requested via --hours fails.
             (l_ours / "a@0" / "60819710.txt").write_text("frame\n")
             (l_rep / "a@0" / "60819710.txt").write_text("frame\n")
             self.assertTrue(charts_gaps.lines(l_ours, l_rep))
@@ -393,7 +384,6 @@ class Logs(unittest.TestCase):
             self.assertTrue(charts_gaps.lines(l_ours, l_rep, req_hours))
             self.assertTrue(charts_gaps.rows(ours_rows, replies, req_hours))
 
-            # F2.logs refuses duplicate (name, hour) blocks that would otherwise mask an omitted hour.
             kept = root / "f2_kept"
             (kept / "politics.events@0").mkdir(parents=True)
             reply = {"dataset": "politics.events", "reasons": [], "gaps": [], "occurrences": []}
@@ -567,7 +557,6 @@ class Surfaces(unittest.TestCase):
             self.assertEqual(workers_judge.judge("made", ns), 1)
             (work / "made.ours").write_text("seed 1.1\nLandCombatDetails unavailable other_reason\n", encoding="utf-8")
             self.assertEqual(workers_judge.judge("made", ns), 0)
-            # Another table's refusal cannot excuse a different table.
             (work / "made.rust").write_text("seed 1.1\nowners 1 2 3\n", encoding="utf-8")
             (work / "made.ours").write_text("seed 1.1\nbattles unavailable bad_ptr\n", encoding="utf-8")
             self.assertEqual(workers_judge.judge("made", ns), 1)
@@ -576,7 +565,6 @@ class Surfaces(unittest.TestCase):
 
     def test_k4_bombing_health_allowance_refuses_empty_or_refusal(self):
         rust = ["bombing refused building damage health unreadable"]
-        # Pre-snapshot, unhooked, census, ambiguous, malformed, or empty outputs are refused.
         for bad in (
             [],
             ["bombing refused other"],
@@ -598,7 +586,6 @@ class Surfaces(unittest.TestCase):
                 self.assertIsNone(hooks_judge.allowed_told("bombing", rust, bad, []))
         self.assertEqual(hooks_judge.allowed_told("bombing", rust, ["bombing 1 2 3"], []),
                          "the unused bytes in a building's health can't be read")
-        # Real approved post-health faults (including k4-work/final/judged3.txt 30043/27 & 30055/100) stay accepted.
         for post_fault in (
             "bombing refused building damage identity changed during call",
             "bombing refused building damage post vtable mismatch",
@@ -621,12 +608,10 @@ class Surfaces(unittest.TestCase):
         (ours / "a.txt").write_text(mark.replace("ridden 1", "ridden 2"), encoding="utf-8")
         bad = subprocess.run([sys.executable, "-B", str(TREE / "apps/parity/D1/same.py"), str(rust), str(ours)], capture_output=True, text=True)
         self.assertEqual(bad.returncode, 1)
-        # Moved mark found at BOTH old and new locations must fail.
         (rust / "a.txt").write_text("transform true\nridden none\nridden none\n", encoding="utf-8")
         (ours / "a.txt").write_text("transform true\n" + mark + mark, encoding="utf-8")
         both = subprocess.run([sys.executable, "-B", str(TREE / "apps/parity/D1/same.py"), str(rust), str(ours)], capture_output=True, text=True)
         self.assertEqual(both.returncode, 1)
-        # Moved mark found only at the new location (old location stayed ridden none) passes.
         (ours / "a.txt").write_text("transform true\nridden none\n" + mark, encoding="utf-8")
         good = subprocess.run([sys.executable, "-B", str(TREE / "apps/parity/D1/same.py"), str(rust), str(ours)], capture_output=True, text=True)
         self.assertEqual(good.returncode, 0)
@@ -651,9 +636,7 @@ class Surfaces(unittest.TestCase):
             (out / "ours/answers.jsonl").write_text("\n".join(json.dumps(x) for x in ours_rows), encoding="utf-8")
             return agent_whole.compare(SimpleNamespace(out=out, short=short, width=120))
 
-        # Empty answers must fail.
         self.assertEqual(run_cmp([], []), 1)
-        # Clean control with approved differences passes both with and without --short.
         clean_rust = [
             ["mcp info", 0.1, {"ok": True, "result": {"analytics": {"stale": 10}, "bytes": 100}}],
             ["mcp wait", 0.1, {"ok": True, "result": {"waitedSeconds": 0.1}}],
@@ -666,7 +649,6 @@ class Surfaces(unittest.TestCase):
         ]
         self.assertEqual(run_cmp(clean_rust, clean_ours, short=True), 0)
         self.assertEqual(run_cmp(clean_rust, clean_ours, short=False), 0)
-        # Wrong tool answer, missing field, unapproved warning, empty box, 0 bytes -> exit 1.
         for bad in (
             [*clean_ours[:1], ["mcp wait", 0.1, {"ok": True, "result": {"waitedSeconds": 0.3, "hour": 9}}], clean_ours[2]],
             [["mcp info", 0.1, {"ok": True, "result": {"analytics": {"stale": 0}}}], *clean_ours[1:]],
@@ -677,7 +659,6 @@ class Surfaces(unittest.TestCase):
             [["mcp info", 0.1, {"ok": True, "result": {"analytics": {"stale": 0}, "bytes": 0}}], *clean_ours[1:]],
         ):
             self.assertEqual(run_cmp(clean_rust, bad), 1)
-        # One-sided refusal (envelope ok:False or JSON-RPC error) -> exit 2.
         for refused in (
             [*clean_ours[:1], ["mcp wait", 0.1, {"ok": False, "error": {"code": "map.timeout"}}], clean_ours[2]],
             [*clean_ours[:1], ["mcp wait", 0.1, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "boom"}}], clean_ours[2]],
@@ -685,7 +666,6 @@ class Surfaces(unittest.TestCase):
             self.assertEqual(run_cmp(clean_rust, refused), 2)
 
     def test_paired_datasets_reject_wrong_naval_bound_advisor_name_power_spending_and_division_count(self):
-        # 1. Monthly naval lower bound must call period="running", preserve attribution="sunkBy", and match Rust's running delta.
         running = {
             ("naval.losses", None, 60820082): {"ITA#1": ["ITA#1", "Italy", 278], "DEN#2": ["DEN#2", "Denmark", 16]},
             ("naval.losses", None, 60819935): {"ITA#1": ["ITA#1", "Italy", 277], "DEN#2": ["DEN#2", "Denmark", 15]},
@@ -727,7 +707,6 @@ class Surfaces(unittest.TestCase):
         self.assertEqual(paired_datasets.judge(*paired_datasets.approved(rust_sunk, bad_sunk, helper))["differences"], 1)
         self.assertTrue(any(name == "naval.sunk-classes" and param == {"period": "running", "attribution": "sunkBy"} for name, _, param in seen_params))
 
-        # 2. Political advisor name must come from game name pools; valid missing-name cases stay equal.
         rust_pol = {"ok": True, "result": {"dataset": "politics.idea-names", "columns": [], "reasons": ["This text is blank in the recording"],
                     "readings": [{"hour": {"hour": 60759392}, "rows": [["GER#1/a", {"notRecorded": 0}], ["GER#1/b", {"notRecorded": 0}]]}]}}
         good_pol = {"ok": True, "result": {"dataset": "politics.idea-names", "columns": [], "reasons": ["This text is blank in the recording"],
@@ -737,7 +716,6 @@ class Surfaces(unittest.TestCase):
         self.assertEqual(paired_datasets.judge(*paired_datasets.approved(rust_pol, good_pol, helper))["differences"], 0)
         self.assertEqual(paired_datasets.judge(*paired_datasets.approved(rust_pol, bad_pol, helper))["differences"], 1)
 
-        # 3. Colliding power-spending kinds must match Rust's surviving row, role key/part/name, parent subtotal, and last hour.
         ps_cols = [{"key": k, "kind": "value"} for k in ("owner", "part", "parent", "value", "last")]
         ps_parents = [
             ["GER#1/advisors/advisor:a", "A", "GER#1", "advisor:a", "advisors", 10, 60759380],
@@ -757,14 +735,14 @@ class Surfaces(unittest.TestCase):
 
         self.assertFalse(chart_faults(good_ps))
         for bad_extra in (
-            ["GER#1/advisor:b/foo", "Foo", "GER#1", "foo", "advisor:b", 999999, 60759390],       # wrong amount
+            ["GER#1/advisor:b/foo", "Foo", "GER#1", "foo", "advisor:b", 999999, 60759390],
             ["GER#1/wrong/foo", "Foo", "GER#1", "foo", "advisor:b", 20, 60759390],
-            ["GER#1/advisor:wrong/foo", "Foo", "GER#1", "foo", "advisor:b", 20, 60759390],       # wrong role key
-            ["GER#1/advisor:b/foo", "Wrong Name", "GER#1", "foo", "advisor:b", 20, 60759390],    # wrong name
-            ["GER#1/advisor:b/foo", "Foo", "GER#1", "other", "advisor:b", 20, 60759390],         # wrong part
-            ["GER#1/advisor:b/foo", "Foo", "GER#1", "foo", "advisor:b", 20, 60759391],           # last > parent last
-            ["GER#1/advisor:b/foo", "Foo", "GER#1", "foo", "advisor:b", 20, 60759389],           # sole child last < parent last
-            ["GER#1/advisor:b/foo", "Foo", "GER#1", "foo", "advisor:b", 20, None],               # missing last
+            ["GER#1/advisor:wrong/foo", "Foo", "GER#1", "foo", "advisor:b", 20, 60759390],
+            ["GER#1/advisor:b/foo", "Wrong Name", "GER#1", "foo", "advisor:b", 20, 60759390],
+            ["GER#1/advisor:b/foo", "Foo", "GER#1", "other", "advisor:b", 20, 60759390],
+            ["GER#1/advisor:b/foo", "Foo", "GER#1", "foo", "advisor:b", 20, 60759391],
+            ["GER#1/advisor:b/foo", "Foo", "GER#1", "foo", "advisor:b", 20, 60759389],
+            ["GER#1/advisor:b/foo", "Foo", "GER#1", "foo", "advisor:b", 20, None],
         ):
             with self.subTest(bad_extra=bad_extra):
                 bad_ps = {"ok": True, "result": {"dataset": "politics.power-spending", "columns": ps_cols, "reasons": [],
@@ -772,7 +750,6 @@ class Surfaces(unittest.TestCase):
                 self.assertTrue(chart_faults(bad_ps))
                 self.assertGreater(paired_datasets.judge(*paired_datasets.approved(rust_ps, bad_ps, helper))["differences"], 0)
 
-        # Unmatched second parent subtotal (e.g. parent="minister") is rejected in both charts.py and datasets.py.
         rust_sub = {"ok": True, "result": {"dataset": "politics.power-spending",
                     "columns": [{"key": k, "kind": "value"} for k in ("owner", "part", "parent", "value")], "reasons": [],
                     "readings": [{"hour": {"hour": 101}, "rows": [["PRC#81/advisors", "Advisors", "PRC#81", "advisors", "", 125], ["PRC#81/advisors/mao", "Mao", "PRC#81", "mao", "advisors", 125]]}]}}
@@ -785,7 +762,6 @@ class Surfaces(unittest.TestCase):
                    "rows": [[r[0], {"name": r[1], **dict(zip(names_sub, r[2:]))}] for r in bad_sub["result"]["readings"][0]["rows"]]}
         self.assertTrue(charts.differences(101, json.dumps(own_sub), json.dumps(rust_sub["result"]), set(), {}, {}).wrong)
 
-        # 4. seen_more_before uses Rust's own pre/post-load max, never Blood's inflated count.
         load = paired_datasets.LOADS[0]
         def battle_row(pos, born, key, result, d8, d9, amended=None):
             return {"id": pos, "position": pos, "born": born, "amended": amended,
@@ -804,7 +780,6 @@ class Surfaces(unittest.TestCase):
         self.assertEqual(paired_datasets.judge(*paired_datasets.approved(rust_bl, good_bl, helper))["differences"], 0)
         self.assertEqual(paired_datasets.judge(*paired_datasets.approved(rust_bl, bad_bl, helper))["differences"], 1)
 
-        # 5. Table/series questions include a neighboring-hour query.
         qs = list(paired_datasets.questions("fixture8", {"name": "world.factories", "kind": "table", "parameters": []}))
         self.assertTrue(any(q["to"] - q["from"] == 1 and q["every"] == 1 for q in qs))
 
@@ -819,7 +794,6 @@ class Surfaces(unittest.TestCase):
                 ]}],
             },
         })
-        # Two independent differences in the same column (`cells[1]`): GER#1 is known, ENG#2 is a planted wrong value.
         ours_two = json.dumps({
             "ok": True,
             "result": {
@@ -832,7 +806,6 @@ class Surfaces(unittest.TestCase):
         })
         found = {}
         data_read_compare.differences(data_read_compare.reply(ours_two), data_read_compare.reply(rust), "$", found)
-        # Both independent differences must be preserved rather than collapsed into the first one.
         self.assertEqual(len(found), 2)
         known_one = [{
             "dataset": "politics.idea-names",
@@ -843,7 +816,6 @@ class Surfaces(unittest.TestCase):
         }]
         unmatched_two = data_read_compare.unmatched_differences("politics.idea-names", found, known_one)
         self.assertEqual(len(unmatched_two), 1)
-        # Adding an exact entry for the second difference (exact field, reason, value, and count) passes both.
         known_both = [*known_one, {
             "dataset": "politics.idea-names",
             "place": "$.result.readings[].rows.cells[1]",
@@ -852,12 +824,10 @@ class Surfaces(unittest.TestCase):
             "count": 1,
         }]
         self.assertEqual(data_read_compare.unmatched_differences("politics.idea-names", found, known_both), [])
-        # Wrong count or overly broad entry (missing rust/ours/count) must fail.
         wrong_count = [{**known_one[0], "count": 2}, known_both[1]]
         self.assertTrue(data_read_compare.unmatched_differences("politics.idea-names", found, wrong_count))
         broad = [{"dataset": "politics.idea-names", "place": "$.result.readings[].rows.cells[1]"}]
         self.assertTrue(data_read_compare.unmatched_differences("politics.idea-names", found, broad))
-        # Two unequal values sharing a 160-character prefix must NOT collapse into one group.
         long_prefix = "x" * 160
         long_found = {}
         data_read_compare.note(long_found, "$.field", long_prefix + "A", long_prefix + "X")
@@ -886,23 +856,18 @@ class Surfaces(unittest.TestCase):
                  contextlib.redirect_stdout(io.StringIO()):
                 return data_read_compare.main()
 
-        # Timed-out / silent reference (-1, b"") or empty reference (0, b"") MUST fail even with --no-cost.
         self.assertEqual(run_main((-1, b""), (0, ok_reply)), 1)
         self.assertEqual(run_main((-1, b""), (0, ok_reply), extra=("--no-cost",)), 1)
         self.assertEqual(run_main((0, b""), (0, ok_reply)), 1)
-        # Single slow dataset fails without --no-cost and passes with --no-cost.
         self.assertEqual(run_main((0, ok_reply), (0, ok_reply), rust_ms=100.0, ours_ms=500.0), 1)
         self.assertEqual(run_main((0, ok_reply), (0, ok_reply), rust_ms=100.0, ours_ms=500.0, extra=("--no-cost",)), 0)
-        # Clean matching run passes.
         self.assertEqual(run_main((0, ok_reply), (0, ok_reply)), 0)
 
     def test_e556_datasets_adjacent_hours_first_changed_hour_and_witnesses(self):
-        # 1. Neighboring-hour queries cover non-default parameter choices too.
         desc = {"name": "production.conversions", "kind": "table", "parameters": [{"name": "period", "default": "month", "choices": ["month", "running"]}]}
         qs = list(paired_datasets.questions("long8", desc))
         near_periods = {q["param"]["period"] for q in qs if q["to"] - q["from"] == 1 and q["every"] == 1}
         self.assertEqual(near_periods, {"month", "running"})
-        # 2. judge() preserves the exact hour that first changes across consecutive readings.
         ref = {"ok": True, "result": {"readings": [
             {"hour": {"hour": 100}, "rows": [["GER#1", "Germany", 10]]},
             {"hour": {"hour": 101}, "rows": [["GER#1", "Germany", 12]]},
@@ -917,7 +882,6 @@ class Surfaces(unittest.TestCase):
         self.assertEqual(verdict["differences"], 1)
         self.assertEqual(verdict["first_changed_hour"], 101)
         self.assertIsNone(paired_datasets.judge(ref, ref)["first_changed_hour"])
-        # 3. Single-witness targets (participants, market-requests, sinkings-log, conversions) get wider/extra witness queries.
         sink_qs = list(paired_datasets.questions("long8", {"name": "naval.sinkings-log", "kind": "log", "parameters": []}))
         self.assertTrue(any(q["from"] == 60820082 and q["to"] == 60822765 for q in sink_qs))
 
@@ -948,7 +912,6 @@ class Surfaces(unittest.TestCase):
         game_dir = self.folder / "game"
         game_dir.mkdir()
         rec_path = f"{self.folder.as_posix()}/reference/inputs/long8.battleplan"
-        # One finished sibling (uk8-2) + one partial shard (long8-1) with proof, 1 data_read, and a truncated final line.
         first_q = {"dataset": "world.score", "recording": rec_path, "branch": 1, "from": 60820080, "to": 60820080, "every": 1, "limit": 0}
         def fake_run(cmd, env=None):
             if any("long8-1" in str(a) for a in cmd):
@@ -977,9 +940,7 @@ class Surfaces(unittest.TestCase):
             rc = paired_datasets.on_boat(args)
         out = buf.getvalue()
         self.assertEqual(rc, 1)
-        # Completed sibling uk8-2 must NOT be marked interrupted even though its sandbox batch exited 1.
         self.assertNotIn("  uk8-2 ", out)
-        # Interrupted partial shard long8-1 must be named with a fresh output != --resume file.
         line = next(l for l in out.splitlines() if l.strip().startswith("long8-1 "))
         self.assertIn("--part 1 --parts 3", line)
         self.assertIn("--resume", line)
@@ -989,7 +950,6 @@ class Surfaces(unittest.TestCase):
         out_file = Path(printed_cmd[9])
         self.assertEqual(resume_file, work / "long8-1.jsonl")
         self.assertNotEqual(out_file, resume_file)
-        # Actually execute the printed command via compare() against the partial file with a truncated trailing line.
         run_args = SimpleNamespace(
             rust=Path(printed_cmd[3]), blood=Path(printed_cmd[4]), game=printed_cmd[5],
             profile=Path(printed_cmd[6]), case=printed_cmd[7], work=Path(printed_cmd[8]),
@@ -1021,13 +981,10 @@ class Surfaces(unittest.TestCase):
              ]), \
              contextlib.redirect_stdout(io.StringIO()):
             paired_datasets.compare(run_args)
-        # First query was skipped via --resume; second query ran; fresh output ends with complete=True.
         self.assertEqual([q["from"] for q in seen_reads], [60820081, 60820081])
         complete, rows = paired_datasets._shard_status(out_file)
         self.assertTrue(complete)
         self.assertGreaterEqual(rows, 5)
-        # End-to-end summary() over a folder containing BOTH the truncated partial shard and its resumed output succeeds,
-        # carrying forward the earlier answer from the truncated file and skipping the superseded truncated file.
         summary_dir = self.folder / "summary-e557"
         summary_dir.mkdir()
         (summary_dir / "long8-1.jsonl").write_text((work / "long8-1.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
@@ -1039,12 +996,10 @@ class Surfaces(unittest.TestCase):
                  {"dataset": "world.score", "branch": 1, "from": 60820081, "to": 60820081, "every": 1, "limit": 0},
              ] if d["name"] == "world.score" else []), \
              contextlib.redirect_stdout(io.StringIO()):
-            # Also add descriptor for a.skip so summary sees the full 2-dataset catalogue.
             raw_lines = (summary_dir / out_file.name).read_text(encoding="utf-8").splitlines()
             desc_skip = json.dumps({"case": "long8", "tool": "data_describe", "query": {"dataset": "a.skip"}, "differences": 0, "rows": [0, 0], "descriptor": {"name": "a.skip", "kind": "table", "parameters": []}})
             (summary_dir / out_file.name).write_text("\n".join([*raw_lines[:-1], desc_skip, raw_lines[-1]]) + "\n", encoding="utf-8")
             self.assertEqual(paired_datasets.summary([summary_dir]), 0)
-        # Cut right between the last answer and complete=True: resuming with 0 remaining queries must succeed cleanly.
         cut_file = work / "long8-cut.jsonl"
         cut_lines = [l for l in out_file.read_text(encoding="utf-8").splitlines() if '"complete": true' not in l]
         cut_file.write_text("\n".join(cut_lines) + "\n", encoding="utf-8")
@@ -1062,17 +1017,14 @@ class Surfaces(unittest.TestCase):
             paired_datasets.compare(cut_args)
         self.assertEqual(seen_reads, [])
         self.assertTrue(paired_datasets._shard_status(cut_out)[0])
-        # A second interruption must not make the original truncated file active again.
         end = json.loads(cut_out.read_text(encoding="utf-8").splitlines()[-1])
         self.assertCountEqual(end["resumed_from"], [cut_file.name, resume_file.name])
 
     def test_e413_reference_selection_refuses_missing_root_and_records_collection_in_receipt(self):
-        # 1. Missing configured reference root must be refused instead of silently accepted.
         missing = self.folder / "no-such-reference"
         with mock.patch.dict(runner.os.environ, {"BATTLEPLAN_BLOOD_REFERENCE": str(missing)}):
             with self.assertRaisesRegex(runner.inputs.Refused, "missing"):
                 runner.inputs.home_source()
-        # 2. Existing env root reports env source; saved root reports saved source when env is unset.
         ref_dir = self.folder / "ref-e413"
         ref_dir.mkdir()
         with mock.patch.dict(runner.os.environ, {"BATTLEPLAN_BLOOD_REFERENCE": str(ref_dir)}):
@@ -1083,7 +1035,6 @@ class Surfaces(unittest.TestCase):
              mock.patch.object(runner.inputs.blood, "saved", return_value={"reference": str(ref_dir)}):
             path, source = runner.inputs.home_source()
             self.assertEqual((path, source), (ref_dir, "saved"))
-        # 3. Every judge receipt records the actual reference root, source and pictures collection.
         script = self.folder / "e413-table.json"
         script.write_text('{"steps": []}', encoding="utf-8")
         out_dir = self.folder / "e413-out"
@@ -1097,7 +1048,6 @@ class Surfaces(unittest.TestCase):
         self.assertEqual(row["collection"]["pictures"], runner.inputs.named()["pictures"]["kept"])
 
     def test_e253_advisor_name_patterns(self):
-        # E253: Simplified Chinese middle dot and localized order from POLITICS_ADVISOR_NAME_PATTERN.
         zh_dir = self.folder / "zh_game"
         (zh_dir / "common/names").mkdir(parents=True)
         (zh_dir / "localisation/simp_chinese").mkdir(parents=True)
@@ -1115,7 +1065,6 @@ class Surfaces(unittest.TestCase):
         self.assertFalse(zh_check("GER", "Hans Muller"))
         self.assertFalse(zh_check("GER", "Muller·Hans"))
 
-        # The same installation normally has more than one language.
         (zh_dir / "localisation/english").mkdir()
         (zh_dir / "localisation/english/politics_l_english.yml").write_text(
             '\ufeffl_english:\n POLITICS_ADVISOR_NAME_PATTERN: "$NAME$ $SURNAME$"\n', encoding="utf-8",
@@ -1147,7 +1096,6 @@ class Surfaces(unittest.TestCase):
         self.assertTrue(rev_check("GER", "Muller Hans"))
         self.assertFalse(rev_check("GER", "Hans Muller"))
 
-        # Mod override replaces the same language's pattern instead of keeping the stale vanilla one.
         mod_dir = self.folder / "mod_game"
         (mod_dir / "localisation/simp_chinese").mkdir(parents=True)
         (mod_dir / "localisation/simp_chinese/politics_l_simp_chinese.yml").write_text(
@@ -1158,7 +1106,6 @@ class Surfaces(unittest.TestCase):
         self.assertTrue(mod_check("GER", "Muller·Hans"))
         self.assertFalse(mod_check("GER", "Hans·Muller"))
 
-        # End-to-end through paired_datasets.approved on politics.idea-names.
         def helper(name, hour, **param):
             return {}
         helper.valid_name = zh_check
@@ -1172,8 +1119,6 @@ class Surfaces(unittest.TestCase):
         self.assertEqual(paired_datasets.judge(*paired_datasets.approved(rust_pol, bad_zh, helper))["differences"], 1)
 
     def test_e254_advisor_name_pools(self):
-        # E254: non-empty male.surnames (POL, SIL, KSH, GAL, GEN) keep general/female surnames out,
-        # and empty-male fallback mirrors names.blood copy_if_empty + has_names.
         pool_dir = self.folder / "pool_game"
         (pool_dir / "common/names").mkdir(parents=True)
         blocks = ['default = { male = { names = { "John" } surnames = { "Smith" } } }']
@@ -1195,13 +1140,10 @@ class Surfaces(unittest.TestCase):
             self.assertFalse(pool_check(tag, f"{tag}Male {tag}FemSur"))
             self.assertFalse(pool_check(tag, f"{tag}Fem {tag}MaleSur"))
             self.assertFalse(pool_check(tag, f"{tag}Male Smith"))
-        # Missing surnames in both male and female -> falls back to default.male, not cross-joined with tag's firsts.
         self.assertTrue(pool_check("NOSUR", "John Smith"))
         self.assertFalse(pool_check("NOSUR", "OnlyFirst Smith"))
-        # Female-only tag satisfies has_names() so does not fall back to default.male, and male is empty.
         self.assertFalse(pool_check("FEMONLY", "John Smith"))
         self.assertFalse(pool_check("FEMONLY", "Anna Kowalska"))
-        # Mod overriding a tag replaces it rather than merging stale surnames from vanilla.
         mod_dir = self.folder / "pool_mod"
         (mod_dir / "common/names").mkdir(parents=True)
         (mod_dir / "common/names/01_mod.txt").write_text(
@@ -1230,7 +1172,6 @@ class Surfaces(unittest.TestCase):
         with mock.patch.object(opening, "run", side_effect=fake_run), contextlib.redirect_stdout(buf):
             rc = opening.main("ours.exe", "rust.exe", "game", str(homes), "1", str(user_a), str(user_b))
         self.assertEqual(rc, 0)
-        # Same-basename user folders ("user" under stack-a and stack-b) must get distinct cache dirs.
         ours_homes = [h for h in seen_homes if "ours" in h.name]
         self.assertEqual(len(ours_homes), 2)
         self.assertNotEqual(ours_homes[0], ours_homes[1])

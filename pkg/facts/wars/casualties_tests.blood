@@ -66,12 +66,14 @@ test "a war goes on over a load, and one that ended before it stays counted" {
 test "a load counts only the part of the opening unknown casualties that was not already in this war" {
     let before = casualties_in([Front { hour: 100 }], 130)
     let next = casualties_in([Front { hour: 145 }], 150)
-    let lives = facts.kit.made_table(LIFETIME_FIELDS, .Complete, [(war_key(), [.Number(10), .Number(20), .Number(7), .Number(3)])])
-    let totals = facts.kit.made_table(TOTAL_FIELDS, .Complete, [
-        (facts.kit.key(0, 5u64 << 32 | 1), [.Number(20), .Number(10), .Number(12), .Number(0)])
-        (facts.kit.key(0, 6u64 << 32 | 2), [.Number(10), .Number(20), .Number(3), .Number(0)])
+    let reads = casualties_handed_on_reads()
+    let fields: Vec<facts.kit.Field> = [field for field in reads if field.table == facts.kit.CASUALTY_LIFETIMES.id]
+    let lives = facts.kit.made_table(fields, .Complete, [(war_key(), [.Number(10), .Number(20), .Number(7), .Number(3)])])
+    let totals = facts.kit.made_table([UNKNOWN_TAKEN], .Complete, [
+        (facts.kit.key(0, 5u64 << 32 | 1), [.Number(12)])
+        (facts.kit.key(0, 6u64 << 32 | 2), [.Number(3)])
     ])
-    let tables = facts.kit.standing(130, casualties_reads(), [lives, totals])
+    let tables = facts.kit.standing(130, reads, [lives, totals])
     let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 130 }, counted_from: 145, whole: true, joined: false, seam: .Some(facts.kit.Seam { last: 130, first: 145, handed: 130 }) }
     let first = CasualtyEntry.first(100, .Some(before))
     let entry = first.handed_on(tables, over, before, .Some(next))

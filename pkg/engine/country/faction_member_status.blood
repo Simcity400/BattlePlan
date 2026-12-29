@@ -110,7 +110,7 @@ pub const FactionUpgradeDefinition.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2797c10
 pub const FactionUpgradeDefinition.TOKEN: engine.memory.Field<FactionUpgradeDefinition, u32> = engine.memory.Field { offset: 0x08 }
 pub const FactionUpgradeDefinition.MANPOWER_SHARE: engine.memory.Field<FactionUpgradeDefinition, i64> = engine.memory.Field { offset: 0x68 }
 
-/// 140d5fcf0 checks actual faction membership before looking up the controller's
+/// The game checks actual faction membership before looking up the controller's
 /// chosen manpower upgrade in the account at its canonical country index.
 pub fn FactionMemberStatus.manpower_share(game: u64, country: engine.memory.Country) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if faction_of(country.pointer)? == 0 { return 0 }

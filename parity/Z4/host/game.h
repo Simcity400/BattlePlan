@@ -67,7 +67,6 @@ __declspec(dllexport) extern char game_missing[32];
 }
 
 void lay_world();
-/* The lists of DLC and mods that the game was started with: one DLC and one mod, mounted over the game. Without `is_there` the game has none that anybody can read. */
 void lay_content(bool is_there);
 void lay_clock();
 void lay_first(uint32_t place, int64_t value);

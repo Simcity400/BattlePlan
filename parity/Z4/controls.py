@@ -1,7 +1,6 @@
 """The controls: each breaks one mechanism of the core on purpose, and names the check that must then fail. `run.py controls`
 builds and runs them."""
 
-# These break the finished writer, so they are built with it (written.py).
 OF_THE_WRITER = {"questions-trap-unheard", "only-the-first-tells", "throws-the-first-hour-away", "one-refusal-ends-the-run", "tells-it-again-as-loaded"}
 CONTROLS = {
     "no-gate": ("parked", "the game's thread and another one wait at the gate", "writers don't wait at the gate", [

@@ -1,11 +1,5 @@
 folders = ["pkg/app/data", "pkg/facts/all", "apps/parity/datasets"]
 
-# datasets.py asks both programs, through `mcp --groups data`, for all 183 datasets with all of their options and the names of the recorded game and mods: tables at both ends of a
-# stretch, logs and histories over it, the words of the feed, choices and decisions with and without what the game hides. Its `boat` form does all four recordings in one call;
-# `run .. --only NAME.. --keep FOLDER` asks a few datasets and keeps both replies. The program is apps/parity/datasets (`build parity_datasets.main`), the app's own commands
-# without its window, or the app itself. Each run changes one country's name and has to see it.
-#
-# The app's faults that charts.toml and F2.toml name are taken out of its replies by exact rules (`approved`), and then every field, order, reason and hour has to be equal.
 
 [[allowed]]
 where = "land.losses-month-totals and land.equipment-losses-months on long8 branch 7, including s1/m23271/"

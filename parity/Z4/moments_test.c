@@ -1,6 +1,3 @@
-// Run on Linux, from blood/parity/Z4:
-// clang -std=c17 -O1 -ffunction-sections -Wl,--gc-sections -pthread moments_test.c -o moments
-// The real count of the game's waits, told waits of known length by four threads while a reader names the hours.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -16,7 +13,6 @@ static int bad;
 static void is(const char *what, u64 found, u64 wanted) { if (found != wanted) { printf("NOT %s: %llu and not %llu\n", what, (unsigned long long)found, (unsigned long long)wanted); bad = 1; } }
 
 static u32 of_day;
-// In each hour of the day as many waits as its number and one more, each that many ticks long.
 static void *waits_of_a_thread(void *unused) {
     (void)unused;
     for (u32 i = 0; i <= of_day; i++) core_moment_waited(1000, 1000 + TICK * (of_day + 1));
@@ -24,8 +20,8 @@ static void *waits_of_a_thread(void *unused) {
 }
 int main(void) {
     Moments m;
-    core_moment_waited(1000, 1500); // nobody has read an hour yet
-    for (i64 hour = 60791040; hour < 60791040 + DAYS * 24; hour++) { // the first is a midnight
+    core_moment_waited(1000, 1500);
+    for (i64 hour = 60791040; hour < 60791040 + DAYS * 24; hour++) {
         pthread_t all[THREADS];
         of_day = (u32)(hour % 24);
         core_moment_shut();
@@ -34,7 +30,7 @@ int main(void) {
         for (u32 i = 0; i < THREADS; i++) pthread_create(&all[i], NULL, waits_of_a_thread, NULL);
         for (u32 i = 0; i < THREADS; i++) pthread_join(all[i], NULL);
     }
-    core_moment_of(NO_HOUR, 1); // the first world of a game that is loading
+    core_moment_of(NO_HOUR, 1);
     core_moment_waited(1000, 1700);
     core_moments_report(&m);
     u64 count = 0, ticks = 0, by_length = 0, by_cause = 0;

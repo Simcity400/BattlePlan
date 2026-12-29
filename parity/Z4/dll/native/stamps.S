@@ -2,8 +2,6 @@
 .intel_syntax noprefix
 .text
 
-# The shortest way there can be through a hook, for turns.py: no frame, no lock, no fence, no line that threads share but one that nobody writes to while an hour is played. `core_stamp` says which:
-# 0 today's way, 1 straight on to the game's function, else the place of this thread's cursor in its own block.
 .macro STAMP name, number, ends
     .p2align 6
     .globl core_stamp_\name

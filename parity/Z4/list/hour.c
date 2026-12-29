@@ -1,4 +1,3 @@
-// hour.c, a part of list.c: the pictures of a recorded hour as the pass was lent them, at the same places within their regions of 2 MB; what differed in that hour is made to differ here.
 static Picture pics[128];
 static u8 *was_seen[128], *how[128];
 static u32 pic_count, all_blocks[1 << 12], block_count;
@@ -21,7 +20,7 @@ static int loads(const char *path) {
         one->looks = malloc(counts[0] + 1); fread(one->looks, 1, counts[0], f);
         how[p] = malloc(counts[0] + 1); fread(how[p], 1, counts[0], f);
         one->first = malloc(4 * counts[1] + 4); one->count = malloc(4 * counts[1] + 4); one->from = malloc(4 * counts[1] + 4); one->length = malloc(4 * counts[1] + 4);
-        for (u32 i = 0; i < counts[1]; i++) { // what wasn't asked for in this hour is left out
+        for (u32 i = 0; i < counts[1]; i++) {
             if (!was_seen[p][i]) continue;
             u32 bytes = 0, k = one->piece_count++;
             one->first[k] = of[i][0]; one->count[k] = of[i][1]; one->from[k] = one->byte_count;
@@ -89,7 +88,6 @@ static int hour_of(char **argv, int argc) {
     if (helpers) list_calls(call_all);
     list_begins(l); list_compares(l); list_joins(l);
     u64 facts[LIST_FACTS];
-    // The upkeep of an hour in which so many pieces are read anew, each with a place that it didn't have.
     enum { ANEW = 380, HOURS = 60 };
     static double told[HOURS], joined[HOURS];
     u64 entries = 0, chunks = 0;
@@ -104,7 +102,7 @@ static int hour_of(char **argv, int argc) {
             for (u32 q = 0; q < p; q++) first_block += (pics[q].piece_count + OF_A_BLOCK - 1) / OF_A_BLOCK;
             const Picture *one = &pics[p];
             u32 count = one->count[i], number = all_blocks[first_block + i / OF_A_BLOCK] * OF_A_BLOCK + i % OF_A_BLOCK;
-            static u32 last_hour[1 << 17]; // each piece once in an hour, and not the few that are as large as a picture
+            static u32 last_hour[1 << 17];
             if (!count || count > 400 || last_hour[number] == hour + 1) continue;
             last_hour[number] = hour + 1;
             ListSpan *spans = one->spans + one->first[i], *was = malloc(count * sizeof *was);

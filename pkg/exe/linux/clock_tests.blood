@@ -16,7 +16,7 @@ priv fn made_function(steps: [Vec<u8>]) -> exe.program.Program fails { exe.Inval
     file.program
 }
 priv fn done_by(steps: [Vec<u8>]) -> Deeds fails { exe.Invalid } { deeds_of(made_function(steps)?, AT, known(.State, 0), .Some(ROOT)) }
-/// An hourly update: `push rbp`, `mov rbp, rsp`, `push rbx`, `sub rsp, 0x18`, and the state goes to `[rbp-0x18]`; busy; the hour; not busy.
+/// An hourly update: save frame pointer and `rbx`, allocate 24 bytes of stack space for the state pointer; mark busy; increment the hour; clear busy.
 priv fn an_update() -> Vec<Vec<u8>> {
     [
         [0x55], [0x48, 0x89, 0xe5], [0x53], [0x48, 0x83, 0xec, 0x18]
@@ -84,8 +84,8 @@ test "a way that ends with the mark still set, counts twice or can't be followed
     let again: Vec<u8> = [0x89, 0x87, 0x60, 4, 0, 0]   // the hour is written once more
     let counted_again: Vec<u8> = [0x8b, 0x87, 0x60, 4, 0, 0, 0x83, 0xc0, 1, 0x89, 0x87, 0x60, 4, 0, 0]
     let back: Vec<u8> = [0x74, 0xef]   // `je` back to where the hour is read
-    let wide_over_hour: Vec<u8> = [0x48, 0x89, 0x8f, 0x5c, 4, 0, 0]   // `mov [rdi+0x45c], rcx`
-    let wide_over_busy: Vec<u8> = [0x48, 0x89, 0x8f, 0xb4, 4, 0, 0]   // `mov [rdi+0x4b4], rcx`
+    let wide_over_hour: Vec<u8> = [0x48, 0x89, 0x8f, 0x5c, 4, 0, 0]   // wide store overlapping the hour field
+    let wide_over_busy: Vec<u8> = [0x48, 0x89, 0x8f, 0xb4, 4, 0, 0]   // wide store overlapping the busy field
     let by_table: Vec<u8> = [0xff, 0xe0]   // `jmp rax`
     for (at, step) in [(10u64, past_the_end), (9, again), (9, counted_again), (9, back), (9, wide_over_hour), (11, wide_over_busy.clone()), (2, by_table)] {
         let steps = an_update()
@@ -98,7 +98,7 @@ test "a way that ends with the mark still set, counts twice or can't be followed
         steps.insert(at, step.clone())?
         assert counts_hour(done_by(steps)?)
     }
-    // The mark is taken away by a store that is wider, all of it zeros, in front of the exact one: `xorps xmm0, xmm0`, `movups [rdi+0x4b0], xmm0`.
+    // The mark is taken away by a wider zeroing store (`xorps`/`movups`) in front of the exact one.
     let steps = an_update()
     steps.insert(9, [0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x87, 0xb0, 4, 0, 0])?
     assert counts_hour(done_by(steps)?)
@@ -177,14 +177,14 @@ test "the state's constructor is the one function that makes a clock and loads t
         steps.insert(at, [0xb9, 5, 0, 0, 0])?
         assert constructor_place(constructor_file(steps, TABLES, false)?) is .Ok(_)
     }
-    // Cleared by a wider store: `xorps xmm0, xmm0`, `movups [rdi+0x720], xmm0`.
+    // Cleared by a wider zeroing store (`xorps`/`movups`).
     let steps = a_construction()
     steps[4] = [0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x87, 0x20, 7, 0, 0]
     let _ = steps.remove(5)?
     assert constructor_place(constructor_file(steps, TABLES, false)?) is .Ok(_)
 }
 test "a member proves itself although another one is gone" {
-    // `xorps xmm0, xmm0`; `movups [rdi+at], xmm0`, `mov [rdi+at+16], rax` for two lists; the seed.
+    // Zeroing vector stores for the two lists, then the seed.
     let zeros: Vec<u8> = [0x0f, 0x57, 0xc0]
     let states: Vec<u8> = [0x0f, 0x11, 0x87, 0xc8, 2, 0, 0, 0x48, 0x89, 0x87, 0xd8, 2, 0, 0]
     let countries: Vec<u8> = [0x0f, 0x11, 0x87, 0x10, 3, 0, 0, 0x48, 0x89, 0x87, 0x20, 3, 0, 0]
@@ -208,7 +208,7 @@ test "a member proves itself although another one is gone" {
 test "a session's beginning is noted in the row that also gets the time played" {
     for (member, noted, twice) in [(0x88u8, SIGNAL, false), (0x80, SIGNAL, false), (0x88, SIGNAL + 8, false), (0x88, SIGNAL, true)] {
         let code = exe.synthetic_program.Code.new(AT)
-        // `lea rdi, [signal]`, `call`, `mov rax, [root]`, `mov rcx, [rax+0x488]`, `mov [signal+16], rcx`
+        // Pass signal address to call, load root and member field, and write to the signal's third qword.
         let rows: Vec<u32> = [noted]
         if twice { rows.push(noted + 0x20) }
         for row in rows {

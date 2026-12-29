@@ -22,7 +22,6 @@ for line in open(told, encoding="utf-8"):
         case = known.get(words[1])
     if case is None or words[0] != "region" or not words[1].startswith("designerregimentswindow:"):
         continue
-    # The state that a click leads to is a word of its own; a unit that is taken closes the choice.
     for state in words:
         plain = unquote(state)
         if not plain.startswith('{"e":') or '"o":' in plain or (case[2], case[3], state) in seen:
@@ -30,12 +29,10 @@ for line in open(told, encoding="utf-8"):
         seen.add((case[2], case[3], state))
         add(case, state)
         (kind, _, _), unit = json.loads(plain)["e"][-1]
-        # Units that a country has changed for itself are nobody else's.
         if kind == 0 and unit and unit[1] == 0:
             battalions.setdefault(case[2], set()).add(unit[0])
 for case in {(own[2], own[3]): own for own in known.values() if own[5] == "~"}.values():
     for token in sorted(battalions.get(case[2], ())):
-        # The lists spell a byte with small letters.
         add(case, quote(json.dumps({"e": [[[0, 4, 0], [token, 0]]]}, separators=(",", ":")), safe=",").lower())
 open(out, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
 print(len(lines), "cases")

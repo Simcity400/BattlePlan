@@ -1,7 +1,5 @@
 folders = ["pkg/app/agent", "pkg/map/layers/run", "pkg/facts", "pkg/content/layers"]
 
-# What the whole sweep of versions 27 and 29 found and nobody had (28 December). Two versions side by side: points-14-pair.py APP [OLD_CLI].
-# The answers on old recordings by cause: notes/units/points-14.md; the rest of their entries stands in datasets.toml and charts.toml.
 
 [[allowed]]
 where = "app map --report, modes: the map mode Operatives in a recording whose game had no La Resistance (e2e map-modes/made-up-world)"

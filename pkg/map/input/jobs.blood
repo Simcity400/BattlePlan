@@ -396,12 +396,12 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             // Of the windows only that of an air region tells losses that a pass has cleared away.
             let rosters = if ask.selection is .AirRegion(_) | .Raid(_) | .RaidReport(_) { seen.rosters(files) } else { map.cards.AirRosters.nothing() }
             bench.layouts.fit(given.world.basis().interface, seen.extent)
-            let made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), files), ask)
+            let made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), files), files.scripts, ask)
             let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
             if files.takes_both && move made.lacked() is .Some(more) {
                 bench.bring_pictures(given, files, move more, mut brought)
                 // Once more with them, before anybody has seen it: a round between the two costs a picture.
-                if brought.len_linear() != 0 { made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), MapFiles { coming: .Some(brought[0]), ..files }), ask) }
+                if brought.len_linear() != 0 { made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), MapFiles { coming: .Some(brought[0]), ..files }), files.scripts, ask) }
             }
             made.seek = seek
             MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
@@ -564,7 +564,7 @@ fn window_given(seen: JobSeen, rosters: map.cards.AirRosters, given: map.view.Ma
     map.windows.land_combat.host.WindowGiven {
         on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, engagements: seen.engagements
         // Who looks and what he sees was copied for this hour, and nobody knows how long it stays.
-        settled: record.hour.Held.at(seen.moment.at.hour), rosters, rules: files.rules, scripts: files.scripts, events: files.events, program: files.program, pictures: seen.pictures, coming: files.coming
+        settled: record.hour.Held.at(seen.moment.at.hour), rosters, rules: files.rules, events: files.events, program: files.program, pictures: seen.pictures, coming: files.coming
     }
 }
 fn card_made(ask: CardAsk, seen: JobSeen, mut cards: map.cards.CardRoom, mut windows: map.windows.land_combat.host.WindowRoom, rosters: map.cards.AirRosters, given: map.view.MapGiven, files: MapFiles) -> CardMade needs { MapWorking } {
@@ -573,15 +573,15 @@ fn card_made(ask: CardAsk, seen: JobSeen, mut cards: map.cards.CardRoom, mut win
         .Of(own) => of_card(cards.make(ours, own))
         .Division { ask: own, division } => {
             let made = of_card(cards.make(ours, own))
-            let below = windows.division_card(window_given(seen, rosters, given, files), division)
+            let below = windows.division_card(window_given(seen, rosters, given, files), files.scripts, division)
             made.tip.line(true, 2, "division panel", .Ok(below.tip.body.clone()))
             below.tip.refused.for_each { reason, count => made.tip.refused.insert("$reason", (made.tip.refused.get_cloned(reason) ?? 0) + count) }
             made.held = made.held.and(below.held)
             made
         }
         .Terrain { province, is_sea, routes } => of_card(cards.terrain(ours, is_sea, routes, map.windows.regions.TERRAIN_READS, { rows => map.windows.regions.terrain_card(rows, seen.vision, province) }))
-        .LandBattle(battle) => of_battle(windows.land_card(window_given(seen, rosters, given, files), battle, seen.style.nato))
-        .SeaBattle(battle) => of_battle(windows.card(window_given(seen, rosters, given, files), map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) }))
+        .LandBattle(battle) => of_battle(windows.land_card(window_given(seen, rosters, given, files), files.scripts, battle, seen.style.nato))
+        .SeaBattle(battle) => of_battle(windows.card(window_given(seen, rosters, given, files), files.scripts, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) }))
         .AirMission(own) => of_card(cards.naval(ours, map.cards.CardTopic { kind: "air mission", numbers: own.wings.clone() }, map.counters.naval.air_mission_card_reads(), { naval => map.counters.naval.air_work_mission_card(naval, own) }))
         .SeaMission { area, mission, part, entry } => {
             let hit = map.counters.naval.MissionHit { area, mission, part, rect: [0.0f32; 4], layer: 0 }

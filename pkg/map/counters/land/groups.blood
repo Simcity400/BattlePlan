@@ -107,7 +107,7 @@ fn size_of(sizes: [AreaSize], number: u32) -> Option<AreaSize> {
 struct Stand {
     /// Whether the last of its units is a ship. Ships and others never share a column by their places.
     is_sea: bool
-    /// Guns stand beside the divisions at the region's centre (CUnitsStackMapIcon, 14199fef0).
+    /// Guns stand beside the divisions at the region's centre.
     gun_offset: Option<[f32; 2]> = .None
     /// The slot of the country that leads its first unit.
     owner: u32

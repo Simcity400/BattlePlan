@@ -78,11 +78,9 @@ def trimmed(values):
 
 def judge(numbers):
     hours, lines = hours_of(numbers)
-    # A block holds each kind once, and `nothing` as often as it was asked for.
     kinds = sorted({one["kind"] for one in hours})
     often = max(1, round(sum(one["kind"] == 1 for one in hours) * max(len(kinds) - 1, 1) / max(sum(one["kind"] != 1 for one in hours), 1)))
     played = sorted([1] * often + [one for one in kinds if one != 1])
-    # An hour that ended on another thread is missing: the next whole block may begin at any hour.
     whole, at = [], 0
     while at + len(played) <= len(hours):
         is_whole = sorted(one["kind"] for one in hours[at:at + len(played)]) == played
@@ -124,7 +122,6 @@ def check():
     """A made-up game whose turns cost what we say, with hours that grow, a night that is longer and a computer that takes the processor away."""
     normal, idle, one = NUMBERS["normal"], NUMBERS["idle"], NUMBERS["one"]
     chance, costs, numbers, second = random.Random(7), {1: 0, 2: 300, 3: 1000, 4: -500, normal: 1200, idle: 300, one: 0}, [], 10_000_000
-    # Three milliseconds of the idle one's ten are left undone; `one` finds no processor.
     sides = {normal: ((10_000_000 * 3 >> 10) << 10 | 1000) << 24 | 12_000 << 2, idle: ((7_000_000 * 3 >> 10) << 10 | 700) << 24, one: 1}
     for block in range(750):
         kinds = [1, 1, 2, 3, 4, normal, idle, one]
@@ -180,7 +177,6 @@ def play(asked):
     kinds = WAYS if asked.ways else [one.strip() for one in asked.kinds.split(",") if one.strip()]
     if unknown := [one for one in kinds if one not in NUMBERS]:
         raise SystemExit(f"There is no turn {', '.join(unknown)}: {', '.join(NUMBERS)}")
-    # The game inherits both from us, and the DLL reads them there.
     os.environ["BATTLEPLAN_TURNS"], os.environ["BATTLEPLAN_TURN_MS"] = ",".join(str(NUMBERS[one]) for one in ["nothing", "nothing", *(one for one in kinds if one != "nothing")]), str(asked.ms)
 
     class Turned(pace.Pace):
@@ -191,7 +187,6 @@ def play(asked):
             self.doing = "the hours by turns"
             self.expect(self.attach("turns"), "it records", stop=True)
             self.play(self.asked.hours)
-            # Told only when the game stands still.
             self.wait(lambda: self.status().get("gate", {}).get("turns"), 60, "the turns are told")
             numbers = self.status()["gate"]["turns"]
             self.go("turns")
@@ -200,9 +195,7 @@ def play(asked):
                 self.say(line)
 
     pace.Pace = Turned
-    # One recording from the first hour to the last: there is no other one whose hours it could share.
     pace.shared_hours = lambda run: pace.first_runs.Outcome.PASS
-    # Through its own command line, so that every setting that it has or gets stands as it does there.
     return pace.main(["run", "--out", asked.out, "--game", asked.game, "--save", asked.save, "--profiles", asked.profiles, "--arms", "none", "--hours", str(asked.hours), "--limit", str(asked.limit), *(["--raised"] if asked.raised else [])]) == 0
 
 

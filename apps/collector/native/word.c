@@ -1,7 +1,5 @@
 #include "ledger.h"
 
-// Whether the game waits by itself, for the recorder: it writes only then. An hour is over, no batch is at work, and that has lasted for longer than the frame behind an hour takes at full speed. So the game stands paused, or its own clock isn't due
-// yet. Never which speed is set: below the highest a busy computer is at its limit as well.
 typedef struct Word { uint8_t mark[4]; u32 rests; u64 beat; } Word;
 enum { A_FRAME_MS = 25, SHORT_BATCH_MS = 5, BEATS_EVERY_MS = 1000, A_LOAD_MS = 60000 };
 static _Atomic(u64) began, over_at, took, loads_at;
@@ -21,7 +19,6 @@ void core_word_hour_over(void) {
     atomic_store(&took, since && then > since ? then - since : 0);
     atomic_store(&over_at, then);
 }
-// A load wants every processor. Behind one that ends in the main menu no batch comes.
 void core_word_loads(void) { atomic_store(&loads_at, now()); }
 
 static u32 rests_now(u32 before) {

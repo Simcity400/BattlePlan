@@ -32,7 +32,7 @@ def said(path):
             if path.exists() and (text := path.read_text(encoding="utf-8")):
                 return text
         except PermissionError:
-            pass  # it is being written just now
+            pass
         time.sleep(0.005)
     return "nothing"
 

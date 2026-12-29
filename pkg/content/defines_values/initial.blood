@@ -1,8 +1,7 @@
-/// Initial numbers of game tables before Lua supplies their entries (724a).
-/// CColor begins white (1422b8310, read by 140795060), expressed as HSV for
-/// the lights and RGBA for the others. The fixed arrays at 1420db4c0,
-/// 1420db980 and 1420dbe40 start at zero. Vectors begin empty (1420d84a0,
-/// 1420d89e0), even where a particular feature needs a non-empty one.
+/// Initial numbers of game tables before Lua supplies their entries.
+/// CColor begins white, expressed as HSV for the lights and RGBA for the
+/// others. Fixed arrays start at zero, and vectors begin empty even where a
+/// particular feature needs a non-empty one.
 namespace content.defines_values
 
 fn initial_numbers(section: str, name: str) -> Vec<f64> {

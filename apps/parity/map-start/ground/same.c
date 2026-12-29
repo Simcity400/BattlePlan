@@ -1,4 +1,3 @@
-// same OLD.wgsl NEW.wgsl ROUNDS: made-up maps through both shaders, first unseeded, then seeded over it; the four pictures of each have to be equal to the bit.
 #include "wgpu.h"
 #include <stdio.h>
 #include <stdlib.h>

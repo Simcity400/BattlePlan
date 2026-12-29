@@ -42,7 +42,6 @@ RT_ICON = 3
 RT_GROUP_ICON = 14
 RT_VERSION = 16
 RT_MANIFEST = 24
-# Who may ask Windows for its newer heap: with it the app holds some 100 MB less, and a program that only opens recordings more (tools/blood/stamp.py).
 SEGMENT_HEAP = ("battleplan.exe",)
 VC_RUNTIME_PREFIXES = ("msvcp140", "vcruntime140", "concrt140", "vcomp140")
 UCRT_PREFIXES = ("ucrtbase.dll", "api-ms-win-crt-")
@@ -324,8 +323,6 @@ def _walk_rsrc(data: bytes, rsrc_base: int, sections: list[tuple[int, int, int, 
         summary["group_icon_ids"] = group_ids
         summary["group_icon_frames"] = frame_counts
     if RT_MANIFEST in collected:
-        # A localized manifest can opt in independently. Heap and control names are ASCII
-        # in both UTF-8 and UTF-16 resource strings once their NUL bytes are removed.
         manifests = [blob.replace(b"\0", b"") for _, blob in collected[RT_MANIFEST]]
         summary["manifest"] = {
             "id": collected[RT_MANIFEST][0][0],

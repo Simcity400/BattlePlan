@@ -4,7 +4,6 @@ __declspec(thread) Thread *core_own;
 _Atomic(Thread *) core_threads;
 static _Atomic(u32) arriving;
 static Thread spare;
-// Whole records for threads that come here for the first time while Windows refuses memory. Without one a call can't be counted out, and the library could never leave the game.
 static Thread ready[16];
 static _Atomic(u32) ready_used;
 void core_threads_lie_ready(void) { for (u32 i = 0; i < ARRAYSIZE(ready); i++) ready[i].wakes = CreateEventW(NULL, FALSE, FALSE, NULL); }

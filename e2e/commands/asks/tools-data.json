@@ -11,7 +11,7 @@
    "it.jsonrpc == '2.0' and it.id == 'schema' and it.result.resultType == 'complete'",
    "told.error is None and it.result.isError is False and told.ok is True and told.command == 'schema'",
    "by_tool = told"]},
-  [["schema", "data", "read"], "reply == by_tool", "reply.schemaVersion == 3"],
+  [["schema", "data", "read"], "reply == by_tool", "reply.schemaVersion == 4"],
   {"tell": "mcp", "message": {"id": "data_datasets", "method": "tools/call", "params": {"name": "data_datasets", "arguments": {"match": "factories"}}}},
   {"answer": "mcp", "so": [
    "it.jsonrpc == '2.0' and it.id == 'data_datasets' and it.result.resultType == 'complete'",

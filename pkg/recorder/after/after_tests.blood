@@ -885,9 +885,12 @@ test "a temporary scanner refusal defers treatment and a viewer can keep the pre
         defer viewer.close()
         let was = record.session.Newest.of(path)?
         let stop = record.write.Stop.new()
-        let began = std.sys.Clock.now()
-        let deferred = provide { Scanner } { complete(path, .None, stop) }
-        assert std.sys.Clock.now() - began >= 50_000_000
+        let (elapsed, deferred) = provide { std.sys.Clock.Test } {
+            let began = std.sys.Clock.now()
+            let result = provide { Scanner } { complete(path, .None, stop) }
+            (std.sys.Clock.now() - began, result)
+        }
+        assert elapsed >= 50_000_000
         assert deferred is .Failed(_) && deferred.line(path) is .Some(words) && words.contains(path)
         assert std.sys.Fs.read(path)? == before
         assert complete(path, .None, stop) is .Completed(sizes) && sizes.before == before.len()

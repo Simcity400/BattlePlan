@@ -162,8 +162,6 @@ def windows_that_answer(process):
         owner = wintypes.DWORD()
         user.GetWindowThreadProcessId(window, ctypes.byref(owner))
         if owner.value == process and user.IsWindowVisible(window):
-            # Windows can host an answering input indicator in this process.
-            # X7 compares the SDL and winit application windows by these classes.
             name = ctypes.create_unicode_buffer(256)
             user.GetClassNameW(window, name, len(name))
             if name.value not in ("SDL_app", "Window Class"):

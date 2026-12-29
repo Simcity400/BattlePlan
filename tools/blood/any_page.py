@@ -40,12 +40,9 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood"), str(ROOT / "
 import journey
 
 EMPTY = "any-page"
-# How wide a widget on a page by chance is, and how many rows high.
 WIDTHS, ROWS = ("1/6", "1/4", "1/3", "1/2", "2/3", "1"), (4, 7, 11, 16, 24)
 PERIODS = (24, 24 * 7, 24 * 30, 24 * 365, 24 * 365 * 5)
-# So many of the pages by chance have a map among their widgets. In the catalogue it is one of two hundred, and a page with one is another kind of page.
 MAPS = 1 / 3
-# How much of an option is put to another value.
 CHANGED = 0.5
 
 
@@ -297,7 +294,6 @@ class Looks:
                 raise
             fault = str(why)
         kind, page = view.split("/")[0], self.agent.ask("app_state", fields="page").get("page") or {}
-        # What stands in the place of a picture, by widget: a page is no quicker for one that shows nothing.
         row["empty"] = [f"{one.get('title')}: {one.get('body')} {one.get('reason') or ''}".strip()[:160] for one in page.get("widgets") or () if one.get("body") != "picture"]
         row = {"step": view, "of": "any page", "do": "any", "view": view, "threads": self.has_threads, "since": since, "ready": kind in self.met, "processor": self.worked() - before, "memory": self.memory(), **row, **({"fault": fault} if fault else {})}
         self.met.add(kind)
@@ -330,7 +326,7 @@ class Looks:
         views = [one["view"] for one in self.agent.ask("app_page", page=EMPTY, views=True)["views"]]
         views = list(dict.fromkeys(views))
         out = {}
-        for at in range(0, len(views), 3):   # the program tells the options of widgets that are in sight, and as many are
+        for at in range(0, len(views), 3):
             there = self.agent.ask("app_page", page=EMPTY, add=views[at:at + 3], noSettle=True)["widgets"]
             out.update({one["view"]: self.agent.ask("app_widget", widget=str(one["n"]))["options"] for one in there})
             self.agent.ask("app_page", page=EMPTY, remove=[one["n"] for one in there], noSettle=True)
@@ -565,7 +561,7 @@ def main(argv):
                 (out / "rows.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
 
     with contextlib.nullcontext() if args.hidden else ticket("card" if args.shared else "timing", out.name):
-        begins_unless(args.unless)   # it may have come while this waited
+        begins_unless(args.unless)
         told = asked_of_program(kind, given, out)
         catalogue, (tags, span) = told["views"], of_campaign(told["state"])
         if args.course == "alone":
@@ -603,7 +599,6 @@ def of_campaign(state):
     return list(COMMON), (shown["first"]["hour"], shown["last"]["hour"])
 
 
-# Countries of the unchanged game; one that a campaign doesn't have is chosen as rarely as by a user, and shows how a widget says so.
 COMMON = ("GER", "ENG", "SOV", "USA", "JAP", "ITA", "FRA", "POL", "SPR", "CHI", "HUN", "ROM", "SWE", "BRA", "MAN")
 
 

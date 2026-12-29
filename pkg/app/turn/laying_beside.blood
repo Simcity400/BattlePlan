@@ -10,10 +10,9 @@ namespace app.turn
 pub struct LayKit { seen: campaign.art.ShelfSeen, look: dash.page.LayLook }
 ///
 /// `of`: the recording whose page it is, also for what comes back when another one is shown.
-pub linear struct LayTask { job: dash.page.LayJob, of: Option<str>, text: glyph.Text, choice: glyph.Choice, kit: Shared<LayKit> }
-fn LayTask.close(move task: LayTask) needs { glyph.shape.HarfBuzz } {
-    let LayTask { text, kit, .. } = move task
-    text.close()
+pub linear struct LayTask { job: dash.page.LayJob, of: Option<str>, choice: glyph.Choice, kit: Shared<LayKit> }
+fn LayTask.close(move task: LayTask) {
+    let LayTask { kit, .. } = move task
     kit.release()
 }
 /// `look`, `redrawn`: of the kit that it was laid out with. `wants`: the pictures that it asked for in vain. `unheld`: what the recording was found not to hold.
@@ -23,7 +22,7 @@ struct LateInput { visit: u64, placement: settings.pages.PlacementId, what: Late
 enum LateDeed { Told(ui.route.Inner), Clicked(draw.marks.Key) }
 
 /// Everybody who works for the page beside the turns, until both lists are closed.
-fn make_pages(plays: std.sync.Channel<PlayTask>, lays: std.sync.Channel<LayTask>, inbox: Inbox) needs { Working } {
+fn make_pages(plays: std.sync.Channel<PlayTask>, lays: std.sync.Channel<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
     scope {
         let playing = fork { play_pages(plays, inbox) }
         lay_widgets(lays, inbox)
@@ -31,22 +30,22 @@ fn make_pages(plays: std.sync.Channel<PlayTask>, lays: std.sync.Channel<LayTask>
     }
 }
 /// The tasks, until the list is closed: as many as there are threads.
-priv fn lay_widgets(lays: std.sync.Channel<LayTask>, inbox: Inbox) needs { Working } {
+priv fn lay_widgets(lays: std.sync.Channel<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
     scope {
         let layers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..std.num.max(std.tasks.Tasks.width(), 1) { layers.push_linear(fork { lay_one_by_one(lays, inbox) }) }
         for one in move layers { std.tasks.Task.join_ok(move one) }
     }
 }
-priv fn lay_one_by_one(lays: std.sync.Channel<LayTask>, inbox: Inbox) needs { Working } {
+priv fn lay_one_by_one(lays: std.sync.Channel<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
     loop {
-        let .Some(task) = move (try lays.recv()).ok() else { return }
-        lay_widget(move task, inbox)
+        let .Some((task, text)) = move (try lays.recv()).ok() else { return }
+        lay_widget(move task, move text, inbox)
     }
 }
-fn lay_widget(move task: LayTask, inbox: Inbox) needs { Working } {
+fn lay_widget(move task: LayTask, move text: glyph.Text, inbox: Inbox) needs { Working } {
     let from = inbox.marks.begin()
-    let LayTask { job, of, text, choice, kit } = move task
+    let LayTask { job, of, choice, kit } = move task
     let (own, wishes, unheld) = (job, campaign.art.Wishes.new(), game.values.unheld.Unheld.new())
     provide { value.missing.Met.Gathering } {
         provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { kit.with { lent => lay_with(mut own, text, choice, lent, wishes) } }
@@ -72,7 +71,7 @@ fn App.send_lays(mut a: App) needs { Drawing } {
     if jobs.is_empty() { return }
     a.renew_kit()
     let of: Option<str> = if a.state.campaigns().shown() is .Some(shown) { .Some(shown.recording.id.text.clone()) } else { .None }
-    for job in move jobs { Errands.lay(LayTask { job: move job, of: of.clone(), text: a.own.text.again(), choice: a.choice, kit: a.own.kit[0].share() }) }
+    for job in move jobs { Errands.lay(LayTask { job: move job, of: of.clone(), choice: a.choice, kit: a.own.kit[0].share() }, a.own.text.again()) }
 }
 priv fn App.renew_kit(mut a: App) needs { Drawing } {
     let now = LayKitFor { look: a.dress.look, revision: a.own.art.revision_now(), source: a.own.art.source }

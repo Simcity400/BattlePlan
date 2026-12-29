@@ -111,7 +111,6 @@ class Engine(unittest.TestCase):
         (self.engine.parent / "collector/raw").mkdir(parents=True)
         (self.engine.parent / "collector/raw/wings.blood").write_text("fn all(wing: u64) -> u64 { wing + engine.air.Wing.SIZE }", encoding="utf-8")
         self.assertEqual(len(stays()), 3)
-        # A number that nobody found is no longer the Windows one, and ends the program where it is an index.
         self.table(side, ("air.COMBAT_SIDES", "0xa0", "0x80", SEEN), ("air.Wing.SIZE", "0x40", "0x40", SEEN), ("air.Wing.STRIDE", "0x18", "-", SEEN))
         self.assertEqual((stays(), [line for line in self.left() if line.startswith("ends")]), ([], ["ends\tland/routes.blood:1\tair.Wing.STRIDE"]))
 

@@ -113,7 +113,7 @@ fn frame_from_extent(container: content.gui.native.Container, parent: Option<[i3
     Frame { at, size, content_at: [sides[0], sides[1]], content_size: [size[0] - sides[0] - sides[2], size[1] - sides[1] - sides[3]] }
 }
 
-/// How many rectangles the game makes of one sprite: its room is 64,000 corner points, six for each, and what comes after the last that fits is left out (0x1423d8b60, called by 0x1423d8f70).
+/// How many rectangles the game makes of one sprite: its room is 64,000 corner points, six for each, and what comes after the last that fits is left out.
 pub const SPRITE_TILES: u64 = 10_666
 /// The tiles of a sprite whose corners keep their size, in the order in which the game draws them. A size, a border or a picture that asks for more ends where the game's room ends.
 @overflow(wrap)

@@ -283,7 +283,9 @@ pub fn civilian_use(at: record.file.RunHour, found: CivilianFound, entry: Civili
         push_use(mut answer, USE_SINCE, own.since.to_i64(), no_output, entry.texts, mut said)
         push_use(mut answer, USE_FACTORIES, own.factories ?? 0, missing, entry.texts, mut said)
         push_use(mut answer, USE_IC, output_of(own.factories ?? 0, output), no_output, entry.texts, mut said)
-        push_use(mut answer, USE_FACTORY_SUM, own.sums.0, if own.coverage == .Unseen { NO_COUNT } else { 0 }, entry.texts, mut said)
+        // Factory hours stop at the last change of output or headcount. While
+        // output is unreadable the last headcount alone cannot date that sum.
+        push_use(mut answer, USE_FACTORY_SUM, own.sums.0, if own.coverage == .Unseen { NO_COUNT } else { unknown }, entry.texts, mut said)
         push_use(mut answer, USE_IC_SUM, own.sums.1, if own.coverage == .Priced || own.coverage == .Zero { 0 } else { NO_MODIFIERS }, entry.texts, mut said)
         let id: facts.kit.NameId = if line.used >> USE_TOP_SHIFT == PROJECTS_USE + 1 && (line.used >> USE_MID_SHIFT) & 15 == 1 {
             answer.word(entry.project_name(line.used))

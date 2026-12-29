@@ -19,8 +19,6 @@ def examples(root, recording, hour):
     picture = dict(recording=recording, target="page:overview", size="480x270")
     out = str(root / "capture")
     absent = str(root / "absent")
-    # The recorder addresses runs by their stored branch IDs. All three inputs have
-    # branch 1 at this hour (R3/queries.txt). The app uses its own branch numbers.
     branch, first = "1", "60759371"
     return {
         "schema": {"command": ["data", "read"]},
@@ -59,7 +57,6 @@ def examples(root, recording, hour):
         "record start": {"timeout": 1},
         "record stop": {},
         "record settings": {},
-        # No game or live recorder. These ask the tool to validate a private capture or refuse a named prerequisite.
         "dev record": {"args": ["--out", out, "--invalid"]},
         "dev detach": {"args": ["--out", absent]},
         "dev refresh": {"args": ["--out", absent]},

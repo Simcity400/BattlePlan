@@ -155,7 +155,6 @@ uint32_t publish_process_work(uint32_t pid, uint64_t start, uint64_t *work) {
     return told == 3;
 }
 
-/* /proc/PID/stat counts ticks since boot, files use nanoseconds since the epoch. */
 uint64_t publish_start_stamp(uint64_t ticks) {
     struct timespec now, up;
     long rate = sysconf(_SC_CLK_TCK);

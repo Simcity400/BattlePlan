@@ -1,17 +1,5 @@
 folders = ["pkg/campaign/open", "pkg/facts/sweep", "pkg/facts/all", "pkg/facts/kit", "pkg/facts/economy", "pkg/facts/wars", "pkg/facts/production", "apps/parity/overview-now"]
 
-# `parity_overview_now needs RECORDING HOUR [PAGE ..]` tells for each widget of the app's pages what its datasets read at an hour, and for each finding and chart what lies in the file; `same RECORDING [FINDING ..]`
-# makes each finding alone, in stretches side by side where it goes so, and in one pass with the others, and holds the bytes against each other.
-#
-# Compared (the unit's branch before it was joined with the nineteenth):
-# - `same`: trade-rates, own-wars, equipment-type-names, casualties and peace-rows of uk8 (5), long8 (40 of eight runs), loads8 (15), fixture8 (5), damaged-uk8 (5) and damaged-long8 (40): every one the same bytes.
-# - `parity_spain_pages .. shows 10`, every word of every widget of the eleven pages at ten hours, 79b6cb1d0e against this unit: uk8, long8 and fixture8 1,900 of 1,900 lines each. One STALE line on long8 (the event feed
-#   at the first hour, 4 of 28 words) stands in both.
-# - The same words of the state joined with the nineteenth (a504a4c35a) against 79b6cb1d0e: uk8 and fixture8 1,900 of 1,900, long8 1,899. The one is the event feed of that STALE line: four names that are not there yet
-#   say `Loading` and no longer `name` and `adjective`. By reading that comes with the nineteenth; the nineteenth alone was not flown.
-# Not compared: the 22 years, spain1 and long6; nothing against the Rust app anew.
-# Wrong values, three in one build: overviews that count as the same when they have as many wars (seen by `same` on uk8), rates that do not end at a cut (not seen in the recordings; seen by the test that cuts a made-up
-# run at every hour), a type that is never named again (not seen in the recordings; seen by its test). No recording here has a deal that ends in the very hour of a cut: never weaken those two tests.
 
 [[cost]]
 what = "first look whole, ms by the clock, one page alone after an opening, nothing kept, uk8, before (79b6cb1d0e) and after in turn, three rounds, one sandbox of 8 threads with a load of 13 to 25"

@@ -53,8 +53,8 @@ pub fn Organisations.read(layers: content.layers.Layers, names: content.script.k
     for one in move both {
         match move one { .Traits(own) => traits_read.push(own), .Database(own) => database_read.push(own) }
     }
-    let read = traits_read.pop() catch { std.NotFound {} => .Err(content.Failure.invalid(UNREAD)) }
-    let own = database_read.pop() catch { std.NotFound {} => .Err(content.Failure.invalid(UNREAD)) }
+    let read = traits_read.pop() catch { std.NotFound {} => .Err(content.Failure.invalid(UNREAD.clone())) }
+    let own = database_read.pop() catch { std.NotFound {} => .Err(content.Failure.invalid(UNREAD.clone())) }
     let traits: Result<content.military.mio_traits.Catalog, str> = match move read {
         .Ok(own) => {
             own.doubt(layers.name_doubts().catalogue(["common/military_industrial_organization"]))

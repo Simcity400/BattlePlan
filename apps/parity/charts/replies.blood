@@ -219,7 +219,6 @@ priv fn push_loose(mut out: std.bytes.Bytes, answer: facts.kit.Answer, cell: fac
                 .NotRecorded => push_gap_of(mut out, .NotRecorded, saying.reason.text())
                 .NotApplicable => push_gap_of(mut out, .NotApplicable, saying.reason.text())
                 .Pending => push_gap_of(mut out, .Pending, saying.reason.text())
-                _ => std.json.push_str(mut out, saying.reason.text())
             }
         }
     }

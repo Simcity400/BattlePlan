@@ -1,21 +1,5 @@
 folders = ["pkg/record/file", "pkg/campaign/open", "pkg/facts/kit", "pkg/facts/research", "pkg/facts/production", "pkg/facts/land", "pkg/facts/politics", "pkg/facts/intelligence", "pkg/facts/all", "pkg/map/hour", "apps/parity/memory-4", "apps/parity/map-memory-held"]
 
-# `parity_memory_4 RECORDING - 27` asks every dataset for its rows at five hours, without the game's files; `parity_memory_4 hands RECORDING 4` opens four more hands on an open campaign.
-#
-# Compared, before (23b1f78b2f) and after (30d7d0b39a), by turns on a shared sandbox under Wine: keys, words and figures of every dataset, 22 years in 8 runs 0 of 55 hours differ, uk8 0 of 55, fixture8 0 of 33.
-# All epochs that a hand names: the same digest in every round. The map's held hours against the file, cell by cell: uk8 0 of 24,598,343, fixture8 0 of 177,439,140.
-# Whether the shared pages are really shared is told by their owners' count (epoch_pages_tests), not by bytes: Wine doesn't say what a program holds at the moment, only the most it held.
-# NOT done: a heap picture of the app before and after (no app holds this yet), Rust beside it, wrong values planted.
-#
-# Second round (28 December, scopes, months, service records, project outputs, raids, names), held against the trunk before it (e1cbb64bdf) by turns on a shared sandbox under Wine:
-# `parity_memory_4 logs RECORDING` asks three pages of all 19 logs at four hours, with names and what is said of them: uk8 0 of 228 pages, fixture8 0 of 171, 22 years 0 of 228 differ (258,367 names).
-# `parity_memory_4 RECORDING - 27`: uk8 0 of 55 hours differ, fixture8 0 of 33, 22 years 0 of 55. The histories (research.history, project-history) are still not asked by it.
-# In the app: version 24 (without the first round's narrow columns) held 5.83 GB at most in the journey over 22 years, version 25 (with them) 5.37; one flight each, and other work lies between them.
-#
-# What the packed hours of the map are, 22 years, columns near the ground, 851 MB: changes and states 476, values 228, keys and numbers of rows 113, what tells of 105,229 eras 57 (not in the 851), eras too small to
-# pack 24. zstd at level 3, 6, 12, 19 in place of 1 would save 1, 4, 6, 9 % of the changes: not worth it. LexicalTokens.literal takes 54 MB for 672 changes, for each of 104 chapters holds the whole dictionary.
-#
-# Why the map doesn't hold the file's own blocks: at 22 years the sections of its columns near the ground take 552 MB in the file and 1,815 unpacked, the history packed 851 with 112 of rows; uk8 119 and 135.
 
 [[cost]]
 what = "four more hands on an open campaign, ms of processors, before and after, three and two rounds"

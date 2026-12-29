@@ -38,7 +38,7 @@ const OPENING_READS: [record.derive.Reads; 4] = [
     record.derive.Reads { table: .Politics, columns: "capital" }
 ]
 /// The first province of the viewing country's capital state supplies both coordinates
-/// (CInGameIdler, 140e4e2c0). Keep the camera constructor's place when there is no capital.
+/// Keep the camera constructor's place when there is no capital.
 pub fn opening_at(basis: map.world.Basis, on: record.file.Recording, kept: record.hour.Kept, moment: Option<map.hour.Moment>, options: settings.map.ViewerOptions) -> settings.map.Place needs { record.file.Reading, std.tasks.Tasks } {
     let center: Option<[f32; 2]> = .None
     if moment is .Some(own) {
@@ -49,7 +49,7 @@ pub fn opening_at(basis: map.world.Basis, on: record.file.Recording, kept: recor
 }
 
 fn campaign_place(size: map.base.MapSize, defines: map.base.MapDefines, capital: Option<[f32; 2]>) -> settings.map.Place {
-    // Camera constructor 1412f3690, then the bounds applied in 1412f3a00.
+    // Camera constructor defaults, then the camera bounds.
     let point = capital ?? [3046.0f32, 768.0f32]
     // On a narrow map the constructor can be many turns away. The viewer draws only neighbouring copies.
     let x = if size.width > 0 { point[0].rem_euclid(size.x()) } else { point[0] }

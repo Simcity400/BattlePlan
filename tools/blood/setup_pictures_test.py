@@ -19,7 +19,6 @@ class Names(unittest.TestCase):
         self.assertEqual(tuple(re.findall(r'!insertmacro BP_PICTURE_MESSAGE "([\w-]+)"', include)), pictures.MESSAGES)
         for name in pictures.PAGES:
             self.assertIn(f'"{pictures.HEADS[name]}"', script)
-            # The finished page is what comes when a name is none of the others.
             self.assertTrue(name == "ready" or f'$BpPicture == "{name}"' in include or f'$BpPicture != "{name}"' in include, name)
 
     def test_an_unknown_page_is_refused_before_anything_starts(self):

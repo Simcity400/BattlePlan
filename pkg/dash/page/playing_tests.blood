@@ -467,15 +467,18 @@ test "a page that was just turned to shows each widget as soon as it is there, l
                 ticket += 10
                 let .Some(sent) = move page.think(track, opened, at, ticket) else { break }
                 let job = sent
-                let parts: Vec<PlayPart> = []
-                job.run_in_parts(kinds, opened, { move part => parts.push(move part) })
+                let (parts, asked): (Vec<PlayPart>, Vec<PlayAsked>) = ([], [])
+                job.run_in_parts(kinds, opened, { move part => parts.push(move part) }, { move one => asked.push(move one) })
                 for part in move parts {
                     let ids: Vec<settings.pages.PlacementId> = [one.0 for one in part.widgets]
-                    let errands = page.played_in_part(move part, ticket + 1, ticket + 2)
+                    page.played_in_part(move part)
                     // The turn behind it: they are on the page while the job is away.
                     page.show_played(track, at)
                     assert page.is_played_beside(role)
                     for tile in page.leaves[0].tiles { if ids.contains(tile.id) { assert !tile.is_waiting(); early += 1 } }
+                }
+                for one in move asked {
+                    let errands = page.asked_in_part(move one, ticket + 1, ticket + 2)
                     if errands.lines is .Some(_) { charts += 1 }
                     if errands.search is .Some(_) { logs += 1 }
                     // They are done before the job is back, and wait for it.
@@ -508,19 +511,20 @@ test "a page that was just turned to shows each widget as soon as it is there, l
                 assert says_what_is_kept(mixed, now_shown, then)
                 let .Some(sent) = move (if then.is_playing { mixed.play(now_shown, then, 4) } else { mixed.think(now_shown, opened, then, 4) }) else { continue }
                 assert says_what_is_kept(mixed, now_shown, then)
-                let (job, parts): (PlayJob, Vec<PlayPart>) = (sent, [])
-                job.run_in_parts(kinds, opened, { move part => parts.push(move part) })
+                let (job, parts, asked): (PlayJob, Vec<PlayPart>, Vec<PlayAsked>) = (sent, [], [])
+                job.run_in_parts(kinds, opened, { move part => parts.push(move part) }, { move one => asked.push(move one) })
                 if then.is_playing { for part in parts { in_play += part.widgets.len() } }
                 for tile in mut mixed.leaves[mixed.at].tiles { tile.is_hidden = tile.id.number % 3 == 0 }
                 let count: u64 = 0
                 for part in move parts {
-                    let _ = mixed.played_in_part(move part, 5, 6)
+                    mixed.played_in_part(move part)
                     // Now the one country, now the other.
                     let picks: view Track = if count % 2 == 0 { now_shown } else if step == 1 { picked } else { track }
                     mixed.show_played(picks, then)
                     assert says_what_is_kept(mixed, picks, then)
                     count += 1
                 }
+                for one in move asked { let _ = mixed.asked_in_part(move one, 5, 6) }
                 for tile in mut mixed.leaves[mixed.at].tiles { tile.is_hidden = false }
                 mixed.show_played(now_shown, then)
                 assert says_what_is_kept(mixed, now_shown, then) && mixed.played(move job, opened, then) == .Answered

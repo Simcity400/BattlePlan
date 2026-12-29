@@ -1,6 +1,5 @@
 #include "scenarios.h"
 
-/// The collector comes while a thread of the game has lost its processor between two instructions that a tap replaces. That thread has to finish them as they were, and the tap comes behind it.
 static void tap_standing() {
     static Fort own{};
     std::atomic<bool> stop{false};
@@ -15,7 +14,6 @@ static void tap_standing() {
     });
     const auto site = (DWORD64)GetProcAddress(GetModuleHandleW(nullptr), "game_build");
     HANDLE thread = builder.native_handle();
-    // An interrupt never falls between these two instructions by itself, so a thread that was met right before or behind them takes the one step that brings it there: `mov rcx, [rbx + 8]` forward, `add rcx, rax` back.
     bool stands = wait_until([&] {
         SuspendThread(thread);
         CONTEXT at{};
@@ -49,7 +47,6 @@ static void tap_standing() {
     check_game();
 }
 
-/// Somebody ends a thread by force while it is inside a hooked function, so nothing of it comes back and no thread-end callback runs. The game has to play on. It may cost the recording, but nobody may wait for that thread for good.
 static void killed_inside() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");

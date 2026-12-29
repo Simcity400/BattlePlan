@@ -142,7 +142,6 @@ static void comes_by(const Line *line, u32 number, const Rules *rules, const Reg
     call->caller = registers->caller;
     call->stack = registers->stack;
     begin(call);
-    // A place that only looks and leaves a note does so as a writer, or the reader could empty the list under it.
     const NoteRule *leaves = rules->noted && rules->duty == LOOKS ? core_note_rule(line->hook) : NULL;
     int waits = rules->duty & (WRITES | INSIDE) || leaves;
     if (waits) writer_enters(call->thread, call->depth, leaves ? WRITES : rules->duty, rules->family); else looker_enters(call->thread);

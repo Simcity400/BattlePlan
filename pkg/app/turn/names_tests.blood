@@ -8,7 +8,7 @@ priv layer Caught(works: view std.sync.Channel<Work>): Errands needs { std.sys.F
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { task.close() }
-    fn lay(move task: LayTask) { task.close() }
+    fn lay(move task: LayTask, move text: glyph.Text) { task.close(); text.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(_window: Option<wgpu.Window>) {}
@@ -844,7 +844,7 @@ priv layer Playing(works: view std.sync.Channel<Work>, plays: view std.sync.Chan
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { match move plays.send(move task) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
-    fn lay(move task: LayTask) { task.close() }
+    fn lay(move task: LayTask, move text: glyph.Text) { task.close(); text.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(_window: Option<wgpu.Window>) {}

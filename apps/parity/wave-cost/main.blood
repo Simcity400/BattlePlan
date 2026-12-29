@@ -171,7 +171,6 @@ priv fn figures(answer: facts.kit.Answer, row: u64) -> str {
         if answer.is_nothing(at, row) { out.push("-"); continue }
         out.push(match answer.figure(at, row) {
             .Known(units) => "$units"
-            .Part { value: units, reason, bound } => "${if bound == .Partial { "about" } else { "at least" }} $units: ${reason.text()}"
             .Absent { gap, reason } => "${if gap == .NotRecorded { "unknown" } else { "none" }}: ${reason.text()}"
         })
     }

@@ -1,8 +1,3 @@
-// list.c: the one list of the pictures' lines (pkg/collector/native/list.c) on made-up memory, and timed on the lines of a recorded hour.
-//   list test ROUNDS [SEED]            pieces that change, go and come, memory given back, writers while the gate is shut, helpers stopped for an hour or for many: held against a plain look at every byte
-//   list stopped ROUNDS                a helper is stopped in a job, the reader ends the pass and makes a larger list, the helper goes on (this crashed the prototype)
-//   list hour FILE WAY SECONDS [HELPERS]   FILE: the pictures of a recorded hour
-// Build: clang -O2 -o list.exe blood/parity/Z4/list/list.c blood/pkg/collector/native/list.c
 #define _CRT_SECURE_NO_WARNINGS
 #include "../../../pkg/collector/native/list.h"
 #include <windows.h>
@@ -23,7 +18,7 @@ static DWORD WINAPI helper(void *of) { (void)of; for (u32 seen = 0, now;;) { whi
 static void call_all(void) { atomic_fetch_add(&calls, 1); WakeByAddressAll(&calls); }
 static HANDLE to_stop;
 static u32 stops_after;
-static void call_and_stop(void) { // the pass is open: somebody who helps loses his processor in the middle of it
+static void call_and_stop(void) {
     call_all();
     if (!to_stop) return;
     for (double since = now_us(); now_us() - since < stops_after;) _mm_pause();
@@ -42,7 +37,7 @@ static u32 blocks[PIECES / OF_A_BLOCK + 1], piece_count;
 static u8 *game;
 static int in_turns(u32 i) { return i / OF_A_BLOCK % 5 == 4; }
 static u32 number(u32 i) { return blocks[i / OF_A_BLOCK] * OF_A_BLOCK + i % OF_A_BLOCK; }
-static void walks(Piece *to, const ListSpan *want, u32 count) { // what can't be read isn't kept
+static void walks(Piece *to, const ListSpan *want, u32 count) {
     to->bytes = malloc(MOST_READS * 300);
     to->count = to->length = 0;
     for (u32 i = 0; i < count; i++) {
@@ -51,7 +46,7 @@ static void walks(Piece *to, const ListSpan *want, u32 count) { // what can't be
         if (!reads(to->bytes + to->length, span.address, span.length)) continue;
         int none = 1;
         for (u32 b = 0; b < span.length; b++) none &= !to->bytes[to->length + b];
-        u8 look = span.address * 0x9e3779b97f4a7c15ull >> 62; // 0 taken, 1 looked at, 2 nothing there, 3 another reader's
+        u8 look = span.address * 0x9e3779b97f4a7c15ull >> 62;
         if (look == 2 && !none) look = 1;
         to->look[to->count] = look;
         to->span[to->count++] = span;
@@ -94,7 +89,6 @@ static u64 distinct_lines(void) {
     for (u64 i = 0; i < n; i++) count += !i || all[i] != all[i - 1];
     return count;
 }
-// Whether the list keeps of every piece the places and the bytes that the piece keeps, but for those that it means to have walked.
 static u32 others_held(List *l, u32 round, u32 hour) {
     extern u64 list_holds(const List *, u32, u64, u8 *, u32 *);
     static u32 told;
@@ -137,7 +131,7 @@ static int test(u32 rounds, u64 seed) {
         for (u32 hour = 0; hour < 40; hour++) {
             int is_race = roll() % 8 == 0;
             for (u32 c = roll() % 3 ? roll() % 200 : 0; c--;) { u64 at = roll() % GAME; if (at / PAGE != lost_page) game[at] = roll() % 3 ? game[at] ^ 1 << roll() % 8 : 0; }
-            if (was_lost) for (u32 c = 0; c < 6000; c++) { // two hours in one, or another world: far more than an hour has brought until now
+            if (was_lost) for (u32 c = 0; c < 6000; c++) {
                 const Piece *p = &pieces[roll() % piece_count];
                 if (!p->is_there || !p->count) continue;
                 u64 at = p->span[roll() % p->count].address;
@@ -173,13 +167,13 @@ static int test(u32 rounds, u64 seed) {
                 if (seen[i] > is) { alarms++; if (alarms < 5) printf("round %u hour %u piece %u: %u for %u\n", round, hour, i, seen[i], is); continue; }
                 if (wrong++ < 10) printf("round %u way %u hour %u piece %u: the bytes say %u, the list %u\n", round, round % 3, hour, i, is, seen[i]);
             }
-            if (is_race) for (u32 c = 0; c < 400; c++) { // somebody writes while the gate is shut, into what pieces rest on
+            if (is_race) for (u32 c = 0; c < 400; c++) {
                 Piece *p = &pieces[roll() % piece_count];
                 if (!p->is_there || !p->count) continue;
                 u64 at = p->span[roll() % p->count].address;
                 if ((at - (u64)game) / PAGE != lost_page) { *(u8 *)at ^= 1; races++; }
             }
-            if (roll() % 12 == 0) { // the hour is lost, before anything of it was told or in the middle of that
+            if (roll() % 12 == 0) {
                 for (u32 i = 0, some = roll() % 2 * piece_count / 2; i < some; i++) {
                     static u8 other[MOST_READS * 300];
                     Piece *p = &pieces[i], is = *p;
@@ -194,9 +188,8 @@ static int test(u32 rounds, u64 seed) {
                 if (frozen && hour >= thaws) { ResumeThread(frozen); frozen = NULL; }
                 continue;
             }
-            // the gate opens behind the walks
             int is_new_world = roll() % 25 == 0;
-            if (is_new_world) { // all of them are forgotten, and what comes is larger
+            if (is_new_world) {
                 for (u32 b = 0; b * OF_A_BLOCK < PIECES; b++) if (in_turns(b * OF_A_BLOCK) == (int)(roll() & 1)) {
                     list_leaves(l, blocks[b]);
                     blocks[b] = list_block(l, b % 5 == 4);
@@ -222,7 +215,7 @@ static int test(u32 rounds, u64 seed) {
                 if (is_new_world && !was.bytes) continue;
                 if (roll() % 40 == 0) { tells(l, i, &was, &nothing); free(was.bytes); *p = nothing; continue; }
                 if (what == SAME) continue;
-                if (roll() % 30 == 0) { p->is_loose = 1; continue; } // nobody asks for it
+                if (roll() % 30 == 0) { p->is_loose = 1; continue; }
                 if (what == COPIED) {
                     is = was;
                     is.bytes = malloc(MOST_READS * 300);
@@ -255,7 +248,7 @@ static int test(u32 rounds, u64 seed) {
             if (is_firm) { checked++; u64 lines = distinct_lines(); if (lines != facts[LIST_LINES] && unlike++ < 5) printf("round %u hour %u: %llu lines in the list, %llu in the pieces\n", round, hour, facts[LIST_LINES], lines); }
             if (frozen && hour >= thaws) { ResumeThread(frozen); frozen = NULL; if (roll() % 2) SwitchToThread(); }
         }
-        int stays = list_inside(l) != 0; // he keeps it until he is out
+        int stays = list_inside(l) != 0;
         if (!stays) list_closes(l);
         else {
             list_closes(l);
@@ -314,7 +307,7 @@ static int stopped(u32 rounds) {
         u64 facts[LIST_FACTS];
         list_facts(l, facts, LIST_FACTS);
         wrong += facts[LIST_LINES] != MANY || facts[LIST_COMPARED] != MANY || facts[LIST_DIFFERED];
-        for (u32 b = 0; b <= (MANY - 1) / OF_A_BLOCK; b++) list_leaves(l, of[b]); // a load: nobody asks for any of it, so nothing of it may be compared
+        for (u32 b = 0; b <= (MANY - 1) / OF_A_BLOCK; b++) list_leaves(l, of[b]);
         list_begins(l); list_compares(l); list_joins(l);
         list_facts(l, facts, LIST_FACTS);
         wrong += facts[LIST_LINES] || facts[LIST_COMPARED];

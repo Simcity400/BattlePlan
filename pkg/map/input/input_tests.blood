@@ -2016,7 +2016,7 @@ test "a window that somebody opens on the map slides in from the place, in the t
         // One of a mod, from above, in 400 ms and slow at both ends.
         let from_above = "containerWindowType = { name = countrystateview position = { x = 10 y = -200 } show_position = { x = 10 y = 100 } animation_type = smoothstep animation_time = 400 size = { width = 100 height = 60 } clipping = no }"
         assert slid(from_above, .Page, source, [0.0, 0.1, 0.2, 0.3, 0.35, 0.41], false)? == [[10, -200], [10, -180], [10, -50], [10, 81], [10, 99], [10, 100]]
-        // A picture that takes two tenths of a second moves it by one, as in the game (0x1402b84f0).
+        // A picture that takes two tenths of a second moves it by one, as in the game.
         assert slid(from_above, .Page, source, [0.0, 0.1, 0.3, 0.35, 0.41], false)? == [[10, -200], [10, -180], [10, -50], [10, 29], [10, 87]]
     }
 }

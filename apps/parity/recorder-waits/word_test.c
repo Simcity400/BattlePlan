@@ -1,4 +1,3 @@
-// The collector's word (apps/collector/native/word.c) with a clock of its own: clang -O1 -DWIN32_LEAN_AND_MEAN -o word_test.exe word_test.c, then run it.
 #include "../../collector/native/ledger.h"
 #include <stdio.h>
 static u64 clock_us;

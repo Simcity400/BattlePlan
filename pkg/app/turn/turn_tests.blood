@@ -309,7 +309,7 @@ priv layer Unheard: Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz }
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { task.close() }
-    fn lay(move task: LayTask) { task.close() }
+    fn lay(move task: LayTask, move text: glyph.Text) { task.close(); text.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(_window: Option<wgpu.Window>) {}
@@ -409,9 +409,11 @@ test "a picture of the game that has come lies on the card when the sheets of th
             own.paper.is_laying = false
             let left = own.turn(Turn { seconds: 1.0, is_asked: true }, MapStill.none())
             let (at_once, is_due) = (own.own.art.picture(handle, [2, 2]), own.clock.is_due)
+            let drew = own.clock.has_drawn
+            let laying = own.paper.is_laying
             own.close()
             assert has_paper && count == 1 && before is .None && at_once is .Some(_)
-            assert left.drew == .Sent && !is_due
+            assert drew && left.drew == .Same && !laying && !is_due
         } }
         host.close()
     }
@@ -774,7 +776,7 @@ priv layer AtFirstPicture(sent: view std.sync.Channel<str>): Errands needs { std
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { task.close() }
-    fn lay(move task: LayTask) { task.close() }
+    fn lay(move task: LayTask, move text: glyph.Text) { task.close(); text.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) {
         let _ = sent.send(if ask is .Show(_) { "show" } else if ask is .Lay { shows, .. } && shows { "paint" } else { "ask" })

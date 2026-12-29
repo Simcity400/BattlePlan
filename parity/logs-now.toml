@@ -1,11 +1,5 @@
 folders = ["pkg/facts/sweep", "pkg/facts/all", "pkg/facts/kit", "pkg/facts/politics", "pkg/facts/intelligence", "pkg/facts/production", "pkg/campaign/open", "pkg/views/politics", "pkg/views/intelligence", "apps/parity/growth", "parity/growth-log"]
 
-# The first thirty rows of a log out of a recording that holds no findings: `parity_growth first RECORDING HOURS [LOG ..]` makes them as the app does, with nothing kept, and holds every row against the whole
-# log's: every figure, every text, picture and list, the birth, the last change, the name that a row keeps on the screen. It fails for any difference, and for a page that isn't whole and doesn't say so.
-# Of a battle on land one figure waits for the whole log and says so: the how manieth of its place it is. No file of the game was open there, so names are held against names without it.
-# Of every hour also the pages on both sides of each load before it: a page that holds only the runs behind a load that isn't carried on ended the program there (loads8, 60790276 and 60790275).
-# Compared: 22 years at five hours (1, 3, 11, 17 and 22 years), uk8 at five, long8 at three, fixture8 at two, loads8 at its end, and of each hour the same rows 1, 24 and 200 hours before out of the same page.
-# growth-log's compare.py now gives each start an empty home (a drive C of its own under Wine): Rust takes 2.2, 2.0, 2.1 s for uk8's raids in three rounds, where it found its own cache from the second on.
 
 [[cost]]
 what = "the first thirty rows, nothing kept, at 1, 3, 11, 22 years of the 22-year file, ms by the clock, one round on a busy sandbox; before (23b1f78b2f) and after (2c720b37bf). On a sandbox twice as busy the last state took up to twice as long, and so did the whole logs beside it"

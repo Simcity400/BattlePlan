@@ -1,4 +1,3 @@
-// Where a thread spends its time, for `play .. written`: another thread looks at it some thousand times a second and notes where it stands and who called it. Only while `cp_phase` says that somebody wants to know.
 #ifndef _WIN32
 #define _GNU_SOURCE
 #endif
@@ -76,7 +75,6 @@ uint64_t cp_look_end(uint32_t *out, size_t room) {
     if (room >= used) memcpy(out, noted, used * sizeof *noted);
     return used;
 }
-// The processor's cycles of this thread.
 uint64_t cp_cycles(void) { ULONG64 all = 0; QueryThreadCycleTime(GetCurrentThread(), &all); return all; }
 #else
 #include <time.h>

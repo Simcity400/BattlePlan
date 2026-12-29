@@ -41,8 +41,6 @@ compares = "1,107 effect blocks, 268 events loaded in four rounds, 3,321 effects
 [[allowed]]
 where = "every_active_scientist inside a context block (GER = { every_active_scientist = { .. } })"
 kind = "rust_missing_every_active_scientist"
-# Each replacement needs the hour, name, country and exact before and after text.
-# None of the recorded scripts produced this refusal. A separate probe mod exercises it.
 replacements = []
 why = "Rust dashboard-effects/src/effect_description/dispatch.rs `leaf` omits LIST_ACTIVE_SCIENTIST, which scopes.rs:136 knows, so Rust refuses the block while ours describes it as the game does (bugs-found.md S3 entry; approved by lead 2026-12-25 11:23)."
 approved = true
@@ -430,8 +428,6 @@ why = """The game passes NUM (0x140386430) to EFFECT_ADD_DYMAMIC_MODIFIER_WITH_D
 The English, Russian and Simplified Chinese templates all take NUM at effects_l_*.yml:322. This accounts for 1,772 answers
 across the twelve pairs. See bugs-found.md, raid-windows."""
 
-# add_dynamic_modifier days by script block. A scalar applies at each state, a list follows script order.
-# The two Swiss decisions call SWI_seize_gold in SWI_scripted_effects.txt:1750-1756.
 [allowed.days]
 "common/decisions/BUL.txt:942 BUL_macedonian_revolutionary_organizations_foreign.BUL_destroy_imro_foreign.complete_effect.every_controlled_state.hidden_effect" = 91
 "common/decisions/CHI_decisions.txt:1163 CHI_occupation_actions.CHI_breach_the_yellow_river.complete_effect" = 730
@@ -513,7 +509,6 @@ approved = true
 why = """The app refuses it because the order of the buildings were not recorded. BuildingRow.ordinal is that order, and the game takes the first
 building with the tag (0x14032b870, 0x141207260). bugs-found.md, from raid-windows, and map-windows.toml. Three rows per pair, 36 total."""
 
-# Per (effect, country) Rust and Blood pairs, including all text and refusal counts.
 [[allowed.replacements]]
 hours = ["effects@0/60760000.txt", "effects@0/60787400.txt", "effects@0/60819710.txt", "effects@7/60821858.txt"]
 name = "common/national_focus/belgium.txt:159 focus_tree.focus.completion_reward"
@@ -530,7 +525,6 @@ raid-windows, and map-windows.toml. 345 rows of fixture8 and 327 of open8. In tw
 name is refused: nobody shows that line. Across the twelve pairs, 4,283 answers gain text. Six English BBA_Ethiopia.txt:1418
 answers on long8 and uk8 only lose Rust's repetition of the key ITA_giuseppe_tellera while measuring. Both refuse state 0 once."""
 
-# Per (effect, country) Rust and Blood pairs, including all text and refusal counts.
 [[allowed.replacements]]
 hours = ["effects@0/60760000.txt"]
 name = "common/characters/SWE.txt:472 characters.SWE_ebba_palmstierna.advisor.on_add"

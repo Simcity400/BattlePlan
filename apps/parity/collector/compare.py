@@ -29,9 +29,7 @@ class Entry:
 
     def __init__(self, line, day):
         self.table, self.mode, counts, self.what, self.claim, self.why = line.split("\t")
-        # An entry of the feed that only ours may have: `only HOUR COUNTRY DECISION`, and it alone, once.
         self.only = self.claim[5:] if self.claim.startswith("only ") else None
-        # What today's app reads once a day and ours in every hour: `but HOUR`, and at that hour of the day both have to say the same.
         self.but = int(self.claim[4:]) if re.fullmatch(r"but \d+", self.claim) else None
         if self.claim not in CLAIMS and not self.only and self.but is None:
             raise SystemExit(f"allowed.tsv: {self.table} claims {self.claim!r}, which nobody checks")
@@ -301,8 +299,6 @@ def refused(run, plain, day=None):
         if hours != 1:
             late[table] = max(late[table], hours)
         since = hour - hours
-        # Judge.refuse_some runs after this hour's read. Staggered tables
-        # skip the recovery itself; the others take turns every five hours.
         if table in want_tables and table not in NEVER_REFUSED:
             if when.get(table, "").startswith(("Daily(", "Static")):
                 if (table, since) in run.again:
@@ -334,8 +330,6 @@ def refused(run, plain, day=None):
         before, expected = plain.told[key]
         if found := re.match(r"waits (\d+)", verdict):
             late[table] = max(late[table], int(found[1]) + 1)
-        # Whole and incremental reports can encode identical rows. A partial
-        # report also carries a missing count that the row checksum lacks.
         state = re.search(r"\| (unavailable|refused|part \d+ without \d+)", verdict)
         prior = re.search(r"\| (unavailable|refused|part \d+ without \d+)", expected)
         if (state and state[1]) != (prior and prior[1]):

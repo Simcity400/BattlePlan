@@ -1041,7 +1041,7 @@ test "whoever needs the game's definitions waits until they are read, and goes o
 }
 /// There are no facts in the folder, so nothing can be read.
 priv fn reads_late(foreseen: Foreseen, folder: str, installed: content.layers.ResolveOptions, is_read: std.sync.Atomic<bool>) needs { publish.Outside } {
-    std.sys.Clock.sleep(std.time.millis(50))
+    let _ = try std.tasks.sleep(std.time.millis(50))
     is_read.store(true, .Release)
     let identity = record.identity.Identity { game_version: "1", exe_hash: [1; 32], exe_size: 5, vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32], verification: .Unchecked }
     foreseen.read(folder, identity, installed, false)

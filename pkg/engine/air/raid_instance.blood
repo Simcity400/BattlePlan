@@ -12,10 +12,10 @@ priv const RaidInstance.VTABLE: engine.memory.Field<RaidInstance, u64> = engine.
 const RaidInstance.HANDLE: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0x08 }
 const RaidInstance.REFERENCE_TYPE: engine.memory.Field<RaidInstance, u32> = engine.memory.Field { offset: 0x08 }
 const RaidInstance.ID: engine.memory.Field<RaidInstance, u32> = engine.memory.Field { offset: 0x0c }
-/// CRaidInstanceView (0x141bc43f0) tests this byte and names the threshold via 0x141074530.
+/// The raid view tests this byte and names the launch threshold.
 const RaidInstance.AUTO_LAUNCH: engine.memory.Field<RaidInstance, u8> = engine.memory.Field { offset: 0x30 }
 const RaidInstance.LAUNCH_THRESHOLD: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x34 }
-/// 0x141bc4de0 selects one of the three switches from this integer.
+/// Selects one of the three risk switches from this integer.
 const RaidInstance.RISK: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x40 }
 const RaidInstance.PHASE: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x38 }
 const RaidInstance.OUTCOME: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x3c }

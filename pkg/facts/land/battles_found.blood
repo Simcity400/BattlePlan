@@ -641,7 +641,7 @@ priv fn BattleSweep.side(mut sweep: BattleSweep, slots: SideSlots) -> BattleSide
 /// A side that is not read keeps those who were read before.
 fn BattleSide.after(side: BattleSide, before: BattleSide) -> BattleSide { if side.slots == 0 && before.slots != 0 { BattleSide { slots: before.slots, partly: before.partly, ..side } } else { side } }
 /// The pool has one record per result, however many armies refer to it. Its
-/// date is the hour of the result (140d3db10), and its index is local to the pool.
+/// date is the hour of the result, and its index is local to the pool.
 priv fn BattleSweep.recover_results(mut sweep: BattleSweep, tables: facts.kit.Tables) {
     let log: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_BATTLES)
     let ends: view facts.kit.TableAt = tables.at(facts.kit.LAND_BATTLE_ENDS)

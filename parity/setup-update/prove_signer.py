@@ -58,8 +58,6 @@ def make_minisign_keypair(
     hidden = bytearray(key_id + seed + pub + cksum)
     assert len(hidden) == 104
     if encrypted and password:
-        # Match minisign 0.7.9 (src/keypair.rs:94): kdf_alg stays b"Sc" even when password is "",
-        # and scrypt encryption runs ONLY when password is non-empty.
         work = max(opslimit, 32_768)
         if work < memlimit // 32:
             most, lanes = work // 32, 1
@@ -190,11 +188,9 @@ def prove(
 
     with tempfile.TemporaryDirectory(prefix="bp-prove-signer-") as tmp:
         work = Path(tmp)
-        # Multi-chunk file (> 2 MiB) so streaming in 1 MiB pieces is exercised.
         payload = work / "battleplan-1.4.3-x64-setup.exe"
         payload.write_bytes(os.urandom(2 * 1024 * 1024 + 137))
 
-        # 1. Standard minisign 32 MiB scrypt key box (exact default parameters of minisign / rsign).
         secret32, pub32, priv32 = make_minisign_keypair("throwaway-32mib-pass", opslimit=1_048_576, memlimit=33_554_432)
         sig32 = work / "pkg32.sig"
         res = run_signer(blood_signer, version="1.4.3", pkg=payload, out=sig32, secret=secret32, password="throwaway-32mib-pass")
@@ -205,7 +201,6 @@ def prove(
             verify_with_updater(blood_verifier, pub32, "1.4.3", payload, sig32, work)
         print(f"PASS 32 MiB scrypt sign & verify (2 MiB+ payload): key={key_hex}, comment={trusted}")
 
-        # 2. Deterministic RFC 8032 check on identical inputs (same version, file, key -> verifiable; note timestamp may tick 1 s).
         sig32_b = work / "pkg32_b.sig"
         res = run_signer(blood_signer, version="1.4.3", pkg=payload, out=sig32_b, secret=secret32, password="throwaway-32mib-pass")
         assert res.returncode == 0
@@ -215,7 +210,6 @@ def prove(
         assert sig_a_body == sig_b_body, "RFC 8032 package signature was not deterministic"
         print("PASS deterministic RFC 8032 package signature")
 
-        # 3. minisign 0.7.9 key box with EMPTY password (""): kdf_alg = b"Sc", unencrypted payload (keypair.rs:94).
         secret_empty, pub_empty, _ = make_minisign_keypair("", encrypted=True, opslimit=32_768, memlimit=1_048_576)
         sig_empty = work / "empty_pw.sig"
         res = run_signer(blood_signer, version="1.4.3", pkg=payload, out=sig_empty, secret=secret_empty, password="")
@@ -226,7 +220,6 @@ def prove(
         assert res_bad.returncode == 2 and "password" in res_bad.stderr, f"expected wrong-password refusal on empty-pw Sc box: {res_bad.returncode} {res_bad.stderr}"
         print("PASS minisign 0.7.9 empty-password Sc key box (accepted with '', refused with 'wrong')")
 
-        # 4. Unencrypted key box (kdf_alg = \0\0) even when PASSWORD env var is set.
         secret_plain, pub_plain, _ = make_minisign_keypair("", encrypted=False)
         sig_plain = work / "plain.sig"
         res = run_signer(blood_signer, version="1.4.3", pkg=payload, out=sig_plain, secret=secret_plain, password="ignored-password")
@@ -235,7 +228,6 @@ def prove(
         verify_release(payload, sig_plain, "1.4.3", pub_plain)
         print("PASS unencrypted key box")
 
-        # 5. Refusals (exit 2 and named error).
         bad_box = bytearray(base64.b64decode(base64.b64decode(secret_plain).decode().splitlines()[1]))
         bad_box[0:2] = b"XX"
         bad_secret = _b64(f"untrusted comment: bad\n{_b64(bytes(bad_box))}\n".encode())
@@ -255,9 +247,6 @@ def prove(
             assert not out_sig.exists(), f"{label}: output file should not exist on failure"
         print(f"PASS {len(cases)} refusal cases (exit 2 with exact reason)")
 
-        # 6. Cross-verification with external signer, optional Rust tools/release-signer, and optional Rust verifier.
-        # Note: Rust minisign 0.7.9 adds randomness to signatures whereas Blood emits deterministic RFC 8032;
-        # signatures are NOT byte-equal and are compared by cross-verifying each with the other's verifier.
         if blood_verifier is not None:
             sig_ext = work / "external.sig"
             sign_external_python(priv32, b"\x11\x22\x33\x44\x55\x66\x77\x88", payload, "1.4.3", sig_ext)

@@ -205,8 +205,6 @@ PAGES = {"usual": USUAL, "stacked": [{"view": view, "cell": ["0", 8 * at, "1", 8
          "tall": [{"view": USUAL[0], "cell": ["0", 10 * at, "1", 10]} for at in range(12)]}
 STAGES = ("battleplan: headless run started", "battleplan: device ready", "battleplan: shell ready")
 APP = "BattlePlan" if os.name == "nt" else "battleplan"
-# Let the app round the reciprocal to f32. Truncating it first puts the grip
-# of an unscaled widget a fraction of a pixel away from its header.
 POINTS = str(1 / shown.INTERFACE)
 FRAME = 1 / 60
 STEP = re.compile(rb"step \d+ ([^\r\n]+)")
@@ -411,7 +409,6 @@ def publication(before, reply):
                 raise Wrong(f"{path}: malformed CSV")
 
 
-# False while the Rust program is asked: what we decided otherwise is not its answer.
 OURS_DECIDES = True
 PLANTED = None
 PARITY = SCRIPTS.parent / "parity"
@@ -1038,7 +1035,6 @@ class Table:
         """Stops the sessions that the table left behind; their folders go with them. Raises Wrong for one that stays, and for folders
         that are not this run's own: `session stop --all` would end somebody else's sessions there."""
         if self.over and self.programs.job is not None:
-            # A terminated job refuses new commands. The job handle owns every session it started.
             return
         agent = Path(self.environment.get("BATTLEPLAN_AGENT_DIR", self.folder / "agent"))
         left = lambda: sorted(path.name for path in (agent / "sessions").glob("*") if path.is_dir())
