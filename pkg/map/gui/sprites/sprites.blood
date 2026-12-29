@@ -49,13 +49,9 @@ priv fn wanted_items(basis: map.world.Basis, layers: content.layers.Layers) -> W
     out
 }
 /// The same for whoever compares it.
-pub fn icons_at_first(basis: map.world.Basis) -> Wanted needs { content.Reading } fails { content.Failure } { asked_at_first(basis, basis.interface.stack(basis.layers()))?.1 }
-priv fn asked_at_first(basis: map.world.Basis, layers: content.layers.Layers) -> (DeclaredFonts, Wanted) needs { content.Reading } fails { content.Failure } {
-    let (declared_read, wanted_read) = scope {
-        let fonts = fork { try DeclaredFonts.of(basis.interface, layers) }
-        let items = try wanted_items(basis, layers)
-        (fonts.join_ok(), move items)
-    }
+pub fn icons_at_first(basis: map.world.Basis) -> Wanted needs { content.Reading, sys.process.Native } fails { content.Failure } { asked_at_first(basis, basis.interface.stack(basis.layers()))?.1 }
+priv fn asked_at_first(basis: map.world.Basis, layers: content.layers.Layers) -> (DeclaredFonts, Wanted) needs { content.Reading, sys.process.Native } fails { content.Failure } {
+    let (declared_read, wanted_read) = map.world.beside({ => try DeclaredFonts.of(basis.interface, layers) }, { => try wanted_items(basis, layers) })
     let declared = (move declared_read)?
     let wanted = (move wanted_read)?
     declared.want(basis.interface.registry, mut wanted)
