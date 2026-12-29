@@ -25,6 +25,7 @@ rows = sorted(struct.iter_unpack("<III", memoryview(b)[offset:offset + size]))
 if any(begin >= end or not info for begin, end, info in rows):
     sys.exit(f"FAIL {path}: invalid Windows unwind row")
 REG = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
+VOLATILE = {"rax", "rcx", "rdx", "r8", "r9", "r10", "r11"}
 def codes(x):
     at = off(x); ver, pro, count, frame = b[at], b[at + 1], b[at + 2], b[at + 3]; out = []; i = 0
     while i < count:
@@ -110,7 +111,9 @@ def judge(f, ins):
         moves = op in ("push", "pop", "pushf", "popf", "enter", "leave", "pushfq", "popfq") or re.match(r"(rsp|esp|sp)\b", rest) and op not in ("cmp", "test", "or", "bt") and not op.startswith("j") and op != "call"
         if op == "xchg" and re.search(r"\brsp\b(?!\])", rest) and "[" not in rest: moves = True
         if inside:
-            if op == "push": real.append((behind, "push", rest))
+            if op == "push" and rest in VOLATILE and (behind, "sub", 8) in told:
+                real.append((behind, "sub", 8))
+            elif op == "push": real.append((behind, "push", rest))
             elif op == "sub" and rest.startswith("rsp, "): real.append((behind, "sub", num(rest[5:])) if not rest[5:].startswith("r") else (behind, "sub", None))
             elif op == "lea" and rest.startswith("rsp, [rsp - "): real.append((behind, "sub", num(rest[12:-1])))
             elif op == "add" and rest.startswith("rsp, -"): real.append((behind, "sub", num(rest[6:])))
@@ -125,6 +128,9 @@ def judge(f, ins):
             out = last.startswith("ret") or last.startswith("repz ret") or last.startswith("jmp") and (not where or not begin < num(where[1]) < end)
             took = sum(num(s.split(", ")[1].lstrip("-")) for s in sees if s.startswith(("add", "sub"))); pops = [s.split()[1] for _, s in ins[i + len(sees):j]]
             pushes = [v for _, k, v in reversed(told) if k == "push"]; subs = sum(v for _, k, v in told if k == "sub")
+            if pops and pops[0] in VOLATILE and subs == took + 8 and len(pops) == len(pushes) + 1:
+                took += 8
+                pops = pops[1:]
             if t == "mov rsp, qword ptr [rcx + 0x10]": kinds["longjmp"] += 1
             elif frame and op in ("push", "pushfq", "pop", "popfq"): pass
             elif not out: wrong("rsp moves in the middle", begin, f"+{at - begin:x} {t}")
@@ -148,5 +154,5 @@ for at in sorted(calls):
     for a, t in lines(at, at + 4096):
         if t.startswith(("push", "pop", "call")) or re.match(r"(sub|add|lea|mov) rsp,", t): wrong("no row, and no leaf", at, f"+{a - at:x} {t}"); break
         if changes(t, at): wrong("it changes a register that it hasn't kept", at, f"+{a - at:x} {t}"); break
-        if t.startswith(("ret", "jmp")): break
+        if t.startswith(("ret", "jmp")) or t == "int 0x29": break
 print(dict(kinds)); print("FAIL" if bad else "PASS", dict(bad)); sys.exit(bool(bad))
