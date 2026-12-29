@@ -9,8 +9,6 @@ import glibc
 from tickets import Refused
 
 
-# cmp eax, limit; ja default; lea rcx, [rip + table]; load and subtract
-# a 16-bit offset or add a signed 32-bit offset, then jump to that address.
 DISPATCH = re.compile(
     rb"\x81\xf8(.{4})(?:\x77(.)|\x0f\x87(.{4}))\x48\x8d\x0d(.{4})"
     rb"(\x0f\xb7\x04\x41\x48\x29\xc1\xff\xe1|\x48\x63\x04\x81\x48\x01\xc8\xff\xe0)", re.S)

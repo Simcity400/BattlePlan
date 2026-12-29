@@ -170,7 +170,6 @@ def stage(flavour, to):
              ("    let placed = writer.place(mut given)\n", "    collector.core.rehearse(.Writer)\n    let placed = writer.place(mut given)\n"))
     if is_test and not is_whole:
         (core / "workers" / "balance" / "hooks.def").unlink()
-        # Battle readers need the real division census. Both reduced builds supply their own captures.
         shutil.rmtree(core / "workers" / "battles")
     if flavour == "ship-rehearsal":
         shutil.copy(HERE / "dll" / "core" / "world_now.blood", core / "core")

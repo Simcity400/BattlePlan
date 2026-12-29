@@ -117,7 +117,6 @@ def run_tests(dest):
     expected = Counter(map(tuple, plan["tests"]))
     command = [program]
     if plan["key"]:
-        # The native matcher is case sensitive and parses its first argument as a possible shard.
         matches = re.compile(re.escape(plan["key"]), re.IGNORECASE)
         command.extend(["0/1", *sorted({matches.search(name)[0] for _, name in expected})])
     env = dict(os.environ, LD_LIBRARY_PATH=str(dest))

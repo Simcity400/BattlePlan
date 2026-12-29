@@ -7,7 +7,6 @@ import switch_tables
 
 class SwitchTables(unittest.TestCase):
     def test_only_the_offsets_selected_by_a_bounded_dispatch_are_data(self):
-        # The first eight bytes are the vpsrlq reported in the Linux graphics library.
         offsets = bytes.fromhex("c505 d305 e105 ef05")
         dispatch = bytes.fromhex("81f8 03000000 7718 488d0d") + struct.pack("<i", 1600 - 15) + bytes.fromhex("0fb70441 4829c1 ffe1")
         body = dispatch.ljust(1600, b"\x90") + offsets
