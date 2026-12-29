@@ -34,7 +34,7 @@ class TestProgram(unittest.TestCase):
             kit.target_name("windwos")
         with self.assertRaises(SystemExit):
             kit.selected_paths(self.root, ["pkg/example", "pkg/missing"])
-        self.assertEqual(kit.selected_paths(self.root, ["./pkg/example/"]), ["pkg/example"])
+        self.assertEqual(kit.selected_paths(self.root / "pkg" / "..", ["./pkg/example/"]), ["pkg/example"])
 
     def run_plan(self, report, *, key=None, code=0):
         target = "windows" if sys.platform == "win32" else "linux"

@@ -356,7 +356,7 @@ class Tool(Shared):
             self.write(piece, "HOOK(sorties, air, NO_MARKS, LOOKS, NEITHER, 0x10, u64, 1, (u64))\n")
             quiet.unlink()
 
-        with mock.patch.object(tickets, "run", run):
+        with mock.patch.object(tickets, "run", run), mock.patch.dict(os.environ, {"BATTLEPLAN_TARGET": ""}):
             with mock.patch.object(tickets.time, "sleep", side_effect=changed), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(blood.main(["build", "--emit", "cdylib", "collector"]), 0)
             for at, command in enumerate((["check"], ["test", "pkg/collector"], ["refused"])):

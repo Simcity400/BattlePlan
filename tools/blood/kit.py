@@ -21,6 +21,7 @@ def target_name(value):
 
 
 def selected_paths(root, paths):
+    root = root.resolve()
     result = []
     for name in paths:
         path = (root / name).resolve()
@@ -149,7 +150,7 @@ def main():
     parser.add_argument("command", choices=("check", "test", "build", "lint", "run-tests"))
     parser.add_argument("paths", nargs="*")
     parser.add_argument("--kit", type=Path)
-    parser.add_argument("--target", default=os.environ.get("BATTLEPLAN_TARGET", "linux"))
+    parser.add_argument("--target", default=os.environ.get("BATTLEPLAN_TARGET") or "linux")
     parser.add_argument("--stage", type=Path)
     parser.add_argument("-k")
     parser.add_argument("-o", "--output", dest="o", type=Path)

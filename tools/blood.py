@@ -478,7 +478,7 @@ def built_output(arguments):
     stem = next((part.strip() for part in reversed(entry.split(".")) if part.strip()), "")
     if not stem or "/" in entry or "\\" in entry:
         raise Refused("cannot determine the output of blood build")
-    target = options.get("--target", os.environ.get("BATTLEPLAN_TARGET", sys.platform))
+    target = options.get("--target", os.environ.get("BATTLEPLAN_TARGET") or sys.platform)
     windows = "windows" in target or target == "win32"
     if options.get("--emit") == "staticlib":
         return TREE / (f"{stem}.lib" if windows else f"lib{stem}.a")

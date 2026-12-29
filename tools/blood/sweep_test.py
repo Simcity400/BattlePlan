@@ -49,10 +49,10 @@ def a_ticket(kinds, why):
 
 class Sweeps(unittest.TestCase):
     def setUp(self):
-        self.enterContext(mock.patch.dict(os.environ, {tickets.HELD: ""}))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+        self.enterContext(mock.patch.dict(os.environ, {tickets.HELD: "", "BATTLEPLAN_BLOOD_REFERENCE": str(self.folder)}))
         (self.folder / "battleplan.exe").write_bytes(b"one")
         Said.script, Said.begun, Said.ended = {}, [], []
         for target, name, value in ((sweep, "Worker", Said), (sweep, "LOOK_AGAIN", 0), (sweep.Sweep, "schema", lambda self: {"commands": []}), (sweep.Sweep, "warm", lambda self: {"card": {}, "other": {}}), (sweep.blood, "ticket", a_ticket), (sweep.blood, "played", lambda: False), (sweep.blood, "quiet_file", lambda: self.folder / "QUIET"),
