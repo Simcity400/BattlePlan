@@ -109,6 +109,32 @@ class TestProgram(unittest.TestCase):
                 self.assertEqual(self.run_plan(report)[0], 1)
         self.assertEqual(self.run_plan(passed + end, code=1)[0], 1)
 
+    def test_ci_parts_cover_the_inventory_once_and_each_part_must_finish(self):
+        target = "windows" if sys.platform == "win32" else "linux"
+        tests = [(self.file, name) for name in ("A", "B", "C")]
+        (self.root / "tests.json").write_text(json.dumps(dict(target=target, tests=tests, key=None)), encoding="utf-8")
+        a, b, c = [f"ok\t{self.file}:2:1 {name}\n" for _, name in tests]
+        first = a + "tests to 1: passed 1, failed 0, trapped 0, crashed 0\n"
+        second = b + c + "tests to 3: passed 2, failed 0, trapped 0, crashed 0\n"
+        for report, code, expected in ((second, 0, 0), (second, 1, 1), (b + c, 0, 1),
+                                       (second.replace("to 3", "to 2"), 0, 1),
+                                       (second.replace("passed 2", "passed 1"), 0, 1),
+                                       (second.replace("crashed 0", "crashed 1"), 0, 1),
+                                       (second.replace(c, a), 0, 1), (second.replace(b, ""), 0, 1)):
+            def execute(command, **kwargs):
+                if command[1:] == ["0/2"]:
+                    return subprocess.CompletedProcess(command, 0, first, "")
+                self.assertEqual(command[1:], ["1/2"])
+                return subprocess.CompletedProcess(command, code, report, "== blood/pkg/example/inline.blood:3:1 B\nassertion\n")
+
+            with self.subTest(report=report, code=code), patch.dict(os.environ, GITHUB_ACTIONS="true"), \
+                    patch.object(os, "cpu_count", return_value=2), patch.object(subprocess, "run", side_effect=execute) as run, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(kit.run_tests(self.root), expected)
+                self.assertEqual(run.call_count, 2)
+                if code:
+                    self.assertIn("assertion", errors.getvalue())
+
     def test_a_filter_uses_the_case_in_the_source_for_the_native_program(self):
         report = f"ok\t{self.file}:2:1 Always\ntests to 2: passed 1, failed 0, trapped 0, crashed 0\n"
         self.assertEqual(self.run_plan(report, key="always"), (0, ["0/1", "Always"]))

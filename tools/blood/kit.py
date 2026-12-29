@@ -1,6 +1,7 @@
 """Run the pinned Linux compiler. A test executable and its inventory travel together to the target."""
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -111,22 +112,15 @@ def compile_tests(root, kit, target, paths, dest, key=None):
     manifest.write_text(json.dumps(dict(target=target, tests=expected, key=key)), encoding="utf-8")
 
 
-def run_tests(dest):
-    plan = json.loads((dest / "tests.json").read_text(encoding="utf-8"))
-    target = "windows" if sys.platform == "win32" else "linux"
-    if plan["target"] != target or not plan["tests"]:
-        raise SystemExit(f"No test plan for {target}")
-    program = dest / ("tests.exe" if target == "windows" else "tests")
-    expected = Counter(map(tuple, plan["tests"]))
-    command = [program]
-    if plan["key"]:
-        matches = re.compile(re.escape(plan["key"]), re.IGNORECASE)
-        command.extend(["0/1", *sorted({matches.search(name)[0] for _, name in expected})])
+def run_part(command, target):
     with tempfile.TemporaryDirectory() as runtime:
         env = os.environ.copy()
         if target == "linux":
-            env.update(LD_LIBRARY_PATH=str(dest), XDG_RUNTIME_DIR=runtime)
-        done = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", env=env)
+            env.update(LD_LIBRARY_PATH=str(command[0].parent), XDG_RUNTIME_DIR=runtime)
+        return subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", env=env)
+
+
+def report_part(done, start, end, filtered):
     passed = Counter()
     lines = done.stdout.splitlines()
     for line in lines:
@@ -135,13 +129,47 @@ def run_tests(dest):
             passed[place.rsplit(":", 2)[0], name] += 1
         else:
             print(line)
-    count = expected.total()
-    total = r"\d+" if plan["key"] else str(count)
+    count = end - start
+    total = r"\d+" if filtered else str(end)
     complete = lines and re.fullmatch(rf"tests to {total}: passed {count}, failed 0, trapped 0, crashed 0", lines[-1])
-    if done.returncode or expected != passed or not complete:
-        if not complete:
-            print(f"Missing or inconsistent final result for {count} tests", file=sys.stderr)
-        print(done.stderr, file=sys.stderr)
+    if done.returncode or not complete or passed.total() != count:
+        if not complete or passed.total() != count:
+            print(f"Missing or inconsistent final result for {count} tests ending at {end}", file=sys.stderr)
+        started = {"== " + line[3:] for line in lines if line.startswith("ok\t")}
+        for line in done.stderr.splitlines():
+            if line not in started:
+                print(line, file=sys.stderr)
+        return passed, False
+    return passed, True
+
+
+def run_tests(dest):
+    plan = json.loads((dest / "tests.json").read_text(encoding="utf-8"))
+    target = "windows" if sys.platform == "win32" else "linux"
+    if plan["target"] != target or not plan["tests"]:
+        raise SystemExit(f"No test plan for {target}")
+    program = dest / ("tests.exe" if target == "windows" else "tests")
+    expected = Counter(map(tuple, plan["tests"]))
+    count = expected.total()
+    commands = [[program]]
+    if plan["key"]:
+        matches = re.compile(re.escape(plan["key"]), re.IGNORECASE)
+        commands[0].extend(["0/1", *sorted({matches.search(name)[0] for _, name in expected})])
+    elif os.environ.get("GITHUB_ACTIONS") == "true" and count > 1:
+        parts = min(os.cpu_count() or 1, count)
+        commands = [[program, f"{index}/{parts}"] for index in range(parts)]
+
+    passed = Counter()
+    success = True
+    with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+        results = [pool.submit(run_part, command, target) for command in commands]
+        for index, result in enumerate(results):
+            start = count * index // len(commands)
+            end = count * (index + 1) // len(commands)
+            cases, complete = report_part(result.result(), start, end, plan["key"])
+            passed.update(cases)
+            success = success and complete
+    if not success or expected != passed:
         for label, cases in (("Not passed", expected - passed), ("Unexpected", passed - expected)):
             for (file, name), count in cases.items():
                 print(f"{label} ({count}): {file} {name}", file=sys.stderr)
