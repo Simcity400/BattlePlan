@@ -450,7 +450,6 @@ class ReleasePackWindowsTests(unittest.TestCase):
         self.assertTrue(installer.is_file())
         self.assertTrue(manifest["tools"]["nsis"]["pinned"])
         uninstaller = next(e for e in manifest["entries"] if e["id"] == "W6")
-        self.assertTrue(uninstaller.get("generated_at_install"))
         internal_paths = sorted(item["path"] for item in manifest["nsis_internals"])
         self.assertEqual(
             internal_paths,
@@ -472,7 +471,16 @@ class ReleasePackWindowsTests(unittest.TestCase):
             require_gui_subsystem=True,
         )
         self.assertEqual(report["verified_payload_count"], 8)
-        self.assertTrue(report["uninstaller_synthesized_at_install"])
+        extracted = self.root / "smoke-nsis" / "extracted"
+        visible = list(extracted.rglob("uninstall.exe"))
+        self.assertLessEqual(len(visible), 1)
+        self.assertEqual(report["verified_uninstaller"], bool(visible))
+        self.assertEqual(report["uninstaller_synthesized_at_install"], not visible)
+        self.assertEqual(uninstaller["generated_at_install"], not visible)
+        if report["verified_uninstaller"]:
+            self.assertEqual(report["pe_audit"]["W6"]["machine"], "x86")
+            self.assertGreater(uninstaller["size"], 0)
+            self.assertRegex(uninstaller["sha256"], r"^[a-f0-9]{64}$")
         self.assertEqual(report["pe_audit"]["W1"]["subsystem"], "gui")
         self.assertEqual(report["installer_pe"]["resources"]["version"]["strings"]["ProductName"], "BattlePlan (Nightly)")
         self.assertEqual(report["installer_pe"]["resources"]["version"]["strings"]["ProductVersion"], "0.1.1-nightly.20261202.7")
