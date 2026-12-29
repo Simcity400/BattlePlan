@@ -83,6 +83,35 @@ priv fn answers(mut listener: agent.channel.Listener, way: Way, generation: str,
 }
 priv fn socket_in(folder: str) -> str { "$folder/recorder" }
 
+test "a recorder check still answers while the worker pool is full" {
+    if !is_linux() { return }
+    provide { Trying } {
+        let root = std.r#test.TempDir.with_prefix("restart")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let name = socket_in(root.path())
+        let places = std.tasks.Tasks.width()
+        let held = std.sync.Channel.unbounded<bool>()
+        let release = std.sync.Latch.new(1)
+        let answer = scope {
+            let busy = fork {
+                std.tasks.parallel_for(places * 2) { _ =>
+                    let _ = held.send(true)
+                    let until = std.perf.now_ns() + 3 * SECOND
+                    while !release.try_wait() && std.perf.now_ns() < until {}
+                }
+            }
+            let until = std.sys.Clock.now() + SECOND
+            for _ in 0..places { let _ = held.recv_timeout(until.saturating_sub(std.sys.Clock.now())) }
+            let answer = try ask_within(name, request("record status", "/p", "/d", .None, []), SECOND, { => false })
+            release.count_down()
+            busy.join_ok()
+            answer
+        }
+        held.release()
+        assert answer == .Err(.Absent)
+    }
+}
+
 test "a question ends when its time is over or its asker has gone, whatever the other end does" {
     if !is_linux() { return }
     provide { Trying } {

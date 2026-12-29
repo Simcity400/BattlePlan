@@ -52,7 +52,7 @@ fn listen(name: str, wire: std.json.Value, within: Option<u64>, is_over: () -> b
     let ender = stopper.share()
     let cancel = agent.channel.Cancel.new()
     let back = std.sync.Channel.unbounded<Back>()
-    let heard = scope {
+    let heard = provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
         let asking = fork {
             let answer = try agent.channel.ask_cancellable(name, wire, CONNECTS, .Some(stopper), cancel) { own => { let _ = back.send(.Note(own.clone())) } }
             let _ = back.send(.Answer(answer))
@@ -62,7 +62,7 @@ fn listen(name: str, wire: std.json.Value, within: Option<u64>, is_over: () -> b
         ender.stop()
         std.tasks.Task.join_ok(move asking)
         heard
-    }
+    } }
     stopper.close()
     back.release()
     heard?
