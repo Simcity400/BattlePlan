@@ -1,0 +1,108 @@
+"""Find jump tables inside the code section of finished Blood programs."""
+from bisect import bisect_right
+from pathlib import Path
+import re
+import struct
+import subprocess
+
+import glibc
+from tickets import Refused
+
+
+# cmp eax, limit; ja default; lea rcx, [rip + table]; load and subtract
+# a 16-bit offset or add a signed 32-bit offset, then jump to that address.
+DISPATCH = re.compile(
+    rb"\x81\xf8(.{4})(?:\x77(.)|\x0f\x87(.{4}))\x48\x8d\x0d(.{4})"
+    rb"(\x0f\xb7\x04\x41\x48\x29\xc1\xff\xe1|\x48\x63\x04\x81\x48\x01\xc8\xff\xe0)", re.S)
+
+
+def tables(begin, body):
+    """Only tables addressed by the dispatch, with all destinations in the same function's code."""
+    found = {}
+    for match in DISPATCH.finditer(body):
+        count = int.from_bytes(match[1], "little") + 1
+        branch = 2 if match[2] else 3
+        default = match.end(branch) + int.from_bytes(match[branch], "little", signed=True)
+        at = match.end(4) + int.from_bytes(match[4], "little", signed=True)
+        width = 2 if match[5][0] == 0x0f else 4
+        end = at + count * width
+        if at < match.end() or end > len(body) or (begin + at) % width:
+            return []
+        destinations = [at - value if width == 2 else at + value
+                        for value, in struct.iter_unpack("<H" if width == 2 else "<i", body[at:end])]
+        row = (end, min(destinations), max(destinations))
+        if found.setdefault(at, row) != row or not 0 <= default < at:
+            return []
+    if not found:
+        return []
+    first = previous = min(found)
+    ranges = []
+    for at, (end, low, high) in sorted(found.items()):
+        if at != previous or low < 0 or high >= first:
+            return []
+        ranges.append((begin + at, begin + end))
+        previous = end
+    return ranges
+
+
+def windows(data):
+    """Map .text and the x64 function ranges in .pdata to the addresses in the disassembly."""
+    head = struct.unpack_from("<I", data, 0x3c)[0]
+    if data[head:head + 4] != b"PE\0\0" or struct.unpack_from("<H", data, head + 24)[0] != 0x20b:
+        raise Refused("Expected a 64-bit Windows program")
+    count = struct.unpack_from("<H", data, head + 6)[0]
+    first = head + 24 + struct.unpack_from("<H", data, head + 20)[0]
+    image = struct.unpack_from("<Q", data, head + 48)[0]
+    code, rows = [], b""
+    for index in range(count):
+        name, size, rva, length, offset = struct.unpack_from("<8sIIII", data, first + 40 * index)
+        if name.rstrip(b"\0") == b".text":
+            code.append((image + rva, data[offset:offset + min(size, length)]))
+        elif name.rstrip(b"\0") == b".pdata":
+            rows = data[offset:offset + min(size, length)]
+    frames = [(image + a, image + b) for a, b, _ in struct.iter_unpack("<III", rows[:len(rows) // 12 * 12]) if a < b]
+    return code, frames
+
+
+def linux(data, program):
+    """Use executable sections and the function bounds recorded for unwinding."""
+    code = [(section[3], glibc._slice(data, section)) for section in glibc._sections(data) if section[2] & 4]
+    frames = []
+    with subprocess.Popen(["readelf", "--debug-dump=frames", program], stdout=subprocess.PIPE) as listing:
+        for line in listing.stdout:
+            if match := re.search(rb"\bFDE\b.*\bpc=([0-9a-f]+)\.\.([0-9a-f]+)", line):
+                frames.append((int(match[1], 16), int(match[2], 16)))
+    if listing.returncode:
+        raise Refused(f"readelf could not read the function bounds of {program}")
+    return code, frames
+
+
+def instructions(program, hits):
+    """Keep every suspect instruction outside a proven jump table, including hits with no unwind entry."""
+    if not hits:
+        return hits
+    data = Path(program).read_bytes()
+    if data.startswith(b"MZ"):
+        code, frames = windows(data)
+    elif data.startswith(glibc.ELF_MAGIC):
+        code, frames = linux(data, program)
+    else:
+        return hits
+    frames.sort()
+    seen, kept = {}, []
+    for line in hits:
+        address = int(line.partition(":")[0], 16)
+        index = bisect_right(frames, address, key=lambda frame: frame[0]) - 1
+        if index < 0 or address >= frames[index][1]:
+            kept.append(line)
+            continue
+        if index not in seen:
+            begin, end = frames[index]
+            seen[index] = []
+            for base, section in code:
+                if base <= begin and end <= base + len(section):
+                    seen[index] = tables(begin, section[begin - base:end - base])
+                    break
+        if not any(start <= address < stop for start, stop in seen[index]):
+            kept.append(line)
+    return kept

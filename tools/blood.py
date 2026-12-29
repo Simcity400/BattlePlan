@@ -37,6 +37,7 @@ import glibc
 import join
 import native_names
 import started
+import switch_tables
 import tickets
 from tickets import Refused
 
@@ -426,6 +427,7 @@ def wide_code(program, allowed=()):
                     previous = line
     if listing.returncode:
         raise Refused(f"llvm-objdump could not read {program}")
+    wide = switch_tables.instructions(program, wide)
     wrong = without(allowed, wide)
     if end:
         # A direct call has to enter before xgetbv and reach cpuid without a return.
