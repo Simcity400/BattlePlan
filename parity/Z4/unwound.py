@@ -14,7 +14,8 @@ def off(rva):
 optional = pe + 24
 if opt < 112 + 4 * 8 or struct.unpack_from("<I", b, optional + 108)[0] < 4:
     sys.exit(f"FAIL {path}: missing Windows exception directory")
-pd, size = struct.unpack_from("<II", b, optional + 112 + 3 * 8)
+def dirof(k): return struct.unpack_from("<II", b, optional + 112 + 8 * k)
+pd, size = dirof(3)
 if not pd or not size or size % 12:
     sys.exit(f"FAIL {path}: invalid Windows exception directory at {pd:#x} ({size} bytes)")
 offset = off(pd)
