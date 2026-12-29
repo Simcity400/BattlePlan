@@ -222,7 +222,7 @@ pkg/app/details/windows.blood DetailWindows.battle_lines DetailWindows.read: han
 pkg/app/details/battle_hours.blood HoursAsked.read_on ships_at: the piece has the words, and the window shows them in place of the hours
 pkg/app/details/jobs.blood Job.read_battle: hands on what BattleAsked.read says
 pkg/app/details/jobs.blood Job.read_hours: hands on what HoursAsked.read_on says
-pkg/app/details/work/games.blood Bench.begin Bench.begun Bench.first_window Bench.settle Bench.work_for_games Bench.work_out first_hour read_game_hour: window_work throws the answer away, lets go of the bench and the job is asked again
+pkg/app/details/work/games.blood Bench.begin Bench.begun Bench.first_window Bench.read_for Bench.settle Bench.staged Bench.work_for_games Bench.work_out brought design_tables first_tables hour_tables read_game_hour tables_here: window_work checks Container.answered and Files.check_reads, discards the reply, closes the bench and retries the job
 pkg/app/details/work/project.blood Bench.choices_told Bench.project Bench.project_lines Bench.project_told Bench.shows_told Bench.told_at: window_work throws the answer away, lets go of the bench and the job is asked again
 pkg/app/details/work/scripts.blood Bench.tell Scripts.bring Scripts.reads_on Scripts.catch_up Scripts.go_to: window_work checks Container.answered before sending the piece, drops the bench and returns Job.again
 pkg/app/details/work/technology.blood Bench.technology Bench.technology_told: window_work throws the answer away, lets go of the bench and the job is asked again
