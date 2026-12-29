@@ -33,6 +33,10 @@ on:
         description: Stable only; build the candidate now, so the release later only promotes it
         type: boolean
         default: false
+      notes:
+        description: Additional Markdown for this release page, such as upgrade steps and known issues
+        type: string
+        default: ""
       discord_replay_tag:
         description: Repost one existing published release to Discord without building or publishing anything
         type: string
@@ -237,6 +241,7 @@ jobs:
           COMMIT: ${{ needs.resolve.outputs.commit }}
           VERSION: ${{ needs.resolve.outputs.version }}
           DRAFT: ${{ inputs.draft && '--draft' || '' }}
+          BATTLEPLAN_RELEASE_NOTES: ${{ inputs.notes }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}

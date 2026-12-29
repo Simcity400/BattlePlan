@@ -1155,8 +1155,10 @@ def publish(args):
             notes = release_notes(repo, version, previous, since, commit, date)
             (dist / "notes.json").write_text(json.dumps(notes, indent=2) + "\n", encoding="utf-8", newline="\n")
             source = f" Candidate run {chosen['run']}." if chosen.get("run") else ""
+            introduction = os.environ.get("BATTLEPLAN_RELEASE_NOTES", "").strip()
             (work / "body.md").write_text(
-                downloads(channel, commit, urls) + render_notes(notes) + verification_text(version, public_key, packages)
+                downloads(channel, commit, urls) + (introduction + "\n\n" if introduction else "")
+                + render_notes(notes) + verification_text(version, public_key, packages)
                 + f"\nBuilt from commit {commit}. Signed installer SHA-256: {sha256(packages[WINDOWS])}.{source}\n",
                 encoding="utf-8", newline="\n")
         history = {name: feed_history(notes, feeds.get(name) or feeds.get(WINDOWS_FEED)) for name in names}

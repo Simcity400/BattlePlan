@@ -750,9 +750,12 @@ class Publishing(package_release_test.Fixture):
     def test_a_dry_run_drafts_every_asset_and_both_feeds_and_leaves_the_channels_feed_alone(self):
         dry = argparse.Namespace(channel="nightly", candidate=self.root / "candidate", commit=package_release_test.COMMIT,
                                  version="", draft=True, public_key=None, signer=[sys.executable, str(self.signer)])
-        self.assertEqual(release.publish(dry), 0)
+        introduction = "## Upgrading\n\nUse `apt` to install the new Debian package."
+        with mock.patch.dict(os.environ, BATTLEPLAN_RELEASE_NOTES=introduction):
+            self.assertEqual(release.publish(dry), 0)
         self.assertNotIn("nightly", self.store.releases, "a dry run never moves the channel's feed")
         [(tag, draft)] = self.store.releases.items()
+        self.assertIn(introduction + "\n\n", draft["body"])
         self.assertTrue(draft["draft"] and tag.startswith(f"dry-run-{package_release_test.VERSION}-"), tag)
         names = [record["asset"]["name"] for record in json.loads((self.root / "candidate" / "candidate.json").read_text())["packages"].values()]
         names[1] = "battleplan_0.2.0.nightly.20261202.5_amd64.deb"
