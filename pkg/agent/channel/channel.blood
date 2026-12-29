@@ -170,7 +170,6 @@ pub fn read_frame_within(mut stream: Stream, within: u64) -> Option<std.json.Val
 }
 /// Waits for the first chunk (1..=4 bytes) of a frame while idle, watching both `stream`'s stopper and `evict`.
 fn read_frame_start(mut stream: Stream, idle_within: Option<u64>, evict: Option<view Stopper>) -> Vec<u8> needs { System, std.sys.Net } fails { ReadEnd } {
-    if evict is .Some(evict) && evict.is_stopped() { fail .Stopped }
     let evict_event: Option<u64> = if evict is .Some(evict) { .Some(evict.event()) } else { .None }
     let first_ms: Option<u32> = if idle_within is .Some(within) {
         .Some(if within == 0 { 0 } else { std.num.clamp((within - 1) / 1_000_000 + 1, 1, 0x7fff_ffff).to_u32() })

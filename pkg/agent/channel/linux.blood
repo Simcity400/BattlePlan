@@ -55,13 +55,16 @@ priv fn lost(error: std.sys.IoError) -> Broken {
 priv fn poll_once(socket: i32, events: i16, stop_fd: i32, evict_fd: i32, timeout_ms: i32) -> i32 needs { Linux } fails { std.os.Errno } {
     if !(std.os.target() is .Linux) { return 1 }
     let fds: Vec<PollFd> = [PollFd { fd: socket, events, revents: 0 }]
-    if stop_fd >= 0 { fds.push(PollFd { fd: stop_fd, events: POLLIN, revents: 0 }) }
-    if evict_fd >= 0 { fds.push(PollFd { fd: evict_fd, events: POLLIN, revents: 0 }) }
+    let stop_at: u64 = 0
+    if stop_fd >= 0 { stop_at = fds.len(); fds.push(PollFd { fd: stop_fd, events: POLLIN, revents: 0 }) }
+    let evict_at: u64 = 0
+    if evict_fd >= 0 { evict_at = fds.len(); fds.push(PollFd { fd: evict_fd, events: POLLIN, revents: 0 }) }
     let count = fds.len()
     let ready = Linux.poll(mut fds, count, timeout_ms)?
     if ready == 0 { fail std.os.Errno { code: LINUX_ETIMEDOUT } }
-    for i in 1..fds.len() { if fds[i].revents != 0 { fail std.os.Errno { code: LINUX_ECANCELED } } }
+    if stop_at != 0 && fds[stop_at].revents != 0 { fail std.os.Errno { code: LINUX_ECANCELED } }
     if fds[0].revents != 0 { return 1 }
+    if evict_at != 0 && fds[evict_at].revents != 0 { fail std.os.Errno { code: LINUX_ECANCELED } }
     fail std.os.Errno { code: LINUX_EINTR }
 }
 

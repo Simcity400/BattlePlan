@@ -579,8 +579,15 @@ pub struct ModCheck {
     priv recorded: [u8; 32]
     priv installed: Result<[u8; 32], str>
 }
+pub fn ModCheck.is_checked(check: ModCheck) -> bool { check.installed is .Ok(_) }
 
 priv fn Layer.check_mod(layer: Layer, stop: Stop) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+    match (try layer.check_mod_once(stop)) {
+        .Ok(digest) => digest
+        .Err(failure) => if failure.cause == .NotFound { layer.check_mod_once(stop)? } else { fail failure }
+    }
+}
+priv fn Layer.check_mod_once(layer: Layer, stop: Stop) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
     let fresh = new_layer(.Mod, layer.id.clone(), layer.source.clone())
     fresh.descriptor = layer.descriptor.clone()
     let seen = Seen.new()

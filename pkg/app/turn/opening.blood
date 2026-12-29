@@ -668,7 +668,7 @@ priv fn watch_mods(
 priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<Set<str>>) needs { Outside, window.changes.Callbacks } {
     let .Ok(mount) = try given.files.mount() else { return }
     for check in move mount.check_mods(folder, given.stops.files) {
-        reported.with { mut ids => let _ = ids.insert(check.id.clone()) }
+        if check.is_checked() { reported.with { mut ids => let _ = ids.insert(check.id.clone()) } }
         given.ask.say_of_files(.ModChecked(check), given.inbox)
     }
 }
