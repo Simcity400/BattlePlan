@@ -1280,6 +1280,7 @@ intel.CountryOperationTokenManager	0x8	0x8	recorder-linux/src/native/game/intel/
 intel.CountryOperationTokenManager	0x10	0x10	recorder-linux/src/native/game/intel/sources.rs:62
 intel.CountryOperationTokenManager	0x28	0x28	recorder-linux/src/native/game/intel/operations.rs:510
 intel.DENSE_STRIDE	0x20	0x20	engine-intelligence/src/intel_sources.rs:32
+intel.DONE_COUNT	0x40	0x38	recorder-linux/src/native/game/intel/operations.rs:566
 intel.DONE_DATA	0x38	0x30	recorder-linux/src/native/game/intel/operations.rs:616
 intel.DONE_MASK	0x44	0x3c	recorder-linux/src/native/game/intel/operations.rs:567
 intel.DONE_OPERATION	0x8	0x8	recorder-linux/src/native/game/intel/operations.rs:618
@@ -1378,6 +1379,7 @@ intel.Subnetwork.STRIDE	0xd8	0xd8	recorder-linux/src/native/game/intel/networks.
 intel.TARGETS_COUNT	0x8	0x8	recorder-linux/src/native/game/intel/operations.rs:630
 intel.TARGETS_COUNTRY	0x4	0x4	recorder-linux/src/native/game/intel/operations.rs:625
 intel.TARGETS_DATA	0x8	0x0	recorder-linux/src/native/game/intel/operations.rs:565
+intel.TARGETS_LENGTH	0x10	0x8	recorder-linux/src/native/game/intel/operations.rs:566
 intel.TARGETS_MASK	0x14	0xc	recorder-linux/src/native/game/intel/operations.rs:567
 intel.TARGETS_OVERFLOW	0x18	0x10	recorder-linux/src/native/game/intel/operations.rs:568
 intel.TARGETS_STRIDE	0xc	0xc	recorder-linux/src/native/game/intel/operations.rs:623
