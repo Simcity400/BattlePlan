@@ -65,6 +65,8 @@ pub struct NextHour {
     /// Whether time plays there: what the memory lacks of it is read from the file. And whether it was (`HourSlot.was_read`).
     fills: bool = false
     is_read: bool = false
+    /// Whether there are threads for whoever fills the memory beside those that read it.
+    has_threads: bool = false
     /// The hours on the way to it that nobody else is at, what they write over the map, and who works that out (`PassedTexts`).
     passes: Vec<Stretch> = []
     texts: Vec<PassedRun> = []
@@ -103,6 +105,8 @@ pub struct NextLane {
     /// How long the last hour took that was read from the file, in seconds: 0 behind one that the memory had. And until when the threads belong to whoever fills the memory.
     read_took: f64 = 0.0
     reads_from: u64 = 0
+    /// Whether only one such hour is read at a time, with a rest behind it.
+    reads_alone: bool = false
     /// What the memory was when neither it nor the file had anything for a play: until it is another one nobody asks for the same nothing.
     empty_with: Option<HeldNow> = .None
     /// The hour that is shown, for more of the map: whether somebody is at it, what has come, and what it was asked for last. Nobody asks for the same twice.
@@ -189,6 +193,7 @@ pub fn NextHour.work(mut next: NextHour, source: Source, given: MapGiven) needs 
     let ask = HourAsk { options: next.options, camera: next.camera, ground: next.ground, world: given.world, own: .Some(next.own), campaign, raid_offers: .Some(next.offers), is_served: !source.held.is_holding_deferred(), jumps: next.jumps, fills: next.fills }
     next.is_made = next.slot.go_ahead(source, next.at, ask, given.world.basis().limits, next.without, next.lacks_own, next.is_awaited())
     next.is_read = next.slot.was_read
+    next.has_threads = std.tasks.Tasks.width() > 4
     if next.is_made { next.slot.build_ahead(source, ask, next.is_awaited()) }
     if next.is_made { next.work_texts(source, given) }
     next.made_ns = std.perf.now_ns()
@@ -349,9 +354,9 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
 @derive(Copy, Eq)
 struct HeldNow { recording: u64, taken: u64 }
 priv fn held_now(source: Source) -> HeldNow { HeldNow { recording: source.held.history.recording, taken: source.held.taken } }
-/// Whether a play asks for no hour now: the memory had nothing and is as it was, or the last hour came from the file. Of those one is read at a time, and for half of the time at most: the threads belong to whoever fills the
-/// memory, behind whom every picture has its hour again.
-fn NextLane.holds_off(lane: NextLane, now_with: HeldNow, away: u64, now: u64) -> bool { lane.empty_with == .Some(now_with) || lane.read_took > 0.0 && (away != 0 || now < lane.reads_from) }
+/// Whether a play asks for no hour now: the memory had nothing and is as it was, or the last hour came from the file and there are few threads. Then one such hour is read at a time, and for half of the time at most: the threads
+/// belong to whoever fills the memory, behind whom every picture has its hour again. Where there are more the hours follow each other as those that the memory has, or the map would show every fourth one for the first second.
+fn NextLane.holds_off(lane: NextLane, now_with: HeldNow, away: u64, now: u64) -> bool { lane.empty_with == .Some(now_with) || lane.read_took > 0.0 && lane.reads_alone && (away != 0 || now < lane.reads_from) }
 /// The ground for which the next hour is made: that of the one before, as long as it will do.
 fn NextLane.ground_to_make(lane: NextLane, slot: HourSlot, ask: HourAsk) -> map.layers.run.Ground {
     let .Some(coming) = ask.coming else { return ask.ground }
@@ -432,6 +437,7 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
         if next.is_read {
             lane.read_took = took.max(1.0e-9)
             lane.reads_from = next.made_ns + next.made_ns.saturating_sub(next.asked_ns)
+            lane.reads_alone = !next.has_threads
         } else {
             lane.read_took = 0.0
             lane.took = if took < lane.took { (lane.took + took) / 2.0 } else { took.min(lane.took + lane.beat / 4.0) }

@@ -180,6 +180,32 @@ test "a mount that leaves its comparison to another one tells what that one has 
         assert !is_strange && still_waits
     }
 }
+test "two mounts of one recording give the same files, until one of them has met another file or stands on other folders" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-same-files")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let memory = Memory.new()
+        let one = compared_later(root, "$root/app", identity, bytes, mut memory)?
+        errdefer { let _ = one.close() }
+        let two = compared_later(root, "$root/app", identity, bytes, mut memory)?
+        errdefer { let _ = two.close() }
+        let elsewhere = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/nobody", cache_dir: "$root/other", compares_later: true }
+        let other = mount_recorded_with(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", elsewhere, .None, mut memory)?
+        let (are_same, is_other) = (one.gives_the_same(two) && two.gives_the_same(one), !one.gives_the_same(other))
+        let _ = other.close()
+        put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 2222 }")?
+        let read = try all_ideas(two.layers())
+        let has_met = two.has_changed()
+        let is_over = !one.gives_the_same(two) && !two.gives_the_same(one)
+        let _ = two.close()
+        let _ = one.close()
+        assert are_same && is_other
+        assert read is .Err(_) && has_met && is_over
+    }
+}
 /// What a mount of a recording finds kept, and what it has to make; `is_first`: nobody knows the words of the installed program yet.
 fn kept_by(root: str, identity: Identity, bytes: Vec<u8>, is_first: bool) -> ((str, str), str, Vec<str>, bool) needs { content.Reading } fails { content.Failure } {
     let tables = made_words(["name", "later"]) catch { exe.Invalid { why } => fail content.Failure.invalid(why) }
@@ -394,4 +420,71 @@ test "changed mod, missing mod, changed DLC and another game build each settle w
             assert after == (1, false)
         }
     }
+}
+
+test "weigh defers writing the hash book until compare_some or keep_made" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.threads.Native, Readers } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-weigh-defer")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let memory = Memory.new()
+        let mount = compared_later(root, "$root/later", identity, bytes, mut memory)?
+        defer content.script.close_sample(move mount)
+        assert read_beside_all(mount, 0)
+        mount.weigh(Stop.new())?
+        let wrote_in_weigh = std.sys.Fs.exists("$root/later/$BOOK") ?? true
+        assert !wrote_in_weigh && mount.is_weighed()
+        assert mount.accept_weighed() && mount.is_compared()
+        let wrote_in_accept = std.sys.Fs.exists("$root/later/$BOOK") ?? true
+        assert !wrote_in_accept
+        let _ = mount.keep_made()
+        let wrote_in_keep = std.sys.Fs.exists("$root/later/$BOOK") ?? false
+        assert wrote_in_keep
+    }
+}
+
+test "streamed layer_hash_with and stream_game_hash match BTreeMap layer_hash bit-for-bit" {
+    let home_names: Vec<u8> = []
+    let home_members: Vec<Member> = []
+    let home_pairs: Vec<(str, u8)> = [("common/a.txt", 1), ("common/ideas/b.txt", 2), ("integrated_dlc/d1/common/dup.txt", 3), ("map/c.txt", 4)]
+    for (p, seed) in home_pairs {
+        let from = home_names.len()
+        home_names.push_bytes(std.bytes.of_str(p))
+        home_members.push(Member { from, length: p.len().to_u32(), digest: [seed; 32] })
+    }
+    let home_inv = arranged(home_names, home_members)
+    let b1_names: Vec<u8> = []
+    let b1_members: Vec<Member> = []
+    for (p, seed) in [("common/dup.txt", 11u8), ("common/x.txt", 12)] {
+        let from = b1_names.len()
+        b1_names.push_bytes(std.bytes.of_str(p))
+        b1_members.push(Member { from, length: p.len().to_u32(), digest: [seed; 32] })
+    }
+    let b1_inv = arranged(b1_names, b1_members)
+    // Verify layer_hash_with matches reference BTreeMap with no descriptor, with descriptor, and refuses collision.
+    assert home_inv.layer_hash_with(.None)? == layer_hash(home_inv.digests())
+    let desc_key = std.bytes.of_str("\0descriptor")
+    let desc_dig = [99u8; 32]
+    let ref_desc = home_inv.digests()
+    ref_desc.insert(desc_key.clone(), desc_dig)
+    assert home_inv.layer_hash_with(.Some((desc_key, desc_dig)))? == layer_hash(ref_desc)
+    assert (try home_inv.layer_hash_with(.Some((std.bytes.of_str("common/a.txt"), [7u8; 32])))) is .Err(_)
+    // Verify stream_game_hash matches reference BTreeMap overwrite across home, builtin and duplicate descriptors.
+    let home_layer = new_layer(.Vanilla, "vanilla", .Folder("/game"))
+    home_layer.inventory = home_inv
+    let b1_layer = new_layer(.Builtin, "integrated_dlc/d1", .Folder("/game/integrated_dlc/d1"))
+    b1_layer.inventory = b1_inv
+    let layers = [home_layer, b1_layer]
+    let builtin: Vec<(str, u64)> = [("integrated_dlc/d1", 1)]
+    let descs: Vec<(Vec<u8>, [u8; 32])> = [
+        (std.bytes.of_str("integrated_dlc/d1/d1.dlc"), [21u8; 32])
+        (std.bytes.of_str("common/a.txt"), [22u8; 32])
+        (std.bytes.of_str("common/a.txt"), [23u8; 32])
+    ]
+    let ref_game = layers[0].inventory.digests()
+    layers[1].inventory.digests().for_each { path, digest => ref_game.insert(below_name("integrated_dlc/d1", path), digest) }
+    for (path, digest) in descs { ref_game.insert(path.clone(), digest) }
+    assert stream_game_hash(layers, 0, builtin, descs) == layer_hash(ref_game)
 }

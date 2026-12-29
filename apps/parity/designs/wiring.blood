@@ -2,8 +2,8 @@
 namespace parity_designs
 
 struct GameFiles {
+    interface: map.gui.files.Interface
     words: content.script.Vocabulary
-    organisations: map.windows.organisation.Organisations
     designs: map.windows.equipment.DesignFiles
     divisions: map.windows.division.DivisionFiles
     models: Models
@@ -24,38 +24,38 @@ priv fn lent_part<T>(part: Result<view T, content.Refused>) -> view T from { par
 fn read_files(lent: campaign.content.Lent, layers: content.layers.Layers) -> GameFiles needs { campaign.content.Reading, std.tasks.Tasks } fails { content.Refused } {
     let (defines, products) = (lent_part(lent.defines)?, lent_part(lent.key_names)?)
     let before = script.effects.ReadBefore { defines, products, rules: lent.rules }
-    let organisations = map.windows.organisation.Organisations.read(layers, products.names, defines)
     let read = try models_of(layers)
     let models = match move read { .Ok(own) => Models { all: [move own], lost: "" }, .Err(failure) => Models { all: [], lost: failure.why.clone() } }
     let told = script.effects.Content.nothing()
     let first: Vec<script.effects.Source> = [.Doctrines, .IndustrialOrganisations, .Withheld]
     told.read(layers, before, script.triggers.World.of_held(0, []), first)
-    let lacking: str = if (try told.technologies()) is .Err(refused) { refused.why.clone() } else { "" }
+    let lacking: str = "the technology catalogue was not read"
     let sources = Sources { content: told, read: first, no_technologies: lacking, no_units: "The recording's sub-unit definitions are unreadable" }
-    let units = try script.texts.sub_units.Content.read(layers, products.equipment)
+    let units = try script.texts.sub_units.Content.read_with(layers, products.equipment, if products.names.sub_units is .Some(known) { .Some(known) } else { .None })
     let sheets = match move units { .Ok(own) => Sheets { all: [move own], lost: "" }, .Err(failure) => Sheets { all: [], lost: failure.why.clone() } }
     let words = layers.words().to_owned()
-    let designs = map.windows.equipment.DesignFiles.read(layers, design_content(words, organisations, models, sources, sheets, lent).defines)
+    let designs = map.windows.equipment.DesignFiles.read(layers, .Ok(defines))
     let divisions = map.windows.division.DivisionFiles.read(layers)
-    GameFiles { words, organisations, designs, divisions, models, sheets, sources }
+    let interface = map.gui.files.Interface.read_at(layers, map.windows.host.VIEWPORT) catch { failure => fail content.Refused { why: failure.why.clone() } }
+    GameFiles { interface, words, designs, divisions, models, sheets, sources }
 }
 fn grow(mut sources: Sources, more: Vec<script.effects.Source>, lent: campaign.content.Lent, layers: content.layers.Layers) needs { campaign.content.Reading, std.tasks.Tasks } fails { content.Refused } {
     sources.content.read(layers, script.effects.ReadBefore { defines: lent_part(lent.defines)?, products: lent_part(lent.key_names)?, rules: lent.rules }, script.triggers.World.of_held(0, []), more)
     for source in more { sources.read.push(source) }
 }
-priv fn host_given(bench: Bench, lent: campaign.content.Lent, layers: content.layers.Layers) -> map.windows.host.HostGiven from { bench, lent, layers } fails { content.Refused } {
-    map.windows.host.HostGiven { layers, texts: lent_part(lent.texts)?, defines: lent_part(lent.defines)?, decode: bench.decode, language: bench.files.language, map_size: bench.map_size, shaders: bench.shaders }
+priv fn host_given(bench: Bench, lent: campaign.content.Lent, interface: map.gui.files.Interface, layers: content.layers.Layers) -> map.windows.host.HostGiven from { bench, lent, interface, layers } fails { content.Refused } {
+    map.windows.host.HostGiven { interface, layers, texts: lent_part(lent.texts)?, defines: lent_part(lent.defines)?, decode: bench.decode, language: bench.files.language, map_size: bench.map_size, shaders: bench.shaders }
 }
-fn open_host(bench: Bench, lent: campaign.content.Lent, layers: content.layers.Layers, card: wgpu.Card, mut uploads: map.base.Uploads) -> Result<map.windows.host.Host, str> needs { map.world.Loading } {
-    let from = host_given(bench, lent, layers) catch { refused => return .Err(refused.why.clone()) }
+fn open_host(bench: Bench, lent: campaign.content.Lent, interface: map.gui.files.Interface, layers: content.layers.Layers, card: wgpu.Card, mut uploads: map.base.Uploads) -> Result<map.windows.host.Host, str> needs { map.world.Loading } {
+    let from = host_given(bench, lent, interface, layers) catch { refused => return .Err(refused.why.clone()) }
     let host = map.windows.host.Host.open(from, card, mut uploads) catch {
         content.Failure { why, .. } => return .Err(why.clone())
         wgpu.CardFault { why, .. } => return .Err(why.clone())
     }
     .Ok(host)
 }
-fn read_wanted(bench: Bench, lent: campaign.content.Lent, layers: content.layers.Layers, host: map.windows.host.Host, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> Result<map.windows.host.HostArrival, str> needs { map.world.Loading } {
-    let from = host_given(bench, lent, layers) catch { refused => return .Err(refused.why.clone()) }
+fn read_wanted(bench: Bench, lent: campaign.content.Lent, interface: map.gui.files.Interface, layers: content.layers.Layers, host: map.windows.host.Host, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> Result<map.windows.host.HostArrival, str> needs { map.world.Loading } {
+    let from = host_given(bench, lent, interface, layers) catch { refused => return .Err(refused.why.clone()) }
     let arrival = host.read(from, card, move wanted) catch {
         content.Failure { why, .. } => return .Err(why.clone())
         wgpu.CardFault { why, .. } => return .Err(why.clone())
@@ -72,9 +72,15 @@ priv fn units_in(products: Result<view content.names.key_name_products.KeyNamePr
         .Err(refused) => .Err(refused.why)
     }
 }
-priv fn technologies_in(sources: Sources) -> Result<view content.military.technology.descriptions.Catalog, view str> from { sources } {
-    let read = try sources.content.technologies()
-    match read { .Ok(own) => .Ok(own), .Err(_) => .Err(sources.no_technologies) }
+priv fn technologies_in(doctrines: Result<view content.military.doctrines.Database, content.Refused>, sources: Sources) -> Result<view content.military.technology.descriptions.Catalog, view str> from { doctrines, sources } {
+    match doctrines {
+        .Ok(own) => match own.technologies { .Some(catalog) => .Ok(catalog), .None => .Err(sources.no_technologies) }
+        .Err(refused) => .Err(refused.why)
+    }
+}
+fn organisations_in(desk: Desk) -> map.windows.organisation.Organisations from { desk } fails { map.windows.host.Unshown } {
+    let (facts, defines) = (held_part(desk.lent.trigger_facts)?, held_part(desk.lent.defines)?)
+    map.windows.organisation.Organisations.of(facts.organisations() ?? .Err("the traits were not read"), desk.sources.content.organisations(), defines)
 }
 priv fn whole_sheets(sheets: Sheets) -> view script.texts.sub_units.Content from { sheets } fails { content.Refused } { if sheets.all.is_empty() { fail content.Refused { why: sheets.lost.clone() } } else { sheets.all[0] } }
 priv fn sheets_in(sheets: Sheets) -> Result<view script.texts.sub_units.Content, view str> from { sheets } {
@@ -83,7 +89,7 @@ priv fn sheets_in(sheets: Sheets) -> Result<view script.texts.sub_units.Content,
 }
 fn design_content(words: content.script.Vocabulary, organisations: map.windows.organisation.Organisations, models: Models, sources: Sources, sheets: Sheets, lent: campaign.content.Lent) -> map.windows.equipment.DesignContent from { words, organisations, models, sources, sheets, lent } {
     map.windows.equipment.DesignContent {
-        words, defines: told_part(lent.defines), equipment: equipment_in(lent.key_names), technologies: technologies_in(sources), doctrines: told_part(lent.doctrines), sub_units: units_in(lent.key_names, sources), sheets: sheets_in(sheets), organisations
+        words, defines: told_part(lent.defines), equipment: equipment_in(lent.key_names), technologies: technologies_in(lent.doctrines, sources), doctrines: told_part(lent.doctrines), sub_units: units_in(lent.key_names, sources), sheets: sheets_in(sheets), organisations
         roster: models.roster()
     }
 }

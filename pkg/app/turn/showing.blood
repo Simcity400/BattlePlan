@@ -375,6 +375,7 @@ fn App.ask_mods(mut a: App) needs { Drawing } {
 priv fn App.send_window_jobs(mut a: App) needs { wgpu.Gpu } {
     let shows_hidden = a.state.settings().value().show_hidden
     a.own.windows.lend_card(a.own.is_card_lent)
+    a.own.windows.know_files(a.own.maps.installation, a.own.maps.lends_files)
     for at in 0..a.own.held.len() {
         if a.own.held[at].reached.is_empty() { continue }
         let role = a.own.held[at].role

@@ -240,16 +240,10 @@ pub fn App.told(a: App) -> str {
         } else if a.state.campaigns().slot(held.role) is .Some(slot) && slot.open_now() is .Some(open) {
             identity = game.json.of_text(open.recording.id.text)
         }
-        let issues: Vec<std.json.Value> = []
-        for own in a.page.unaccounted() {
-            if own.role != held.role { continue }
-            issues.push(game.json.object([("branch", game.json.of_u64(own.branch)), ("dataset", game.json.of_text(own.dataset)), ("reason", game.json.of_text(own.reason)), ("firstHour", game.json.of_i64(own.hour.to_i64()))]))
-        }
         let recording: Vec<(str, std.json.Value)> = [("role", game.json.of_u64(held.role.number.to_u64())), ("identity", identity), ("path", game.json.of_text(held.campaign.recording.container.path)), ("branch", branch)]
         if held.campaign.damage() is .Some(why) { recording.push(("damage", game.json.of_text(why))) }
         if held.campaign.uncertain() is .Some(what) { recording.push(("uncertainHours", game.json.of_text(what))) }
         if held.no_content is .Some(why) { recording.push(("gameFiles", game.json.of_text(why))) }
-        if !issues.is_empty() { recording.push(("widgetDiagnostics", game.json.list(move issues))) }
         if !held.unheld.is_empty() { recording.push(("notRecorded", not_recorded(held.unheld))) }
         recordings.push(game.json.object(move recording))
     }

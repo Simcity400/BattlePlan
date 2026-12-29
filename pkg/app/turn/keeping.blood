@@ -161,7 +161,12 @@ fn LaneGiven.take_order(given: LaneGiven, move order: Ordered, mut lane: LaneOwn
     if (is_of_other_files || is_of_older_state) && order.work is .Search { ticket, .. } { return given.ask.say(.Searched { ticket, result: .Err(.Stopped) }, given.inbox) }
     // A film asks once: its pictures come out of the files that there are now.
     if is_of_other_files && !(order.work is .FilmPictures { .. }) { return }
+    if order.work is .Window { job, .. } { lane.forget_windows(job) }
     lane.waiting.push(move order)
+}
+/// The game's windows over one history begin anew when the campaign's names or files have come once more: nobody waits any longer for what was asked for them before.
+fn LaneOwn.forget_windows(mut lane: LaneOwn, news: app.details.Job) {
+    lane.waiting.retain({ order => !(order.work is .Window { job, .. } && news.supersedes(job)) })
 }
 /// Which of the orders comes next, if one can be done now. `files`: the changes that these files have seen.
 fn LaneOwn.next(lane: LaneOwn, files: Since) -> Option<u64> {
@@ -222,7 +227,7 @@ fn compare_beside(given: LaneGiven, go: Option<view std.sync.Channel<bool>> = .N
     from = marks.begin()
     if is_read && (try given.files.weigh(given.stops.files)) is .Err(why) { return given.tell(.Failed(why.clone())) }
     marks.end(from, { => "keep what the digests say" })
-    given.tell(.Weighed(is_read))
+    given.tell(.Weighed(is_read || given.files.is_weighed()))
 }
 priv const FEW_PLACES: u64 = 8
 
@@ -378,15 +383,21 @@ priv fn do_order(
         .Window { job, shows_hidden } => {
             let parts = app.details.work.parts_for(job)
             let lacking = own.lacking(parts)
-            if given.lists.is_reading(lacking) {
+            if given.lists.is_reading(lacking) || files.awaits_comparison() {
                 lane.awaits_parts = true
                 lane.waiting.push(Ordered { since, work: .Window { job: move job, shows_hidden } })
                 return
             }
             let prepares = job.prepares_game() || !lacking.is_empty()
-            if (try own.read(files, parts, stops.files)) is .Err(why) {
-                lane.waiting.push(Ordered { since, work: .Window { job: move job, shows_hidden } })
-                fail why.clone()
+            // The first window of the game reads its parts beside its hour.
+            if !job.prepares_game() {
+                let from = inbox.marks.begin()
+                let read = try own.read(files, parts, stops.files)
+                if !lacking.is_empty() { inbox.marks.end(from, { => "keep parts of the content: ${campaign.content.told_parts(lacking)}" }) }
+                if read is .Err(why) {
+                    lane.waiting.push(Ordered { since, work: .Window { job: move job, shows_hidden } })
+                    fail why.clone()
+                }
             }
             if move window_work_with(ask, move job, shows_hidden, mut bench, on, files, mut own, lane.names[0], telling, lane.line[0], stops, shades, inbox) is .Some(left) {
                 std.mem.replace(mut telling, given.telling.share(false)).close()

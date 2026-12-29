@@ -159,7 +159,7 @@ fn App.looking(a: App) -> Vec<u32> {
 linear struct StillLookups { events: content.events.LazyEvents, shown: record.hour.StateShelf }
 /// What stays from round to round, and from recording to recording as far as it fits. The pipelines stand beside it (`App.run_with_maps`): a load has some made while this is still that of the map before.
 linear struct StillKept {
-    base: Vec<StillBase>
+    base: Vec<StillShared>
     parts: map.world.Parts
     lookups: StillLookups
     benches: map.input.MapBenches
@@ -282,7 +282,9 @@ priv fn make_kernels(hands: std.sync.Channel<wgpu.Card>, signs: MapSigns, inbox:
 }
 priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: StillKept, passes: shade.Passes, ask: StillAsk, signs: MapSigns) needs { Drawing } {
     let read = std.sync.Channel.unbounded<StillRead>()
-    load_beside(mut a, around, shades, still.base, ask, signs, read)
+    if still.base.is_empty() { load_beside(mut a, around, shades, .None, ask, signs, read) } else {
+        still.base[0].basis.with { basis => load_beside(mut a, around, shades, .Some(StillHad { key: still.base[0].key, basis }), ask, signs, read) }
+    }
     match move read.try_recv() {
         .Ok(came) => match move came {
             .Not { why, is_stopped } => if !is_stopped && a.wants_load(signs.load) {
@@ -297,7 +299,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
                     still.make_room(passes, shades.store)
                 }
                 still.forget_recording()
-                for one in move base { still.base.push_linear(move one) }
+                for one in move base { still.base.push_linear(StillShared.of(move one)) }
                 let own = move hours
                 a.own.maps.begin_anew_if_lost(signs.load)
                 if !a.exits && a.wants_load(signs.load) {
@@ -307,7 +309,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
                 a.close_live()
                 own.close()
                 // `StillKey` names what was asked for and not what the files held, so the next load would take these parts for its own.
-                if signs.has_changed() || (!still.base.is_empty() && still.base[0].basis.mount.has_changed()) { still.make_room(passes, shades.store) }
+                if signs.has_changed() || (!still.base.is_empty() && still.base[0].has_changed()) { still.make_room(passes, shades.store) }
             }
         }
         .Err(_) => {}
@@ -316,7 +318,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
 }
 priv fn drop_reads(move read: std.sync.Channel<StillRead>, shaders: shade.Store) needs { std.sys.Fs } { read.close_drain { move late => late.discard(shaders) } }
 /// Whoever works beside the turns is a callback and the turns are not: a callback may use only services that a task can be lent, and `Errands` is none.
-priv fn load_beside(mut a: App, around: Around, shades: Shades, had: [StillBase], ask: StillAsk, signs: MapSigns, read: std.sync.Channel<StillRead>) needs { Drawing } {
+priv fn load_beside(mut a: App, around: Around, shades: Shades, had: Option<StillHad>, ask: StillAsk, signs: MapSigns, read: std.sync.Channel<StillRead>) needs { Drawing } {
     a.turns_until_read(around, signs, { =>
         let came = read_still(ask, had, shades.store, signs.stops, .Some(signs.ahead), .Some(around.inbox.marks), .Some(around.inbox.walks))
         signs.ahead.is_read()
@@ -340,15 +342,24 @@ priv fn App.turns_until_read(mut a: App, around: Around, signs: MapSigns, load: 
 priv fn App.has_card_for_parts(a: App) -> bool { !a.own.screen.is_empty() || !a.own.maps.early.is_empty() }
 /// Each thing by itself, so that whoever changes the parts is seen to change nothing that is lent.
 priv fn App.rounds(
-    mut a: App, around: Around, shades: Shades, base: [StillBase], passes: shade.Passes, lookups: StillLookups, mut parts: map.world.Parts, mut benches: map.input.MapBenches
+    mut a: App, around: Around, shades: Shades, base: [StillShared], passes: shade.Passes, lookups: StillLookups, mut parts: map.world.Parts, mut benches: map.input.MapBenches
     mut left: Vec<map.input.MapJob>, mut notes: Vec<str>, mut hours: StillHours, signs: MapSigns,
 ) needs { Drawing } {
     a.turns_until_card(around, signs)
     if !a.has_card_for_parts() { return }
+    around.inbox.lend_files(base[0].key.installation, base[0].basis)
+    a.own.maps.lends_files = true
+    base[0].basis.with { basis => a.rounds_on(around, shades, base[0], basis, passes, lookups, mut parts, mut benches, mut left, mut notes, mut hours, signs) }
+    a.own.maps.lends_files = false
+    around.inbox.take_files_back()
+}
+priv fn App.rounds_on(
+    mut a: App, around: Around, shades: Shades, own: StillShared, basis: map.world.Basis, passes: shade.Passes, lookups: StillLookups, mut parts: map.world.Parts, mut benches: map.input.MapBenches
+    mut left: Vec<map.input.MapJob>, mut notes: Vec<str>, mut hours: StillHours, signs: MapSigns,
+) needs { Drawing } {
     let (hand, format) = if !a.own.screen.is_empty() { (a.own.screen[0].card.again(), a.own.screen[0].format) } else { (a.own.maps.early[0].card.again(), a.own.maps.early[0].format) }
-    let own: view StillBase = base[0]
     // What the map opens for, then what its camera shows besides. Unshown parts wait until asked for.
-    let shown = map.world.needed(own.basis, own.ask.opening.options, hours.heights, true)
+    let shown = map.world.needed(basis, own.ask.opening.options, hours.heights, true)
     let first = map.world.before_picture(shown)
     let beside = [step for step in shown if !first.contains(step)]
     let order: Vec<Vec<map.world.Step>> = [parts.awaits(first), parts.awaits(beside)]
@@ -358,10 +369,10 @@ priv fn App.rounds(
     for group in order { for step in group { a.own.maps.requested_parts[step.index()] = true } }
     // As the live map will be opened (`opened_live`); if the user has chosen otherwise by then, it makes its own.
     let ahead = map.world.ViewAhead { passes, quality: quality_of(a.own.maps.shown.graphics), format, relief: parts.relief.clone(), flags: hours.flags.clone() }
-    let given = map.world.LoadGiven { basis: own.basis, card: hand, shaders: shades.store, ask: own.ask, ahead: .Some(ahead), kernels: .Some(signs.kernels), beside: .Some(signs.ahead), marks: .Some(around.inbox.marks) }
+    let given = map.world.LoadGiven { basis, card: hand, shaders: shades.store, ask: own.ask, ahead: .Some(ahead), kernels: .Some(signs.kernels), beside: .Some(signs.ahead), marks: .Some(around.inbox.marks) }
     let raw = std.sync.Channel.unbounded<map.world.Arrival>()
-    let with_ = RoundGiven { base: own, load: given, passes, events: lookups.events, state: lookups.shown, first, shades }
-    a.rounds_beside(around, with_, mut parts, mut hours, mut benches, mut left, mut notes, signs, raw, { => read_all_parts(given, order, raw, signs, around.inbox) }, { => serve_sounds(signs, own.basis, around.inbox) })
+    let with_ = RoundGiven { base: own, basis, load: given, passes, events: lookups.events, state: lookups.shown, first, shades }
+    a.rounds_beside(around, with_, mut parts, mut hours, mut benches, mut left, mut notes, signs, raw, { => read_all_parts(given, order, raw, signs, around.inbox) }, { => serve_sounds(signs, basis, around.inbox) })
     raw.close_drain { move one => one.discard() }
     hand.close()
 }
@@ -471,7 +482,7 @@ fn pass_done(from_: std.sync.Channel<map.input.MapDone>, signs: MapSigns, inbox:
 
 /// What a round is lent that no round changes.
 @derive(Copy)
-struct RoundGiven { base: view StillBase, load: map.world.LoadGiven, passes: view shade.Passes, events: view content.events.LazyEvents, state: view record.hour.StateShelf, first: view Vec<map.world.Step>, shades: Shades }
+struct RoundGiven { base: view StillShared, basis: view map.world.Basis, load: map.world.LoadGiven, passes: view shade.Passes, events: view content.events.LazyEvents, state: view record.hour.StateShelf, first: view Vec<map.world.Step>, shades: Shades }
 /// What of the hours is read in this round.
 enum HoursStep { Newer(NewerAsk), Hold(map.view.HoldStep), Past(PastDue) }
 /// Somebody looks at this hour, and through these countries.
@@ -492,7 +503,7 @@ priv fn App.go_rounds(
             for note in with_.shades.store.take_notes() { Errands.send(.DevTell(note.clone())) }
             a.take_content_for_map(mut content_own, mut edition)
             if a.exits || !a.wants_load(signs.load) || !a.has_card_for_parts() { break }
-            a.request_more_parts(parts.world(with_.base.basis), signs, around.inbox.holds)
+            a.request_more_parts(parts.world(with_.basis), signs, around.inbox.holds)
             a.own.maps.is_ending = false
             let opening = a.live_ask(with_, parts, hours)
             if opening is .Some(_) { for hour in move std.mem.replace(mut hours.first, []) { let _ = signs.first.send(move hour) } }
@@ -540,7 +551,7 @@ priv fn with_scripts(
     raw: std.sync.Channel<map.input.MapDone>, signs: MapSigns,
 ) needs { Drawing } {
     let facts: Option<view script.triggers.Facts> = if scripts is .Ok(own) { .Some(own.facts) } else { .None }
-    let world = parts.world(with_.base.basis)
+    let world = parts.world(with_.basis)
     let given = map.view.MapGiven { world, passes: with_.passes, shaders: with_.shades.store, facts, state: .Some(with_.state) }
     let source = map.view.Source { read_delay_ms: .Some(around.inbox.read_delay_ms), ..source_of(hours) }
     let step = a.next_hours(hours, parts, with_.first.view_of(), given)
@@ -679,8 +690,9 @@ priv fn App.has_picture_to_keep(a: App) -> bool { (a.own.maps.has_drawn && !a.ow
 priv fn App.may_hold_hours(a: App) -> bool { a.own.maps.may_hold && !a.own.maps.holds_for_page || a.own.maps.is_for_films }
 /// Parts currently needed by the live map, any open battle windows, films, or a script hold.
 priv fn App.wanted_map_steps(a: App, basis: map.world.Basis, holds: std.sync.Shared<MapHolds>) -> Vec<map.world.Step> {
-    if a.own.maps.is_for_films { return map.world.later([]) }
+    if a.own.maps.is_for_films && a.own.films.wants_every_part() { return map.world.later([]) }
     let out: Vec<map.world.Step> = if !a.own.maps.live.is_empty() { a.own.maps.live[0].needed_steps(basis) } else { [] }
+    if a.own.maps.is_for_films { for step in a.own.films.stills.needed_steps(basis) { if !out.contains(step) { out.push(step) } } }
     for battle in a.own.maps.battles {
         let wanted: Vec<map.world.Step> = match battle.combat {
             .Land(_) => [.UnitRules, .LandCombat, .Cards]
@@ -823,10 +835,10 @@ fn App.take_content_for_map(a: App, mut contents: Vec<campaign.content.Content>,
 }
 /// Puts in what has come for the still map and for the hours: 0.1 ms each. While the hour moves over an open map one part a time, for a round follows a round.
 priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Parts, mut hours: StillHours, mut left: Vec<map.input.MapJob>, mut notes: Vec<str>, mut asked: HoursAsked, signs: MapSigns) needs { Drawing } {
-    if signs.has_changed_with(with_.base.basis.mount) && a.own.maps.begins_anew(signs) { return }
+    if signs.has_changed_with(with_.basis.mount) && a.own.maps.begins_anew(signs) { return }
     let is_quiet = a.own.maps.live.is_empty() || !a.is_hour_moving()
     while a.has_card_for_parts() && move signs.arrivals.try_recv() is .Ok(arrival) {
-        put_part(mut a, signs, with_.base.basis.mount, mut parts, move arrival)
+        put_part(mut a, signs, with_.basis.mount, mut parts, move arrival)
         if !is_quiet || !a.wants_load(signs.load) { break }
     }
     // A required part can have ended this load. Its hours and portrait tickets leave with MapSigns.
@@ -847,13 +859,13 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
             continue
         }
         // The window that these pictures are for.
-        let given = map.view.MapGiven { world: parts.world(with_.base.basis), passes: with_.passes, shaders: with_.shades.store, facts: .None, state: .Some(with_.state) }
+        let given = map.view.MapGiven { world: parts.world(with_.basis), passes: with_.passes, shaders: with_.shades.store, facts: .None, state: .Some(with_.state) }
         a.take_answer(given, move told)
         if !a.own.maps.live.is_empty() && a.own.maps.live[0].window_again(given, source_of(hours)) is .Some(job) { left.push(move job) }
         for at in 0..a.own.maps.battles.len() { if a.own.maps.battles[at].window.again_with_pictures() is .Some(job) { left.push(move job) } }
     }
     if !a.has_card_for_parts() || !a.wants_load(signs.load) { return }
-    a.tell_finding(with_.base.basis.mount)
+    a.tell_finding(with_.basis.mount)
     if !a.own.maps.live.is_empty() && !notes.is_empty() {
         for why in notes { a.own.maps.live[0].note_fault(why) }
         notes.clear()
@@ -919,8 +931,8 @@ priv fn put_done(mut a: App, mut parts: map.world.Parts, mut notes: Vec<str>, mo
 }
 /// The counters' names go into the still map, and what portraits it lacks becomes a job of the next round.
 priv fn App.teach_still(mut a: App, with_: RoundGiven, mut parts: map.world.Parts, mut left: Vec<map.input.MapJob>) {
-    if a.own.films.has_to_teach() { a.own.films.teach(mut parts, with_.base.basis) }
-    if !a.own.maps.live.is_empty() && a.own.maps.live[0].has_to_teach() { a.own.maps.live[0].teach(mut parts, with_.base.basis) }
+    if a.own.films.has_to_teach() { a.own.films.teach(mut parts, with_.basis) }
+    if !a.own.maps.live.is_empty() && a.own.maps.live[0].has_to_teach() { a.own.maps.live[0].teach(mut parts, with_.basis) }
     if a.own.maps.portraits is .Some(_) { return }
     if move map.input.still_job(mut parts) is .Some(job) {
         a.own.maps.portraits = .Some(job.ticket)
@@ -931,7 +943,7 @@ priv fn App.teach_still(mut a: App, with_: RoundGiven, mut parts: map.world.Part
 priv fn ask_hours(live: map.input.LiveMap, with_: RoundGiven, mut hours: StillHours, mut asked: HoursAsked) {
     if live.options() != asked.options {
         asked.options = live.options().to_owned()
-        hours.held.ask(live.options(), with_.base.basis.limits)
+        hours.held.ask(live.options(), with_.basis.limits)
     }
     if live.own_reads().version != asked.reads {
         asked.reads = live.own_reads().version

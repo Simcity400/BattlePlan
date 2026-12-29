@@ -492,6 +492,11 @@ priv fn look_below(book: HashBook, root: str, inventory: Inventory, at: u64, sto
     // Behind a link the entry's own stamp says nothing of the file.
     book_look(book, joined(root, text_of(inventory.path(at))?), if own.link { .None } else { own.stamp })?
 }
+priv fn look_below_into(book: HashBook, root: str, inventory: Inventory, at: u64, stop: Option<view Stop>, mut piece: Vec<u8>) -> Answer needs { content.Files } fails { content.Failure } {
+    going_on(stop)?
+    let own: view Member = inventory.members[at]
+    book_look_into(book, joined(root, text_of(inventory.path(at))?), if own.link { .None } else { own.stamp }, mut piece)?
+}
 
 /// How the book calls a record of an archive.
 priv fn record_key(archive: str, path: [u8]) -> str { "archive-record-digest-2\0$archive\0${display(path)}" }
@@ -513,19 +518,32 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
             for index in 0..inventory.members.len() { if inventory.members[index].covered { places.push(index) } }
             let held: view Inventory = inventory
             let known: view HashBook = book
-            let answers = std.tasks.par_map_dynamic(places, 16) { index => try look_below(known, root, held, index, stop) }
-            for at in 0..places.len() {
-                match answers[at] {
-                    .Ok(answer) => {
-                        let index = places[at]
-                        if !answer.one_name {
-                            inventory.several.push(index)
-                            // Another name may have brought it to a state that this folder has not heard of.
-                            if !inventory.members[index].link { inventory.members[index].stamp = .Some(answer.stamp) }
+            let workers = std.num.min(std.num.max(std.tasks.Tasks.width(), 1), std.num.max(places.len(), 1))
+            let next = std.sync.Atomic.new(0u64)
+            let batches = std.tasks.par_map_dynamic([at for at in 0..workers], 1) { _ =>
+                let piece = sys.files.digest_buffer()
+                let mine: Vec<(u64, Result<Answer, content.Failure>)> = []
+                loop {
+                    let from = next.fetch_add(16, std.sync.Ordering.AcqRel)
+                    if from >= places.len() { break }
+                    let to = std.num.min(from + 16, places.len())
+                    for at in from..to { mine.push((places[at], try look_below_into(known, root, held, places[at], stop, mut piece))) }
+                }
+                mine
+            }
+            for batch in move batches {
+                for (index, res) in move batch {
+                    match move res {
+                        .Ok(answer) => {
+                            if !answer.one_name {
+                                inventory.several.push(index)
+                                // Another name may have brought it to a state that this folder has not heard of.
+                                if !inventory.members[index].link { inventory.members[index].stamp = .Some(answer.stamp) }
+                            }
+                            inventory.members[index].digest = book_settle(mut book, move answer, inventory.members[index].size)
                         }
-                        inventory.members[index].digest = book_settle(mut book, answer.clone(), inventory.members[index].size)
+                        .Err(failure) => fail failure
                     }
-                    .Err(failure) => fail failure.clone()
                 }
             }
         }
@@ -563,15 +581,41 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
 priv fn going_on(stop: Option<view Stop>) fails { content.Failure } { if stop is .Some(asked) && asked.requested() { fail content.Failure { cause: .Stopped, why: "content verification was stopped" } } }
 priv fn text_of(path: [u8]) -> str fails { content.Failure } { std.text.from_utf8_slice(path) catch { std.Malformed {} => fail content.Failure.invalid("folder layer path is not UTF-8") } }
 
+/// Streams one `(path, digest)` entry in `layer_hash` wire format directly into `hash`.
+priv fn push_layer_entry(mut hash: std.crypto.Sha256, path: [u8], digest: [u8; 32]) {
+    let n = path.len().to_u32()
+    let head: [u8; 4] = [(n & 0xff).to_u8(), ((n >> 8) & 0xff).to_u8(), ((n >> 16) & 0xff).to_u8(), ((n >> 24) & 0xff).to_u8()]
+    hash.update(head)
+    hash.update(path)
+    hash.update(digest)
+}
+/// The digest of a layer's covered files (and an optional descriptor) streamed directly from the sorted inventory without building a map.
+fn Inventory.layer_hash_with(inventory: Inventory, extra: Option<(Vec<u8>, [u8; 32])>) -> [u8; 32] fails { content.Failure } {
+    let hash = std.crypto.Sha256.new()
+    let extra_done = extra is .None
+    for at in 0..inventory.members.len() {
+        if !inventory.members[at].covered { continue }
+        let path = inventory.path(at)
+        if !extra_done && extra is .Some((key, digest)) {
+            match std.slice.cmp(key, path) {
+                .Less => {
+                    push_layer_entry(mut hash, key, digest)
+                    extra_done = true
+                }
+                .Equal => fail content.Failure.invalid("descriptor path collides with a covered layer file")
+                .Greater => {}
+            }
+        }
+        push_layer_entry(mut hash, path, inventory.members[at].digest)
+    }
+    if !extra_done && extra is .Some((key, digest)) { push_layer_entry(mut hash, key, digest) }
+    hash.finish()
+}
 /// The digest of a layer from the digests of its files, in the order of their paths.
 priv fn layer_hash(files: std.BTreeMap<Vec<u8>, [u8; 32]>) -> [u8; 32] {
-    let all = std.bytes.Bytes.new()
-    files.for_each { path, digest =>
-        all.push_u32_le(path.len().to_u32())
-        all.push_bytes(path)
-        all.push_bytes(digest)
-    }
-    std.crypto.sha256(all)
+    let hash = std.crypto.Sha256.new()
+    files.for_each { path, digest => push_layer_entry(mut hash, path, digest) }
+    hash.finish()
 }
 /// A digest that is worked out from the layer's files and from what `beside` stands for, once for each.
 fn Inventory.sum(mut inventory: Inventory, beside: [u8; 32], work: (Inventory) -> [u8; 32] fails E) -> [u8; 32] fails E {

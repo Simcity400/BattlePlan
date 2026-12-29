@@ -164,3 +164,38 @@ test "a candidate of the older names goes before others of its weight, and each 
     assert insert_legacy(mut candidates, Candidate { entity: "last", weight: 1 }) && insert_legacy(mut candidates, Candidate { entity: "first", weight: 30 })
     assert [one.entity.clone() for one in candidates] == ["first", "a", "new", "b", "c", "last"]
 }
+
+test "equipment graphics pools and state continents from loaded states round-trip through kept bytes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let own = pools(["default = { gun = { pool = { weight = 2 icons = { a b } models = { x y } } } } GER = { gun = { pool = { models = { z } limit = { has_dlc = dlc } } } }"])?
+        let raw = std.bytes.Bytes.new()
+        content.kept.Keep.put(own, mut raw)
+        let at: u64 = 0
+        let back: Content = content.kept.Keep.take(raw.view_of(), mut at)?
+        assert at == raw.len() && back.models() == own.models() && models(back, asked()) == models(own, asked())
+        let folder = std.r#test.TempDir.with_prefix("battleplan-eg-ctx")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.map.made_mount(folder.join("ctx")?, [
+            ("map/continent.txt", "continents = { Europe Asia }\n")
+            ("common/resources/made.txt", "resources = { }\n")
+            ("history/states/1-Made.txt", "state = { id = 1 provinces = { 2 3 } }\n")
+            ("history/states/2-Made.txt", "state = { id = 2 provinces = { 3 2 } }\n")
+        ])?
+        defer content.script.close_sample(move mount)
+        let layers = mount.layers()
+        let default_map = content.map.terrain.read_default_map(layers)?
+        let provinces = content.map.load_definitions(layers)?
+        let defines = content.defines_values.Defines.load([("d.lua", std.bytes.of_str("NDefines = { NBuildings = { MAX_BUILDING_LEVELS = 10 } }"))])?
+        let names = content.script.sample_names()
+        let (states, _) = content.map.states.read(layers, defines, provinces, names)?
+        let direct = content.graphics.equipment_graphics.context.Content.load(layers, default_map, provinces, defines, names)?
+        let reused = content.graphics.equipment_graphics.context.Content.from_states(layers, default_map, provinces, states)?
+        assert reused.state_continent(1)? == direct.state_continent(1)? && reused.state_continent(2)? == direct.state_continent(2)?
+        assert reused.state_continent(1)? == .Some("europe") && reused.state_continent(2)? == .Some("asia")
+        let ctx_bytes = std.bytes.Bytes.new()
+        content.kept.Keep.put(reused, mut ctx_bytes)
+        let ctx_at: u64 = 0
+        let ctx_back: content.graphics.equipment_graphics.context.Content = content.kept.Keep.take(ctx_bytes.view_of(), mut ctx_at)?
+        assert ctx_at == ctx_bytes.len() && ctx_back.state_continent(1)? == .Some("europe") && ctx_back.state_continent(2)? == .Some("asia")
+    }
+}

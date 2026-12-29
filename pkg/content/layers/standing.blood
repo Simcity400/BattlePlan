@@ -257,6 +257,8 @@ struct Held {
     compares_now: bool = false
     /// The book of digests that is still to be saved, with the folders of the game and of the player: whoever opens a campaign does not wait for that.
     unsaved: Option<(HashBook, str, str)> = .None
+    /// Layers whose digests were computed by `weigh` and are waiting for `keep_made` to write `layer-*.bin`.
+    unsaved_layers: Option<(str, Vec<Layer>)> = .None
 }
 fn Standing.new(move seen: Seen) -> Standing { Standing { held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], shown: [], shown_links: [], shown_read: Set.new(), kept: Seen.new(), stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: [], doubted: [], failed: 0 }) } }
 fn Standing.close(move standing: Standing) {

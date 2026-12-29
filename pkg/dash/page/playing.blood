@@ -196,12 +196,15 @@ priv fn Bodies.has_deeds(bodies: Bodies) -> bool { bodies.apart.any({ own => !ow
 pub fn Page.played_in_part(mut page: Page, move part: PlayPart) {
     let PlayPart { role, ticket, widgets } = move part
     for n in 0..page.leaves.len() {
-        let .Some(_) = page.leaves[n].fields.find_index({ field => field.role == role && field.away == .Some(ticket) }) else { continue }
+        let .Some(at) = page.leaves[n].fields.find_index({ field => field.role == role && field.away == .Some(ticket) }) else { continue }
         // Those of a page that was left are made anew when somebody comes back to it.
         if n == page.at {
             for (id, coming) in move widgets {
                 let .Some(i) = page.leaves[n].tiles.find_index({ tile => tile.id == id }) else { continue }
-                if !page.leaves[n].tiles[i].is_touched() { page.leaves[n].tiles[i].coming.push(move coming) }
+                if !page.leaves[n].tiles[i].is_touched() {
+                    page.leaves[n].fields[at].has_early_picture = true
+                    page.leaves[n].tiles[i].coming.push(move coming)
+                }
             }
         }
         return

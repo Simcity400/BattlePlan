@@ -1,11 +1,11 @@
 /// The windows of the game that stand by themselves, written down for the comparison with the Rust app: designers of equipment and divisions, organisations, events and the refusal.
 ///
-/// `parity_designs RECORDING GAME USER CACHE OUT CASES [FULL] [FRESH] [TIMED] [ALONE] [GOING]`
+/// `parity_designs RECORDING GAME USER CACHE OUT CASES [FULL] [FRESH] [TIMED] [ALONE] [GOING] [COST] [PICTURES] [EXPLORE]`
 ///
 /// CASES is a list that reference/main.rs has chosen and clicked through; its head says what a line holds. OUT gets the same lines as the Rust side writes. Without FRESH one window of each kind
 /// serves all its cases one after the other, as an open window serves clicks and hours; with it each case gets a new one. FULL writes each sprite whole and not as a number. TIMED only writes the windows and tells how long the last writing of each took: for a list that holds its cases
 /// several times, so that from the second time on every picture is there. ALONE reads each hour for itself; else an open window goes on from the hour before, as in the app, and both have to say
-/// the same. GOING only reads the hours of CASES and compares each, gone on from the one before, with itself read alone (going_on.blood).
+/// the same. COST tells what each piece costs, PICTURES what the first pictures do, EXPLORE makes a list of cases out of the recording (cost.blood). GOING only reads the hours of CASES and compares each, gone on from the one before, with itself read alone (going_on.blood).
 namespace parity_designs
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
@@ -44,6 +44,10 @@ struct Bench {
     is_timed: bool
     is_alone: bool
     is_going: bool
+    is_cost: bool
+    is_pictures: bool
+    /// How often COST and TIMED do each thing (DP_ROUNDS).
+    rounds: u64
     /// Bits of `SimulationFeatures.dlc_mask` that count as not there (DP_NO_DLC).
     without_dlc: u32
 }
@@ -62,7 +66,7 @@ priv fn with_campaign(open: campaign.open.Campaign, args: Vec<str>) needs { All 
     let .Some(campaign.open.LineIndex { index: line }) = open.main_line() else { fail Broken { why: "${args[0]} holds no history" } }
     let stop = content.layers.Stop.new()
     let memory = content.layers.Memory.new()
-    let files = campaign.content.Files.open(open.recording, records, content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }, stop, mut memory, mut unpacker)
+    let files = campaign.content.Files.open(open.recording, records, content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), program: "parity_designs" }, stop, mut memory, mut unpacker)
     defer files.close()
     for told in files.told() { std.sys.Stdio.eprintln("files: $told") }
     let decode = match campaign.art.decode_of(files) { .Ok(held) => held, .Err(why) => fail Broken { why } }
@@ -71,10 +75,11 @@ priv fn with_campaign(open: campaign.open.Campaign, args: Vec<str>) needs { All 
     let shaders = shade.Store.open(.Some("${args[3]}/shaders"))
     let bench = Bench {
         on: open.recording, kept: open.held_columns(), line: open.lines[line], files, shaders, stop, map_size, decode
-        is_full: args.contains("FULL"), is_fresh: args.contains("FRESH"), is_timed: args.contains("TIMED"), is_alone: args.contains("ALONE"), is_going: args.contains("GOING"), without_dlc: (whole(std.sys.Env.var("DP_NO_DLC") ?? "0") ?? 0).to_u32()
+        is_full: args.contains("FULL"), is_fresh: args.contains("FRESH"), is_timed: args.contains("TIMED"), is_alone: args.contains("ALONE"), is_going: args.contains("GOING"), is_cost: args.contains("COST"), is_pictures: args.contains("PICTURES"), rounds: (whole(std.sys.Env.var("DP_ROUNDS") ?? "3") ?? 3).to_u64(), without_dlc: (whole(std.sys.Env.var("DP_NO_DLC") ?? "0") ?? 0).to_u32()
     }
     let done = try with_content(bench, args)
     shaders.close()
+    files.keep_made()
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
 }
 priv fn with_content(bench: Bench, args: Vec<str>) needs { All } fails { Broken } {
@@ -95,7 +100,7 @@ priv fn with_card(bench: Bench, args: Vec<str>, mut own: campaign.content.Conten
     let read: Result<GameFiles, content.Refused> = own.lend({ lent => try read_files(lent, layers) })
     let files: GameFiles = match move read { .Ok(found) => found, .Err(refused) => fail Broken { why: refused.why } }
     let uploads = map.base.Uploads.new(card)
-    let opened: Result<map.windows.host.Host, str> = own.lend({ lent => open_host(bench, lent, layers, card, mut uploads) })
+    let opened: Result<map.windows.host.Host, str> = own.lend({ lent => open_host(bench, lent, files.interface, layers, card, mut uploads) })
     let host: map.windows.host.Host = match move opened {
         .Ok(found) => found
         .Err(why) => {
@@ -135,6 +140,10 @@ priv fn every_of(cases: Vec<u8>) -> Vec<Case> fails { Broken } {
 }
 priv fn every_case(bench: Bench, args: Vec<str>, mut own: campaign.content.Content, countries: campaign.content.Countries, telling: campaign.content.Telling, files: GameFiles, mut host: map.windows.host.Host, mut card: wgpu.Card) needs { All } fails { Broken } {
     let cases = std.sys.Fs.read(args[5]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    if bench.is_cost {
+        cost(bench, every_of(cases)?, own, card)?
+        return
+    }
     if bench.is_going {
         go_on(bench, [case.hour for case in every_of(cases)?])?
         return
@@ -142,9 +151,23 @@ priv fn every_case(bench: Bench, args: Vec<str>, mut own: campaign.content.Conte
     let out = std.bytes.Bytes.new()
     let (pens, windows) = (Pens.new(), Windows.new())
     let sources = files.sources.clone()
+    if args.contains("EXPLORE") {
+        let found: Vec<str> = []
+        for given in every_of(cases)? { for case in chosen_at(bench, given.hour) {
+            windows = Windows.new()
+            let lines: Vec<str> = []
+            show_case(bench, case, mut own, countries, telling, files, mut sources, mut host, mut card, mut pens, mut windows, mut lines)?
+            found.push(case.line.clone())
+            for next in clicked(case, windows.form(case.kind), 3) { found.push(next.line.clone()) }
+        } }
+        found.push("")
+        std.sys.Fs.write(args[4], std.bytes.of_str(std.text.join(found, "\n"))) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot write $path" } }
+        return
+    }
     for line in std.text.from_utf8_lossy(cases).split("\n") {
         if std.text.trim(line).is_empty() { continue }
         let case = Case.of(std.text.trim(line))?
+        if case.subject == SHIP { case.subject = ship_at(bench, case.hour) }
         if bench.is_fresh { windows = Windows.new() }
         let lines: Vec<str> = ["case ${case.line}"]
         let began = std.perf.now_ns()

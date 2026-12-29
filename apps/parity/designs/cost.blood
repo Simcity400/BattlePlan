@@ -1,0 +1,209 @@
+/// What a click on a design waits for, piece by piece, each read alone: COST beside the other words of main.blood. Lines `name | microseconds by the clock | of all threads | allocations`.
+namespace parity_designs
+
+priv struct Begun { at: u64, spent: u64, pieces: u64 }
+priv fn begun() -> Begun needs { sys.process.Native } { Begun { at: std.perf.now_ns(), spent: sys.process.Native.thread_cycles(), pieces: std.perf.heap_allocs() } }
+/// 4,500 cycles are a microsecond. With BLOOD_THREADS=1 this thread does all of it.
+priv fn told(name: str, from: Begun) needs { sys.process.Native, std.sys.Stdio } {
+    let (clock, spent, pieces) = ((std.perf.now_ns() - from.at) / 1000, (sys.process.Native.thread_cycles() - from.spent) / 4500, std.perf.heap_allocs() - from.pieces)
+    std.sys.Stdio.eprintln("cost | $name | $clock | $spent | $pieces")
+}
+
+fn cost(bench: Bench, cases: Vec<Case>, own: campaign.content.Content, card: wgpu.Card) needs { All } fails { Broken } {
+    let layers = bench.files.layers() catch { refused => fail Broken { why: refused.why } }
+    for round in 0..bench.rounds {
+        if std.sys.Env.var("DP_PIECE") is .None | .Some("parts") { cost_of_parts(bench, round)? }
+        if std.sys.Env.var("DP_PIECE") == .Some("parts") { continue }
+        if std.sys.Env.var("DP_PIECE") != .Some("hour") {
+            let read: Result<(), content.Refused> = own.lend({ lent => try cost_of_files(bench, round, lent, layers, card) })
+            if read is .Err(refused) { fail Broken { why: refused.why.clone() } }
+        }
+        if std.sys.Env.var("DP_PIECE") != .Some("files") { for case in cases { if case.kind == "designer" { cost_of_hour(bench, round, case, own, layers) } } }
+    }
+}
+/// The parts of the campaign's content that a window is written with, each with those below it that are not there yet.
+priv fn cost_of_parts(bench: Bench, round: u64) needs { All } fails { Broken } {
+    let own = campaign.content.Content.nothing(bench.files)
+    defer own.close()
+    for (name, part) in [
+        ("texts", facts.kit.ContentPart.Texts), ("defines", .Defines), ("sprites", .Sprites), ("keys", .Keys), ("provinces", .Provinces), ("states", .States), ("scripts", .Scripts), ("doctrines", .Doctrines), ("ideas", .Ideas)
+        ("kinds of units", .SubUnits), ("needs of units", .UnitNeeds), ("pictures", .Pictures)
+    ] {
+        let from = begun()
+        own.read(bench.files, [part], bench.stop) catch { failure => fail Broken { why: failure.why } }
+        told("$round content, $name", from)
+    }
+}
+priv fn cost_of_files(bench: Bench, round: u64, lent: campaign.content.Lent, layers: content.layers.Layers, card: wgpu.Card) needs { All } fails { content.Refused } {
+    let (defines, products) = (part_of(lent.defines)?, part_of(lent.key_names)?)
+    let from = begun()
+    let _ = map.windows.organisation.read_traits(layers, products.names)
+    told("$round files, traits of organisations", from)
+    from = begun()
+    let shown = layers.presentation()
+    let _ = try content.map.mesh.descriptors.TextureIndex.read(shown)
+    told("$round files, names of the models' pictures", from)
+    from = begun()
+    let _ = try layers.kept_joined("models", "2", { stack => try content.map.mesh.descriptors.Roster.read(stack) })
+    told("$round files, models", from)
+    for source in [script.effects.Source.Doctrines, .IndustrialOrganisations, .Withheld] {
+        from = begun()
+        let content_ = script.effects.Content.nothing()
+        content_.read(layers, script.effects.ReadBefore { defines, products, rules: lent.rules }, script.triggers.World.of_held(0, []), [source])
+        told("$round files, scripts' ${source_name(source)}", from)
+    }
+    from = begun()
+    let _ = try script.texts.sub_units.Content.read_with(layers, products.equipment, if products.names.sub_units is .Some(known) { .Some(known) } else { .None })
+    told("$round files, sub-units", from)
+    from = begun()
+    let _ = map.windows.equipment.DesignFiles.read(layers, .Ok(defines))
+    told("$round files, designs", from)
+    from = begun()
+    let _ = map.windows.division.DivisionFiles.read(layers)
+    told("$round files, names of divisions", from)
+    from = begun()
+    let _ = try campaign.art.map_size_in(layers)
+    told("$round host, the map's size", from)
+    from = begun()
+    let _ = campaign.art.decode_of(bench.files)
+    told("$round host, the player's way of decoding", from)
+    from = begun()
+    let interface = map.gui.files.Interface.read_at(layers, map.windows.host.VIEWPORT) catch { failure => fail content.Refused { why: failure.why.clone() } }
+    told("$round host, the interface", from)
+    from = begun()
+    let _ = try map.gui.files.Windows.read(layers.presentation(), map.windows.host.VIEWPORT)
+    told("$round host, the interface's windows", from)
+    from = begun()
+    let given = map.gui.sprites.ArtGiven { layers: interface.stack(layers), registry: interface.registry, recorded: .None, decode: bench.decode, language: bench.files.language, map_size: bench.map_size, shaders: bench.shaders }
+    let art = map.gui.sprites.Art.begin(given)
+    told("$round host, the names of all pictures", from)
+    from = begun()
+    art.release()
+    let uploads = map.base.Uploads.new(card)
+    let host = open_host(bench, lent, interface, layers, card, mut uploads)
+    told("$round host, all but the interface", from)
+    uploads.discard()
+    if move host is .Ok(opened) { opened.close() }
+}
+priv fn source_name(source: script.effects.Source) -> str { match source { .Doctrines => "doctrines", .IndustrialOrganisations => "organisations", _ => "withheld" } }
+priv fn part_of<T>(part: Result<view T, content.Refused>) -> view T from { part } fails { content.Refused } { match part { .Ok(own) => own, .Err(refused) => fail refused.clone() } }
+
+priv const DESIGN_TABLES: [record.tables.Table; 14] = [
+    .CountryLinks, .Countries, .LexicalTokens, .WarRelations, .CountryAppearance, .CompletedFocuses, .ScriptFlags, .CountryCounterInputs, .ScriptVariables, .AdvisorTokens, .FactionAdvisors, .HiredAdvisors, .ActiveIdeas, .IndustrialOrganisations
+]
+priv fn cost_of_hour(bench: Bench, round: u64, case: Case, own: campaign.content.Content, layers: content.layers.Layers) needs { All } {
+    let .At(at) = bench.line.place(case.hour) else { return }
+    let nothing = record.hour.Kept.nothing()
+    let reads = map.windows.equipment.reads_of(case.seen) catch { why => return std.sys.Stdio.eprintln("${case.name}: ${why.why()}") }
+    for one in record.derive.gathered(reads) {
+        let from = begun()
+        let alone = record.derive.Carried.nothing()
+        alone.bring(bench.on, nothing, [one], at)
+        told("$round ${case.name} table ${one.table.name()} ${if alone.frame.table(one.table) is .Some(held) { held.len() } else { 0 }} rows", from)
+    }
+    let from = begun()
+    let together = record.derive.Carried.nothing()
+    together.bring(bench.on, nothing, record.derive.gathered(reads), at)
+    told("$round ${case.name} all these tables", from)
+    from = begun()
+    let _ = try facts.shared.DesignHour.read(together.frame)
+    told("$round ${case.name} what the countries are for the pictures", from)
+    from = begun()
+    let world = script.triggers.HourWorld.nothing()
+    world.expect(DESIGN_TABLES)
+    world.bring(bench.on, nothing, record.derive.gathered(reads), .AllTables, at)
+    told("$round ${case.name} the hour with the world of its scripts", from)
+    for table in DESIGN_TABLES {
+        let same = script.triggers.HourWorld.nothing()
+        from = begun()
+        same.expect([table])
+        same.bring(bench.on, nothing, [], .AllTables, at)
+        told("$round ${case.name} world of ${table.name()} alone", from)
+    }
+    from = begun()
+    let _: Result<script.texts.Names, content.Refused> = own.lend({ lent => try names_of(lent, layers.words(), world.world, .None) })
+    told("$round ${case.name} its names", from)
+}
+/// Stands in a case for the ship's design of the hour with the most parts, whatever recording it is.
+const SHIP: str = "ship"
+priv const ROW_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .VariantDefinitions, columns: "*" }, record.derive.Reads { table: .VariantModules, columns: "*" }
+    record.derive.Reads { table: .IndustrialOrganisations, columns: "*" }, record.derive.Reads { table: .DivisionTemplates, columns: "*" }
+]
+fn ship_at(bench: Bench, hour: i32) -> str needs { All } {
+    let .At(at) = bench.line.place(hour) else { return "" }
+    let (frame, _) = record.derive.read_frame(bench.on, bench.kept, ROW_READS, at)
+    let rows: Vec<record.tables.domains.economy.VariantDefinitionRow> = frame.complete() catch { record.Invalid { why } => {
+        std.sys.Stdio.eprintln("no ship: $why")
+        return ""
+    } }
+    let modules: Vec<record.tables.domains.economy.VariantModuleRow> = frame.complete() catch { record.Invalid { why } => {
+        std.sys.Stdio.eprintln("no ship: $why")
+        return ""
+    } }
+    let best: u64 = 0
+    let most: u64 = 0
+    for row in rows {
+        if row.classifier_flags & game.values.native.equipment_type.SHIP_MASK == 0 { continue }
+        let own: u64 = 0
+        for one in modules { if one.variant == row.id { own += 1 } }
+        if own > most {
+            best = row.id
+            most = own
+        }
+    }
+    std.sys.Stdio.eprintln("the ship is design $best with $most parts, of ${rows.len()} designs with ${modules.len()} parts")
+    "${map.windows.equipment.SUBJECT}$best"
+}
+/// EXPLORE: a list of cases out of the recording itself, for two states of this program: at the hour of each given case some designs, organisations and templates, evenly out of all, and behind each window what its first clicks lead to.
+fn chosen_at(bench: Bench, hour: i32) -> Vec<Case> needs { All } {
+    let .At(at) = bench.line.place(hour) else { return [] }
+    let (frame, _) = record.derive.read_frame(bench.on, bench.kept, ROW_READS, at)
+    let out: Vec<Case> = []
+    for table in [record.tables.Table.VariantDefinitions, .IndustrialOrganisations, .DivisionTemplates] {
+        let .Some(held) = frame.table(table) else { continue }
+        let count = held.keys.len()
+        let many = std.num.min(count, bench.rounds)
+        for nth in 0..many {
+            let id = held.keys[nth * count / many].low
+            match table {
+                .VariantDefinitions => out.push(Case.plain("d$nth", "designer", hour, "${map.windows.equipment.SUBJECT}$id", .None))
+                .IndustrialOrganisations => for tab in ["traits", "history", "policy"] { out.push(Case.plain("o$nth-$tab", "organisation", hour, "${map.windows.organisation.SUBJECT}$id", .Some(tab.clone()))) }
+                _ => out.push(Case.plain("t$nth", "division", hour, "template:$id", .None))
+            }
+        }
+    }
+    out
+}
+priv fn Case.plain(name: str, kind: str, hour: i32, subject: str, sub_view: Option<str>) -> Case {
+    let view_: str = if sub_view is .Some(own) { word(std.bytes.of_str(own)) } else { "~" }
+    Case { line: "$name-$hour $kind $hour ${word(std.bytes.of_str(subject))} 1 $view_ 0 0 ~ ~ ~ ~", name: "$name-$hour", kind: kind.clone(), hour, subject: subject.clone(), seen: map.windows.host.WindowView { sub_view: sub_view.clone() } }
+}
+/// What the clicks in the window lead to, evenly out of all.
+fn clicked(case: Case, form: map.windows.host.Form, most: u64) -> Vec<Case> {
+    let .Some(shown) = form.composition() else { return [] }
+    let views: Vec<str> = []
+    for spot in shown.regions { if spot.press is .Some(press) && press.act is .Show(text) && !views.contains(text) { views.push(text.clone()) } }
+    let many = std.num.min(views.len(), most)
+    [Case.plain("${case.name}-c$nth", case.kind, case.hour, case.subject, .Some(views[nth * views.len() / many].clone())) for nth in 0..many]
+}
+/// PICTURES: what the first window of a kind waits for once it is written: for each case a host of its own, whose pictures and models are read as often as DP_ROUNDS says.
+fn cost_of_pictures(bench: Bench, asked: map.gui.sprites.Wanted, models: [map.windows.equipment.PortraitAsk], files: GameFiles, own: campaign.content.Content, card: wgpu.Card) needs { All } fails { Broken } {
+    let layers = bench.files.layers() catch { refused => fail Broken { why: refused.why } }
+    for round in 0..bench.rounds {
+        let uploads = map.base.Uploads.new(card)
+        let opened: Result<map.windows.host.Host, str> = own.lend({ lent => open_host(bench, lent, files.interface, layers, card, mut uploads) })
+        uploads.discard()
+        let .Ok(host) = move opened else { return }
+        let from = begun()
+        let read: Result<map.windows.host.HostArrival, str> = own.lend({ lent => read_wanted(bench, lent, files.interface, layers, host, card, asked.clone()) })
+        told("$round ${asked.sprites.len()} sprites, ${asked.fonts.len()} fonts", from)
+        if move read is .Ok(came) { came.discard() }
+        host.close()
+        for one in models {
+            from = begun()
+            let _ = map.windows.equipment.draw_portraits([one.clone()], layers.presentation(), files.models.all[0], bench.decode)
+            told("$round a model, ${one.side} texels", from)
+        }
+    }
+}

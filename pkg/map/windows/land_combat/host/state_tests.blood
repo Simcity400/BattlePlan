@@ -229,6 +229,21 @@ test "a window that was read before all pictures were there is read once more wh
     assert all.is_behind(StillStamp { parts: 3, art: 0 }) && !StillStamp { parts: 3, art: 0 }.is_behind(all) && !all.is_behind(all)
 }
 
+test "a window that is opened before the installed files are compared waits for that and is not over with a refusal" {
+    let window = CombatWindow.new()
+    window.open(.State(3), .None)
+    let ask = asked(mut window)?
+    let (going, done) = (StillStamp { parts: 2, art: 1, is_vouched: false, is_compared: false }, StillStamp { parts: 2, art: 1 })
+    let now = OnScreen { at: record.file.RunHour { run: 0, hour: 5 }, seek: 1 }
+    assert !window.lacks(now, going) && window.show(.Some(now)) == .Loading && window.is_loading() && window.is_awaited()
+    // Files that turn out to be others are compared as well: then the window says so.
+    assert window.lacks(now, StillStamp { is_vouched: false, ..done }) && window.lacks(now, done)
+    let read = read_for(ask, 5, 9, shown("There", []))
+    read.still = done
+    window.offer(read)
+    assert !window.lacks(now, done) && window.show(.Some(now)) == .Fresh && !window.is_loading()
+}
+
 /// A state with an open grid of slots of a size in a container that can be moved, and another grid beside it.
 priv fn slot_bench(slot: str, row: str) -> map.windows.host.Bench fails { content.Failure } {
     map.windows.host.Bench.of("

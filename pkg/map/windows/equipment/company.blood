@@ -105,8 +105,8 @@ priv fn found_for<T>(_site: Site, reference: u64, what: str, move read: Result<O
         .Err(why) => fail told_of(reference, what, why.why)
     }
 }
-priv fn Site.traits(site: Site) -> view content.military.mio_traits.Catalog from { site } fails { content.Refused } { lent(site.given.content.organisations.traits)? }
-priv fn Site.organisations(site: Site) -> view content.military.industrial_organisations.Database from { site } fails { content.Refused } { lent(site.given.content.organisations.database)? }
+priv fn Site.traits(site: Site) -> view content.military.mio_traits.Catalog from { site } fails { content.Refused } { match site.given.content.organisations.traits { .Ok(own) => own, .Err(why) => fail refused(why.clone()) } }
+priv fn Site.organisations(site: Site) -> view content.military.industrial_organisations.Database from { site } fails { content.Refused } { match site.given.content.organisations.database { .Ok(own) => own, .Err(why) => fail refused(why.clone()) } }
 priv fn Site.policy_called(site: Site, name: str) -> view content.military.industrial_organisations.policies.Policy from { site } fails { content.Refused } {
     let organisations = site.organisations()?
     organisations.policies.policy(name)?
@@ -119,7 +119,7 @@ priv const CHANGE_COST: str = "military_industrial_organization_design_team_chan
 @overflow(wrap)
 priv fn Site.change_cost_of(site: Site, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow, local: [view content.script.modifiers.Modifiers]) -> i64 fails { content.Refused } {
     if site.whole("NIndustrialOrganisation", "DESIGN_TEAM_CHANGE_XP_COST")? == 0 { return 0 }
-    if site.hour.definitions is .Err(why) { fail refused(why) }
+    if site.given.lists.definitions is .Err(why) { fail refused(why) }
     let .Some(definition) = site.definition_of(CHANGE_COST) else { fail refused("Missing organisation modifier $CHANGE_COST") }
     let factor: i64 = 0
     for own in local {

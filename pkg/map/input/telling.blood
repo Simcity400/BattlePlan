@@ -184,8 +184,7 @@ priv fn add_selection_steps(selection: map.reads.combat.Selection, mut steps: Ve
         .Land(_) => [.UnitRules, .LandCombat, .Cards]
         .Naval(_) | .NavalResult(_) => [.UnitRules, .NavalCombat, .LandCombat, .Cards]
         .AirRegion(_) => [.NavalCombat, .Regions, .Cards]
-        .State(_) => [.Regions, .LandCombat, .Cards]
-        .NavalRegion(_) => [.Regions, .Cards]
+        .State(_) | .NavalRegion(_) => [.Regions, .Cards]
         .Raid(_) | .RaidReport(_) => [.Raids, .Cards]
     }
     for step in wanted { if !steps.contains(step) { steps.push(step) } }
@@ -303,7 +302,7 @@ fn LiveMap.what_moves(own: LiveMap) -> Option<str> {
 }
 fn LiveMap.what_waits(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
     let out: Vec<str> = []
-    if own.over[0].loading_hour() { out.push("the open map window is reading its hour") }
+    if own.over[0].loading_hour() { out.push(if given.world.is_compared() { "the open map window is reading its hour" } else { "the open map window waits until the installed files are compared with the recording's" }) }
     if own.over[0].loading_art() { out.push("the open map window is waiting for its pictures") }
     if own.over[0].windows[own.over[0].tip_source].tip_waits() { out.push("the game's own delay before a tooltip") } else if own.limits.tip is .Some(_) && !own.card.is_whole && !own.is_refused(.Card) { out.push("the map's tooltip is being read") }
     let sprites = try given.world.sprites()
@@ -366,16 +365,6 @@ fn LiveMap.shown_card(own: LiveMap) -> Option<MapCard> {
     .Some(MapCard { lines, is_whole: own.over[0].windows[own.over[0].tip_source].tip_is_whole() && !text.contains(map.cards.READING) })
 }
 fn told_refusal(layer: map.layers.run.Layer, why: str) -> str { "${layer.name()}: $why" }
-fn LiveMap.parts_not_drawn(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
-    let out: Vec<str> = []
-    for at in 0..map.world.STEPS {
-        let fault: view Option<str> = given.world.parts.faults[at]
-        if fault is .Some(why) { out.push("Map ${map.world.Step.of(at).name()} not drawn: $why") }
-    }
-    for held in own.refusals { if held.asked is .Passes { out.push("${job_name(held.asked)}: ${held.why}") } }
-    if !own.over[0].painters.is_empty() { own.over[0].painters[0].notes({ spot => given.world.interface().path(spot) }).for_each { reason, count => out.push("$reason ($count)") } }
-    out
-}
 
 /// What stands above the list: what the recording was made without, and how the picture stands.
 fn LiveMap.tell_state(mut own: LiveMap) {

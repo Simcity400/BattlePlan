@@ -28,11 +28,12 @@ pub fn Command.notes(command: Command) -> str {
 }
 /// Status, stop and finish have reserved slots. On Linux another profile can still prevent a stop.
 fn more_errors(name: str) -> Vec<Known> {
-    let busy = known("recorder.busy", .Busy, if on_linux() { "the recorder has too many open connections or is working for another BattlePlan profile (--data)" } else { "the recorder has too many open connections" })
+    if !on_linux() { return [] }
+    let busy = known("recorder.busy", .Busy, "the recorder has too many open connections or is working for another BattlePlan profile (--data)")
     match name {
-        "record start" => if on_linux() { [known("recorder.unconfigured", .Unavailable, "choose the Steam game and Paradox user folders"), known("recorder.nativeLayout", .Unavailable, "native Linux game layout checks failed"), busy] } else { [busy] }
+        "record start" => [known("recorder.unconfigured", .Unavailable, "choose the Steam game and Paradox user folders"), known("recorder.nativeLayout", .Unavailable, "native Linux game layout checks failed"), busy]
         "record settings" => [busy]
-        "record stop" if on_linux() => [known("recorder.busy", .Busy, "the recorder is working for another BattlePlan profile (--data)")]
+        "record stop" => [known("recorder.busy", .Busy, "the recorder is working for another BattlePlan profile (--data)")]
         _ => []
     }
 }

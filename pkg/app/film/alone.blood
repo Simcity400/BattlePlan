@@ -56,9 +56,7 @@ priv fn still_ask(held: app.turn.Held, recipe: Recipe, places: content.layers.Re
 /// The compiler of shaders and the recording are asked here and nowhere else; what fails is a sentence for the user.
 fn StillAlone.open(held: app.turn.Held, recipe: Recipe, card: wgpu.Card, places: content.layers.ResolveOptions, shades: shade.Store, stops: app.turn.Stops) -> StillAlone needs { LoadingAlone } fails { app.agent.NotFilmed } {
     let ask = still_ask(held, recipe, places)?
-    let had = Vec.new_linear<app.turn.StillBase>()
-    let read = app.turn.read_still(ask, had, shades, stops, .None, .None, .None)
-    for one in move had { one.close(shades) }
+    let read = app.turn.read_still(ask, .None, shades, stops, .None, .None, .None)
     let (base, hours) = (Vec.new_linear<app.turn.StillBase>(), Vec.new_linear<app.turn.StillHours>())
     let refused = read.put(mut base, mut hours)
     let first = try hours.pop_linear()

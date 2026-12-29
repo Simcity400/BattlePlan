@@ -65,8 +65,9 @@ test "a price and a Lua rule need the campaign's definitions even on the first o
                 assert fee is .Ok(.Some(offer)) && offer.cost is .Some(cost) && "$cost" == "25"
                 assert rate is .Ok(200000)
             } else {
-                assert fee is .Err(why) && why.why.contains("withheld")
-                assert rate is .Err(why) && why.why.contains("withheld")
+                let expected = if step == "pending" { "$NOT_YET: ${content.layers.NOT_COMPARED}" } else { "withheld" }
+                assert fee is .Err(why) && why.why.contains(expected)
+                assert rate is .Err(why) && why.why.contains(expected)
             }
             if step == "indexed" {
                 assert fee is .Err(why) && why.why.contains("prices.txt")
@@ -93,7 +94,7 @@ priv fn says(own: Content) -> (str, str) {
     let price = match (try own.decision("fee")) { .Ok(.Some(offer)) => if offer.cost is .Some(cost) { "$cost" } else { "none" }, .Ok(.None) => "unknown", .Err(why) => told_refusal(why.why) }
     (price, match (try own.define_fixed5("Group", "rate")) { .Ok(rate) => "$rate", .Err(why) => told_refusal(why.why) })
 }
-priv fn told_refusal(why: str) -> str { if why.contains("withheld: ${content.layers.NOT_COMPARED}") { "withheld" } else { why.clone() } }
+priv fn told_refusal(why: str) -> str { if why.contains("$NOT_YET: ${content.layers.NOT_COMPARED}") { "withheld" } else { why.clone() } }
 test "what was read before the comparison is refused until then, drawn by meanwhile, and told behind it without another look at the files" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
         for has_changed in [false, true] {
@@ -119,7 +120,10 @@ test "what was read before the comparison is refused until then, drawn by meanwh
             // Somebody else who was given it by then, as the app is.
             let shown = own.share()
             defer shown.close()
-            assert says(own) == ("withheld", "withheld") && says(shown) == ("withheld", "withheld")
+            // Nobody waits for the comparison who asks for texts alone.
+            let (_, _) = (own.text("PLAIN", []), own.surprises())
+            assert !own.was_asked_early() && !shown.was_asked_early()
+            assert says(own) == ("withheld", "withheld") && shown.was_asked_early() && says(shown) == ("withheld", "withheld")
             assert own.is_held_back() && own.surprises().is_empty()
             assert shown.lacking([.Decisions, .Defines]).is_empty() && shown.awaits_parts([.Decisions, .Defines])
             assert own.drawing_rules({ rules => try rules.int32("Group", "rate") }) == .Ok(if has_changed { 26i32 } else { 2 })
@@ -138,7 +142,7 @@ test "what was read before the comparison is refused until then, drawn by meanwh
             later.close()
             provide { NoSecondLook } { own.read(files, [.Decisions, .Defines], stop)? }
             shown.take(own.share())
-            assert starts_open && !shown.is_held_back() && !shown.awaits_parts([.Decisions, .Defines])
+            assert starts_open && !shown.was_asked_early() && !shown.is_held_back() && !shown.awaits_parts([.Decisions, .Defines])
             assert says(own) == ("25", "200000") && says(shown) == ("25", "200000")
         }
     }
@@ -148,6 +152,27 @@ test "what was read before the comparison is refused until then, drawn by meanwh
 priv fn speeds_told(files: Files, own: Content, identity: record.identity.Identity) -> settings.play.MapLevels needs { Reading } {
     let records = record.session.RecordedCampaign { identity: identity.clone(), campaign: [], capture_mode: .Full, records: record.records.CampaignRecords.none(), spans: [], warnings: [], damaged_parts: 0 }
     told_by(files, own, records).levels
+}
+test "the digests of files that were read beside others are written as soon as nobody waits, before anything is searched for or kept" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.threads.Native, content.layers.Readers, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-digests-first")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        put("$root/game/common/defines/rules.lua", "NDefines = { Group = { rate = 2 } }")?
+        let (identity, bytes) = recorded_game(root)?
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "1", compares_later: true }
+        let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+        let files = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, stop, mut memory)
+        defer files.close()
+        files.use_sample_words()
+        let is_read = files.read_beside(stop, { => false }, { => true })
+        files.weigh(stop)?
+        let _ = files.settle(stop)?
+        let when_told = (files.is_compared(), std.sys.Fs.exists("$root/cache/content-hashes-v4.bin")?)
+        let _ = files.settle(stop)?
+        let behind = std.sys.Fs.exists("$root/cache/content-hashes-v4.bin")?
+        assert is_read && when_told == (true, false) && behind
+    }
 }
 test "the game's speeds are neither told nor called missing before the installed files are compared" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {

@@ -5,24 +5,35 @@
 /// of work opens it, and everything else waits for that.
 namespace app.details.work
 
-/// The parts of the content that these windows ask. They are read before the first is written, so that none of them shows a gap that is only one of time.
-/// What a window of the game needs of the files' content.
-pub const GAME_PARTS: [facts.kit.ContentPart; 10] = [.Texts, .Defines, .Keys, .Scripts, .Sprites, .Pictures, .Doctrines, .Ideas, .SubUnits, .UnitNeeds]
+/// The parts of the campaign's content that no window of an organisation can be written without. Any other, such as the ideas that a bonus is named after, is read once a window has asked for it in vain, and until
+/// then nobody shows that window (`Pens.gather`).
+pub const ORGANISATION_PARTS: [facts.kit.ContentPart; 4] = [.Texts, .Defines, .Keys, .Scripts]
+/// The same for designs and divisions, whose units learn from the doctrines.
+pub const DESIGN_PARTS: [facts.kit.ContentPart; 5] = [.Texts, .Defines, .Keys, .Scripts, .Doctrines]
 priv const NO_CARD: str = "The graphics card isn't there yet."
 
-/// An hour reads its names from the key names and the script texts, and is tried out in the window with all the others.
+/// An event says all in its row, so only its texts are told, and the rules of tooltips.
+pub const EVENT_PARTS: [facts.kit.ContentPart; 2] = [.Texts, .Defines]
 pub fn parts_for(job: app.details.Job) -> Vec<facts.kit.ContentPart> {
-    if job.prepares_game() { return GAME_PARTS.to_vec() }
-    if !job.game.is_empty() && job.game[0] is .Hour { .. } { return GAME_PARTS.to_vec() }
+    if !job.game.is_empty() {
+        match job.game[0] {
+            .Begin { of, .. } => return parts_with(of)
+            .Hour { of, .. } => return parts_with(.Some(of))
+            _ => {}
+        }
+    }
     campaign.content.parts_of(job.datasets())
+}
+priv fn parts_with(of: Option<app.details.games.HourAsked>) -> Vec<facts.kit.ContentPart> {
+    let .Some(own) = of else { return EVENT_PARTS.to_vec() }
+    if own.what is .Organisation(_) { ORGANISATION_PARTS.to_vec() } else { DESIGN_PARTS.to_vec() }
 }
 
 /// Kept from job to job: the way on which the host comes, the hand on the card, and what was read of the files.
 linear struct BenchStage {
     lane: std.sync.Channel<app.details.games.Handed>
     card: wgpu.Card
-    map_size: [u32; 2]
-    files: std.sync.Shared<app.details.games.GameFiles>
+    files: app.details.games.GameFiles
     sources: std.sync.Shared<app.details.games.GameSources>
     /// Which file each picture has, as far as somebody has looked, and what came of it for these windows.
     pictures: campaign.art.Pictures
@@ -36,10 +47,15 @@ fn BenchStage.close(move stage: BenchStage) needs { wgpu.Gpu } {
     files.release()
 }
 /// Takes what has come on the way: the last hold on the host is the answer.
-priv fn BenchStage.receive(mut stage: BenchStage) -> Vec<std.sync.Shared<map.windows.host.Host>> needs { wgpu.Gpu } {
-    let hosts = Vec.new_linear<std.sync.Shared<map.windows.host.Host>>()
-    loop { match move stage.lane.try_recv() { .Ok(one) => one.keep(mut hosts), .Err(_) => break } }
-    hosts
+priv fn Bench.receive(bench: Bench) -> Vec<app.details.games.Handed> needs { wgpu.Gpu } {
+    let last = Vec.new_linear<app.details.games.Handed>()
+    if bench.stage.is_empty() { return move last }
+    loop {
+        let .Ok(one) = move bench.stage[0].lane.try_recv() else { break }
+        std.mem.replace(mut last, Vec.new_linear<app.details.games.Handed>()).drain_with { move before => before.close() }
+        last.push_linear(move one)
+    }
+    last
 }
 
 /// What this task may do for a window of the game.
@@ -49,8 +65,8 @@ bundle GameWork = { record.file.Reading, std.tasks.Tasks, campaign.content.Readi
 fn Bench.work_for_games(mut bench: Bench, move ask: app.details.games.GameAsk, given: WorkGiven, mut own: campaign.content.Content) -> Option<Vec<app.details.games.GameDone>> needs { GameWork } {
     let done = Vec.new_linear<app.details.games.GameDone>()
     match move ask {
-        .Begin { of, state, scale, tables } => bench.begin(Trial { of, window: app.details.games.GameHeld.trial(state, scale, tables) }, given, mut own, mut done)
-        .Hour { of, state, scale, tables, before } => bench.work_out(Trial { of: .Some(of), window: app.details.games.GameHeld.trial(state, scale, tables) }, move before, given, mut own, mut done)
+        .Begin { of, state, scale, tables, installation } => bench.begin(Trial { of, window: app.details.games.GameHeld.trial(state, scale, tables) }, installation, given, mut own, mut done)
+        .Hour { of, state, scale, tables, before, is_shown } => bench.work_out(Trial { of: .Some(of), window: app.details.games.GameHeld.trial(state, scale, tables) }, move before, is_shown, given, mut own, mut done)
         .Pictures { wanted, models, icons } => done.push_linear(bench.read_pictures(wanted, models, icons, given, mut own))
         .Sources(more) => done.push_linear(bench.read_sources(more, given, own))
         .Lacked(lacked) => {
@@ -68,105 +84,90 @@ fn Bench.work_for_games(mut bench: Bench, move ask: app.details.games.GameAsk, g
 
 // The files
 
-priv enum FilePiece { Organisations, Models, Sources, Divisions, Units, Designs }
-fn FilePiece.said(which: FilePiece) -> str { match which { .Organisations => "organisations", .Models => "models", .Sources => "parts of the scripts", .Divisions => "names of divisions", .Units => "sub-units", .Designs => "designs" } }
-priv enum FileFound { Organisations(Box<map.windows.organisation.Organisations>), Models(Box<app.details.games.HeldModels>), Sources(Box<app.details.games.GameSources>), Divisions(Box<map.windows.division.DivisionFiles>), Units(Box<app.details.games.Sheets>), Designs(Box<map.windows.equipment.DesignFiles>) }
-priv fn read_models(layers: content.layers.Layers) -> map.world.Models needs { map.world.Loading } fails { content.Failure } {
-    // A mod that only changes pictures counts here too.
-    let shown = layers.presentation()
-    map.world.Models.read(shown)?
-}
-priv fn sources_of(wanted: [script.effects.Source], layers: content.layers.Layers, before: script.effects.ReadBefore) -> app.details.games.GameSources needs { campaign.content.Reading } {
-    let own = script.effects.Content.nothing()
-    // No hour's world: only the traits of commanders ask which modifiers it has, and no window of these tells of them.
-    own.read(layers, before, script.triggers.World.of_held(0, []), wanted)
-    let why = if (try own.technologies()) is .Err(refused) { refused.why.clone() } else { "" }
-    app.details.games.GameSources { content: own, read: wanted.to_vec(), no_technologies: why }
-}
-priv fn read_file_piece(which: FilePiece, layers: content.layers.Layers, before: script.effects.ReadBefore) -> FileFound needs { campaign.content.Reading, map.world.Loading } {
-    match which {
-        .Organisations => .Organisations(Box.new(map.windows.organisation.Organisations.read(layers, before.products.names, before.defines)))
-        .Models => {
-            let read = try read_models(layers)
-            .Models(Box.new(match move read { .Ok(own) => app.details.games.HeldModels.of(.Ok(own)), .Err(failure) => app.details.games.HeldModels.of(.Err(failure.why.clone())) }))
-        }
-        .Sources => .Sources(Box.new(sources_of(app.details.games.GAME_SOURCES, layers, before)))
-        .Divisions => .Divisions(Box.new(map.windows.division.DivisionFiles.read(layers)))
-        .Units => {
-            let units = try script.texts.sub_units.Content.read(layers, before.products.equipment)
-            .Units(Box.new(match move units { .Ok(own) => app.details.games.Sheets { all: [move own], lost: "" }, .Err(failure) => app.details.games.Sheets { all: [], lost: failure.why.clone() } }))
+priv fn part_name(part: app.details.games.FilePart) -> str { match part { .Traits => "traits of organisations", .Sheets => "sub-units", .Designs => "designs", .Divisions => "names of divisions" } }
+priv enum FileFound { Traits(Box<Result<content.military.mio_traits.Catalog, str>>), Sheets(Box<app.details.games.Sheets>), Designs(Box<map.windows.equipment.DesignFiles>), Divisions(Box<map.windows.division.DivisionFiles>) }
+priv fn read_part(part: app.details.games.FilePart, layers: content.layers.Layers, before: script.effects.ReadBefore) -> FileFound needs { campaign.content.Reading } {
+    match part {
+        .Traits => .Traits(Box.new(map.windows.organisation.read_traits(layers, before.products.names)))
+        .Sheets => {
+            let kinds: Option<view content.script.sub_units.SubUnits> = if before.products.names.sub_units is .Some(known) { .Some(known) } else { .None }
+            let units = try script.texts.sub_units.Content.read_with(layers, before.products.equipment, kinds)
+            .Sheets(Box.new(match move units { .Ok(own) => app.details.games.Sheets { all: [move own], lost: "" }, .Err(failure) => app.details.games.Sheets { all: [], lost: failure.why.clone() } }))
         }
         .Designs => .Designs(Box.new(map.windows.equipment.DesignFiles.read(layers, .Ok(before.defines))))
+        .Divisions => .Divisions(Box.new(map.windows.division.DivisionFiles.read(layers)))
     }
 }
-/// Side by side, for the models take longer than all the rest.
-priv fn read_game_files(lent: campaign.content.Lent, layers: content.layers.Layers, marks: sys.marks.Marks) -> (app.details.games.GameFiles, app.details.games.GameSources) needs { campaign.content.Reading, map.world.Loading } fails { content.Refused } {
-    let before = script.effects.ReadBefore { defines: lent_part(lent.defines)?, products: lent_part(lent.key_names)?, rules: lent.rules }
-    let organisations: Vec<map.windows.organisation.Organisations> = []
-    let models: Vec<app.details.games.HeldModels> = []
-    let sources: Vec<app.details.games.GameSources> = []
-    let divisions: Vec<map.windows.division.DivisionFiles> = []
-    let units: Vec<app.details.games.Sheets> = []
-    let designs: Vec<map.windows.equipment.DesignFiles> = []
-    let read = std.tasks.par_map_dynamic([FilePiece.Organisations, .Models, .Sources, .Designs, .Divisions, .Units], 1) { which =>
-        let from = marks.begin()
-        let own = read_file_piece(which, layers, before)
-        marks.end(from, { => "window of the game: files, ${which.said()}" })
-        own
-    }
-    for found in move read {
-        match move found {
-            .Organisations(own) => {
-                let held = own
-                organisations.push(held.take())
-            }
-            .Models(own) => {
-                let held = own
-                models.push(held.take())
-            }
-            .Sources(own) => {
-                let held = own
-                sources.push(held.take())
-            }
-            .Divisions(own) => {
-                let held = own
-                divisions.push(held.take())
-            }
-            .Units(own) => {
-                let held = own
-                units.push(held.take())
-            }
-            .Designs(own) => {
-                let held = own
-                designs.push(held.take())
-            }
+priv fn put_part(mut files: app.details.games.GameFiles, move found: FileFound) {
+    match move found {
+        .Traits(own) => {
+            let held = own
+            files.traits.push_linear(std.sync.Shared.new(held.take()))
+        }
+        .Sheets(own) => {
+            let held = own
+            files.sheets.push_linear(std.sync.Shared.new(held.take()))
+        }
+        .Designs(own) => {
+            let held = own
+            files.designs.push_linear(std.sync.Shared.new(held.take()))
+        }
+        .Divisions(own) => {
+            let held = own
+            files.divisions.push_linear(std.sync.Shared.new(held.take()))
         }
     }
-    let words = layers.words().to_owned()
-    let missing = content.Refused { why: "a part of the game's files was not read" }
-    let own_organisations = organisations.pop() catch { std.NotFound {} => fail missing }
-    let own_models = models.pop() catch { std.NotFound {} => fail missing }
-    let own_sources = sources.pop() catch { std.NotFound {} => fail missing }
-    let own_divisions = divisions.pop() catch { std.NotFound {} => fail missing }
-    let own_units = units.pop() catch { std.NotFound {} => fail missing }
-    let own_designs = designs.pop() catch { std.NotFound {} => fail missing }
-    (app.details.games.GameFiles { words, organisations: own_organisations, designs: own_designs, divisions: own_divisions, models: own_models, sheets: own_units }, own_sources)
+}
+/// Those of the parts that nobody has: what the campaign's scripts were read with is lent by them.
+priv fn missing_parts(parts: [app.details.games.FilePart], files: app.details.games.GameFiles, own: campaign.content.Content) -> Vec<app.details.games.FilePart> {
+    let told: Result<bool, content.Refused> = own.lend({ lent => .Ok(match lent.trigger_facts { .Ok(facts) => facts.organisations() is .None, .Err(_) => false }) })
+    let lacks_traits = told is .Ok(true)
+    [part for part in parts if (match part { .Traits => lacks_traits && files.traits.is_empty(), .Sheets => files.sheets.is_empty(), .Designs => files.designs.is_empty(), .Divisions => files.divisions.is_empty() })]
+}
+/// Side by side.
+priv fn read_parts(parts: Vec<app.details.games.FilePart>, own: campaign.content.Content, layers: content.layers.Layers, marks: sys.marks.Marks) -> Vec<FileFound> needs { campaign.content.Reading, map.world.Loading } fails { content.Refused } {
+    if parts.is_empty() { return [] }
+    own.lend({ lent => try parts_read(parts, lent, layers, marks) })?
+}
+priv fn parts_read(parts: Vec<app.details.games.FilePart>, lent: campaign.content.Lent, layers: content.layers.Layers, marks: sys.marks.Marks) -> Vec<FileFound> needs { campaign.content.Reading, map.world.Loading } fails { content.Refused } {
+    let before = script.effects.ReadBefore { defines: lent_part(lent.defines)?, products: lent_part(lent.key_names)?, rules: lent.rules }
+    std.tasks.par_map_dynamic(parts, 1) { part =>
+        let from = marks.begin()
+        let own = read_part(part, layers, before)
+        marks.end(from, { => "window of the game: files, ${part_name(part)}" })
+        own
+    }
 }
 /// A window as this task writes it for itself, to find out what it needs: it is written as the turn will, and what is missing is read, until nothing is. `of`: its hour, none where the row of it says all.
 priv struct Trial { of: Option<app.details.games.HourAsked>, window: app.details.games.GameHeld, rounds: u64 = 0, portraits: map.windows.equipment.Portraits = map.windows.equipment.Portraits.new() }
 
-/// Once a campaign: what the files say, the host, and the first window, side by side as far as one doesn't need the other.
-priv fn Bench.begin(mut bench: Bench, move shown: Trial, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>) needs { GameWork } {
-    match move (try bench.begun(mut shown, given, mut own)) {
+/// Once a campaign: the host and the first window with what it needs of the files, side by side as far as one doesn't need the other.
+priv fn Bench.begin(mut bench: Bench, move shown: Trial, installation: u64, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>) needs { GameWork } {
+    match move (try bench.begun(mut shown, installation, given, mut own)) {
         .Ok(host) => bench.first_window(move shown, move host, given, mut own, mut done)
         .Err(refused) => done.push_linear(app.details.games.GameDone.lost(refused.why))
     }
 }
-/// The stage for this campaign and the host. The hour of the first window is read beside them.
-priv fn Bench.begun(mut bench: Bench, mut shown: Trial, given: WorkGiven, mut own: campaign.content.Content) -> OpenedHost needs { GameWork } fails { content.Refused } {
+/// The stage for this campaign and the host. The hour of the first window is read beside them: it needs the campaign's content only for its names.
+priv fn Bench.begun(mut bench: Bench, mut shown: Trial, installation: u64, given: WorkGiven, mut own: campaign.content.Content) -> OpenedHost needs { GameWork } fails { content.Refused } {
+    let of = shown.of
+    let known = own.share()
+    let (early, opened) = map.world.beside({ => first_tables(shown, given, known) }, { => try bench.staged(of, installation, given, mut own) })
+    known.close()
+    let host = match move opened { .Ok(found) => found, .Err(why) => fail why }
+    for one in move early { shown.window.take_first(named_hour(move one, given, own)) }
+    host
+}
+/// The stage, and the host with what the window needs of the files.
+priv fn Bench.staged(mut bench: Bench, of: Option<app.details.games.HourAsked>, installation: u64, given: WorkGiven, mut own: campaign.content.Content) -> OpenedHost needs { GameWork } fails { content.Refused } {
     let begun = given.marks.begin()
-    let lacking = own.lacking(GAME_PARTS)
-    own.read(given.files, GAME_PARTS, given.stop) catch { failure => fail content.Refused { why: failure.why.clone() } }
+    let content_parts = parts_with(of)
+    // The files of these windows and their host are read with those that every kind needs.
+    let common = ORGANISATION_PARTS.to_vec()
+    let (late, first) = ([part for part in content_parts if !common.contains(part)], [part for part in content_parts if common.contains(part)])
+    let lacking = own.lacking(first)
+    own.read(given.files, first, given.stop) catch { failure => fail content.Refused { why: failure.why.clone() } }
+    given.marks.end(begun, { => "window of the game: its parts of the content, ${campaign.content.told_parts(lacking)}" })
     let layers = given.files.layers()?
     let cards = given.cards.with { mut held =>
         let hands = Vec.new_linear<wgpu.Card>()
@@ -178,61 +179,104 @@ priv fn Bench.begun(mut bench: Bench, mut shown: Trial, given: WorkGiven, mut ow
         fail content.Refused { why: NO_CARD.clone() }
     } }
     cards.drain_with { move one => one.close() }
-    given.marks.end(begun, { => "window of the game: its parts of the content, ${campaign.content.told_parts(lacking)}" })
-    let (hour, (read, opened)) = map.world.beside({ => first_hour(shown, given, own) }, { =>
-        map.world.beside({ =>
-            let from = given.marks.begin()
-            let files = own.lend({ lent => try read_game_files(lent, layers, given.marks) })
-            given.marks.end(from, { => "window of the game: its files" })
-            files
-        }, { =>
-            let from = given.marks.begin()
-            let opened = own.lend({ lent => open_on(given, lent, layers, card) })
-            given.marks.end(from, { => "window of the game: its host" })
-            opened
-        })
+    let files = app.details.games.GameFiles.new(layers.words().to_owned())
+    let (parts, wanted) = app.details.games.needs_of(of)
+    let missing = missing_parts(parts, files, own)
+    let lent = given.lent_drawings(installation)
+    // What the files and the host stand on is there: the rest of the content is read into a hold of its own.
+    let news = std.sync.Channel.unbounded<campaign.content.Content>()
+    let ((read, sources, more), opened) = map.world.beside({ =>
+        let from = given.marks.begin()
+        let (more, (read, sources)) = map.world.beside({ => read_apart(late, own, given, news) }, { => map.world.beside({ => try read_parts(missing, own, layers, given.marks) }, { => try first_sources(wanted, own, layers) }) })
+        given.marks.end(from, { => "window of the game: its files" })
+        (read, sources, more)
+    }, { =>
+        let from = given.marks.begin()
+        let opened = own.lend({ held => open_on(given, held, layers, card, lent) })
+        given.marks.end(from, { => "window of the game: its host" })
+        opened
     })
-    for one in move hour { shown.window.take_first(move one) }
+    lent.drain_with { move one => one.release() }
+    news.close_drain { move one => own.take(move one) }
     let host = match move opened {
         .Ok(both) => move both
         .Err(why) => {
             card.close()
+            files.release()
             fail content.Refused { why }
         }
     }
-    let (files, sources): (app.details.games.GameFiles, app.details.games.GameSources) = match move read { .Ok(pair) => pair, .Err(refused) => {
+    let refused: Option<str> = if read is .Err(lost) { .Some(lost.why.clone()) } else if sources is .Err(lost) { .Some(lost.why.clone()) } else { more }
+    if refused is .Some(why) {
         card.close()
+        files.release()
         host.close()
-        fail refused.clone()
-    } }
+        fail content.Refused { why }
+    }
+    if move read is .Ok(found) { for one in move found { put_part(mut files, move one) } }
+    let told = match move sources { .Ok(own) => own, .Err(_) => app.details.games.GameSources { content: script.effects.Content.nothing(), read: [] } }
     std.mem.replace(mut bench.stage, Vec.new_linear<BenchStage>()).drain_with { move one => one.close() }
-    bench.stage.push_linear(BenchStage { lane: std.sync.Channel.unbounded<app.details.games.Handed>(), map_size: host.map_size, card: move card, files: std.sync.Shared.new(files), sources: std.sync.Shared.new(sources), pictures: campaign.art.Pictures.new() })
+    bench.stage.push_linear(BenchStage { lane: std.sync.Channel.unbounded<app.details.games.Handed>(), card: move card, files: move files, sources: std.sync.Shared.new(told), pictures: campaign.art.Pictures.new() })
     host
 }
-/// One, or none where the window needs none.
-priv fn first_hour(shown: Trial, given: WorkGiven, own: campaign.content.Content) -> Vec<app.details.games.GameHour> needs { record.file.Reading, std.tasks.Tasks, campaign.content.Reading, map.world.Loading } {
+/// Reads parts of the content into another hold on it, which comes through `news`. The answer: why they can't be had.
+priv fn read_apart(parts: Vec<facts.kit.ContentPart>, own: campaign.content.Content, given: WorkGiven, news: std.sync.Channel<campaign.content.Content>) -> Option<str> needs { campaign.content.Reading, map.world.Loading } {
+    if own.lacking(parts).is_empty() { return .None }
+    let mine = own.share()
+    let from = given.marks.begin()
+    let read = try mine.read(given.files, parts, given.stop)
+    given.marks.end(from, { => "window of the game: more of the content" })
+    match move news.send(move mine) { .Ok(_) => (), .Err(.Full { item }) => item.close(), .Err(.Closed { item }) => item.close() }
+    if read is .Err(failure) { .Some(failure.why.clone()) } else { .None }
+}
+/// The parts of the scripts that its effects are told with.
+priv fn first_sources(wanted: Vec<script.effects.Source>, own: campaign.content.Content, layers: content.layers.Layers) -> app.details.games.GameSources needs { campaign.content.Reading } fails { content.Refused } {
+    let sources = app.details.games.GameSources { content: script.effects.Content.nothing(), read: [] }
+    if !wanted.is_empty() { own.lend({ lent => try grow(mut sources, wanted, lent, layers) })? }
+    sources
+}
+/// What the map has of the files that this window's campaign has, if it is drawn from the very same ones and in a size of the interface that is right for windows as well. One or none.
+priv fn WorkGiven.lent_drawings(given: WorkGiven, installation: u64) -> Vec<app.details.games.Drawings> {
+    let shares = given.map_files.with { mut held =>
+        let out = Vec.new_linear<std.sync.Shared<map.world.Basis>>()
+        for one in held { if one.installation == installation { out.push_linear(one.basis.share()) } }
+        out
+    }
+    let lent = Vec.new_linear<app.details.games.Drawings>()
+    for one in move shares {
+        let is_right = match (try given.files.mount()) {
+            .Ok(mount) => one.with { basis => basis.mount.gives_the_same(mount) && basis.interface.guis().fits_viewport(map.windows.host.VIEWPORT) }
+            .Err(_) => false
+        }
+        let own = app.details.games.Drawings.OfMap(move one)
+        if is_right { lent.push_linear(move own) } else { own.release() }
+    }
+    lent
+}
+/// One, or none where the window needs none. It has no names yet (`named_hour`).
+priv fn first_tables(shown: Trial, given: WorkGiven, own: campaign.content.Content) -> Vec<app.details.games.GameHour> needs { record.file.Reading, std.tasks.Tasks, campaign.content.Reading, map.world.Loading } {
     let .Some(of) = shown.of else { return [] }
     let from = given.marks.begin()
-    let read = read_game_hour(of, shown.window.state.asked_view(1.0), shown.window.tables, .None, given, own)
+    let read = hour_tables(of, shown.window.state.asked_view(1.0), shown.window.tables, .None, given, own)
     given.marks.end(from, { => "window of the game: its hour" })
     [move read]
 }
 /// The host is this task's own until it is handed on: so everything that comes for the first window is put into it here, and the window is looked through once more with it.
 priv fn Bench.first_window(mut bench: Bench, move shown: Trial, move opened: OpenedHost, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>) needs { GameWork } {
-    let OpenedHost { host, uploads, .. } = move opened
+    let OpenedHost { host, uploads, drawings } = move opened
     let sent = Vec.new_linear<map.base.Uploads>()
     sent.push_linear(move uploads)
     let (found, unread): (Vec<(map.windows.host.Icon, map.windows.equipment.Finding)>, Vec<str>) = ([], [])
     let asked = map.gui.sprites.Wanted.nothing()
     loop {
-        let pens = bench.settle(mut shown, host, given, mut own).pens
+        let pens = bench.settle(mut shown, host, drawings, given, mut own).pens
         let wanted = std.mem.replace(mut pens.wanted, [])
         // What was asked for and didn't come won't come now either: that is for the window to say.
         let is_more = false
         for one in wanted { if asked.adds(one) { is_more = true } }
         let more = if is_more { wanted } else { Vec<map.gui.sprites.Wanted>.new() }
         if more.is_empty() && pens.models.is_empty() && pens.icons.is_empty() || given.stop.requested() { break }
-        let came = bench.fetch(move more, pens.models, pens.icons, host, given, mut own)
+        let came = bench.fetch(move more, pens.models, pens.icons, host, drawings, given, mut own)
         let Fetched { arrivals, drawn, found: looked, unread: lost } = move came
         for one in move arrivals { sent.push_linear(host.put(move one)) }
         if !drawn.is_empty() {
@@ -247,48 +291,85 @@ priv fn Bench.first_window(mut bench: Bench, move shown: Trial, move opened: Ope
             if lost is .Some(why) {
                 sent.drain_with { move one => one.discard() }
                 host.close()
+                drawings.release()
                 return done.push_linear(app.details.games.GameDone.lost(why))
             }
         }
         for one in looked { found.push(one.clone()) }
         for one in move lost { unread.push(one) }
     }
-    done.push_linear(app.details.games.GameDone.prepared(bench.stage[0].files.share(), bench.stage[0].sources.share(), own.share(), bench.stage[0].lane.sink()))
+    done.push_linear(app.details.games.GameDone.prepared(bench.stage[0].files.share(), bench.stage[0].sources.share(), own.share(), move drawings, bench.stage[0].lane.sink()))
     done.push_linear(app.details.games.GameDone.opened(move host, move sent, std.mem.replace(mut shown.portraits, map.windows.equipment.Portraits.new())))
     done.push_linear(app.details.games.GameDone.pictures(Vec.new_linear<map.windows.host.HostArrival>(), [], move found, move unread))
     shown.hand_on(mut done)
 }
 priv fn Trial.hand_on(move shown: Trial, mut done: Vec<app.details.games.GameDone>) {
     let Trial { window, .. } = move shown
-    let (hour, tables) = window.into_hour()
+    let (hour, tables, draft) = window.into_parts()
     for one in move hour { done.push_linear(app.details.games.GameDone.hour(move one, tables)) }
+    // Behind its hour, which the window has to have for it.
+    done.push_linear(app.details.games.GameDone.written(move draft))
 }
 /// An hour for a window, with everything that the window turns out to need for it. `before`: what it had of another hour. The windows draw from the host meanwhile, so what is to be put into it goes along with the answer.
-priv fn Bench.work_out(mut bench: Bench, move shown: Trial, move before: Option<Box<app.details.games.GameHour>>, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>) needs { GameWork } {
+priv fn Bench.work_out(mut bench: Bench, move shown: Trial, move before: Option<Box<app.details.games.GameHour>>, is_shown: bool, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>) needs { GameWork } {
     let .Some(of) = shown.of else { return }
-    shown.window.take_first(read_game_hour(of, shown.window.state.asked_view(1.0), shown.window.tables, move before, given, own))
-    let hosts = if bench.stage.is_empty() { Vec.new_linear<std.sync.Shared<map.windows.host.Host>>() } else { bench.stage[0].receive() }
-    if !hosts.is_empty() {
-        let (grown, came) = hosts[0].with { host =>
-            let settled = bench.settle(mut shown, host, given, mut own)
+    let refused = try bench.read_for(mut shown, of, move before, given, mut own, mut done)
+    if refused is .Err(lost) { shown.window.take_first(app.details.games.GameHour.nothing(of, lost.why)) }
+    let handed = bench.receive()
+    for one in move handed {
+        if refused is .Err(_) || is_shown {
+            one.close()
+            continue
+        }
+        let app.details.games.Handed { host: lent, drawings, portraits } = move one
+        shown.portraits = portraits
+        let (grown, came) = lent.with { host =>
+            let settled = bench.settle(mut shown, host, drawings, given, mut own)
             let Settled { pens, has_sources, has_content } = move settled
-            let came = bench.fetch(std.mem.replace(mut pens.wanted, []), pens.models, pens.icons, host, given, mut own)
+            let came = bench.fetch(std.mem.replace(mut pens.wanted, []), pens.models, pens.icons, host, drawings, given, mut own)
             ((has_sources, has_content), move came)
         }
         if grown.0 { done.push_linear(app.details.games.GameDone.sources(bench.stage[0].sources.share())) }
         if grown.1 { done.push_linear(app.details.games.GameDone.content(own.share())) }
         let Fetched { arrivals, drawn, found, unread } = move came
         if arrivals.len() + drawn.len() + found.len() + unread.len() > 0 { done.push_linear(app.details.games.GameDone.pictures(move arrivals, move drawn, move found, move unread)) } else { arrivals.drain_with { move one => one.discard() } }
+        // The windows put what came into the host, which nobody else may hold then.
+        lent.release_with { move own => own.close() }
+        drawings.release()
     }
-    // The windows put what came into the host, which nobody else may hold then.
-    app.details.games.release_hosts(move hosts)
     shown.hand_on(mut done)
+}
+/// The hour, and beside it what a window of this kind needs of the files and no other one has asked for yet.
+priv fn Bench.read_for(mut bench: Bench, mut shown: Trial, of: app.details.games.HourAsked, move before: Option<Box<app.details.games.GameHour>>, given: WorkGiven, mut own: campaign.content.Content, mut done: Vec<app.details.games.GameDone>) needs { GameWork } fails { content.Refused } {
+    if bench.stage.is_empty() { fail content.Refused { why: NO_CARD.clone() } }
+    let content_parts = parts_with(.Some(of))
+    if !own.lacking(content_parts).is_empty() {
+        own.read(given.files, content_parts, given.stop) catch { failure => fail content.Refused { why: failure.why.clone() } }
+        done.push_linear(app.details.games.GameDone.content(own.share()))
+    }
+    let layers = given.files.layers()?
+    let (parts, wanted) = app.details.games.needs_of(.Some(of))
+    let missing = missing_parts(parts, bench.stage[0].files, own)
+    if missing.is_empty() { shown.window.take_first(read_game_hour(of, shown.window.state.asked_view(1.0), shown.window.tables, move before, given, own)) } else {
+        // The first window of its kind has no other hour to go on from.
+        let (found, hour) = map.world.beside({ => try read_parts(missing, own, layers, given.marks) }, { => read_game_hour(of, shown.window.state.asked_view(1.0), shown.window.tables, .None, given, own) })
+        shown.window.take_first(move hour)
+        let read = (move found)?
+        for one in move read { put_part(mut bench.stage[0].files, move one) }
+        done.push_linear(app.details.games.GameDone.files(bench.stage[0].files.share()))
+    }
+    let known: Vec<script.effects.Source> = bench.stage[0].sources.with { held => held.read.clone() }
+    let more = [source for source in wanted if !known.contains(source)]
+    if !more.is_empty() {
+        bench.grow_sources(more, given, own)?
+        done.push_linear(app.details.games.GameDone.sources(bench.stage[0].sources.share()))
+    }
 }
 
 /// What came of writing a window here: what it lacks of pictures, and whether the parts of the scripts or of the content have grown for it.
 priv struct Settled { pens: app.details.games.Pens, has_sources: bool = false, has_content: bool = false }
 /// Writes the window until its scripts, effects and texts find all that they ask for. Each round reads at least one table or part more than the one before, or it was the last: so there are never more than there are tables.
-priv fn Bench.settle(mut bench: Bench, mut shown: Trial, host: map.windows.host.Host, given: WorkGiven, mut own: campaign.content.Content) -> Settled needs { GameWork } {
+priv fn Bench.settle(mut bench: Bench, mut shown: Trial, host: map.windows.host.Host, drawings: app.details.games.Drawings, given: WorkGiven, mut own: campaign.content.Content) -> Settled needs { GameWork } {
     let out = Settled { pens: app.details.games.Pens.new() }
     let models: Vec<map.windows.equipment.PortraitAsk> = []
     loop {
@@ -296,10 +377,10 @@ priv fn Bench.settle(mut bench: Bench, mut shown: Trial, host: map.windows.host.
         let from = given.marks.begin()
         let pens = app.details.games.Pens.knowing(bench.stage[0].found)
         pens.portraits = std.mem.replace(mut shown.portraits, map.windows.equipment.Portraits.new())
-        let _: Result<(), content.Refused> = bench.stage[0].files.with { files => bench.stage[0].sources.with { sources => own.lend({ lent =>
-            let _ = shown.window.renew(app.details.games.Desk { host, files, sources, lent, own }, mut pens, (shown.rounds, 0))
+        let _: Result<(), content.Refused> = drawings.with { seen => bench.stage[0].files.with { files => bench.stage[0].sources.with { sources => own.lend({ lent =>
+            let _ = shown.window.renew(app.details.games.Desk { host, drawings: seen, files, sources, lent, own }, mut pens, (shown.rounds, 0))
             .Ok(())
-        }) } }
+        }) } } }
         given.marks.end(from, { => "window of the game: round ${shown.rounds}, lacks ${pens.icons.len()} icons, ${pens.wanted.len()} lists of pictures, ${pens.models.len()} models, ${pens.sources.len()} sources, ${shown.window.tables.len()} tables more, scripts look at ${shown.window.scripts_look_at()}" })
         shown.portraits = std.mem.replace(mut pens.portraits, map.windows.equipment.Portraits.new())
         // Each is told of once, in whichever round it was missed.
@@ -349,37 +430,54 @@ priv fn grow(mut own: app.details.games.GameSources, more: Vec<script.effects.So
 // The host and its pictures
 
 /// What the host is read from. Fails with the part that can't be had.
-priv fn host_given(given: WorkGiven, map_size: [u32; 2], lent: campaign.content.Lent, layers: content.layers.Layers, decode: content.image.Decode) -> map.windows.host.HostGiven from { given, lent, layers } fails { content.Refused } {
-    map.windows.host.HostGiven { layers, texts: lent_part(lent.texts)?, defines: lent_part(lent.defines)?, decode, language: given.files.language, map_size, shaders: given.shaders }
+priv fn host_given(given: WorkGiven, drawings: app.details.games.DrawingsSeen, lent: campaign.content.Lent, layers: content.layers.Layers, decode: content.image.Decode) -> map.windows.host.HostGiven from { given, drawings, lent, layers } fails { content.Refused } {
+    map.windows.host.HostGiven { interface: drawings.interface, is_lent: drawings.is_of_map, layers, texts: lent_part(lent.texts)?, defines: lent_part(lent.defines)?, decode, language: given.files.language, map_size: drawings.map_size, shaders: given.shaders }
 }
 /// The host with what is still to be sent for it.
-priv linear struct OpenedHost { host: map.windows.host.Host, uploads: map.base.Uploads, map_size: [u32; 2] }
+priv linear struct OpenedHost { host: map.windows.host.Host, uploads: map.base.Uploads, drawings: app.details.games.Drawings }
 priv fn OpenedHost.close(move opened: OpenedHost) needs { wgpu.Gpu } {
-    let OpenedHost { host, uploads, .. } = move opened
+    let OpenedHost { host, uploads, drawings } = move opened
     uploads.discard()
     host.close()
+    drawings.release()
 }
-priv fn open_on(given: WorkGiven, lent: campaign.content.Lent, layers: content.layers.Layers, card: wgpu.Card) -> Result<OpenedHost, str> needs { map.world.Loading, campaign.content.Reading } {
-    let since = given.marks.begin()
-    let map_size = campaign.art.map_size_in(layers) catch { failure => return .Err(failure.why.clone()) }
-    given.marks.end(since, { => "window of the game: the map's size" })
-    since = given.marks.begin()
-    let decode = match campaign.art.decode_of(given.files) { .Ok(held) => held, .Err(why) => return .Err(why.clone()) }
-    given.marks.end(since, { => "window of the game: the player's way of decoding" })
-    let from = host_given(given, map_size, lent, layers, decode) catch { refused => return .Err(refused.why.clone()) }
-    from.marks = .Some(given.marks)
+/// `lent`: the map's drawings, one or none. Without them they are read here.
+priv fn open_on(given: WorkGiven, held: campaign.content.Lent, layers: content.layers.Layers, card: wgpu.Card, lent: [app.details.games.Drawings]) -> Result<OpenedHost, str> needs { map.world.Loading, campaign.content.Reading } {
+    let drawings = if !lent.is_empty() { lent[0].share() } else {
+        let since = given.marks.begin()
+        let read = try own_drawings(layers)
+        given.marks.end(since, { => "window of the game: the interface and the models, for no map has them" })
+        match move read { .Ok(own) => app.details.games.Drawings.Own(std.sync.Shared.new(own)), .Err(failure) => return .Err(failure.why.clone()) }
+    }
     let uploads = map.base.Uploads.new(card)
-    let host = map.windows.host.Host.open(from, card, mut uploads) catch {
-        content.Failure { why: told, .. } => {
+    let host: Result<map.windows.host.Host, str> = drawings.with { seen => opened_with(given, seen, held, layers, card, mut uploads) }
+    match move host {
+        .Ok(own) => .Ok(OpenedHost { host: own, uploads: move uploads, drawings: move drawings })
+        .Err(why) => {
             uploads.discard()
-            return .Err(told.clone())
-        }
-        wgpu.CardFault { why: told, .. } => {
-            uploads.discard()
-            return .Err(told.clone())
+            drawings.release()
+            .Err(why)
         }
     }
-    .Ok(OpenedHost { host, uploads: move uploads, map_size })
+}
+priv fn opened_with(given: WorkGiven, seen: app.details.games.DrawingsSeen, held: campaign.content.Lent, layers: content.layers.Layers, card: wgpu.Card, mut uploads: map.base.Uploads) -> Result<map.windows.host.Host, str> needs { map.world.Loading, campaign.content.Reading } {
+    let decode = match campaign.art.decode_of(given.files) { .Ok(own) => own, .Err(why) => return .Err(why.clone()) }
+    let from = host_given(given, seen, held, layers, decode) catch { refused => return .Err(refused.why.clone()) }
+    from.marks = .Some(given.marks)
+    let host = map.windows.host.Host.open(from, card, mut uploads) catch {
+        content.Failure { why, .. } => return .Err(why.clone())
+        wgpu.CardFault { why, .. } => return .Err(why.clone())
+    }
+    .Ok(host)
+}
+/// Side by side, for each of them takes longer than all else that a window needs.
+priv fn own_drawings(layers: content.layers.Layers) -> app.details.games.OwnDrawings needs { map.world.Loading, campaign.content.Reading } fails { content.Failure } {
+    let (interface, (models, map_size)) = map.world.beside({ => try map.gui.files.Interface.read_at(layers, map.windows.host.VIEWPORT) }, { =>
+        // A mod that only changes pictures counts here too.
+        map.world.beside({ => try map.world.Models.read(layers.presentation()) }, { => try campaign.art.map_size_in(layers) })
+    })
+    let held: Result<map.world.Models, str> = match move models { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+    app.details.games.OwnDrawings { interface: (move interface)?, models: app.details.games.HeldModels.of(move held), map_size: map_size? }
 }
 priv fn join_found_wanted(move wanted: Vec<map.gui.sprites.Wanted>, found: [(map.windows.host.Icon, map.windows.equipment.Finding)]) -> map.gui.sprites.Wanted {
     let out = map.gui.sprites.Wanted.nothing()
@@ -406,19 +504,20 @@ priv fn wanted_is_empty(wanted: map.gui.sprites.Wanted) -> bool { wanted.sprites
 /// What was read, drawn and looked for of pictures.
 priv linear struct Fetched { arrivals: Vec<map.windows.host.HostArrival>, drawn: Vec<map.windows.equipment.Drawn>, found: Vec<(map.windows.host.Icon, map.windows.equipment.Finding)>, unread: Vec<str> }
 priv fn Bench.read_pictures(mut bench: Bench, wanted: Vec<map.gui.sprites.Wanted>, models: Vec<map.windows.equipment.PortraitAsk>, icons: Vec<map.windows.host.Icon>, given: WorkGiven, mut own: campaign.content.Content) -> app.details.games.GameDone needs { std.tasks.Tasks, campaign.content.Reading, map.world.Loading } {
-    let hosts = if bench.stage.is_empty() { Vec.new_linear<std.sync.Shared<map.windows.host.Host>>() } else { bench.stage[0].receive() }
-    if hosts.is_empty() {
-        app.details.games.release_hosts(move hosts)
-        return app.details.games.GameDone.pictures(Vec.new_linear<map.windows.host.HostArrival>(), [], [], [])
+    let done = app.details.games.GameDone.pictures(Vec.new_linear<map.windows.host.HostArrival>(), [], [], [])
+    for one in move bench.receive() {
+        let app.details.games.Handed { host: lent, drawings, .. } = move one
+        let came = lent.with { host => bench.fetch(wanted.clone(), models, icons, host, drawings, given, mut own) }
+        // The windows put these into the host, which nobody else may hold then.
+        lent.release_with { move left => left.close() }
+        drawings.release()
+        let Fetched { arrivals, drawn, found, unread } = move came
+        std.mem.replace(mut done, app.details.games.GameDone.pictures(move arrivals, move drawn, move found, move unread)).discard()
     }
-    let came = hosts[0].with { host => bench.fetch(wanted.clone(), models, icons, host, given, mut own) }
-    // The windows put these into the host, which nobody else may hold then.
-    app.details.games.release_hosts(move hosts)
-    let Fetched { arrivals, drawn, found, unread } = move came
-    app.details.games.GameDone.pictures(move arrivals, move drawn, move found, move unread)
+    done
 }
 /// Finds where pictures lie, reads those with everything else that is wanted, and draws the models beside that.
-priv fn Bench.fetch(mut bench: Bench, move wanted: Vec<map.gui.sprites.Wanted>, models: [map.windows.equipment.PortraitAsk], icons: [map.windows.host.Icon], host: map.windows.host.Host, given: WorkGiven, mut own: campaign.content.Content) -> Fetched needs { std.tasks.Tasks, campaign.content.Reading, map.world.Loading } {
+priv fn Bench.fetch(mut bench: Bench, move wanted: Vec<map.gui.sprites.Wanted>, models: [map.windows.equipment.PortraitAsk], icons: [map.windows.host.Icon], host: map.windows.host.Host, drawings: app.details.games.Drawings, given: WorkGiven, mut own: campaign.content.Content) -> Fetched needs { std.tasks.Tasks, campaign.content.Reading, map.world.Loading } {
     let from = given.marks.begin()
     let out = Fetched { arrivals: Vec.new_linear<map.windows.host.HostArrival>(), drawn: [], found: [], unread: [] }
     for icon in icons { out.found.push((icon.clone(), finding_of(try bench.stage[0].pictures.find(given.files, mut own, app.details.games.picture_of(icon), given.stop)))) }
@@ -431,22 +530,22 @@ priv fn Bench.fetch(mut bench: Bench, move wanted: Vec<map.gui.sprites.Wanted>, 
     let merged = join_found_wanted(move wanted, out.found)
     let has_wanted = !wanted_is_empty(merged)
     let stage: view BenchStage = bench.stage[0]
-    let (drawn, read) = map.world.beside({ => if models.is_empty() { Vec<map.windows.equipment.Drawn>.new() } else { stage.files.with { files => draw_models(files, models, layers.presentation(), decode) } } }, { =>
-        if has_wanted { read_wanted_in(given, stage.map_size, own, layers, decode, host, stage.card, merged.clone()) } else { Result<map.windows.host.HostArrival, str>.Err("") }
+    let (drawn, read) = map.world.beside({ => if models.is_empty() { Vec<map.windows.equipment.Drawn>.new() } else { drawings.with { seen => draw_models(seen, models, layers.presentation(), decode) } } }, { =>
+        if has_wanted { read_wanted_in(given, drawings, own, layers, decode, host, stage.card, merged.clone()) } else { Result<map.windows.host.HostArrival, str>.Err("") }
     })
     out.drawn = move drawn
     given.marks.end(from, { => "window of the game: pictures, ${models.len()} models, ${icons.len()} icons, ${merged.sprites.len()} sprites, ${merged.fonts.len()} fonts, ${merged.textures.len()} files: ${told_names(merged)}" })
     match move read { .Ok(arrival) => out.arrivals.push_linear(move arrival), .Err(why) => if has_wanted { out.unread.push(why) } }
     out
 }
-priv fn draw_models(files: app.details.games.GameFiles, models: [map.windows.equipment.PortraitAsk], presentation: content.layers.Layers, decode: content.image.Decode) -> Vec<map.windows.equipment.Drawn> needs { std.tasks.Tasks, campaign.content.Reading, map.world.Loading } {
-    if files.models.all.is_empty() { [map.windows.equipment.Drawn { ask: ask.clone(), picture: .Err(files.models.lost.clone()) } for ask in models] } else { map.windows.equipment.draw_portraits(models, presentation, files.models.all[0], decode) }
+priv fn draw_models(seen: app.details.games.DrawingsSeen, models: [map.windows.equipment.PortraitAsk], presentation: content.layers.Layers, decode: content.image.Decode) -> Vec<map.windows.equipment.Drawn> needs { std.tasks.Tasks, campaign.content.Reading, map.world.Loading } {
+    if seen.models.is_empty() { [map.windows.equipment.Drawn { ask: ask.clone(), picture: .Err(seen.no_models.to_owned()) } for ask in models] } else { map.windows.equipment.draw_portraits(models, presentation, seen.models[0], decode) }
 }
-priv fn read_wanted_in(given: WorkGiven, map_size: [u32; 2], own: campaign.content.Content, layers: content.layers.Layers, decode: content.image.Decode, host: map.windows.host.Host, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> Result<map.windows.host.HostArrival, str> needs { map.world.Loading } {
-    own.lend({ lent => read_wanted(given, map_size, lent, layers, decode, host, card, wanted.clone()) })
+priv fn read_wanted_in(given: WorkGiven, drawings: app.details.games.Drawings, own: campaign.content.Content, layers: content.layers.Layers, decode: content.image.Decode, host: map.windows.host.Host, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> Result<map.windows.host.HostArrival, str> needs { map.world.Loading } {
+    drawings.with { seen => own.lend({ lent => read_wanted(given, seen, lent, layers, decode, host, card, wanted.clone()) }) }
 }
-priv fn read_wanted(given: WorkGiven, map_size: [u32; 2], lent: campaign.content.Lent, layers: content.layers.Layers, decode: content.image.Decode, host: map.windows.host.Host, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> Result<map.windows.host.HostArrival, str> needs { map.world.Loading } {
-    let from = host_given(given, map_size, lent, layers, decode) catch { refused => return .Err(refused.why.clone()) }
+priv fn read_wanted(given: WorkGiven, drawings: app.details.games.DrawingsSeen, lent: campaign.content.Lent, layers: content.layers.Layers, decode: content.image.Decode, host: map.windows.host.Host, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> Result<map.windows.host.HostArrival, str> needs { map.world.Loading } {
+    let from = host_given(given, drawings, lent, layers, decode) catch { refused => return .Err(refused.why.clone()) }
     let arrival = host.read(from, card, move wanted) catch {
         content.Failure { why, .. } => return .Err(why.clone())
         wgpu.CardFault { why, .. } => return .Err(why.clone())
@@ -472,7 +571,35 @@ priv const DESIGN_TABLES: [record.tables.Table; 14] = [
 ]
 /// The tables of the hour that a window needs, the world that its scripts are asked in, and how its countries choose pictures. `before`: what it had of another hour, of which only that is read
 /// again which is another now. One to three milliseconds then, some ten without.
-fn read_game_hour(of: app.details.games.HourAsked, seen: map.windows.host.WindowView, tables: Vec<record.tables.Table>, move before: Option<Box<app.details.games.GameHour>>, given: WorkGiven, own: campaign.content.Content) -> app.details.games.GameHour needs { record.file.Reading, std.tasks.Tasks, campaign.content.Reading } {
+fn read_game_hour(of: app.details.games.HourAsked, seen: map.windows.host.WindowView, tables: Vec<record.tables.Table>, move before: Option<Box<app.details.games.GameHour>>, given: WorkGiven, own: campaign.content.Content) -> app.details.games.GameHour needs { record.file.Reading, std.tasks.Tasks, campaign.content.Reading, sys.process.Native } {
+    named_hour(hour_tables(of, seen, tables, move before, given, own), given, own)
+}
+/// The same without the names that scripts give things: of the campaign's content it only looks at the roles that are known.
+///
+/// All of it on this thread. Shared out it is less work than the wait for the last of the helpers, which the page keeps busy meanwhile: 33 ms became 103.
+priv fn hour_tables(of: app.details.games.HourAsked, seen: map.windows.host.WindowView, tables: Vec<record.tables.Table>, move before: Option<Box<app.details.games.GameHour>>, given: WorkGiven, own: campaign.content.Content) -> app.details.games.GameHour needs { record.file.Reading, std.tasks.Tasks, campaign.content.Reading, sys.process.Native } {
+    let early: Vec<record.derive.Carried> = if before is .None { design_tables(of, seen, given) } else { [] }
+    provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } { tables_here(of, seen, tables, early, move before, given, own) }
+}
+/// What a new design reads of its hour, on two threads. Nothing for any other window, and where the hour can't be read: then that is said by whoever reads it.
+priv fn design_tables(of: app.details.games.HourAsked, seen: map.windows.host.WindowView, given: WorkGiven) -> Vec<record.derive.Carried> needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    if !(of.what is .Design { .. }) { return [] }
+    // `tables_here` asks both again and says why.
+    let (place, told) = (try given.at(of.hour), try map.windows.equipment.reads_of(seen))
+    let (.Ok(at), .Ok(reads)) = (place, told) else { return [] }
+    let world = script.triggers.HourWorld.nothing()
+    world.expect(DESIGN_TABLES)
+    let (one, two) = record.derive.in_halves(given.recording, world.wanted(record.derive.gathered(reads), .AllTables), at.run)
+    let (first, second) = map.world.beside({ => brought(given, one, at) }, { => brought(given, two, at) })
+    first.join(move second)
+    [first]
+}
+priv fn brought(given: WorkGiven, tables: Vec<record.derive.Wanted>, at: record.file.RunHour) -> record.derive.Carried needs { record.file.Reading } {
+    let own = record.derive.Carried.nothing()
+    provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } { own.bring(given.recording, given.kept, tables, at) }
+    own
+}
+priv fn tables_here(of: app.details.games.HourAsked, seen: map.windows.host.WindowView, tables: Vec<record.tables.Table>, move early: Vec<record.derive.Carried>, move before: Option<Box<app.details.games.GameHour>>, given: WorkGiven, own: campaign.content.Content) -> app.details.games.GameHour needs { record.file.Reading, std.tasks.Tasks, campaign.content.Reading } {
     let at = given.at(of.hour) catch { lost => return app.details.games.GameHour.nothing(of, why_none(lost)) }
     let layers = given.files.layers() catch { refused => return app.details.games.GameHour.nothing(of, refused.why) }
     let read = app.details.games.GameHour.nothing(of, "")
@@ -480,6 +607,7 @@ fn read_game_hour(of: app.details.games.HourAsked, seen: map.windows.host.Window
         let earlier = held
         read = earlier.take()
     } else if of.what is .Design { .. } { read.now.expect(DESIGN_TABLES) }
+    for one in move early { read.now.tables = one }
     read.of = of
     read.lost = .None
     read.tables = tables.len()
@@ -499,6 +627,7 @@ fn read_game_hour(of: app.details.games.HourAsked, seen: map.windows.host.Window
             // An assigned manufacturer's upgrade can depend on a trigger even before a menu opens.
             read.now.bring(given.recording, given.kept, record.derive.gathered(reads), .AllTables, at)
             if is_scripted { own.with_roles({ roles => read.now.learn_roles(roles, layers) }) }
+            read.make_lists()
         }
     }
     if shows_pictures {
@@ -506,6 +635,13 @@ fn read_game_hour(of: app.details.games.HourAsked, seen: map.windows.host.Window
         read.designs = match move known { .Ok(hour) => .Ok(hour), .Err(refused) => .Err(refused.why.clone()) }
     }
     read.operands.read(given.recording, given.kept, at, floor_of(given.line, of.hour), tables)
+    read
+}
+/// Adds the names. One that could not be read stays as it is.
+priv fn named_hour(move hour: app.details.games.GameHour, given: WorkGiven, own: campaign.content.Content) -> app.details.games.GameHour needs { campaign.content.Reading } {
+    let read = hour
+    if read.lost is .Some(_) { return read }
+    let layers = given.files.layers() catch { refused => return app.details.games.GameHour.nothing(read.of, refused.why) }
     let earlier: Option<script.texts.Names> = (try read.names.pop()).ok()
     let named: Result<script.texts.Names, content.Refused> = own.lend({ lent => try names_of(lent, layers.words(), read.asked(), earlier.clone()) })
     // Preparing names reads power balances to see if any exist; that is not a script question.

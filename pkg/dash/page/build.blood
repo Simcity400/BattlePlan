@@ -101,7 +101,6 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
         field.is_open = field.is_read
         field.is_read = false
     }
-    if did.built > 0 { page.note_unaccounted() }
     page.list()
     did
 }

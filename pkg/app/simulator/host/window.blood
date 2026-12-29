@@ -13,10 +13,10 @@
 namespace app.simulator.host
 
 /// What the window is laid out and drawn with. `words`: the game's texts of these files. The theatre that was opened with it goes before it.
-pub linear struct WindowKit { pub host: map.windows.host.Host, pub passes: shade.Passes, pub words: Shared<content.texts.localisation.Localisation> }
+pub linear struct WindowKit { pub interface: map.gui.files.Interface, pub host: map.windows.host.Host, pub passes: shade.Passes, pub words: Shared<content.texts.localisation.Localisation> }
 /// Gives back everything that it has on the card.
 pub fn WindowKit.close(move kit: WindowKit) needs { wgpu.Gpu } {
-    let WindowKit { host, passes, words } = move kit
+    let WindowKit { host, passes, words, .. } = move kit
     host.close()
     passes.close()
     words.release()
@@ -150,15 +150,15 @@ priv fn worked(
         .Err(why) => .Some(why)
         .Ok(.None) => .None
         .Ok(.Some(one)) => {
-            let Opened { host, passes, theatre: first } = move one
-            kit.push_linear(WindowKit { host, passes: move passes, words: words.share() })
+            let Opened { interface, host, passes, theatre: first } = move one
+            kit.push_linear(WindowKit { interface, host, passes: move passes, words: words.share() })
             theatre.push_linear(move first)
             .None
         }
     }
 }
 /// The files just opened, with everything that needs the card.
-priv linear struct Opened { host: map.windows.host.Host, passes: shade.Passes, theatre: map.windows.simulated.Theatre }
+priv linear struct Opened { interface: map.gui.files.Interface, host: map.windows.host.Host, passes: shade.Passes, theatre: map.windows.simulated.Theatre }
 /// Nothing when a kit was read into.
 priv fn worked_with(
     own: Bench, texts: content.texts.localisation.Localisation, mut card: wgpu.Card, format: wgpu.TextureFormat, mut kit: Vec<WindowKit>, wanted: [map.gui.sprites.Wanted], files: campaign.content.Files, shades: app.turn.Shades
@@ -168,15 +168,25 @@ priv fn worked_with(
     let stopped = layers.stopped_by(stop)
     let size = map_size_of(stopped) catch { content.Failure { why, .. } => return .Err(why.clone()) }
     // As in the Rust app: the simulator's own language, and the player's way of decoding textures.
-    let given = map.windows.host.HostGiven { layers: stopped, texts, defines: own.lab.own.defines, decode: decode_of(layers, files.user), language: simulator.lab.LANGUAGE, map_size: size, shaders: shades.store }
-    if kit.is_empty() { return match move (try opened(given, mut card, format)) { .Ok(one) => .Ok(.Some(move one)), .Err(refused) => .Err(refused.why.clone()) } }
-    for one in wanted { if (try read_into(mut kit[0], given, mut card, format, one)) is .Err(refused) { return .Err(refused.why.clone()) } }
+    let decode = decode_of(layers, files.user)
+    if kit.is_empty() {
+        let interface = map.gui.files.Interface.read_at(stopped, map.windows.host.VIEWPORT) catch { content.Failure { why, .. } => return .Err(why.clone()) }
+        let read: Result<(map.windows.host.Host, shade.Passes, map.windows.simulated.Theatre), Unready> = try opened(map.windows.host.HostGiven { interface, layers: stopped, texts, defines: own.lab.own.defines, decode, language: simulator.lab.LANGUAGE, map_size: size, shaders: shades.store }, mut card, format)
+        return match move read {
+            .Ok(parts) => {
+                let (host, passes, theatre) = move parts
+                .Ok(.Some(Opened { interface, host, passes: move passes, theatre: move theatre }))
+            }
+            .Err(refused) => .Err(refused.why.clone())
+        }
+    }
+    for one in wanted { if (try read_into(mut kit[0], stopped, texts, own.lab.own.defines, decode, size, shades.store, mut card, format, one)) is .Err(refused) { return .Err(refused.why.clone()) } }
     .Ok(.None)
 }
 
 /// Why something of the window is not on the card: a file, or the card itself.
 priv struct Unready { why: str }
-priv fn opened(given: map.windows.host.HostGiven, mut card: wgpu.Card, format: wgpu.TextureFormat) -> Opened needs { map.world.Loading } fails { Unready } {
+priv fn opened(given: map.windows.host.HostGiven, mut card: wgpu.Card, format: wgpu.TextureFormat) -> (map.windows.host.Host, shade.Passes, map.windows.simulated.Theatre) needs { map.world.Loading } fails { Unready } {
     let (host, uploads) = read_files(given, card)?
     if (try uploads.send(mut card)) is .Err(fault) {
         host.close()
@@ -184,7 +194,7 @@ priv fn opened(given: map.windows.host.HostGiven, mut card: wgpu.Card, format: w
     }
     let passes = shade.Passes.open()
     match move (try map.windows.simulated.Theatre.open(card, passes, host.art, format)) {
-        .Ok(theatre) => Opened { host, passes: move passes, theatre: move theatre }
+        .Ok(theatre) => (host, move passes, move theatre)
         .Err(fault) => {
             passes.close()
             host.close()
@@ -202,13 +212,16 @@ priv fn read_files(given: map.windows.host.HostGiven, card: wgpu.Card) -> (map.w
     (host, move uploads)
 }
 /// What the window wants, into the kit and onto the card.
-priv fn read_into(mut kit: WindowKit, given: map.windows.host.HostGiven, mut card: wgpu.Card, format: wgpu.TextureFormat, wanted: map.gui.sprites.Wanted) needs { map.world.Loading } fails { Unready } {
-    let since = given.layers.mount.failed_reads()
-    let came = kit.host.read(given, card, wanted.clone()) catch {
+priv fn read_into(
+    mut kit: WindowKit, layers: content.layers.Layers, texts: content.texts.localisation.Localisation, defines: content.defines_values.Defines, decode: content.image.Decode, map_size: [u32; 2], shaders: shade.Store, mut card: wgpu.Card
+    format: wgpu.TextureFormat, wanted: map.gui.sprites.Wanted,
+) needs { map.world.Loading } fails { Unready } {
+    let since = layers.mount.failed_reads()
+    let came = kit.host.read(map.windows.host.HostGiven { interface: kit.interface, layers, texts, defines, decode, language: simulator.lab.LANGUAGE, map_size, shaders }, card, wanted.clone()) catch {
         content.Failure { why, .. } => fail Unready { why: why.clone() }
         wgpu.CardFault { why, .. } => fail Unready { why: why.clone() }
     }
-    if given.layers.mount.unanswered_since(since) is .Some(why) {
+    if layers.mount.unanswered_since(since) is .Some(why) {
         came.discard()
         fail Unready { why }
     }

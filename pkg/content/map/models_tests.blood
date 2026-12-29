@@ -245,3 +245,31 @@ priv fn kept_movement(root: str) -> (str, bool) needs { content.Reading, sys.mat
     let .Some(own) = roster.descriptors.animations.get_view("made_walk") else { fail content.Failure.content("no movement") }
     (own.file.clone(), is_made)
 }
+test "model textures kept on disk are reused when unchanged and rebuilt when a texture arrives" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-model-textures")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("$root/game/gfx/models/a")?
+        std.sys.Fs.write("$root/game/gfx/models/a/hull.dds", b"dds")?
+        for (comes, expected, is_made) in [(false, "gfx/models/a/hull.dds", true), (false, "gfx/models/a/hull.dds", false), (true, "gfx/models/b/turret.dds", true), (false, "gfx/models/b/turret.dds", false)] {
+            if comes {
+                std.sys.Fs.make_dir_all("$root/game/gfx/models/b")?
+                std.sys.Fs.write("$root/game/gfx/models/b/turret.dds", b"dds")?
+            }
+            let (resolved, made) = kept_texture(root, if comes || expected.contains("turret") { "turret.tga" } else { "hull.tga" })?
+            assert resolved == expected && made == is_made
+        }
+    }
+}
+priv fn kept_texture(root: str, name: str) -> (str, bool) needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(root, [])?
+    defer content.script.close_sample(move mount)
+    mount.words.identity = [7u8; 32]
+    mount.keep_in("$root/cache", "test")
+    let index = mount.layers().kept_joined("model-textures", "1", { stack => try content.map.mesh.descriptors.TextureIndex.read(stack) })?
+    let is_made = !mount.made().is_empty()
+    let faults = mount.keep_made()
+    if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    (index.resolve("gfx/models", name)?, is_made)
+}

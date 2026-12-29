@@ -6,11 +6,10 @@ priv const EVERY_BATTLE: [Gap; 2] = [
     Gap { table: .Politics, what: "combat flags cannot choose a missing country's ruling ideology" }
     Gap { table: .PoliticalParties, what: "combat flags cannot resolve a missing ideology token" }
 ]
-priv const ON_LAND: [Gap; 9] = [
+priv const ON_LAND: [Gap; 8] = [
     Gap { table: .LandCombatDetails, what: "commander details remain unknown where missing; committed and reserve lists use LandCombatDivisions roles in full-side ordinal order, or the unsplit LandCombats roster when those rows are missing too. Recorded commitment-list order can differ." }
     Gap { table: .LandCombatDivisions, what: "hourly combat names, stats, exile badges and entry flags remain unknown where missing" }
     Gap { table: .LandCombatModifiers, what: "a combat without its side rows leaves its border-war class, title and border modifier hovers undecided" }
-    Gap { table: .LandCombatDivisionModifiers, what: "a division without its row shows no modifier icons or combat-stat hovers" }
     Gap { table: .LandCombats, what: "the selected combat's absent participants remain unknown" }
     Gap { table: .LandCombatSides, what: "a combat without its row shows no side-flag modifier icons, and a committed division whose anti-air value decides the anti-air icon (frame 13, side flag 0x4000) ends its icon list there, omitting that icon and the exile icons 14 and 15 after it; the combat window counts the entries cut" }
     Gap { table: .Divisions, what: "missing divisions have no flag, template or bars, and their combat no progress" }

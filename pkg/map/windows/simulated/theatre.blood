@@ -185,7 +185,7 @@ priv fn Theatre.rest(mut theatre: Theatre) {
 /// is made with the same one; how large the window is drawn is said by `StagePlace.width` alone.
 ///
 ///     let art = host.window_art(pictures.flags(), scale)
-///     let given = host.given(texts, art)
+///     let given = host.given(interface, texts, art)
 ///     if theatre.turn(given, pictures, scale) { asks for a picture }
 ///     if theatre.take_wanted() is .Some(wanted) { a job: host.read(host_given, card, wanted), then host.arrive between two pictures }
 ///

@@ -55,8 +55,8 @@ fn Facts.members(facts: Facts) -> [u32] from { facts } fails { content.Refused }
 fn Facts.temperature(facts: Facts, mut speech: map.windows.land_combat.host.Speech) -> i64 fails { content.Refused } { speech.regions.temperatures.at(facts.desk.rows(), facts.desk.at.run, facts.province.id)? }
 /// The kind of land that a battle in a province is fought on.
 priv fn land_of(desk: map.windows.land_combat.host.Desk, province: u32) -> Option<str> {
-    let part = desk.world.land_combat() catch { map.hour.Withheld { .. } => return .None }
-    part.terrain().combat_terrain.get_cloned(province)
+    let part = part_of(desk.world) catch { content.Refused { .. } => return .None }
+    if part.province_terrains is .Ok(kinds) { kinds.get_cloned(province) } else { .None }
 }
 
 /// The window of a state, opened by a click on one of its provinces (Rust: `state_view::bind`).

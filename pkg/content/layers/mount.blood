@@ -113,6 +113,15 @@ pub linear struct Mount {
     priv standing: Standing
 }
 priv struct Recording { identity: Identity, options: ResolveOptions }
+/// Whether every file of the one is the same file in the other: both were mounted for the same recording out of the same folders, neither shows a visual mod, and nobody has met a file that changed since.
+pub fn Mount.gives_the_same(mount: Mount, other: Mount) -> bool {
+    let .Some(one) = mount.recording else { return false }
+    let .Some(two) = other.recording else { return false }
+    if one.identity != two.identity || one.options.game_dir != two.options.game_dir || one.options.user_dir != two.options.user_dir { return false }
+    if mount.packs.len() != other.packs.len() || !mount.shown.is_empty() || !other.shown.is_empty() || mount.has_changed() || other.has_changed() { return false }
+    for at in 0..mount.packs.len() { if mount.packs[at].fingerprint != other.packs[at].fingerprint { return false } }
+    true
+}
 /// Whether the facts are read from what the recording carries.
 fn Mount.carries_files(mount: Mount) -> bool {
     for at in 0..mount.packs.len() { if !mount.packs[at].install_backed { return true } }

@@ -39,6 +39,26 @@ test "a division's name: by its number, or the group's pattern with the number i
     }
 }
 
+test "forty files of names read side by side count in the game's order, with a prefix before every name up to its file" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-many-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let files: Vec<(str, str)> = []
+        for at in 10..50 {
+            // The first ones take longest.
+            let filling = std.text.join(["f$n = { unique = { \"x\" } }" for n in 0..(50 - at) * 20], "\n")
+            files.push(("common/units/names_divisions/$at.txt", "$filling\nshared = { ${if at == 30 { "prefix = \"P \"" } else { "" }} unique = { \"$at\" } ordered = { 1 = { \"last $at\" } } }"))
+        }
+        let (all, notes) = names_of(folder.join("many")?, files)?
+        assert notes.is_empty() && or_why(try all.resolve("shared", 1, true)) == "P last 49"
+        for at in 0..40 {
+            // From file 30 on each file puts the prefix before all names once more, as the game does.
+            let expected = "${std.text.join(["P " for _ in std.num.max(at, 20)..40], "")}${at + 10}"
+            assert or_why(try all.resolve("shared", at.to_i32(), false)) == expected
+        }
+    }
+}
+
 test "war goals: terms, repeated definitions, and what a war is called" {
     let words = unread_words()?
     let all = content.texts.wargoals.parse(words, "wargoal_types = { Take = { war_name = WAR_OF allowed = { always = yes } take_states_limit = 3 take_states_cost = 20 puppet_threat_factor = -50 annex = yes expire = 90 threat = 0.5 generate_base_cost = 7 } take = { annex = yes } other = { annex = maybe } other = { } }", content.script.sample_names())?

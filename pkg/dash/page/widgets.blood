@@ -348,27 +348,6 @@ pub fn Page.map_spots(page: Page) -> Vec<MapSpot> {
 /// What the live map or a film's maps show. The next call to `show` places this body.
 pub fn Page.set_map_body(mut page: Page, body: value.body.Body) { if page.map_body != body { page.map_body = body.clone() } }
 
-/// Parts of what is shown that a dataset could not account for, each once with the first hour it was seen at, for the campaign's
-/// diagnostics. Lent, free.
-@derive(Eq)
-pub struct Unaccounted { pub role: settings.campaigns.Role, pub branch: u64, pub dataset: str, pub reason: str, pub hour: i32 }
-pub fn Page.unaccounted(page: Page) -> [Unaccounted] { page.unaccounted }
-/// Notes what the breakdowns that are seen say of parts they could not account for. Looked at only where something was built.
-fn Page.note_unaccounted(mut page: Page) {
-    let own = page.at
-    for n in 0..page.leaves[own].tiles.len() {
-        let (found, hour, reads) = page.leaves[own].tiles[n].unaccounted()
-        let .Some(role) = reads else { continue }
-        let .Some(what) = found else { continue }
-        let (dataset, reason) = what
-        let branch: u64 = 0
-        for field in page.leaves[own].fields { if field.role == role { branch = field.branch } }
-        let known = page.unaccounted.find_index({ held => held.role == role && held.branch == branch && held.dataset == dataset && held.reason == reason })
-        if known is .Some(i) { page.unaccounted[i].hour = std.num.min(page.unaccounted[i].hour, hour) } else { page.unaccounted.push(Unaccounted { role, branch, dataset, reason, hour }) }
-    }
-}
-priv fn Tile.unaccounted(tile: Tile) -> (Option<(str, str)>, i32, Option<settings.campaigns.Role>) { if tile.is_hidden || tile.is_preview || !tile.given.body.shows_picture() { (.None, 0, .None) } else { (tile.bodies.unaccounted(), tile.shown_hour ?? 0, tile.role) } }
-
 /// For a film: widgets that have no figures at this frame's hour, and the hours for which that is so. The film goes on and lists them.
 @derive(Copy, Eq)
 pub struct Absent { pub placement: settings.pages.PlacementId, pub hour: i32, pub first: i32, pub last: i32, pub is_outside: bool }

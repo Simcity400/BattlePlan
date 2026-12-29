@@ -34,15 +34,18 @@ fn WantsKept.of_shown(mut kept: WantsKept, pages: settings.pages.Pages, kinds: d
     shown
 }
 /// Those of the datasets whose names wait for a part of the game's files. `lacks`: whether one of these parts was not read yet.
-fn WantsKept.lacking(mut kept: WantsKept, datasets: [facts.all.Dataset], lacks: ([facts.kit.ContentPart]) -> bool) -> Vec<facts.all.Dataset> {
+fn WantsKept.lacking(mut kept: WantsKept, datasets: [facts.all.Dataset], lacks: (facts.all.Dataset, [facts.kit.ContentPart]) -> bool) -> Vec<facts.all.Dataset> {
     let out: Vec<facts.all.Dataset> = []
     for dataset in datasets {
         if !kept.parts.contains(dataset) { let _ = kept.parts.insert(dataset, campaign.content.parts_to_begin_with([dataset])) }
         let .Some(known) = kept.parts.get_view(dataset) else { continue }
         let parts: [facts.kit.ContentPart] = known.view_of()
-        if lacks(parts) { out.push(dataset) }
+        if lacks(dataset, parts) { out.push(dataset) }
     }
     out
 }
-/// The same of a campaign whose files are open.
-fn lacking_of(mut kept: WantsKept, held: Held, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> { kept.lacking(datasets, { parts => held.own[0].awaits_parts(parts) }) }
+/// The same of a campaign whose files are open. A definition that is held back until the files are compared keeps back whatever goes by it, and every log, whose rows it may hide. Figures that need it for their names alone stand meanwhile.
+fn lacking_of(mut kept: WantsKept, held: Held, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> { kept.lacking(datasets, { dataset, parts =>
+    let descriptor = dataset.descriptor()
+    if descriptor.needs_content || descriptor.shape is .Log { held.own[0].awaits_parts(parts) } else { !held.own[0].lacking(parts).is_empty() }
+}) }

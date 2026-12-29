@@ -209,6 +209,8 @@ pub fn Basis.models(basis: Basis) -> view Models from { basis } fails { content.
     if basis.models.is_empty() { fail content.Failure.content(basis.no_models.clone()) }
     basis.models[0]
 }
+/// All of them, one or none here, and why there is none, for whoever is lent them for longer than a call.
+pub fn Basis.shown_models(basis: Basis) -> ([Models], view str) from { basis } { (basis.models, basis.no_models) }
 /// The recording's own models where a visual mod lies over them, for `Layers.artwork_item`.
 pub fn Basis.recorded_models(basis: Basis) -> Option<view Models> from { basis } { basis.models.get_view(1) }
 
@@ -229,14 +231,18 @@ pub fn Basis.drawing_rules(basis: Basis) -> view content.defines_values.Defines 
 
 /// Combat counters and windows use the same province assignments, widths and checks.
 pub fn Basis.combat_terrain(basis: Basis) -> map.base.TerrainContent needs { content.Reading } fails { content.Failure } {
-    let file = basis.files.file("definitions")?
-    let combat_terrain = basis.layers().kept("province-terrains", "1 $file", { stack => try read_province_terrains(stack, file) })?
+    let combat_terrain = basis.province_terrains()?
     let terrain = map.base.TerrainContent.default()
     terrain.rules = basis.terrain_rules.clone()
     terrain.provinces = basis.province_rules.clone()
     terrain.combat_terrain = combat_terrain
     for kind in basis.terrain.categories { terrain.terrain_widths.push((kind.name.clone(), [kind.combat_width, kind.combat_support_width])) }
     terrain
+}
+/// The kind of ground that a battle in each province is fought on.
+pub fn Basis.province_terrains(basis: Basis) -> std.BTreeMap<u32, str> needs { content.Reading } fails { content.Failure } {
+    let file = basis.files.file("definitions")?
+    basis.layers().kept("province-terrains", "1 $file", { stack => try read_province_terrains(stack, file) })?
 }
 priv fn read_province_terrains(layers: content.layers.Layers, file: str) -> std.BTreeMap<u32, str> needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read(file)?

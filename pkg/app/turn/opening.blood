@@ -508,6 +508,18 @@ fn Keeping.hear(mut keeping: Keeping, move order: KeeperWork) {
     }
 }
 fn Keeping.owe(mut keeping: Keeping, than_recorded: bool) { keeping.owes = .Some(than_recorded || keeping.owes == .Some(true)) }
+/// Background faction-group reads wait until the first whole map picture stands; film exports never wait.
+priv fn is_deferred_for_map(gives_way: bool, order: KeeperWork) -> bool { gives_way && order is .Groups { film: .None, .. } }
+fn Keeping.has_ready(keeping: Keeping) -> bool { keeping.waiting.any({ order => !is_deferred_for_map(keeping.gives_way, order) }) }
+fn Keeping.take_ready(mut keeping: Keeping) -> Option<KeeperWork> {
+    keeping.waiting.sort_by { a, b => std.Ord.cmp(a.rank(), b.rank()) }
+    for at in 0..keeping.waiting.len() {
+        if !is_deferred_for_map(keeping.gives_way, keeping.waiting[at]) {
+            return (try keeping.waiting.remove(at)).ok()
+        }
+    }
+    .None
+}
 /// The game's files that the keeper has open, with what was read of them.
 linear struct HeldFiles { files: campaign.content.Files, own: campaign.content.Content, telling: campaign.content.Telling }
 fn HeldFiles.close(move held: HeldFiles) {
@@ -783,12 +795,13 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
         }
         // The scripts next, for the raids of the map's hour or for the names on the page.
         let needs_scripts = keeping.needs_scripts && !has_read_scripts && !own.lacking([facts.kit.ContentPart.Scripts]).is_empty()
-        if keeping.waiting.is_empty() && !(is_weighed && !files.is_compared()) && !goes_on_reading(keeping.gives_way, needs_scripts) {
+        let has_ready = keeping.has_ready()
+        if !has_ready && !(is_weighed && !files.is_compared()) && !goes_on_reading(keeping.gives_way, needs_scripts) {
             let .Some(order) = (try orders.recv()).ok() else { return .Over }
             keeping.hear(order)
             continue
         }
-        if keeping.waiting.is_empty() {
+        if !has_ready {
             if needs_scripts {
                 let next = [facts.kit.ContentPart.Scripts].to_vec()
                 let from = inbox.marks.begin()
@@ -822,8 +835,7 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
             keeping.hear(order)
             continue
         }
-        keeping.waiting.sort_by { a, b => std.Ord.cmp(a.rank(), b.rank()) }
-        let order = keeping.waiting.remove(0) catch { std.NotFound {} => continue }
+        let .Some(order) = keeping.take_ready() else { continue }
         let (from, told) = (inbox.marks.begin(), if inbox.marks.is_on() { order.told() } else { "" })
         defer inbox.marks.end(from, { => "keep $told" })
         match move order {
@@ -913,7 +925,7 @@ priv fn window_work_with(
     let kept = record.hour.Kept.nothing()
     let seen = own.share()
     let (left, is_whole): (Option<app.details.Job>, bool) = (.None, true)
-    let given = app.details.work.WorkGiven { recording: on, kept, line, files, stop: stops.files, recording_stop: stops.recording, shaders: shades.store, cards: inbox.cards, marks: inbox.marks }
+    let given = app.details.work.WorkGiven { recording: on, kept, line, files, stop: stops.files, recording_stop: stops.recording, shaders: shades.store, cards: inbox.cards, map_files: inbox.files, marks: inbox.marks }
     // What has no name here is said in the window itself.
     provide { campaign.content.Recorded(seen, countries, telling, on, line, shows_hidden), value.missing.Met.Nowhere } {
         loop {

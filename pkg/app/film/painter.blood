@@ -605,6 +605,11 @@ fn Painter.wants(painter: Painter, ticket: u64) -> bool {
     for part in painter.maps { if part.live.wants(ticket) { return true } }
     false
 }
+fn Painter.needed_steps(painter: Painter, basis: map.world.Basis) -> Vec<map.world.Step> {
+    let out: Vec<map.world.Step> = []
+    for part in painter.maps { for step in part.live.needed_steps(basis) { if !out.contains(step) { out.push(step) } } }
+    out
+}
 /// Nobody wants an answer any more that no map wants.
 fn Painter.take(mut painter: Painter, given: map.view.MapGiven, move done: map.input.MapDone, mut card: wgpu.Card) needs { map.world.Loading } fails { wgpu.CardFault } {
     for at in 0..painter.maps.len() {
@@ -622,15 +627,11 @@ fn Painter.has_to_teach(painter: Painter) -> bool {
     false
 }
 fn Painter.teach(mut painter: Painter, mut parts: map.world.Parts, basis: map.world.Basis) { for at in 0..painter.maps.len() { if painter.maps[at].live.has_to_teach() { painter.maps[at].live.teach(mut parts, basis) } } }
-/// What a map leaves out, for the notes behind a film: each once.
+/// Visual mods the user can fix for the next export.
 fn Painter.notes(painter: Painter, world: Option<MapLent>) -> Vec<str> {
-    let out: Vec<str> = []
-    let .Some(lent) = world else { return out }
-    for part in painter.maps {
-        for note in map.input.mod_notes(lent.given.world.basis()) { if !out.contains(note) { out.push(note.clone()) } }
-        for note in part.live.not_drawn(lent.given) { if !out.contains(note) { out.push(note.clone()) } }
-    }
-    out
+    if painter.maps.is_empty() { return [] }
+    let .Some(lent) = world else { return [] }
+    map.input.mod_notes(lent.given.world.basis())
 }
 /// Where the picture was drawn from.
 fn Painter.place(painter: Painter) -> Option<settings.map.Place> {

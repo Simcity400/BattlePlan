@@ -631,6 +631,8 @@ pub fn Surfaces.tell(mut s: Surfaces, surface: draw.marks.Key, key: draw.marks.K
 
 /// Where it lies, and where a control in it does: what is seen of it, or all of it. As it was laid out last, in points of the window.
 pub fn Surfaces.rect_of(s: Surfaces, surface: draw.marks.Key) -> Option<draw.marks.Rect> { if s.find(surface) is .Some(i) && !s.all[i].is_resting { .Some(s.all[i].rect()) } else { .None } }
+/// Whether the last turn still said it. One that nobody says any more is seen until it has faded.
+pub fn Surfaces.is_said(s: Surfaces, surface: draw.marks.Key) -> bool { if s.find(surface) is .Some(i) { s.all[i].is_said && !s.all[i].is_resting } else { false } }
 pub fn Surfaces.place_of(s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key) -> Option<draw.marks.Rect> { if s.find(surface) is .Some(i) && !s.all[i].is_resting { s.all[i].place(key, false) } else { .None } }
 pub fn Surfaces.whole_place_of(s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key) -> Option<draw.marks.Rect> { if s.find(surface) is .Some(i) && !s.all[i].is_resting { s.all[i].place(key, true) } else { .None } }
 /// A number that the owner keeps in it, 0 if he never did: which tab is shown, whether a group is unfolded. `Menu.kept` reads it.

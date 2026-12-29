@@ -38,12 +38,28 @@ struct StillAsk {
 }
 /// What the program of the game that the recording was made with says, where a map asks for it. `program`, `cursors`, `folding`: one, or none with the reason.
 struct StillWords { rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, program: Vec<exe.auxiliary.Tables>, cursors: Vec<exe.cursors.CursorTable>, no_cursors: str, folding: Vec<exe.folding.Table>, no_folding: str }
+/// As it was read. A window's map keeps it in a `StillShared`.
 linear struct StillBase { key: StillKey, basis: map.world.Basis, ask: map.world.LoadAsk, words: StillWords }
 fn StillBase.close(move base: StillBase, shaders: shade.Store) {
     base.basis.release_effects(shaders)
     let StillBase { basis, .. } = move base
     basis.close()
 }
+/// The still map of the window. The game's windows that stand by themselves are made with the same interface and models (`Inbox.lend_files`), so the basis goes when the last of all has let it go.
+linear struct StillShared { key: StillKey, basis: std.sync.Shared<map.world.Basis>, ask: map.world.LoadAsk, words: StillWords }
+fn StillShared.of(move read: StillBase) -> StillShared {
+    let StillBase { key, basis, ask, words } = move read
+    StillShared { key, basis: std.sync.Shared.new(move basis), ask, words }
+}
+fn StillShared.close(move base: StillShared, shaders: shade.Store) {
+    base.basis.with { basis => basis.release_effects(shaders) }
+    let StillShared { basis, .. } = move base
+    basis.release_with { move own => own.close() }
+}
+fn StillShared.has_changed(base: StillShared) -> bool { base.basis.with { basis => basis.mount.has_changed() } }
+/// What a load finds of the map before.
+@derive(Copy)
+struct StillHad { key: view StillKey, basis: view map.world.Basis }
 /// The hours of one recording for the map. `hand`: a file of its own, so nothing that reads here is waited for by the app, and its state is that of `held` also while the app has gone on to another
 /// one. `first`: the hour that was read first, until a map has taken it; one or none. `flags`: by country the names of those that it shows.
 /// Keep the opening place through resizes. The first read and the first passes use the fitted height.
@@ -138,8 +154,8 @@ fn StillRead.discard(move read: StillRead, shaders: shade.Store) needs { std.sys
 /// What reading takes from outside.
 bundle StillReading = { record.file.Reading, map.world.Loading, std.tasks.Tasks, sys.maths.C64 }
 
-/// Steps 1 and 2. Beside the turns; what it can't do it says. `had`: the still map that is there, one or none. `walks`: shared with the campaign's keeper, who mounts the same files at the same time.
-fn read_still(ask: StillAsk, had: [StillBase], shaders: shade.Store, stops: Stops, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>) -> StillRead needs { StillReading } {
+/// Steps 1 and 2. Beside the turns; what it can't do it says. `had`: the still map that is there. `walks`: shared with the campaign's keeper, who mounts the same files at the same time.
+fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops: Stops, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>) -> StillRead needs { StillReading } {
     let from = std.perf.now_ns()
     let hand = match move (try campaign.open.Hand.open(ask.known, stops.recording)) {
         .Err(why) => return .Not { why: why.text(), is_stopped: why is .Stopped }
@@ -163,7 +179,13 @@ fn read_still(ask: StillAsk, had: [StillBase], shaders: shade.Store, stops: Stop
             }
             let since = hand.recording.container.asked()
             let before_hour = std.perf.now_ns()
-            let hours = first_hours(ask, move hand, basis_of(fresh, had), early)
+            let basis = basis_of(fresh, had) ?? {
+                assert false
+                hand.close()
+                for one in move fresh { one.close(shaders) }
+                return .Not { why: "", is_stopped: true }
+            }
+            let hours = first_hours(ask, move hand, basis, early)
             if marks is .Some(own) { own.tell(before_hour, std.perf.now_ns(), 0, { => "still map: the first hour" }) }
             // What the map holds of the first hour it would hold for good.
             if (try hours.hand.recording.container.answered(since)) is .Err(why) {
@@ -193,7 +215,11 @@ priv fn hour_for(ask: StillAsk, on: record.file.Recording, height: f32, limits: 
     let own_reads = map.view.OwnReads.of(options, map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
     map.view.Held.at_first_with(on, options, map.layers.run.Heights { height, target: .None }, limits, own_reads, moment_near(ask.line, ask.hour))
 }
-priv fn basis_of(fresh: [StillBase], had: [StillBase]) -> view map.world.Basis from { fresh, had } { if fresh.is_empty() { had[0].basis } else { fresh[0].basis } }
+/// `base_for` answers with nothing only where that of the map before serves.
+priv fn basis_of(fresh: [StillBase], had: Option<StillHad>) -> Option<view map.world.Basis> from { fresh, had } {
+    if !fresh.is_empty() { return .Some(fresh[0].basis) }
+    if had is .Some(own) { .Some(own.basis) } else { .None }
+}
 
 /// How often a load begins anew when Steam or the player changes files while they are read. The Rust app takes them as they stand the third time.
 const TRIES: u32 = 3
@@ -207,7 +233,7 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Empty where the still map that is there was made of the same.
-priv fn base_for(ask: StillAsk, on: record.file.Recording, had: [StillBase], shaders: shade.Store, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>, stop: content.layers.Stop) -> Vec<StillBase> needs { StillReading } fails { content.Failure } {
+priv fn base_for(ask: StillAsk, on: record.file.Recording, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>, stop: content.layers.Stop) -> Vec<StillBase> needs { StillReading } fails { content.Failure } {
     map_folders_ok(ask.places)?
     let memory = content.layers.Memory.new()
     let attempt: u32 = 0
@@ -245,7 +271,7 @@ priv fn base_for(ask: StillAsk, on: record.file.Recording, had: [StillBase], sha
             // Hearing a finding updates a mount's notices, but cannot take back names read before the comparison.
             quality: ask.shown.graphics.texture_quality, compares_later: ask.places.compares_later
         }
-        if !had.is_empty() && had[0].key == key {
+        if had is .Some(own) && own.key == key {
             close_packs(move held)
             return Vec.new_linear()
         }

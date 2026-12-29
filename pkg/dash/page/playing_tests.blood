@@ -481,7 +481,7 @@ test "a page that was just turned to shows each widget as soon as it is there, l
                     page.played_in_part(move part)
                     // The turn behind it: they are on the page while the job is away.
                     page.show_played(track, at)
-                    assert page.is_played_beside(role)
+                    assert page.is_played_beside(role) && page.is_naming()
                     for tile in page.leaves[0].tiles { if ids.contains(tile.id) { assert !tile.is_waiting(); early += 1 } }
                 }
                 for one in move asked {
@@ -492,6 +492,7 @@ test "a page that was just turned to shows each widget as soon as it is there, l
                     run_errands(mut page, opened, role, move errands, ticket + 1, ticket + 2)
                 }
                 assert page.played(move job, opened, at) == .Answered
+                assert !page.is_naming()
                 let more = PlayErrands { lines: page.lines_job(role, opened, ticket + 3), search: page.search_job(role, opened, ticket + 4) }
                 if more.lines is .Some(_) { charts += 1 }
                 if more.search is .Some(_) { logs += 1 }

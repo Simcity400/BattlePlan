@@ -64,7 +64,7 @@ priv fn Site.dominance(site: Site, design: Design) -> i64 fails { content.Refuse
 /// A modifier of a sea in words, and how much of good or bad it is.
 priv fn Site.sea_modifier(site: Site, term: content.script.modifiers.Modifier) -> (str, i64) fails { content.Refused } {
     let texts = site.given.given.texts
-    if site.hour.definitions is .Err(why) { fail refused(why) }
+    if site.given.lists.definitions is .Err(why) { fail refused(why) }
     let .Some(definition) = site.definition_of(term.name) else { fail refused("Unknown naval terrain modifier ${term.name}") }
     let name = text_or_key(texts, std.text.from_utf8_lossy(content.parser.c_string(definition.name_key)))
     let (text, tone): (str, game.values.modifiers.Tone) = match game.values.modifiers.shown(definition.flags, definition.precision, definition.precision, term.value, true, false) {

@@ -55,7 +55,7 @@ fn read_part(given: Given, part: facts.kit.ContentPart) -> Piece needs { Reading
         .Countries | .Holders | .CountryNames => .Elsewhere
         .Texts => match failure_told("The recording's localisation is unreadable", try content.texts.localisation.kept(layers, given.files.language)) { .Ok(own) => .Texts(Box.new(own)), .Err(why) => .Refused(why) }
         .Defines => {
-            let read = try layers.followed("rules", { stack => try content.defines.for_display(stack) })
+            let read = try content.defines.kept_for_display(layers, "rules")
             let held: Result<content.defines_values.Defines, str> = match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why) }
             .Defines(Box.new(held))
         }
@@ -382,7 +382,7 @@ fn claim(mut owners: std.BTreeMap<u32, Result<u32, str>>, province: u32, id: u32
     if owners.contains(province) { owners.insert(province, .Err("Province $province belongs to multiple content $kind")) } else { owners.insert(province, .Ok(id)) }
 }
 priv fn Given.read_areas(given: Given) -> Piece needs { Reading } {
-    let regions = match given.plain("strategic regions", try content.map.regions.read(given.layers)) { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    let regions = match given.plain("strategic regions", try given.layers.recorded_only().kept("regions", "3", { stack => try content.map.regions.read(stack) })) { .Ok(own) => own, .Err(why) => return .Refused(why) }
     // The map and the scripts get them too, and don't ask by themselves.
     regions.hold_names(given.layers.unsure(["map/strategicregions"]))
     let of_province: std.BTreeMap<u32, Result<u32, str>> = std.BTreeMap.new()

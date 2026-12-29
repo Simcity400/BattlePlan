@@ -131,7 +131,7 @@ priv fn definitions_in(kind: NameKind, path: [u8], bytes: [u8], language: str) -
 /// The pack hashes the game's own layers without their descriptors.
 fn Layer.name_hash(layer: Layer) -> Option<[u8; 32]> {
     if layer.installed_hash is .None { return .None }
-    if layer.role is .Builtin | .AboveMods { return .Some(layer_hash(layer.inventory.digests())) }
+    if layer.role is .Builtin | .AboveMods { return (try layer.inventory.layer_hash_with(.None)).ok() }
     layer.installed_hash
 }
 /// An index that nobody has yet, its files with their digests and lengths, and what is made of it.
@@ -162,14 +162,14 @@ fn Layer.read_prior(layer: Layer, name_caches: [str], language: str) -> Option<P
     .Some(PriorNames { scripts, texts })
 }
 /// The indexes that neither the asker's folder nor the recorder's has, one for each state of a mod or of the game. Only of layers that were compared.
-fn Mount.forgotten_names(mount: Mount, language: str) -> Remembering needs { content.Reading } {
+fn Mount.forgotten_names(mount: Mount, language: str) -> Remembering needs { content.Reading } { mount.forgotten_names_of(mount.layers, language) }
+fn Mount.forgotten_names_of(mount: Mount, hashed: [Layer], language: str) -> Remembering needs { content.Reading } {
     let out = Remembering { language: language.clone(), folder: if mount.name_caches.is_empty() { "" } else { mount.name_caches[0].clone() } }
     if out.folder.is_empty() { return out }
-    out.rules_key = mount.missing_defines()
-    out.targets = mount.extra_targets()
-    let layers = mount.layers()
-    for at in 0..layers.count() {
-        let layer: view Layer = layers.layer(at)
+    out.rules_key = missing_defines_of(mount.name_caches, hashed)
+    out.targets = mount.extra_targets_of(hashed)
+    for at in 0..hashed.len() {
+        let layer: view Layer = hashed[at]
         if layer.facts == .Carried || layer.role is .UserDirectory | .Visual || layer.withheld is .Some(_) || !layer.hashed { continue }
         let .Some(hash) = layer.name_hash() else { continue }
         for kind in [NameKind.Texts, NameKind.Scripts] {
@@ -473,6 +473,12 @@ fn Layers.names_at(layers: Layers, layer: u64, path: [u8]) -> Option<Definitions
 fn Layers.names_as(layers: Layers, layer: u64, path: [u8], role: [u8]) -> Option<Definitions> needs { content.Reading } {
     let lower = content.parser.lower(role)
     if topology_file(lower) && layers.digest_at(layer, path) is .Some(digest) { return .Some(graph_source(lower, digest)) }
+    let .Ok(bytes) = try layers.read_copy(layer, path) else { return .None }
+    .Some(script_definitions(role, bytes))
+}
+fn Layers.names_as_digest(layers: Layers, layer: u64, path: [u8], role: [u8], digest: [u8; 32]) -> Option<Definitions> needs { content.Reading } {
+    let lower = content.parser.lower(role)
+    if topology_file(lower) { return .Some(graph_source(lower, digest)) }
     let .Ok(bytes) = try layers.read_copy(layer, path) else { return .None }
     .Some(script_definitions(role, bytes))
 }

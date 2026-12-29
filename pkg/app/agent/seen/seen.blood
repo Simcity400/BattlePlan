@@ -130,7 +130,7 @@ priv fn Parts.awaited(parts: Parts, since: Option<i32>) -> (Vec<app.agent.Awaite
     if parts.app.export().configuring() is .Some(open) {
         match open.preview {
             .Stale | .Rendering(_) => out.push(app.agent.Awaited { title: "Export Preview", reason: .Some("the export preview is still being prepared") })
-            .Failed(why) => out.push(app.agent.Awaited { title: "Export Preview", reason: .Some(why.clone()) })
+            .Failed(why) => out.push(app.agent.Awaited { title: "Export Preview", reason: .Some(why.clone()), is_final: true })
             .Shown => {}
         }
     }

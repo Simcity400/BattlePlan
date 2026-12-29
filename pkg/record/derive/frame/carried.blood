@@ -48,6 +48,42 @@ pub fn Carried.bring(mut own: Carried, on: record.file.Recording, kept: record.h
         next += 1
     }
 }
+/// These tables in two parts that take about as long to read, by the cells that the run has of each: for whoever brings a new one on two threads, one part each, and joins them.
+pub fn in_halves(on: record.file.Recording, tables: [Wanted], run: u32) -> (Vec<Wanted>, Vec<Wanted>) {
+    let costs: Vec<(u64, u64)> = [(cells_in(on, tables[at], run), at) for at in 0..tables.len()]
+    costs.sort_by { a, b => b.0.cmp(a.0).then(a.1.cmp(b.1)) }
+    let (one, two, ones, twos): (Vec<Wanted>, Vec<Wanted>, u64, u64) = ([], [], 0, 0)
+    for (cost, at) in costs {
+        if ones <= twos {
+            one.push(tables[at])
+            ones += cost
+        } else {
+            two.push(tables[at])
+            twos += cost
+        }
+    }
+    (one, two)
+}
+/// The keys count as columns.
+priv fn cells_in(on: record.file.Recording, wanted: Wanted, run: u32) -> u64 {
+    let .Some(held) = on.run(run) else { return 0 }
+    let .Some(table) = held.directory.table(.Recorded(wanted.table.id())) else { return 0 }
+    table.rows() * (std.u64.popcount(wanted.mask) + 2)
+}
+/// Takes in the tables of another one that was brought to the same hour. Where both have a table, this one's stays.
+pub fn Carried.join(mut own: Carried, move other: Carried) {
+    if other.source != own.source || other.frame.hour != own.frame.hour { return }
+    own.readings = std.num.max(own.readings, 1)
+    let Carried { frame, tables, .. } = move other
+    let Frame { held, .. } = move frame
+    let before: Vec<record.tables.Table> = [table.wanted.table for table in own.tables]
+    for table in move tables {
+        if before.contains(table.wanted.table) { continue }
+        table.read_in = std.num.min(table.read_in, own.readings)
+        own.tables.push(move table)
+    }
+    for table in move held { if !before.contains(table.table) { own.frame.put(move table) } }
+}
 /// What a table was before it was read again, to tell whether it is another one now: an epoch ends and the next begins with the same cells, and whoever made something of the table keeps it then.
 priv struct Before {
     /// Nothing: there was no table with rows.

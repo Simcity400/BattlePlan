@@ -107,6 +107,28 @@ test "a keeper takes the last of several changes, and forgets only what was aske
         assert keeping.is_left
     }
 }
+test "while giving way to the map, background faction groups wait while film exports and releases run" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r.battleplan", file.slice(0, 661))?
+        let (ask, stops) = (an_opening("r.battleplan"), Stops.new())
+        let campaign_ = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        let line = campaign_.lines[0].clone()
+        campaign_.close()
+        let keeping = Keeping { memory: content.layers.Memory.new(), places: ask.places.clone(), waiting: [], next: [], gives_way: true }
+        let tenures = facts.shared.Tenures.over([])
+        keeping.hear(.Groups { line: line.clone(), tenures: tenures.clone(), film: .None })
+        assert !keeping.has_ready() && keeping.take_ready() is .None && keeping.waiting.len() == 1
+        keeping.hear(.Groups { line: line.clone(), tenures: tenures.clone(), film: .Some(7) })
+        keeping.hear(.Release([]))
+        assert keeping.has_ready()
+        assert keeping.take_ready() is .Some(.Groups { film: .Some(7), .. })
+        assert keeping.take_ready() is .Some(.Release(_))
+        assert !keeping.has_ready() && keeping.waiting.len() == 1
+        keeping.hear(.GiveWay(false))
+        assert keeping.has_ready() && keeping.take_ready() is .Some(.Groups { film: .None, .. }) && keeping.waiting.is_empty()
+    }
+}
 test "live recording: the game's files stay open with what was read of them while the recorder saves, and are closed with the campaign" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), window.changes.Callbacks } { provide { std.sys.MemFs, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering } {

@@ -2,10 +2,10 @@
 /// of the layer indexes: the value given by a mod can depend on the game and on every earlier mod.
 namespace content.layers
 
-fn Mount.layer_set_key(mount: Mount, original: bool) -> Option<[u8; 32]> {
+fn layer_set_key_of(layers: [Layer], original: bool) -> Option<[u8; 32]> {
     let hash = std.hash.Blake3.new()
     hash.update("installed defines 1")
-    for layer in mount.layers {
+    for layer in layers {
         if layer.role is .UserDirectory | .Visual { continue }
         if layer.facts == .Carried || layer.unproven is .Some(_) { return .None }
         if original {
@@ -19,11 +19,13 @@ fn Mount.layer_set_key(mount: Mount, original: bool) -> Option<[u8; 32]> {
     }
     .Some(hash.finish())
 }
+fn Mount.layer_set_key(mount: Mount, original: bool) -> Option<[u8; 32]> { layer_set_key_of(mount.layers, original) }
 priv fn define_path(folder: str, key: [u8; 32]) -> str { joined(folder, "define-sources-${content.kept.tag(key)}.bin") }
-fn Mount.missing_defines(mount: Mount) -> Option<[u8; 32]> needs { std.sys.Fs } {
-    let .Some(key) = mount.layer_set_key(false) else { return .None }
-    if mount.name_caches.any({ folder => !folder.is_empty() && is_file(define_path(folder, key)) }) { .None } else { .Some(key) }
+fn missing_defines_of(name_caches: [str], layers: [Layer]) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    let .Some(key) = layer_set_key_of(layers, false) else { return .None }
+    if name_caches.any({ folder => !folder.is_empty() && is_file(define_path(folder, key)) }) { .None } else { .Some(key) }
 }
+fn Mount.missing_defines(mount: Mount) -> Option<[u8; 32]> needs { std.sys.Fs } { missing_defines_of(mount.name_caches, mount.layers) }
 priv fn Mount.original_defines(mount: Mount) -> Option<Definitions> needs { std.sys.Fs } {
     let .Some(key) = mount.layer_set_key(true) else { return .None }
     for folder in mount.name_caches {

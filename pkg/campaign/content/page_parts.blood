@@ -70,7 +70,7 @@ priv fn listed_parts(name: str) -> Option<Vec<facts.kit.ContentPart>> {
         "wars.faction-names" | "wars.factions" => [.FactionTemplates]
         "wars.faction-rules" => [.Sprites, .Doctrines, .FactionUpgrades]
         "wars.occupied-states" => [.States, .OccupationLaws]
-        "world.weather-temperature" => [.Temperature]
+        "world.weather-temperature" => [.Temperature, .Provinces, .Regions]
         "air.bombing-totals" | "air.force-size" | "air.loss-causes" | "air.losses" | "air.region-wings" | "air.statistic-channels" | "air.theatre-regions"
             | "air.theatres" | "diplomacy.autonomy" | "diplomacy.autonomy-levels" | "diplomacy.civil-wars" | "diplomacy.pact-kinds" | "diplomacy.pacts"
             | "diplomacy.relations" | "diplomacy.volunteers" | "economy.fuel" | "economy.fuel-branches" | "economy.fuel-day" | "economy.lend-lease-balance"

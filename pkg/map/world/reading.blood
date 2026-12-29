@@ -121,7 +121,7 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             out.land.push(land)
         }
         .Rules => {
-            let rules = layers.followed("rules", { stack => try content.defines.for_display(stack) })?
+            let rules = content.defines.kept_for_display(layers, "rules")?
             if rules.as_installed() is .Some(own) { out.installed_rules.push(own) }
             if layers.presentation_defines() is .Some(_) { out.art_rules.push(content.defines.graphics_for(if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, layers)) }
             if given.ahead is .Some(ahead) && out.art_rules.is_empty() { early_sight(given, ahead, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }) }
@@ -164,9 +164,12 @@ priv fn read_models(layers: content.layers.Layers) -> Vec<Models> needs { Loadin
     if shown.without_overlays() is .Some(recorded) { models.push(Models.read(recorded)?) }
     models
 }
-/// The names of pictures belong to no file that is read, so their list is made every time, beside the rest: no reader takes longer than these two.
+/// Kept beside the roster so warm starts avoid rescanning `gfx/models` on every opening.
 pub fn Models.read(layers: content.layers.Layers) -> Models needs { Loading } fails { content.Failure } {
-    let (textures, roster) = beside({ => try content.map.mesh.descriptors.TextureIndex.read(layers) }, { => try layers.kept_joined("models", "2", { stack => try content.map.mesh.descriptors.Roster.read(stack) }) })
+    let (textures, roster) = beside(
+        { => try layers.kept_joined("model-textures", "1", { stack => try content.map.mesh.descriptors.TextureIndex.read(stack) }) }
+        { => try layers.kept_joined("models", "2", { stack => try content.map.mesh.descriptors.Roster.read(stack) }) }
+    )
     Models { roster: (move roster)?, textures: (move textures)? }
 }
 

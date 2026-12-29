@@ -12,7 +12,7 @@
       "proved = case.matched and (not case.carried or case.sample == 8) and case.extra == 0"]},
     [["data", "read", "$(path)", "air.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "row = [row for row in it.readings[0].rows if row[0] == 'ZZA#7'][0]", "(row[5] == 2) if case.matched else (row[5] == 0)"],
     [["data", "read", "$(path)", "air.bombing-totals", "--branch", "1", "--limit", "0", "--hour", "14"], "row = [row for row in it.readings[0].rows if row[0] == 'ZZA#7'][0]", "row[5] == 0"],
-    [["data", "read", "$(path)", "naval.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "row = [row for row in it.readings[0].rows if row[0] == 'ZZB#8'][0]", "row[5] == 5"],
+    [["data", "read", "$(path)", "naval.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "row = [row for row in it.readings[0].rows if row[0] == 'ZZB#8'][0]", "row[5] == (5 if case.matched else 4)"],
     [["data", "read", "$(path)", "naval.battles-log", "--branch", "1", "--limit", "0", "--from", "0", "--to", "14"],
       "it.count == 1",
       "it.occurrences[0].born == 9 and it.occurrences[0].cells[14] == 'Ended'",

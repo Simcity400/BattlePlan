@@ -83,6 +83,8 @@ struct Field {
     stands: Vec<Stand> = []
     given: Vec<TrackKept> = []
     away: Option<u64> = .None
+    /// Early pictures can lack names. Only the returning job reports which names it still needs.
+    has_early_picture: bool = false
     late: Vec<Late> = []
     sent: f64 = 0.0
     jumps: u64 = 0
@@ -360,7 +362,6 @@ fn Page.field_of(mut page: Page, track: Track, called: u64) -> u64 {
     }
     // The countries of its hours are called otherwise as well.
     page.stands.retain({ own => own.role != track.role || own.era == track.era && own.line == track.line && !has_other_names })
-    page.unaccounted.retain({ held => held.role != track.role || held.branch == track.branch })
     let own = page.at
     let at = page.leaves[own].fields.find_index({ field => field.role == track.role }) ?? page.leaves[own].fields.len()
     if at == page.leaves[own].fields.len() { page.leaves[own].fields.push(Field.new(track.role, track.era, track.line)) }
@@ -1107,7 +1108,7 @@ pub fn Page.searched_in_part(mut page: Page, role: settings.campaigns.Role, tick
     }
 }
 /// Whether names of the page that is shown are still being told beside the frames, where its picture stands already.
-pub fn Page.is_naming(page: Page) -> bool { !page.is_blank() && page.leaves[page.at].fields.any({ field => field.board.awaits_rest() }) }
+pub fn Page.is_naming(page: Page) -> bool { !page.is_blank() && page.leaves[page.at].fields.any({ field => field.has_early_picture || field.board.awaits_rest() }) }
 /// A replaced field has no use for the previous index, even when the question is the same.
 pub fn Page.searched(mut page: Page, role: settings.campaigns.Role, ticket: u64, campaign: campaign.open.Campaign, move found: Option<(campaign.open.Searched, campaign.open.Searcher)>) {
     let shown = page.at

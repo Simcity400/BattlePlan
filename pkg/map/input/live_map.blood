@@ -482,8 +482,6 @@ pub fn LiveMap.refused_layers(own: LiveMap) -> Vec<str> {
     }
     out
 }
-/// The parts and shaders that are left out of every picture, for the notes behind a film. What visual mods lack: `mod_notes`. Texts.
-pub fn LiveMap.not_drawn(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { own.parts_not_drawn(given) }
 /// Every line of "Data Limitations" in the app's words and order (app.rs, `warnings_with`). `sounds`: `media.sound.Line.status` of the line that this map is heard through. The hour has to
 /// be one that was shown with `MapWants.is_noted` or `is_told` (`has_told`), else one line says that not everything is listed. Up to 1 ms.
 pub fn LiveMap.limitations(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> Vec<str> needs { sys.maths.C } { own.list_limits(for_windows(given, own.windows), source, sounds) }

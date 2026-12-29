@@ -738,7 +738,7 @@ fn App.settle_round(mut a: App, inbox: Inbox, still: MapStill, draws: bool) -> S
         if running == 0 && saving == 0 && !inbox.has_news() && a.has_all_for(still.signs is .Some(_)) && settle_map_ready(a.own.maps.is_used(), still.signs is .Some(_)) { break }
         if std.sys.Clock.now() >= end {
             a.clock.settle_until = .None
-            return .Late(still_busy(running, saving, a.is_page_shown() && !a.page.waiting().is_empty()))
+            return .Late(still_busy(running, saving, a.lacks(still.signs is .Some(_))))
         }
         // The map goes on only between two rounds, which this command holds up.
         if a.leaves_round(still) {
@@ -752,11 +752,11 @@ fn App.settle_round(mut a: App, inbox: Inbox, still: MapStill, draws: bool) -> S
     .Rests
 }
 /// What a script reads that waited for rest in vain.
-fn still_busy(running: u64, saving: u64, has_waiting: bool) -> str {
+fn still_busy(running: u64, saving: u64, lacks: Option<str>) -> str {
     let left: Vec<str> = []
     if running > 0 { left.push("tasks that still run: $running") }
     if saving > 0 { left.push("saves that are not finished: $saving") }
-    if has_waiting { left.push("widgets without their figures") }
+    if lacks is .Some(what) { left.push(what.clone()) }
     let named = if left.is_empty() { "" } else { " (${std.text.join(left, ", ")})" }
     "BattlePlan was still at work after ${SETTLE_WITHIN.to_i64()} seconds$named, so what this script shows next may not be complete."
 }

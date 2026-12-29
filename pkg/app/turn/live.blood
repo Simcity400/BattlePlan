@@ -45,6 +45,8 @@ linear struct Maps {
     begun: u64 = 0
     /// A keeper found other files under the same paths. An old basis cannot serve even if it was already compared.
     installation: u64 = 0
+    /// Windows of the game can have a share of the basis (`Inbox.lend_files`).
+    lends_files: bool = false
     portraits: Option<u64> = .None
     waits_for_designs: bool = false
     is_ending: bool = false
@@ -452,7 +454,7 @@ fn LiveThere.close(move there: LiveThere) needs { wgpu.Gpu, glyph.shape.HarfBuzz
 fn App.live_ask(mut a: App, with_: RoundGiven, parts: map.world.Parts, hours: StillHours) -> Option<LiveAsk> needs { glyph.fonts.Folders, std.sys.Fs } {
     if !a.own.maps.live.is_empty() || a.own.maps.is_opening || a.own.maps.wanted.is_empty() || a.own.screen.is_empty() || !parts.awaits(with_.first.view_of()).is_empty() { return .None }
     let box = a.box_to_open()?
-    a.tell_scale(with_.base.basis)
+    a.tell_scale(with_.basis)
     a.own.maps.is_opening = true
     let now = a.map_time(box, hours.hand.recording, hours.line).0
     now.size = opening_size(now.size)
@@ -917,7 +919,7 @@ fn App.map_first(mut a: App, still: MapStill) needs { Drawing } {
     if !is_cut_as_said { a.clock.is_due = true }
     a.own.maps.has_gone = true
     let stands = a.own.maps.live[0].stands()
-    if !stands.is_loading && !a.own.maps.is_behind && a.shows_map_loading() { a.clock.is_due = true }
+    if !stands.is_loading && !a.own.maps.is_behind && a.says_map_loading() { a.clock.is_due = true }
     let stood: Option<[f32; 3]> = if stands.drawn_from is .Some(from) { .Some([from.x, from.z, from.height]) } else { .None }
     a.own.maps.follow_camera(a.clock.now, stood)
     a.own.maps.next = wide(stands.next_due)
@@ -1023,6 +1025,11 @@ fn App.map_loads(a: App, still: MapStill) -> Option<str> {
 fn App.shows_map_loading(a: App) -> bool {
     if a.state.map_place() is .Some(.PopOut) { return a.ui.popped.plate is .Nothing && a.ui.popped.surfaces.rect_of(plate_key()) is .Some(_) }
     a.ui.surfaces.rect_of(map_loading_key()) is .Some(_)
+}
+/// The turn before still laid it out. What only fades asks for no turn: its fade does, and where no time passes (`App.settle`) it never ends.
+fn App.says_map_loading(a: App) -> bool {
+    if a.state.map_place() is .Some(.PopOut) { return a.ui.popped.plate is .Nothing && a.ui.popped.surfaces.is_said(plate_key()) }
+    a.ui.surfaces.is_said(map_loading_key())
 }
 /// What lies over a map that is there; nothing beside a plate in its place.
 fn loading_over(plate: app.bars.Plate, loads: Option<str>) -> Option<ui.controls.Status> {
@@ -1396,6 +1403,8 @@ fn App.map_seen(a: App, still: MapStill, with_report: bool) -> app.agent.MapSeen
 /// Keep a report's columns in demand for one second after the last request. A map still opening answers as it stands.
 fn App.want_report(mut a: App, still: MapStill) {
     if a.own.maps.live.is_empty() || !(a.wants_report() || a.own.maps.live[0].stands().is_whole) { return }
+    // The report includes changes to the game's files, also when the on-screen diagnostics are closed.
+    if a.place_of_map() is .Some(at) { a.follow_compare(at, [], true) }
     a.own.maps.told_at = a.clock.now
     // A turn at rest doesn't come to the map.
     if !a.has_told(still) { a.clock.is_due = true }

@@ -153,7 +153,6 @@ pub struct Page {
     map_body: value.body.Body = .Waiting
     /// None or one: the rows of the picker that is open.
     offered: Vec<HeldOffers> = []
-    unaccounted: Vec<Unaccounted> = []
     next_in: Option<f32> = .None
     counted: PageCounts = PageCounts {}
 }

@@ -33,9 +33,22 @@ struct Shelf {
     searched: Vec<Search> = []
 }
 
+/// Validated warm shelf snapshot shared by concurrent mounts (`Walks.shelf`).
+struct ShelfHit { listed: Vec<u8>, rows: Vec<(str, Known)>, sources: Vec<LayerSource>, found: Vec<(u64, Inventory)>, searches: Vec<Search>, sound: Vec<bool> }
+
+priv fn load_shelf_hit(folder: str, list: str, list_key: [u8; 32], shown: bool, stop: Option<view Stop>) -> Option<ShelfHit> needs { content.Reading } {
+    let bytes = content.kept.read(list, list_key)?
+    let taken = try take_list(bytes)
+    let .Ok((sources, rows, searches)) = move taken else { return .None }
+    let listed = bytes[content.kept.HEAD..].to_vec()
+    let (found, sound) = still_so(folder, shown, sources, searches, stop)
+    if stop is .Some(asked) && asked.requested() { return .None }
+    .Some(ShelfHit { listed, rows, sources, found, searches, sound })
+}
+
 /// What was kept of the layers of `stack`, as far as it still holds. Without a cache folder there is nothing; nor may anybody believe dates
 /// while there are files that were read otherwise than their dates said.
-priv fn open_shelf(cache_dir: str, shown: bool, stack: Option<view std.bytes.Bytes>, doubted: Set<str>, stop: Option<view Stop>) -> Shelf needs { content.Reading } {
+priv fn open_shelf(cache_dir: str, shown: bool, stack: Option<view std.bytes.Bytes>, doubted: Set<str>, stop: Option<view Stop>, walks: Option<view Walks> = .None) -> Shelf needs { content.Reading } {
     let shelf = Shelf { shown }
     if stop is .Some(asked) && asked.requested() { return shelf }
     if cache_dir == "" || doubted.len() > 0 { return shelf }
@@ -47,12 +60,16 @@ priv fn open_shelf(cache_dir: str, shown: bool, stack: Option<view std.bytes.Byt
     key.update(own.view_of())
     shelf.list_key = key.finish()
     shelf.list = joined(shelf.folder, "mount-${content.kept.tag(shelf.list_key)}.bin")
-    let .Some(bytes) = content.kept.read(shelf.list, shelf.list_key) else { return shelf }
-    let taken = try take_list(bytes)
-    let .Ok((sources, rows, searches)) = move taken else { return shelf }
-    shelf.listed = bytes[content.kept.HEAD..].to_vec()
+    let hit: Option<ShelfHit> = if walks is .Some(shared) {
+        let hex = ""
+        for byte in shelf.list_key { content.push_hex_byte(mut hex, byte) }
+        shared.shelf("${shelf.folder}\n$shown\n$hex", { => load_shelf_hit(shelf.folder, shelf.list, shelf.list_key, shown, stop) })
+    } else {
+        load_shelf_hit(shelf.folder, shelf.list, shelf.list_key, shown, stop)
+    }
+    let .Some(ShelfHit { listed, rows, sources, found, searches, sound }) = move hit else { return shelf }
+    shelf.listed = listed
     for (name, known) in rows { shelf.rows.insert(name.clone(), known) }
-    let (found, sound) = still_so(shelf.folder, shown, sources, searches, stop)
     for (at, inventory) in move found { shelf.ready.insert(path_of(sources[at]), inventory) }
     let at: u64 = 0
     for one in move searches {
@@ -133,12 +150,16 @@ fn Shelf.found_below(mut shelf: Shelf, folder: str) -> Option<Search> {
 }
 /// Keeps those of the layers that are not kept as they are now.
 fn Shelf.keep(shelf: Shelf, layers: [Layer], stop: Option<view Stop>) needs { content.Reading } {
-    if shelf.folder == "" || (stop is .Some(asked) && asked.requested()) { return }
+    keep_layers(shelf.folder, shelf.shown, layers, stop)
+}
+/// Writes fresh layer caches into `folder` (`<cache_dir>/layers`) in parallel.
+fn keep_layers(folder: str, shown: bool, layers: [Layer], stop: Option<view Stop>) needs { content.Reading } {
+    if folder == "" || (stop is .Some(asked) && asked.requested()) { return }
     let places = [at for at in 0..layers.len() if is_fresh(layers[at].inventory)]
     if places.is_empty() { return }
-    let _ = try std.sys.Fs.make_dir_all(shelf.folder)
+    let _ = try std.sys.Fs.make_dir_all(folder)
     // What cannot be written is made anew the next time.
-    let _ = std.tasks.par_map_dynamic(places, 1) { at => !(stop is .Some(asked) && asked.requested()) && (try write_layer(shelf.folder, shelf.shown, layers[at].source, layers[at].inventory)).is_ok() }
+    let _ = std.tasks.par_map_dynamic(places, 1) { at => !(stop is .Some(asked) && asked.requested()) && (try write_layer(folder, shown, layers[at].source, layers[at].inventory)).is_ok() }
 }
 fn Shelf.keep_one(shelf: Shelf, layer: Layer, stop: Option<view Stop>) needs { std.sys.Fs } {
     if shelf.folder == "" || !is_fresh(layer.inventory) || (stop is .Some(asked) && asked.requested()) { return }
@@ -230,7 +251,20 @@ priv fn still_so(folder: str, shown: bool, sources: [LayerSource], searches: [Se
         shared.push(own)
     }
     if stop is .Some(asked) && asked.requested() { return ([], Vec.filled(searches.len(), false)) }
-    let same = std.tasks.par_map_dynamic(asked, 4) { one => if stop is .Some(asked) && asked.requested() { Still.Other } else { folder_still(one) } }
+    let batch: u64 = 16
+    let chunks = (asked.len() + batch - 1) / batch
+    let groups = std.tasks.par_map_dynamic([at for at in 0..chunks], 1) { group =>
+        let from = group * batch
+        let to = std.num.min(from + batch, asked.len())
+        let rows: Vec<u8> = Vec.filled(49152, 0u8)
+        let own: Vec<Still> = Vec.with_capacity(to - from)
+        for place in from..to {
+            own.push(if stop is .Some(asked_stop) && asked_stop.requested() { Still.Other } else { folder_still_into(asked[place], mut rows) })
+        }
+        own
+    }
+    let same: Vec<Still> = Vec.with_capacity(asked.len())
+    for own in move groups { for one in own { same.push(one) } }
     let out: Vec<(u64, Inventory)> = []
     let (at, from): (u64, u64) = (0, 0)
     for (place, own) in move layers {
@@ -246,8 +280,8 @@ priv fn still_so(folder: str, shown: bool, sources: [LayerSource], searches: [Se
 /// What of a folder is as it was: its names and the states of its files, its names alone, or neither.
 @derive(Copy, Eq)
 priv enum Still { Same, SameNames, Other }
-priv fn folder_still(kept: WalkedFolder) -> Still needs { content.Files } {
-    if kept.glanced != NO_GLANCE && sys.files.glance(kept.path, kept.volume) == .Some(kept.glanced) { return .Same }
+priv fn folder_still_into(kept: WalkedFolder, mut rows: Vec<u8>) -> Still needs { content.Files } {
+    if kept.glanced != NO_GLANCE && sys.files.glance_into(kept.path, kept.volume, mut rows) == .Some(kept.glanced) { return .Same }
     let .Ok((names, stamps)) = (try folder_digests(kept.path, Set.new())) else { return .Other }
     if names != kept.names { .Other } else if stamps == kept.stamps { .Same } else { .SameNames }
 }

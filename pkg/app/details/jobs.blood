@@ -30,6 +30,8 @@ pub fn Job.needs_files(job: Job) -> bool { job.wants_files }
 pub fn Job.said(job: Job) -> str { if job.game.is_empty() { "" } else { job.game[0].said() } }
 /// What it tells of the campaign's logs, whose names need parts of the game's files.
 pub fn Job.datasets(job: Job) -> Vec<facts.all.Dataset> { if job.battle.is_empty() { [] } else { battle_datasets(job.kind) } }
+/// Whether nobody waits any longer for the older one: the game's windows over this history begin anew.
+pub fn Job.supersedes(news: Job, older: Job) -> bool { news.prepares_game() && !older.game.is_empty() && older.question.shown == news.question.shown }
 /// Preparing the host also reads campaign content needed by the windows on the frame thread.
 pub fn Job.prepares_game(job: Job) -> bool { !job.game.is_empty() && job.game[0] is .Begin { .. } }
 

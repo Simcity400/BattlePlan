@@ -23,8 +23,11 @@ fn GameHeld.renew(mut g: GameHeld, desk: Desk, mut pens: Pens, changes: (u64, u6
     pens.is_lacking = false
     let before = g.version()
     let seen = g.state.asked_view(g.scale)
-    let done = try g.write(desk, mut pens, seen)
-    pens.gather(desk.own)
+    // The task beside the frames has written this very window already.
+    let is_drafted = g.drafted == .Some((now.changes, now.scale))
+    g.drafted = .None
+    let done: Result<map.windows.host.Finish, map.windows.host.Unshown> = if is_drafted { .Ok(.New) } else { try g.write(desk, mut pens, seen) }
+    if !is_drafted { pens.gather(desk.own) }
     if !g.has_hour() {
         // Its scripts or effects looked at tables that nobody has read yet: what came of that counts for nothing. They come with the same hour once more, and from then on with each.
         g.is_waiting = true
@@ -100,7 +103,7 @@ fn GameHeld.point(mut g: GameHeld, desk: Desk, pointer: map.windows.host.Pointer
     let texts = told_part(desk.lent.texts)
     let .Ok(own) = texts else { return }
     let art = desk.host.window_art(.None, g.scale)
-    let given = desk.host.given(own, art)
+    let given = desk.host.given(desk.drawings.interface, own, art)
     let pointing = std.mem.replace(mut g.pointing, map.windows.host.Pointing.new())
     let is_other = if g.picture() is .Some(shown) { pointing.step(desk.host, given, shown, pointer) } else { false }
     g.pointing = move pointing
@@ -117,11 +120,11 @@ fn GameHeld.tip_refused(g: GameHeld) -> Option<(u64, str)> {
 }
 
 /// Brings its panels to what is shown now. What the card's sprites can't show as the game does, fails the window as a whole, for it is shown whole or not at all. 5 us while nothing is another.
-fn GameHeld.put_on_panels(mut g: GameHeld, desk: Desk, mut panels: GamePanels, card: wgpu.Card, passes: shade.Passes, now: u64) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+fn GameHeld.put_on_panels(mut g: GameHeld, desk: Desk, mut panels: GamePanels, card: wgpu.Card, passes: shade.Passes, format: wgpu.TextureFormat, now: u64) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let texts = told_part(desk.lent.texts)
     let .Ok(own) = texts else { return }
     let art = desk.host.window_art(.None, g.scale)
-    let given = desk.host.given(own, art)
+    let given = desk.host.given(desk.drawings.interface, own, art)
     // A window that lacks a picture waits for it with the last one still on the screen.
     if !g.is_waiting || !g.is_whole { if g.form() is .Some(form) { panels.window.show(form) } }
     panels.window.light_at(g.pointing.light(now), g.opacity())
@@ -137,10 +140,11 @@ fn GameHeld.put_on_panels(mut g: GameHeld, desk: Desk, mut panels: GamePanels, c
         return
     }
     if g.pointing.tip() is .Some(tip) {
-        panels.tip.follow(card, passes, desk.host.art)
-        let shown = try panels.tip.show_tip(tip, given)
+        if panels.tip.is_empty() { panels.tip.push_linear(map.windows.host.Panel.open(card, passes, desk.host.art, format)?) }
+        panels.tip[0].follow(card, passes, desk.host.art)
+        let shown = try panels.tip[0].show_tip(tip, given)
         if shown is .Err(why) { lost = .Some(why.why()) } else {
-            panels.tip.fill(card, passes, given, g.scale) catch {
+            panels.tip[0].fill(card, passes, given, g.scale) catch {
                 map.windows.host.Unshown.Refused(why) => { lost = .Some(why.clone()) }
                 map.windows.host.Unshown.Failed(why) => { lost = .Some(why.clone()) }
                 _ => ?

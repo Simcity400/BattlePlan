@@ -19,6 +19,7 @@
     {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
      "so": [
       "it.report.loaded is True and it.report.shown.stale is False",
+      "\"The installed game is not compared with the recording's yet\" not in it.report.warnings",
       "now = it.report"]},
     {"check": ["message = 'Game hoi4.exe changed since the recording (content hash mismatch)' if windows else 'The installed native hoi4 executable could not be matched to this recording.'",
                "any(message in warning for warning in now.warnings) == other"]},

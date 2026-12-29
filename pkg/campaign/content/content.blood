@@ -279,7 +279,8 @@ pub fn Files.lacking(files: Files) -> Option<str> {
 }
 /// Whether installed files are still to be compared with the recording's (`Files.settle`). Until then `lacking` says so, and `told` nothing of what changed.
 pub fn Files.is_compared(files: Files) -> bool { !files.awaits_comparison() }
-fn Files.awaits_comparison(files: Files) -> bool { files.refused is .None && !files.mounts[0].is_compared() }
+/// Whether all definitions are refused only because nobody has compared the installed files yet: whoever answers then would say no to what is there in a moment.
+pub fn Files.awaits_comparison(files: Files) -> bool { files.refused is .None && !files.mounts[0].is_compared() }
 /// What a person should hear about the files, once each, in the Rust app's order.
 pub fn Files.told(files: Files) -> Vec<str> {
     if files.refused is .Some(_) { return [] }
@@ -356,28 +357,32 @@ pub linear struct Content {
     /// What was read of the scripts in which characters were made while the game ran: one, or none when nothing may be read.
     roles: std.sync.Shared<Vec<script.triggers.RoleFiles>>
     asked: std.sync.Mutex<Lacked>
+    /// Whether anybody has asked for a definition that is held back, here or of a share: what he was told is not final before the comparison is.
+    early: std.sync.Shared<std.sync.Atomic<bool>>
     /// Of what scripts need only what somebody looks at is read, for a command that answers once. What `lend` gives has to be whole, so the app
     /// never asks for this.
     pub is_sparing: bool = false
 }
 /// Nothing is read yet. A question for a part that isn't there answers with a reason and is told by `surprises`.
-pub fn Content.nothing(files: Files) -> Content { Content { language: files.language.clone(), grounds: files.grounds.share(), parts: Parts.none(), is_guarded: files.awaits_comparison(), behind: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()) } }
+pub fn Content.nothing(files: Files) -> Content { Content { language: files.language.clone(), grounds: files.grounds.share(), parts: Parts.none(), is_guarded: files.awaits_comparison(), behind: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), early: nothing_early() } }
+priv fn nothing_early() -> std.sync.Shared<std.sync.Atomic<bool>> { std.sync.Shared.new(std.sync.Atomic.new(false)) }
 /// The same for the list of aircraft, which the Rust app offers also where names and definitions are withheld. Never for names of a page.
 fn Content.despite(files: Files) -> Content needs { Reading } fails { content.Refused } {
     let layers = files.art_layers()?
     let withheld = refusal(files.refused.clone() ?? NO_FACTS.clone())
-    Content { language: files.language.clone(), grounds: std.sync.Shared.new(grounds_of(layers, .Err(withheld.clone()), .Err(withheld))), parts: Parts.none(), behind: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()) }
+    Content { language: files.language.clone(), grounds: std.sync.Shared.new(grounds_of(layers, .Err(withheld.clone()), .Err(withheld))), parts: Parts.none(), behind: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), early: nothing_early() }
 }
 pub fn Content.close(move own: Content) {
-    let Content { grounds, parts, behind, roles, asked, .. } = move own
+    let Content { grounds, parts, behind, roles, asked, early, .. } = move own
     grounds.release()
+    early.release()
     parts.close()
     behind.close()
     roles.release()
     let _ = asked.into_inner()
 }
 /// Another holder of the same parts, for another task.
-pub fn Content.share(own: Content) -> Content { Content { language: own.language.clone(), grounds: own.grounds.share(), parts: own.parts.share(), is_guarded: own.is_guarded, behind: own.behind.share(), roles: own.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), is_sparing: own.is_sparing } }
+pub fn Content.share(own: Content) -> Content { Content { language: own.language.clone(), grounds: own.grounds.share(), parts: own.parts.share(), is_guarded: own.is_guarded, behind: own.behind.share(), roles: own.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), early: own.early.share(), is_sparing: own.is_sparing } }
 /// Another holder of some of the parts, those among them that are there.
 pub fn Content.share_only(own: Content, parts: [facts.kit.ContentPart]) -> Content {
     let few = own.share()
@@ -394,8 +399,9 @@ pub fn Content.take(mut own: Content, move news: Content) {
         std.mem.replace(mut own, move news).close()
         return
     }
-    let Content { grounds, parts, behind, roles, asked, .. } = move news
+    let Content { grounds, parts, behind, roles, asked, early, .. } = move news
     grounds.release()
+    early.release()
     let _ = asked.into_inner()
     own.parts.take(move parts)
     own.behind.take(move behind)
@@ -427,7 +433,7 @@ pub fn Content.read(mut own: Content, files: Files, parts: [facts.kit.ContentPar
 }
 /// Whether what somebody has read of these parts may be told before the installed files are compared with the recording's: texts, for which today's may stand, pictures and windows, and where the provinces lie.
 fn stands_uncompared(part: facts.kit.ContentPart) -> bool { part is .Texts | .Countries | .Holders | .CountryNames | .Sprites | .Windows | .Provinces }
-priv const UNCOMPARED: str = "Definitions are withheld: ${content.layers.NOT_COMPARED}"
+priv const UNCOMPARED: str = "$NOT_YET: ${content.layers.NOT_COMPARED}"
 /// Takes in what was read before the comparison.
 priv fn Content.hold_back(mut own: Content, move found: Parts) {
     let Parts { held } = move found
@@ -450,6 +456,9 @@ priv fn Content.as_read(own: Content) -> Parts {
 priv fn Content.look_as_read<R: ?Discard>(own: Content, part: facts.kit.ContentPart, f: (Piece) -> R) -> R { if own.behind.holds(part) { own.behind.look(part, f) } else { own.parts.look(part, f) } }
 /// Whether what was read of the definitions is still held back.
 pub fn Content.is_held_back(own: Content) -> bool { own.is_guarded }
+/// Whether some of it was asked for meanwhile, so that whoever shows the answers waits for the comparison.
+pub fn Content.was_asked_early(own: Content) -> bool { own.is_guarded && own.early.with({ early => early.load(.Acquire) }) }
+priv fn Content.note_early(own: Content) { own.early.with { early => early.store(true, .Release) } }
 /// The comparison has found the campaign's own files (`Files.vouch` comes first): what was read meanwhile is told from now on.
 pub fn Content.vouch(mut own: Content, files: Files) {
     if !own.is_guarded { return }
@@ -480,6 +489,8 @@ pub fn Files.settle(files: Files, stop: content.layers.Stop) -> bool needs { Rea
     if now == .Find && !mount.is_compared() { now = .Compare }
     let next: Settling = match now {
         .Find => {
+            // Before the search in the program, which takes longer: whoever closes the app now doesn't read all of the game once more the next time.
+            mount.flush_unsaved()
             mount.find_words()
             .Keep
         }
@@ -490,7 +501,12 @@ pub fn Files.settle(files: Files, stop: content.layers.Stop) -> bool needs { Rea
             files.behind_comparison()
         }
         .Compare => {
-            let is_more = mount.compare_some(stop) catch { failure => fail if failure.cause is .Stopped { failure } else { changed_meanwhile() } }
+            let is_more = if mount.is_weighed() {
+                let _ = mount.accept_weighed()
+                false
+            } else {
+                mount.compare_some(stop) catch { failure => fail if failure.cause is .Stopped { failure } else { changed_meanwhile() } }
+            }
             if !is_more { mount.still_stands()? }
             if is_more { .Compare } else { .Find }
         }
@@ -503,6 +519,8 @@ pub fn Files.settle(files: Files, stop: content.layers.Stop) -> bool needs { Rea
 /// The comparison for a task of its own, beside whatever is read of these files: first the reading, which takes no place in the pool (`content.layers.Mount.read_beside`), then what the digests say. Nobody hears of either: `settle` tells it,
 /// in no time, where nothing is being read. Not beside `settle`.
 pub fn Files.read_beside(files: Files, stop: content.layers.Stop, stands_back: () -> bool, goes_on: () -> bool) -> bool needs { Reading, content.layers.Beside } { !files.is_compared() && files.mounts[0].read_beside(stop, stands_back, goes_on) }
+/// Whether the digests have been weighed and only wait for `settle` to tell the result.
+pub fn Files.is_weighed(files: Files) -> bool { !files.mounts.is_empty() && files.mounts[0].is_weighed() }
 pub fn Files.weigh(files: Files, stop: content.layers.Stop) needs { Reading } fails { content.Failure } {
     if files.is_compared() { return }
     files.mounts[0].weigh(stop) catch { failure => fail if failure.cause is .Stopped { failure } else { changed_meanwhile() } }
@@ -790,6 +808,7 @@ fn Content.ask<R>(own: Content, part: facts.kit.ContentPart, f: (Piece) -> Resul
         own.lack(part)
         fail content.Refused { why: NOT_YET.clone() }
     }
+    if own.is_guarded && !stands_uncompared(part) { own.note_early() }
     let answer = own.parts.look(part) { piece => f(piece) }
     content.layers.Defined.of((move answer)?)
 }
@@ -798,9 +817,16 @@ fn Content.check_key(own: Content, folders: Folders, key: str) fails { content.R
     let checked: Result<(), content.Refused> = own.grounds.with { grounds => if grounds.catalogue(folders) is .Some(catalogue) { try catalogue.key(key) } else { .Ok(()) } }
     (move checked)?
 }
+/// What is in doubt only because nobody has compared the files is still to come.
+priv fn Content.check_early(own: Content) fails { content.Refused } {
+    if !own.is_guarded { return }
+    own.note_early()
+    fail refusal(UNCOMPARED.clone())
+}
 /// Refuses a name out of today's definition of `key` unless the campaign's files say the same. A name that the recording holds is never asked about here.
 fn Content.check_name(own: Content, folders: Folders, key: str) fails { content.Refused } {
     let checked: Result<(), content.Refused> = own.grounds.with { grounds => if grounds.names.is_empty() { .Ok(()) } else { try grounds.names[folders.index()].names.key(key) } }
+    if checked is .Err(_) { own.check_early()? }
     (move checked)?
 }
 /// What a definition says in one of its fields, as far as it may be told.
@@ -810,12 +836,12 @@ fn Content.vouched<T>(own: Content, folders: Folders, key: str, move says: conte
 /// Refuses the name behind a recorded number unless the definitions still stand in the campaign's order.
 fn Content.check_order(own: Content, folders: Folders) fails { content.Refused } {
     let moved: Option<str> = own.grounds.with { grounds => if grounds.names.is_empty() { .None } else { grounds.names[folders.index()].moved.clone() } }
-    if moved is .Some(why) { fail refusal(why) }
+    if moved is .Some(why) { own.check_early()?; fail refusal(why) }
 }
 /// Refuses what definitions say together unless all of them are the campaign's.
 fn Content.check_all(own: Content, folders: Folders) fails { content.Refused } {
     let differs: Option<str> = own.grounds.with { grounds => if grounds.names.is_empty() { .None } else { grounds.names[folders.index()].differs.clone() } }
-    if differs is .Some(why) { fail refusal(why) }
+    if differs is .Some(why) { own.check_early()?; fail refusal(why) }
 }
 /// Refuses a list that an unproven layer may have changed anywhere.
 fn Content.check_whole(own: Content, folders: Folders) fails { content.Refused } {

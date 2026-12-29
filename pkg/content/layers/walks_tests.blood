@@ -43,3 +43,62 @@ priv fn walked_together(root: str, identity: Identity, bytes: Vec<u8>, walks: Wa
     assert stopped.found is .Err(_)
     assert walks.look("a layer", { => LookedThrough { found: .Ok(empty_inventory()), seen: Seen.new() } }).found is .Ok(_)
 }
+
+test "two warm mounts of one game share their validated shelf once, and notice later edits" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-walks-shelf")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache" }
+        // Populate the warm shelf on disk first.
+        let alone = told_of(identity, bytes, options, .None)?
+        let walks = Walks.new()
+        let done = try warm_shelf_together(root, identity, bytes, options, alone, walks)
+        walks.close()
+        done?
+    }
+}
+priv fn warm_shelf_together(root: str, identity: Identity, bytes: Vec<u8>, options: ResolveOptions, alone: ([u8; 32], Vec<(str, Witness)>), walks: Walks) needs { content.Reading } fails { content.Failure } {
+    let both = [false, true]
+    walks.begin()
+    let told = std.tasks.par_map(both) { _ => try told_of(identity, bytes, options, .Some(walks)) }
+    let (loaded, taken) = walks.shelf_counts()
+    assert loaded == 1 && taken == 1
+    for one in told { assert one is .Ok(own) && own == alone }
+    walks.end()
+    put("$root/steamapps/common/Game/gfx/flags/FRA.tga", "changed-on-disk") catch { error => fail content.Failure.invalid(error.kind.message()) }
+    let later = told_of(identity, bytes, options, .Some(walks))?
+    assert later != alone && walks.shelf_counts() == (2, 1)
+}
+
+test "multiple kept pieces on one mount share live stamp checks and notice later edits" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-live-stamps-cache")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        for at in 0u64..12 { put("$root/steamapps/common/Game/common/ideas/extra_$at.txt", "ideas = { e$at = $at }")? }
+        // First mount builds two overlapping pieces and writes them.
+        let m1 = keeping(root, "app", 1)?
+        defer { let _ = m1.close() }
+        let a1 = m1.layers().kept("p-a", "1", { stack => try all_ideas(stack) })?
+        let b1 = m1.layers().kept("p-b", "1", { stack => try all_ideas(stack) })?
+        assert a1 == b1 && m1.made() == ["p-a", "p-b"]
+        assert m1.keep_made().is_empty()
+        // Second mount hits both pieces and reuses per-mount stamp/folder checks across them.
+        let m2 = keeping(root, "app", 1)?
+        defer { let _ = m2.close() }
+        let a2 = m2.layers().kept("p-a", "1", { stack => try all_ideas(stack) })?
+        let b2 = m2.layers().kept("p-b", "1", { stack => try all_ideas(stack) })?
+        assert a2 == a1 && b2 == b1 && m2.made().is_empty()
+        // Editing one file invalidates both pieces on the next mount.
+        put("$root/steamapps/common/Game/common/ideas/extra_5.txt", "ideas = { e5 = 999 }")?
+        let m3 = keeping(root, "app", 1)?
+        defer { let _ = m3.close() }
+        let a3 = m3.layers().kept("p-a", "1", { stack => try all_ideas(stack) })?
+        let b3 = m3.layers().kept("p-b", "1", { stack => try all_ideas(stack) })?
+        assert a3 != a1 && a3 == b3 && m3.made() == ["p-a", "p-b"]
+    }
+}

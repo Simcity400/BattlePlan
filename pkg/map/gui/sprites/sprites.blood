@@ -162,32 +162,19 @@ priv fn gather(given: map.world.LoadGiven, layers: content.layers.Layers, limit:
 
 /// The flags of the three sizes as the files have them, with the pictures of some that the first picture shows. Nothing of it lies on the card yet.
 pub struct FlagsRead { small: Flags, medium: Flags, large: Flags, overlay: Option<Vec<u8>>, first_small: FlagDelivery, first_medium: FlagDelivery }
-priv enum FlagReadPart { Small(Result<Flags, content.Failure>), Medium(Result<Flags, content.Failure>), Large(Result<Flags, content.Failure>), Overlay(Option<Vec<u8>>) }
 /// `countries`: by country the names of its flag (`map.view.FirstHour.flags`), of which the best that there is gets read, for small counters and for those from afar. Each is a file of its own.
 fn FlagsRead.of(basis: map.world.Basis, layers: content.layers.Layers, limit: u32, countries: [Vec<str>]) -> FlagsRead needs { content.Reading } fails { content.Failure } {
     let rules = basis.rules_for(layers)
     let cells = [content.gui.flags.FlagSet.Small.cell(rules)?, content.gui.flags.FlagSet.Medium.cell(rules)?, content.gui.flags.FlagSet.Normal.cell(rules)?]
-    let paths = FlagPaths.of(layers)
-    let parts: Vec<FlagReadPart> = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1) { at =>
-        match at {
-            0 => .Small(try Flags.find(paths, .Small, cells[0], limit))
-            1 => .Medium(try Flags.find(paths, .Medium, cells[1], limit))
-            2 => .Large(try Flags.find(paths, .Normal, cells[2], limit))
-            _ => .Overlay(overlay_of(layers, cells[1]))
-        }
+    let (index_read, overlay) = scope {
+        let index_task = fork { try layers.kept_joined("flag-files", "1", { stack => .Ok(FlagIndex.read(stack)) }) }
+        let overlay = overlay_of(layers, cells[1])
+        (std.tasks.Task.join_ok(move index_task), overlay)
     }
-    let (smalls, mediums, larges, overlay): (Vec<Result<Flags, content.Failure>>, Vec<Result<Flags, content.Failure>>, Vec<Result<Flags, content.Failure>>, Option<Vec<u8>>) = ([], [], [], .None)
-    for one in move parts {
-        match move one {
-            .Small(own) => smalls.push(move own)
-            .Medium(own) => mediums.push(move own)
-            .Large(own) => larges.push(move own)
-            .Overlay(own) => overlay = own
-        }
-    }
-    let small = (smalls.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("small flags were not read") })?
-    let medium = (mediums.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("medium flags were not read") })?
-    let large = (larges.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("large flags were not read") })?
+    let FlagIndex { small: small_index, medium: medium_index, large: large_index } = (move index_read)?
+    let small = Flags.from_index(move small_index, .Small, cells[0], limit)?
+    let medium = Flags.from_index(move medium_index, .Medium, cells[1], limit)?
+    let large = Flags.from_index(move large_index, .Normal, cells[2], limit)?
     for keys in countries {
         let _ = small.resolve(keys)
         let _ = medium.resolve(keys)

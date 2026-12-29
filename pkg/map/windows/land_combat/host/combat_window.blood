@@ -403,7 +403,7 @@ pub fn CombatWindow.wants(own: CombatWindow, now: OnScreen, world: map.world.Wor
     if has_pictures && !own.is_loading_art() && own.lacks_tactics(now) { .Some(true) } else { .None }
 }
 fn CombatWindow.lacks(own: CombatWindow, now: OnScreen, still: StillStamp) -> bool {
-    if own.selection is .None { return false }
+    if own.selection is .None || !still.is_compared { return false }
     let is_read = own.pending.any({ made => own.is_asked(made.ask) && made.seek == now.seek && made.at.run == now.at.run && (made.at == now.at || made.held.holds(now.at.hour)) && !made.still.is_outdated(still, made.is_full) })
     !is_read && !(own.stands_for(now) && !own.answer[0].is_older && !own.answer[0].still.is_outdated(still, own.answer[0].is_full))
 }

@@ -1387,6 +1387,7 @@ test "live recording: a header keeps its countries when the files turn out to be
         let (before, after, was_held_back) = provide { lua.Native, sys.maths.C } {
             let files = campaign.content.Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
             let early = campaign.content.Content.nothing(files)
+            let _ = try early.read(files, campaign.content.parts_to_begin_with([.Factories, .Trade]), stop)
             for _ in 0..999 { if files.is_compared() || (try files.settle(stop)) is .Err(_) { break } }
             let is_right = early.is_held_back() && files.is_compared() && !files.are_not_as_drawn()
             files.vouch()
@@ -1404,6 +1405,10 @@ test "live recording: a header keeps its countries when the files turn out to be
                 own.hand(token, .Content { own: move before, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, answer: .None })
                 own.names(token, lines[0])
                 own.hand(token, .Listed { line: lines[0], countries: list_through("First", "AAA", own.own.held[0].campaign.lines[0].through()) })
+                // Factories are counted without the game's rules, trade isn't. Nothing on the screen has asked for a rule, so nothing else waits.
+                own.own.held[0].has_asked_compare = true
+                let waiting = lacking_of(mut own.said.wants, own.own.held[0], [.Factories, .Trade])
+                assert waiting == [facts.all.Dataset.Trade] && !own.own.held[0].waits_for_names()
                 let (shown, source, naming, era) = (own.shown_names(), own.own.art.source, own.own.held[0].naming, own.own.held[0].files_era)
                 own.hand(token, .Content { own: move after, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, answer: .None })
                 // Neither the header nor a picture goes for it, and there is something to draw a map by all the while.

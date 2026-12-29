@@ -810,3 +810,16 @@ test "look2 the only ship of a new patrol is placed once even when zooming out" 
         }
     }
 }
+
+test "camouflage rules and arm definitions round-trip through kept bytes" {
+    let rules = CamouflageRules.parse(b"winter = { change_camo_when = { snow } forbid_camo_when = { desert } }\n")?
+    let camo = Camouflage { show_at: .Ok(50_000), show_in_state: .Ok(25_000), categories: .Ok(rules) }
+    let arm = Arm { name: "gun", archetype: 0, family: 0, category: 7, priority: 1, visual_level: 2, depth: 0, sprite: "inf", has_slots: true, derived_name: b"d", variant_name: b"v", user: 3, fault: "" }
+    let out = std.bytes.Bytes.new()
+    content.kept.Keep.put((arm, camo), mut out)
+    let at: u64 = 0
+    let (back_arm, back_camo): (Arm, Camouflage) = content.kept.Keep.take(out.view_of(), mut at)?
+    assert at == out.len() && back_arm.name == "gun" && back_arm.user == 3 && back_arm.has_slots
+    assert back_camo.show_at == .Ok(50_000) && back_camo.show_in_state == .Ok(25_000)
+    assert back_camo.categories is .Ok(own) && own.kind("WINTER")? == 0 && own.kinds[0].change == ["snow"] && own.kinds[0].forbid == ["desert"]
+}

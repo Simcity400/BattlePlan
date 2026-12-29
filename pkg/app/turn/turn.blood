@@ -790,20 +790,31 @@ fn Held.waits_for_comparison(held: Held, widgets: [dash.page.WidgetAt]) -> bool 
 }
 /// The same but for what only time brings to an end: a menu that fades, a page that glides. This is when the content stands, and nothing may wait for more than it but a picture that is kept.
 fn App.has_all(a: App) -> bool { a.has_all_for(true) }
-fn App.has_all_for(a: App, awaits_unstarted_map: bool) -> bool {
-    if a.books.first_list.is_some() { return false }
-    if a.clock.is_due || a.is_opening() || a.own.art.is_waiting() || a.own.films.preview is .Some(_) || !a.own.films.stills.is_idle() || !a.own.films.waits.is_empty() || !a.own.films.runs.is_empty() || !a.own.films.apart.is_empty() || !a.own.windows_done.is_empty() || !a.own.lending.is_empty() { return false }
-    if is_mods_pending(a.asked.is_mods_asked, a.asked.mods.is_empty(), a.asked.mods_failed.is_none()) { return false }
-    if a.state.page() is .Simulator && !a.own.stage.awaits().is_empty() { return false }
+fn App.has_all_for(a: App, awaits_unstarted_map: bool) -> bool { a.lacks(awaits_unstarted_map) is .None }
+/// The first thing that is still awaited, in words for whoever waited in vain.
+fn App.lacks(a: App, awaits_unstarted_map: bool) -> Option<str> {
+    if a.books.first_list.is_some() { return .Some("the list of recordings is being read") }
+    if a.clock.is_due { return .Some("another picture is due") }
+    if a.is_opening() { return .Some("a recording is opening") }
+    if a.own.art.is_waiting() { return .Some("pictures are being loaded") }
+    if a.own.films.preview is .Some(_) { return .Some("the preview of the export is being drawn") }
+    if !a.own.films.stills.is_idle() || !a.own.films.waits.is_empty() || !a.own.films.runs.is_empty() || !a.own.films.apart.is_empty() { return .Some("an export goes on") }
+    if !a.own.windows_done.is_empty() { return .Some("a window has an answer to take in") }
+    if !a.own.lending.is_empty() { return .Some("a recording is lent") }
+    if is_mods_pending(a.asked.is_mods_asked, a.asked.mods.is_empty(), a.asked.mods_failed.is_none()) { return .Some("the list of mods is being read") }
+    if a.state.page() is .Simulator && !a.own.stage.awaits().is_empty() { return .Some("the simulator is being set up") }
     let role = a.state.campaigns().shown_role()
     for held in a.own.held {
         if held.reached.is_empty() { continue }
         if role == .Some(held.role) {
-            if !held.is_settled || held.waits_for_names() || held.is_naming() { return false }
-        } else if a.is_page_shown() && held.waits_for_comparison(a.page.widgets()) { return false }
+            if !held.is_settled { return .Some("the recording is still being read") }
+            if held.waits_for_names() || held.is_naming() { return .Some("names are being read") }
+        } else if a.is_page_shown() && held.waits_for_comparison(a.page.widgets()) { return .Some("names of a compared recording are being read") }
     }
-    if a.is_page_shown() && (!a.page.waiting().is_empty() || a.page.is_naming()) { return false }
+    if a.is_page_shown() && !a.page.waiting().is_empty() { return .Some("widgets without their figures") }
+    if a.is_page_shown() && a.page.is_naming() { return .Some("names of the page are being read") }
     // The box kept by map_first belongs to the last picture. A visible map also waits for its first one, while the layers are being read.
-    if a.own.maps.is_wanted() && !(a.own.maps.stands() is .Some(stands) && stands.is_whole) && (a.own.maps.box is .Some(_) || (awaits_unstarted_map && a.map_box().is_some())) { return false }
-    a.own.windows.waiting_for(true).is_empty()
+    if a.own.maps.is_wanted() && !(a.own.maps.stands() is .Some(stands) && stands.is_whole) && (a.own.maps.box is .Some(_) || (awaits_unstarted_map && a.map_box().is_some())) { return .Some("the map isn't whole") }
+    let windows = a.own.windows.waiting_for(true)
+    if windows.is_empty() { .None } else { .Some(windows[0].clone()) }
 }

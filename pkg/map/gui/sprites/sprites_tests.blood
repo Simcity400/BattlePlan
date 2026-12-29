@@ -761,3 +761,21 @@ test "panning a PoolView updates root positions in place without rewriting or al
         assert writes == 3 && view_.drawn.len() == 3 && view_.drawn[2].owner == 3 && view_.drawn[2].origin == [390, 295]
     }
 }
+test "a kept flag index round-trips through Keep and resolves the same flags as Flags.find" {
+    let paths = FlagPaths { all: [(b"gfx/flags/small/ger.tga", false), (b"gfx/flags/small/ENG.tga", true), (b"gfx/flags/medium/GER.tga", false), (b"gfx/flags/FRA.tga", false)] }
+    let index = FlagIndex {
+        small: Flags.build_index(paths, .Small)
+        medium: Flags.build_index(paths, .Medium)
+        large: Flags.build_index(paths, .Normal)
+    }
+    let bytes = content.kept.kept_bytes(index)
+    let at = content.kept.HEAD
+    let restored: FlagIndex = content.kept.Keep.take(bytes, mut at)?
+    assert at == bytes.len()
+    let direct = Flags.find(paths, .Small, [10, 7], 256)?
+    let from_kept = Flags.from_index(move restored.small, .Small, [10, 7], 256)?
+    assert from_kept.len() == direct.len() && from_kept.contains("GER") && from_kept.contains("ENG") && !from_kept.contains("eng") && !from_kept.contains("FRA")
+    let medium = Flags.from_index(move restored.medium, .Medium, [41, 26], 256)?
+    let large = Flags.from_index(move restored.large, .Normal, [82, 52], 256)?
+    assert medium.contains("GER") && large.contains("FRA")
+}

@@ -484,10 +484,10 @@ pub fn month_parts(on: Ground, look: MonthsLook, tables: [u64], slot: u32, first
     out.parts = ordered_parts(look, out.parts)
     for part in mut out.parts {
         for month in out.months {
+            // The whole-month row says how to fill an absent part. A measured part stands on its own.
             if part.months.contains(month) { continue }
-            part.months.insert(month, .Known(value.number.Fixed.ZERO))
+            part.months.insert(month, if unread.get_view(month) is .Some(why) { why.to_owned() } else { .Known(value.number.Fixed.ZERO) })
         }
-        unread.for_each({ month, why => part.months.insert(month, why.clone()) })
     }
     unread.for_each({ _, own => if own.reason() is .Some(why) { out.unread = .Some(why.text().to_owned()) } })
     out

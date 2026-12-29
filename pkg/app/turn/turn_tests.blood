@@ -524,7 +524,7 @@ test "a wait for rest that runs out of time says so, and one that ends says noth
             own.close()
             assert late is .Late(why) && why.starts_with("BattlePlan was still at work after 120 seconds")
             assert waits_for_list && is_over && ended is .Rests
-            assert still_busy(2, 1, true).contains("(tasks that still run: 2, saves that are not finished: 1, widgets without their figures)")
+            assert still_busy(2, 1, .Some("widgets without their figures")).contains("(tasks that still run: 2, saves that are not finished: 1, widgets without their figures)")
         } }
         host.close()
     }
@@ -1457,8 +1457,35 @@ test "a paper motion turn waits for the slower motion rate without escalating to
             own.clock.is_withheld = true
             let motion = own.turn(Turn { seconds: 0.05 }, MapStill.none())
             let stayed_motion = !own.clock.is_due && own.clock.is_withheld
+            let motion_wait = motion.next ?? 0.0
             own.close()
-            assert motion.drew == .NoRoom && stayed_motion
+            assert motion.drew == .NoRoom && stayed_motion && motion_wait > 0.15
+        } }
+        host.close()
+    }
+    sent.release()
+}
+
+test "new content without input paints on paper at 60 Hz while a delayed card starts" {
+    let sent = std.sync.Channel.unbounded<str>()
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { AtFirstPicture(sent), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            own.is_windowed = true
+            own.open_paper()
+            let first = own.turn(Turn { seconds: 1.0, is_asked: true }, MapStill.none())
+            own.is_laid()
+            own.clock.is_due = false
+            // Content arrives 5 ms after the first paint with no user input (e.g. a notice/failure while the card starts).
+            own.post(.Fact(app.bars.ABOUT_FRAME), "content arrived without input", .ByUser)
+            let early = own.turn(Turn { seconds: 0.005 }, MapStill.none())
+            let early_wait = early.next ?? 1.0
+            let stayed_due = own.clock.is_due
+            // At 20 ms (past the 16.7 ms 60 Hz interval, well inside the 250 ms 4 Hz interval), it paints immediately.
+            let painted = own.turn(Turn { seconds: 0.015 }, MapStill.none())
+            own.close()
+            assert first.drew == .Sent && early.drew == .NoRoom && early_wait < 0.02 && stayed_due && painted.drew == .Sent
         } }
         host.close()
     }

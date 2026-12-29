@@ -39,8 +39,8 @@ test "which datasets wait for the game's files is what it was without anything k
     let (pages, kept) = (settings.pages.Pages.new(kinds.built(), .None), WantsKept.nothing())
     let all: Vec<facts.all.Dataset> = []
     for page in pages.document().pages { if pages.placements_of(page.id) is .Some(placements) { for dataset in dash.page.datasets_of(kinds, pages.catalogue(), placements, SHOWN, SHOWN) { if !all.contains(dataset) { all.push(dataset) } } } }
-    for _ in 0..2 { assert kept.lacking(all, { parts => !parts.is_empty() }) == needing_content(all) }
+    for _ in 0..2 { assert kept.lacking(all, { _, parts => !parts.is_empty() }) == needing_content(all) }
     assert !needing_content(all).is_empty()
     assert campaign.content.parts_of([.Feed]).contains(.Scripts)
-    for _ in 0..2 { assert kept.lacking([.Feed], { parts => std.slice.any(parts, { part => part == .Scripts }) }).is_empty() }
+    for _ in 0..2 { assert kept.lacking([.Feed], { _, parts => std.slice.any(parts, { part => part == .Scripts }) }).is_empty() }
 }

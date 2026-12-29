@@ -244,7 +244,7 @@ pub fn Command.known_errors(command: Command) -> Vec<Known> {
     if row.group == .Record {
         all = joined([all, RECORDER_ERRORS])
         // Status and stop have reserved admission even when all ordinary slots are in use.
-        if row.name == "record start" || row.name == "record settings" {
+        if !on_linux() && (row.name == "record start" || row.name == "record settings") {
             all.push(known("recorder.busy", .Busy, "BattlePlan Recorder has too many open connections."))
         }
     }

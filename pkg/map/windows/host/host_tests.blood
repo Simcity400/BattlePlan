@@ -392,16 +392,16 @@ test "a tooltip comes when the game's delay is over, a button lights up at once,
         let bench = Bench.new()?
         let form = Form.new()
         let Bench { interface, texts, art } = move bench
-        let host = Host { interface, art, rules: .Ok(map.gui.sprites.TooltipDefines { offsets: [0, 0, 0, 0], timing: [0.5, 2.0, 0.25] }), tip: .Err("made up without one"), stills: [], warnings: [] }
+        let host = Host { art, rules: .Ok(map.gui.sprites.TooltipDefines { offsets: [0, 0, 0, 0], timing: [0.5, 2.0, 0.25] }), tip: .Err("made up without one"), stills: [], told: [], warnings: [] }
         // Whatever goes wrong in here, the host has to be let go.
-        let told = try pointed_at(host, texts, mut form)
+        let told = try pointed_at(host, interface, texts, mut form)
         no_host(move host)
         assert told is .Ok(_)
     }
 }
-priv fn pointed_at(host: Host, texts: content.texts.localisation.Localisation, mut form: Form) needs { sys.maths.C, sys.maths.C64 } fails { Unshown } {
+priv fn pointed_at(host: Host, interface: map.gui.files.Interface, texts: content.texts.localisation.Localisation, mut form: Form) needs { sys.maths.C, sys.maths.C64 } fails { Unshown } {
     let art = host.window_art(.None, 1.0)
-    let given = host.given(texts, art)
+    let given = host.given(interface, texts, art)
     let _ = write_popup(mut form, given, false)?
     let shown = whole_of(form)
     let pointing = Pointing.new()

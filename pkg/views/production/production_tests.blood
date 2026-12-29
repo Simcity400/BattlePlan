@@ -242,19 +242,6 @@ test "units are only counted for one type, and a period only for all of its IC" 
     assert greyed("ships-produced", SPLIT_BARS, .None, { name => if name == DRILL_PATH { .Some("t:destroyer/p:new") } else { .None } }) == .Some(ALWAYS_BY_DESIGN) && greyed("army-size", COUNTING, .Some(COUNT_UNITS), { _ => .None }) is .None
 }
 
-test "a missing construction log records a diagnostics gap without failing the breakdown" {
-    let why = "Construction projects are not known at this hour"
-    assert construction_log_gap(.Ok(()))? is .None
-    assert construction_log_gap(.Err(views.shared.not_recorded(why.clone())))? == .Some(("production.construction-log", why.clone()))
-    let tree = views.shared.PartTree { format: .Integer, whole: amount(10), parts: [part_like("a", 10, [])], unaccounted: .Some(("production.construction-log", why.clone())) }
-    assert tree.unaccounted == .Some(("production.construction-log", why.clone()))
-    // The log is there, and only its last hours are dark.
-    let page = facts.kit.Page { answer: facts.kit.Answer.refused(record.file.RunHour { run: 0, hour: 12 }, [], value.missing.Missing.whole("")), rows: [], total: 0, bounded: true, gaps: [], reasons: ["Earlier", why.clone()], light: .Blind(1) }
-    assert construction_log_dark(page) == .Some(("production.construction-log", why))
-    page.light = .Lit
-    assert construction_log_dark(page) is .None
-}
-
 test "a chart of what was produced asks for the lines that it draws, and for none where something has to be chosen first" {
     let types = TypeRows { of: [TypeRow { token: 70, key: .Some("gun"), category: .Some(.Land), art: .None }, TypeRow { token: 71, key: .Some("ship"), category: .Some(.ScreenShips), art: .None }] }
     let places: Vec<Vec<str>> = [[], ["c:${facts.shared.Category.token(.Land)}"], ["token:70"], ["token:71"], ["token:99"], ["token:4x"], ["token:70", "p:new"], ["c:${facts.shared.Category.token(.Land)}", "t:gun"], ["token:71", "p:new"]]

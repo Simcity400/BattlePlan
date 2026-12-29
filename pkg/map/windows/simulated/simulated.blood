@@ -16,7 +16,7 @@
 ///     let _ = theatre.arrive(scene, made)
 ///     // in each picture
 ///     let art = host.window_art(pictures.flags(), scale)
-///     let given = host.given(texts, art)
+///     let given = host.given(interface, texts, art)
 ///     let is_new = theatre.turn(given, pictures, scale)
 ///     let is_moved = theatre.point(host, given, place, screen, now)
 ///

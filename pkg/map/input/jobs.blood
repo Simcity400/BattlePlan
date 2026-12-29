@@ -404,6 +404,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
                 if brought.len_linear() != 0 { made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), MapFiles { coming: .Some(brought[0]), ..files }), files.scripts, ask) }
             }
             made.seek = seek
+            if files.marks is .Some(own) { own.at({ => "map window: ${bench.took()}" }) }
             MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
         }
         .Battle(reads) => {

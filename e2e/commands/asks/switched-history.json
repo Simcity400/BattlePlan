@@ -33,6 +33,8 @@
         "page.documents.settings.show_hidden == hidden",
         "all(widget(page, n).body == 'picture' for n in (1, 2, 3))",
         "rows = marks(page)",
+        "regions = [(name, value) for role, name, value, hour in rows[0] if role == 'ListItem']",
+        "len(regions) > 0 and all(name and value for name, value in regions)",
         "len(rows) == 3 and all(row for row in rows)"],
       [["data", "read", "$(campaign)", "world.weather-temperature", "--branch", "$(branch)", "--hour", "$(clock)", "--limit", "0", "--session", "histories", "$*(['--show-hidden'] if hidden else [])"],
         "it.readings[0].hour == clock and not it.truncated",

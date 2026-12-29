@@ -13,7 +13,7 @@ agreed = "the lead, 2026-12-28, 16:46"
 where = "Data Limitations of the map and app map --report, warnings, with a game that lacks shaders, models, sounds and sprites (e2e map-modes/made-up-world)"
 ours = "each missing shader file, each aircraft scene without an entity, the towns, trees, cities and the weather that are not there, and each refused pass by its own name"
 rust = "three refused passes by the name of the one before them (`output of land borders is unavailable`), the size and mark of the program that the release was made for, and `Unit models: not drawn`"
-why = "Our map is built of other passes and reads each file by itself, so the lines are other ones; no line of ours names something that is there. All that the map shows at the same hours, modes and provinces is the same, and is held against Rust by itself (kept/made-up-world.json). 109 lines are the same, at the same hours and in the same map modes."
+why = "Our map reports missing effects by file, missing graphics settings by name and the limits of the recorded unit models. Of 114 Rust warnings and 134 here, 82 agree exactly, including all five that depend on the hour or map mode. The other 32 Rust and 52 current warnings apply everywhere. The test checks the map at the same hours, modes and provinces separately (kept/made-up-world.json)."
 approved = true
 agreed = "the lead, 2026-12-28, 16:46"
 

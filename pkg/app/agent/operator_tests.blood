@@ -353,6 +353,31 @@ test "a page has settled once it is seen whole, and not while it still fades in"
     assert Mutex.into_inner(move left) == 0 && is_whole
 }
 
+/// An app whose export dialog has no preview, because it failed. Counts the turns.
+priv layer Unshown(turns: view Mutex<u32>): Frames {
+    fn place() -> Place { Place { kind: .Session, session: "one", out: "out" } }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        turns.with { mut count => count += 1 }
+        let seen = bare(800, 600)
+        seen.behind = .Analytics
+        seen.awaited = [Awaited { title: "Export Preview", reason: .Some("No figures at this hour"), is_final: true }]
+        seen
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "a preview that has failed ends the wait at once and is still named" {
+    let left: Mutex<u32> = Mutex.new<u32>(0)
+    let is_named = false
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } { provide { Unshown(left) } {
+        let settled = try settled_in_time()
+        is_named = settled is .Ok(own) && own.is_settled && !own.is_pictured && own.waiting.len() == 1 && own.waiting[0].reason == .Some("No figures at this hour")
+    } }
+    assert Mutex.into_inner(move left) < 6 && is_named
+}
+
 priv fn film_alone(words: [str]) -> str needs { Outside, Films } {
     let asked = try agent.request.parse(words, "C:/")
     let .Ok(.Run(request)) = asked else { return "not read" }

@@ -10,7 +10,7 @@ test "a picture is found, or it is said how it was lost" {
 
 test "without the models' files there is no list of them, and why is said" {
     let none = app.details.games.HeldModels.of(.Err("gfx is not there"))
-    assert none.all.is_empty() && none.roster() is .Err(why) && why == "gfx is not there"
+    assert none.all.is_empty() && none.lost == "gfx is not there"
 }
 
 test "what can't be read of an hour leaves it with its reason" {

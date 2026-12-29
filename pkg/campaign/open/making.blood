@@ -354,7 +354,8 @@ fn findings_of(datasets: [facts.all.Dataset]) -> Vec<facts.all.Finding> {
 /// What the shown page rests on.
 priv fn Missing.page(missing: Missing) -> Vec<facts.all.Finding> {
     let findings = findings_of(missing.shown)
-    for finding in findings_of(missing.awaiting) { if !findings.contains(finding) { findings.push(finding) } }
+    // Only the recording is needed for a sweep. Temperatures of older recordings also need the game's files.
+    for finding in findings_of(missing.awaiting) { if finding != .Temperatures && !findings.contains(finding) { findings.push(finding) } }
     if missing.tenures && !findings.contains(.Tenures) { findings.push(.Tenures) }
     for finding in missing.part_wholes() { if !findings.contains(finding) { findings.push(finding) } }
     findings

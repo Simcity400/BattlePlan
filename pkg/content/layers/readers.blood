@@ -26,7 +26,7 @@ fn read_apart(move work: Vec<Unread>, readers: u64, stands_back: () -> bool, goe
     let count = work.len()
     let is_back = stands_back()
     // While they stand back one for four processors: two processors are often two halves of one, and whoever works on one half slows the other, however far he stands back.
-    let list = std.sync.Shared.new(ReadList { work, next: std.sync.Atomic.new(0u64), is_over: std.sync.Atomic.new(false), stands_back: std.sync.Atomic.new(is_back), behind: std.num.max(readers / 3, 1) })
+    let list = std.sync.Shared.new(ReadList { work, next: std.sync.Atomic.new(0u64), is_over: std.sync.Atomic.new(false), stands_back: std.sync.Atomic.new(is_back), behind: std.num.max(readers / 4, 1) })
     let heard = begin_readers(list, std.num.min(readers, count))
     let out = list.with({ own => own.hear_all(heard, stands_back, goes_on, stop) })
     heard.close()
@@ -76,6 +76,7 @@ pub fn reads(key: u64) -> u32 {
 }
 priv fn ReadList.read(list: ReadList, place: u64, teller: sys.threads.Teller<Vec<Answer>>) needs { content.Files, sys.process.Native } {
     let (mine, is_back): (Vec<Answer>, bool) = ([], false)
+    let piece = sys.files.digest_buffer()
     // Nobody ever says anything there: it is slept on.
     let quiet = std.sync.Channel.unbounded<bool>()
     defer quiet.release()
@@ -93,7 +94,7 @@ priv fn ReadList.read(list: ReadList, place: u64, teller: sys.threads.Teller<Vec
         if at >= list.work.len() { break }
         match list.work[at] {
             .Nothing => {}
-            .File(path) => if (try answer_of(path, is_back)) is .Ok(answer) { mine.push(answer) }
+            .File(path) => if (try answer_of_into(path, is_back, mut piece)) is .Ok(answer) { mine.push(answer) }
             // All of them, for what was taken counts as read.
             .Records { path, stamp, records } => for answer in move answers_within(path, stamp, records, { => true }) { mine.push(answer) }
         }

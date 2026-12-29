@@ -207,8 +207,9 @@ pub fn Standing.name(standing: Standing) -> str {
 }
 
 /// What the picture still waits for: `{"widget": 3, "title": "Army", "reason": ".."}`. 0 is no widget.
+/// `is_final`: it failed, and nobody makes it anew before something is changed.
 @derive(Eq)
-pub struct Awaited { pub widget: u32 = 0, pub title: str, pub reason: Option<str> = .None }
+pub struct Awaited { pub widget: u32 = 0, pub title: str, pub reason: Option<str> = .None, pub is_final: bool = false }
 /// What moves by itself at the moment. `is_turning`: a widget goes over from its loading marks to what it shows. `map`: why the map does. `is_opening` and `is_turning` move nothing from its place: what fades in
 /// can be read and clicked already.
 @derive(Eq)
@@ -313,6 +314,8 @@ pub struct Seen {
 }
 /// Whether everything on the screen shows what it is to show, or says why it doesn't. So it is without a campaign.
 pub fn Seen.is_pictured(seen: Seen) -> bool { seen.awaited.is_empty() && !seen.is_blank }
+/// Whether waiting brings nothing more: all that is missing has failed.
+fn Seen.has_failed(seen: Seen) -> bool { !seen.awaited.is_empty() && seen.awaited.all({ own => own.is_final }) }
 
 /// A picture of the app as it stands, without its turn. `clip`: x, y, width and height in pixels. `is_popout`: of the map in its own window.
 @derive(Copy, Eq)

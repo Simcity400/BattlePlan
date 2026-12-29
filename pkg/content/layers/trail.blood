@@ -248,30 +248,96 @@ fn Layers.live_stamps(layers: Layers, asked: [Asked]) -> Vec<Live> needs { conte
         if to - from >= ASKED_BY_FOLDER && own.digested is .Some(_) { folders.push((from, to)) } else { for at in from..to { single.push(at) } }
         from = to
     }
-    let same = std.tasks.par_map_dynamic(folders, 1) { group => layers.mount.layers[files[group.0].1].has_same_folder(files[group.0].2) }
+    let same_by_group: Vec<bool> = Vec.filled(folders.len(), false)
+    let group_ids: Vec<Option<(u64, u64)>> = [
+        if layers.mount.layers[files[group.0].1].folder_index(files[group.0].2) is .Some(folder_at) { .Some((files[group.0].1, folder_at)) } else { .None }
+        for group in folders
+    ]
+    let missing_folders: Vec<(u64, u64)> = []
+    layers.mount.pieces.held.with { mut held =>
+        for at in 0..group_ids.len() {
+            if group_ids[at] is .Some(key) {
+                if held.folder_same.get_cloned(key) is .Some(known) { same_by_group[at] = known } else { missing_folders.push(key) }
+            }
+        }
+    }
+    if !missing_folders.is_empty() {
+        missing_folders.sort()
+        missing_folders.dedup()
+        let batches: Vec<(u64, u64)> = []
+        let start: u64 = 0
+        while start < missing_folders.len() {
+            let stop = std.num.min(start + 8, missing_folders.len())
+            batches.push((start, stop))
+            start = stop
+        }
+        let checked = std.tasks.par_map_dynamic(batches, 1) { span =>
+            let rows: Vec<u8> = []
+            let found: Vec<bool> = Vec.with_capacity(span.1 - span.0)
+            for at in span.0..span.1 {
+                let (layer_idx, folder_idx) = missing_folders[at]
+                let walked: view WalkedFolder = layers.mount.layers[layer_idx].inventory.folders[folder_idx]
+                found.push(walked.glanced != NO_GLANCE && sys.files.glance_into(walked.path, walked.volume, mut rows) == .Some(walked.glanced))
+            }
+            found
+        }
+        layers.mount.pieces.held.with { mut held =>
+            let flat: u64 = 0
+            for batch in move checked {
+                for is_same in batch {
+                    held.folder_same.insert(missing_folders[flat], is_same)
+                    flat += 1
+                }
+            }
+            for at in 0..group_ids.len() {
+                if group_ids[at] is .Some(key) { same_by_group[at] = held.folder_same.get_cloned(key) ?? false }
+            }
+        }
+    }
     for at in 0..folders.len() {
         for place in folders[at].0..folders[at].1 {
             let (question, layer, member) = files[place]
             let own: view Inventory = layers.mount.layers[layer].inventory
-            if same[at] && !own.several.contains(member) { out[question] = .Told(own.members[member].stamp) } else { single.push(place) }
+            if same_by_group[at] && !own.several.contains(member) { out[question] = .Told(own.members[member].stamp) } else { single.push(place) }
         }
     }
-    let stamps = std.tasks.par_map_dynamic(single, 8) { place => live_stamp(layers.mount.layers[files[place].1], files[place].2) }
-    for at in 0..single.len() { out[files[single[at]].0] = .Told(stamps[at]) }
+    let missing_files: Vec<(u64, u64)> = []
+    let unresolved: Vec<u64> = []
+    layers.mount.pieces.held.with { mut held =>
+        for place in single {
+            let (question, layer, member) = files[place]
+            if held.live_stamps.get_cloned((layer, member)) is .Some(known) {
+                out[question] = .Told(known)
+            } else {
+                missing_files.push((layer, member))
+                unresolved.push(place)
+            }
+        }
+    }
+    if !missing_files.is_empty() {
+        missing_files.sort()
+        missing_files.dedup()
+        let stamps = std.tasks.par_map_dynamic(missing_files, 8) { key => live_stamp(layers.mount.layers[key.0], key.1) }
+        layers.mount.pieces.held.with { mut held =>
+            for at in 0..missing_files.len() { held.live_stamps.insert(missing_files[at], stamps[at]) }
+            for place in unresolved {
+                let (question, layer, member) = files[place]
+                out[question] = .Told(held.live_stamps.get_cloned((layer, member)) ?? .None)
+            }
+        }
+    }
     out
 }
 priv fn live_stamp(layer: Layer, member: u64) -> Option<FileStamp> needs { std.sys.Fs } {
     let .Ok(name) = try text_of(layer.inventory.path(member)) else { return .None }
     (try stamp_of(joined(layer.path(), name))).ok()
 }
-/// Whether the folder of this file tells of all that it holds what it told when it was walked.
-priv fn Layer.has_same_folder(layer: Layer, member: u64) -> bool needs { content.Reading } {
-    let .Ok(below) = try text_of(folder_part(layer.inventory.path(member))) else { return false }
+/// The index of this file's folder in the layer's walked folder table.
+priv fn Layer.folder_index(layer: Layer, member: u64) -> Option<u64> {
+    let .Ok(below) = try text_of(folder_part(layer.inventory.path(member))) else { return .None }
     let place = layer.path()
     for part in below.split("/") { place = joined(place, part) }
-    let .Some(at) = layer.inventory.folders.find_index({ one => one.path == place }) else { return false }
-    let walked: view WalkedFolder = layer.inventory.folders[at]
-    walked.glanced != NO_GLANCE && sys.files.glance(walked.path, walked.volume) == .Some(walked.glanced)
+    layer.inventory.folders.find_index({ one => one.path == place })
 }
 
 /// Answers questions, many one after the other.

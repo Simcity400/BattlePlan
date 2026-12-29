@@ -52,17 +52,21 @@ priv fn Layers.target_file(layers: Layers, path: str) -> Option<(Vec<u8>, u64)> 
     .None
 }
 
-fn Mount.extra_targets(mount: Mount) -> Option<([u8; 32], Vec<MapTarget>)> needs { content.Reading } {
+fn Mount.extra_targets(mount: Mount) -> Option<([u8; 32], Vec<MapTarget>)> needs { content.Reading } { mount.extra_targets_of(mount.layers) }
+fn Mount.extra_targets_of(mount: Mount, hashed: [Layer]) -> Option<([u8; 32], Vec<MapTarget>)> needs { content.Reading } {
     let layers = mount.layers()
     let paths = layers.target_paths()
     if paths.is_empty() { return .None }
-    let .Some(key) = mount.layer_set_key(false) else { return .None }
+    let .Some(key) = layer_set_key_of(hashed, false) else { return .None }
     if mount.name_caches.any({ folder => !folder.is_empty() && is_file(map_index(folder, key)) }) { return .None }
     let targets: Vec<MapTarget> = []
     for (role, path) in move paths {
         let .Some((actual, layer)) = layers.target_file(path) else { continue }
-        let .Some(digest) = layers.digest_at(layer, actual) else { return .None }
-        let names = layers.names_as(layer, actual, role)?
+        let own: view Layer = hashed[layer]
+        if !own.hashed { return .None }
+        let .Some(index) = member_of(own.inventory, actual) else { return .None }
+        let digest = own.inventory.members[index].digest
+        let names = layers.names_as_digest(layer, actual, role, digest)?
         targets.push(MapTarget { role, path, digest: half_of(digest), names })
     }
     if targets.is_empty() { .None } else { .Some((key, targets)) }

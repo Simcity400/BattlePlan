@@ -57,7 +57,7 @@ priv fn whole_life(move own: map.windows.host.Host, setup: naval.setup.Setup, ca
             let drawn = try a_picture(mut theatre, pictures, own, texts, card, passes)
             look_at(drawn is .Ok(_))
             let art = own.window_art(pictures.flags(), 1.0)
-            alone(own.given(texts, art), pictures)
+            alone(own.given(sys.missing(), texts, art), pictures)
             theatre.leave()
             theatre.lost()
             pictures.release(mut own)
@@ -89,7 +89,7 @@ priv fn between_two_pictures(mut theatre: Theatre, mut pictures: Pictures, mut h
 priv fn a_picture(mut theatre: Theatre, pictures: Pictures, host: map.windows.host.Host, texts: content.texts.localisation.Localisation, card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading, sys.maths.C64 } fails { Bad } {
     let now: u64 = 5
     let art = host.window_art(pictures.flags(), 1.5)
-    let given = host.given(texts, art)
+    let given = host.given(sys.missing(), texts, art)
     let is_new = theatre.turn(given, pictures, 1.5)
     if theatre.take_wanted() is .Some(wanted) { look_at(wanted.sprites.is_empty()) }
     let place = StagePlace { corner: [320.0, 96.0], width: 1100.0, seen: [320, 96, 1100, 700], pointer: .Some([500.0, 200.0]), is_down: false }

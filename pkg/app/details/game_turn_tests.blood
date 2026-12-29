@@ -366,6 +366,22 @@ test "the game window asks once for its host and drops that work with the record
     }
 }
 
+test "without a card a window that needs an hour lets the turns rest" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let windows = DetailWindows.new()
+        windows.is_shown = true
+        windows.open.push(a_game_window(.Organisation, "mio:3", 5))
+        windows.open[0].games[0].find_needs()
+        windows.tidy_stage(an_app())
+        windows.lend_card(false)
+        let rests = !windows.has_wishes()
+        windows.lend_card(true)
+        let begins = windows.has_wishes()
+        windows.close()
+        assert rests && begins
+    }
+}
+
 test "dragging the game window releases the pointer and Escape closes the window" {
     let own = watching_campaign()?
     let _ = own.step(.Details(.Open(asked_of_app(.Designer, "design:17"))))?
@@ -524,17 +540,34 @@ test "two recordings with the same design id keep their own workers, copies and 
     assert own.details().windows().len() == 1 && own.details().windows()[0].shown.recording.text == "A"
 }
 
-test "a window's hour needs all the files that name it and those that the window is tried out with" {
-    for (kind, subject) in [(Kind.Division, "template:7"), (.Designer, "design:17"), (.Organisation, "mio:3")] {
+test "a window's hour needs the parts of the content that no window of its kind can be written without, and no other" {
+    let designs = app.details.work.DESIGN_PARTS
+    for (kind, subject, needed) in [(Kind.Division, "template:7", designs.to_vec()), (.Designer, "design:17", designs.to_vec()), (.Organisation, "mio:3", app.details.work.ORGANISATION_PARTS.to_vec())] {
         let held = a_game_window(kind, subject, 4)
         held.games[0].find_needs()
         let .Some(ask) = held.games[0].next_hour() else { assert false; return }
         let job = held.game_job(1, move ask)
         assert job.needs_files() && !job.prepares_game()
         let parts = app.details.work.parts_for(job)
-        assert parts == app.details.work.GAME_PARTS
+        assert parts == needed && !parts.contains(.Ideas) && !parts.contains(.UnitNeeds) && !parts.contains(.Pictures)
         assert app.details.work.parts_for(job.again()) == parts
     }
+    let event = a_game_window(.Event, "event", 5)
+    let begins = event.game_job(1, event.games[0].begin(0))
+    assert app.details.work.parts_for(begins) == app.details.work.EVENT_PARTS
+}
+
+test "windows of the game that begin anew over a history make what was asked for them there superfluous, and nothing else" {
+    let window = a_game_window(.Organisation, "mio:3", 4)
+    window.games[0].find_needs()
+    let older = window.game_job(1, window.games[0].begin(0))
+    let news = window.game_job(2, window.games[0].begin(0))
+    let elsewhere = older.again()
+    elsewhere.question.shown.branch += 1
+    let facts_job = Job { game: [], ..older.again() }
+    let hour = older.again()
+    hour.game = [.Sources([])]
+    assert news.supersedes(older) && news.supersedes(hour) && !hour.supersedes(older) && !news.supersedes(elsewhere) && !news.supersedes(facts_job)
 }
 
 test "a late answer has to name the request, campaign, history and hour" {

@@ -31,8 +31,9 @@ priv const FOUND_OTHERWISE: str = "the installed files cannot all be compared wi
 /// What the comparison of a mount has found.
 struct Compared { changed: Vec<ChangedLayer>, lines: Vec<str>, base_uncompared: bool, names_of_today: Option<str> }
 enum Comparison { NotPutOff, Due, Done(Compared) }
-/// What it has found before anybody was told: the task that reads the parts says when (`Mount.compare_some`), so that no part is read half before it and half behind it. `names`: for `remembering`.
-struct Weighed { found: Compared, names: Remembering }
+/// What it has found before anybody was told: the task that reads the parts says when (`Mount.compare_some` or `Mount.accept_weighed`), so that no part is read half before it and half behind it.
+/// `unsaved` and `unsaved_layers` stay in memory until `flush_unsaved` / `keep_made` writes them behind the comparison.
+struct Weighed { found: Compared, names: Remembering, unsaved: Option<(HashBook, str, str)> = .None, unsaved_layers: Option<(str, Vec<Layer>)> = .None }
 /// What the comparison of one mount has found, and of which recording in which folders.
 pub struct Finding { priv of: Recording, priv found: Compared }
 /// The covered files whose digests are still to be known, by their layers and their places there. `turns`: from where to where in `left` one thread reads at a time, a file or some records of one archive, and `next` how
@@ -122,17 +123,41 @@ pub fn Mount.compare_some(mount: Mount, stop: Stop) -> bool needs { content.Read
         mount.standing.held.with { mut held => held.comparing = std.mem.replace(mut known, []) }
         mount.weigh(stop)?
     }
-    mount.standing.held.with { mut held =>
-        for own in std.mem.replace(mut held.weighed, []) {
-            held.remembering = .Some(own.names.clone())
-            held.comparison = .Done(own.found.clone())
-        }
-    }
+    let _ = mount.accept_weighed()
+    mount.flush_unsaved()
     false
+}
+/// Installs the weighed comparison result and queues any unsaved hash book or layer caches for `Mount.keep_made`.
+pub fn Mount.accept_weighed(mount: Mount) -> bool {
+    mount.standing.held.with { mut held =>
+        let weighed = std.mem.replace(mut held.weighed, [])
+        if weighed.is_empty() { return false }
+        for own in move weighed {
+            let Weighed { found, names, unsaved, unsaved_layers } = move own
+            held.remembering = .Some(names)
+            held.comparison = .Done(found)
+            if unsaved is .Some(book) { held.unsaved = .Some(book) }
+            if unsaved_layers is .Some(layers) { held.unsaved_layers = .Some(layers) }
+        }
+        true
+    }
+}
+/// Writes any deferred hash book and digested layer caches queued by `weigh` or an incremental update.
+pub fn Mount.flush_unsaved(mount: Mount) needs { content.Reading } {
+    let unsaved = mount.standing.held.with { mut held => std.mem.replace(mut held.unsaved, .None) }
+    if move unsaved is .Some((book, game_dir, user_dir)) {
+        let memory = Memory.new()
+        let _ = close_book(book, game_dir, user_dir, mut memory)
+    }
+    let unsaved_layers = mount.standing.held.with { mut held => std.mem.replace(mut held.unsaved_layers, .None) }
+    if move unsaved_layers is .Some((cache_dir, layers)) {
+        if cache_dir != "" { keep_layers(joined(cache_dir, "layers"), true, layers, .None) }
+    }
 }
 /// Three of four.
 fn readers_of(width: u64) -> u64 { std.num.max(width - width / 4, 1) }
-fn Mount.is_weighed(mount: Mount) -> bool { mount.standing.held.with { mut held => !held.weighed.is_empty() } }
+/// Whether the installed files are weighed and waiting for `compare_some` to tell what was found.
+pub fn Mount.is_weighed(mount: Mount) -> bool { mount.standing.held.with { mut held => !held.weighed.is_empty() } }
 /// What is under way, or its beginning. Goes back into `Held.comparing`.
 priv fn Mount.take_comparing(mount: Mount) -> Vec<Comparing> needs { content.Reading } {
     let known: Vec<Comparing> = mount.standing.held.with { mut held => std.mem.replace(mut held.comparing, []) }
@@ -144,7 +169,7 @@ priv fn Mount.take_comparing(mount: Mount) -> Vec<Comparing> needs { content.Rea
 pub fn Mount.read_beside(mount: Mount, stop: Stop, stands_back: () -> bool, goes_on: () -> bool) -> bool needs { content.Reading, Beside } {
     if mount.is_compared() || mount.is_weighed() { return false }
     let known = mount.take_comparing()
-    let is_read = known[0].read_all(mount, stop, readers_of(std.tasks.Tasks.width()), stands_back, goes_on)
+    let is_read = known[0].read_all(mount, stop, std.num.max(std.tasks.Tasks.width(), 1), stands_back, goes_on)
     mount.standing.held.with { mut held => held.comparing = std.mem.replace(mut known, []) }
     is_read
 }
@@ -186,13 +211,14 @@ fn Comparing.read_some(mut own: Comparing, mount: Mount, stop: Stop, readers: u6
     let (book, left, turns): (view HashBook, view Vec<(u64, u64)>, view Vec<(u64, u64)>) = (own.book, own.left, own.turns)
     let answers = std.tasks.par_map_dynamic([at for at in 0..readers], 1) { _ =>
         let mine: Vec<Answer> = []
+        let piece = sys.files.digest_buffer()
         loop {
             let turn = next.fetch_add(1, std.sync.Ordering.AcqRel)
             if turn >= turns.len() || stop.requested() { break }
             let (from, to) = turns[turn]
             let (layer, at) = left[from]
             if mount.layers[layer].source is .Folder(_) {
-                if (try look_below(book, mount.layers[layer].path(), mount.layers[layer].inventory, at, .Some(stop))) is .Ok(answer) { mine.push(answer) }
+                if (try look_below_into(book, mount.layers[layer].path(), mount.layers[layer].inventory, at, .Some(stop), mut piece)) is .Ok(answer) { mine.push(answer) }
             } else { for answer in move look_within(book, mount.layers[layer], left[from..to], stop) { mine.push(answer) } }
             if std.perf.now_ns() >= until { break }
         }
@@ -240,9 +266,49 @@ fn Comparing.read_all(mut own: Comparing, mount: Mount, stop: Stop, readers: u64
 }
 priv fn Inventory.record_of(inventory: Inventory, at: u64) -> Option<Record> { if inventory.archive is .Some(contents) { .Some(contents.records[inventory.members[at].record].clone()) } else { .None } }
 
-/// The digests are known: a mount that compares at once is made of the same layers, and is quick now. What it kept is there for the next opening.
+/// The digests are known: weigh them directly against `mount.layers` when the installation still stands, deferring disk writes of the hash book and layer caches until `keep_made`.
 priv fn Mount.finish_comparing(mount: Mount, move known: Vec<Comparing>, stop: Stop) -> Weighed needs { content.Reading } fails { content.Failure } {
     let .Some(recording) = mount.recording else { fail content.Failure.invalid(FOUND_OTHERWISE.clone()) }
+    if !known.is_empty() && !mount.packs.is_empty() && (try mount.admit()).is_ok() && !mount.is_unsound() {
+        let mut_known = known
+        let Comparing { book, .. } = mut_known.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid(FOUND_OTHERWISE.clone()) }
+        let options = recording.options.clone()
+        let seen = Seen.doubting(mount.standing.doubted())
+        let game_dir = (try seen.root(options.game_dir)).ok() ?? ""
+        let user_dir = (try seen.root(options.user_dir)).ok() ?? ""
+        let layers = mount.layers.clone()
+        // `mount.layers` has already run `follow`; restore pre-follow `unproven` so `unmatched_names` sees the same state as `mounted`.
+        for layer in mut layers {
+            if recording.identity.loaded.unproven.names(layer) && layer.withheld is .None { layer.unproven = layer.art_unmounted.clone() }
+        }
+        let changed: Vec<ChangedLayer> = []
+        let cmp_lines: Vec<str> = []
+        let compared = try compare_installed(mut layers, recording.identity, game_dir, mut changed, mut cmp_lines, mut book, mut seen, .Some(stop))
+        if compared is .Err(failure) { fail failure.clone() }
+        let uncompared = compared == .Ok(false)
+        let has_game = layers.len() > 0 && layers[0].art_unmounted is .None
+        let (names_withheld, names_of_today): (Option<str>, Option<str>) = if has_game {
+            unmatched_names(mut layers, changed, [options.cache_dir.clone(), options.recorder_dir.clone()], mount.packs[0].language_name())
+        } else { (.None, .None) }
+        let ignored_lines: Vec<str> = []
+        mark_loaded_unproven(mut layers, recording.identity.loaded, false, mut ignored_lines)
+        let is_same = layers.len() == mount.layers.len() && [at for at in 0..mount.layers.len()].all({ at => layers[at].unproven == mount.layers[at].unproven && layers[at].art_unmounted == mount.layers[at].art_unmounted })
+        is_same = is_same && names_withheld == mount.names_withheld
+        if !is_same {
+            // Persist digests immediately so the re-mount compares at once without re-reading the game.
+            let flush_mem = Memory.new()
+            let _ = close_book(move book, game_dir, user_dir, mut flush_mem)
+            if options.cache_dir != "" { keep_layers(joined(options.cache_dir, "layers"), true, layers, .Some(stop)) }
+            fail content.Failure.invalid(FOUND_OTHERWISE.clone())
+        }
+        let names = mount.forgotten_names_of(layers, mount.packs[0].language_name())
+        let lines = mount.lines.clone()
+        for line in cmp_lines { lines.push(line.clone()) }
+        let found = Compared { changed, lines, base_uncompared: uncompared, names_of_today }
+        let unsaved: Option<(HashBook, str, str)> = if (move book).left_to_save() is .Some(left) { .Some((left, game_dir, user_dir)) } else { .None }
+        let unsaved_layers: Option<(str, Vec<Layer>)> = if options.cache_dir != "" { .Some((options.cache_dir.clone(), layers)) } else { .None }
+        return Weighed { found, names, unsaved, unsaved_layers }
+    }
     let (memory, hashed) = (Memory.new(), HashStats {})
     for own in move known {
         let Comparing { book, .. } = move own

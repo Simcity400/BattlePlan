@@ -42,7 +42,7 @@ fn App.take_card(mut a: App, move opened: Result<OpenedCard, str>) needs { Drawi
 }
 /// The start without a card. `is_laying`: a picture is on its way into the window. `at`: when the last one was painted, by the clock of the turns. `is_over`: a card has come.
 struct PaperState { is_laying: bool = false, at: f64 = -1.0, is_over: bool = false }
-/// How often in a second the processor paints at most for content changes, and for background fades while waiting for the card.
+/// How often in a second the processor paints at most for content or user input, and for idle animations while waiting for the card.
 priv const PAPER_RATE: f64 = 60.0
 priv const PAPER_MOTION_RATE: f64 = 4.0
 /// Remaining seconds before the processor may paint another paper frame for this turn's kind.
@@ -92,11 +92,12 @@ fn OpenedCard.equipped(move opened: OpenedCard, size: Option<window.Size> = .Non
     if move kit is .Some(none) { drop_kit(move none) }
     let surfaces: Vec<wgpu.Surface> = Vec.new_linear()
     if move surface is .Some(own) { surfaces.push_linear(move own) }
+    let offered: Option<wgpu.Offer> = .None
     if !surfaces.is_empty() {
         match (try surfaces[0].offer(card)) {
             .Ok(offer) => {
                 if offer.format() is .Some(own) { format = own }
-                if size is .Some(own) && own.width != 0 && own.height != 0 { first = (try set_up(mut surfaces[0], card, offer, own, format, wanted)).ok() }
+                offered = .Some(offer)
             }
             .Err(fault) => {
                 close_card(move card, move surfaces)
@@ -104,7 +105,15 @@ fn OpenedCard.equipped(move opened: OpenedCard, size: Option<window.Size> = .Non
             }
         }
     }
-    match move (try draw.card.Store.open(card, format)) {
+    let (store_read, first_set) = scope {
+        let making = fork { try draw.card.Store.open(card, format) }
+        let set_first: Option<Fitted> = if !surfaces.is_empty() && offered is .Some(offer) && size is .Some(own) && own.width != 0 && own.height != 0 {
+            (try set_up(mut surfaces[0], card, offer, own, format, wanted)).ok()
+        } else { .None }
+        (std.tasks.Task.join_ok(move making), set_first)
+    }
+    first = first_set
+    match move store_read {
         .Ok(store) => {
             let tools = CardKit { store: move store, format, first }
             let shown = try surfaces.pop_linear()
@@ -376,8 +385,8 @@ priv fn App.draw_on_paper(mut a: App) -> Drew needs { Drawing } {
     // The card says it better, and it is on its way.
     let changed = match sent { .Ok(own) => own, .Err(_) => return .NoCard }
     for why in refused { a.post(.Fact(app.bars.ABOUT_FRAME), why, .ByUser) }
-    a.paper.at = a.clock.now
     if !changed { return .Same }
+    a.paper.at = a.clock.now
     a.paper.is_laying = true
     let shows = !a.has_begun
     Errands.ask(.Lay { window: MAIN, picture: window.Picture { whole: size, part: window.Area { x: 0, y: 0, width: size.width.to_i32(), height: size.height.to_i32() }, bytes: a.own.paper[0].picture.rows() }, shows })

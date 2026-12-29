@@ -11,18 +11,46 @@ pub struct Content {
     pub dropped: Vec<str>
 }
 
+/// The sub-unit tables without the equipment database, for on-disk caches beside already-loaded equipment.
+@derive(content.kept.Keep)
+pub struct KeptUnits {
+    units: Vec<SubUnit>
+    by_name: std.BTreeMap<str, u64>
+    dropped: Vec<str>
+}
+pub fn Content.kept_units(own: Content) -> KeptUnits { KeptUnits { units: own.units.clone(), by_name: own.by_name.clone(), dropped: own.dropped.clone() } }
+pub fn Content.from_kept(move kept: KeptUnits, move equipment: content.names.equipment.Database) -> Content {
+    let KeptUnits { units, by_name, dropped } = move kept
+    Content { units, by_name, equipment, dropped }
+}
+
 priv fn failed(why: str) -> content.Failure { content.Failure.invalid(why.clone()) }
 
-pub fn Content.read(layers: content.layers.Layers, equipment: content.names.equipment.Database) -> Content needs { content.Reading } fails { content.Failure } {
+/// `kinds`: the database of all kinds, where somebody has read it already.
+pub fn Content.read(layers: content.layers.Layers, equipment: content.names.equipment.Database) -> Content needs { content.Reading } fails { content.Failure } { Content.read_with(layers, equipment, .None)? }
+pub fn Content.read_with(layers: content.layers.Layers, equipment: content.names.equipment.Database, kinds: Option<view content.script.sub_units.SubUnits>) -> Content needs { content.Reading } fails { content.Failure } {
     let made = Content { units: [], by_name: std.BTreeMap.new(), equipment: equipment.clone(), dropped: [] }
-    for path in content.names.unit_leader.sub_units.sub_unit_files(layers)? {
-        let shown = lossy(path)
-        let bytes = layers.read(path)?
-        let document = content.parser.parse(bytes) catch { failure => fail failed("$shown: ${failure.why}") }
+    let paths = content.names.unit_leader.sub_units.sub_unit_files(layers)?
+    let parsed = std.tasks.par_map(paths) { path =>
+        match (try layers.read(path)) {
+            .Ok(bytes) => match (try content.parser.parse(bytes)) {
+                .Ok(document) => Result<content.parser.Document, content.Failure>.Ok(document)
+                .Err(failure) => .Err(failed("${lossy(path)}: ${failure.why}"))
+            }
+            .Err(failure) => .Err(failure)
+        }
+    }
+    let at: u64 = 0
+    for item in move parsed {
+        let shown = lossy(paths[at])
+        at += 1
+        let document = (move item)?
         made.take(document) catch { failure => fail failed("$shown: ${failure.why}") }
     }
-    let known = content.names.unit_leader.sub_units.sub_units(layers)?
-    made.settle(known)?
+    if kinds is .Some(known) { made.settle(known)? } else {
+        let known = content.names.unit_leader.sub_units.sub_units(layers)?
+        made.settle(known)?
+    }
     made
 }
 priv fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }

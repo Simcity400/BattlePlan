@@ -64,10 +64,11 @@ pub fn WindowHour.lacked(made: WindowHour) -> Option<map.gui.sprites.Wanted> {
     .Some(move out)
 }
 /// How far the still map had come when a window was read, whether the campaign's scripts were there, and whether the game's files were compared with the recording's (`map.world.World.vouched`): what arrives later the window calls missing. It never goes back.
+/// `is_compared`: false while that comparison still goes on. Nothing can be told until then, so a window that is open waits for it.
 @derive(Copy, Eq)
-struct StillStamp { parts: u64 = 0, art: u64 = 0, flags: [u64; 3] = [0; 3], has_scripts: bool = false, arrived: u64 = 0, is_vouched: bool = true }
+struct StillStamp { parts: u64 = 0, art: u64 = 0, flags: [u64; 3] = [0; 3], has_scripts: bool = false, arrived: u64 = 0, is_vouched: bool = true, is_compared: bool = true }
 fn StillStamp.of(world: map.world.World, has_scripts: bool) -> StillStamp {
-    let stamp = StillStamp { parts: world.version(), has_scripts, is_vouched: (try world.vouched()).is_ok() }
+    let stamp = StillStamp { parts: world.version(), has_scripts, is_vouched: (try world.vouched()).is_ok(), is_compared: world.is_compared() }
     let .Ok(sprites) = try world.sprites() else { return stamp }
     // A second map can bring flags alone. Their pages change independently of the sprite sheets.
     StillStamp { art: sprites.art.version, flags: [sprites.small_flags.version, sprites.medium_flags.version, sprites.large_flags.version], arrived: sprites.arrived, ..stamp }

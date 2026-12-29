@@ -513,6 +513,7 @@ priv fn Form.composed(mut form: Form, given: map.gui.files.Given<map.gui.sprites
 /// goes from the one to the other would keep the first.
 priv fn Form.version_of(form: Form, regions: Vec<Region>, told: Told) -> u64 {
     let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(form.origin)
     bytes.push_u64_le(form.made)
     bytes.push_str(form.name)
     if told.title is .Some(title) { bytes.push_str(title) }

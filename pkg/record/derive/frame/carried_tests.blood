@@ -24,6 +24,42 @@ priv fn cells_of(held: Held) -> str {
 }
 priv fn same_frames(a: Frame, b: Frame) -> bool { a.hour == b.hour && a.held.len() == b.held.len() && [cells_of(held) for held in a.held] == [cells_of(held) for held in b.held] }
 
+test "tables that were brought in two halves are those that are brought at once, and go on like them" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let (kept, wanted) = (record.hour.Kept.nothing(), known_tables(on))
+        let (one, two) = in_halves(on, wanted, 1)
+        assert !one.is_empty() && !two.is_empty() && one.len() + two.len() == wanted.len()
+        let (first, second, whole) = (Carried.nothing(), Carried.nothing(), Carried.nothing())
+        let at = record.file.RunHour { run: 1, hour: 1_490 }
+        first.bring(on, kept, one, at)
+        second.bring(on, kept, two, at)
+        first.join(move second)
+        whole.bring(on, kept, wanted, at)
+        assert same_frames(first.frame, whole.frame) && first.hours() == whole.hours()
+        let readings = first.readings
+        first.bring(on, kept, wanted, at)
+        assert first.readings == readings
+        // Those of another hour are not taken.
+        let late = Carried.nothing()
+        late.bring(on, kept, two, record.file.RunHour { run: 1, hour: 4_050 })
+        let alone = Carried.nothing()
+        alone.bring(on, kept, one, at)
+        alone.join(move late)
+        assert alone.frame.held.len() == one.len()
+        for hour in [1_491i32, 4_050] {
+            first.bring(on, kept, wanted, record.file.RunHour { run: 1, hour })
+            whole.bring(on, kept, wanted, record.file.RunHour { run: 1, hour })
+            assert same_frames(first.frame, whole.frame)
+        }
+    }
+}
+
 test "a frame that goes on from hour to hour is the one that is read alone, forwards, backwards and into another run" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

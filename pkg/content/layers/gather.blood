@@ -101,14 +101,7 @@ priv fn digest_layer(mut layer: Layer, mut book: HashBook, mut seen: Seen, stop:
         beside.push_bytes(digest)
         descriptor = .Some((key, digest))
     }
-    let digest = layer.inventory.sum(std.hash.blake3(beside), { own =>
-        let files = own.digests()
-        if descriptor is .Some((key, digest)) {
-            if files.contains(key) { fail content.Failure.invalid("descriptor path collides with a covered layer file") }
-            files.insert(key.clone(), digest)
-        }
-        layer_hash(files)
-    })?
+    let digest = layer.inventory.sum(std.hash.blake3(beside), { own => own.layer_hash_with(descriptor.clone())? })?
     layer.installed_hash = .Some(digest)
     digest
 }
@@ -119,6 +112,112 @@ priv fn settle(mut layer: Layer, mut making: Making) -> [u8; 32] needs { content
 /// What goes along while layers are made.
 struct Making { book: HashBook, shelf: Shelf, seen: Seen, stop: Option<view Stop> }
 
+/// Compares `prefix + "/" + tail` with `other` without allocating.
+priv fn cmp_prefixed(prefix: [u8], tail: [u8], other: [u8]) -> std.Ordering {
+    let plen = prefix.len()
+    let total = plen + 1 + tail.len()
+    let limit = std.num.min(total, other.len())
+    for at in 0..limit {
+        let byte = if at < plen { prefix[at] } else if at == plen { '/' } else { tail[at - plen - 1] }
+        if byte != other[at] { return byte.cmp(other[at]) }
+    }
+    total.cmp(other.len())
+}
+priv fn cmp_two_prefixed(p1: [u8], t1: [u8], p2: [u8], t2: [u8]) -> std.Ordering {
+    let (l1, l2) = (p1.len() + 1 + t1.len(), p2.len() + 1 + t2.len())
+    let limit = std.num.min(l1, l2)
+    for at in 0..limit {
+        let b1 = if at < p1.len() { p1[at] } else if at == p1.len() { '/' } else { t1[at - p1.len() - 1] }
+        let b2 = if at < p2.len() { p2[at] } else if at == p2.len() { '/' } else { t2[at - p2.len() - 1] }
+        if b1 != b2 { return b1.cmp(b2) }
+    }
+    l1.cmp(l2)
+}
+priv fn next_covered(inventory: Inventory, from: u64) -> u64 {
+    let at = from
+    while at < inventory.members.len() && !inventory.members[at].covered { at += 1 }
+    at
+}
+/// Streams the merged SHA-256 of `home`, prefixed `builtin` layers and `descriptors` (later source wins on equal key).
+priv fn stream_game_hash(layers: [Layer], home: u64, builtin: [(str, u64)], descriptors: [(Vec<u8>, [u8; 32])]) -> [u8; 32] {
+    let desc: Vec<(Vec<u8>, [u8; 32], u64)> = Vec.with_capacity(descriptors.len())
+    for at in 0..descriptors.len() { desc.push((descriptors[at].0.clone(), descriptors[at].1, at)) }
+    desc.sort_by { a, b => std.slice.cmp(a.0, b.0).then(a.2.cmp(b.2)) }
+    // Keep only the last entry per duplicate descriptor path.
+    let uniq_desc: Vec<(Vec<u8>, [u8; 32])> = Vec.with_capacity(desc.len())
+    for at in 0..desc.len() {
+        if at + 1 < desc.len() && desc[at].0 == desc[at + 1].0 { continue }
+        uniq_desc.push((desc[at].0.clone(), desc[at].1))
+    }
+    let home_at = next_covered(layers[home].inventory, 0)
+    let builtin_at: Vec<u64> = [next_covered(layers[pair.1].inventory, 0) for pair in builtin]
+    let desc_at: u64 = 0
+    let hash = std.crypto.Sha256.new()
+    // Source tag: 0 = home, 1..=builtin.len() = builtin[tag - 1], builtin.len() + 1 = uniq_desc.
+    let desc_tag = builtin.len() + 1
+    let buf: Vec<u8> = []
+    loop {
+        let best_tag: Option<u64> = .None
+        if home_at < layers[home].inventory.members.len() { best_tag = .Some(0) }
+        for b in 0..builtin.len() {
+            if builtin_at[b] >= layers[builtin[b].1].inventory.members.len() { continue }
+            let is_less = match best_tag {
+                .None => true
+                .Some(tag) => if tag == 0 {
+                    cmp_prefixed(std.bytes.of_str(builtin[b].0), layers[builtin[b].1].inventory.path(builtin_at[b]), layers[home].inventory.path(home_at)) == .Less
+                } else {
+                    let prev = tag - 1
+                    cmp_two_prefixed(std.bytes.of_str(builtin[b].0), layers[builtin[b].1].inventory.path(builtin_at[b]), std.bytes.of_str(builtin[prev].0), layers[builtin[prev].1].inventory.path(builtin_at[prev])) == .Less
+                }
+            }
+            if is_less { best_tag = .Some(b + 1) }
+        }
+        if desc_at < uniq_desc.len() {
+            let is_less = match best_tag {
+                .None => true
+                .Some(tag) => if tag == 0 {
+                    std.slice.cmp(uniq_desc[desc_at].0, layers[home].inventory.path(home_at)) == .Less
+                } else {
+                    let prev = tag - 1
+                    cmp_prefixed(std.bytes.of_str(builtin[prev].0), layers[builtin[prev].1].inventory.path(builtin_at[prev]), uniq_desc[desc_at].0) == .Greater
+                }
+            }
+            if is_less { best_tag = .Some(desc_tag) }
+        }
+        let .Some(winner) = best_tag else { break }
+        // Advance every source equal to `winner`; later source's digest overwrites earlier.
+        let digest = [0u8; 32]
+        buf.clear()
+        if winner == 0 {
+            buf.push_bytes(layers[home].inventory.path(home_at))
+            digest = layers[home].inventory.members[home_at].digest
+            home_at = next_covered(layers[home].inventory, home_at + 1)
+        } else if winner == desc_tag {
+            buf.push_bytes(uniq_desc[desc_at].0)
+            digest = uniq_desc[desc_at].1
+            desc_at += 1
+        } else {
+            let b = winner - 1
+            buf.push_bytes(std.bytes.of_str(builtin[b].0))
+            buf.push('/')
+            buf.push_bytes(layers[builtin[b].1].inventory.path(builtin_at[b]))
+            digest = layers[builtin[b].1].inventory.members[builtin_at[b]].digest
+            builtin_at[b] = next_covered(layers[builtin[b].1].inventory, builtin_at[b] + 1)
+        }
+        for b in 0..builtin.len() {
+            if builtin_at[b] < layers[builtin[b].1].inventory.members.len() && cmp_prefixed(std.bytes.of_str(builtin[b].0), layers[builtin[b].1].inventory.path(builtin_at[b]), buf) == .Equal {
+                digest = layers[builtin[b].1].inventory.members[builtin_at[b]].digest
+                builtin_at[b] = next_covered(layers[builtin[b].1].inventory, builtin_at[b] + 1)
+            }
+        }
+        if desc_at < uniq_desc.len() && uniq_desc[desc_at].0.view_of() == buf.view_of() {
+            digest = uniq_desc[desc_at].1
+            desc_at += 1
+        }
+        push_layer_entry(mut hash, buf, digest)
+    }
+    hash.finish()
+}
 /// The digest of the game's own files: those of its folder, the layer at `home`, those of the layers that come with it, below their names, and
 /// their descriptors.
 priv fn game_hash(mut layers: Vec<Layer>, home: u64, builtin: [(str, u64)], descriptors: [(Vec<u8>, [u8; 32])]) -> [u8; 32] {
@@ -134,10 +233,7 @@ priv fn game_hash(mut layers: Vec<Layer>, home: u64, builtin: [(str, u64)], desc
     }
     let key = std.hash.blake3(beside)
     for (known, digest) in layers[home].inventory.sums { if known == key { return digest } }
-    let files = layers[home].inventory.digests()
-    for (prefix, at) in builtin { layers[at].inventory.digests().for_each { path, digest => files.insert(below_name(prefix, path), digest) } }
-    for (path, digest) in descriptors { files.insert(path.clone(), digest) }
-    let digest = layer_hash(files)
+    let digest = stream_game_hash(layers, home, builtin, descriptors)
     layers[home].inventory.sums.push((key, digest))
     layers[home].inventory.is_kept = false
     digest

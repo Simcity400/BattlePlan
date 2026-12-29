@@ -47,3 +47,29 @@ test "missing game defines use the native initial value and warn once for each n
         assert (try other.number("NGraphics", "GRADIENT_BORDERS_REFRESH_FREQ")) is .Err(_)
     }
 }
+
+test "defines kept on disk are reused when unchanged and rebuilt when a define file changes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-defines-kept")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        // First opening uses keep_later (deferred settlement), then warm openings reuse both defines and downstream kept_after pieces.
+        for (value, deferred, is_made) in [(17, true, true), (17, false, false), (29, false, true), (29, false, false)] {
+            let (got, downstream, made) = kept_define(root, value, deferred)?
+            assert got == value && downstream == value + 1 && made == is_made
+        }
+    }
+}
+priv fn kept_define(root: str, value: i32, deferred: bool) -> (i32, i32, bool) needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(root, [("common/defines/00_made.lua", "NDefines = { NGraphics = { SUN_HEIGHT = $value } }")])?
+    defer content.script.close_sample(move mount)
+    mount.words.identity = [7u8; 32]
+    if deferred { mount.keep_later("$root/cache", "test") } else { mount.keep_in("$root/cache", "test") }
+    let own = kept_for_display(mount.layers(), "rules")?
+    let sun = own.int32("NGraphics", "SUN_HEIGHT")?
+    let downstream = mount.layers().recorded_only().kept_after("downstream", "1", ["rules"], { _ => .Ok(sun + 1) })?
+    let is_made = !mount.made().is_empty()
+    let faults = mount.keep_made()
+    if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    (sun, downstream, is_made)
+}

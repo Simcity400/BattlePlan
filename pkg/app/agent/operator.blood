@@ -245,7 +245,7 @@ fn Operator.settle(mut own: Operator, request: agent.request.Request, asker: Ask
 fn Operator.settle_until(mut own: Operator, asker: Asker, end: u64, lets_fade: bool) -> Settled needs { Outside, Frames } fails { agent.Failure } {
     own.turn(asker, Turn {})?
     let since: Option<i32> = if own.seen.sample is .Some(sample) { .Some(sample.hour()) } else { .None }
-    let was_ready = false
+    let (was_ready, had_failed) = (false, false)
     loop {
         let (is_pictured, is_moving) = (own.seen.is_pictured(), if lets_fade { own.seen.moving.is_going() } else { own.seen.moving.is_any() })
         let is_ready = is_pictured && !is_moving
@@ -253,6 +253,10 @@ fn Operator.settle_until(mut own: Operator, asker: Asker, end: u64, lets_fade: b
         if is_ready && (was_ready || !own.seen.has_window) { return Settled { is_settled: true, is_pictured: true } }
         was_ready = is_ready
         if !is_pictured && !is_moving && own.seen.map_closed() is .Some(why) { return Settled { is_settled: true, is_pictured: false, waiting: [waits("Map", why)] } }
+        let has_failed = own.seen.has_failed() && !is_moving
+        // The turn that changes something can still hold the failure from before.
+        if has_failed && had_failed { return Settled { is_settled: true, is_pictured: false, waiting: own.seen.awaited.clone() } }
+        had_failed = has_failed
         // A page without a widget never gets a picture. Until 28 December every command on one took its whole limit, ten seconds.
         if own.seen.is_bare && own.seen.awaited.is_empty() && !is_moving { return Settled { is_settled: true, is_pictured: false } }
         if !is_ready && is_past(end) { return Settled { is_settled: true, is_pictured: false, waiting: own.seen.unsettled() } }
@@ -315,7 +319,7 @@ priv fn Operator.wait(mut own: Operator, request: agent.request.Request, asker: 
 priv fn is_met(began: u64) -> std.json.Value needs { std.sys.Clock } { game.json.object([("met", game.json.of_bool(true)), ("waitedSeconds", game.json.of_f64(std.sys.Clock.now().saturating_sub(began).to_f64() / 1e9))]) }
 priv fn Operator.wait_until(mut own: Operator, request: agent.request.Request, asker: Asker, timeout: f64, end: u64) needs { Outside, Frames } fails { agent.Failure } {
     let (shown, gone, for_picture) = (request.text("shown"), request.text("gone"), request.flag("pictured"))
-    let met_before = false
+    let (met_before, had_failed) = (false, false)
     // In a window time goes on while it is waited for: the map may be a turn or two behind the playhead then, but not before the hour at which the waiting began.
     let since: Option<i32> = .None
     loop {
@@ -329,6 +333,9 @@ priv fn Operator.wait_until(mut own: Operator, request: agent.request.Request, a
         if !met && for_picture && own.seen.map_closed() is .Some(why) {
             fail agent.Failure.usage("map.notOpen", why).with_hint("`app show analytics` leaves the map; `app state --fields map` says what it is.")
         }
+        let has_failed = for_picture && own.seen.has_failed()
+        if has_failed && had_failed { fail agent.Failure.timeout("What is missing has failed, and waiting brings nothing more: ${own.seen.awaited[0].reason ?? own.seen.awaited[0].title}").with_details(game.json.object([("waiting", waiting_json(own.seen.awaited))])) }
+        had_failed = has_failed
         if !met && is_past(end) { fail agent.Failure.timeout("The condition wasn't met within ${agent.registry.shown(timeout)} seconds.").with_details(game.json.object([("waiting", waiting_json(own.seen.awaited))])) }
         own.turn(asker, Turn { seconds: FRAME_SECONDS, look: Look { since } })?
         own.breathe()?

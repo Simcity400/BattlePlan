@@ -146,8 +146,11 @@ fn Films.close(move films: Films) needs { Drawing } {
 }
 /// Whether something here needs the still map, also while the window shows none.
 fn Films.wants_map(films: Films) -> bool {
-    if films.no_map is .Some(_) { return false }
-    if films.studio.shows_map() || !films.stills.is_idle() { return true }
+    films.no_map is .None && (films.wants_every_part() || !films.stills.is_idle())
+}
+/// Whether that is a film, whose camera may come to anything. A single picture says itself which parts it shows (`Stills.needed_steps`).
+fn Films.wants_every_part(films: Films) -> bool {
+    if films.studio.shows_map() { return true }
     for at in 0..films.runs.len() { if films.runs[at].shows_map && !films.runs[at].is_over { return true } }
     for at in 0..films.waits.len() { if films.waits[at].recipe.shows_map() && !films.waits[at].goes_apart() { return true } }
     false

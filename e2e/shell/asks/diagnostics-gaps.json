@@ -1,5 +1,5 @@
 {
- "about": "What a recording lacks for a widget stands in the diagnostics alone, not on the widget and not in the details of the recording",
+ "about": "Civilian Factory IC keeps the measured amount through a missing construction hour. The displayed and copied reports agree and omit the gap.",
  "from": ["acceptance.rs construction_log_gaps_are_only_in_shown_and_copied_diagnostics"],
  "recordings": {"campaign": "projects"},
  "steps": [
@@ -9,9 +9,9 @@
     "report_in = lambda seen: [text for part in seen.accessibility for text in (part['value'], part.label) if text and '\"versions\"' in text]",
     "shown_report = parsed(report_in(seen)[0])",
     "parsed(it.copied) == shown_report and widget(ring, 1).body == 'picture'",
-    "record = shown_report.recordings[0]",
-    "record.widgetDiagnostics == [{'branch': record.branch, 'dataset': 'production.construction-log', 'firstHour': 12, 'reason': 'Construction projects are not known at this hour'}]",
+    "any(part.name == 'Total' and part['value'] == 'Total 3 IC' for part in widget(ring, 1).semantics)",
+    "'widgetDiagnostics' not in shown_report.recordings[0]",
     "on(details, 'Recorded With')",
-    "not any('Construction projects are not known at this hour' in compact(seen) for seen in (ring, details))"]}
+    "not any('Construction projects are not known at this hour' in compact(view) for view in (ring, details, shown_report))"]}
  ]
 }

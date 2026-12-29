@@ -690,11 +690,6 @@ fn Bodies.names_countries(bodies: Bodies) -> bool {
     for table in bodies.tables { return table.source().model.names_countries() }
     true
 }
-/// The dataset that could not account for a part of what a breakdown shows, and why.
-fn Bodies.unaccounted(bodies: Bodies) -> Option<(str, str)> {
-    for own in bodies.breakdowns { return own.given.now.spec.unaccounted.clone() }
-    .None
-}
 /// A table draws its own empty picture. Only a refusal or an unavailable table replaces the picture.
 fn Bodies.refused(bodies: Bodies) -> Option<value.body.Body> {
     for own in bodies.apart { return if lent(own.now) is .Some(what) { what.refused.clone() } else { .None } }

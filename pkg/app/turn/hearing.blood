@@ -127,6 +127,10 @@ priv fn App.is_heard_first(mut a: App, event: window.input.Event) -> bool needs 
                 let _ = a.tell_input(.KeyUp(settings.app.KeyReleased { code }))
                 return false
             }
+            // A recording can open between input rounds. Check who owns playback before the first key.
+            let given = bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said)
+            let speed = a.ui.bars.has_speed_keys(given, a.ui.router)
+            if speed != a.state.input().has_speed_keys() { let _ = a.tell_input(.SpeedKeys(speed)) }
             a.ui.typed_shortcut = .None
             a.tell_input(.KeyDown(settings.app.KeyPressed { code, key: app.base.key_of(key, physical, pad), mods: app.base.mods_of(mods), repeat }))
         }
@@ -591,9 +595,6 @@ priv fn App.tell_focus(mut a: App) needs { Drawing } {
         if now is .Text(.Search) { let _ = a.act(.Library(.Refresh)) }
         a.clock.is_due = true
     }
-    let given = bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said)
-    let speed = a.ui.bars.has_speed_keys(given, a.ui.router)
-    if speed != a.state.input().has_speed_keys() { let _ = a.tell_input(.SpeedKeys(speed)) }
 }
 fn App.focus_page_name(mut a: App) needs { Drawing } {
     if a.ui.surfaces.popups.is_dialog_open() { return }

@@ -41,6 +41,8 @@ pub struct WorkGiven {
     pub shaders: view shade.Store
     /// One or none: a hand on the card, for the host of the game's windows.
     pub cards: view sys.turns.One<Vec<wgpu.Card>>
+    /// One or none: what the map has read of the game's files.
+    pub map_files: view sys.turns.One<Vec<app.details.MapFiles>>
     /// For whoever measures.
     pub marks: view sys.marks.Marks
 }

@@ -5,7 +5,7 @@
 ///
 ///     let shown = shown_of(subject)?
 ///     hour.bring(on, kept, layers, roles, view_, at)?                              // beside the pictures
-///     let given = DivisionGiven { given: host.given(texts, art), files, designs, content, hour, facts }
+///     let given = DivisionGiven { given: host.given(interface, texts, art), files, designs, content, hour, facts }
 ///     match window.show(given, mut source, mut portraits, shown, view_) { country, modifier => raised_by(country, modifier) }? {
 ///         .Same => ()
 ///         .New => panel.show(window.form)?
@@ -336,7 +336,7 @@ priv fn write_division(mut form: map.windows.host.Form, given: DivisionGiven, te
     let texts: view content.texts.localisation.Localisation = given.given.texts
     let list: Option<str> = if edit.names is .Some(_) { edit.names.clone() } else { template.names() }
     let called: str = ""
-    if list is .Some(key) { called = if key.is_empty() { if texts.get("NONE") is .Some(none) { none.to_owned() } else { "None" } } else { map.windows.equipment.text_or_key(texts, given.designs.division_names.get_cloned(std.text.ascii_lower_str(key)) ?? key) } }
+    if list is .Some(key) { called = if key.is_empty() { if texts.get("NONE") is .Some(none) { none.to_owned() } else { "None" } } else { map.windows.equipment.text_or_key(texts, given.files.called.get_cloned(std.text.ascii_lower_str(key)) ?? key) } }
     form.text(given.given, "division_names/name", called)
     if !menus.can_open_niches() { form.change("non_hq_view/niche_button") { mut own => own.enabled = .Some(false) } }
     let niche: Option<i32> = if edit.niche is .Some(_) { edit.niche } else { template.niche() }

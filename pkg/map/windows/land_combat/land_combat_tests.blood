@@ -70,7 +70,7 @@ priv fn fighter(side: u8, ordinal: u32, division: u64, role: u8, province: u32) 
 priv fn battle(rows: [record.tables.domains.land.LandCombatDivisionRow], all: [record.tables.domains.land.LandCombatDetailsRow]) -> Battle {
     let values: Vec<Option<record.tables.domains.land.LandCombatMemberValues>> = [.None for _ in rows]
     let order = ordered(rows)
-    Battle { id: 5, combats: [], details: [row.clone() for row in all], sides: [], is_border_war: .None, border_values: [.None, .None], members: map.reads.combat.Members { rows: [row.clone() for row in rows], values }, order, modifiers: [.Ok([]), .Ok([])] }
+    Battle { id: 5, combats: [], details: [row.clone() for row in all], sides: [], is_border_war: .None, border_values: [.None, .None], members: map.reads.combat.Members { rows: [row.clone() for row in rows], values }, order, modifiers: [[], []] }
 }
 
 test "divisions are found by side and number, and their role tells where they stand when nobody recorded the lists" {
@@ -173,7 +173,9 @@ priv fn modified(side: u8, ordinal: u32, division: Option<u64>, id: u16) -> reco
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn first_values(battle: Battle, divisions: [u64]) -> i64 {
     let sum: i64 = 0
-    for division in divisions { if (try battle.division_modifiers(0, division)) is .Ok(.Some(own)) { sum += own[0].value_a } }
+    for division in divisions {
+        if battle.division_modifiers(0, division) is .Some(own) { sum += own[0].value_a }
+    }
     sum
 }
 test "what modifies the divisions of a side is read once for all of them" {
@@ -183,5 +185,9 @@ test "what modifies the divisions of a side is read once for all of them" {
     frame.put(record.derive.Held.of_rows([modified(0, 0, .None, 1), modified(0, 1, .Some(12), 2), modified(1, 0, .Some(30), 4)], .Complete, .None)?)
     own.read_modifiers(frame)
     assert first_values(own, [13, 12, 30]) == 3
-    assert own.division_modifiers(1, 30)?.is_some() && own.division_modifiers(1, 12)?.is_none()
+    assert own.division_modifiers(1, 30).is_some() && own.division_modifiers(1, 12).is_none()
+    // A later hour with no modifier table keeps the members but none of the preceding breakdown.
+    own.read_modifiers(record.derive.Frame.empty(10))
+    assert own.division_modifiers(0, 13).is_none() && own.division_modifiers(1, 30).is_none()
+    assert own.member(0, 13).is_some() && own.member(1, 30).is_some()
 }

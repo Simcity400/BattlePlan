@@ -49,6 +49,8 @@ pub struct Regions {
     weather: Result<content.weather.ProvinceModifierRules, str>
     laws: Result<content.politics.occupation_laws.Laws, str>
     dynamic_modifiers: Result<content.politics.dynamic_modifiers.Database, str>
+    /// The kind of ground that a battle in each province is fought on.
+    province_terrains: Result<std.BTreeMap<u32, str>, str>
     /// Which provinces lie in the air regions, for the targets of planes.
     areas: map.reads.air.AreaContent
 }
@@ -91,6 +93,7 @@ fn Regions.read(basis: map.world.Basis) -> Regions needs { content.Reading } {
         cipher: worded(try cipher_of(basis.rules)), cipher_modifiers: blocks.one(cipher_at), owner_modifiers: blocks.several(owner_at, OWNER_MODIFIERS.len())
         weather_modifiers: [blocks.named(at, wanted[at]) for at in 0..weathers], sea_modifiers: blocks.by_name(weathers, seas), icon_modifiers: blocks.by_name(icon_at, icons)
         weather: worded(try content.weather.province_modifier_rules(layers)), laws: move laws, dynamic_modifiers: move dynamic
+        province_terrains: worded(try basis.province_terrains())
         areas: map.reads.air.AreaContent.of(basis.regions, basis.provinces, if most_mines is .Ok(own) { own } else { 0 }), most_mines: move most_mines
     }
 }

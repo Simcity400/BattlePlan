@@ -222,5 +222,7 @@ pub fn Stills.has_arrived(mut stills: Stills, ticket: u64) {
     stills.works[0].painter.has_arrived(ticket)
 }
 pub fn Stills.looks(stills: Stills) -> Option<Vec<FilmLook>> { if stills.works.is_empty() { .None } else { stills.works[0].painter.looks() } }
+/// The parts of the still map that the picture shows which is being made: none before its map is open.
+pub fn Stills.needed_steps(stills: Stills, basis: map.world.Basis) -> Vec<map.world.Step> { if stills.works.is_empty() { [] } else { stills.works[0].painter.needed_steps(basis) } }
 pub fn Stills.has_to_teach(stills: Stills) -> bool { !stills.works.is_empty() && stills.works[0].painter.has_to_teach() }
 pub fn Stills.teach(mut stills: Stills, mut parts: map.world.Parts, basis: map.world.Basis) { if !stills.works.is_empty() { stills.works[0].painter.teach(mut parts, basis) } }

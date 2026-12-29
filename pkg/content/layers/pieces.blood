@@ -36,6 +36,9 @@ struct PiecesHeld {
     write_faults: Vec<str> = []
     /// The folder of kept layers, if somebody has to look which of them are installed no longer.
     untidy: str = ""
+    /// Per-mount caches of live file stamps and folder glances checked during `live_stamps`, populated on demand.
+    live_stamps: Map<(u64, u64), Option<FileStamp>> = Map.new()
+    folder_same: Map<(u64, u64), bool> = Map.new()
 }
 /// A file that is to be written, without its head, with all answers that it rests on, also those behind what it is made of; and the new parts that
 /// belong behind it (see `shelf`). A file with parts is written if one of these may be.
@@ -52,7 +55,7 @@ priv fn Waiting.any_answer(one: Waiting, is_so: (Answered) -> bool) -> bool { on
 /// What a reader made before anybody knew the words of the installed game's program: all but the answers to his questions, for one of these may be about them, and the words of his files (`Layers.saw`).
 enum Deferred {
     /// `place`: where it is kept, and its key; none for what is only followed. `tail`: what stands in its file behind the answers.
-    Piece { name: str, place: Option<(str, [u8; 32])>, after: Vec<str>, strict: bool, asked: Vec<Asked>, tail: content.kept.Packed }
+    Piece { name: str, place: Option<(str, [u8; 32])>, after: Vec<str>, sees: Sees, strict: bool, asked: Vec<Asked>, tail: content.kept.Packed }
     Parts { path: str, key: [u8; 32], after: Vec<str>, leaves: Vec<DeferredLeaf> }
 }
 struct DeferredLeaf { name: Vec<u8>, asked: Vec<Asked>, tail: Vec<u8> }
@@ -111,7 +114,13 @@ pub fn Mount.keep_soon(mount: Mount, folder: str, program: str) needs { content.
     if is_known { mount.keep_in(folder, program) } else { mount.keep_later(folder, program) }
 }
 /// Other visual mods are shown, or none.
-fn Pieces.forget_rests(pieces: Pieces) { pieces.held.with { mut held => held.rests = Map.new() } }
+fn Pieces.forget_rests(pieces: Pieces) {
+    pieces.held.with { mut held =>
+        held.rests = Map.new()
+        held.live_stamps = Map.new()
+        held.folder_same = Map.new()
+    }
+}
 
 /// What `make` reads from these layers, or the same from an earlier opening. `make` may ask these layers and use nothing else that can change. What
 /// it notes for a person is kept with it. `form` tells one way of reading from another.
@@ -177,7 +186,7 @@ priv fn Layers.made_for_later<T>(layers: Layers, name: str, place: Option<(str, 
     layers.pass_on(asked, words)
     let value = (move made)?
     if place is .Some(_) { layers.mount.pieces.held.with { mut held => held.made.push(name.clone()) } }
-    if layers.mount.failed_reads() == failed { layers.mount.wait_for_words(.Piece { name: name.clone(), place: place.clone(), after: [own.clone() for own in after], strict: layers.strict, asked, tail: tail(notes, value) }) }
+    if layers.mount.failed_reads() == failed { layers.mount.wait_for_words(.Piece { name: name.clone(), place: place.clone(), after: [own.clone() for own in after], sees: layers.sees, strict: layers.strict, asked, tail: tail(notes, value) }) }
     value
 }
 /// What a piece rests on: what it is made of besides, its own answers, and both for a recording, whose pieces are looked at once more before they are written.
@@ -209,11 +218,13 @@ priv fn Mount.settle_deferred(mount: Mount) needs { content.Reading } {
     let known: std.BTreeMap<Asked, Vec<u32>> = std.BTreeMap.new()
     for one in move waiting {
         match move one {
-            .Piece { name, place, after, strict, asked, tail } => {
+            .Piece { name, place, after, sees, strict, asked, tail } => {
                 let .Some(words) = mount.words_of(asked, mut known) else { continue }
-                let layers = Layers { strict, ..mount.layers().for_load() }
-                if place is .Some((path, key)) { if layers.settle_piece(name, after, asked, words) is .Some(ground) { mount.wait(Waiting { path: path.clone(), key, file: piece_of(ground, words, move tail), rests: ground.rests, leaves: [] }) } } else {
-                    mount.remember(name, layers.answers(asked, words), .None)
+                let layers = Layers { sees, strict, ..mount.layers().for_load() }
+                if place is .Some((path, key)) {
+                    if layers.settle_piece(name, after, asked, words) is .Some(ground) { mount.wait(Waiting { path: path.clone(), key, file: piece_of(ground, words, move tail), rests: ground.rests, leaves: [] }) }
+                } else if mount.beside(after) is .Some(before) {
+                    mount.remember(name, layers.answers(asked, words), .Some(before))
                 }
             }
             .Parts { path, key, after, leaves } => {
@@ -264,16 +275,20 @@ priv fn content_of(file: [u8]) -> u64 fails { std.Malformed } {
     at
 }
 /// Reads something that is made anew at every opening, for pieces that are made of it: they name it in `after`.
-pub fn Layers.followed<T>(layers: Layers, name: str, make: (Layers) -> Result<T, content.Failure>) -> T needs { content.Reading } fails { content.Failure } {
+pub fn Layers.followed<T>(layers: Layers, name: str, make: (Layers) -> Result<T, content.Failure>) -> T needs { content.Reading } fails { content.Failure } { layers.followed_after(name, [], make)? }
+/// As `followed`, carrying forward the answers of pieces named in `after` so downstream `kept_after` pieces stay invalidated when those change.
+pub fn Layers.followed_after<T>(layers: Layers, name: str, after: [str], make: (Layers) -> Result<T, content.Failure>) -> T needs { content.Reading } fails { content.Failure } {
     let is_idle = layers.mount.pieces.held.with { mut held => held.folder == "" }
     if is_idle { return (make(layers))? }
-    if layers.mount.is_deferred() { return layers.made_for_later(name, .None, [], make, { _, _ => content.kept.Packed.nothing() })? }
+    if layers.mount.is_deferred() { return layers.made_for_later(name, .None, after, make, { _, _ => content.kept.Packed.nothing() })? }
     let failed = layers.mount.failed_reads()
     let trail = Trail.new()
     let made = make(layers.trailed(trail))
     let (asked, words) = trail.close()
     layers.pass_on(asked, words)
-    if made is .Ok(_) && layers.mount.failed_reads() == failed { layers.mount.remember(name, layers.answers(asked, words), .None) }
+    if made is .Ok(_) && layers.mount.failed_reads() == failed {
+        if layers.mount.beside(after) is .Some(before) { layers.mount.remember(name, layers.answers(asked, words), .Some(before)) }
+    }
     (move made)?
 }
 priv fn Mount.remember(mount: Mount, name: str, rows: Vec<Answered>, before: Option<Vec<Answered>>) {
@@ -340,11 +355,7 @@ pub fn Mount.flush_waiting(mount: Mount) needs { content.Reading } {
 /// nor of a recording's own. The answer is why something could not be written. What was kept of mods that are gone is removed.
 pub fn Mount.keep_made(mount: Mount) -> Vec<str> needs { content.Reading } {
     mount.walked().forget()
-    let unsaved = mount.standing.held.with { mut held => std.mem.replace(mut held.unsaved, .None) }
-    if move unsaved is .Some((book, game_dir, user_dir)) {
-        let memory = Memory.new()
-        let _ = close_book(book, game_dir, user_dir, mut memory)
-    }
+    mount.flush_unsaved()
     let untidy = mount.pieces.held.with { mut held => std.mem.replace(mut held.untidy, "") }
     if untidy != "" { tidy(untidy) }
     let faults = mount.pieces.held.with { mut held => std.mem.replace(mut held.write_faults, []) }
@@ -353,6 +364,10 @@ pub fn Mount.keep_made(mount: Mount) -> Vec<str> needs { content.Reading } {
 }
 
 priv fn Mount.write_waiting(mount: Mount, clear_made: bool) -> Vec<str> needs { content.Reading } {
+    mount.pieces.held.with { mut held =>
+        held.live_stamps = Map.new()
+        held.folder_same = Map.new()
+    }
     mount.settle_deferred()
     let waiting: Vec<Waiting> = mount.pieces.held.with { mut held =>
         if clear_made { held.made = [] }

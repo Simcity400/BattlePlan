@@ -89,8 +89,9 @@ struct Kept {
     tokens: Map<str, Option<u32>>
     ideas: Map<str, Result<IdeaText, str>>
     variants: Map<u64, Option<record.tables.domains.economy.VariantDefinitionRow>>
+    allowances: content.names.equipment.KnownAllowances
 }
-fn Kept.nothing() -> Kept { Kept { units: [], teams: [], grown: [], tokens: Map.new(), ideas: Map.new(), variants: Map.new() } }
+fn Kept.nothing() -> Kept { Kept { units: [], teams: [], grown: [], tokens: Map.new(), ideas: Map.new(), variants: Map.new(), allowances: content.names.equipment.KnownAllowances.nothing() } }
 /// The tokens of words. All that were not asked for yet are looked for together.
 fn Kept.numbers_of(mut kept_: Kept, site: Site, names: [str]) -> Vec<Option<u32>> {
     let wanted: Vec<str> = []

@@ -201,11 +201,7 @@ priv fn EntryKit.entry(kit: EntryKit, mut out: map.windows.land_combat.host.Bind
         out.withhold_in(mut values, ["str_bar", "org_bar"], "Land combat ${battle.id} division ${row.division}: its Divisions row is missing (${absence(land.frame(), .Divisions)}); its strength and organisation bars are hidden.")
     }
     if !is_committed { return }
-    let recorded = battle.division_modifiers(side, row.division)?
-    let .Some(modifiers) = recorded else {
-        out.refuse("Land combat ${battle.id} division ${row.division}: no LandCombatDivisionModifiers row records it (${absence(land.frame(), .LandCombatDivisionModifiers)}); its modifier icons are omitted.")
-        return
-    }
+    let modifiers = battle.division_modifiers(side, row.division)
     let exile: [Option<bool>; 2] = [.None, .None]
     if battle.details.len() > 0 && kit.rules is .Some(rules) {
         let told_ = [try kit.exiles.fights_occupier(battle, member, rules.exile_against_occupier), try kit.exiles.stands_on_core(row)]
@@ -216,7 +212,8 @@ priv fn EntryKit.entry(kit: EntryKit, mut out: map.windows.land_combat.host.Bind
             }
         }
     }
-    let (pictures, cut) = battle.pictures(member, modifiers.view_of(), side, kit.rules, exile)
+    let recorded: [record.tables.domains.land.CombatModifierValue] = if modifiers is .Some(found) { found.view_of() } else { [] }
+    let (pictures, cut) = battle.pictures(member, recorded, side, kit.rules, exile)
     if cut is .Some(own) { cuts.counts.insert((own.rank, own.why.clone()), (cuts.counts.get_cloned((own.rank, own.why.clone())) ?? 0) + 1) }
     icon_list(mut values, "modifier_icons_container/list", "modifier_icon_entry", pictures)
 }

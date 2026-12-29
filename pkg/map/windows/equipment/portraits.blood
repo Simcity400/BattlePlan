@@ -54,6 +54,8 @@ pub struct Portraits {
     drawing: Vec<PortraitAsk>
 }
 pub fn Portraits.new() -> Portraits { Portraits { held: [], wanted: [], drawing: [] } }
+/// Those that are on the card or can't be drawn, for whoever writes a window beside this one.
+pub fn Portraits.drawn(portraits: Portraits) -> Portraits { Portraits { held: portraits.held.clone(), ..Portraits.new() } }
 /// None: it is not drawn yet, and is wanted from now on. A search: also in a frame.
 pub fn Portraits.of(mut portraits: Portraits, model: str, side: u32) -> Option<Result<map.windows.host.Still, str>> {
     for at in 0..portraits.held.len() { if portraits.held[at].0.side == side && portraits.held[at].0.model == model { return .Some(portraits.held[at].1.clone()) } }

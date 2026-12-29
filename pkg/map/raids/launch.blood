@@ -9,7 +9,8 @@
 namespace map.raids
 
 /// The columns behind a launch, besides those of the scripts' world. `Moves` reads its own.
-const LAUNCH_READS: [record.derive.Reads; 21] = [
+const LAUNCH_READS: [record.derive.Reads; 22] = [
+    record.derive.Reads { table: .Countries, columns: "command_power_raw convoys_raw" }
     record.derive.Reads { table: .RaidCooldowns, columns: "*" }, record.derive.Reads { table: .RaidPathDistances, columns: "distance ok" }, record.derive.Reads { table: .NavalBases, columns: "country" }
     record.derive.Reads { table: .StockpileArchetypes, columns: "units" }, record.derive.Reads { table: .CountryCommandPower, columns: "*" }, record.derive.Reads { table: .AirBases, columns: "state province host kind" }
     record.derive.Reads { table: .AirWings, columns: "*" }, record.derive.Reads { table: .AceRangeInputs, columns: "*" }, record.derive.Reads { table: .RaidCountryInputs, columns: "*" }
@@ -90,8 +91,8 @@ struct LaunchHour {
     ours: u32
     /// The numbers that stand for the country.
     numbers: Vec<u32>
-    /// Its place among the countries of the scripts' world.
-    country: Result<u64, str>
+    /// Command power and convoys come from the launch frame. The scripts' world reads only a country's identity and manpower.
+    country: Result<record.tables.domains.world.CountryRow, str>
     held: Result<HeldUnits, str>
     units: Result<Vec<RaidUnit>, str>
     sites: Result<Vec<record.tables.domains.projects.RaidAirSiteRow>, str>
@@ -116,9 +117,7 @@ fn LaunchHour.read(hour: RaidHour, ours: u32) -> LaunchHour from { hour } {
     let rows: view script.triggers.Rows = hour.given.world.rows
     let numbers: Vec<u32> = []
     for link in rows.country_links { if link.canonical_slot == ours { numbers.push(link.id) } }
-    let country: Result<u64, str> = .Err("the raiding country has no Countries row")
-    if rows.countries.find_index({ row => row.canonical_slot == ours }) is .Some(at) { country = .Ok(at) }
-    if (try hour.whole(.Countries)) is .Err(refusal) { country = .Err(refusal.why.clone()) }
+    let country = worded(try hour.launch_country(ours))
     let held = worded(try held_units(hour))
     let units = worded(try own_units(hour, numbers, held))
     LaunchHour {
@@ -259,12 +258,23 @@ fn LaunchHour.command_power_row(facts: LaunchHour) -> record.tables.domains.poli
 }
 priv fn registered(value: Option<i64>, name: str) -> i64 fails { content.Refused } { map.reads.air.registered(value, name) catch { record.Invalid { why } => fail refused(why) } }
 
+priv fn RaidHour.launch_country(hour: RaidHour, ours: u32) -> record.tables.domains.world.CountryRow fails { content.Refused } {
+    hour.whole(.Countries)?
+    for row in hour.given.world.rows.countries {
+        if row.canonical_slot != ours { continue }
+        let country = hour.frame.find_by<record.tables.domains.world.CountryRow>(row.id.to_u64()) catch { record.Invalid { why } => fail refused(why) }
+        if country is .Some(own) { return own }
+        break
+    }
+    fail refused("the raiding country has no Countries row")
+}
+
 /// Whether the country has the command power for the kind of raid, and could ever have so much.
 fn LaunchHour.command_power(facts: LaunchHour, mut e: script.triggers.Evaluator, kind: content.raids.RaidType) -> script.triggers.Eval {
     match facts.country {
         .Err(why) => unknown(mut e, why)
-        .Ok(at) => {
-            if facts.hour.given.world.rows.countries[at].command_power_raw < kind.command_power_raw { return .False }
+        .Ok(country) => {
+            if country.command_power_raw < kind.command_power_raw { return .False }
             match (try facts.command_capacity()) { .Ok(most) => script.triggers.Eval.of(most >= kind.command_power_raw), .Err(refusal) => unknown(mut e, refusal.why) }
         }
     }
@@ -306,9 +316,8 @@ fn LaunchHour.stock_of(facts: LaunchHour, mut e: script.triggers.Evaluator, name
 }
 @overflow(wrap)
 priv fn LaunchHour.convoys(facts: LaunchHour) -> i32 fails { content.Refused } {
-    let at: u64 = 0
-    match facts.country { .Ok(own) => { at = own }, .Err(why) => fail refused(why) }
-    let .Some(every) = facts.hour.given.world.rows.countries[at].convoys_raw else { fail refused("the convoy cache is not valid this hour") }
+    let country = map.cards.lent(facts.country)?
+    let .Some(every) = country.convoys_raw else { fail refused("the convoy cache is not valid this hour") }
     let free = (every / 100_000).to_i32()
     let own: view record.tables.domains.projects.RaidCountryInputRow = facts.inputs(facts.ours)?
     if own.convoy_reservations.len() < 2 { return free }

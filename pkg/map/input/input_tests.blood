@@ -1836,19 +1836,6 @@ test "a map without a book of sounds says nothing to the player, who would open 
         close_test_map(move live)
     }
 }
-test "a map part that could not be drawn is named with the Map prefix" {
-    provide { wgpu.Calls, wgpu.Memory } {
-        let parts = map.world.Parts.nothing()
-        parts.faults[map.world.Step.Sprawl.index()] = .Some("map/default.map is not a bitmap")
-        let live = without_card()
-        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
-        let notes = live.not_drawn(map.view.MapGiven { world: parts.bare(), passes, shaders })
-        passes.close()
-        shaders.close()
-        close_test_map(move live)
-        assert notes == ["Map city sprawl not drawn: map/default.map is not a bitmap"]
-    }
-}
 /// Whether a job for pictures brings the flags of all hours, and whether nobody waits for it.
 priv fn pictures_asked(job: Option<MapJob>) -> Option<bool> {
     let .Some(own) = job else { return .None }
@@ -2573,4 +2560,12 @@ test "battle selections request UnitRules beside combat and cards parts" {
     assert land.contains(.UnitRules) && land.contains(.LandCombat) && land.contains(.Cards)
     assert naval.contains(.UnitRules) && naval.contains(.NavalCombat) && naval.contains(.LandCombat) && naval.contains(.Cards)
     assert result.contains(.UnitRules) && result.contains(.NavalCombat) && result.contains(.LandCombat) && result.contains(.Cards)
+}
+
+test "the window of a state waits for no part that it takes nothing from" {
+    let state: Vec<map.world.Step> = []
+    add_selection_steps(.State(1), mut state)
+    let sea: Vec<map.world.Step> = []
+    add_selection_steps(.NavalRegion(1), mut sea)
+    assert state == [.Regions, .Cards] && sea == [.Regions, .Cards]
 }

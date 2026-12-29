@@ -50,6 +50,10 @@ pub linear struct DetailWindows {
     scale: f32
     /// Whether whoever works beside the frames can have a hand on the card (`lend_card`). Without one no host is asked for.
     has_card: bool = true
+    /// Which files the map has to have read for a window to be made with the same (`MapFiles.installation`).
+    installation: u64 = 0
+    /// Whether the map is there and lends them. Once it has gone, windows that nobody looks at don't keep its files in memory.
+    has_map: bool = false
     within: draw.marks.Rect
     is_shown: bool
     is_reduced: bool
@@ -139,7 +143,11 @@ priv fn DetailWindows.follow(mut windows: DetailWindows, given: Given) {
 }
 /// A window was closed. That of a battle fades out if anybody sees it; the sheet of any other goes with the next `send`.
 priv fn DetailWindows.let_go(mut windows: DetailWindows, move held: Held) {
-    let Held { battles, sheet, sheet_id, rect, is_seen, .. } = move held
+    let Held { battles, games, shown, sheet, sheet_id, rect, is_seen, .. } = move held
+    for own in move games {
+        let g = own
+        if !g.hours.is_empty() && windows.stage_of(shown) is .Some(i) { windows.stages[i].kept = g.give_hours() }
+    }
     for b in battles {
         for tile in b.sea.tiles { windows.free_art.push(tile.1) }
         for art in b.sea.free { windows.free_art.push(art) }
@@ -534,6 +542,7 @@ pub fn DetailWindows.show(mut windows: DetailWindows, given: Given, look: app.ba
         windows.open[at].is_seen = window.seen
         if windows.open[at].is_game() {
             windows.open[at].follow_game(window, given, mut wishes)
+            windows.lend_hours(at, given.app.details(), window)
             continue
         }
         let (other, hour) = (window.shown.other, windows.open[at].hour)
@@ -843,6 +852,10 @@ pub fn DetailWindows.open(mut windows: DetailWindows, open: widget.family.Open, 
 
 /// Before the first card has come, and behind one that was lost, the host of the game's windows waits for the next.
 pub fn DetailWindows.lend_card(mut windows: DetailWindows, is_lent: bool) { windows.has_card = is_lent }
+pub fn DetailWindows.know_files(mut windows: DetailWindows, installation: u64, has_map: bool) {
+    windows.installation = installation
+    windows.has_map = has_map
+}
 /// The next piece of work that nobody has taken yet; ask until there is none. What a window no longer shows is not asked for, and a second hour waits until the first came,
 /// so a drag asks only for where it is. 0.1 us when there is nothing.
 pub fn DetailWindows.next_job(mut windows: DetailWindows, other: Option<settings.campaigns.Role>) -> Option<Job> needs { wgpu.Gpu } {
@@ -895,7 +908,7 @@ fn DetailWindows.has_wishes(windows: DetailWindows) -> bool {
         if !held.is_game() { continue }
         let .Some(i) = windows.stage_of(held.shown) else { return windows.is_shown }
         if windows.stages[i].has_wishes() && (windows.has_card || windows.stages[i].is_ready()) { return windows.is_shown }
-        if held.ticket == 0 && windows.stages[i].ticket == 0 && windows.stages[i].lost is .None && !held.games[0].at_target() { return true }
+        if held.ticket == 0 && windows.stages[i].ticket == 0 && windows.stages[i].lost is .None && !held.games[0].at_target() && (windows.has_card || windows.stages[i].is_ready()) { return true }
     }
     false
 }

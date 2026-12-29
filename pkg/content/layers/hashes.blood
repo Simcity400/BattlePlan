@@ -207,15 +207,42 @@ priv fn book_look(book: HashBook, path: str, listed: Option<FileStamp>) -> Answe
     }
     read_whole(path, key, move opened)?
 }
+/// As `book_look`, reusing `piece` when the file must be read.
+priv fn book_look_into(book: HashBook, path: str, listed: Option<FileStamp>, mut piece: Vec<u8>) -> Answer needs { content.Files } fails { content.Failure } {
+    let key = book_name(path)
+    if listed is .Some(stamp) && book_known(book, key, stamp) is .Some((digest, settled, one_name)) && one_name { return Answer { key, stamp, one_name, digest, settled, read: false } }
+    let opened = sys.files.open_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    let (stamp, one_name) = (stamp_in(opened.state), opened.names == 1)
+    if book_known(book, key, stamp) is .Some((digest, settled, said)) {
+        opened.shut()
+        return Answer { key, stamp, one_name, digest, settled: settled && said == one_name, read: false }
+    }
+    read_whole_into(path, key, move opened, mut piece)?
+}
 /// What the book will say of a file, by its bytes alone. `stands_back`: the drive has something more urgent to read.
 fn answer_of(path: str, stands_back: bool) -> Answer needs { content.Files } fails { content.Failure } {
     let opened = sys.files.open_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
     if stands_back { opened.stands_back() }
     read_whole(path, book_name(path), move opened)?
 }
+/// As `answer_of`, reusing `piece` across files on the same reader thread.
+fn answer_of_into(path: str, stands_back: bool, mut piece: Vec<u8>) -> Answer needs { content.Files } fails { content.Failure } {
+    let opened = sys.files.open_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    if stands_back { opened.stands_back() }
+    read_whole_into(path, book_name(path), move opened, mut piece)?
+}
 priv fn read_whole(path: str, key: str, move opened: sys.files.Opened) -> Answer needs { content.Files } fails { content.Failure } {
     let (stamp, one_name) = (stamp_in(opened.state), opened.names == 1)
     let read = try opened.digest()
+    let same = opened.is_same()
+    opened.shut()
+    let (digest, length) = read? catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    if length != stamp.length || !same { fail content.Failure.invalid("content file changed while hashing: $path") }
+    Answer { key: key.clone(), stamp, one_name, digest, settled: false, read: true }
+}
+priv fn read_whole_into(path: str, key: str, move opened: sys.files.Opened, mut piece: Vec<u8>) -> Answer needs { content.Files } fails { content.Failure } {
+    let (stamp, one_name) = (stamp_in(opened.state), opened.names == 1)
+    let read = try opened.digest_into(mut piece)
     let same = opened.is_same()
     opened.shut()
     let (digest, length) = read? catch { std.sys.IoError { kind, .. } => fail system(kind) }
