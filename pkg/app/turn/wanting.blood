@@ -44,4 +44,4 @@ fn WantsKept.lacking(mut kept: WantsKept, datasets: [facts.all.Dataset], lacks: 
     out
 }
 /// The same of a campaign whose files are open.
-fn lacking_of(mut kept: WantsKept, held: Held, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> { kept.lacking(datasets, { parts => !held.own[0].lacking(parts).is_empty() }) }
+fn lacking_of(mut kept: WantsKept, held: Held, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> { kept.lacking(datasets, { parts => held.own[0].awaits_parts(parts) }) }

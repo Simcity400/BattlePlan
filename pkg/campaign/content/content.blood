@@ -598,6 +598,10 @@ priv fn read_step(files: Files, own: Content, mine: Parts, ready: Vec<facts.kit.
 
 /// The parts that are there.
 pub fn Content.held(own: Content) -> Vec<facts.kit.ContentPart> { [one.part for one in own.parts.held] }
+/// A guarded definition has a place to be read into, but cannot yet answer a question.
+pub fn Content.awaits_parts(own: Content, parts: [facts.kit.ContentPart]) -> bool {
+    parts.any({ part => !own.parts.holds(part) || own.is_guarded && !stands_uncompared(part) })
+}
 /// Those of the parts that are not there yet. A dataset is ready to be named when none of its own is lacking.
 pub fn Content.lacking(own: Content, parts: [facts.kit.ContentPart]) -> Vec<facts.kit.ContentPart> { [part for part in parts if !own.parts.holds(part)] }
 /// The next part that nobody has read, in the order in which they are most likely asked for. To be asked when nobody waits for anything.

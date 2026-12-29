@@ -108,6 +108,9 @@ fn naval_told(given: facts.all.Answers, links: u64, details: u64, names: Option<
 fn battle_datasets(kind: Kind) -> Vec<facts.all.Dataset> { if kind is .LandBattle { [.LandBattleLinks, .LandBattleDetails] } else { [.Naval(.BattleLinks), .Naval(.BattleDetails)] } }
 /// The same with the list of battles, which alone knows one again behind a load: what has to lie in memory before a window takes its battle from there.
 fn listed_battle_datasets(kind: Kind) -> Vec<facts.all.Dataset> { if kind is .LandBattle { facts.all.LAND_BATTLE_WINDOW.to_vec() } else { facts.all.BATTLE_WINDOW.to_vec() } }
+fn battle_at_hand(source: campaign.open.Campaign, line: u64, kind: Kind) -> bool needs { facts.kit.Content } {
+    source.has_rows(line, listed_battle_datasets(kind)) && !facts.kit.Content.awaits_parts(campaign.content.parts_of(battle_datasets(kind)))
+}
 /// A battle as of `hour` out of the campaign's own logs, for whoever knows that they are there.
 fn logged_battle(source: campaign.open.Campaign, line: u64, mut board: campaign.open.Board, kind: Kind, subject: str, hour: i32, scope: game.model.battle_link.Scope) -> BattleAnswered needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let own: Vec<record.hour.Stretch> = source.lines[line].stretches.clone()
@@ -186,7 +189,7 @@ fn sinking_link_read(source: campaign.open.Campaign, line: u64, mut board: campa
         .Linked(own) => if own.combat is .Some(number) { .Some(.Live { combat: number, first_hour: own.start_hour }) } else if own.result is .Some(result) { .Some(.Result { id: result.id }) } else { .None }
     }
     let .Some(battle) = key else { return .Told(BattleTold { unlinked: .Some(NotTold { why: game.model.battle_link.BATTLE_NOT_RECORDED_AT_HOUR }), sinking: [summary] }) }
-    if !source.has_rows(line, listed_battle_datasets(.NavalBattle)) { return .NeedsDetail { summary, link, battle } }
+    if !battle_at_hand(source, line, .NavalBattle) { return .NeedsDetail { summary, link, battle } }
     let answered = naval_read(source, line, mut board, (battle.encode(), summary.occurrence), hour, scope, branch, .Some(summary.sink_hour)) catch { refused => return .Told(BattleTold { sinking: [summary], ..unread(refused.text()) }) }
     match move answered {
         .Later => .Later

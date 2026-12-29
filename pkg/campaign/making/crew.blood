@@ -79,7 +79,9 @@ priv fn Setting.note(setting: Setting, out: std.sync.Channel<Told>, who: str, wh
 }
 
 /// As long as no part of the game's files is there. No finding is asked that needs one, for `Campaign.lacks_content` keeps those back.
-pub layer NothingRead: facts.kit.Content {}
+pub layer NothingRead: facts.kit.Content {
+    fn awaits_parts(parts: [facts.kit.ContentPart]) -> bool { !parts.is_empty() }
+}
 
 /// Makes everything on the list and whatever is asked for behind it, until somebody says `.Stop`: then the answer is nothing. When something is asked of another state of the file the answer is
 /// that state, `missing` is what it lacks, and whoever called opens it and calls again. `out`: where everything is told. `on`: an opened recording of the state that `missing` is of. `names`: none before the first.

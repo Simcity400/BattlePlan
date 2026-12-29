@@ -122,7 +122,7 @@ test "glass that was worked out for an earlier picture looks as in a picture pai
         store.update(card, mut ring, mut frame, upper, mut over, text)?
         let ground = GroundLook {
             canvas: draw.marks.Rgba.from_hex(0x102030), lights: [Light { box: [0.1f32, 0.1f32, 0.6f32, 0.9f32], color: draw.marks.Rgba.from_hex(0xc08040) }], lit: true, light_blur: 6.0, saturation: 1.2
-            pattern: .Some(GroundPattern { kind: .Grid, ink: draw.marks.Rgba.from_hex(0xffffff).with_alpha(0.3), scale: 1.0 }), glass_blur: 4.0
+            pattern: .Some(GroundPattern { kind: .Grid, ink: draw.marks.Rgba.from_hex(0xffffff).with_alpha(0.3), scale: 1.0 }), glass_blur: 7.0
         }
         let with = Drawing { ground, glass: true, clock: 0.0 }
         let steps = [Step.Sheet { id: lower, cut: draw.Area.of(0, 0, 100, 70), behind: .Ground }, Step.Sheet { id: upper, cut: draw.Area.of(0, 0, 100, 70), behind: .Ground }]
@@ -137,6 +137,8 @@ test "glass that was worked out for an earlier picture looks as in a picture pai
             let _ = anew.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
             if picture.rows() != anew.rows() { same = false }
         }
+        // The pane asks for 4 pixels of blur, even when the theme suggests 7.
+        assert picture.paper[0].glass_blur == look.blur
         assert same && picture.paper[0].panes[0].len() == 1
         assert frame.send(mut card, mut ring)? is .None
     }

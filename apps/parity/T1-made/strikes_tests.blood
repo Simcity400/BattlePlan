@@ -5,7 +5,7 @@ test "the three impacts use different provinces and the bombardment log is conti
     let .Some(bombs) = impact("NuclearStrikes", 1)? else { assert false }
     let nuclear: Option<record.tables.domains.events.NuclearStrikeRow> = bombs.first(1)?
     let .Some(bomb) = move nuclear else { assert false }
-    assert bomb.hour == 1 && bomb.province == 1
+    assert bomb.hour == 1 && bomb.province == 1 && bomb.impact_order == .Value(1)
     assert impact("NuclearStrikes", 2)? is .None
 
     let .Some(first) = impact("MapEvents", 1)? else { assert false }
@@ -16,8 +16,8 @@ test "the three impacts use different provinces and the bombardment log is conti
     let .Some(after) = move end else { assert false }
     assert hits.events.len() == 1 && hits.events[0].hour == 1
     let .CriticalShoreBombardment(hit) = hits.events[0].payload else { assert false }
-    assert hit.province == 2
-    assert after.events.is_empty() && after.continues(hits)
+    assert hit.province == 2 && hits.bombardment_order == .Value([2])
+    assert after.events.is_empty() && after.bombardment_order == .Value([]) && after.continues(hits)
 
     let .Some(inputs) = impact("AirMissionInputs", 0)? else { assert false }
     let target: Option<record.tables.domains.air.AirMissionInputRow> = inputs.first(0)?

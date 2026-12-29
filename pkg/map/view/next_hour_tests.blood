@@ -603,8 +603,7 @@ test "next hour playback keeps the exact hour at 240 Hz and 60 Hz" {
     }
 }
 
-/// A memory that has not read which runs there are.
-priv fn memory(recording: u64, taken: u64) -> HeldNow { HeldNow { recording, taken, awaits_runs: true } }
+priv fn memory(recording: u64, taken: u64) -> HeldNow { HeldNow { recording, taken } }
 test "an answer without an hour says nothing of how long one takes, and the same nothing is asked for once" {
     let lane = NextLane.new()
     for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 14.4 }) }
@@ -615,8 +614,6 @@ test "an answer without an hour says nothing of how long one takes, and the same
     for _ in 0..50u64 { lane.receive(NextHour { is_made: false, fills: true, asked_with: .Some(memory(5, 1)), ..made(11, 7, 0.0002) }) }
     assert lane.lead() == lead && lane.lacks
     assert lane.holds_off(memory(5, 1), 0, 0) && !lane.holds_off(memory(5, 2), 0, 0) && !lane.holds_off(memory(6, 1), 0, 0)
-    // Time has stopped and the memory stays as it is, but now the file can be asked.
-    assert !lane.holds_off(HeldNow { awaits_runs: false, ..memory(5, 1) }, 0, 0)
     // Behind a pause it is another question.
     lane.rest()
     assert !lane.holds_off(memory(5, 1), 0, 0)

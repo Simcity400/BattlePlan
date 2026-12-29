@@ -33,6 +33,7 @@ pub layer Recorded(own: view Content, countries: view Countries, telling: view T
     fn scripted_focus_icon(tag: str, hour: i32, token: str, continuous: bool) -> Result<str, str> { own.tell_with(telling, .Some(countries), on, line, hour, .FocusIcon { tag: tag.clone(), is_continuous: continuous }, token, "") }
     fn worlds_wanted(most: u64) -> Option<facts.kit.CarriedWants> { telling.wanted(most).carry() }
     fn awaits_worlds() -> bool { !telling.is_beside && telling.has_waiting() }
+    fn awaits_parts(parts: [facts.kit.ContentPart]) -> bool { own.awaits_parts(parts) }
     fn forget_worlds() { if !telling.is_beside { telling.forget_waiting() } }
     fn take_world(at: record.file.RunHour, move world: facts.kit.CarriedWorld) -> bool { own.take_world(telling, .Some(countries.oracle), on.container.revision(), at, world.world()) }
     fn shows_hidden() -> bool { is_all_shown }

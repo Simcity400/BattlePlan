@@ -1942,7 +1942,7 @@ test "a jump through NextHour reads unpacked far near-only columns straight from
     }
 }
 
-test "a play that begins behind a jump into hours that nobody was near goes on at once, and what fills the memory comes before all else" {
+test "a play that begins behind a jump into hours that nobody was near goes on at once, also the first of all, and what fills the memory comes before all else" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
         write_far_and_near_recording("r")?
         let unpacker = record.file.Unpacker.open()
@@ -1954,48 +1954,60 @@ test "a play that begins behind a jump into hours that nobody was near goes on a
         let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
         let (options, near, parts) = (shown_options("default"), at_height(100.0f32), map.world.Parts.nothing())
         let usual = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
-        let (held, first) = Held.at_first_with(on, options, at_height(1800.0f32), CUTOFFS, usual, moment_in(run, run.first))
-        held.holds_around = .Some(200)
-        let _ = held_whole(mut held, on)
-        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
-        let slot = HourSlot.new(held.history)
-        slot.begin_with(first, held.history)
-        // The jump has opened its own hour, 3,000 hours further on, and time plays from there: a beat of 10 ms.
-        let hand = run.first + 3_000
-        slot.shown = .Some(ShownHour { line: line.id, hour: hand, viewer: .None })
-        let ask = HourAsk { options, camera: near, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
-        slot.choose_under(held, ask, CUTOFFS, false)
-        go_to(mut slot.pair, Source { on, held, line }, hand, .Ok(moment_in(run, hand)), slot.every)?
-        let (lane, came, position) = (NextLane.new(), 0u64, hand.to_f64())
-        for picture in 0..20u64 {
-            let source = Source { on, held, line }
-            let plays = Plays { speed: 100.0, position: position + picture.to_f64() }
-            let playing = HourAsk { plays: .Some(plays), ..ask }
-            lane.follow(plays)
-            lane.reads_from = 0
-            let job = lane.asks(slot, source, playing, false, 0)
-            if move job is .Some(next) {
-                assert next.fills
-                next.make_room(source)
-                next.is_made = next.slot.go_ahead(source, next.at, HourAsk { fills: next.fills, ..playing }, CUTOFFS, next.without, next.lacks_own, next.is_awaited())
-                next.is_read = next.slot.was_read
-                assert next.is_made && next.is_read
-                let cells: u64 = 0
-                assert next.slot.pair.shown.moment() == .Some(next.at) && next.slot.pair.shown.differences(held.history, on, next.slot.every, mut cells).is_empty() && cells > 0
-                came += 1
-                lane.receive(move next)
-                lane.lay_back()
+        // `is_first`: nobody has filled the memory while time stood, so it has the hour of the start alone.
+        for is_first in [false, true] {
+            let (held, first) = Held.at_first_with(on, options, at_height(1800.0f32), CUTOFFS, usual, moment_in(run, run.first))
+            held.holds_around = .Some(200)
+            if is_first {
+                held.defer_holding()
+                held.resume_holding()
+                assert held.awaits_runs()
+            } else { let _ = held_whole(mut held, on) }
+            let step: HoldStep = if is_first { .Ahead } else { .Columns }
+            let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+            let slot = HourSlot.new(held.history)
+            slot.begin_with(first, held.history)
+            // The jump has opened its own hour, 3,000 hours further on, and time plays from there: a beat of 10 ms.
+            let hand = run.first + 3_000
+            slot.shown = .Some(ShownHour { line: line.id, hour: hand, viewer: .None })
+            let ask = HourAsk { options, camera: near, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
+            slot.choose_under(held, ask, CUTOFFS, false)
+            go_to(mut slot.pair, Source { on, held, line }, hand, .Ok(moment_in(run, hand)), slot.every)?
+            // Whoever goes on before the hour of his jump has come asks for the one on which the hand is by then, and gets it as well.
+            let jump = NextHour.new(slot, Source { on, held, line }, moment_in(run, hand + 5), ask)
+            jump.make_room(Source { on, held, line })
+            assert jump.slot.go_ahead(Source { on, held, line }, jump.at, HourAsk { jumps: true, ..ask }, CUTOFFS, [], false) && jump.slot.pair.shown.moment() == .Some(jump.at) && jump.slot.pair.shown.has(jump.slot.every)
+            let (lane, came, position) = (NextLane.new(), 0u64, hand.to_f64())
+            for picture in 0..20u64 {
+                let source = Source { on, held, line }
+                let plays = Plays { speed: 100.0, position: position + picture.to_f64() }
+                let playing = HourAsk { plays: .Some(plays), ..ask }
+                lane.follow(plays)
+                lane.reads_from = 0
+                let job = lane.asks(slot, source, playing, false, 0)
+                if move job is .Some(next) {
+                    assert next.fills
+                    next.make_room(source)
+                    next.is_made = next.slot.go_ahead(source, next.at, HourAsk { fills: next.fills, ..playing }, CUTOFFS, next.without, next.lacks_own, next.is_awaited())
+                    next.is_read = next.slot.was_read
+                    assert next.is_made && next.is_read
+                    let cells: u64 = 0
+                    assert next.slot.pair.shown.moment() == .Some(next.at) && next.slot.pair.shown.differences(held.history, on, next.slot.every, mut cells).is_empty() && cells > 0
+                    came += 1
+                    lane.receive(move next)
+                    lane.lay_back()
+                }
             }
+            assert came >= 10 && lane.lacks
+            // The picture says that its hours are missing. What the hours before tell of them would come first otherwise, and take the threads.
+            let there = moment_in(run, hand + 20).at
+            held.tell(there, there, near, true, false)
+            let ask_past = PastAsk { countries: [], at: .Some(there), moves: .Plays, speed: 100.0 }
+            assert held.lacks_first(on, [ask_past]) == .Some(0)
+            for owes in [true, false] { assert held.due(on, [ask_past], owes) == .Some(HeldDue.Step(step)) && held.due_now(on, [ask_past], false, owes) == .Some(HeldDue.Step(step)) }
+            held.tell(there, there, near, false, false)
+            assert held.due_now(on, [ask_past], false) == .Some(if is_first { HeldDue.Step(step) } else { HeldDue.Past(0) })
         }
-        assert came >= 10 && lane.lacks
-        // The picture says that its hours are missing. What the hours before tell of them would come first otherwise, and take the threads.
-        let there = moment_in(run, hand + 20).at
-        held.tell(there, there, near, true, false)
-        let ask_past = PastAsk { countries: [], at: .Some(there), moves: .Plays, speed: 100.0 }
-        assert held.lacks_first(on, [ask_past]) == .Some(0)
-        for owes in [true, false] { assert held.due(on, [ask_past], owes) == .Some(HeldDue.Step(.Columns)) && held.due_now(on, [ask_past], false, owes) == .Some(HeldDue.Step(.Columns)) }
-        held.tell(there, there, near, false, false)
-        assert held.due_now(on, [ask_past], false) == .Some(HeldDue.Past(0))
     }
 }
 

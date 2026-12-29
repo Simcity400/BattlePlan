@@ -740,6 +740,19 @@ priv fn Tile.waits_a_turn(mut tile: Tile, board: campaign.open.Board) -> bool {
     tile.say_body(if tile.shown_hour is .Some(since) { .Held { since } } else { .Loading { label: .Loading, label_shown: false } })
     true
 }
+/// The board answered in place of the view. A cached picture has already moved into the tile,
+/// so its refusal must be forgotten with it or the next reuse will report a picture.
+fn Tile.show_instead(mut tile: Tile, body: value.body.Body) {
+    tile.say_body(body)
+    tile.shown_hour = .None
+    if tile.blocked is .Some(_) || tile.blocked_next is .Some(_) {
+        tile.made = .None
+        tile.is_ahead = false
+        tile.blocked = .None
+        tile.blocked_next = .None
+    }
+    tile.is_make_due = true
+}
 priv fn Tile.make(mut tile: Tile, board: campaign.open.Board, mut work: views.shared.Work, mut ahead: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
     if tile.lone is .Some(_) { return }
     if tile.is_playing != now.is_playing { tile.is_playing = now.is_playing; tile.is_head_due = true }
@@ -757,8 +770,7 @@ priv fn Tile.make(mut tile: Tile, board: campaign.open.Board, mut work: views.sh
         let is_held = shown.body is .Held { .. } || !tile.before.is_empty() && shown.body is .Loading { .. } | .UpdatingAnalytics { .. } | .Waiting
         if is_held {
             tile.say_body(if tile.shown_hour is .Some(since) { .Held { since } } else { .Loading { label: .Loading, label_shown: false } })
-        } else { tile.say_body(shown.body) }
-        if !is_held { tile.shown_hour = .None; tile.blocked = .None; tile.blocked_next = .None; tile.is_make_due = true }
+        } else { tile.show_instead(shown.body) }
         return
     }
     if tile.is_right_at(shown) {

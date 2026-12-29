@@ -91,6 +91,32 @@ test "a frame in which nothing has changed takes no memory and builds nothing" {
         }
     }
 }
+test "a replacement at the same hour takes its ring order and colours from the completed figures" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let early = losses(.Ring, [a_part("a", .None, 40), a_part("b", .None, 10)])
+        let complete = losses(.Ring, [a_part("a", .None, 40), a_part("b", .None, 80), a_part("c", .None, 20)])
+        let direct = Page.of(complete.clone())
+        direct.show(kit)
+        for advance in [false, true] {
+            let page = Page.of(early.clone())
+            page.show(kit)
+            page.own.now = complete.clone()
+            if advance { page.own.now.hour += 1 }
+            page.own.stamp = draw.marks.Stamp { bits: 2 }
+            page.show(kit)
+            let .Some(after) = page.laid else { assert false }
+            let .Some(expected) = direct.laid else { assert false }
+            assert after.laid.dial is .Some(_) && expected.laid.dial is .Some(_)
+            if advance {
+                assert after.level.parts[0].row == .Some(0)
+            } else {
+                assert after.level.parts[0].row == .Some(1)
+                assert after.level.dealt == expected.level.dealt && after.drawn == expected.drawn
+            }
+        }
+    }
+}
 test "an hour that comes draws only the rows that changed" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let kit = Kit.new()

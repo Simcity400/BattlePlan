@@ -8,6 +8,7 @@
   ["app", "page", "--new", "Battles", "--no-settle"],
   ["app", "page", "Battles", "--add", "land-battles/default", "--timeout", "120"],
   ["app", "widget", "Land Battles", "--expand", "--timeout", "120"],
+  ["app", "wait", "--shown", "9th Battle of Amiens", "--timeout", "60"],
   {"keep": "log"},
   {"click": "9th Battle of Amiens", "in": "Land Battles", "role": "row"},
   {"keep": "details"},

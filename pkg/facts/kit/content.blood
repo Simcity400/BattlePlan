@@ -24,6 +24,7 @@ pub service Content {
     fn worlds_wanted(_most: u64) -> Option<CarriedWants> { .None }
     /// Whether some text was asked for that waits for a world, and to let all of these go: whoever wants one of them asks for it again.
     fn awaits_worlds() -> bool { false }
+    fn awaits_parts(_parts: [ContentPart]) -> bool { false }
     fn forget_worlds() {}
     fn take_world(_at: record.file.RunHour, move world: CarriedWorld) -> bool {
         world.drop()

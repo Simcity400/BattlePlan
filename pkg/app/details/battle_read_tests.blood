@@ -65,6 +65,10 @@ test "a row that names no battle, or one of a later hour, is answered without a 
     }
 }
 
+priv layer MissingBattlePlaces: facts.kit.Content {
+    fn awaits_parts(parts: [facts.kit.ContentPart]) -> bool { parts.any({ part => part is .ProvinceTerrain | .Regions }) }
+}
+
 test "a prepared campaign and a separate battle read agree on the refusals in both windows" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
@@ -91,6 +95,10 @@ test "a prepared campaign and a separate battle read agree on the refusals in bo
                 let alone = asked.read(source.recording, kept, kind, subject, hour, record.write.Stop.new())
                 source.prepare(listed_battle_datasets(kind))?
                 assert source.has_rows(0, listed_battle_datasets(kind))
+                let places = campaign.content.parts_of(battle_datasets(kind))
+                assert places.contains(.Regions) && places.contains(.Provinces)
+                if kind is .LandBattle { assert places.contains(.ProvinceTerrain) && places.contains(.States) }
+                provide { MissingBattlePlaces } { assert !battle_at_hand(source, 0, kind) }
                 assert !held.read_battle(source, 0)
                 assert !held.waits && held.battle_asked.is_empty() && held.battles[0].told.len() == 1
                 let joined: view BattleTold = held.battles[0].told[0]

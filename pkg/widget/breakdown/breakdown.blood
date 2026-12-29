@@ -157,7 +157,7 @@ priv fn piece_key(kind: str, piece: Piece) -> draw.marks.Key { draw.marks.Key.of
 
 /// The level that was laid out last, to know whether the next one goes on from it.
 @derive(Eq)
-priv struct SeenLevel { hour: i32, basis: str, hierarchy: str, form: Form, path: Vec<Step> }
+priv struct SeenLevel { hour: i32, data: draw.marks.Stamp, basis: str, hierarchy: str, form: Form, path: Vec<Step> }
 /// What was worked out once and can be used again: what `Given.tell` has told, and shades for the look with this number. Nothing
 /// of it was chosen by anybody, so two are always the same.
 @derive(Default)

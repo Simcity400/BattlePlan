@@ -29,3 +29,11 @@ rust = "Nine rows including Ireland. Spain is missing."
 why = "A single selected entry takes one of ten places. All nine common rows keep their totals, class counts, shares and hours. The classes use their recorded names in the absence of translations."
 approved = true
 agreed = "The lead, 2026-12-30 at 00:48, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Earlier recordings read through the market, agency and raid extensions in data-states/every-dataset-of-old-ones"
+ours = "Market ledger version 11, agencies version 5 with Completed Operations empty, raid log version 8 with Risk, Automatic launch and Launch threshold empty."
+rust = "Versions 10, 4 and 7 with the earlier sets of columns."
+why = "Those recordings predate the additional readings. The twelve market replies change only their version. Four agency and nine raid replies add only empty cells for the newer fields. Verified every earlier field in the approved replies after the plain readings rule in W4.toml."
+approved = true
+agreed = "The lead, 2026-12-30 at 02:46, notes/for/lead-astra.md:9219. Independent comparison by look-app-25 at 02:36."

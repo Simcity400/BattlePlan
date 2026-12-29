@@ -41,6 +41,7 @@ fn App.step(mut a: App, event: settings.app.AppEvent, mut queue: Vec<settings.ap
     let covered = a.state.location() is .Settings(_)
     let came = try a.state.step(event)
     if shown_loan(a.state) != was_loan {
+        a.show_art(false)
         a.let_simulator_go()
         a.finish_lending()
     }

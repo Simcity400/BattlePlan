@@ -1,4 +1,4 @@
-"""On-disk state shared by Cargo and Boat across a repository's worktrees."""
+"""On-disk state shared by Blood tools across a repository's worktrees."""
 import json
 import os
 from pathlib import Path

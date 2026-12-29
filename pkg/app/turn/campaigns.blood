@@ -569,6 +569,7 @@ pub fn Held.is_named(held: Held, line: u64) -> bool { !held.own.is_empty() && !h
 fn Held.waits_for_names(held: Held) -> bool {
     let .Some(line) = held.line else { return false }
     if held.no_content is .Some(_) { return false }
+    if held.has_asked_compare && !held.own.is_empty() && held.own[0].is_held_back() { return true }
     !held.is_named(line) || held.asked_groups == .Some(line) && (held.listed_of != .Some(line) || held.groups_of != .Some(line))
 }
 /// Whether names on the screen still wait for scripts, for the world of their hour or for a part of the game's files. Where there are no files nobody brings them.
@@ -752,6 +753,7 @@ priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
 fn App.want_more(mut a: App, at: u64, datasets: [facts.all.Dataset]) {
     a.own.held[at].campaign.want_more(datasets)
     a.follow_scripts(at, datasets)
+    a.follow_compare(at, datasets)
     a.follow_lacking(at)
     a.own.held[at].is_settled = false
     a.own.held[at].make_missing()

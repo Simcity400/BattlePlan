@@ -414,8 +414,10 @@ priv fn Campaign.renew_with(mut campaign: Campaign, move lacked: Option<campaign
     campaign.renewals.push(Renewal { number: campaign.renewed, lacked: move lacked })
     let made: Vec<facts.all.Dataset> = []
     campaign.places.for_each { key, _ => if !made.contains(key.dataset) { made.push(key.dataset) } }
+    for found in campaign.found { found.add_early_datasets(mut made) }
     let others: Vec<facts.all.Dataset> = [dataset for dataset in made if campaign.rests_on_news(dataset, before)]
     campaign.forget(others)
+    for found in mut campaign.found { found.forget_early(others) }
     if campaign.rests_on_news(.WeatherTemperature, before) { campaign.forget_temperatures() }
     campaign.enter_state()
 }

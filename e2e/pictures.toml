@@ -1106,3 +1106,71 @@ reference = "cb3060eac78730ed9b34cbe0391654a77acd85724d8c95fe47b1f73304848eb2"
 name = "art"
 [group.part.nodes]
 "21-industrial-organisations-default-later.nodes.json" = ["a79b404ab4ba6e1e54cb6916a8011ac2f405aa2243b0ac5cb9475a0b7086b571", "905c82662bf3a933d5df6a7812d203ca4b28ab064c5c97fbb63a030d1d4ebceb"]
+
+[[group]]
+look = "light@1.5"
+cases = ["designer-division/infantry"]
+[[group.part]]
+name = "captions"
+shot = "01-design.png"
+box = [1373, 419, 1967, 726]
+ours = "f52e063d40ab5630237e7b7c21a2f68742dcba50550731af6b33bfd96c45acf6"
+reference = "28b683470a541175b82fec8167cafc12516c99ac1f9a8652e325437a05538cec"
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"01-design.nodes.json" = ["d8ee45b5d288e5a09fe66c47057846864cf526173611418b078a3932866483ee", "ca57b5355df63d6a225bd4b5a1845a442171cef54f45eb6083e4fe66838e3834"]
+[[group.part]]
+name = "captions"
+shot = "02-stat-hovered.png"
+box = [1373, 419, 1967, 726]
+ours = "34ec6476c3d43fc7ca380d0ce4fe73dc0c179ccf8a68a4982d4c8ea6b89b53b2"
+reference = "afc9b0cc6d48fea3e9b177eb2172ebd911baba5fd93663b217417b869836c9a2"
+[[group.part]]
+name = "captions"
+shot = "03-battalion-hovered.png"
+box = [1373, 419, 1967, 726]
+ours = "f52e063d40ab5630237e7b7c21a2f68742dcba50550731af6b33bfd96c45acf6"
+reference = "28b683470a541175b82fec8167cafc12516c99ac1f9a8652e325437a05538cec"
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"03-battalion-hovered.nodes.json" = ["6b0e59661c59a94d1c10fb6f6e8b27cddc11bbf86030ed1e2ae4c6b7ac6c45ea", "39e2d4bc8ce25ae7acdf10afd4ae7bbbb014a4e2e9f0fb72ddf0f814acc3318d"]
+[[group.part]]
+name = "captions"
+shot = "04-name-groups.png"
+box = [1373, 419, 1967, 726]
+ours = "f52e063d40ab5630237e7b7c21a2f68742dcba50550731af6b33bfd96c45acf6"
+reference = "28b683470a541175b82fec8167cafc12516c99ac1f9a8652e325437a05538cec"
+[[group.part]]
+name = "designer-read"
+[group.part.nodes]
+"04-name-groups.nodes.json" = ["00dcfc5f4d19f7fc332fc40e5a3aa7951ded59f4993b81c442c1c3e0a9c43ff3", "cf09df84f77e179f34a8be2fda78e6485cbf82c4db1038ecd4fdf9637b62b915"]
+
+[reasons.designer-tip]
+why = "Read the visible tooltip to its full extent, including the part outside the designer window. These three readings also follow designer-read for labels and focus."
+evidence = "Lead, 2026-12-30 at 02:46, lead-astra.md:9219. Soft Attack reaches x=1659.2 and x=1658.9, Duplicate y=960.6. The reference clips the spoken boxes at x=1546.7 and y=951.1. All three tooltips fit on screen."
+
+[[group]]
+look = "light@1.5"
+cases = ["designer-division/infantry"]
+[[group.part]]
+name = "designer-tip"
+[group.part.nodes]
+"02-stat-hovered.nodes.json" = ["d782e0df223502c9a78547514ba95baf88b9cfc3b8daaeacbada35318116efab", "f738e9648e8bae9db339d2a4adba9a651703ae6f0221bd83fa74965f32fee5fe"]
+
+[[group]]
+look = "dark@1"
+cases = ["designer-division/infantry"]
+[[group.part]]
+name = "designer-tip"
+[group.part.nodes]
+"02-stat-hovered.nodes.json" = ["bc474771117d912a05f86e365c0535c37c83eb5887831ba9957fa84383222934", "0d402fb6ea735fc3b3f6cfb4db9ebc61e90384005e1fccf0a9b9249b2f9ee17d"]
+
+[[group]]
+look = "dark@1"
+cases = ["designer-division/armour"]
+[[group.part]]
+name = "designer-tip"
+[group.part.nodes]
+"02-draft.nodes.json" = ["ab5a779cbae60ef5a203e669727cc74a0bd8f4b556ba6416ea3d0a19e1970168", "b98213647d3d06da48bd5cba523d6b5f89addc9fae23d57b8fd177e8a640e6fb"]

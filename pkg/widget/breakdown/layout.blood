@@ -65,8 +65,10 @@ pub const TOO_MANY_FOR_MOSAIC: str = "Too many small parts to show as a mosaic a
 pub fn too_many(form: Form) -> str { if form is .Ring { TOO_MANY_FOR_RING.clone() } else { TOO_MANY_FOR_MOSAIC.clone() } }
 
 /// Whether nothing of the hour before counts for this one: other parts, another form or level, or a jump in time.
-priv fn is_fresh(own: Breakdown, opened: Opened, cx: widget.core.Cx) -> bool {
+priv fn is_fresh(given: Given, opened: Opened, cx: widget.core.Cx) -> bool {
     let .Some(seen) = opened.seen else { return true }
+    let own = given.now
+    if seen.hour == own.hour && seen.data != given.stamp { return true }
     seen.basis != own.spec.basis || seen.hierarchy != own.spec.hierarchy || seen.form != own.spec.form || seen.path != opened.path || (seen.hour.to_i64() - own.hour.to_i64()).abs() > cx.tokens.followers.rank_cue.jump_hour_count.to_i64()
 }
 /// Ends the path where its parts are gone, and at the widget's own subject when there are other parts altogether. Whoever keeps
@@ -87,7 +89,7 @@ priv fn remember(mut opened: Opened, own: Breakdown, l: Layout) {
     for dealt in l.level.dealt { kept.push(dealt.clone()) }
     opened.colours = kept
     opened.split = l.level.split.clone()
-    opened.seen = .Some(SeenLevel { hour: own.hour, basis: own.spec.basis.clone(), hierarchy: own.spec.hierarchy.clone(), form: own.spec.form, path: opened.path.clone() })
+    opened.seen = .Some(SeenLevel { hour: own.hour, data: l.data, basis: own.spec.basis.clone(), hierarchy: own.spec.hierarchy.clone(), form: own.spec.form, path: opened.path.clone() })
 }
 
 /// All that a form is tried with. `rows`: how many the body has room for.
@@ -98,7 +100,8 @@ priv fn trial_of(opened: Opened, list: widget.core.ListState, body: draw.marks.R
     let rules = rules_of(cx)
     if is_all { rules.colours = std.num.max(rules.colours, rows); rules.is_whole = true }
     let kept: u64 = if fresh { 0 } else { opened.colours.len() }
-    Trial { opened, list, memory: Memory { colours: opened.colours.view_of()[..kept], split: opened.split }, rules, rows, size: body_size(body, cx), body, is_all, is_cell }
+    let splits: u64 = if fresh { 0 } else { opened.split.len() }
+    Trial { opened, list, memory: Memory { colours: opened.colours.view_of()[..kept], split: opened.split.view_of()[..splits] }, rules, rows, size: body_size(body, cx), body, is_all, is_cell }
 }
 priv fn ask_for(t: Trial, named: u64, form: Form, cx: widget.core.Cx) -> Ask {
     let st = cx.styles.breakdown
@@ -208,7 +211,7 @@ pub fn refused_forms(given: Given, opened: Opened, body: draw.marks.Rect, cx: wi
     let out: Vec<Form> = []
     if is_subject_gone(own, tree, opened) { return out }
     let list = widget.core.ListState {}
-    let t = trial_of(opened, list, body, is_fresh(own, opened, cx), given.is_expanded, given.is_cell, cx)
+    let t = trial_of(opened, list, body, is_fresh(given, opened, cx), given.is_expanded, given.is_cell, cx)
     let shades = Shades {}
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
         for form in [Form.Ring, Form.Mosaic] {
@@ -268,7 +271,7 @@ priv fn lay_level(given: Given, opened: Opened, room: widget.core.BodyGiven, mut
         let level = level_of(own, tree, [], Memory { colours: [], split: [] }, Ask { rows: 0, is_small: false, rules: rules_of(cx) }, mut shades, cx)
         return Layout { data: given.stamp, tree, rules: cx.styles.frame.clone(), body, laid: Laid { form: chosen }, level, drawn: [], is_fresh: false, is_empty: true, missing: .Some("No Data for ${opened.label ?? "This Part"}"), refused: .None, hidden: [], is_cell: given.is_cell, path: opened.path.clone(), title: "", starts: [] }
     }
-    let fresh = is_fresh(own, opened, cx)
+    let fresh = is_fresh(given, opened, cx)
     let t = trial_of(opened, room.list, body, fresh, given.is_expanded, given.is_cell, cx)
     let hides = !own.spec.hidden.is_empty()
     // What is hidden does not change which form is drawn, nor how many parts have a name.

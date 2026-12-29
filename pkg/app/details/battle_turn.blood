@@ -60,7 +60,7 @@ fn Held.read_battle(mut h: Held, source: campaign.open.Campaign, line: u64) -> b
 }
 /// A battle whose log somebody has had made already, for a page or a script: its rows lie in memory.
 priv fn Held.read_at_hand(h: Held, source: campaign.open.Campaign, line: u64) -> Option<BattleTold> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    if !source.has_rows(line, listed_battle_datasets(h.kind)) { return .None }
+    if !battle_at_hand(source, line, h.kind) { return .None }
     let board = campaign.open.Board.nothing()
     if logged_battle(source, line, mut board, h.kind, h.subject, h.hour, game.model.battle_link.Scope { revision: h.shown.revision.clone(), branch: h.shown.branch }) is .Told(told) { .Some(told) } else { .None }
 }

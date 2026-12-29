@@ -18,7 +18,7 @@ priv fn listed_parts(name: str) -> Option<Vec<facts.kit.ContentPart>> {
             | "production.produced-models" | "production.repairs" | "production.spending" => [.Sprites, .Keys, .Pictures]
         "air.bombing" => [.Keys, .States]
         "air.force-parts" | "production.construction" | "production.produced" | "world.factories" => [.Keys]
-        "air.loss-regions" | "air.missions" | "air.statistics" | "air.strategic-regions" | "air.superiority" | "naval.battles-log" | "naval.convoys"
+        "air.loss-regions" | "air.missions" | "air.statistics" | "air.strategic-regions" | "air.superiority" | "naval.battle-details" | "naval.battles-log" | "naval.convoys"
             | "naval.sea-regions" | "world.territory-regions" | "world.weather" | "world.weather-modifiers" => [.Provinces, .Regions]
         "air.superiority-sides" => [.Provinces, .Regions, .FactionTemplates]
         "diplomacy.autonomy-tiers" | "diplomacy.subjects" => [.Autonomy]
@@ -31,6 +31,7 @@ priv fn listed_parts(name: str) -> Option<Vec<facts.kit.ContentPart>> {
         "intelligence.operations-log" => [.Operations]
         "intelligence.operatives" => [.Defines, .Leaders, .Operations]
         "land.army" => [.SubUnits]
+        "land.battle-details" => [.States, .Regions, .ProvinceTerrain]
         "land.decorated-divisions" => [.Defines, .Medals]
         "land.division-equipment" | "production.stockpile" => [.Sprites, .Keys, .SubUnits, .UnitNeeds, .Pictures]
         "land.division-log" => [.States, .Regions]
@@ -74,8 +75,8 @@ priv fn listed_parts(name: str) -> Option<Vec<facts.kit.ContentPart>> {
             | "air.theatres" | "diplomacy.autonomy" | "diplomacy.autonomy-levels" | "diplomacy.civil-wars" | "diplomacy.pact-kinds" | "diplomacy.pacts"
             | "diplomacy.relations" | "diplomacy.volunteers" | "economy.fuel" | "economy.fuel-branches" | "economy.fuel-day" | "economy.lend-lease-balance"
             | "economy.market-requests" | "economy.resource-names" | "economy.resource-series" | "economy.resources" | "intelligence.agency-upgrades" | "intelligence.coverage"
-            | "intelligence.operative-pairs" | "intelligence.raids" | "land.battle-details" | "land.battle-links" | "land.experience" | "land.leader-choices"
-            | "land.leader-command-names" | "land.leader-commands" | "land.supply" | "land.template-equipment" | "naval.battle-details" | "naval.battle-links"
+            | "intelligence.operative-pairs" | "intelligence.raids" | "land.battle-links" | "land.experience" | "land.leader-choices"
+            | "land.leader-command-names" | "land.leader-commands" | "land.supply" | "land.template-equipment" | "naval.battle-links"
             | "naval.losses" | "naval.mines" | "naval.navy-size" | "players.apm" | "players.clock" | "players.clock-changes" | "players.player-apm" | "politics.advisor-modifiers"
             | "politics.command-power" | "politics.country-leaders" | "politics.elections" | "politics.exiles" | "politics.government-changes" | "politics.ideas"
             | "politics.political-power" | "production.design-stats" | "production.spending-months" | "production.stat-panels" | "research.history" | "research.project-history"

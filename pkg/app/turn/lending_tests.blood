@@ -197,7 +197,9 @@ test "cold-open fleet requests wait for sea parts and names, share one loan, and
             let (hands_slot, jobs_slot) = lend_drain_works(works)
             assert hands_slot.is_empty() && jobs_slot.len() == 1 && own.own.lending.len() == 1
             let stale_token: settings.machine.Token = if jobs_slot[0] is .List { token, .. } { token } else { settings.machine.Token { number: 0 } }
+            let first_source = own.own.art.source
             let _ = own.act(.Show(role1))
+            assert own.own.art.source == first_source + 1
             assert own.own.lending.is_empty() && !own.state.simulator().is_listing()
             let (hands_slot_after, _) = lend_drain_works(works)
             assert hands_slot_after.is_empty()
@@ -209,6 +211,12 @@ test "cold-open fleet requests wait for sea parts and names, share one loan, and
             let q4: Vec<settings.app.AppEvent> = []
             let stale_outcome = own.take_simulated(.Listed { token: stale_token, result: .Ok(naval.setup.Recorded { branch: branches0[1], hour: first_hour, ..naval.setup.Recorded.usual() }) }, mut q4)
             assert stale_outcome == .Nothing && own.state.simulator().recorded() is .None && own.state.notices().shown().len() == notices_slot
+
+            own.own.art.refuse("This recording needs an unavailable mod")
+            let _ = own.act(.Open(settings.paths.Path.of("first.battleplan")))
+            assert own.state.campaigns().shown_role() == .Some(role0) && own.own.art.source == first_source + 2
+            let _ = own.act(.Show(role0))
+            assert own.own.art.source == first_source + 2
 
             own.close()
         } }

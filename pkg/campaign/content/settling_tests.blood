@@ -121,6 +121,7 @@ test "what was read before the comparison is refused until then, drawn by meanwh
             defer shown.close()
             assert says(own) == ("withheld", "withheld") && says(shown) == ("withheld", "withheld")
             assert own.is_held_back() && own.surprises().is_empty()
+            assert shown.lacking([.Decisions, .Defines]).is_empty() && shown.awaits_parts([.Decisions, .Defines])
             assert own.drawing_rules({ rules => try rules.int32("Group", "rate") }) == .Ok(if has_changed { 26i32 } else { 2 })
             while !files.is_compared() { let _ = files.settle(stop)? }
             // Definitions wait for that, so nothing that only the next opening needs goes before it.
@@ -137,7 +138,7 @@ test "what was read before the comparison is refused until then, drawn by meanwh
             later.close()
             provide { NoSecondLook } { own.read(files, [.Decisions, .Defines], stop)? }
             shown.take(own.share())
-            assert starts_open && !shown.is_held_back()
+            assert starts_open && !shown.is_held_back() && !shown.awaits_parts([.Decisions, .Defines])
             assert says(own) == ("25", "200000") && says(shown) == ("25", "200000")
         }
     }

@@ -118,7 +118,7 @@ priv fn Soft.spread(from: Soft, pass: BlurPass, at: u64) -> Vec<f32> {
 }
 
 /// The ground of the page without its pattern, in the steps of colour that the card keeps it in. `true` when it is another one than before.
-priv fn Paper.bake(mut paper: Paper, look: GroundLook, has_glass: bool, width: u32, height: u32) -> bool needs { std.tasks.Tasks, sys.maths.C } {
+priv fn Paper.bake(mut paper: Paper, look: GroundLook, blur: Option<f32>, width: u32, height: u32) -> bool needs { std.tasks.Tasks, sys.maths.C } {
     let page = [std.num.max(width, 1).to_f32(), std.num.max(height, 1).to_f32()]
     let is_new = if paper.seen is .Some(seen) { paper.lights.page[0] != page[0] || paper.lights.page[1] != page[1] || !seen.is(look) } else { true }
     if is_new {
@@ -135,13 +135,11 @@ priv fn Paper.bake(mut paper: Paper, look: GroundLook, has_glass: bool, width: u
         }
         paper.seen = .Some(seen_ground(look))
     }
-    let is_blurred = paper.blurred is .Some(_) && paper.glass_blur == look.glass_blur
-    if has_glass && !is_blurred {
-        paper.blurred = .Some(paper.sharp.blurred_by(BlurShape.of(look.glass_blur, 2.0)))
-        paper.glass_blur = look.glass_blur
-        return true
-    }
-    is_new
+    let .Some(sigma) = blur else { return is_new }
+    if paper.blurred is .Some(_) && paper.glass_blur == sigma { return is_new }
+    paper.blurred = .Some(paper.sharp.blurred_by(BlurShape.of(sigma, 2.0)))
+    paper.glass_blur = sigma
+    true
 }
 priv fn lit_rows(lights: Lights, canvas: Rgb, w: u64, h: u64, at: u64) -> Vec<f32> {
     let out: Vec<f32> = Vec.with_capacity(w * SOFT_ROWS * 3)
@@ -197,7 +195,8 @@ pub fn Picture.draw_on_paper(mut picture: Picture, card: wgpu.Card, mut ring: wg
     let desk = std.mem.replace(mut picture.desk, PictureDesk {})
     let (width, height) = (picture.target.width, picture.target.height)
     let paper = std.mem.replace(mut picture.paper[0], Paper {})
-    let ground_changed = paper.bake(with.ground, with.glass && shows_ground(store, steps), width, height)
+    let blur: Option<f32> = if with.glass { page_blur(store, steps) } else { .None }
+    let ground_changed = paper.bake(with.ground, blur, width, height)
     let look = picture.new_look(store, with, steps)
     let is_whole = !picture.is_drawn || ground_changed || picture.looks != store.looks || picture.looks_other(look) || paper.bands.is_empty()
     let same = picture.find_changes(store, steps, news, with.clock, mut desk)

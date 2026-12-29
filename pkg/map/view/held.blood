@@ -735,8 +735,9 @@ pub fn Held.due_now(held: Held, on: record.file.Recording, asks: [PastAsk], give
     for place in 0..asks.len() { if held.lacks_soon(on, asks[place]) { return .Some(.Past(place)) } }
     .None
 }
-/// The step that a playing map waits for: while the memory lacks the hours that it comes to, what others tell of them would only stand in the way. Not while the computer has no memory for the step.
-priv fn Held.first_step(held: Held, asks: [PastAsk], next: Option<HoldStep>) -> Option<HoldStep> { if held.lacks_hour.load(.Acquire) && !held.is_put_off && asks.any({ ask => ask.moves == .Plays }) && next is .Some(.Ahead | .Runs | .Columns) { next } else { .None } }
+/// The step that a playing map waits for: while the memory lacks the hours that it comes to, what others tell of them would only stand in the way. The first play finds none of them, for nobody fills the memory while time stands. Not while the
+/// computer has no memory for the step.
+priv fn Held.first_step(held: Held, asks: [PastAsk], next: Option<HoldStep>) -> Option<HoldStep> { if (held.lacks_hour.load(.Acquire) || held.awaits_runs()) && !held.is_put_off && asks.any({ ask => ask.moves == .Plays }) && next is .Some(.Ahead | .Runs | .Columns) { next } else { .None } }
 /// The first of them that lacks something now (`lacks_shown`). What is missing is asked for with the first picture of the hour; none while the map is still behind a passing hand.
 pub fn Held.lacks_first(held: Held, on: record.file.Recording, asks: [PastAsk]) -> Option<u64> {
     if held.only_passes(asks) && held.asked_hour.load(.Acquire) != held.shown_hour.load(.Acquire) { return .None }

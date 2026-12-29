@@ -103,7 +103,7 @@ pub struct NextLane {
     /// How long the last hour took that was read from the file, in seconds: 0 behind one that the memory had. And until when the threads belong to whoever fills the memory.
     read_took: f64 = 0.0
     reads_from: u64 = 0
-    /// What the memory was when it had nothing for a play and the file could not be asked: until it is another one nobody asks for the same nothing.
+    /// What the memory was when neither it nor the file had anything for a play: until it is another one nobody asks for the same nothing.
     empty_with: Option<HeldNow> = .None
     /// The hour that is shown, for more of the map: whether somebody is at it, what has come, and what it was asked for last. Nobody asks for the same twice.
     is_near_away: bool = false
@@ -174,7 +174,7 @@ fn NextLane.rest(mut lane: NextLane) {
 
 /// Whether a picture sleeps until it is there (`SoughtWait`): then it goes before everything else, as the picture itself does.
 pub fn NextHour.is_awaited(next: NextHour) -> bool { next.is_sought }
-/// Works it out, on a task beside the pictures. All threads help. Never the file while the recording is still being read.
+/// Works it out, on a task beside the pictures. All threads help.
 pub fn NextHour.work(mut next: NextHour, source: Source, given: MapGiven) needs { SlotWork } {
     next.texts.clear()
     next.gone.clear()
@@ -205,8 +205,6 @@ priv fn NextHour.work_texts(mut next: NextHour, source: Source, given: MapGiven)
 fn HourSlot.go_ahead(mut slot: HourSlot, source: Source, at: map.hour.Moment, ask: HourAsk, limits: map.layers.run.Limits, without: [map.layers.run.Layer], lacks_own: bool, is_awaited: bool = false) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     slot.choose_under(source.held, ask, limits, false)
     let awaits = slot.awaits(source.held, slot.every, ask, at.at.hour)
-    // Also under a hand that goes on: only an hour that is read to its end is one that the map can show, and the next one is asked for where the hand is by then.
-    let can_read = ask.jumps && !source.held.awaits_runs()
     slot.was_read = false
     if !without.is_empty() || lacks_own {
         let needed = slot.pair.shown.choose(map.hour.Wanted.nothing())
@@ -215,25 +213,27 @@ fn HourSlot.go_ahead(mut slot: HourSlot, source: Source, at: map.hour.Moment, as
             needed.add(slot.own_beside)
         }
         slot.layers.add_chosen_without(without, mut needed)
-        if !slot.pair.go_held(source.on, source.held.history, at, needed, is_awaited) && !can_read {
+        if !slot.pair.go_held(source.on, source.held.history, at, needed, is_awaited) && !ask.jumps {
             if !fill_ahead(mut slot.pair, source, at, ask, needed) { return false }
             slot.was_read = true
         }
     }
     // Of the hour that it has gone to this takes whatever is there, and behind a jump reads what is missing straight from the file.
+    // Also under a hand that goes on: only an hour that is read to its end is one that the map can show, and the next one is asked for where the hand is by then.
     let is_held = slot.pair.go_held(source.on, source.held.history, at, slot.every, is_awaited)
-    if !is_held && !can_read {
+    if !is_held && !ask.jumps {
         if !fill_ahead(mut slot.pair, source, at, ask, slot.every) { return false }
         slot.was_read = true
     }
-    if (!awaits || can_read) && (!is_held || !slot.pair.shown.has(slot.every)) { go_to(mut slot.pair, source, at.at.hour, .Ok(at), slot.every) catch { _ => return false } }
+    if (!awaits || ask.jumps) && (!is_held || !slot.pair.shown.has(slot.every)) { go_to(mut slot.pair, source, at.at.hour, .Ok(at), slot.every) catch { _ => return false } }
     // A layer without its columns is not built, and none that needs it.
-    slot.layers.note_lacks(if awaits && !can_read { .Some(slot.pair.shown) } else { .None })
+    slot.layers.note_lacks(if awaits && !ask.jumps { .Some(slot.pair.shown) } else { .None })
     true
 }
-/// An hour of a play that the memory lacks is read from the file, as behind a jump: the map would stand until whoever fills the memory has come by, seconds behind a jump into hours that nobody was near.
+/// An hour of a play that the memory lacks is read from the file, as behind a jump: the map would stand until whoever fills the memory has come by, seconds behind a jump into hours that nobody was near. Also where that has not begun:
+/// nobody fills it while time stands, so the first play of all finds nothing.
 priv fn fill_ahead(mut pair: map.hour.Pair, source: Source, at: map.hour.Moment, ask: HourAsk, chosen: map.hour.Chosen) -> bool needs { record.file.Reading, std.tasks.Tasks } {
-    if !ask.fills || source.held.awaits_runs() { return false }
+    if !ask.fills { return false }
     go_to(mut pair, source, at.at.hour, .Ok(at), chosen) catch { _ => return false }
     true
 }
@@ -343,10 +343,10 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     if next.is_sought { lane.wait.asked = next.asked_ns }
     .Some(next)
 }
-/// Which memory this is, in which state, and whether the file can't be asked for an hour yet. When time stops nobody fills the memory any more, and just then the file can be asked.
+/// Which memory this is, and in which state.
 @derive(Copy, Eq)
-struct HeldNow { recording: u64, taken: u64, awaits_runs: bool }
-priv fn held_now(source: Source) -> HeldNow { HeldNow { recording: source.held.history.recording, taken: source.held.taken, awaits_runs: source.held.awaits_runs() } }
+struct HeldNow { recording: u64, taken: u64 }
+priv fn held_now(source: Source) -> HeldNow { HeldNow { recording: source.held.history.recording, taken: source.held.taken } }
 /// Whether a play asks for no hour now: the memory had nothing and is as it was, or the last hour came from the file. Of those one is read at a time, and for half of the time at most: the threads belong to whoever fills the
 /// memory, behind whom every picture has its hour again.
 fn NextLane.holds_off(lane: NextLane, now_with: HeldNow, away: u64, now: u64) -> bool { lane.empty_with == .Some(now_with) || lane.read_took > 0.0 && (away != 0 || now < lane.reads_from) }

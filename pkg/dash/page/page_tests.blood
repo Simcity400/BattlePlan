@@ -1177,9 +1177,14 @@ test "a page is saved with the cards of what was not recorded, and not when a wi
         assert page.failed(mut drawn) == ["Political power spending is not available at this hour", "boom", "next hour refused"]
         page.leaves[0].tiles[0].is_hidden = true
         assert page.failed(mut drawn) == ["boom", "next hour refused"]
-        // The board can refuse a read before the view runs. It clears both blocked fields.
+        // The board can refuse a read before the view runs. A picture made ahead
+        // must then lose its cached refusal with the reason that belongs to it.
         page.leaves[0].tiles[2].given.body = .Picture
-        page.leaves[0].tiles[3].blocked_next = .None
+        page.leaves[0].tiles[3].is_ahead = true
+        page.leaves[0].tiles[3].show_instead(.Waiting)
+        assert !page.leaves[0].tiles[3].is_ahead && page.leaves[0].tiles[3].blocked_next is .None
+        page.leaves[0].tiles[0].show_instead(.Waiting)
+        assert page.leaves[0].tiles[0].blocked is .None
         assert page.failed(mut drawn).is_empty()
         let lost = facts.kit.Stand.Unavailable.refused("Political power spending is")
         page.leaves[0].tiles[2].given.body = .NotRecorded { reason: .Some(lost.clone()), span: .Some(value.body.Span { first: 10, last: 11 }) }

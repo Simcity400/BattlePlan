@@ -168,13 +168,12 @@ priv fn after_load(path: str) needs { record.write.Writing } fails { record.writ
     }
 }
 
-test "a real load without carried totals reports the measured value and its partial history in both formats" {
+test "a real load without carried totals reports just the new run's measured damage in both formats" {
     provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
         let folder = std.r#test.TempDir.with_prefix("agent-load")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = game.text.join_path(folder.path(), "load.battleplan")
         after_load(path)?
-        let reason: str = "Bombing damage totals by country counts from the start of this session, not of the branch"
         for format in ["json", "csv"] {
             let request = agent.request.Request.new(command_of("data read"), game.json.object([
                 ("recording", game.json.of_text(path)), ("dataset", game.json.of_text("air.bombing-totals")), ("hour", game.json.of_text("2"))
@@ -185,11 +184,13 @@ test "a real load without carried totals reports the measured value and its part
             let text = sys.json.text(result)
             std.sys.Stdio.eprintln(text)
             if format == "json" {
-                assert text.contains("\"branch\":7") && text.contains("1.25")
-                assert text.contains("\"missing\":{\"partial\":null,\"reason\":") && text.contains(reason)
+                assert text.contains("\"branch\":7") && text.contains("\"hour\":2") && text.contains("\"shows\":2")
+                assert text.contains("\"rows\":[[\"GER#3\",") && text.contains("\"quality\":\"exact\"") && text.contains(",1.25]]")
+                assert text.contains("\"reasons\":[]") && !text.contains("\"missing\"")
             } else {
                 let csv = game.json.text_at(result, "csv") ?? ""
-                assert csv.contains(",dealt,1.25,recorded") && csv.contains(",*,*,missing,,") && csv.contains("partial: $reason")
+                assert csv.contains(",2,GER#3,") && csv.contains(",dealt,1.25,recorded\n") && !csv.contains(",*,*,missing")
+                assert !csv.contains(",dealt,9,") && !csv.contains("partial:")
             }
         }
     }
