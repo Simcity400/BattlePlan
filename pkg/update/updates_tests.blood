@@ -69,8 +69,8 @@ priv fn handed(version: str, bytes: [u8]) -> str needs { Host, sys.blocks.Native
 
 test "a package is checked once more before setup gets it" {
     provide { Nobody, sys.blocks.Native } {
-        assert handed("1.2.3", b"Test") == "Update 1.2.3 failed pre-install verification: it failed signature verification: The signature verification failed."
-        assert handed("1.2.3", b"test") == "Update 1.2.3 failed pre-install verification: its signature names no version, which this updater requires."
+        assert handed("1.2.3", b"Test") == "BattlePlan skipped update 1.2.3. The signature verification failed."
+        assert handed("1.2.3", b"test") == "BattlePlan skipped update 1.2.3 because its signature names no version, which this updater requires."
         assert handed("0.9.0", b"test") == "Update 0.9.0 predates the native Windows installer (requires 1.0.0 or newer)."
         assert handed("x", b"test").starts_with("Update x isn’t a valid version: ")
     }

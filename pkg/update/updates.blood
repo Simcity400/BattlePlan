@@ -432,7 +432,7 @@ priv fn download_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: 
             .Err(Refused { why }) => {
                 inner.state.status = .Error
                 inner.state.error_context = .Some(.Download)
-                inner.state.message = .Some("Update $version couldn’t be downloaded: $why.")
+                inner.state.message = .Some(why.clone())
             }
         }
         snapshot(mut inner)
@@ -443,16 +443,14 @@ priv fn download_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: 
 }
 /// The package, checked.
 priv fn fetched(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: Mutex<sys.threads.Stop>, release: update.feed.Release) -> update.download.Fetched needs { Outside } fails { Refused } {
-    let package = update.download.package(release, setup.made.version, setup.source.plain_loopback, setup.ways, stop, { received, total => tell(inner, sent, stop, received, total ?? 0) }) catch { update.download.Unfetched { why } => fail Refused { why } }
-    if (try trusted(setup, release, package)) is .Err(update.verify.Untrusted { why }) {
-        package.free()
-        fail Refused { why: why.clone() }
-    }
+    let package = update.download.package(release, setup.made.version, setup.source.plain_loopback, setup.ways, stop, { received, total => tell(inner, sent, stop, received, total ?? 0) }) catch { update.download.Unfetched { why } => fail Refused { why: "Update ${release.version} couldn’t be downloaded: $why." } }
+    errdefer package.free()
+    trusted(setup, release, package)?
     package
 }
-priv fn trusted(setup: Setup, release: update.feed.Release, package: update.download.Fetched) needs { sys.blocks.Native } fails { update.verify.Untrusted } {
+priv fn trusted(setup: Setup, release: update.feed.Release, package: update.download.Fetched) needs { sys.blocks.Native } fails { Refused } {
     let said: Result<(), update.verify.Untrusted> = package.with({ bytes => try update.verify.package(setup.source.key, release, bytes) })
-    said?
+    if said is .Err(reason) { fail Refused { why: reason.skipped(release.version) } }
 }
 /// How far a download has come. The app hears of whole percents.
 priv fn tell(inner: Mutex<Inner>, sent: Mutex<u64>, stop: Mutex<sys.threads.Stop>, received: u64, total: u64) needs { Host } {
@@ -514,7 +512,7 @@ priv fn hand_over(setup: Setup, ready: Ready) needs { Host, sys.blocks.Native } 
     let version = update.version.Version.parse(offered) catch { update.version.Unversioned { why } => fail Refused { why: "Update $offered isn’t a valid version: $why" } }
     let kind = setup.target.package(setup.made)?
     if kind.floor is .Some(floor) && floor.is_after(version) { fail Refused { why: "Update $offered predates the native Windows installer (requires ${floor.text()} or newer)." } }
-    trusted(setup, ready.release, ready.package) catch { update.verify.Untrusted { why } => fail Refused { why: "Update $offered failed pre-install verification: $why." } }
+    trusted(setup, ready.release, ready.package)?
     Host.install(update.install.Launch { target: setup.target.clone(), role: setup.role, version: offered, package: ready.package })?
 }
 
