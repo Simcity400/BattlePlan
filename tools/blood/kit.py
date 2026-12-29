@@ -191,6 +191,31 @@ def run_tests(dest):
     return 0
 
 
+def build_program(command, output, *, env=None):
+    """Keep the linker report and expose outputs only after every called C function was resolved."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory(dir=output.parent, prefix=".blood-") as stage:
+        pending = Path(stage) / output.name
+        done = subprocess.run([*command, "--keep", work, "-o", pending], env=env)
+        if done.returncode:
+            return done.returncode
+        report = Path(work) / "said"
+        if not report.is_file() or not report.stat().st_size:
+            print(f"{output.name}: missing compiler report", file=sys.stderr)
+            return 1
+        with report.open(encoding="utf-8", errors="replace") as lines:
+            missing = [line.rstrip() for line in lines if "no library has" in line]
+        if missing:
+            for line in missing:
+                print(f"{output.name}: {line}", file=sys.stderr)
+            return 1
+        imports = pending.with_suffix(".lib")
+        if imports != pending and imports.is_file():
+            imports.replace(output.with_suffix(".lib"))
+        pending.replace(output)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("check", "check-derives", "test", "build", "lint", "run-tests"))
@@ -248,8 +273,10 @@ def main():
     if args.emit and "/" not in entry and not entry.endswith(".main"):
         entry += ".main"
     level = args.opt if args.opt is not None else (0 if args.dev else 2)
-    command = [sys.executable, kit / "build.py", entry, "--target", target, "--level", str(level), "-o", args.o]
-    return subprocess.run([*command, *(["--library"] if args.emit else [])]).returncode
+    command = [sys.executable, kit / "build.py", entry, "--target", target, "--level", str(level)]
+    if args.emit:
+        command.append("--library")
+    return build_program(command, args.o)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ import join
 import libs
 import linux
 import stamp
+from kit import build_program
 
 
 def prepare_libraries():
@@ -50,13 +51,14 @@ def build(target, out, kit, xwin):
 
     def compile_one(entry, filename, *, workspace=ROOT, library=False, resource=None):
         path = out / filename
-        command = [sys.executable, kit / "build.py", entry, "--target", target, "--workspace", workspace, "-o", path]
+        command = [sys.executable, kit / "build.py", entry, "--target", target, "--workspace", workspace]
         if xwin:
             command.extend(["--xwin", xwin])
         if library:
             command.append("--library")
         print(f"Building {filename} with Blood", flush=True)
-        subprocess.run(command, check=True, env=dict(os.environ, BLOOD_NO_RELR="1"))
+        if code := build_program(command, path, env=dict(os.environ, BLOOD_NO_RELR="1")):
+            raise SystemExit(code)
         if resource:
             stamp.finish(path, resource, made)
         collectors = {"collector.dll": "collector", "libbattleplan_collector.so": "linux-collector"}

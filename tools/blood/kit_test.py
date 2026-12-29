@@ -39,6 +39,30 @@ class TestProgram(unittest.TestCase):
             kit.selected_paths(self.root, ["pkg/example", "pkg/missing"])
         self.assertEqual(kit.selected_paths(self.root / "pkg" / "..", ["./pkg/example/"]), ["pkg/example"])
 
+    def test_unresolved_c_calls_prevent_publishing_a_binary_and_its_import_library(self):
+        output = self.root / "out" / "example.dll"
+        imports = output.with_suffix(".lib")
+        missing = "back: no library has example_missing, its address is 0"
+        clean = "0 LEFT\n"
+
+        def compile_one(command, *, env):
+            pending = Path(command[command.index("-o") + 1])
+            self.assertEqual(pending.name, output.name)
+            pending.write_bytes(b"program")
+            pending.with_suffix(".lib").write_bytes(b"exports")
+            if report is not None:
+                (Path(command[command.index("--keep") + 1]) / "said").write_text(report, encoding="utf-8")
+            return subprocess.CompletedProcess(command, status)
+
+        for report, status, want in ((None, 76, 76), (None, 0, 1), ("", 0, 1), (missing + "\n" + clean, 0, 1), (clean, 0, 0)):
+            with self.subTest(report=report, status=status), patch.object(subprocess, "run", side_effect=compile_one), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(kit.build_program(["compiler", "example", "--library"], output), want)
+                self.assertEqual(output.exists(), want == 0)
+                self.assertEqual(imports.exists(), want == 0)
+                if report and missing in report:
+                    self.assertIn(missing, errors.getvalue())
+
     def test_check_shows_every_held_back_location_and_preserves_each_verdict(self):
         compiler = self.root / "compiler"
         first = Mock()
