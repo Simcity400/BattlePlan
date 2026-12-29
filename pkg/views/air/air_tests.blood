@@ -12,7 +12,7 @@ test "the aircraft of a wing are counted by kind, and after three kinds only the
     let many = aircraft_list([known_words("A"), known_words("B"), known_words("C"), known_words("D"), known_words("E")])
     assert words_in(many) == "A \u{b7} B \u{b7} C \u{b7} +2 More" && many is .Known(_)
 }
-test "a list with a name that is missing says so, and one without any name has only the reason" {
+test "a list keeps known names and gives the reason when all are missing" {
     let gone: value.Value<value.Text> = value.not_recorded(value.Reason.of("No design"))
     let some = aircraft_list([known_words("A"), gone.clone()])
     assert words_in(some) == "A" && some is .Known(_)
@@ -64,9 +64,6 @@ test "a ranking says what makes it incomplete: first the rows without a country,
     rows.shown[1][0] = unread_figure("gone")
     assert pairs_unranked(nobody, rows) == .Some("The ranking is incomplete: 1 contender is not recorded.")
 }
-test "nothing seen is not the same as nothing" {
-}
-
 test "scores are measured in one step, however many decimals a figure has left" {
     assert raw_score(known_score(900_000)) == .Some(900_000) && raw_score(known_score(1_250_000)) == .Some(1_250_000) && raw_score(known_score(1_234_567)) == .Some(1_234_567)
     assert raw_score(known_count(0)) == .Some(0) && raw_score(unread_figure("gone")) is .None

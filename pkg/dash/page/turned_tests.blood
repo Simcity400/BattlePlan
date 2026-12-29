@@ -36,7 +36,7 @@ test "whoever makes the first pictures of a page beside the frames leaves its ch
         for placements in any_pages(catalogue) {
             let (one, area) = (place_named("one"), draw.marks.Rect.of(0.0, 0.0, 700.0, placements.len().to_f32() * 420.0))
             let rects = one_below_another(placements.len())
-            opened.prepare(datasets_of(kinds, catalogue, placements, role, role)) catch { _ => {} }
+            assert (try opened.prepare(datasets_of(kinds, catalogue, placements, role, role))) is .Ok(_)
             let page = Page.new()
             page.show(Shown { kinds, place: one, catalogue, role, placements, rects, area, height: area.height(), icons, around, previews: [] }, kit.cx())
             let moment = Moment.resting(5_000)
@@ -112,7 +112,7 @@ test "a page that was left at another hour or with another country says so of ev
             let second = Shown { kinds, place: two, catalogue, role, placements: there, rects: others, area, height: there.len().to_f32() * 420.0, icons, around, previews: [], offset: .Some(0.0) }
             let both = datasets_of(kinds, catalogue, here, role, role)
             both.append_copy(datasets_of(kinds, catalogue, there, role, role))
-            opened.prepare(both) catch { _ => {} }
+            assert (try opened.prepare(both)) is .Ok(_)
             // What became another thing while the first page was shown, the hour or the country, and whether the campaign is here when the second one is clicked.
             for (is_hour, is_away) in [(true, true), (true, false), (false, true), (false, false)] {
                 let then = if is_hour { after } else { before }
@@ -229,7 +229,7 @@ test "while time plays a page that is turned to shows of no campaign on it a wor
             let area = draw.marks.Rect.of(0.0, 0.0, 700.0, 20_000.0)
             let shown = Shown { kinds, place: one, catalogue, role, placements: both, rects, area, height: both.len().to_f32() * 420.0, icons, around, previews: [], offset: .Some(0.0) }
             let other = Shown { kinds, place: two, catalogue, role, placements: [], rects: [], area, height: 0.0, icons, around, previews: [], offset: .Some(0.0) }
-            opened.prepare(datasets_of(kinds, catalogue, placements, role, role)) catch { _ => {} }
+            assert (try opened.prepare(datasets_of(kinds, catalogue, placements, role, role))) is .Ok(_)
             for is_away in [false, true] {
                 let (page, right, then) = (Page.new(), Page.new(), Moment.resting(6_600))
                 for _ in 0..3 {

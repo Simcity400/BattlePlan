@@ -280,9 +280,7 @@ priv fn SpyRows.cells(pairs: SpyRows, ends: [SpyEnd], from: u64, spy: u32) -> Ve
 priv fn SpyRows.unknown_cell(pairs: SpyRows, spy: u32, at: u64) -> widget.matrix.Cell {
     let .Some(row) = pair_row(pairs.answer, spy, facts.intelligence.UNKNOWN_TARGET) else { return widget.matrix.Cell { at, entry: .Some(.Figure(.Known(value.number.Fixed.ZERO))) } }
     let own = pairs.answer.figure(facts.intelligence.PAIR_OPERATIVES, row.to_u64())
-    let why = pairs.unknown_why(spy) ?? value.Reason.of(TARGET_MISSING)
-    let shown: value.Value<value.number.Fixed> = own.clone()
-    widget.matrix.Cell { at, entry: .Some(.Figure(shown)), facts: pairs.listed(row) }
+    widget.matrix.Cell { at, entry: .Some(.Figure(own.clone())), facts: pairs.listed(row) }
 }
 /// The end of a spy's row: its operatives and how many it may have, or that it has no agency.
 priv fn put_capacity(mut line: widget.matrix.Row, agencies: Result<view facts.kit.Answer, value.missing.Missing>, slot: u32) {

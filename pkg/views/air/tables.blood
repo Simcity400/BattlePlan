@@ -75,18 +75,16 @@ fn day_of(hour: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
     if hour.figure() is .Some(x) { if (try x.trunc().to_i64()).ok() is .Some(whole) { if game.number.fit_i32(whole) is .Some(own) { return words_of(value.date.format_day(own)) } } }
     value.not_recorded(if hour.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_ACE) })
 }
-/// "Bf 109 ×2 · Ju 87 · Fw 190 · +2 More": the kinds of aircraft in a wing, each once, in the order of the recording. With a name missing or only
-/// partly known the list is only partly known.
+/// "Bf 109 ×2 · Ju 87 · Fw 190 · +2 More": the kinds of aircraft in a wing, each once, in the order of the recording. If none have a name, give the reason.
 fn aircraft_list(planes: [value.Value<value.Text>]) -> value.Value<value.Text> {
     if planes.is_empty() { return words_of("None") }
     let kinds: Vec<(str, u64)> = []
-    let (in_part, missing): (Option<value.Reason>, Option<value.Reason>) = (.None, .None)
+    let missing: Option<value.Reason> = .None
     for plane in planes {
         let .Some(name) = plane.measured() else {
             if missing is .None { if plane.reason() is .Some(why) { missing = .Some(why.to_owned()) } }
             continue
         }
-        if in_part is .None { if plane.reason() is .Some(why) { in_part = .Some(why.to_owned()) } }
         if kinds.find_index({ kind => kind.0 == name.text() }) is .Some(at) { kinds[at].1 += 1 } else { kinds.push((name.text().to_owned(), 1)) }
     }
     if kinds.is_empty() { return value.not_recorded(missing ?? value.Reason.of(NO_ACE)) }
@@ -94,7 +92,6 @@ fn aircraft_list(planes: [value.Value<value.Text>]) -> value.Value<value.Text> {
     for at in 0..std.num.min(kinds.len(), AIRCRAFT_LISTED) { said.push(if kinds[at].1 > 1 { "${kinds[at].0} ×${kinds[at].1}" } else { kinds[at].0.clone() }) }
     if kinds.len() > AIRCRAFT_LISTED { said.push(widget.core.more_label(kinds.len() - AIRCRAFT_LISTED)) }
     let listed = value.Text.of(std.text.join(said, " \u{b7} ")) catch { value.Blank {} => return value.not_recorded(value.Reason.of(NO_ACE)) }
-    let why: Option<value.Reason> = if missing is .Some(_) { missing } else { in_part }
     .Known(listed)
 }
 

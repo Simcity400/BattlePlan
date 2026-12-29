@@ -126,7 +126,7 @@ test "no sheet that the card has from before the click passes for one of the hou
             let first = Shown { kinds, place: one, catalogue, role, placements: here, rects, area, height: here.len().to_f32() * 420.0, icons, around, previews: [], offset: .Some(0.0) }
             let both = datasets_of(kinds, catalogue, here, role, role)
             both.append_copy(datasets_of(kinds, catalogue, there, role, role))
-            opened.prepare(both) catch { _ => {} }
+            assert (try opened.prepare(both)) is .Ok(_)
             // `is_early`: its pictures are there and nobody has laid them out yet, so the click itself sends them away.
             for (before, now, is_playing, is_early, what) in [(300i32, 6_600i32, false, false, 0u64), (300, 6_600, true, false, 1), (6_600, 5_000, false, true, 0), (6_600, 5_000, true, true, 1), (5_000, 5_000, false, false, 2), (5_000, 5_000, false, false, 3), (5_000, 5_000, false, false, 4), (300, 5_000, false, false, 5)] {
                 let track: view Track = if what == 2 { of_english } else { of_german }
