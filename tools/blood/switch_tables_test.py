@@ -16,6 +16,16 @@ class SwitchTables(unittest.TestCase):
                        body[:-2] + b"\0\0", body[:-2] + b"\xff\xff", body.replace(b"\x03", b"\x04")):
             self.assertEqual(switch_tables.tables(0, broken), [])
 
+    def test_a_later_switch_cannot_default_into_an_earlier_table(self):
+        def dispatch(start, table, default):
+            head = bytes.fromhex("81f8 01000000 77")
+            return head + struct.pack("<b", default - start - 8) + bytes.fromhex("488d0d") + struct.pack("<i", table - start - 15) + bytes.fromhex("0fb70441 4829c1 ffe1")
+
+        first = dispatch(0, 64, 48)
+        for default in (48, 64):
+            body = (first + dispatch(24, 68, default)).ljust(64, b"\x90") + struct.pack("<HHHH", 16, 12, 20, 16)
+            self.assertEqual(switch_tables.tables(0, body), [(64, 68), (68, 72)] if default == 48 else [])
+
     def test_a_signed_table_cannot_jump_into_itself_or_the_previous_function(self):
         dispatch = bytes.fromhex("81f8 01000000 0f87 14000000 488d0d") + struct.pack("<i", 40 - 19) + bytes.fromhex("48630481 4801c8 ffe0")
         code = dispatch.ljust(40, b"\x90")

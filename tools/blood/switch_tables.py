@@ -19,6 +19,7 @@ DISPATCH = re.compile(
 def tables(begin, body):
     """Only tables addressed by the dispatch, with all destinations in the same function's code."""
     found = {}
+    code_end = 0
     for match in DISPATCH.finditer(body):
         count = int.from_bytes(match[1], "little") + 1
         branch = 2 if match[2] else 3
@@ -31,9 +32,10 @@ def tables(begin, body):
         destinations = [at - value if width == 2 else at + value
                         for value, in struct.iter_unpack("<H" if width == 2 else "<i", body[at:end])]
         row = (end, min(destinations), max(destinations))
-        if found.setdefault(at, row) != row or not 0 <= default < at:
+        code_end = max(code_end, match.end(), default + 1)
+        if found.setdefault(at, row) != row or default < 0:
             return []
-    if not found:
+    if not found or code_end > min(found):
         return []
     first = previous = min(found)
     ranges = []
