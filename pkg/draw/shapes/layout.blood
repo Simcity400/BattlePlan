@@ -205,7 +205,11 @@ fn Letters.shaper(mut letters: Letters, face: u16, weight: Option<f32>) -> glyph
     let one = face.to_u64()
     let at = letters.place_for(face, weight).to_u64()
     if letters.faces[one].places[at].shaper is .Some(shaper) { return shaper }
-    let shaper = glyph.shape.Shaper.open_at(letters.files.bytes(letters.faces[one].file), letters.faces[one].index, letters.faces[one].places[at].place)
+    let current = letters.faces[one].file
+    let file = letters.files.pin(current)
+    letters.faces[one].file = file
+    let index = letters.faces[one].index
+    let shaper = letters.files.with_bytes(file) { bytes => glyph.shape.Shaper.open_at(bytes, index, letters.faces[one].places[at].place) }
     letters.faces[one].places[at].shaper = .Some(shaper)
     shaper
 }

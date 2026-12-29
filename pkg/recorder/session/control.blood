@@ -26,7 +26,7 @@ pub struct Control { priv asked: Mutex<Asked>, priv loadings: publish.games.Load
 
 pub fn Control.new() -> Control { Control { asked: Mutex.new<Asked>(Asked {}), loadings: publish.games.Loadings.new(), launching: Mutex.new<Launching>(Launching.nothing()), adding: Mutex.new<Vec<Adding>>(Vec.new_linear<Adding>()) } }
 /// A game that was launched plays on, and what is recorded in it is recorded until it ends.
-pub fn Control.close(move control: Control) needs { Looking, std.sys.Process } {
+pub fn Control.close(move control: Control) needs { Looking, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let Control { asked, loadings, launching, adding } = move control
     let left = Mutex.into_inner(move adding)
     left.drain_with({ move own => own.end() })

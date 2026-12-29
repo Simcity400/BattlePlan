@@ -190,12 +190,28 @@ priv fn says(session: str, rests: bool, beat: u64) needs { std.sys.Fs } {
     said.push_str("BPW1")
     said.push_u32_le(if rests { 1 } else { 0 })
     said.push_u64_le(beat)
-    let _ = try std.sys.Fs.write(path_in(session, record.session.GAME_WORD), said.into_vec())
+    let path = path_in(session, record.session.GAME_WORD)
+    let part = "$path.tmp"
+    if (try std.sys.Fs.write(part, said.into_vec())).is_ok() { let _ = try std.sys.Fs.rename(part, path) }
 }
-/// Beside a helper whose game runs at full speed, until it waits. How long the recording was once it was there, half a second later, and as soon as it grew again.
-priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str, end: FinishOrder) -> (Vec<u64>, Vec<str>) needs { std.sys.Fs, std.tasks.Tasks } {
+/// Beside a helper whose game runs at full speed, until it waits. How long the recording was once it was there, half a second later, and as soon as it grew again, plus how many hours stood in it while the game ran.
+priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str, end: FinishOrder) -> (Vec<u64>, Option<u64>, Vec<str>) needs { publish.Outside, std.tasks.Tasks } {
     let (lengths, told): (Vec<u64>, Vec<str>) = ([], [])
-    while lines.recv_timeout(60 * SECOND) is .Ok(line) {
+    let while_running: Option<u64> = .None
+    let (beat, waited): (u64, u32) = (1, 0)
+    let rests = false
+    while waited < 60 {
+        let got = lines.recv_timeout(SECOND)
+        let .Ok(line) = got else {
+            if got is .Err(.Timeout) {
+                waited += 1
+                beat += 1
+                says(session, rests, beat)
+                continue
+            }
+            break
+        }
+        waited = 0
         let said = game.text.trim(line).to_owned()
         let .Some(news) = news_in(said) else { continue }
         told.push(said)
@@ -204,13 +220,21 @@ priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str
         let .Recordings(paths) = news else { continue }
         if !lengths.is_empty() { continue }
         let path = paths[0].text.clone()
+        beat += 1
+        says(session, false, beat)
         let _ = try std.tasks.sleep(std.time.seconds(1))
         lengths.push((std.sys.Fs.stat(path) ?? continue).len)
+        beat += 1
+        says(session, false, beat)
         let _ = try std.tasks.sleep(std.time.millis(500))
         lengths.push((std.sys.Fs.stat(path) ?? continue).len)
-        says(session, true, 2)
-        for _ in 0..600u32 {
+        while_running = (try publish.made.count_right_hours(path)).ok()
+        rests = true
+        beat += 1
+        says(session, true, beat)
+        for step in 0..600u32 {
             let _ = try std.tasks.sleep(std.time.millis(100))
+            if step % 10 == 9 { beat += 1; says(session, true, beat) }
             let now = (std.sys.Fs.stat(path) ?? continue).len
             if now > lengths[1] { lengths.push(now); break }
         }
@@ -218,7 +242,7 @@ priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str
     }
     std.sync.Channel.close(inbox.lines)
     inbox.came.release(1)
-    (lengths, told)
+    (lengths, while_running, told)
 }
 test "while the game takes all that it can get only the first hour is written, and the others when it waits" {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
@@ -237,14 +261,14 @@ test "while the game takes all that it can get only the first hour is written, a
         inbox.takes(.Gather(gather))
         inbox.takes(.Write(write))
         let (session, end) = (places.session.clone(), an_end())
-        let (lengths, told) = scope {
+        let (lengths, while_running, told) = scope {
             let plays = fork { plays_and_rests(inbox, lines, session, end) }
             provide { Overheard(lines) } { serve(inbox) }
             plays.join_ok()
         }
         inbox.close()
         lines.release()
-        assert lengths.len() == 3 && lengths[0] == lengths[1] && lengths[2] > lengths[1]
+        assert lengths.len() == 3 && lengths[0] == lengths[1] && lengths[2] > lengths[1] && while_running == .Some(1)
         let recordings: Vec<str> = []
         for line in told { if news_in(line) is .Some(.Finished(ended)) { recordings = ended.recordings.clone() } }
         assert recordings.len() == 1 && publish.made.count_right_hours(recordings[0])? == 460
@@ -495,10 +519,35 @@ test "Stop plans, the waiting panel and the reopened hours agree through a load"
     }
 }
 
-/// Each look at the clock is a second later than the one before, so whoever has a second is through with the first look.
-priv layer Hurried(looks: std.sync.Atomic<u64>): std.sys.Clock needs { std.sys.Clock } {
-    fn now() -> u64 { 1_000_000_000 + looks.fetch_add(1, .Relaxed) * SECOND }
+/// Each look at the clock is a second later while `fast` holds (so `Finish` hands over after its first hour), then a millisecond (so `AddLater` does not publish progress on every hour).
+priv layer Hurried(now: std.sync.Atomic<u64>, fast: std.sync.Atomic<bool>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { now.fetch_add(if fast.load(.Acquire) { SECOND } else { MILLISECOND }, .Relaxed) }
     ..
+}
+priv layer SlowAfterFinish(fast: std.sync.Atomic<bool>): std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        if news_in(game.text.trim(std.text.from_utf8_lossy(bytes)).to_owned()) is .Some(.Finished(_)) { fast.store(false, .Release) }
+        std.sys.Stdio.write_out(bytes)?
+    }
+    ..
+}
+priv fn hurried_answers(orders: [Order]) -> Vec<News> needs { Helping } fails { publish.Failed } {
+    let fast = std.sync.Atomic<bool>.new(true)
+    provide { Hurried(std.sync.Atomic<u64>.new(1_000_000_000u64), fast) } {
+        let inbox = Inbox.new()
+        let came = std.bytes.Bytes.new()
+        for order in orders { came.push_str(order_line(order)) }
+        inbox.hear(mut came)
+        std.sync.Channel.close(inbox.lines)
+        let printed = provide { std.sys.Stdio.Capture } {
+            provide { SlowAfterFinish(fast) } { serve(inbox) }
+            std.sys.Stdio.Capture.stdout_text() ?? ""
+        }
+        inbox.close()
+        let news: Vec<News> = []
+        for line in game.text.lines(printed) { if news_in(line.to_owned()) is .Some(own) { news.push(own.clone()) } }
+        news
+    }
 }
 /// What the helper says of the end of a session of 460 hours when the tray's recorder orders it: load 5 is let in if `lets_in`, 77 comes with the last 60. `behind` is what the recorder says from then on. `saves`: by themselves. `discards`: somebody chose that for the
 /// campaign. All hours wait, and there is no time for them.
@@ -508,8 +557,7 @@ priv fn tray_end(root: str, lets_in: bool, saves: bool, discards: bool, behind: 
     let saved: Vec<str> = if saves { [publish.made.CAMPAIGN.clone()] } else { [] }
     publish.session.write_json(path_in(places.session, COMPLETED_FILE), game.json.object([("target", game.json.of_text(places.recordings)), (UNFINISHED, game.json.of_texts([publish.made.CAMPAIGN])), (SAVES, game.json.of_texts(saved))]))?
     for order in behind { orders.push(order.clone()) }
-    let told = provide { Hurried(std.sync.Atomic<u64>.new(0u64)) } { try answers_to(orders) }
-    (places, told?)
+    (places, hurried_answers(orders)?)
 }
 /// The session, and what its recorder orders up to its end.
 priv fn tray_orders(root: str, lets_in: bool, saves: bool, discards: bool) -> (publish.session.Places, Vec<Order>) needs { Helping } fails { publish.Failed } {
@@ -648,17 +696,21 @@ test "a disk that is full for a moment at Stop costs no hour: the campaign is sa
         admitted.refuse(places, campaign, 77, .Off)?
         decided.push(std.sys.Fs.read(file)?)
         std.sys.Fs.write(file, undecided)?
-        let (inbox, lines) = (Inbox.new(), std.sync.Channel.unbounded<str>())
-        for order in orders { inbox.takes(order) }
-        inbox.hurry()
-        let session = places.session.clone()
-        let heard = scope {
-            let records = fork { full_for_a_moment(inbox, lines, session, decided) }
-            provide { Hurried(std.sync.Atomic<u64>.new(0u64)), Overheard(lines) } { serve(inbox) }
-            records.join_ok()
+        let fast = std.sync.Atomic<bool>.new(true)
+        let heard = provide { Hurried(std.sync.Atomic<u64>.new(1_000_000_000u64), fast) } {
+            let (inbox, lines) = (Inbox.new(), std.sync.Channel.unbounded<str>())
+            for order in orders { inbox.takes(order) }
+            inbox.hurry()
+            let session = places.session.clone()
+            let told = scope {
+                let records = fork { full_for_a_moment(inbox, lines, session, decided) }
+                provide { Overheard(lines) } { provide { SlowAfterFinish(fast) } { serve(inbox) } }
+                records.join_ok()
+            }
+            inbox.close()
+            lines.release()
+            told
         }
-        inbox.close()
-        lines.release()
         let steps: Vec<FinishedNews> = []
         let asked: Vec<i64> = []
         for line in heard {

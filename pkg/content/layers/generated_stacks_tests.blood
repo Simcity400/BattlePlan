@@ -42,103 +42,147 @@ test "a truncated stack index cannot vouch for today's computed Lua value" {
     }
 }
 
-test "two hundred patched stacks agree with reading each stack from scratch" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
-        let seed: u64 = 137
-        let keys = ["award", "spare", "1936", "other"]
+priv struct StackPlan {
+    run: u64
+    replace_path: bool
+    files: Vec<(u64, str, str)>
+    at: u64
+    to: u64
+}
+
+priv fn plan_stacks() -> Vec<StackPlan> {
+    let seed: u64 = 137
+    let keys = ["award", "spare", "1936", "other"]
+    let plans: Vec<StackPlan> = []
+    for run in 0u64..200 {
+        let replace_path = choice(mut seed, 5) == 0
+        let files: Vec<(u64, str, str)> = []
+        for level in 0u64..3 {
+            for stem in ["a", "z", "n"] {
+                if choice(mut seed, 4) == 0 { continue }
+                let name = if choice(mut seed, 2) == 0 { stem.clone() } else { std.text.ascii_upper_str(stem) }
+                let suffix = if choice(mut seed, 6) == 0 { "TXT" } else { "txt" }
+                let key = keys[choice(mut seed, keys.len())]
+                let value = choice(mut seed, 12) + 1
+                files.push((level, "$name.$suffix", "$key=$value spare=17"))
+            }
+        }
+        let at = choice(mut seed, files.len() + 1)
+        let to = choice(mut seed, 3)
+        plans.push(StackPlan { run, replace_path, files, at, to })
+    }
+    plans
+}
+
+priv fn run_stack(base: str, plan: StackPlan) -> Result<u64, str> needs { content.Reading, lua.Native } {
+    let keys = ["award", "spare", "1936", "other"]
+    let run = plan.run
+    let root = "$base/s-$run"
+    let outcome = try {
+        installation(root)?
+        let game = "$root/steamapps/common/Game"
+        let moddir = "$root/steamapps/workshop/content/394360/111"
+        let levels = [game.clone(), "$game/dlc/dlc001_one/files", moddir.clone()]
+        let dir = "common/script_constants"
+        if plan.replace_path {
+            let manifest = "name=\"Mine\"\nremote_file_id=\"111\"\nreplace_path=\"$dir\"\n"
+            put("$moddir/descriptor.mod", manifest)?
+            put("$root/player/mod/mine.mod", "$manifest\npath=\"$moddir\"\n")?
+        }
+        let paths: Vec<str> = []
+        for (level, filename, fields) in plan.files {
+            let path = "${levels[level]}/$dir/$filename"
+            put(path, small_table(fields))?
+            paths.push(path)
+        }
+        let first = "$moddir/$dir/s.txt"
+        let first_fields = "AWARD=11 1900=25 spare=17"
+        put(first, small_table(first_fields))?
+        paths.push(first.clone())
+        let old = sample_constants(root)?
+        let (identity, packed) = remembered_in(root)?
+        let at = plan.at
+        let to = levels[plan.to]
+        let target = "$to/$dir/b.txt"
+        std.sys.Fs.make_dir_all("$to/$dir")?
+        let at_fields = if at < plan.files.len() { plan.files[at].2 } else { first_fields }
+        match run % 8 {
+            0 => std.sys.Fs.rename(paths[at], target)?
+            1 => {
+                std.sys.Fs.remove(paths[at])?
+                put(target, small_table(at_fields))?
+                put("$moddir/$dir/y.txt", small_table("other=21"))?
+            }
+            2 => put(paths[at], small_table("award=91 spare=17"))?
+            3 => std.sys.Fs.remove(paths[at])?
+            4 => {
+                std.sys.Fs.remove(first)?
+                put("$moddir/$dir/S.txt", small_table(first_fields))?
+            }
+            5 => {
+                put(first, small_table("spare=17"))?
+                put(target, small_table("award=11 1936=25"))?
+            }
+            6 => put("$moddir/$dir/x.txt", small_table("award=29 award=30 other=8"))?
+            _ => put("$moddir/$dir/new.txt", small_table("spare=17"))?
+        }
+        let current = sample_constants(root)?
+        let mount = mounted_again(root, identity, packed)?
+        defer content.script.close_sample(move mount)
+        mount.words = content.script.sample_words()
+        // A new file briefly disappears while the catalogue is made.
+        // Opening a fresh mount must recover without changing the answer.
+        if run % 8 == 7 {
+            let fault = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move fault)
+            fault.words = content.script.sample_words()
+            let path = "$moddir/$dir/new.txt"
+            std.sys.Fs.rename(path, "$root/interrupted")?
+            let _ = fault.layers().name_doubts()
+            std.sys.Fs.rename("$root/interrupted", path)?
+            let blocked = content.politics.script_constants.read(fault.layers())?
+            if !((try blocked.integer(["points", "spare"])) is .Err(why) && why.why.contains("new.txt")) {
+                return .Err("stack $run did not report missing new.txt")
+            }
+        }
+        let checked = content.politics.script_constants.read(mount.layers())?
         let changed: u64 = 0
-        for run in 0..200 {
-            let folder = std.r#test.TempDir.with_prefix("script-stack")?
-            defer std.r#test.TempDir.close_quiet(move folder)
-            let root = folder.path().replace("\\", "/")
-            installation(root)?
-            let game = "$root/steamapps/common/Game"
-            let moddir = "$root/steamapps/workshop/content/394360/111"
-            let levels = [game.clone(), "$game/dlc/dlc001_one/files", moddir.clone()]
-            let dir = "common/script_constants"
-            if choice(mut seed, 5) == 0 {
-                let manifest = "name=\"Mine\"\nremote_file_id=\"111\"\nreplace_path=\"$dir\"\n"
-                put("$moddir/descriptor.mod", manifest)?
-                put("$root/player/mod/mine.mod", "$manifest\npath=\"$moddir\"\n")?
-            }
-            let paths: Vec<str> = []
-            let rows: Vec<str> = []
-            for level in levels {
-                for stem in ["a", "z", "n"] {
-                    if choice(mut seed, 4) == 0 { continue }
-                    let name = if choice(mut seed, 2) == 0 { stem.clone() } else { std.text.ascii_upper_str(stem) }
-                    let suffix = if choice(mut seed, 6) == 0 { "TXT" } else { "txt" }
-                    let path = "$level/$dir/$name.$suffix"
-                    let key = keys[choice(mut seed, keys.len())]
-                    let value = choice(mut seed, 12) + 1
-                    let fields = "$key=$value spare=17"
-                    put(path, small_table(fields))?
-                    paths.push(path)
-                    rows.push(fields)
-                }
-            }
-            let first = "$moddir/$dir/s.txt"
-            put(first, small_table("AWARD=11 1900=25 spare=17"))?
-            paths.push(first.clone())
-            rows.push("AWARD=11 1900=25 spare=17")
-            let old = sample_constants(root)?
-            let (identity, packed) = remembered_in(root)?
-            let at = choice(mut seed, paths.len())
-            let to = levels[choice(mut seed, levels.len())]
-            let target = "$to/$dir/b.txt"
-            std.sys.Fs.make_dir_all("$to/$dir")?
-            match run % 8 {
-                0 => std.sys.Fs.rename(paths[at], target)?
-                1 => {
-                    std.sys.Fs.remove(paths[at])?
-                    put(target, small_table(rows[at]))?
-                    put("$moddir/$dir/y.txt", small_table("other=21"))?
-                }
-                2 => put(paths[at], small_table("award=91 spare=17"))?
-                3 => std.sys.Fs.remove(paths[at])?
-                4 => {
-                    std.sys.Fs.remove(first)?
-                    put("$moddir/$dir/S.txt", small_table(rows[rows.len() - 1]))?
-                }
-                5 => {
-                    put(first, small_table("spare=17"))?
-                    put(target, small_table("award=11 1936=25"))?
-                }
-                6 => put("$moddir/$dir/x.txt", small_table("award=29 award=30 other=8"))?
-                _ => put("$moddir/$dir/new.txt", small_table("spare=17"))?
-            }
-            let current = sample_constants(root)?
-            let mount = mounted_again(root, identity, packed)?
-            defer content.script.close_sample(move mount)
-            mount.words = content.script.sample_words()
-            // A new file briefly disappears while the catalogue is made.
-            // Opening a fresh mount must recover without changing the answer.
-            if run % 8 == 7 {
-                let fault = mounted_again(root, identity, packed)?
-                defer content.script.close_sample(move fault)
-                fault.words = content.script.sample_words()
-                let path = "$moddir/$dir/new.txt"
-                std.sys.Fs.rename(path, "$root/interrupted")?
-                let _ = fault.layers().name_doubts()
-                std.sys.Fs.rename("$root/interrupted", path)?
-                let blocked = content.politics.script_constants.read(fault.layers())?
-                assert (try blocked.integer(["points", "spare"])) is .Err(why) && why.why.contains("new.txt")
-            }
-            let checked = content.politics.script_constants.read(mount.layers())?
-            for key in keys {
-                let parts = ["points", key.clone()]
-                let was = old.integer(parts)?
-                let now = current.integer(parts)?
-                if was != now { changed += 1 }
-                match (try checked.integer(parts)) {
-                    .Ok(value) => if value != was { std.r#test.fail_msg("stack $run gave today's $key") }
-                    .Err(why) => {
-                        assert !why.why.is_empty()
-                        if was == now { std.r#test.fail_msg("stack $run withheld unchanged $key") }
-                    }
+        for key in keys {
+            let parts = ["points", key.clone()]
+            let was = old.integer(parts)?
+            let now = current.integer(parts)?
+            if was != now { changed += 1 }
+            match (try checked.integer(parts)) {
+                .Ok(value) => if value != was { return .Err("stack $run gave today's $key") }
+                .Err(why) => {
+                    if why.why.is_empty() { return .Err("stack $run gave an empty refusal for $key") }
+                    if was == now { return .Err("stack $run withheld unchanged $key") }
                 }
             }
         }
-        assert changed > 0 && changed < 200 * keys.len()
+        changed
+    } catch {
+        content.Failure { why, .. } => return .Err("stack $run failed: $why")
+        content.Refused { why } => return .Err("stack $run refused: $why")
+        std.sys.IoError { kind, .. } => return .Err("stack $run io failed: ${kind.message()}")
+    }
+    .Ok(outcome)
+}
+
+test "two hundred patched stacks agree with reading each stack from scratch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("script-stack")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let base = folder.path().replace("\\", "/")
+        let plans = plan_stacks()
+        let results = std.tasks.par_map_dynamic(plans, 1) { plan => run_stack(base, plan) }
+        let changed: u64 = 0
+        for result in results {
+            match result {
+                .Ok(n) => changed += n
+                .Err(why) => std.r#test.fail_msg(why)
+            }
+        }
+        assert changed > 0 && changed < 200 * 4
     }
 }

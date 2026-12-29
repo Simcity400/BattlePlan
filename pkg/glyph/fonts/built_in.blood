@@ -15,16 +15,17 @@ pub fn inter_name(part: u32) -> str from {} {
         _ => "Inter symbols"
     }
 }
-pub fn inter(part: u32) -> Vec<u8> {
+pub fn inter(part: u32) -> Vec<u8> { with_inter(part, |bytes: [u8]| -> Vec<u8> { bytes.to_vec() }) }
+pub fn with_inter<R>(part: u32, look: |[u8]| -> R) -> R {
     match part {
-        0 => INTER_LATIN
-        1 => INTER_LATIN_EXT
-        2 => INTER_CYRILLIC
-        3 => INTER_CYRILLIC_EXT
-        4 => INTER_GREEK
-        5 => INTER_GREEK_EXT
-        6 => INTER_VIETNAMESE
-        _ => INTER_SYMBOLS
+        0 => look(INTER_LATIN)
+        1 => look(INTER_LATIN_EXT)
+        2 => look(INTER_CYRILLIC)
+        3 => look(INTER_CYRILLIC_EXT)
+        4 => look(INTER_GREEK)
+        5 => look(INTER_GREEK_EXT)
+        6 => look(INTER_VIETNAMESE)
+        _ => look(INTER_SYMBOLS)
     }
 }
 

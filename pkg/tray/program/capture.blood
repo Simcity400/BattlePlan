@@ -15,7 +15,7 @@ struct During {
 }
 /// The helper of a recording that was saved while hours of it waited, with what its loads are decided by.
 linear struct Following { adding: recorder.session.Adding, around: Capturing, during: During }
-fn Following.end(move following: Following) needs { std.sys.Process } {
+fn Following.end(move following: Following) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let Following { adding, .. } = move following
     adding.end()
 }

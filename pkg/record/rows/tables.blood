@@ -55,8 +55,12 @@ pub fn check_rows<T: Row>(rows: [T]) fails { record.Invalid } {
 }
 
 /// `rows` whole, in key order: each key as its distance from the one before, then its columns.
-pub fn put_rows<T: Row>(rows: [T], mut out: std.bytes.Bytes) fails { record.Invalid } {
-    let kinds = kinds_of<T>()
+pub fn put_rows<T: Row>(rows: [T], mut out: std.bytes.Bytes) fails { record.Invalid } { put_rows_prefix(rows, Row.columns<T>().len(), mut out)? }
+
+/// `rows` whole over their first `prefix` columns.
+pub fn put_rows_prefix<T: Row>(rows: [T], prefix: u64, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let all_kinds = kinds_of<T>()
+    let kinds = all_kinds[..prefix]
     let all = full_mask(kinds.len())
     let cells = Cells.new()
     let before = uint.U128.ZERO
@@ -73,8 +77,11 @@ pub fn put_rows<T: Row>(rows: [T], mut out: std.bytes.Bytes) fails { record.Inva
     }
 }
 
-pub fn take_rows<T: Row>(count: u64, bytes: [u8], mut at: u64) -> Vec<T> from {} fails { record.Invalid } {
-    let kinds = kinds_of<T>()
+pub fn take_rows<T: Row>(count: u64, bytes: [u8], mut at: u64) -> Vec<T> from {} fails { record.Invalid } { take_rows_prefix(count, Row.columns<T>().len(), bytes, mut at)? }
+
+pub fn take_rows_prefix<T: Row>(count: u64, prefix: u64, bytes: [u8], mut at: u64) -> Vec<T> from {} fails { record.Invalid } {
+    let all_kinds = kinds_of<T>()
+    let kinds = all_kinds[..prefix]
     let all = full_mask(kinds.len())
     let cells = Cells.new()
     let rows: Vec<T> = []
@@ -136,26 +143,28 @@ pub struct RowChanges { pub changed: Vec<ChangedRow>, pub gone: Vec<uint.U128> }
 pub fn changed_rows<T: Row>(rows: [T], old: [T]) -> RowChanges { compare_rows(rows, old, [(0, old.len())]) }
 
 /// Compares `rows` with those rows of `old` that lie in the stretches.
-priv fn compare_rows<T: Row>(rows: [T], old: [T], stretches: [(u64, u64)]) -> RowChanges {
-    let all = all_columns<T>()
+priv fn compare_rows<T: Row>(rows: [T], old: [T], stretches: [(u64, u64)]) -> RowChanges { compare_rows_mask(rows, old, stretches, all_columns<T>()) }
+
+/// Compares `rows` with those rows of `old` that lie in the stretches, over the columns in `mask`.
+priv fn compare_rows_mask<T: Row>(rows: [T], old: [T], stretches: [(u64, u64)], mask: u64) -> RowChanges {
     let found = RowChanges { changed: [], gone: [] }
     let at: u64 = 0
     for (from, until) in stretches {
         for before in from..until {
             let key = Row.key(old[before])
             while at < rows.len() && Row.key(rows[at]).lt(key) {
-                found.changed.push(ChangedRow { row: at, before: .None, columns: all })
+                found.changed.push(ChangedRow { row: at, before: .None, columns: mask })
                 at += 1
             }
             if at < rows.len() && Row.key(rows[at]) == key {
-                let columns = Row.differing(rows[at], old[before])
+                let columns = Row.differing(rows[at], old[before]) & mask
                 if columns != 0 { found.changed.push(ChangedRow { row: at, before: .Some(before), columns }) }
                 at += 1
             } else { found.gone.push(key) }
         }
     }
     while at < rows.len() {
-        found.changed.push(ChangedRow { row: at, before: .None, columns: all })
+        found.changed.push(ChangedRow { row: at, before: .None, columns: mask })
         at += 1
     }
     found
@@ -165,9 +174,19 @@ priv fn compare_rows<T: Row>(rows: [T], old: [T], stretches: [(u64, u64)]) -> Ro
 /// Both lists are in key order. False when nothing changed.
 pub fn put_changes_from<T: Row>(rows: [T], old: [T], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } { put_row_changes(changed_rows(rows, old), rows, old, mut out)? }
 
+/// Writes what turned `old` into `rows` over their first `prefix` columns.
+pub fn put_changes_from_prefix<T: Row>(rows: [T], old: [T], prefix: u64, mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
+    put_row_changes_prefix(compare_rows_mask(rows, old, [(0, old.len())], full_mask(prefix)), rows, old, prefix, mut out)?
+}
+
 /// Writes the changes that `changed_rows` found between the same lists.
 pub fn put_row_changes<T: Row>(changes: RowChanges, rows: [T], old: [T], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
-    let kinds = kinds_of<T>()
+    put_row_changes_prefix(changes, rows, old, Row.columns<T>().len(), mut out)?
+}
+
+priv fn put_row_changes_prefix<T: Row>(changes: RowChanges, rows: [T], old: [T], prefix: u64, mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
+    let all_kinds = kinds_of<T>()
+    let kinds = all_kinds[..prefix]
     let all = full_mask(kinds.len())
     let numbers = number_columns(kinds)
     let cells = Cells.new()
@@ -268,7 +287,13 @@ priv fn apply_change<T: Row>(mut row: T, change: Change, known: bool, kinds: [Ki
 
 /// `old` with the changes that `put_changes_from` wrote.
 pub fn take_changes_onto<T: Row>(move old: Vec<T>, bytes: [u8], mut at: u64) -> Vec<T> fails { record.Invalid } {
-    let kinds = kinds_of<T>()
+    take_changes_onto_prefix(move old, Row.columns<T>().len(), bytes, mut at)?
+}
+
+/// `old` with the changes that `put_changes_from_prefix` wrote over the first `prefix` columns.
+pub fn take_changes_onto_prefix<T: Row>(move old: Vec<T>, prefix: u64, bytes: [u8], mut at: u64) -> Vec<T> fails { record.Invalid } {
+    let all_kinds = kinds_of<T>()
+    let kinds = all_kinds[..prefix]
     let all = full_mask(kinds.len())
     let changes = take_changes<T>(kinds, bytes, mut at)?
     let cells = Cells.new()

@@ -148,12 +148,12 @@ pub fn Letters.take_fonts(mut letters: Letters, fonts: Fonts) needs { glyph.shap
 priv fn Letters.find_fonts(mut letters: Letters, fonts: Fonts) needs { glyph.shape.HarfBuzz, std.sys.Fs } {
     match fonts {
         .App(own) => {
-            let inter = add_inter(mut letters.files, mut letters.faces)
+            let inter = add_inter(letters.files, mut letters.faces)
             // For signs that Inter lacks.
             let signs = add_font(mut letters.files, mut letters.faces, FontFile { place: .BuiltIn(9) })
             let chosen: Vec<Vec<u16>> = [add_font(mut letters.files, mut letters.faces, font) for font in own.fonts]
             let level: Vec<u16> = if glyph.fonts.tabular_inter() is .Some(file) { add_file(mut letters.files, mut letters.faces, file) } else { [] }
-            let egui = add_egui(mut letters.files, mut letters.faces)
+            let egui = add_egui(letters.files, mut letters.faces)
             let last = add_all(mut letters.files, mut letters.faces, own.last)
             let plain = chained([inter, signs, [egui[1], egui[2], egui[3]], last])
             let mono = chained([level, inter, signs, egui, last])
@@ -161,13 +161,13 @@ priv fn Letters.find_fonts(mut letters: Letters, fonts: Fonts) needs { glyph.sha
             letters.take_lists([chained([interface, plain]), chained([interface, mono]), chained([first_of(chosen, own.display), plain]), chained([first_of(chosen, own.tables), plain]), chained([first_of(chosen, own.diagnostics), mono]), chained([first_of(chosen, own.figures), mono])])
         }
         .Recorder(files) => {
-            let inter = add_inter(mut letters.files, mut letters.faces)
-            let egui = add_egui(mut letters.files, mut letters.faces)
+            let inter = add_inter(letters.files, mut letters.faces)
+            let egui = add_egui(letters.files, mut letters.faces)
             let last = add_all(mut letters.files, mut letters.faces, files)
             letters.take_lists([chained([inter, [egui[1], egui[2], egui[3]], last]), chained([inter, egui, last])])
         }
         .Map(files) => {
-            let egui = add_egui(mut letters.files, mut letters.faces)
+            let egui = add_egui(letters.files, mut letters.faces)
             let last = add_all(mut letters.files, mut letters.faces, files)
             letters.take_lists([chained([[egui[1], egui[2], egui[3]], last]), chained([egui, last])])
         }
@@ -175,12 +175,18 @@ priv fn Letters.find_fonts(mut letters: Letters, fonts: Fonts) needs { glyph.sha
 }
 /// Adds a face with these bytes. Nothing for one that can't be read.
 fn add_face(files: Files, mut faces: Vec<Face>, file: FileId, index: u32, share: f32, own: bool) -> Vec<u16> {
-    let bytes = files.bytes(file)
-    let read = glyph.outline.Font.read(bytes, index) catch { glyph.outline.Broken {} => return [] }
-    let (ascent, descent) = read.line()
-    let (units, gap) = (read.units_per_em.to_f32(), read.line_gap())
-    let hinter = glyph.hint.Hinter.open(bytes, index)
-    faces.push(Face { file, index, units, ascent, descent: -descent, gap, share, own, hinter, weights: [], places: [] })
+    let opened: Option<(f32, f32, f32, f32, glyph.hint.Hinter)> = files.with_bytes(file) { bytes =>
+        match (try glyph.outline.Font.read(bytes, index)) {
+            .Ok(read) => {
+                let (ascent, descent) = read.line()
+                let (units, gap) = (read.units_per_em.to_f32(), read.line_gap())
+                .Some((units, ascent, -descent, gap, glyph.hint.Hinter.open(bytes, index)))
+            }
+            .Err(_) => .None
+        }
+    }
+    let .Some((units, ascent, descent, gap, hinter)) = move opened else { return [] }
+    faces.push(Face { file, index, units, ascent, descent, gap, share, own, hinter, weights: [], places: [] })
     [(faces.len() - 1).to_u16()]
 }
 fn add_file(mut files: Files, mut faces: Vec<Face>, move file: Vec<u8>) -> Vec<u16> {
@@ -196,19 +202,16 @@ fn add_all(mut files: Files, mut faces: Vec<Face>, fonts: [FontFile]) -> Vec<u16
     for font in fonts { for at in add_font(mut files, mut faces, font) { found.push(at) } }
     found
 }
-fn add_inter(mut files: Files, mut faces: Vec<Face>) -> Vec<u16> {
+fn add_inter(files: Files, mut faces: Vec<Face>) -> Vec<u16> {
     let found: Vec<u16> = []
-    for part in 0..glyph.fonts.INTER_PARTS { for at in add_file(mut files, mut faces, glyph.fonts.inter(part)) { found.push(at) } }
+    for part in 0..glyph.fonts.INTER_PARTS { for at in add_face(files, mut faces, .Inter(part), 0, 1.0, false) { found.push(at) } }
     found
 }
 /// The four of egui's library: Hack for digits and code only, then the three for all.
-fn add_egui(mut files: Files, mut faces: Vec<Face>) -> Vec<u16> {
+fn add_egui(files: Files, mut faces: Vec<Face>) -> Vec<u16> {
     let first = faces.len().to_u16()
     for i in 0..4u32 {
-        // As a list the largest would be too much for Blood ("inconsistent instance input").
-        let file: Vec<u8> = match i { 0 => HACK, 1 => UBUNTU_LIGHT, 2 => NOTO_EMOJI.to_vec(), _ => EMOJI_ICONS }
-        let id = files.keep(move file)
-        let _ = add_face(files, mut faces, id, 0, if i == 2 { 0.81 } else if i == 3 { 0.9 } else { 1.0 }, true)
+        let _ = add_face(files, mut faces, .Egui(i), 0, if i == 2 { 0.81 } else if i == 3 { 0.9 } else { 1.0 }, true)
     }
     [first, first + 1, first + 2, first + 3]
 }
@@ -270,9 +273,15 @@ priv fn Letters.sign_for(letters: Letters, at: u16, character: u32) -> Option<u3
     if face.own && (character == 0x534d || character == 0x5350 || character == 0xe0ff || character == 0xeffd || character == 0xf0ff || character == 0xf200) { return .None }
     let asked: u32 = if is_narrow(character) || character == '\t' { ' ' } else { character }
     if is_invisible(asked) { return .Some(0) }
-    let font = glyph.outline.Font.read(letters.files.bytes(face.file), face.index) catch { glyph.outline.Broken {} => return .None }
-    let one = font.layout_glyph(asked) ?? 0
-    if one == 0 { .None } else { .Some(one) }
+    letters.files.with_bytes(face.file) { bytes =>
+        match (try glyph.outline.Font.read(bytes, face.index)) {
+            .Ok(font) => {
+                let one = font.layout_glyph(asked) ?? 0
+                if one == 0 { .None } else { .Some(one) }
+            }
+            .Err(_) => .None
+        }
+    }
 }
 /// Two spaces that are drawn half as wide as a usual one.
 fn is_narrow(c: u32) -> bool { c == 0x2009 || c == 0x202f }
@@ -328,9 +337,14 @@ fn Letters.sign_and_advance(mut letters: Letters, family: Family, face: u16, cha
         sign = letters.sign_for(face, shown)
     }
     let found = sign ?? 0
-    let font = glyph.outline.Font.read(letters.files.bytes(one.file), one.index) catch { glyph.outline.Broken {} => return (0, 0.0) }
+    let advance: Option<f32> = letters.files.with_bytes(one.file) { bytes =>
+        match (try glyph.outline.Font.read(bytes, one.index)) {
+            .Ok(font) => if found == 0 { .Some(0.0) } else { .Some((font.units_to_next(found, one.places[place].place) ?? 0).to_f32()) }
+            .Err(_) => .None
+        }
+    }
+    let .Some(advance) = advance else { return (0, 0.0) }
     if found == 0 { return (0, 0.0) }
-    let advance = (font.units_to_next(found, one.places[place].place) ?? 0).to_f32()
     (found, if shown == '\t' { 4.0 * advance } else if is_narrow(shown) { 0.5 * advance } else { advance })
 }
 /// The number of the place that a weight has on a face's axes.
@@ -338,8 +352,11 @@ fn Letters.place_for(mut letters: Letters, face: u16, weight: Option<f32>) -> u1
     let one = face.to_u64()
     let bits = bits_of(weight)
     for (known, at) in letters.faces[one].weights { if known == bits { return at } }
-    let place: Vec<i16> = []
-    if weight is .Some(w) && (try glyph.outline.Font.read(letters.files.bytes(letters.faces[one].file), letters.faces[one].index)).ok() is .Some(font) { place = font.place(w) }
+    let place: Vec<i16> = if weight is .Some(w) {
+        letters.files.with_bytes(letters.faces[one].file) { bytes =>
+            if (try glyph.outline.Font.read(bytes, letters.faces[one].index)).ok() is .Some(font) { font.place(w) } else { [] }
+        }
+    } else { [] }
     let at: u64 = 0
     while at < letters.faces[one].places.len() && !std.slice.eq(letters.faces[one].places[at].place, place) { at += 1 }
     if at == letters.faces[one].places.len() { letters.faces[one].places.push(Place { place, shaper: .None }) }
@@ -372,10 +389,16 @@ fn Letters.sign(mut letters: Letters, face: u16, one: u32, x: f32, square: bool,
     let _ = letters.drawn.insert(key, sign)
     (sign, at)
 }
+priv fn draw_outline(files: Files, file: FileId, index: u32, mut hinter: glyph.hint.Hinter, one: u32, size: f32, coords: [i16], mut path: glyph.outline.Path) -> bool {
+    files.with_bytes(file) { bytes => hinter.outline(bytes, index, one, size, coords, mut path) }
+}
 fn Letters.draw(mut letters: Letters, face: u16, one: u32, bin: u8, m: Measure, scale: f32, place: u16) -> Sign {
     let i = face.to_u64()
     let path = glyph.outline.Path.new()
-    if !letters.faces[i].hinter.outline(letters.files.bytes(letters.faces[i].file), letters.faces[i].index, one, m.size, letters.faces[i].places[place.to_u64()].place, mut path) { return NO_SIGN }
+    let file = letters.faces[i].file
+    let index = letters.faces[i].index
+    let coords = letters.faces[i].places[place.to_u64()].place.clone()
+    if !draw_outline(letters.files, file, index, mut letters.faces[i].hinter, one, m.size, coords, mut path) { return NO_SIGN }
     let mask = glyph.fill.filled(path, bin.to_f64() * 0.25, letters.fused)
     if mask.width == 0 || mask.height == 0 { return NO_SIGN }
     let (x, y) = letters.atlas.place(mask.width, mask.height)

@@ -89,7 +89,7 @@ fn Held.new(places: Places) -> Held needs { std.sys.Clock, std.sys.Process } {
 }
 
 /// After the last task has ended.
-fn Held.close(move held: Held) needs { recorder.session.Looking, std.sys.Process } {
+fn Held.close(move held: Held) needs { recorder.session.Looking, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let Held { known, control, exit, library, names, flags, treats, followed, launches, board, .. } = move held
     // The program ends before anybody could follow them, and the next one adds their hours.
     for following in move Mutex.into_inner(move followed) { following.end() }

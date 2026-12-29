@@ -198,9 +198,11 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
         for saved in game_saves { live.game_saved(saved.campaign, saved.hour) }
         let naming = publish.session.Naming { texts: lent_texts(texts), settings: writing.settings.clone(), exit }
         let (saves, yield_at) = (writing.saves(), lag.looked + LOOK_AGAIN)
+        let only_first = !has_written && !writing.wants_hours(true) && lent.pace.game_rests() == .Some(false)
+        let wrote_before = lent.pace.wrote_hours()
         let (before, since) = (sys.process.thread_ns(), std.sys.Clock.now())
         let grew = false
-        match (try live.advance(writing.places, { _ => saves }, naming, lent, { => inbox.has_news() || (!is_promoted && std.sys.Clock.now() >= yield_at) || lent.pace.holds_back() })) {
+        match (try live.advance(writing.places, { _ => saves }, naming, lent, { => inbox.has_news() || (!is_promoted && std.sys.Clock.now() >= yield_at) || lent.pace.holds_back() || (only_first && lent.pace.wrote_hours() != wrote_before) })) {
             .Ok(more) => grew = more
             .Err(refused) => {
                 if !writing.told_pause { std.sys.Stdio.eprintln("Writing the recordings paused: ${refused.why}") }
@@ -212,9 +214,9 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
         if held_up >= HELD_UP && lent.pace.manner() != .Foreground && lent.pace.game_rests().is_none() {
             say("The writer was held up for ${game.text.fixed(held_up.to_f64() / 1e9, 1)} s by a commit or a compaction; ${hours_waiting(journal_hours(writing.places.session), lent.pace)} hours wait in the journal.")
         }
-        writing.tell_recordings(live)
         // The next hours may wait for long, and a recording without a commit can't be opened.
         if grew && !has_written && lent.pace.game_rests().is_some() { live.work_ahead(writing.places, saves, lent, { => true }) }
+        writing.tell_recordings(live)
         has_written = has_written || grew
         if std.sys.Clock.now() < yield_at && !inbox.has_news() { writing.is_called_for = false }
         if writing.names_asked { writing.tell_names(mut live, texts, lent, exit) }

@@ -94,7 +94,7 @@ pub fn Adding.next(mut adding: Adding) -> Added needs { System, Owner } {
         .Gone(why) => .Failed(why.clone())
     }
 }
-pub fn Adding.end(move adding: Adding) needs { std.sys.Process } {
+pub fn Adding.end(move adding: Adding) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let Adding { helper, .. } = move adding
     helper.close()
 }

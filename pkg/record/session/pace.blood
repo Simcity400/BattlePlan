@@ -70,10 +70,11 @@ pub struct Pace {
     /// Somebody waits for hours, or has said something that nobody has heard yet: the game's word doesn't count until then.
     is_wanted: std.sync.Atomic<bool>
     is_called: std.sync.Atomic<bool>
+    wrote: std.sync.Atomic<u64>
 }
 
 pub fn Pace.new() -> Pace needs { std.sys.Clock } {
-    Pace { state: Mutex.new(State { is_behind: false, promoted: .None, paid: std.sys.Clock.now(), timings: [.None; 5] }), free: std.sync.Semaphore.new(0), writer_rested: std.sync.Atomic.new(0u64), beside_rested: std.sync.Atomic.new(0u64), word: GameWord.nobody(), is_wanted: std.sync.Atomic.new(false), is_called: std.sync.Atomic.new(false) }
+    Pace { state: Mutex.new(State { is_behind: false, promoted: .None, paid: std.sys.Clock.now(), timings: [.None; 5] }), free: std.sync.Semaphore.new(0), writer_rested: std.sync.Atomic.new(0u64), beside_rested: std.sync.Atomic.new(0u64), word: GameWord.nobody(), is_wanted: std.sync.Atomic.new(false), is_called: std.sync.Atomic.new(false), wrote: std.sync.Atomic.new(0u64) }
 }
 
 pub fn Pace.close(move pace: Pace) {
@@ -193,8 +194,12 @@ priv fn State.add(mut state: State, at: u64, since: u64, now: u64) {
 
 /// Count an hour once its journal record has advanced.
 pub fn Pace.took_hour(pace: Pace) {
+    pace.wrote.fetch_add(1, .Release)
     pace.state.with { mut state => if state.taken is .Some(count) { state.taken = .Some(count + 1) } }
 }
+
+/// How many hours this writer has advanced in this process.
+pub fn Pace.wrote_hours(pace: Pace) -> u64 { pace.wrote.load(.Acquire) }
 
 /// A previous helper may have retired whole segments before we began counting.
 pub fn Pace.took_over(pace: Pace) { pace.state.with { mut state => state.taken = .None } }
