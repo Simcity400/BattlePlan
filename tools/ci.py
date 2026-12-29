@@ -4,7 +4,6 @@
                                                                compiles and tests nothing
     python tools/ci.py changes --tier TIER --base REF ...      the workflow's plan: which jobs run, and on which runners
     python tools/ci.py job --tier TIER --group GROUP ...       one runner's share of it
-    python tools/ci.py warm --store NAME                       fills a store of kept checks and tests for the cache
 
 Exit 0 on success, 1 on a failure, 2 when a job that should have run could not. `.github/workflows/ci.yml` keeps its name and
 its jobs `changes` and `check`: a release asks for a green `check` by them, and so does the protection of main.
@@ -292,8 +291,9 @@ def not_run_here(log_text):
 class Runner:
     """Runs decided jobs, each logging to its own file in the run's folder."""
 
-    def __init__(self, folder, values, snapshot=None):
+    def __init__(self, folder, values, snapshot=None, phase="local"):
         self.folder, self.values, self.snapshot = folder, values, snapshot
+        self.phase = phase
 
     def execute(self, command, log):
         """The command's exit code, with its output in the log."""
@@ -311,10 +311,20 @@ class Runner:
         job, log, started = decision.job, self.folder / f"{decision.job.name}.log", time.monotonic()
         values = {**self.values, "files": decision.arguments, "packages": decision.arguments, "shard": decision.shard,
                   "programs": str(check_support.workspace(ROOT) / "build" / "release")}
-        code = next((code for program in job.programs if (code := self.execute([sys.executable, "tools/blood.py", "build", program], log))), 0)
+        builds = [[sys.executable, "tools/blood.py", "build", program] for program in job.programs]
+        whole = job.kind == "files" and decision.whole and job.whole
+        commands = list(batches(job.command, values, decision.arguments)) if job.kind == "files" and not whole else [expand(whole or job.command, values)]
+        if self.phase == "stage":
+            if job.programs:
+                commands = []
+            else:
+                commands[0].extend(["--stage", values["programs"]])
+        elif self.phase == "execute":
+            builds = []
+            if not job.programs:
+                commands = [[sys.executable, "tools/blood/kit.py", "run-tests", "--stage", values["programs"]]]
+        code = next((code for command in builds if (code := self.execute(command, log))), 0)
         if not code:
-            whole = job.kind == "files" and decision.whole and job.whole
-            commands = batches(job.command, values, decision.arguments) if job.kind == "files" and not whole else [expand(whole or job.command, values)]
             code = next(filter(None, [self.execute(command, log) for command in commands]), 0)
         seconds = time.monotonic() - started
         if code == 127:
@@ -435,21 +445,17 @@ def shares(decision):
     return {f"{at}/{count}/{digest}": share for at, share in enumerate(split, 1)}
 
 
-def store_of(job):
-    """The store that a job's runner begins with, by the name of its group; none for one that never runs the compiler."""
-    return job.group if compiles(job) else ""
-
-
-def leg(pipeline, group, name, jobs, shard="", packages=()):
+def leg(pipeline, group, name, jobs, shard=""):
     """One runner, with what the workflow has to know to make it ready."""
     table = pipeline.groups[group]
     files = {file for job in jobs for file in pipeline.toolchains[job.toolchain] if file.endswith("-requirements.txt")}
-    runner = table["runs-on"]
-    builds_app = any(job.programs or ("test" in job.command and "pkg/app" in packages) for job in jobs)
-    if table.get("target") and builds_app:
-        runner = os.environ.get(f"BATTLEPLAN_{table['target'].upper()}_BUILD_RUNNER") or runner
-    return dict(group=group, runs_on=runner, name=name, jobs=" ".join(job.name for job in jobs), shard=shard, target=table.get("target", ""),
-                packages=table.get("packages", ""), store=next(filter(None, map(store_of, jobs)), ""), requirements=" ".join(sorted(files)),
+    target = table.get("target", "")
+    native = any(job.programs or "test" in job.command for job in jobs)
+    stage = target == "windows" and native
+    packages = table.get("packages", "build") if native else "check"
+    artifact = name.replace(" ", "-").replace("/", "-") if stage else ""
+    return dict(group=group, runs_on=table["runs-on"], name=name, jobs=" ".join(job.name for job in jobs),
+                shard=shard, target=target, packages=packages, stage=stage, artifact=artifact, requirements=" ".join(sorted(files)),
                 after_draft=any(job.after_draft for job in jobs))
 
 
@@ -461,12 +467,12 @@ def matrix_legs(pipeline, decisions):
         if decision.state != "run":
             continue
         if split := shares(decision):
-            for shard, packages in split.items():
+            for shard in split:
                 label = f"{job.name} {'/'.join(shard.split('/')[:2])}"
-                legs.append(leg(pipeline, job.group, label, [job], shard, packages))
+                legs.append(leg(pipeline, job.group, label, [job], shard))
         else:
-            together.setdefault((job.group, job.after_draft), []).append(job)
-    return legs + [leg(pipeline, group, f"{group} after the draft" if held else group, jobs) for (group, held), jobs in together.items()]
+            together.setdefault((job.group, job.after_draft, bool(job.programs)), []).append(job)
+    return legs + [leg(pipeline, group, jobs[0].name if builds else group, jobs) for (group, held, builds), jobs in together.items()]
 
 
 def changes(args):
@@ -488,6 +494,8 @@ def changes(args):
         return EXIT["error"]
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as out:
+            windows = [leg for leg in legs if leg["stage"]]
+            out.write(f"windows={json.dumps(windows, separators=(',', ':'))}\n")
             out.write(f"run={json.dumps(legs, separators=(',', ':'))}\nheld={'true' if held else 'false'}\nbase={base}\n")
     return 0
 
@@ -524,8 +532,12 @@ def job_group(args):
     if args.group not in ctx.pipeline.groups:
         sys.exit(f"{PIPELINE_PATH} has no group {args.group!r}")
     taken, refused = share_of(decisions, args.jobs.split(), args.group, args.shard)
+    for decision in taken:
+        staged = leg(ctx.pipeline, args.group, decision.job.name, [decision.job])["stage"]
+        if staged != (args.phase != "local"):
+            sys.exit(f"{decision.job.name} cannot run in phase {args.phase}")
     folder = Path(tempfile.mkdtemp(prefix="ci-"))
-    outcomes = run_all(Runner(folder, values, write_snapshot(folder, ctx, values, taken, base)), taken)
+    outcomes = run_all(Runner(folder, values, write_snapshot(folder, ctx, values, taken, base), args.phase), taken)
     return report(outcomes + refused, f"group {args.group}" + (f" share {args.shard}" if args.shard else ""))
 
 
@@ -538,22 +550,6 @@ def check(args):
     folder = Path(tempfile.mkdtemp(prefix="ci-check-"))
     print(f"logs: {folder}", flush=True)
     return report(outcomes + run_all(Runner(folder, values, write_snapshot(folder, ctx, values, running, base)), running), "ci check (GitHub CI is the gate)")
-
-
-def warm(name, github_output=None):
-    """Fills the store of a group for the cache: runs its jobs of the check tier that keep what they find, over everything. Nothing is
-    saved when one fails, because every later change would meet what is missing again."""
-    pipeline = load_pipeline(PIPELINE.read_text(encoding="utf-8"))
-    jobs = [job for job in pipeline.jobs if store_of(job) == name and job.tier == "check" and not job.programs]
-    if not jobs:
-        sys.exit(f"{PIPELINE_PATH} has no job that keeps anything in a store {name!r}")
-    ctx = Context(set(), set(), packages_here(), pipeline, everything=True)
-    runner = Runner(Path(tempfile.mkdtemp(prefix="ci-warm-")), {"python": sys.executable, "base": "HEAD"})
-    code = report(run_all(runner, [decide_inputs(job, ctx) for job in jobs]), f"store {name}")
-    if github_output:
-        with open(github_output, "a", encoding="utf-8") as out:
-            out.write(f"save={'true' if code == 0 else 'false'}\n")
-    return code
 
 
 def main(argv=None):
@@ -577,17 +573,13 @@ def main(argv=None):
     grouped.add_argument("--group", required=True)
     grouped.add_argument("--jobs", required=True, help="the job names `changes` planned for this runner, space-separated")
     grouped.add_argument("--shard", default="", metavar="AT/COUNT", help="this runner's share of the one job planned")
-    warming = commands.add_parser("warm", help="fill a store of kept checks and tests")
-    warming.add_argument("--store", required=True, help="a group whose jobs run the compiler")
-    warming.add_argument("--github-output", metavar="FILE")
+    grouped.add_argument("--phase", choices=("local", "stage", "execute"), default="local")
     args = parser.parse_args(argv)
     if args.command == "check":
         return check(args)
     if args.command == "changes":
         return changes(args)
-    if args.command == "job":
-        return job_group(args)
-    return warm(args.store, args.github_output)
+    return job_group(args)
 
 
 if __name__ == "__main__":

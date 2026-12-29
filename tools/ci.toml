@@ -10,7 +10,7 @@ files = ["tools/comment-lint-requirements.txt"]
 files = ["tools/python-requirements.txt", "tools/comment-lint-requirements.txt"]
 
 [toolchain.blood]
-files = ["workspace.blood", "package.lock", "blood-lint.json", "toolchain/**", "libs/**", "tools/blood.py", "tools/blood/**", "tools/linux-setup.sh", ".github/actions/blood/**"]
+files = ["vendor/bgpu/**", "workspace.blood", "package.lock", "blood-lint.json", "toolchain/**", "libs/**", "tools/blood.py", "tools/blood/**", "tools/linux-setup.sh", ".github/actions/blood/**"]
 
 [pipeline]
 implementation = ["tools/ci.py", "tools/ci.toml", "tools/blood/graph.py", "tools/check_support.py", ".github/workflows/ci.yml"]
@@ -30,7 +30,7 @@ target = "linux"
 packages = "test"
 
 [group.blood-windows]
-runs-on = "windows-latest"
+runs-on = "ubuntu-24.04"
 setup = ["python", "blood"]
 target = "windows"
 
@@ -254,6 +254,7 @@ group = "blood-linux"
 tier = "main"
 toolchain = "blood"
 package = "battleplan"
+inputs = ["apps/cli/**"]
 programs = ["linux-app", "linux-cli"]
 command = ["{programs}/battleplan-cli", "schema"]
 ci-only = true
@@ -266,7 +267,7 @@ toolchain = "blood"
 package = "battleplan"
 programs = ["battleplan", "cli", "recorder", "collector"]
 inputs = ["apps/cli/**", "apps/recorder/**", "apps/collector/**", "e2e/commands/asks/help.json", "e2e/shell/asks/undrawn-end.json"]
-command = ["{python}", "tools/blood.py", "asks", "commands/help", "shell/undrawn-end", "--program", "{programs}/battleplan.exe"]
+command = ["{python}", "tools/blood/asks.py", "commands/help", "shell/undrawn-end", "--program", "{programs}/battleplan.exe"]
 ci-only = true
 
 [[job]]
@@ -294,7 +295,6 @@ kind = "packages"
 reach = "above"
 toolchain = "blood"
 command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "{python}", "tools/blood.py", "test", "{packages}"]
-shards = 2
 ci-only = true
 after-draft = true
 
@@ -306,7 +306,6 @@ kind = "packages"
 reach = "above"
 toolchain = "blood"
 command = ["{python}", "tools/blood.py", "test", "{packages}"]
-shards = 2
 ci-only = true
 after-draft = true
 

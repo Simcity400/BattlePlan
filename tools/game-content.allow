@@ -13,14 +13,12 @@ packaging/windows/assets/recorder.ico the recorder tray app's icons, drawn for B
 packaging/windows/assets/recorder.svg the recorder tray app's icons, drawn for BattlePlan
 packaging/linux/battleplan.png the desktop app's icon, drawn for BattlePlan, copied from the old bundle (#9)
 LICENSE copied-text our MIT licence; mods ship the same standard text
-toolchain/patches/LICENSE copied-text the compiler patches carry Anomaly's MIT licence, standard text also distributed by the game
 pkg/exe/linux/dlc.blood copied-text DLC identifiers the native reader must match exactly to verify feature bits, as for the Rust reader (owner, 26 Nov)
 LICENSES/*.txt copied-text notices for our dependencies use the same standard licences as upstream projects
 packaging/linux/appimage/AppImage-type2-runtime-LICENSE.txt copied-text the AppImage Type 2 runtime's MIT licence and static-library notice, standard upstream licence text
 pkg/record/vectors/*.rows rows with made-up values, written by the app's own row codec
 pkg/record/vectors/*.recording recordings with made-up values, written by the app's own recording writer
 .github/actions/blood/action.yml our CI workflows
-.github/workflows/blood-cache.yml our CI workflows
 .github/workflows/release*.yml our CI workflows
 LICENSES/*.txt copied-text notices for what our programs carry use the same standard licences as upstream projects
 pkg/glyph/fonts/files/LICENSE-*.txt copied-text the theme fonts' SIL Open Font Licenses, the standard text every OFL font ships

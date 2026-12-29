@@ -10,7 +10,7 @@ kit can supply native builds tied to their manifests and patches. Otherwise a li
 `script` in libs, called with the folder of its source and an empty one, where it leaves what it `makes`. Both are built
 once for all worktrees. One that is already there is left alone. The graphics library is our own (bgpu.py). It lies in the place of
 wgpu-native, beside its headers and what programs are linked with, which hold for both. WGPU=wgpu-native leaves the other there.
-Windows worktrees with a Linux test runner also get a static build of bgpu for the runner's isolated test programs.
+Windows programs link against the exports of the same DLL that runs beside them.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -111,7 +111,12 @@ def built(manifest, pin, folders, offline):
             lay(archive(pin, folders, offline), {build["source"]: "."}, source)
             out.mkdir()
             new.mkdir()
-            subprocess.run([shutil.which("bash") or "bash", str(manifest.with_name(build["script"])), str(source), str(out)], check=True)
+            shell = shutil.which("bash") or "bash"
+            if os.name == "nt" and (git := shutil.which("git")):
+                git_bash = Path(git).parent.parent / "bin" / "bash.exe"
+                if git_bash.is_file():
+                    shell = str(git_bash)
+            subprocess.run([shell, str(manifest.with_name(build["script"])), str(source), str(out)], check=True)
             for name in build["makes"]:
                 shutil.copy(out / name, new / name)
             if not folder.is_dir():
@@ -220,7 +225,7 @@ def install(manifest, folders, offline=False, kit=None):
     return f"laid into {pin['into']}"
 
 
-def in_its_place(manifest, kit=None):
+def in_its_place(manifest):
     """Lays our own graphics library where wgpu-native lies."""
     import bgpu
     import glibc
@@ -233,29 +238,19 @@ def in_its_place(manifest, kit=None):
         if glibc.check_file(folder / name, require_elf=bgpu.HERE == "linux"):
             raise Refused(f"{folder / name} asks for a newer glibc or runtime than supported")
         return "is there"
-    install(manifest, [], kit=kit)
-    (folder / MARK).unlink()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / MARK).unlink(missing_ok=True)
     shutil.copy2(made / name, folder / name)
+    if bgpu.HERE == "windows" and sys.platform == "linux":
+        from release_build import import_library
+
+        import_library(folder / name, folder)
     (folder / MARK).write_text(both)
     return f"{made.name} laid into {pin['into']} in the place of wgpu-native"
 
 
-def linux_tests():
-    """A sandboxed test has neither the program's $ORIGIN nor LD_LIBRARY_PATH. Link bgpu into the test binary."""
-    import bgpu
-
-    source = bgpu.built("linux-static") / bgpu.SYSTEMS["linux-static"][0]
-    out = TREE / "pkg/wgpu/lib" / source.name
-    if not out.is_file() or not filecmp.cmp(source, out, shallow=False):
-        with tempfile.TemporaryDirectory(dir=out.parent) as held:
-            staged = Path(held) / source.name
-            shutil.copy2(source, staged)
-            os.replace(staged, out)
-    out.with_suffix(".names").unlink(missing_ok=True)
-    return source.parent.name
-
-
 def main():
+    sys.path.insert(0, str(ROOT / "tools"))
     import blood
 
     parser = argparse.ArgumentParser(prog="python tools/blood/libs.py")
@@ -268,10 +263,6 @@ def main():
     try:
         if ours not in ("wgpu-native", "bgpu"):
             raise Refused(f"WGPU is wgpu-native, or nothing for bgpu, and not {ours}")
-        kit = None
-        if not args.linux_runtime and (TREE / "toolchain/pin.toml").is_file():
-            if sys.platform in tomllib.loads((TREE / "toolchain/pin.toml").read_text(encoding="utf-8")):
-                kit = blood.pinned()
         manifests = sorted((TREE / "libs").glob("*.toml"))
         if args.linux_runtime:
             manifests = [m for m in manifests if "sysroot" in tomllib.loads(m.read_text(encoding="utf-8"))]
@@ -279,18 +270,10 @@ def main():
             fetch_missing(manifests, folders)
         for manifest in manifests:
             if (manifest.stem, ours) == ("wgpu-native", "bgpu"):
-                result = in_its_place(manifest, kit)
+                result = in_its_place(manifest)
             else:
-                result = install(manifest, folders, args.offline, kit)
+                result = install(manifest, folders, args.offline)
             print(f"{manifest.stem}: {result}", flush=True)
-        if os.name == "nt" and not args.linux_runtime:
-            if blood.setting("boat"):
-                print(f"Linux tests: {linux_tests()}")
-            else:
-                old = TREE / "pkg/wgpu/lib/libwgpu_native.names"
-                if old.is_file():
-                    old.with_suffix(".a").unlink(missing_ok=True)
-                    old.unlink(missing_ok=True)
         if not args.linux_runtime:
             blood.native_names.check(TREE)
     except (Refused, blood.Refused, RuntimeError, subprocess.CalledProcessError, OSError, tarfile.TarError, zipfile.BadZipFile, KeyError) as refusal:

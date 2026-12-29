@@ -1,0 +1,169 @@
+"""Run the pinned Linux compiler. A test executable and its inventory travel together to the target."""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def sources(root):
+    for base in ("pkg", "apps"):
+        for path in sorted((root / base).rglob("*.blood")):
+            yield "blood/" + path.relative_to(root).as_posix()
+    if (root / "package.lock").is_file():
+        yield "blood/package.lock"
+
+
+def check(root, kit, target, paths):
+    import first
+
+    with tempfile.TemporaryDirectory() as folder:
+        tree = Path(folder)
+        (tree / "blood").symlink_to(root, target_is_directory=True)
+        files = list(sources(root))
+        rows, _, missing = first.lists(folder, files, paths, str(kit / "std"), str(kit / "pkgs"), workspace=True)
+        if missing:
+            raise SystemExit("Missing packages: " + ", ".join(missing))
+        selection = ["blood/" + path + ("" if path.endswith(".blood") else "/") for path in paths] or ["blood/"]
+        if not any(line.split(" ", 2)[2].startswith(tuple(selection)) for line in rows):
+            raise SystemExit(f"No sources matched {paths}")
+        listing = tree / "sources"
+        listing.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        command = [kit / "blood-new", listing, threads(), "for", target, "upto", "judge", "first", *selection]
+        return subprocess.run(command, cwd=tree).returncode
+
+
+def threads():
+    return os.environ.get("NEW_THREADS", str(os.cpu_count() or 1))
+
+
+TEST = re.compile(r'(?m)^(?:[ \t]*@target\(os:\s*"(\w+)"\)\s*)?[ \t]*test\s+"((?:[^"\\]|\\.)*)"')
+
+
+def inventory(root, files, paths, target, key=None):
+    selected = tuple("blood/" + name + ("" if name.endswith(".blood") else "/") for name in paths)
+    for file in files:
+        if not file.endswith(".blood") or selected and not file.startswith(selected):
+            continue
+        text = (root / file.removeprefix("blood/")).read_text(encoding="utf-8")
+        for system, name in TEST.findall(text):
+            if system and system != target:
+                continue
+            if not key or key.lower() in name.lower():
+                yield file, name
+
+
+def compile_tests(root, kit, target, paths, dest, key=None):
+    import new_side
+
+    files = list(sources(root))
+    expected = list(inventory(root, files, paths, target, key))
+    if not expected:
+        raise SystemExit(f"No tests for {target} in {paths or root}")
+    dest.mkdir(parents=True, exist_ok=True)
+    program = dest / ("tests.exe" if target == "windows" else "tests")
+    manifest = dest / "tests.json"
+    manifest.unlink(missing_ok=True)
+    cases = sorted({file for file, _ in expected})
+    with tempfile.TemporaryDirectory() as folder:
+        tree = Path(folder)
+        (tree / "blood").symlink_to(root, target_is_directory=True)
+        work = tree / "work"
+        why, took = new_side.compiled(folder, files, [case.removeprefix("blood/") for case in cases],
+                                      "tests", str(program), str(work), str(kit / "pkgs"),
+                                      more=("only", *cases), tests=True, target=target, level=0, known=set())
+        print(f"{len(expected)} tests in {len(cases)} files for {target}: {took}", flush=True)
+        if why or took.get("left"):
+            for file in ("said", "left"):
+                if (work / file).exists():
+                    print((work / file).read_text(errors="replace"), file=sys.stderr)
+            raise SystemExit(why or f"{took['left']} functions were left out")
+    for library in ("pkg/window/native/sdl/SDL3.dll", "pkg/wgpu/lib/wgpu_native.dll") if target == "windows" else ("pkg/wgpu/lib/libwgpu_native.so",):
+        source = root / library
+        if source.is_file():
+            shutil.copy2(source, dest)
+    manifest.write_text(json.dumps(dict(target=target, tests=expected, key=key)), encoding="utf-8")
+
+
+def run_tests(dest):
+    plan = json.loads((dest / "tests.json").read_text(encoding="utf-8"))
+    target = "windows" if sys.platform == "win32" else "linux"
+    if plan["target"] != target or not plan["tests"]:
+        raise SystemExit(f"No test plan for {target}")
+    program = dest / ("tests.exe" if target == "windows" else "tests")
+    command = [program]
+    if plan["key"]:
+        command.append(plan["key"])
+    env = dict(os.environ, LD_LIBRARY_PATH=str(dest))
+    done = subprocess.run(command, capture_output=True, text=True, errors="replace", env=env)
+    expected = Counter(map(tuple, plan["tests"]))
+    passed = Counter()
+    for line in done.stdout.splitlines():
+        if line.startswith("ok\t"):
+            place, _, name = line[3:].partition(" ")
+            passed[place.rsplit(":", 2)[0], name] += 1
+        else:
+            print(line)
+    if done.returncode or expected != passed:
+        print(done.stderr, file=sys.stderr)
+        for label, cases in (("Not passed", expected - passed), ("Unexpected", passed - expected)):
+            for (file, name), count in cases.items():
+                print(f"{label} ({count}): {file} {name}", file=sys.stderr)
+        return 1
+    print(f"Executed and passed all {passed.total()} tests on {target}.")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("check", "test", "build", "lint", "run-tests"))
+    parser.add_argument("paths", nargs="*")
+    parser.add_argument("--kit", type=Path)
+    parser.add_argument("--target", default=os.environ.get("BATTLEPLAN_TARGET", "linux"))
+    parser.add_argument("--stage", type=Path)
+    parser.add_argument("-k")
+    parser.add_argument("-o", type=Path)
+    parser.add_argument("--dev", action="store_true")
+    parser.add_argument("--opt", type=int, choices=(0, 2))
+    parser.add_argument("--emit", choices=("cdylib",))
+    args = parser.parse_intermixed_args()
+    if args.command == "run-tests":
+        return run_tests(args.stage.resolve())
+    if sys.platform != "linux":
+        parser.error("Build on Ubuntu 24.04, using WSL on Windows.")
+    root = Path.cwd()
+    kit = args.kit.resolve()
+    sys.path.insert(0, str(kit))
+    import build
+
+    target = "windows" if "windows" in args.target else "linux"
+    if args.command == "check":
+        return check(root, kit, target, args.paths)
+    if args.command == "lint":
+        return subprocess.run([kit / "lint", "--target", target, *args.paths]).returncode
+    if why := build.other_gcc(target == "windows"):
+        raise SystemExit(why)
+    if args.command == "test":
+        if args.stage:
+            compile_tests(root, kit, target, args.paths, args.stage.resolve(), args.k)
+            return 0
+        with tempfile.TemporaryDirectory() as folder:
+            compile_tests(root, kit, target, args.paths, Path(folder), args.k)
+            return run_tests(Path(folder))
+    if len(args.paths) != 1 or not args.o:
+        parser.error("build needs one package and -o FILE")
+    entry = args.paths[0]
+    if args.emit and "/" not in entry:
+        entry += ".main"
+    level = args.opt if args.opt is not None else (0 if args.dev else 2)
+    command = [sys.executable, kit / "build.py", entry, "--target", target, "--level", str(level), "-o", args.o]
+    return subprocess.run([*command, *(["--library"] if args.emit else [])]).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

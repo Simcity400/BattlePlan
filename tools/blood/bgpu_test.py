@@ -67,22 +67,18 @@ class Library(unittest.TestCase):
         self.answer = 0
         self.assertTrue((self.make() / NAME).is_file())
 
-    def test_linux_tests_replace_the_old_traps_with_a_static_build(self):
-        archive = self.write("pkg/wgpu/lib/libwgpu_native.a", "old archive")
-        names = self.write("pkg/wgpu/lib/libwgpu_native.names", "void wgpuDraw() { __builtin_trap(); }")
-        with mock.patch.object(blood, "compiler", wraps=self.compile) as compiler:
+    def test_linux_tests_link_the_same_shared_library_as_the_app(self):
+        with mock.patch.object(blood, "compiler", wraps=self.compile) as compiler, mock.patch.object(blood.glibc, "check_file", return_value=0):
             self.answer = 1
             with self.assertRaises(bgpu.Refused):
-                libs.linux_tests()
-            self.assertTrue(names.exists())
+                bgpu.built("linux")
             self.answer = 0
-            libs.linux_tests()
+            folder = bgpu.built("linux")
             command, words = compiler.call_args.args
-            self.assertEqual((command, words[:3]), ("build", ["bgpu_c", "--emit", "staticlib"]))
+            self.assertEqual((command, words[:3]), ("build", ["pkg/bgpu-c", "--emit", "cdylib"]))
             self.assertEqual(words[words.index("--target") + 1], blood.LINUX_TARGET)
-            self.assertFalse(names.exists())
-            self.assertEqual(archive.read_text(), "bgpu, build 2")
-            libs.linux_tests()
+            self.assertEqual((folder / "libwgpu_native.so").read_text(), "bgpu, build 2")
+            self.assertEqual(bgpu.built("linux"), folder)
             self.assertEqual(compiler.call_count, 2)
 
     def test_a_linux_library_asking_for_newer_glibc_is_refused(self):

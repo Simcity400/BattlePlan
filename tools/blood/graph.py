@@ -93,7 +93,9 @@ def packages(root):
             raise Refused(f"{folder}/package.blood cannot be read: {error}") from None
         if name in found:
             raise Refused(f"{folder}/package.blood and {found[name].folder}/package.blood have one name, {name}")
-        found[name] = Package(name, folder, deps, any(path.parent.rglob("*_tests.blood")), test_deps)
+        has_tests = any(path.parent.rglob("*_tests.blood")) or any(
+            re.search(rb'(?m)^[ \t]*test\s+"', file.read_bytes()) for file in path.parent.rglob("*.blood"))
+        found[name] = Package(name, folder, deps, has_tests, test_deps)
     for package in found.values():
         if missing := sorted((package.deps | package.test_deps) - set(found)):
             raise Refused(f"{package.folder}/package.blood stands on {', '.join(missing)}, which no package of the workspace is called")

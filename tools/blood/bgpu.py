@@ -1,6 +1,6 @@
 """Our graphics library: vendor/bgpu as a file that can lie where wgpu-native does (Python 3.11+).
 
-    python tools/blood.py bgpu [windows|linux|linux-static]   the folder that holds it, made first if there is none
+    python tools/blood.py bgpu [windows|linux]   the folder that holds it, made first if there is none
     python tools/blood.py bgpu check|lint|test [..]    the compiler's own commands on vendor/bgpu
     python tools/blood.py bgpu proven                  check and test it, once for each state
 
@@ -23,11 +23,10 @@ from tickets import Refused
 
 FOLDER = blood.TREE / "vendor" / "bgpu"
 SYSTEMS = {
-    "windows": ("wgpu_native.dll", "x86_64-pc-windows-msvc", "bgpu_c.any"),
-    "linux": ("libwgpu_native.so", blood.LINUX_TARGET, "bgpu_c"),
-    "linux-static": ("libwgpu_native.a", blood.LINUX_TARGET, "bgpu_c"),
+    "windows": ("wgpu_native.dll", "x86_64-pc-windows-msvc", "pkg/bgpu-c"),
+    "linux": ("libwgpu_native.so", blood.LINUX_TARGET, "pkg/bgpu-c"),
 }
-HERE = "windows" if os.name == "nt" else "linux"
+HERE = os.environ.get("BATTLEPLAN_TARGET") or ("windows" if os.name == "nt" else "linux")
 NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
 
 
@@ -56,8 +55,7 @@ def built(system=HERE):
     with tempfile.TemporaryDirectory(dir=shared, prefix="new-", ignore_cleanup_errors=True) as staged:
         made, new = Path(staged) / "made" / name, Path(staged) / "library"
         made.parent.mkdir()
-        emit = ["staticlib"] if system == "linux-static" else ["cdylib", *blood.FINAL]
-        words = [root, "--emit", *emit, "--rt-prefix", "bgpu", "--target", target, "-o", str(made)]
+        words = [root, "--emit", "cdylib", *blood.FINAL, "--target", target, "-o", str(made)]
         if code := blood.compiler("build", words, tree=FOLDER, BLOOD_CPU="generic", FRESH="1"):
             raise Refused(f"bgpu was not built: exit {code}" + (", which is a computer without memory left: ask again" if code == 247 else ""))
         if blood.wide_instructions(made):

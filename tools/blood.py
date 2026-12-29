@@ -1,49 +1,14 @@
-"""The one way to the Blood compiler: the pinned one, inside its limits, when it is its turn (Python 3.11+).
+"""Build and test BattlePlan with the pinned Linux compiler (Python 3.11+).
 
-    python tools/blood.py setup [--from DIR] [--offline]  install the pinned tools and libraries
-    python tools/blood.py check|test|lint|run ... the compiler's own commands, run in the workspace, their answer unchanged
-    python tools/blood.py build PROGRAM [--dev]   battleplan, cli, recorder or collector into build, linux-app, linux-cli,
-                                                  linux-recorder and linux-collector for the game's own Linux version,
-                                                  or a tool of ours, inputshim or inputshim-inject; any other arguments go to the
-                                                  compiler, always for an old processor. Programs ship from an empty store.
-                                                  The Windows desktop uses --dev --opt 2 with separate symbols and release
-                                                  resources. --final selects thin LTO, the default for the other programs
-    python tools/blood.py ship --version V --out DIR
-                                                  build and verify the Windows setup in a new folder outside the checkout
-    python tools/blood.py ci [--base REF]         everything that must pass before a merge, cheap parts first; each
-                                                  step takes a ticket of its own
-    python tools/blood.py ticket                  who holds a ticket and who waits
-    python tools/blood.py ticket KIND[,KIND] [--why TEXT] [--cores N] -- COMMAND ...
-                                                  run a command under a ticket: heavy, card, game or timing; with card no process of it gets over 8 GB
-    python tools/blood.py config [NAME VALUE]     this computer's settings
-    python tools/blood.py NAME ...                tools/blood/NAME.py, with the compiler on its PATH; it takes its own
-                                                  tickets (`import blood`, then `with blood.ticket(...)`)
+    python tools/blood.py setup [--from DIR] [--offline]    verify the compiler and install libraries
+    python tools/blood.py check|test|lint [PATH ...]         run the compiler in this workspace
+    python tools/blood.py build PROGRAM [--dev]              build an app, tool or library
+    python tools/blood.py ci [--base REF]                     run the pre-merge checks
+    python tools/blood.py ticket [KIND -- COMMAND ...]       list or take a machine ticket
+    python tools/blood.py config [NAME VALUE]                read or set shared machine settings
 
-Before checking, testing or building, the tool checks native calls against the installed libraries. The build also checks imports
-against the files beside the finished program.
-
-The graphics library is our own, built once for everybody (tools/blood/bgpu.py). `WGPU=wgpu-native python tools/blood.py libs` puts
-wgpu-native in its place, and the same without the word puts ours back. No program is built anew for either.
-
-The files that are joined from each unit's pieces (tools/blood/join.py) are brought up to date before every command that
-runs the compiler, so what is checked, tested and built always holds every piece.
-
-A command waits while the computer is timed or as many as the settings allow are at it, and says for whom
-(tools/blood/tickets.py). A first check, a check, lint or test of everything and a release build are heavy.
-
-Settings lie beside the tickets in the repository's shared Git folder, for all its worktrees; BATTLEPLAN_BLOOD_NAME in
-the environment comes before a setting:
-    from    the folder `setup` installs the compiler of toolchain/pin.toml from
-    warm    the worktree whose store a new one starts from
-    boat    the script that runs check, lint, test and build on another computer; HERE=1 in front of a command keeps it here
-    quiet   the file that stops everybody while it exists
-    heavy, card   how many of each may run at once
-
-toolchain/pin.toml names the compiler: `commit` and the `patches` of toolchain/patches in the order they are
-applied. Each system pins the compiler executable and the tree by path, size and SHA-256, including the standard library,
-tools, cached packages, notices and native libraries. The kit can come from --from DIR or BATTLEPLAN_BLOOD_ARCHIVE. Any
-other bytes than the pinned ones are refused, wherever they come from. To move to another, change the pin (`setup --from DIR` refuses DIR and says what it
-holds), run setup, then `accept --write` (tools/blood/accept.py) and read what changed in toolchain/faults, then ci.
+BATTLEPLAN_TARGET selects linux or windows. Cross compilation needs the SDK in BLOOD_XWIN.
+A Windows test job runs the binaries produced on Linux with tools/blood/kit.py run-tests.
 """
 import argparse
 import contextlib
@@ -70,7 +35,6 @@ from build_state import write_json
 from check_support import git_common_dir, workspace
 import glibc
 import join
-import libraries
 import native_names
 import started
 import tickets
@@ -78,9 +42,8 @@ from tickets import Refused
 
 TREE = workspace(ROOT)
 EXE, LIBRARY = (".exe", ".dll") if os.name == "nt" else ("", ".so")
-PARTS = (f"blood{EXE}", f"bdev{EXE}", "std-store")
-KIT = (*PARTS, "pkgs", "native", "notices")
-PASSED_ON = {"bench", "cache", "check", "guide", "lint", "load", "map", "pkg", "profile", "run", "show", "test"}
+PARTS = ("blood-new", "build.py", "first.py", "new_side.py", "packages.py", "std", "plain", "win")
+KIT = (*PARTS, "pkgs", "licences", "SHA256SUMS", "lint")
 ELSEWHERE = {"build", "check", "lint", "test"}
 PROGRAMS = {"battleplan": "battleplan", "cli": "battleplan-cli", "recorder": "battleplan-recorder", "collector": "collector"}
 OWN_TOOLS = {"inputshim": "inputshim", "inputshim-inject": "inputshim-inject"}
@@ -89,9 +52,8 @@ LIBRARIES = {"collector", "inputshim"}
 NATIVE = {"linux-recorder": ("recorder_linux", "battleplan-linux-recorder"), "linux-collector": ("collector_linux", "libbattleplan_collector.so")}
 LINUX_PROGRAMS = {"linux-app": "battleplan", "linux-cli": "cli", **{name: folder for name, (folder, _) in NATIVE.items()}}
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
-SETTINGS = {"from": "", "warm": "", "boat": "", "quiet": "", "heavy": "2", "card": "2"}
-FRESH_STORE = ".blood-fresh"
-FINAL = ("--lto", "thin")
+SETTINGS = {"from": "", "boat": "", "quiet": "", "heavy": "2", "card": "2"}
+FINAL = ("--opt", "2")
 # BMI2 has its own CPU bit. Even the AVX2 route has not asked for it.
 BMI2 = rb"\t(?:bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx)[lq]?\b"
 # Include instructions that only touch mask registers or control state.
@@ -157,11 +119,9 @@ def fingerprint(folder):
 
 
 def pinned():
-    """The toolchain toolchain/pin.toml names for this system, and the folder it is installed in."""
-    pin = tomllib.loads((TREE / "toolchain" / "pin.toml").read_text(encoding="utf-8")).get(sys.platform)
-    if pin is None:
-        raise Refused(f"toolchain/pin.toml names no toolchain for {sys.platform}")
-    return pin, shared() / "toolchains" / pin["toolchain"][:16]
+    pin = tomllib.loads((TREE / "toolchain" / "pin.toml").read_text(encoding="utf-8"))["release"]
+    folder = os.environ.get("BATTLEPLAN_BLOOD_KIT")
+    return pin, Path(folder) if folder else shared() / "toolchains" / pin["toolchain"][:16]
 
 
 def toolchain():
@@ -171,25 +131,18 @@ def toolchain():
         raise Refused("The compiler this tree is pinned to is not installed: python tools/blood.py setup")
     if sha256(compiler) != pin["compiler"]:
         raise Refused(f"{compiler} is not the pinned compiler: delete {folder}, then python tools/blood.py setup")
+    if fingerprint(folder) != pin["toolchain"]:
+        raise Refused(f"{folder} no longer holds the pinned toolchain")
     return folder
 
 
 def environment(folder, compiles=True, **more):
-    """`compiles`: for the compiler, which takes a quarter of the computer beside others. A script gets no such limit, or the app that it starts would be timed with four threads (27 December)."""
-    # The compiler keeps the verdict of a test whose code stays the same, also that of one that could not begin: fourteen tests of the app failed for days after their DLLs were on PATH.
-    if os.name == "nt":
-        more.setdefault("BLOOD_NO_VERDICT_CACHE", "1")
-    if (folder / "pkgs").is_dir():
-        more.setdefault("BLOOD_PKG_CACHE", (folder / "pkgs").as_posix())
-    if sys.platform == "linux":
-        paths = [str(TREE / "pkg/wgpu/lib")]
-        if os.environ.get("LD_LIBRARY_PATH"):
-            paths.append(os.environ["LD_LIBRARY_PATH"])
-        more.setdefault("LD_LIBRARY_PATH", os.pathsep.join(paths))
-    dlls = sorted({str(path.parent) for path in libraries.dlls(TREE)}) if os.name == "nt" else []
-    limits = {} if not compiles or "timing" in tickets.held() else {"BLOOD_JOBS": "4", "BLOOD_THREADS": "4"}
-    return {"BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "0", **limits, **os.environ, "BLOOD_NO_RELR": "1", "BLOOD_STD_STORE": str(folder / "std-store"),
-            "PATH": os.pathsep.join([str(folder), *dlls, os.environ.get("PATH", "")]), **more}
+    limits = {} if not compiles or "timing" in tickets.held() else {"NEW_THREADS": "4"}
+    return {**limits, **os.environ, "BLOOD_NO_RELR": "1", "BATTLEPLAN_BLOOD_KIT": str(folder), **more}
+
+
+def driver(folder):
+    return [sys.executable, str(ROOT / "tools/blood/kit.py"), "--kit", str(folder)]
 
 
 def located(arguments, tree=None):
@@ -206,7 +159,7 @@ def kind(command, arguments):
     """Whether a compiler command fills the computer: the first one of a checkout, one over everything, a release build."""
     named = any(not word.startswith("-") for word in arguments)
     release = command == "build" and "--dev" not in arguments or "--release" in arguments
-    cold = not (TREE / ".blood").is_dir() and command not in ("guide", "cache")
+    cold = not (TREE / "build").is_dir()
     return "heavy" if cold or release or command in ("check", "lint", "test") and not named else "light"
 
 
@@ -217,24 +170,18 @@ def compiler(command, arguments, needs=None, tree=None, **more):
         native_names.check(TREE)
     if command == "build":
         more["BLOOD_NO_RELR"] = "1"
-    if command in ELSEWHERE and os.environ.pop("BLOOD_RT_GUARD", None) and command == "test":
-        arguments = [*arguments, "--guard"]
     if command in ELSEWHERE and needs is None and not os.environ.get("HERE") and (script := setting("boat")):
         if tree is None:
             join.join(TREE / "pkg")
         code = subprocess.call([sys.executable, script, command, *located(arguments, tree)], cwd=where, env={**os.environ, **more})
         if code != 75:
             return code
-    folder, store = toolchain(), []
+    folder = toolchain()
     weight = "heavy" if more.get("FRESH") else kind(command, arguments)
     with ticket([needs or weight], " ".join([command, *arguments])):
         if tree is None:
             join.join(TREE / "pkg")
-        if more.get("FRESH"):
-            shutil.rmtree(where / FRESH_STORE, ignore_errors=True)
-            store = ["--db", FRESH_STORE]
-        with libraries.beside_tests(libraries.for_tests(TREE)) if command == "test" else contextlib.nullcontext({}) as laid:
-            return tickets.run([str(folder / PARTS[0]), *store, command, *located(arguments, tree)], environment(folder, **laid, **more), cwd=where)
+        return tickets.run([*driver(folder), command, *located(arguments, tree)], environment(folder, **more), cwd=where)
 
 
 def llvm(name):
@@ -245,20 +192,10 @@ def llvm(name):
 
 def lacking():
     """What a build needs from this computer and does not find."""
-    clang = llvm("clang")
-    said = subprocess.run([clang, "--version"], capture_output=True, text=True).stdout if clang else ""
-    version = re.search(r"version (\d+)", said)
-    found = {"Clang 16 or newer": version and int(version[1]) >= 16, "llvm-objdump": llvm("llvm-objdump")}
-    if os.name == "nt":
-        import winreg
-
-        found["lld-link"] = llvm("lld-link")
-        try:
-            roots = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows Kits\Installed Roots", 0, winreg.KEY_READ | winreg.KEY_WOW64_32KEY)
-            found["the Windows SDK"] = Path(winreg.QueryValueEx(roots, "KitsRoot10")[0], "Lib").is_dir()
-        except OSError:
-            found["the Windows SDK"] = False
-    return [name for name, there in found.items() if not there]
+    required = ["gcc", "g++", "llvm-objdump"]
+    if os.environ.get("BATTLEPLAN_TARGET") == "windows":
+        required += ["x86_64-w64-mingw32-gcc", "x86_64-w64-mingw32-g++"]
+    return [name for name in required if not shutil.which(name)]
 
 
 def unpack_kit(archive, out):
@@ -325,28 +262,7 @@ def install(source, offline=False):
     return folder
 
 
-def warm():
-    """Starts this checkout from the store of the worktree the setting `warm` names, if the compiler can open the copy."""
-    store, donor = TREE / ".blood", setting("warm")
-    if store.is_dir():
-        return "has its store"
-    if not donor or not (workspace(donor) / ".blood").is_dir():
-        return "starts cold: the setting `warm` names no worktree with a store"
-    copy = store.with_name(".blood-copy")
-    shutil.rmtree(copy, ignore_errors=True)
-    try:
-        shutil.copytree(workspace(donor) / ".blood", copy)
-    except OSError:
-        return f"starts cold: the store of {donor} is in use and could not be copied"
-    copy.rename(store)
-    if compiler("check", [], needs="light") > 1:
-        shutil.rmtree(store)
-        return "starts cold: the compiler did not open the copied store"
-    return f"starts warm, from the store of {donor}"
-
-
 def setup(arguments):
-    """Install the pinned kit before any command can start a build or warm the store."""
     parser = argparse.ArgumentParser(prog="python tools/blood.py setup")
     parser.add_argument("--from", dest="source", default=setting("from"), help="folder with the kit and library archives")
     parser.add_argument("--offline", action="store_true", help="use only local files and the verified cache")
@@ -362,7 +278,6 @@ def setup(arguments):
         libraries.append("--offline")
     if code := subprocess.run(libraries, env=environment(kit)).returncode:
         return code
-    print(f"{ROOT.name}: {warm()}", flush=True)
     return 0
 
 
@@ -584,7 +499,7 @@ def linux_libraries(folder):
     source = TREE / "pkg" / "wgpu" / "lib" / "libwgpu_native.so"
     if glibc.check_file(source, require_elf=True):
         return 1
-    for path in folder.glob("libSDL3.so*"):
+    for path in folder.glob("*.so*"):
         if path.is_file() and glibc.check_file(path, require_elf=True):
             return 1
     with tempfile.TemporaryDirectory(dir=folder) as temp:
@@ -602,8 +517,6 @@ def build(arguments):
     programs = {**PROGRAMS, **OWN_TOOLS}
     final = "--final" in arguments or (linux or name in programs) and "--dev" not in arguments
     settings, more = (FINAL, {"FRESH": "1"}) if final else ((), {})
-    if arguments == ["battleplan"] and EXE == ".exe":
-        settings = ("--dev", "--opt", "2")
     arguments = [word for word in arguments if word != "--final"]
     if not linux and name not in programs:
         code = compiler("build", [*arguments, *settings], BLOOD_CPU="generic", BLOOD_NO_RELR="1", **more)
@@ -625,7 +538,12 @@ def build(arguments):
     package = re.search(r'Package\s*\{\s*name:\s*"([^"]+)"', manifest.read_text(encoding="utf-8"))[1]
     library = name in LIBRARIES or name == "linux-collector"
     stem = NATIVE[name][1] if name in NATIVE else programs[folder]
-    suffix = "" if linux else LIBRARY if library else EXE
+    windows = not linux and os.environ.get("BATTLEPLAN_TARGET") == "windows"
+    suffix = LIBRARY if library else EXE
+    if windows:
+        suffix = ".dll" if library else ".exe"
+    if linux:
+        suffix = ""
     out = TREE / "build" / ("dev" if "--dev" in arguments else "release") / f"{stem}{suffix}"
     out.parent.mkdir(parents=True, exist_ok=True)
     entry = [package, "--emit", "cdylib"] if library else [f"{package}.main"]
@@ -664,7 +582,7 @@ def lay_libraries(folder):
     sources = libraries(ROOT)
     for name, source in sources.items():
         laid = folder / name
-        if name.endswith(LIBRARY) and source.is_file() and not (laid.is_file() and filecmp.cmp(source, laid, shallow=False)):
+        if name.endswith(".dll" if os.environ.get("BATTLEPLAN_TARGET") == "windows" else LIBRARY) and source.is_file() and not (laid.is_file() and filecmp.cmp(source, laid, shallow=False)):
             shutil.copy2(source, laid)
     return sources
 
@@ -779,7 +697,7 @@ def hook(name, arguments):
         raise Refused(f"{name} is no command of this tool and there is no tools/blood/{name}.py; see python tools/blood.py")
     with ticket(["light"], f"the joined files for {name}"):
         join.join(TREE / "pkg")
-    return tickets.run([sys.executable, str(script), *arguments], environment(toolchain(), compiles=False, PYTHONIOENCODING="utf-8:replace"))
+    return tickets.run([sys.executable, str(script), *arguments], {**os.environ, "PYTHONIOENCODING": "utf-8:replace"})
 
 
 OWN = {"setup": setup, "build": build, "ci": ci, "ticket": under_ticket, "config": config}
@@ -796,7 +714,7 @@ def main(argv):
     try:
         if command in OWN:
             code = OWN[command](arguments)
-        elif command in PASSED_ON:
+        elif command in ELSEWHERE:
             code = compiler(command, arguments)
         else:
             code = hook(command, arguments)

@@ -176,7 +176,7 @@ class Runners(unittest.TestCase):
 
     def test_every_package_is_tested_on_exactly_one_runner(self):
         _, decisions, legs = self.planned(["pkg/core/a.blood"])
-        self.assertEqual([(leg["name"], leg["jobs"], leg["store"], leg["target"], leg["after_draft"]) for leg in legs],
+        self.assertEqual([(leg["name"], leg["jobs"], leg["group"], leg["target"], leg["after_draft"]) for leg in legs],
                          [("lint 1/1", "lint", "blood", "linux", False), ("test 1/2", "test", "blood", "linux", True), ("test 2/2", "test", "blood", "linux", True)])
         taken = [ci.share_of(decisions, [leg["jobs"]], leg["group"], leg["shard"]) for leg in legs[1:]]
         self.assertEqual([refused for _, refused in taken], [[], []])
@@ -224,19 +224,18 @@ class Runners(unittest.TestCase):
 
 
 class Repository(unittest.TestCase):
-    def test_clean_runners_get_the_workflow_parser_and_only_the_app_needs_a_large_runner(self):
+    def test_the_compiler_runs_on_ubuntu_and_windows_executes_its_own_binaries(self):
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
         jobs = {job.name: job for job in pipeline.jobs}
         workflow_leg = ci.leg(pipeline, "linux", "workflow", [jobs["workflows"]])
         self.assertIn("tools/python-requirements.txt", workflow_leg["requirements"].split())
         for platform in ("linux", "windows"):
-            group = f"blood-{platform}"
-            with patch.dict(os.environ, {f"BATTLEPLAN_{platform.upper()}_BUILD_RUNNER": "large"}):
-                self.assertEqual(ci.leg(pipeline, group, "ship", [jobs[f"ship-{platform}"]])["runs_on"], "large")
-                self.assertEqual(ci.leg(pipeline, group, "check", [jobs[f"check-{platform}"]])["runs_on"], pipeline.groups[group]["runs-on"])
-                tests = ci.Decision(jobs[f"test-{platform}"], "run", arguments=["pkg/app", "pkg/game"])
-                legs = ci.matrix_legs(pipeline, [tests])
-                self.assertEqual([leg["runs_on"] for leg in legs], ["large", pipeline.groups[group]["runs-on"]])
+            for kind in ("check", "ship", "test"):
+                job = jobs[f"{kind}-{platform}"]
+                leg, = ci.matrix_legs(pipeline, [ci.Decision(job, "run", arguments=["pkg/app", "pkg/game"])])
+                self.assertEqual((leg["runs_on"], leg["target"]), ("ubuntu-24.04", platform))
+                self.assertEqual(leg["stage"], platform == "windows" and kind != "check")
+                self.assertEqual(bool(leg["artifact"]), leg["stage"])
         self.assertEqual(jobs["ship-linux"].programs, ("linux-app", "linux-cli"))
 
     def test_every_package_of_a_candidate_uses_the_same_release_profile(self):
@@ -251,7 +250,7 @@ class Repository(unittest.TestCase):
         self.assertIn("lint-windows", jobs)
         self.assertIn("lint", jobs["lint-windows"].command)
         job = jobs["ship-windows"]
-        self.assertIn("asks", job.command)
+        self.assertIn("tools/blood/asks.py", job.command)
         self.assertIn("--program", job.command)
         for name in ("commands/help", "shell/undrawn-end"):
             self.assertIn(name, job.command)
@@ -283,26 +282,23 @@ class Repository(unittest.TestCase):
         self.assertTrue(here)
         self.assertEqual([job.name for job in here if ci.compiles(job) or re.search(r"(^|-)tests?($|-)", job.name)], [])
 
-    def test_the_cache_is_filled_for_every_store_and_kept_where_the_runners_look(self):
-        pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
-        warm = workflow("blood-cache")["jobs"]["warm"]
-        stores = {row["store"]: row for row in warm["strategy"]["matrix"]["include"]}
-        self.assertEqual(set(stores), {ci.store_of(job) for job in pipeline.jobs} - {""})
-        for name, row in stores.items():
-            group = pipeline.groups[name]
-            self.assertEqual((row["target"], row["packages"]), (group["target"], group.get("packages", "build")))
-            self.assertIn(f"vars.BATTLEPLAN_{group['target'].upper()}_BUILD_RUNNER || '{group['runs-on']}'", row["runs_on"])
-        action = yaml.safe_load((ROOT / ".github" / "actions" / "blood" / "action.yml").read_text(encoding="utf-8"))
-        restored = next(step["with"] for step in action["runs"]["steps"] if step.get("if") == "inputs.store != ''" and step["with"]["path"] == ".blood")
-        saved = warm["steps"][-1]["with"]
-        self.assertEqual((saved["path"], saved["key"].replace("matrix.", "inputs.")), (restored["path"], restored["key"]))
-        self.assertTrue(restored["key"].startswith(restored["restore-keys"].strip()))
+    def test_the_same_windows_programs_go_from_the_builder_to_the_runner(self):
+        jobs = workflow()["jobs"]
+        self.assertEqual(jobs["windows"]["runs-on"], "windows-latest")
+        self.assertEqual(jobs["windows"]["strategy"]["matrix"]["include"], "${{ fromJSON(needs.changes.outputs.windows) }}")
+        self.assertIn("run", jobs["windows"]["needs"])
+        saved = next(step["with"] for step in jobs["run"]["steps"] if step.get("if") == "matrix.stage")
+        taken = next(step["with"] for step in jobs["windows"]["steps"] if step.get("with", {}).get("path") == "build/release")
+        self.assertEqual((saved["path"], saved.get("name"), saved.get("key")), (taken["path"], taken.get("name"), taken.get("key")))
+        self.assertIn("matrix.artifact", str(saved))
+        self.assertIn("--phase execute", jobs["windows"]["steps"][-1]["run"])
+        self.assertFalse(any(step.get("uses") == "./.github/actions/blood" for step in jobs["windows"]["steps"]))
 
     def test_the_workflow_makes_each_runner_ready_with_what_the_plan_says(self):
         jobs = workflow()["jobs"]
-        self.assertEqual(set(jobs), {"changes", "run", "check", "nightly"})
+        self.assertEqual(set(jobs) - {"kit"}, {"changes", "run", "windows", "check", "nightly"})
         self.assertEqual((jobs["run"]["runs-on"], jobs["run"]["strategy"]["matrix"]["include"]), ("${{ matrix.runs_on }}", "${{ fromJSON(needs.changes.outputs.run) }}"))
-        self.assertEqual(sorted(jobs["check"]["needs"]), ["changes", "run"])
+        self.assertEqual(sorted(jobs["check"]["needs"]), ["changes", "run", "windows"])
         named = set(re.findall(r"matrix\.(\w+)", json.dumps(jobs["run"])))
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
         self.assertEqual(named - set(ci.leg(pipeline, "linux", "x", pipeline.jobs[:1])), set())
@@ -316,11 +312,14 @@ class Repository(unittest.TestCase):
     def test_the_check_passes_only_when_every_planned_runner_did(self):
         script = workflow()["jobs"]["check"]["steps"][0]["run"]
 
-        def check(changes="success", held="false", run="skipped", runners="[]"):
-            return subprocess.run([bash(), "-e", "-c", script], env=dict(os.environ, CHANGES=changes, HELD=held, RUN=run, RUNNERS=runners), capture_output=True).returncode
+        def check(changes="success", held="false", run="skipped", runners="[]", windows="skipped", programs="[]"):
+            return subprocess.run([bash(), "-e", "-c", script], env=dict(os.environ, CHANGES=changes, HELD=held, RUN=run, RUNNERS=runners, WINDOWS=windows, PROGRAMS=programs), capture_output=True).returncode
 
         planned = '[{"name":"x"}]'
         self.assertEqual([check(), check(run="success", runners=planned)], [0, 0])
+        self.assertEqual(check(run="success", runners=planned, windows="success", programs=planned), 0)
+        for state in ("failure", "skipped", "cancelled"):
+            self.assertNotEqual(check(run="success", runners=planned, windows=state, programs=planned), 0)
         for wrong in ({"run": "failure", "runners": planned}, {"run": "skipped", "runners": planned}, {"run": "success"}, {"runners": ""}, {"held": "true"}, {"changes": "failure"}):
             with self.subTest(wrong=wrong):
                 self.assertEqual(check(**wrong), 1)

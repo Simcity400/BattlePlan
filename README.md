@@ -126,12 +126,11 @@ With the AppImage, use `./BattlePlan.AppImage help` or `./BattlePlan.AppImage he
 
 ## Build from source
 
-Start in a Git checkout. Allow 20 GiB of free disk for development. A 16 GB machine can set up and run the small test below. Building the desktop app has taken 30 GB of memory before allowing for the OS.
+Use Ubuntu 24.04 x86-64, including under WSL for Windows. In a Git checkout, run `bash tools/linux-setup.sh`. Create a virtual environment outside the checkout with `python3 -m venv ../battleplan-env` and activate it with `source ../battleplan-env/bin/activate`.
 
-- **Windows x64** — Install Git for Windows, Python 3.11 or 3.12, LLVM 16 or newer with Clang, lld-link and llvm-objdump, and Visual Studio Build Tools with Desktop development with C++ and the Windows SDK. Open an x64 developer shell in the checkout.
-- **Ubuntu 24.04 x86-64** — Run `bash tools/linux-setup.sh`. Create a virtual environment outside the checkout with `python3 -m venv ../battleplan-env` and activate it with `source ../battleplan-env/bin/activate`.
+For Windows builds, install `gcc-mingw-w64-x86-64-win32` and `g++-mingw-w64-x86-64-win32`, set `BLOOD_XWIN` to the Windows SDK directory prepared by [xwin](.github/actions/blood/action.yml), and export `BATTLEPLAN_TARGET=windows` before setup.
 
-Get the matching [compiler archive](toolchain/pin.toml) from [GitHub Releases](https://github.com/Simcity400/BattlePlan/releases). Use the archive for your system and replace `DIR` with its folder. Setup verifies the kit and downloads the remaining [libraries](libs/).
+Get the matching [compiler archive](toolchain/pin.toml) from [GitHub Releases](https://github.com/Simcity400/BattlePlan/releases). Replace `DIR` with its folder. Setup verifies the kit and downloads the remaining [libraries](libs/).
 
 ```text
 python tools/blood.py setup --from DIR
@@ -139,14 +138,15 @@ python tools/blood.py check pkg/game/text/text_tests.blood
 python tools/blood.py test pkg/game/text/text_tests.blood
 ```
 
-For HTTP downloads and an offline checkout, see [compiler and library setup](docs/adr/1462-pinned-compiler.md).
+Run the test above on Linux. For Windows, add `--stage build/tests` to the test command and run `python tools/blood/kit.py run-tests --stage build/tests` from the same checkout on Windows. For HTTP downloads and an offline checkout, see [compiler and library setup](docs/adr/1462-pinned-compiler.md).
 
 Build and open the desktop app from the checkout. The first build needs more memory and time than the test. The commands below use a separate folder for development settings, designs and caches.
 
-**Windows** (x64 developer shell)
+**Windows**
+
+Build in Ubuntu with `python tools/blood.py build battleplan --dev`, then open PowerShell at the checkout and run the following.
 
 ```powershell
-python tools/blood.py build battleplan --dev
 .\build\dev\battleplan.exe --data ..\battleplan-dev
 ```
 
