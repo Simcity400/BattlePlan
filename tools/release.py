@@ -13,7 +13,7 @@ The steps of the release workflows (docs/adr/0001-release-channels.md). The rele
 
 A candidate (tools/package_release.py aggregate) holds the channel's three packages, the Windows
 setup, the Debian package and the AppImage, of one commit and version. Publishing verifies them all,
-signs the setup with Authenticode, signs each package for updates with the release signer
+signs the setup with Authenticode when configured, signs each package with the release signer
 (apps/signer, built from this checkout before the candidate is taken), checks every signature and
 the signed setup's contents, uploads every package, signature, SHA256SUMS and notes.json and reads each back by digest, and only then moves the feeds: latest.json
 (`platforms.windows-x86_64`, as every Windows client reads it) and latest-linux.json
@@ -30,11 +30,12 @@ release, `finalize` pushes it to main's version.txt, over SSH with the release d
 
 `resolve` decides whether a release is due and from what. A nightly takes `--sha`, or the newest
 commit on main after the nightly feed's whose CI is green, and is due when there is one, unless
-another nightly release run is going. A `--scheduled` one comes from main's daily whole-workspace CI
-run once it passed, with the commit it tested as `--sha`: that run is its CI, and it is not due
-while PAUSE_NIGHTLY is true or for a stable release's version bump alone. A nightly asked for by
-hand is not due while main's last whole-workspace CI run failed or is going. When no new nightly is
-due, a run can finish publishing the current nightly's feeds from its original candidate. A stable
+another nightly release run is going. Every half hour, `--scheduled` looks for such a commit.
+Main's daily whole-workspace CI also dispatches a scheduled nightly with the commit it tested as
+`--sha` when it passes. Both schedules respect PAUSE_NIGHTLY and skip a stable version bump alone.
+The half-hourly check and manual nightlies wait for a failed or running whole-workspace run to pass.
+When no new nightly is due, a run can finish publishing the current nightly's feeds from its
+original candidate. A stable release
 takes the commit the nightly feed offers unless `--sha` names one. `resolve --prepare` builds a
 stable candidate ahead, so its release only promotes. `publish --draft` is the dry run: everything goes to a new draft
 release, its own latest.json included, and the channel's feed is left alone. `--public-key` stands
