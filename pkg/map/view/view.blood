@@ -535,7 +535,7 @@ priv fn View.turn_slot(mut view_: View, given: MapGiven, source: Source, turn: V
 /// How the hour that the slot shows now follows the one that the view showed.
 priv fn View.follow_hour(mut view_: View, source: Source, turn: ViewTurn, times: Times) -> HourStep {
     let .Some(now) = view_.slot.shown else { return HourStep { is_other: true, goes_on: false, time: times.ambient } }
-    view_.went = went(view_.shown, now, times.jumps, source.line)
+    view_.went = went(view_.shown, now, times.begins_anew(view_.shown, now), source.line)
     HourStep { is_other: view_.shown != .Some(now), goes_on: view_.went != .Anew, time: times.ambient }
 }
 

@@ -158,6 +158,20 @@ test "what is marked is noticed part by part" {
     assert hour.follow(Marked { pointed_province: .Some(12), ..marked }) == MarkedNews { units: false, air: false, fleets: false, any: true }
 }
 
+test "a still that is made behind another one passes none of the hours between them, and the picture of the same hour goes on" {
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+    let turn = turn_of(options_of("default"), .Film { hours_per_second: 0.0, starts: true }, camera_at(2816.0f32, 1800.0f32), nobody)
+    let still = Times.of(turn, .None)
+    let line = record.hour.Line { id: 3, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [], joins: [], gaps: [], live: false }
+    let before = ShownHour { line: 3, hour: 1_000, viewer: .Some(1) }
+    let years_later = ShownHour { hour: 25_000, ..before }
+    assert went(.Some(before), years_later, still.begins_anew(.Some(before), years_later), line) == .Anew
+    assert went(.Some(before), before, still.begins_anew(.Some(before), before), line) == .On
+    // Within a film the hours follow each other.
+    let steady = Times { film_starts: false, ..still }
+    assert went(.Some(before), ShownHour { hour: 1_001, ..before }, steady.begins_anew(.Some(before), ShownHour { hour: 1_001, ..before }), line) == .On
+}
+
 test "the clocks of a picture" {
     // Lists that stand in a constant cannot be lent.
     let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }

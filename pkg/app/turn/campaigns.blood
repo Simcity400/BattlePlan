@@ -781,7 +781,9 @@ fn App.follow_sight(mut a: App, at: u64, has_read: bool) -> bool {
     let role = a.own.held[at].role
     let sight = a.page.sight()
     let plans: Option<u64> = if has_read { .Some(a.page.plans(role)) } else { .None }
-    if a.own.held[at].seen_at is .Some(known) && known.0 == sight && (plans is .None || known.1 == plans) { return false }
+    if a.own.held[at].seen_at is .Some(known) {
+        if known.0 == sight && (plans is .None || known.1 == plans) { return false }
+    }
     a.own.held[at].seen_at = .Some((sight, plans))
     let seen: Vec<facts.all.Dataset> = if has_read { a.page.datasets_asked(role) } else { a.said.wants.of(a.kinds, a.state.pages().catalogue(), a.page.in_sight(), a.state.campaigns().shown_role() ?? role, role) }
     for dataset in a.window_datasets(role) { if !seen.contains(dataset) { seen.push(dataset) } }

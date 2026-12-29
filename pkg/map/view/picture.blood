@@ -88,6 +88,9 @@ fn Times.of(turn: ViewTurn, before: Option<(Clocks, Pace)>) -> Times {
     }
     out
 }
+/// Whether nobody has played from the hour of the picture before to this one, so that nothing of the hours between is told: behind a jump, and where a film begins or a single picture is made. One map makes one still after
+/// the other, at hours that may be years apart: working through all between them held the window for 17 seconds.
+fn Times.begins_anew(times: Times, before: Option<ShownHour>, now: ShownHour) -> bool { times.jumps || times.film_starts && before != .Some(now) }
 /// How much of the hour has passed whose raids are shown: between this and the next one the game moves a raid's planes and ships evenly. In a step of a drag they stand where the hour has them.
 fn Times.raids_passed(times: Times, shown: Option<record.file.RunHour>) -> f32 {
     let .Some(at) = shown else { return 0.0f32 }
