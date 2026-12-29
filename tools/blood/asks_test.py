@@ -286,8 +286,14 @@ class TableTests(unittest.TestCase):
     def test_a_card_that_can_only_be_this_place_s_is_not_waited_for(self):
         with tempfile.TemporaryDirectory() as held, mock.patch.object(asks.time, "sleep") as sleep:
             table = self.table(Path(held), {})
-            cards = iter([None, None, "a", "a", "a", "a", "b", "b"])
-            ask = lambda name, **_: asks.fields({"tooltip": next(cards)} if name == "app_hover" else {})
+            # The first hover moves the pointer. Only the following replies are observations.
+            cards = {"one": iter(["before", None, None, "a", "a"]),
+                     "two": iter(["a", "a", "a"]),
+                     "three": iter(["a", "b", "b"])}
+
+            def ask(name, **given):
+                return asks.fields({"tooltip": next(cards[given["target"]])} if name == "app_hover" else {})
+
             self.assertEqual(table.card_at(ask, "one", True), "a")
             slept = sleep.call_count
             self.assertEqual(table.card_at(ask, "two", True), "a")
