@@ -6,6 +6,7 @@ import struct
 import subprocess
 
 import glibc
+import linux_runtime
 import microsoft_copy
 from tickets import Refused
 
@@ -67,7 +68,8 @@ def windows(data):
 
 def linux(data, program):
     """Use executable sections and the function bounds recorded for unwinding."""
-    code = [(section[3], glibc._slice(data, section)) for section in glibc._sections(data) if section[2] & 4]
+    sections = glibc._sections(data)
+    code = [(section[3], glibc._slice(data, section)) for section in sections if section[2] & 4]
     frames = []
     with subprocess.Popen(["readelf", "--debug-dump=frames", program], stdout=subprocess.PIPE) as listing:
         for line in listing.stdout:
@@ -75,7 +77,7 @@ def linux(data, program):
                 frames.append((int(match[1], 16), int(match[2], 16)))
     if listing.returncode:
         raise Refused(f"readelf could not read the function bounds of {program}")
-    return code, frames, set()
+    return code, frames, linux_runtime.verified_ranges(data, sections)
 
 
 def instructions(program, hits):

@@ -90,7 +90,7 @@ def pe_exports(headers):
     return {name for address, name in re.findall(r"^\s*\d+\s+(0x[0-9a-fA-F]+)[ \t]+(\S+)", table, re.M) if int(address, 16)}
 
 
-def archive_exports(path):
+def archive_index(path):
     """The first linker member indexes the definitions in both COFF .lib and GNU .a archives, in big endian."""
     with path.open("rb") as file:
         header = file.read(68)
@@ -106,7 +106,12 @@ def archive_exports(path):
     names = index[(1 + count) * width:].split(b"\0")
     if len(index) < width or len(names) <= count:
         raise Refused(f"{path} has a truncated archive index")
-    return {name.decode("ascii", "replace") for name in names[:count]}
+    return {name.decode("ascii", "replace"): int.from_bytes(index[at * width:(at + 1) * width], "big")
+            for at, name in enumerate(names[:count], 1)}
+
+
+def archive_exports(path):
+    return set(archive_index(path))
 
 
 def exports(path):
