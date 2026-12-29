@@ -230,6 +230,8 @@ jobs:
       - name: Prepare the Windows payload
         run: mv .draft/bin-windows "$RUNNER_TEMP/prebuilt"
 
+      - uses: ./.github/actions/windows-vulkan
+
       - name: Check the Windows programs before packing
         run: |
           python tools/blood/asks.py commands/help shell/undrawn-end --program "$RUNNER_TEMP/prebuilt/battleplan.exe"
