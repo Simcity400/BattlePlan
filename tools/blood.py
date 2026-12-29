@@ -34,6 +34,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood"), str(ROOT / "
 from build_state import write_json
 from check_support import git_common_dir, workspace
 import glibc
+import graph
 import join
 import native_names
 import started
@@ -477,7 +478,7 @@ def built_output(arguments):
     stem = next((part.strip() for part in reversed(entry.split(".")) if part.strip()), "")
     if not stem or "/" in entry or "\\" in entry:
         raise Refused("cannot determine the output of blood build")
-    target = options.get("--target", sys.platform)
+    target = options.get("--target", os.environ.get("BATTLEPLAN_TARGET", sys.platform))
     windows = "windows" in target or target == "win32"
     if options.get("--emit") == "staticlib":
         return TREE / (f"{stem}.lib" if windows else f"lib{stem}.a")
@@ -521,11 +522,12 @@ def build(arguments):
     settings, more = (FINAL, {"FRESH": "1"}) if final else ((), {})
     arguments = [word for word in arguments if word != "--final"]
     if not linux and name not in programs:
-        code = compiler("build", [*arguments, *settings], BLOOD_CPU="generic", BLOOD_NO_RELR="1", **more)
-        if code:
-            return code
         options = output_options(arguments)
         out = built_output(arguments)
+        output = [] if options.get("-o") else ["-o", str(out)]
+        code = compiler("build", [*arguments, *settings, *output], BLOOD_CPU="generic", BLOOD_NO_RELR="1", **more)
+        if code:
+            return code
         if options.get("--emit-ir") or options.get("--emit") == "ir":
             if not out.is_dir():
                 raise Refused(f"{out} is not an IR directory")
@@ -630,7 +632,7 @@ def config(arguments):
 def packages(tests=False):
     """The folders of the workspace's packages, or of those that have tests."""
     found = sorted(path.parent for part in ("pkg", "apps") for path in (TREE / part).rglob("package.blood"))
-    return [path.relative_to(TREE).as_posix() for path in found if not tests or any(path.rglob("*_tests.blood"))]
+    return [path.relative_to(TREE).as_posix() for path in found if not tests or graph.has_tests(path)]
 
 
 def uncommitted():

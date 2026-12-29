@@ -81,6 +81,11 @@ def manifests(tree):
                    if not SKIPPED.intersection(path.relative_to(tree).parts)})
 
 
+def has_tests(folder):
+    return any(folder.rglob("*_tests.blood")) or any(
+        re.search(rb'(?m)^[ \t]*(?:@target\([^)]*\)\s*)?test\s+"', file.read_bytes()) for file in folder.rglob("*.blood"))
+
+
 def packages(root):
     """Every package in the workspace by name. Folders are relative to the checkout `root`."""
     root = Path(root)
@@ -93,9 +98,7 @@ def packages(root):
             raise Refused(f"{folder}/package.blood cannot be read: {error}") from None
         if name in found:
             raise Refused(f"{folder}/package.blood and {found[name].folder}/package.blood have one name, {name}")
-        has_tests = any(path.parent.rglob("*_tests.blood")) or any(
-            re.search(rb'(?m)^[ \t]*test\s+"', file.read_bytes()) for file in path.parent.rglob("*.blood"))
-        found[name] = Package(name, folder, deps, has_tests, test_deps)
+        found[name] = Package(name, folder, deps, has_tests(path.parent), test_deps)
     for package in found.values():
         if missing := sorted((package.deps | package.test_deps) - set(found)):
             raise Refused(f"{package.folder}/package.blood stands on {', '.join(missing)}, which no package of the workspace is called")

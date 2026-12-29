@@ -12,6 +12,24 @@ import tempfile
 import libraries
 
 
+def target_name(value):
+    if value in ("windows", "x86_64-pc-windows-msvc"):
+        return "windows"
+    if value in ("linux", "x86_64-unknown-linux-gnu"):
+        return "linux"
+    raise SystemExit(f"Unknown target: {value}")
+
+
+def selected_paths(root, paths):
+    result = []
+    for name in paths:
+        path = (root / name).resolve()
+        if not path.is_relative_to(root) or not path.exists():
+            raise SystemExit(f"No such source in this workspace: {name}")
+        result.append(path.relative_to(root).as_posix())
+    return [] if "." in result else result
+
+
 def sources(root):
     for base in ("pkg", "apps"):
         for path in sorted((root / base).rglob("*.blood")):
@@ -31,8 +49,10 @@ def check(root, kit, target, paths):
         if missing:
             raise SystemExit("Missing packages: " + ", ".join(missing))
         selection = ["blood/" + path + ("" if path.endswith(".blood") else "/") for path in paths] or ["blood/"]
-        if not any(line.split(" ", 2)[2].startswith(tuple(selection)) for line in rows):
-            raise SystemExit(f"No sources matched {paths}")
+        sources_in_plan = [line.split(" ", 2)[2] for line in rows]
+        for prefix in selection:
+            if not any(path.startswith(prefix) for path in sources_in_plan):
+                raise SystemExit(f"No sources matched {prefix}")
         listing = tree / "sources"
         listing.write_text("\n".join(rows) + "\n", encoding="utf-8")
         command = [kit / "blood-new", listing, threads(), "for", target, "upto", "judge", "first", *selection]
@@ -55,7 +75,7 @@ def inventory(root, files, paths, target, key=None):
         for system, name in TEST.findall(text):
             if system and system != target:
                 continue
-            if not key or key.lower() in name.lower():
+            if not key or re.search(re.escape(key), name, re.IGNORECASE):
                 yield file, name
 
 
@@ -94,20 +114,28 @@ def run_tests(dest):
     if plan["target"] != target or not plan["tests"]:
         raise SystemExit(f"No test plan for {target}")
     program = dest / ("tests.exe" if target == "windows" else "tests")
+    expected = Counter(map(tuple, plan["tests"]))
     command = [program]
     if plan["key"]:
-        command.append(plan["key"])
+        # The native matcher is case sensitive and parses its first argument as a possible shard.
+        matches = re.compile(re.escape(plan["key"]), re.IGNORECASE)
+        command.extend(["0/1", *sorted({matches.search(name)[0] for _, name in expected})])
     env = dict(os.environ, LD_LIBRARY_PATH=str(dest))
-    done = subprocess.run(command, capture_output=True, text=True, errors="replace", env=env)
-    expected = Counter(map(tuple, plan["tests"]))
+    done = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", env=env)
     passed = Counter()
-    for line in done.stdout.splitlines():
+    lines = done.stdout.splitlines()
+    for line in lines:
         if line.startswith("ok\t"):
             place, _, name = line[3:].partition(" ")
             passed[place.rsplit(":", 2)[0], name] += 1
         else:
             print(line)
-    if done.returncode or expected != passed:
+    count = expected.total()
+    total = r"\d+" if plan["key"] else str(count)
+    complete = lines and re.fullmatch(rf"tests to {total}: passed {count}, failed 0, trapped 0, crashed 0", lines[-1])
+    if done.returncode or expected != passed or not complete:
+        if not complete:
+            print(f"Missing or inconsistent final result for {count} tests", file=sys.stderr)
         print(done.stderr, file=sys.stderr)
         for label, cases in (("Not passed", expected - passed), ("Unexpected", passed - expected)):
             for (file, name), count in cases.items():
@@ -125,12 +153,14 @@ def main():
     parser.add_argument("--target", default=os.environ.get("BATTLEPLAN_TARGET", "linux"))
     parser.add_argument("--stage", type=Path)
     parser.add_argument("-k")
-    parser.add_argument("-o", type=Path)
+    parser.add_argument("-o", "--output", dest="o", type=Path)
     parser.add_argument("--dev", action="store_true")
     parser.add_argument("--opt", type=int, choices=(0, 2))
     parser.add_argument("--emit", choices=("cdylib",))
     args = parser.parse_intermixed_args()
     if args.command == "run-tests":
+        if not args.stage:
+            parser.error("run-tests requires --stage DIR")
         return run_tests(args.stage.resolve())
     if sys.platform != "linux":
         parser.error("Build on Ubuntu 24.04, using WSL on Windows.")
@@ -139,7 +169,9 @@ def main():
     sys.path.insert(0, str(kit))
     import build
 
-    target = "windows" if "windows" in args.target else "linux"
+    target = target_name(args.target)
+    if args.command != "build":
+        args.paths = selected_paths(root, args.paths)
     if args.command == "check":
         return check(root, kit, target, args.paths)
     if args.command == "lint":
@@ -156,7 +188,7 @@ def main():
     if len(args.paths) != 1 or not args.o:
         parser.error("build needs one package and -o FILE")
     entry = args.paths[0]
-    if args.emit and "/" not in entry:
+    if args.emit and "/" not in entry and not entry.endswith(".main"):
         entry += ".main"
     level = args.opt if args.opt is not None else (0 if args.dev else 2)
     command = [sys.executable, kit / "build.py", entry, "--target", target, "--level", str(level), "-o", args.o]

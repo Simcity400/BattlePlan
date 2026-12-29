@@ -688,8 +688,9 @@ class Tool(Shared):
                 self.assertEqual(blood.main(["build", "linux-app", "--dev"]), expected)
 
     def test_a_default_linux_output_is_checked_after_the_build(self):
-        with mock.patch.object(blood, "compiler", return_value=0), mock.patch.object(blood.glibc, "check_file", return_value=1) as checked:
+        with mock.patch.object(blood, "compiler", return_value=0) as compiler, mock.patch.object(blood.glibc, "check_file", return_value=1) as checked:
             self.assertEqual(blood.main(["build", "main_app.main", "--target", blood.LINUX_TARGET]), 1)
+            self.assertEqual(compiler.call_args.args[1][-2:], ["-o", str(self.tree / "main_app")])
             checked.assert_called_once_with(self.tree / "main_app", require_elf=True)
             self.assertEqual(blood.main(["build", "other", "--emit", "cdylib", "--target", blood.LINUX_TARGET]), 1)
             checked.assert_called_with(self.tree / "libother.so", require_elf=True)

@@ -202,6 +202,18 @@ class Runners(unittest.TestCase):
                 said = dict(line.split("=", 1) for line in Path(folder, "output").read_text(encoding="utf-8").splitlines())
             self.assertEqual(([leg["name"] for leg in json.loads(said["run"])], said["held"], said["base"]), (names, held, "base"))
 
+    def test_windows_runs_the_staged_tests_once_without_a_second_build(self):
+        job = next(job for job in ci.load_pipeline(PIPELINE).jobs if job.name == "test")
+        programs = str(ci.check_support.workspace(ROOT) / "build" / "release")
+        for phase, expected in (("stage", ["python", "tools/blood.py", "test", "pkg/core", "--stage", programs]),
+                                ("execute", [sys.executable, "tools/blood/kit.py", "run-tests", "--stage", programs])):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as folder:
+                runner = ci.Runner(Path(folder), {"python": "python"}, phase=phase)
+                with patch.object(runner, "execute", side_effect=lambda command, log: log.touch() or 1) as called:
+                    outcome = runner.run(ci.Decision(job, "run", arguments=["pkg/core"]))
+                called.assert_called_once_with(expected, Path(folder) / "test.log")
+                self.assertEqual(outcome.state, "fail")
+
     def test_programs_are_built_first_and_a_job_whose_build_fails_does_not_run(self):
         text = PIPELINE + '[[job]]\nname = "ship"\ngroup = "blood"\ntier = "check"\ntoolchain = "blood"\npackage = "app"\nprograms = ["cli", "battleplan"]\ncommand = ["{programs}/battleplan-cli", "schema"]\n'
         job = next(job for job in ci.load_pipeline(text).jobs if job.name == "ship")
