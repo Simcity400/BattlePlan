@@ -67,6 +67,30 @@ test "a run that is looked at part by part tells what one look tells, and the lo
     other.take_parts(part_of_battle(BattleParts { log: true }), BattleParts { log: true })
     assert other == whole
 }
+test "a result whose commander learns is told once, and once more behind an hour in which nobody could read it" {
+    let reads = facts.sweep.Sweep.reads(BattleSweep.new(0))
+    let side: record.tables.domains.land.NavalResultSideDetails = record.rows.Value.zero()
+    let commander: record.tables.domains.land.NavalCommanderInputs = record.rows.Value.zero()
+    let ship: record.tables.domains.land.NavalResultShip = record.rows.Value.zero()
+    ship.member = 5
+    side.ships = [ship]
+    let led: Vec<(i32, Vec<facts.kit.TableAt>)> = []
+    for (hour, experience, is_whole) in [(10i32, 5_000i64, true), (12, 5_001, true), (14, 5_002, true), (16, 5_003, true), (18, 5_004, false), (20, 5_005, true), (22, 5_006, true)] {
+        commander.experience = experience
+        side.hq_commander_context = .Some(commander.clone())
+        let sides: [record.tables.domains.land.NavalResultSideDetails; 2] = [side.clone(), side.clone()]
+        let out = std.bytes.Bytes.new()
+        record.rows.Value.put(sides, mut out)?
+        let tables = battle_tables(reads, 3, 10)
+        tables.push(table_of(reads, facts.kit.NAVAL_COMBAT_RESULT_DETAILS, if is_whole { .Complete } else { .Unavailable }, [made_row(300, [(RESULT_SIDES, .Bytes(out.into_vec()))])]))
+        led.push((hour, tables))
+    }
+    let sweep = BattleSweep.of(0, BattleParts { log: true })
+    go_through(mut sweep, led, 24)
+    let found = sweep.found()
+    assert [(own.hour, own.ships[0]) for own in found.results] == [(10i32, Option.Some(1u32)), (18, .Some(1)), (20, .Some(1))]
+}
+
 /// The log's sweep over some of the hours, which begins with the hour before them where there is one.
 priv fn stretch_of_battle(stages: [(i32, u32)], through: i32, behind: Option<i32>) -> BattleSweep {
     let sweep: BattleSweep = facts.sweep.Parted.begin()

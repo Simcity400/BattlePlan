@@ -467,11 +467,14 @@ impl facts.sweep.Sweep for BattleSweep {
         sweep.follow(past, is_anew)
         let courses = sweep.parts.has_courses()
         let every = all_results(past, is_anew) || (courses && (past.moves(facts.kit.NAVAL_COMBAT_RESULT_DETAILS).stood || past.moves(facts.kit.VARIANT_STATS).stood))
-        let results = moved_results(past, courses)
+        let results = moved_results(past)
         if courses {
             sweep.sides.follow(past, is_anew)
             sweep.courses.follow(past, is_anew)
-            if !every { sweep.courses.repriced(past, mut results) }
+            if !every {
+                sweep.courses.learned(past, mut results)
+                sweep.courses.repriced(past, mut results)
+            }
         }
         let at = BattleHour { hour: past.hour, is_first: past.whole, is_anew, lives: sweep.lives.clone(), moved: moved_combats(past), results, all_results: every }
         let crowds = CrowdBook.nothing()
@@ -531,9 +534,8 @@ priv fn moved_combats(past: facts.sweep.Past) -> Vec<u64> {
     moved.dedup()
     moved
 }
-priv fn moved_results(past: facts.sweep.Past, courses: bool = false) -> Vec<u64> {
+priv fn moved_results(past: facts.sweep.Past) -> Vec<u64> {
     let moved = moved_keys(past, facts.kit.NAVAL_RESULTS)
-    if courses { for result in moved_keys(past, facts.kit.NAVAL_COMBAT_RESULT_DETAILS) { moved.push(result) } }
     for result in moved_keys(past, facts.kit.NAVAL_RESULT_OBSERVATIONS) { moved.push(result) }
     let countries: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_COUNTRIES)
     for row in past.moves(facts.kit.NAVAL_RESULT_COUNTRIES).all() { moved.push(result_of_country(countries.key(row))) }
@@ -751,12 +753,34 @@ priv fn first_hour_of(tables: facts.kit.Tables, origins: Origins) -> FirstHour {
 /// A saved result owns a copy of each participant. The game counts a loss by
 /// the nonempty sunk-by field, including for convoys.
 /// By result, for all who ask: a result is asked about whenever a row beside it moves, and its own cell is one of the largest and hardly ever another one. Nothing stands for a cell that cannot be read.
-struct CourseBook { of: Map<u64, Option<[ResultSideGlance; 2]>> }
+/// `is_old`: the cell moved since. `bytes`: as it was read, of one that has moved before; none of the others, which are most.
+struct KeptCell { is_old: bool, bytes: Vec<u8>, sides: Option<[ResultSideGlance; 2]> }
+struct CourseBook { of: Map<u64, KeptCell> }
 fn CourseBook.nothing() -> CourseBook { CourseBook { of: Map.new() } }
 /// Drops what moved, and all of it after hours in which nobody looked at what moved.
 priv fn CourseBook.follow(mut book: CourseBook, past: facts.sweep.Past, is_anew: bool) {
     if is_anew || past.moves(facts.kit.NAVAL_COMBAT_RESULT_DETAILS).stood { book.of = Map.new(); return }
-    for result in moved_keys(past, facts.kit.NAVAL_COMBAT_RESULT_DETAILS) { let _ = book.of.remove(result) }
+    for result in moved_keys(past, facts.kit.NAVAL_COMBAT_RESULT_DETAILS) { if book.of.remove(result) is .Some(own) { book.of.insert(result, KeptCell { is_old: true, ..own }) } }
+}
+/// Adds the results whose own cell says something else than before. Most of those that moved say the same, for only their commanders have learned.
+priv fn CourseBook.learned(mut book: CourseBook, past: facts.sweep.Past, mut results: Vec<u64>) {
+    let details: view facts.kit.TableAt = past.at(facts.kit.NAVAL_COMBAT_RESULT_DETAILS)
+    let more: Vec<u64> = []
+    for row in past.moves(facts.kit.NAVAL_COMBAT_RESULT_DETAILS).all() {
+        let result = details.key(row).low
+        let stands = details.complete() && details.holds(row) && book.of.get_view(result) is .Some(own) && details.bytes(RESULT_SIDES, row) is .Some(bytes) && own.stands(bytes)
+        if !stands {
+            // What is told of it in an hour in which its cell can't be read is that nobody knows, so the same cell is news again later.
+            if !details.complete() || !details.holds(row) { let _ = book.of.remove(result) }
+            more.push(result)
+            continue
+        }
+        if book.of.remove(result) is .Some(own) { book.of.insert(result, KeptCell { is_old: false, ..own }) }
+    }
+    if more.is_empty() { return }
+    results.append_copy(more)
+    results.sort_u64()
+    results.dedup()
 }
 /// A design can arrive after the saved result, without any change to the participant list.
 priv fn CourseBook.repriced(book: CourseBook, past: facts.sweep.Past, mut results: Vec<u64>) {
@@ -764,7 +788,8 @@ priv fn CourseBook.repriced(book: CourseBook, past: facts.sweep.Past, mut result
     let changed = moved_keys(past, facts.kit.VARIANT_STATS)
     changed.sort_u64()
     for result in book.of.keys_view() {
-        let .Some(.Some(sides)) = book.of.get_view(result) else { continue }
+        let .Some(cell) = book.of.get_view(result) else { continue }
+        let .Some(sides) = cell.sides else { continue }
         if sides.any({ side => side.ships.variants.any({ variant => holds_number(changed, variant) }) }) { results.push(result) }
     }
     results.sort_u64()
@@ -774,17 +799,33 @@ fn CourseBook.course(mut book: CourseBook, tables: facts.kit.Tables, result: u64
     let details: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_RESULT_DETAILS)
     if !details.complete() { return .None }
     let row = details.find(0, result)?
-    if !book.of.contains(result) {
-        let sides: Option<[ResultSideGlance; 2]> = facts.kit.decoded(details, RESULT_SIDES, row)
-        book.of.insert(result, sides)
+    if !(book.of.get_view(result) is .Some(own) && !own.is_old) {
+        let before = book.of.remove(result)
+        let read = cell_again(move before, details, row)
+        book.of.insert(result, read)
     }
-    let .Some(.Some(sides)) = book.of.get_view(result) else { return .None }
+    let .Some(cell) = book.of.get_view(result) else { return .None }
+    let .Some(sides) = cell.sides else { return .None }
     let (one, other): (view ShipTally, view ShipTally) = (sides[0].ships, sides[1].ships)
     .Some(FoundCourse {
         status, resulted: true, ships: [.Some(one.ships), .Some(other.ships)], convoys: [.Some(one.convoys), .Some(other.convoys)]
         sunk: [.Some(one.variants.len().to_u32()), .Some(other.variants.len().to_u32())], convoys_sunk: [.Some(one.convoys_sunk), .Some(other.convoys_sunk)]
         ic: [lost_variants(tables, one.variants), lost_variants(tables, other.variants)]
     })
+}
+/// `before`: the cell as it was read last, or none.
+priv fn cell_again(move before: Option<KeptCell>, details: facts.kit.TableAt, row: u32) -> KeptCell {
+    let .Some(bytes) = details.bytes(RESULT_SIDES, row) else { return KeptCell { is_old: false, bytes: [], sides: .None } }
+    let has_moved = before is .Some(_)
+    if move before is .Some(own) { if own.stands(bytes) { return KeptCell { is_old: false, ..own } } }
+    KeptCell { is_old: false, bytes: if has_moved { bytes.to_vec() } else { [] }, sides: facts.kit.decoded(details, RESULT_SIDES, row) }
+}
+priv fn KeptCell.stands(cell: KeptCell, bytes: [u8]) -> bool {
+    let .Some(sides) = cell.sides else { return false }
+    if cell.bytes.is_empty() { return false }
+    let learns = sides[0].learns.clone()
+    learns.append_copy(sides[1].learns)
+    stands_as_read(cell.bytes, bytes, learns)
 }
 /// Only the ship list belongs to the result. A later reading may know more of the designs.
 fn lost_variants(tables: facts.kit.Tables, variants: [u64]) -> Option<i64> {

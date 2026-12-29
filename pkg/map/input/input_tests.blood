@@ -1365,6 +1365,19 @@ priv fn asks_for(live: LiveMap, wanted: [map.world.Step]) -> bool {
     true
 }
 
+test "a card that was asked for before the files were compared is awaited, and written again whatever the comparison says" {
+    let card = CardHeld {}
+    let at = record.file.RunHour { run: 1, hour: 100 }
+    let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [0.0f32; 4] }
+    let before = map.windows.land_combat.host.StillStamp { parts: 2, is_vouched: false, is_compared: false }
+    card.asked = [CardAsked { ask: .LandBattle(7), at, ticket: 9, still: before, lacks_parts: true }]
+    card.take(9, CardMade { tip: map.base.Tooltip.default(), held: record.hour.Held.EVER })
+    card.follow(under, at, before)
+    assert card.awaits() && card.wanted.is_empty()
+    card.follow(under, at, map.windows.land_combat.host.StillStamp { is_compared: true, ..before })
+    assert card.awaits() && card.wanted.len() == 1
+}
+
 test "a card that was made for one country says nothing to another" {
     let card = CardHeld {}
     let who = CardFor { viewer: .Some(2), fog: true, style: map.cards.CardStyle { nato: false, diagnostics: false } }

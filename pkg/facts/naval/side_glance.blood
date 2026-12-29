@@ -116,7 +116,7 @@ struct SummaryGlance {
 }
 /// The parts of a commander that hold texts, without them. All but the last are laid out by hand where they are recorded, and so they are here.
 struct TraitGlance {}
-struct LearningTraitGlance {}
+struct LearningTraitGlance { progress: Spot }
 struct PortraitGlance {}
 struct PresentationGlance {}
 @derive(record.rows.Value)
@@ -143,14 +143,32 @@ impl record.rows.Value for TraitGlance {
     }
 }
 impl record.rows.Value for LearningTraitGlance {
-    fn zero() -> LearningTraitGlance { LearningTraitGlance {} }
+    fn zero() -> LearningTraitGlance { LearningTraitGlance { progress: record.rows.Value.zero() } }
     fn least() -> u64 { 5 }
     fn put(_x: LearningTraitGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: COMMANDER_ONLY_READ } }
     fn take(bytes: [u8], mut at: u64) -> LearningTraitGlance fails { record.Invalid } {
         for _ in 0..3u64 { let _: i32 = record.rows.Value.take(bytes, mut at)? }
-        let _: i64 = record.rows.Value.take(bytes, mut at)?
+        let progress: Spot = record.rows.Value.take(bytes, mut at)?
         let _: Passed<u8> = record.rows.Value.take(bytes, mut at)?
-        LearningTraitGlance {}
+        LearningTraitGlance { progress }
+    }
+}
+/// The traits that a commander is learning, of which only where each says how far it is counts.
+struct Learning { count: u64, spots: Vec<(u64, u64)> }
+impl record.rows.Value for Learning {
+    fn zero() -> Learning { Learning { count: 0, spots: [] } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: Learning) -> bool { x.count == 0 }
+    fn put(_x: Learning, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: COMMANDER_ONLY_READ } }
+    fn take(bytes: [u8], mut at: u64) -> Learning fails { record.Invalid } {
+        let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if !record.codec.fits(count, record.rows.Value.least<LearningTraitGlance>(), bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+        let spots: Vec<(u64, u64)> = []
+        for _ in 0..count {
+            let own: LearningTraitGlance = record.rows.Value.take(bytes, mut at)?
+            spots.push((own.progress.from, own.progress.to))
+        }
+        Learning { count, spots }
     }
 }
 impl record.rows.Value for PortraitGlance {
@@ -184,12 +202,25 @@ impl record.rows.Value for PresentationGlance {
         PresentationGlance {}
     }
 }
+/// A number and where in the cell it stands: from its first byte to behind its last.
+struct Spot { value: i64, from: u64, to: u64 }
+impl record.rows.Value for Spot {
+    fn zero() -> Spot { Spot { value: 0, from: 0, to: 0 } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: Spot) -> bool { x.value == 0 }
+    fn put(_x: Spot, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: "a number that was only looked at cannot be written" } }
+    fn take(bytes: [u8], mut at: u64) -> Spot fails { record.Invalid } {
+        let from = at
+        let value = record.codec.take_zigzag(bytes, mut at)?
+        Spot { value, from, to: at }
+    }
+}
 @derive(record.rows.Value)
 struct CommanderGlance {
     commander: u64
     country: u32
     category: i32
-    experience: i64
+    experience: Spot
     skills: [i32; 5]
     skill_definitions: [record.tables.domains.land.CombatCommanderSkillDefinition; 5]
     next_skill: record.tables.domains.land.CombatCommanderSkillDefinition
@@ -197,7 +228,7 @@ struct CommanderGlance {
     description: Passed<u8>
     presentation: PresentationGlance
     traits: Passed<TraitGlance>
-    learning_traits: Passed<LearningTraitGlance>
+    learning_traits: Learning
     learning_threshold: i64
     modifiers: Passed<record.tables.domains.land.LandCombatCommanderPortraitModifier>
     modifier_feature_flags: u32
@@ -254,7 +285,8 @@ impl record.rows.Value for ShipTally {
 struct ShipGlance { variant: u64, is_convoy: bool, is_sunk: bool }
 struct ResultPlaneGlance {}
 struct ModifierGlance {}
-struct ResultSideGlance { ships: ShipTally }
+/// `learns`: where the experience of its commanders stands and how far each trait is that they learn (`stands_as_read`).
+struct ResultSideGlance { ships: ShipTally, learns: Vec<(u64, u64)> = [] }
 priv const RESULT_EMPTY: str = "noncanonical empty part of a naval result"
 priv const RESULT_ONLY_READ: str = "a result that was only looked at cannot be written"
 impl record.rows.Value for ShipGlance {
@@ -326,7 +358,44 @@ impl record.rows.Value for ResultSideGlance {
         let ships: ShipTally = record.rows.take_held(flags, 3, bytes, mut at, RESULT_EMPTY)?
         let _: Passed<ResultPlaneGlance> = record.rows.take_held(flags, 4, bytes, mut at, RESULT_EMPTY)?
         let _: Passed<ModifierGlance> = record.rows.take_held(flags, 5, bytes, mut at, RESULT_EMPTY)?
-        for bit in 6..8u64 { let _: Option<CommanderGlance> = record.rows.take_maybe(flags, bit, bytes, mut at)? }
-        ResultSideGlance { ships }
+        let learns: Vec<(u64, u64)> = []
+        for bit in 6..8u64 {
+            let own: Option<CommanderGlance> = record.rows.take_maybe(flags, bit, bytes, mut at)?
+            let .Some(commander) = own else { continue }
+            if commander.experience.to > commander.experience.from { learns.push((commander.experience.from, commander.experience.to)) }
+            learns.append_copy(commander.learning_traits.spots)
+        }
+        ResultSideGlance { ships, learns }
     }
+}
+/// A number of so many bytes at the most fits, whatever they are.
+priv const SURE_BYTES: u64 = 9
+/// Whether the cell of a result says all that it said when it was read, but for what its commanders have learned. These go on behind a battle, and with them the cell is another one nearly every day. `learns`: where that stands, in rising
+/// order. A number that takes as many bytes as before leaves everything behind it in its place.
+fn stands_as_read(before: [u8], now: [u8], learns: [(u64, u64)]) -> bool {
+    if before.len() != now.len() { return false }
+    let from: u64 = 0
+    for (begins, ends) in learns {
+        if !are_same(before, now, from, begins) { return false }
+        from = ends
+        if are_same(before, now, begins, ends) { continue }
+        if ends - begins > SURE_BYTES { return false }
+        for at in begins..ends { if (before[at] ^ now[at]) & 0x80 != 0 { return false } }
+        // A number isn't written with more bytes than it needs, and one that is nothing may not be written at all.
+        if now[ends - 1] & 0x7f == 0 { return false }
+    }
+    are_same(before, now, from, now.len())
+}
+/// Whether two cells of one length have the same bytes from a place up to another, eight at a time.
+priv fn are_same(one: [u8], other: [u8], from: u64, to: u64) -> bool {
+    let at = from
+    while at + 8 <= to {
+        if std.bytes.load_u64_le(one, at) != std.bytes.load_u64_le(other, at) { return false }
+        at += 8
+    }
+    while at < to {
+        if one[at] != other[at] { return false }
+        at += 1
+    }
+    true
 }

@@ -114,6 +114,52 @@ test "a stored result keeps each lost design and passes over convoys and survivi
     }
 }
 
+/// The bytes of a cell.
+priv fn cell_of(sides: [record.tables.domains.land.NavalResultSideDetails; 2]) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(sides, mut out)?
+    out.into_vec()
+}
+priv fn with_experience(sides: [record.tables.domains.land.NavalResultSideDetails; 2], one: i64, other: i64) -> [record.tables.domains.land.NavalResultSideDetails; 2] {
+    let own = sides.clone()
+    for (side, value) in [(0u64, one), (1, other)] {
+        if own[side].hq_commander_context is .Some(before) {
+            let commander = before.clone()
+            commander.experience = value
+            own[side].hq_commander_context = .Some(commander)
+        }
+    }
+    own
+}
+test "a result whose commanders only learned stands as it was read, and every other change is read" {
+    let first: [record.tables.domains.land.NavalResultSideDetails; 2] = [full_result([a_ship(0, "HMS Rodney", 9_000), a_ship(1, "U-47", 70)]), full_result([a_ship(0, "U-47", 0)])]
+    let start = with_experience(first, 5_000, 70_000)
+    let before = cell_of(start)?
+    let at: u64 = 0
+    let read: [ResultSideGlance; 2] = record.rows.Value.take(before, mut at)?
+    let learns = read[0].learns.clone()
+    learns.append_copy(read[1].learns)
+    // Of each commander his experience and the trait that he learns.
+    assert learns.len() == 4
+    assert stands_as_read(before, before, learns)
+    for (one, other) in [(5_001i64, 70_000i64), (5_000, 70_123), (8_000, 90_000), (-5_000, 70_000)] { assert stands_as_read(before, cell_of(with_experience(first, one, other))?, learns) }
+    // More bytes, fewer, and none at all.
+    for (one, other) in [(5_000_000i64, 70_000i64), (3, 70_000), (0, 70_000), (5_000, 0)] { assert !stands_as_read(before, cell_of(with_experience(first, one, other))?, learns) }
+    // A trait of which nothing is learned yet stands there too.
+    let fresh = start.clone()
+    if fresh[0].hq_commander_context is .Some(own) { let commander = own.clone(); commander.learning_traits[0].experience = 0; fresh[0].hq_commander_context = .Some(commander) }
+    let (its_bytes, place) = (cell_of(fresh)?, 0u64)
+    let its: [ResultSideGlance; 2] = record.rows.Value.take(its_bytes, mut place)?
+    let own = its[0].learns.clone()
+    own.append_copy(its[1].learns)
+    assert stands_as_read(its_bytes, cell_of(with_experience(fresh, 5_001, 70_123))?, own)
+    let (ship, leader, sunk) = (start.clone(), start.clone(), start.clone())
+    ship[0].ships[0].variant = 9_001
+    leader[1].leader = 5
+    sunk[1].ships.push(a_ship(1, "Hood", 5))
+    for other in [ship, leader, sunk] { assert !stands_as_read(before, cell_of(other)?, learns) }
+}
+
 test "the cost of lost designs includes every ship and stays unknown for missing or overflowing totals" {
     let fields = [VARIANT_COST]
     let costs = table_of(fields, facts.kit.VARIANT_STATS, .Complete, [made_row(3, [(VARIANT_COST, cell(700_000))]), made_row(4, [(VARIANT_COST, cell(std.i64.MAX))])])

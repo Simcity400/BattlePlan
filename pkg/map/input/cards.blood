@@ -23,7 +23,7 @@ struct CardHeld {
     wanted: Vec<CardAsk> = []
     /// What lies under the pointer, as long as it does, where its card has to be read: one, or none.
     under: Vec<CardAsk> = []
-    /// Whether what is shown was written before all was there that it is written from (`CardAsk.steps`).
+    /// Whether what is shown was written before all was there that it is written from (`CardAsk.steps`), or before the game's files were compared.
     lacks_parts: bool = false
     /// For whom all of it was made.
     who: Option<CardFor> = .None
@@ -78,12 +78,14 @@ fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour
                 let title = if under.province is .Some(_) { "${map.cards.READING}" } else { "" }
                 held.show(map.base.Tooltip { title, ..map.base.Tooltip.default() })
             }
-            held.is_whole = is_there && held.made[0].at.run == at.run && held.made[0].made.held.holds(at.hour) && !held.made[0].still.is_behind(still)
-            let is_asked = !held.asked.is_empty() && held.asked[0].ask == ask && held.asked[0].at == at && !held.asked[0].still.is_behind(still)
+            held.is_whole = is_there && held.made[0].at.run == at.run && held.made[0].made.held.holds(at.hour) && !is_before(held.made[0].still, still)
+            let is_asked = !held.asked.is_empty() && held.asked[0].ask == ask && held.asked[0].at == at && !is_before(held.asked[0].still, still)
             if !held.is_whole && !is_asked { held.wanted.push(ask.clone()) }
         }
     }
 }
+/// Whether a card of that time has to be written once more. Until the game's files are compared with the recording's nothing can be told, whatever comes of it.
+fn is_before(own: map.windows.land_combat.host.StillStamp, now: map.windows.land_combat.host.StillStamp) -> bool { own.is_behind(now) || !own.is_compared && now.is_compared }
 fn CardHeld.awaits(held: CardHeld) -> bool { !held.under.is_empty() && (!held.is_whole || held.lacks_parts) }
 fn CardHeld.show(mut held: CardHeld, tip: map.base.Tooltip) {
     held.title = tip.title.clone()
