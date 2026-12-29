@@ -92,6 +92,7 @@ test "a recorder check still answers while the worker pool is full" {
         let places = std.tasks.Tasks.width()
         let held = std.sync.Channel.unbounded<bool>()
         let release = std.sync.Latch.new(1)
+        let occupied = 0u64
         let answer = scope {
             let busy = fork {
                 std.tasks.parallel_for(places * 2) { _ =>
@@ -101,13 +102,16 @@ test "a recorder check still answers while the worker pool is full" {
                 }
             }
             let until = std.sys.Clock.now() + SECOND
-            for _ in 0..places { let _ = held.recv_timeout(until.saturating_sub(std.sys.Clock.now())) }
+            for _ in 0..places {
+                if held.recv_timeout(until.saturating_sub(std.sys.Clock.now())) is .Ok(_) { occupied += 1 }
+            }
             let answer = try ask_within(name, request("record status", "/p", "/d", .None, []), SECOND, { => false })
             release.count_down()
             busy.join_ok()
             answer
         }
         held.release()
+        assert occupied == places
         assert answer == .Err(.Absent)
     }
 }

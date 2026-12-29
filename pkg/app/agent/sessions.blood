@@ -55,7 +55,7 @@ fn ask_noting(name: str, wire: std.json.Value, within: Option<u64>, once_taken: 
     let ender = stopper.share()
     let cancel = agent.channel.Cancel.new()
     let back = std.sync.Channel.unbounded<Back>()
-    let heard = scope {
+    let heard = provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
         let asking = fork {
             let answer = try agent.channel.ask_cancellable(name, wire, WAIT, .Some(stopper), cancel) { note => { let _ = back.send(.Note(note.clone())) } }
             let _ = back.send(.Answer(answer))
@@ -65,7 +65,7 @@ fn ask_noting(name: str, wire: std.json.Value, within: Option<u64>, once_taken: 
         ender.stop()
         std.tasks.Task.join_ok(move asking)
         heard
-    }
+    } }
     stopper.close()
     back.release()
     heard?
