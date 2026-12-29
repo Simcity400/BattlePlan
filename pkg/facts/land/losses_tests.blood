@@ -330,14 +330,16 @@ priv fn men_tables_custom(hour: i32, losses: [facts.kit.Made; 3], campaign_stand
     facts.kit.standing(hour, fields, [log, men, players, holders, links, orders, campaign]).held.clone()
 }
 
-test "a late manpower reading excludes an old army without orders and replaces the same month after a gap" {
+test "a disbanded army keeps its own losses across a load and a second handle for one log counts once" {
     let start = march(5)
     let first = men_tables_custom(start, [number(50), number(4), number(1)], .Complete, start)
     let next = men_tables_custom(march(9), [number(63), number(4), number(1)], .Complete, start)
     for table in mut next {
         if table.table == facts.kit.COMBAT_LOG_GROUPS.id {
             table = facts.kit.made_table([facts.kit.COMBAT_LOG_GROUPS.rows()], .Complete, [
-                (facts.kit.key(GERMANS.to_u64(), FIRST), []), (facts.kit.key(GERMANS.to_u64(), 78u64 << 32), [])
+                (facts.kit.key(GERMANS.to_u64(), FIRST), [])
+                (facts.kit.key(GERMANS.to_u64(), FIRST + 1), [])
+                (facts.kit.key(GERMANS.to_u64(), 78u64 << 32), [])
             ])
         }
         if table.table == facts.kit.COMBAT_LOG_MANPOWER.id {
@@ -349,7 +351,7 @@ test "a late manpower reading excludes an old army without orders and replaces t
     }
     let entry = LossEntry.first(start)
     provide { facts.kit.Plain(.Ok(12)) } {
-        for (hour, held, expected) in [(start, first.clone(), 50i64), (march(9), next, 63i64), (start, first, 50i64)] {
+        for (hour, held, expected) in [(start, first.clone(), [50i64, 4, 1]), (march(9), next, [93i64, 7, 3]), (start, first, [50i64, 4, 1])] {
             let sweep = LossSweep.of_men()
             let past = facts.sweep.Past.starting_for(sweep, held.clone())
             past.becomes(hour, hour, held.clone())
@@ -359,9 +361,18 @@ test "a late manpower reading excludes an old army without orders and replaces t
             let tables = facts.kit.Tables { hour, held: held.clone() }
             let at = record.file.RunHour { run: 0, hour }
             if hour == start { entry = LossEntry.first(start) }
-            let rows = rows_of(men_lost_totals(tables, at, found, entry, .Source, .All))
-            assert rows.len() == 3 && rows[0].1 == expected && rows[1].1 == 4 && rows[2].1 == 1
+            for which in [facts.kit.Which.All, .Of([5])] {
+                let rows = rows_of(men_lost_totals(tables, at, found, entry, .Source, which))
+                assert rows.len() == 3
+                for i in 0..3 { assert rows[i].1 == expected[i] }
+            }
             entry = LossEntry { from: march(9), joined: false, before: men_lost_handed_on(tables, at, found, entry, .Source) }
+            let all = facts.all.Found.nothing(0)
+            all.men_lost = .Some(move found)
+            let chart = facts.all.Entry { brought: .MenMonth(Box.new(MenMonth.first(start))), lost: false }
+            let drawing = MenLostDrawing.new(.Some(start))
+            let points = facts.sweep.rows_of(tables, all, chart, mut drawing, [.Decimal(0)], at)
+            for i in 0..3 { assert points.figures[0].units[i] == expected[i] }
         }
     }
 }

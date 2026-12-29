@@ -395,6 +395,11 @@ priv fn damaged(opened: Campaign, number: u16, file: [u8]) -> Vec<u8> {
 }
 const LOSSES: facts.all.Dataset = facts.all.Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.Type }
 
+test "monthly loss totals consult combat log retention at a load" {
+    assert needs_content_at_join(enter_canon(.MenLostMonthTotals { split: .Source }, .None))
+    assert needs_content_at_join(enter_canon(LOSSES, .None))
+}
+
 test "a page keeps what it shows while the recorder writes the recording anew, and goes on when that is opened" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     let rewritten = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/rewritten.recording")? }

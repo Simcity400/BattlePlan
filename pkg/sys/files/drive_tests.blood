@@ -12,9 +12,9 @@ fn hang(given: u64) -> u64 {
     let own = std.hot.box_into_inner<std.sync.Channel<bool>>(gate)
     let _ = try own.recv()
     own.release()
+    provide { Native } { turn.end(is_told) }
     let _ = reply.send(number)
     reply.release()
-    provide { Native } { turn.end(is_told) }
     0
 }
 priv fn held(number: u64, is_told: bool, started: std.sync.Channel<bool>, gate: u64, move reply: std.sync.Sink<u64>, move turn: Turn) -> Option<u64> {

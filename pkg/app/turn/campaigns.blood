@@ -759,7 +759,7 @@ priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
     a.follow_scripts(at, shown)
     a.follow_compare(at, shown)
     // What of a page is made its widgets in sight say, once they stand in their places (`follow_sight`), and the windows over it: one may ask what the page rests on further down, and then the page wants what it wanted before.
-    a.own.held[at].seen_at = .None
+    if a.own.held[at].seen_at is .Some(known) { a.own.held[at].seen_at = .Some((known.0, .None)) }
     let has_page = a.is_page_shown()
     let is_unseen = !has_page && a.own.held[at].campaign.want_unseen()
     if a.own.held[at].campaign.wants_these(shown, []) {
@@ -767,20 +767,23 @@ priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
         return
     }
     a.own.held[at].campaign.want(shown, [])
+    // What was known of the widgets went with the list: also of a page that somebody comes back to and finds as it was.
+    a.own.held[at].seen_at = .None
     if has_page { let _ = a.own.held[at].campaign.want_seen(a.window_datasets(a.own.held[at].role)) }
     throw_left(a.own.held[at].campaign.take_left())
     a.follow_lacking(at)
     a.own.held[at].is_settled = false
     a.own.held[at].make_missing()
 }
-/// Of all that the page rests on only that is made which its widgets in sight ask, and what lies further down when somebody scrolls to it. In the turn of a click it is what these widgets may ask, and as soon as they have asked it is just that. Whether
-/// the maker has to be told. In a frame a step for each widget.
-fn App.follow_sight(mut a: App, at: u64) -> bool {
+/// Of all that the page rests on only that is made which its widgets in sight ask, and what lies further down when somebody scrolls to it. Before other widgets are read it is what they may ask, and as soon as they have asked it is just that. Whether
+/// the maker has to be told. `has_read`: the widgets that are in sight now have asked. In a frame a step for each widget.
+fn App.follow_sight(mut a: App, at: u64, has_read: bool) -> bool {
     let role = a.own.held[at].role
-    let sight = a.page.sight(role)
-    if sight is .Away || a.own.held[at].seen_at == .Some(sight) { return false }
-    a.own.held[at].seen_at = .Some(sight)
-    let seen: Vec<facts.all.Dataset> = if sight is .Asked(_) { a.page.datasets_asked(role) } else { a.said.wants.of(a.kinds, a.state.pages().catalogue(), a.page.in_sight(), a.state.campaigns().shown_role() ?? role, role) }
+    let sight = a.page.sight()
+    let plans: Option<u64> = if has_read { .Some(a.page.plans(role)) } else { .None }
+    if a.own.held[at].seen_at is .Some(known) && known.0 == sight && (plans is .None || known.1 == plans) { return false }
+    a.own.held[at].seen_at = .Some((sight, plans))
+    let seen: Vec<facts.all.Dataset> = if has_read { a.page.datasets_asked(role) } else { a.said.wants.of(a.kinds, a.state.pages().catalogue(), a.page.in_sight(), a.state.campaigns().shown_role() ?? role, role) }
     for dataset in a.window_datasets(role) { if !seen.contains(dataset) { seen.push(dataset) } }
     let is_other = a.own.held[at].campaign.want_seen(seen)
     a.follow_lacking(at)

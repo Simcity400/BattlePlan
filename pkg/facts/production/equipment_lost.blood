@@ -307,6 +307,13 @@ priv fn PartTree.add_unread(mut tree: PartTree, part: u64, why: str, mut whys: W
     tree.add_priced([fixed_part(part), NO_PART, NO_PART], own, own, own)
 }
 
+fn PartTree.loss_totals(tree: PartTree, gap: u16, mut whys: Whys) -> (Amount, Amount, u16) {
+    let (units, beside) = whole_told(tree, gap, NOTHING_LOST, mut whys)
+    // With no entries, the same coverage decides whether both totals are zero or missing.
+    let cost = if tree.is_empty() { units } else { tree.whole_cost.amount() }
+    (units, cost, beside)
+}
+
 pub fn lost_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.EQUIPMENT_LOSS_TOTALS]) }
 /// A country's whole, its causes, their equipment types and the designs of those, by country and part.
 ///
@@ -342,11 +349,10 @@ pub fn lost(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.R
         let is_log_told = false
         for country in countries { ask.add_country(tables, found, before, hour, sunk, slot, country, mut prices, mut tree, mut whys, mut held, mut is_log_told) }
         if !hour.destruction.is_empty() { tree.add_unread(UNREAD_DESTRUCTION_PART, hour.destruction, mut whys) }
-        let (whole, beside) = whole_told(tree, bound, NOTHING_LOST, mut whys)
-        let cost = tree.whole_cost
+        let (whole, cost, beside) = tree.loss_totals(bound, mut whys)
         push_whole_row(mut answer, slot, beside, mut whys)
         whole.push(mut answer, LOST_UNITS, mut whys)
-        cost.amount().push(mut answer, LOST_IC, mut whys)
+        cost.push(mut answer, LOST_IC, mut whys)
         let words = PartWords.new()
         for node in tree.nodes() {
             push_part_row(mut answer, slot, node, mut words)

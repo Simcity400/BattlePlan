@@ -19,12 +19,13 @@ pub fn RateKey.spelled(key: RateKey, with_design: bool) -> str {
 @derive(Eq)
 pub enum Rate { Known(i64), Unread(str) }
 
-/// A stopped deal has a known current rate of zero. That does not price factories
-/// recorded earlier. A gap, in contrast, contributes no recorded factories.
+/// An idle zero cannot price active factories. Keep the sum of all priced
+/// work, including a measured zero, even if some other hours had no price.
 @derive(Copy, Eq)
-enum Coverage { Unseen, Measured(i32), Unpriced }
+enum Coverage { Unseen, Idle(i32), Unpriced, Priced }
 
 fn Coverage.including(own: Coverage, earlier: Coverage) -> Coverage {
+    if own is .Priced || earlier is .Priced { return .Priced }
     if own is .Unpriced || earlier is .Unpriced { return .Unpriced }
     if own is .Unseen { earlier } else { own }
 }
@@ -63,13 +64,16 @@ pub fn RateInputs.priced(inputs: RateInputs, measures: u64, rate: (RateInput) ->
                 }
             }
             let previous = coverage
-            if step.count != 0 && reason != 0 { coverage = .Unpriced }
+            if step.count != 0 {
+                let active = if reason == 0 { Coverage.Priced } else { Coverage.Unpriced }
+                coverage = active.including(coverage)
+            }
             if coverage is .Unseen && reason == 0 {
                 // A stop writes zero. When coverage resumes without another step for
                 // the pair, the same zero becomes a measurement at the first open hour.
                 let next = at < inputs.steps.len() && inputs.steps[at].key == step.key && inputs.steps[at].measure == step.measure
                 if rows.first_open(step.hour) is .Some(open) && (!next || open < inputs.steps[at].hour) {
-                    coverage = .Measured(open)
+                    coverage = .Idle(open)
                 }
             }
             if !is_new && units == now && reason == why && previous == coverage { continue }
@@ -155,7 +159,7 @@ priv fn RateBefore.told(pair: RateBefore) -> RateAt {
         rates.push(if pair.rates[measure].why.is_empty() { facts.kit.Figure.Known(pair.rates[measure].units) } else { facts.kit.Figure.missing(pair.rates[measure].why) })
         let total = pair.totals[measure]
         totals.push(match pair.coverage[measure] {
-            .Measured(_) => facts.kit.Figure.of(total)
+            .Priced | .Idle(_) => facts.kit.Figure.of(total)
             .Unpriced => facts.kit.Figure.missing("Factory output unavailable")
             .Unseen => facts.kit.Figure.missing(pair.rates[measure].why)
         })
@@ -200,7 +204,7 @@ priv fn group_end(steps: [RateStep], from: u64, belongs: (RateStep) -> bool) -> 
 priv fn RateRows.pair_at(found: RateRows, before: RateEntry, old: Option<u64>, key: RateKey, from: u64, end: u64, measures: u64, hour: i32, dark: Option<RateLoss>, opened: Option<i32>) -> Option<RateBefore> {
     // A pair carried over but absent from the first readable hour has stopped.
     let absent = old is .Some(_) && opened is .Some(start) && start <= hour
-    let initial = if absent { Coverage.Measured(before.first) } else { Coverage.Unseen }
+    let initial = if absent { Coverage.Idle(before.first) } else { Coverage.Unseen }
     let pair = RateBefore { key, since: std.i32.MIN, rates: [RateNow { units: 0, why: "" } for _ in 0..measures], totals: Vec.filled(measures, game.number.Wide.from_i64(0)), coverage: Vec.filled(measures, initial) }
     let is_there = false
     let at = from
@@ -216,7 +220,7 @@ priv fn RateRows.pair_at(found: RateRows, before: RateEntry, old: Option<u64>, k
         pair.since = std.num.max(pair.since, step.hour)
         pair.rates[measure.to_u64()] = RateNow { units: step.rate, why: if step.why == 0 { "" } else { found.reason(step.why - 1) } }
         let was_absent = absent && opened is .Some(first) && first < steps[0].hour
-        let current = if step.coverage is .Measured(start) && start > hour { Coverage.Unseen } else { step.coverage }
+        let current = if step.coverage is .Idle(start) && start > hour { Coverage.Unseen } else { step.coverage }
         pair.coverage[measure.to_u64()] = if was_absent { current.including(initial) } else { current }
         pair.totals[measure.to_u64()] = step.banked().wrapping_add(gone_in(step.rate, step.hour, hour))
     }
@@ -238,7 +242,7 @@ priv fn RateRows.pair_at(found: RateRows, before: RateEntry, old: Option<u64>, k
         for rate in mut pair.rates { rate.why = found.reason(loss.why) }
     } else {
         for measure in 0..measures {
-            if pair.rates[measure].why.is_empty() && pair.coverage[measure] is .Unseen { pair.coverage[measure] = .Measured(hour) }
+            if pair.rates[measure].why.is_empty() && pair.coverage[measure] is .Unseen { pair.coverage[measure] = .Idle(hour) }
         }
     }
     .Some(pair)

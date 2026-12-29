@@ -224,11 +224,11 @@ struct SideGlance {
     units: Vec<u64>
 }
 
-/// The ships of one side of a stored result, counted: a loss is one with a name in the field that says who sank it. `ic`: what the lost warships had cost, or nothing where that is too large for 64 bits.
-@derive(Copy, Eq)
-struct ShipTally { count: u64, ships: u32, convoys: u32, sunk: u32, convoys_sunk: u32, ic: Option<i64> }
+/// One design per sunk warship, including repeated designs and unknown ones. A loss has a name in the field that says who sank it.
+@derive(Eq)
+struct ShipTally { count: u64, ships: u32, convoys: u32, convoys_sunk: u32, variants: Vec<u64> }
 impl record.rows.Value for ShipTally {
-    fn zero() -> ShipTally { ShipTally { count: 0, ships: 0, convoys: 0, sunk: 0, convoys_sunk: 0, ic: .Some(0) } }
+    fn zero() -> ShipTally { ShipTally { count: 0, ships: 0, convoys: 0, convoys_sunk: 0, variants: [] } }
     fn has_zero() -> bool { true }
     fn is_zero(x: ShipTally) -> bool { x.count == 0 }
     fn put(_x: ShipTally, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: "ships that were only counted cannot be written" } }
@@ -244,23 +244,21 @@ impl record.rows.Value for ShipTally {
                 if ship.is_sunk { told.convoys_sunk += 1 }
             } else {
                 told.ships += 1
-                if !ship.is_sunk { continue }
-                told.sunk += 1
-                if told.ic is .Some(sum) { told.ic = (try sum.checked_add(ship.build_cost_ic)).ok() }
+                if ship.is_sunk { told.variants.push(ship.variant) }
             }
         }
         told
     }
 }
 /// `NavalResultShip`, `NavalResultPlane`, `NavalShipModifierSource` and `NavalResultSideDetails` with what a result is counted by. They are laid out by hand there, and so they are here.
-struct ShipGlance { build_cost_ic: i64, is_convoy: bool, is_sunk: bool }
+struct ShipGlance { variant: u64, is_convoy: bool, is_sunk: bool }
 struct ResultPlaneGlance {}
 struct ModifierGlance {}
 struct ResultSideGlance { ships: ShipTally }
 priv const RESULT_EMPTY: str = "noncanonical empty part of a naval result"
 priv const RESULT_ONLY_READ: str = "a result that was only looked at cannot be written"
 impl record.rows.Value for ShipGlance {
-    fn zero() -> ShipGlance { ShipGlance { build_cost_ic: 0, is_convoy: false, is_sunk: false } }
+    fn zero() -> ShipGlance { ShipGlance { variant: 0, is_convoy: false, is_sunk: false } }
     fn least() -> u64 { 1 }
     fn put(_x: ShipGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: RESULT_ONLY_READ } }
     fn take(bytes: [u8], mut at: u64) -> ShipGlance fails { record.Invalid } {
@@ -270,18 +268,18 @@ impl record.rows.Value for ShipGlance {
         let _: u32 = record.rows.take_held(flags, 1, bytes, mut at, RESULT_EMPTY)?
         let _: i32 = record.rows.take_held(flags, 2, bytes, mut at, RESULT_EMPTY)?
         let _: i32 = record.rows.take_held(flags, 3, bytes, mut at, RESULT_EMPTY)?
-        let build_cost_ic: i64 = record.rows.take_held(flags, 4, bytes, mut at, RESULT_EMPTY)?
+        let _: i64 = record.rows.take_held(flags, 4, bytes, mut at, RESULT_EMPTY)?
         let _: i64 = record.rows.take_held(flags, 5, bytes, mut at, RESULT_EMPTY)?
         let _: u8 = record.rows.take_held(flags, 6, bytes, mut at, RESULT_EMPTY)?
         let is_convoy: u8 = record.rows.take_held(flags, 7, bytes, mut at, RESULT_EMPTY)?
         for bit in 8..11u64 { let _: Passed<u8> = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
         let sunk_by: Passed<u8> = record.rows.take_held(flags, 11, bytes, mut at, RESULT_EMPTY)?
-        let _: u64 = record.rows.take_held(flags, 12, bytes, mut at, RESULT_EMPTY)?
+        let variant: u64 = record.rows.take_held(flags, 12, bytes, mut at, RESULT_EMPTY)?
         let _: u64 = record.rows.take_held(flags, 13, bytes, mut at, RESULT_EMPTY)?
         let _: i32 = record.rows.take_held(flags, 14, bytes, mut at, RESULT_EMPTY)?
         let _: Passed<HitGlance> = record.rows.take_held(flags, 15, bytes, mut at, RESULT_EMPTY)?
         for bit in 16..18u64 { let _: Passed<record.tables.domains.land.NavalCombatAirHit> = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
-        ShipGlance { build_cost_ic, is_convoy: is_convoy != 0, is_sunk: sunk_by.count > 0 }
+        ShipGlance { variant, is_convoy: is_convoy != 0, is_sunk: sunk_by.count > 0 }
     }
 }
 impl record.rows.Value for ResultPlaneGlance {

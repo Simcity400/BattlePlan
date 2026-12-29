@@ -47,35 +47,32 @@ pub shareable extern service Callbacks {
 fn ask(given: u64) -> u64 {
     let Errand { job, turn } = std.hot.box_into_inner<Errand>(given)
     provide { std.sys.SystemFs, sys.files.Native } {
-        let is_told = match move job {
+        match move job {
             .Open { path, reply } => {
                 let made = try open_known(path)
-                let told = sys.files.is_told(made)
+                turn.end(sys.files.is_told(made))
                 match move reply.send(move made) {
                     .Ok(_) => ()
                     // Nobody waits any more.
                     .Err(.Full { item }) | .Err(.Closed { item }) => match move item { .Ok(own) => own.shut(), .Err(_) => () }
                 }
                 reply.release()
-                told
             }
-            .Read { raw, at, count, reply } => told_to(move reply, try read_piece(raw, at, count))
-            .About { raw, reply } => told_to(move reply, try about(raw))
-            .Look { path, is_followed, reply } => told_to(move reply, if is_followed { try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) } else { try std.sys.Fs.stat(path) })
-            .IsThere { path, reply } => told_to(move reply, try std.sys.Fs.exists(path))
-            .List { path, reply } => told_to(move reply, try std.sys.Fs.list(path))
-            .Name { path, reply } => told_to(move reply, try { TrueName { path: std.sys.Fs.resolve(path)? } })
-            .MakeFolder { path, reply } => told_to(move reply, try { std.sys.Fs.make_dir_all(path)?; true })
+            .Read { raw, at, count, reply } => told_to(move turn, move reply, try read_piece(raw, at, count))
+            .About { raw, reply } => told_to(move turn, move reply, try about(raw))
+            .Look { path, is_followed, reply } => told_to(move turn, move reply, if is_followed { try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) } else { try std.sys.Fs.stat(path) })
+            .IsThere { path, reply } => told_to(move turn, move reply, try std.sys.Fs.exists(path))
+            .List { path, reply } => told_to(move turn, move reply, try std.sys.Fs.list(path))
+            .Name { path, reply } => told_to(move turn, move reply, try { TrueName { path: std.sys.Fs.resolve(path)? } })
+            .MakeFolder { path, reply } => told_to(move turn, move reply, try { std.sys.Fs.make_dir_all(path)?; true })
         }
-        turn.end(is_told)
     }
     0
 }
-priv fn told_to<T: std.Portable>(move reply: std.sync.Sink<Result<T, std.sys.IoError>>, move got: Result<T, std.sys.IoError>) -> bool {
-    let told = sys.files.is_told(got)
+priv fn told_to<T: std.Portable>(move turn: sys.files.Turn, move reply: std.sync.Sink<Result<T, std.sys.IoError>>, move got: Result<T, std.sys.IoError>) needs { sys.files.Native } {
+    turn.end(sys.files.is_told(got))
     let _ = reply.send(move got)
     reply.release()
-    told
 }
 /// Closing waits for a drive as well, and nobody waits for a closing.
 @c_fn("record_drives_shut")

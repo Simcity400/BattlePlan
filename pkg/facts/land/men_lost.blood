@@ -2,7 +2,7 @@
 ///
 /// The table is made like that of the equipment lost by month (`losses_months.blood`), out of another ledger of the same log: what the log
 /// holds at the hour, and for months that it no longer holds or that are over what the finding keeps. The lines tell only of the running
-/// month and count only armies that are still there.
+/// month and count the armies in the log, even if they have since been disbanded.
 namespace facts.land
 
 const MEN_DATE: facts.kit.Field = facts.kit.COMBAT_LOG_MANPOWER.field("date")
@@ -58,7 +58,7 @@ fn men_moved(past: facts.sweep.Past) -> Vec<u32> {
 /// Which months the log names for some slots, by their keys (`month_key`). One without a date counts for the running month.
 fn live_men(tables: facts.kit.Tables, held: [u32], slots: Option<Vec<u32>>) -> std.BTreeSet<u64> {
     let men: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MANPOWER)
-    let active = active_armies(tables, held, Scope { slots: slots.clone(), month: .None }, true)
+    let active = active_armies(tables, held, Scope { slots: slots.clone(), month: .None })
     let live: std.BTreeSet<u64> = std.BTreeSet.new()
     for row in men_rows(tables, slots) {
         let .Some(army) = active.get_cloned(men_army(men.key(row))) else { continue }
@@ -71,7 +71,7 @@ fn live_men(tables: facts.kit.Tables, held: [u32], slots: Option<Vec<u32>>) -> s
 /// A missing source leaves only its own part unknown; a missing date makes the whole month unknown.
 fn read_men(tables: facts.kit.Tables, held: [u32], memory: ArmyMemory, stack: Stack, scope: Scope) -> LogRead {
     let men: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MANPOWER)
-    let active = active_armies(tables, held, scope, true)
+    let active = active_armies(tables, held, scope)
     let found = LogRead { months: [], parts: Parts.nothing() }
     let places: Map<u64, u64> = Map.new()
     let armies: Map<u64, u32> = Map.new()
@@ -132,7 +132,7 @@ priv fn add_men(mut amounts: Vec<Amount>, part: u32, lost: i32, unknown: u8) {
 pub struct MenLost { pub log: EquipmentLosses }
 impl facts.sweep.Lasting for MenLost {
     fn name() -> str { "men-lost" }
-    fn version() -> u32 { 4 }
+    fn version() -> u32 { 5 }
     fn is_sound(found: MenLost, first: i32, through: i32) -> bool { facts.sweep.Lasting.is_sound(found.log, first, through) }
     fn joined(mut parts: Vec<MenLost>) -> Option<MenLost> {
         let logs: Vec<EquipmentLosses> = []
@@ -269,7 +269,7 @@ priv fn MenLostDrawing.list_armies(mut drawing: MenLostDrawing, tables: facts.ki
     drawing.held = facts.kit.held_slots(tables.at(facts.kit.TAG_HOLDERS))
     drawing.armies = Map.new()
     drawing.slots = Map.new()
-    let active = active_armies(tables, drawing.held, Scope { slots: .None, month: .None }, true)
+    let active = active_armies(tables, drawing.held, Scope { slots: .None, month: .None })
     active.for_each { army, owner =>
         let slot = owner.slot
         drawing.slots.insert(army, slot)

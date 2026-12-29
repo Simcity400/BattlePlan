@@ -1024,8 +1024,8 @@ pub linear struct Held {
     no_content: Option<str>
     // For which pages it was said what they want of it. What that is, and what of it waits for a part of the game's files, the campaign knows (`Campaign.wanted`).
     wants_at: Option<u64>
-    /// For which widgets in sight it was said which of that is made (`Campaign.want_seen`).
-    seen_at: Option<dash.page.Sight> = .None
+    /// For which widgets in sight it was said which of that is made (`Campaign.want_seen`), and for which of their questions, once they have asked.
+    seen_at: Option<(u64, Option<u64>)> = .None
     is_settled: bool
     is_looked_at: bool
     looked_at: f64

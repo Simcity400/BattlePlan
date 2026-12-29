@@ -137,11 +137,15 @@ fn LiveMap.seen(own: LiveMap, source: map.view.Source) -> Option<JobSeen> {
 /// same (`Held.is_passing`); behind a jump the hour stands at once.
 fn LiveMap.hour_stands(own: LiveMap, held: map.view.Held) -> bool { !(own.at is .Film(_)) && !own.over[0].windows[MAIN_WINDOW].playing && !own.view_[0].is_passed_by() && !held.is_passing() }
 /// Whether somebody waits for what he has clicked, its window or the list of a raid.
-pub fn LiveMap.awaits_click(own: LiveMap) -> bool {
+/// A command asking for a picture waits for the entrance too. The workers can resume as soon as the data arrives.
+pub fn LiveMap.awaits_click(own: LiveMap, picture: bool = false) -> bool {
+    // The frame limit can leave the button release for the next map picture.
+    if picture && own.ear.changes.any({ change => change.button.is_some() && !change.is_down }) { return true }
     if own.clicked is .Some(_) && !own.awaits_offers() { return true }
     for slot in [MAIN_WINDOW, AIR_WINDOW] {
         let window: view map.windows.land_combat.host.CombatWindow = own.over[0].windows[slot]
-        if window.is_awaited() && !window.playing && !own.is_refused(.Window(slot)) { return true }
+        if window.playing || own.is_refused(.Window(slot)) { continue }
+        if window.is_awaited() || picture && own.over[0].has_windows && window.is_arriving() { return true }
     }
     false
 }

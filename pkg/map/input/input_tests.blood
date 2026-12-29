@@ -413,7 +413,10 @@ test "a click is awaited from the turn that hears it until its window has someth
     provide { wgpu.Calls, wgpu.Memory } {
         let live = without_card()
         picture(mut live, 1, 100)
-        let before = live.awaits_click()
+        let before = live.awaits_click(true)
+        live.ear.pressed([10.0f32, 20.0f32], .Primary, false, window.input.Mods {}, 1.0)
+        let pending = live.awaits_click(true) && !live.awaits_click()
+        live.ear.forget()
         let _ = live.begin_map_click(.None, [10.0f32, 20.0f32])
         live.ask_click(.Ground { province: .Some(3), met: map.input.clicks.FiguresMet {} }, window.input.Mods {})
         let clicked = live.awaits_click()
@@ -426,7 +429,7 @@ test "a click is awaited from the turn that hears it until its window has someth
         live.over[0].windows[MAIN_WINDOW].close()
         let closed = live.awaits_click()
         close_test_map(move live)
-        assert !before && clicked && opened && !plays && !closed
+        assert !before && pending && clicked && opened && !plays && !closed
     }
 }
 test "map question: an answer about raid targets of the hour before does not open their list" {

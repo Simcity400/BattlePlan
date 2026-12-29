@@ -4,9 +4,9 @@ namespace facts.all
 
 const COUNTRY_NAME: str = "The country's name at the hour, from the recording's own content and identities"
 const COUNTRY_ART: str = "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn"
-const GROUND_MEANING: str = "Army manpower lost to enemy ground forces in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)"
-const AIR_MEANING: str = "Army manpower lost to enemy aircraft in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)"
-const NAVY_MEANING: str = "Army manpower lost to the enemy navy in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)"
+const GROUND_MEANING: str = "Army manpower lost to enemy ground forces in the current calendar month across the armies in the combat log (32-bit wrapping sum as the game computes it)"
+const AIR_MEANING: str = "Army manpower lost to enemy aircraft in the current calendar month across the armies in the combat log (32-bit wrapping sum as the game computes it)"
+const NAVY_MEANING: str = "Army manpower lost to the enemy navy in the current calendar month across the armies in the combat log (32-bit wrapping sum as the game computes it)"
 
 fn leaders_descriptor(force: facts.land.Force) -> Descriptor {
     Descriptor {
@@ -199,7 +199,7 @@ fn men_lost_totals_descriptor(split: facts.land.LossSplit) -> Descriptor {
         name: "land.losses-month-totals", version: 10, choices: "stack=${if split == .Source { "source" } else { "army-group" }}", title: "Army manpower losses of each month the recording has seen", needs_content: true
         key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it"
         params: [Param { name: "stack", choices: ["source", "army-group"], default: "source", meaning: "Whether a month's losses are split by source (ground, air, navy) or by the army group each army belonged to at the hour the month's figure was read" }]
-        columns: loss_month_columns(Column { key: "amount", label: "Manpower Lost", kind: .Figure, unit: "Casualties", meaning: "Manpower the part lost in the month across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it); on a row with an empty part, zero for a month the log held nothing for at its last hour, or so far while the month runs, or not recorded when that cannot be vouched for" })
+        columns: loss_month_columns(Column { key: "amount", label: "Manpower Lost", kind: .Figure, unit: "Casualties", meaning: "Manpower the part lost in the month across the country's logged armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it); on a row with an empty part, zero for a month the log held nothing for at its last hour, or so far while the month runs, or not recorded when that cannot be vouched for" })
     }
 }
 /// The columns of both datasets with the losses of whole months.
@@ -221,7 +221,7 @@ fn equipment_losses_descriptor(ledger: facts.land.Ledger, stack: facts.land.Stac
             Param { name: "ledger", choices: ["combat", "attrition", "recovered", "enemy"], default: "combat", meaning: "The combat log ledger: equipment lost in combat, lost to attrition (its three channels added), recovered, or the enemy's equipment losses the armies dealt" }
             Param { name: "stack", choices: ["type", "army-group"], default: "type", meaning: "Whether a month's equipment is split by equipment type or by the army group each army belonged to at the hour the month's figure was read" }
         ]
-        columns: loss_month_columns(Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5, meaning: "Equipment the part counts in the month in the chosen ledger across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full, at the recorded five decimals; the month in progress reads at the hour; on a row with an empty part, zero for a month the log held with nothing in the ledger or held nothing for at its last hour (so far while the month runs), or not recorded when the month could not be read" })
+        columns: loss_month_columns(Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5, meaning: "Equipment the part counts in the month in the chosen ledger across the country's logged armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full, at the recorded five decimals; the month in progress reads at the hour; on a row with an empty part, zero for a month the log held with nothing in the ledger or held nothing for at its last hour (so far while the month runs), or not recorded when the month could not be read" })
     }
 }
 

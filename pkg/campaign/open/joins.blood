@@ -179,7 +179,7 @@ priv fn enter_canon(dataset: facts.all.Dataset, war_superset: Option<facts.all.D
 priv fn needs_content_at_join(canon: facts.all.Dataset) -> bool {
     match canon {
         .CasualtyTotals | .CasualtyPairs | .ProducedModels | .ProductionSpending { .. } | .ProductionLines | .ConstructionSpending
-            | .DivisionChoices | .LeaderChoices | .LeaderCareer | .Scoreboard | .MenLostMonthTotals { .. } | .EquipmentLossesMonths { .. } => false
+            | .DivisionChoices | .LeaderChoices | .LeaderCareer | .Scoreboard => false
         _ => canon.descriptor().needs_content
     }
 }

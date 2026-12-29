@@ -149,9 +149,14 @@ priv fn is_sunk(members: facts.kit.TableAt, row: u32) -> bool { if members.numbe
 /// What the design of a ship in a battle costs.
 priv fn cost_of(tables: facts.kit.Tables, member: record.file.Key) -> Option<i64> {
     let ships: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_SHIPS)
-    let stats: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
-    if !ships.complete() || !stats.complete() { return .None }
+    if !ships.complete() { return .None }
     let variant = handle_in(ships, MEMBER_VARIANT, ships.find(member.high, member.low)?)?
+    variant_cost(tables, variant)
+}
+/// A copied result also has the design. Its cached hull cost leaves out equipment fitted to the ship.
+priv fn variant_cost(tables: facts.kit.Tables, variant: u64) -> Option<i64> {
+    let stats: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
+    if variant == 0 || !stats.complete() { return .None }
     stats.number(VARIANT_COST, stats.find(0, variant)?)
 }
 fn pair_in(table: facts.kit.TableAt, fields: [facts.kit.Field; 2], row: u32) -> [Option<u32>; 2] { [number_u32(table, fields[0], row), number_u32(table, fields[1], row)] }
@@ -271,7 +276,7 @@ fn NavalBattles.nothing() -> NavalBattles {
 }
 impl facts.sweep.Lasting for NavalBattles {
     fn name() -> str { "naval-battles" }
-    fn version() -> u32 { 2 }
+    fn version() -> u32 { 3 }
     fn is_sound(found: NavalBattles, first: i32, through: i32) -> bool {
         let hours: [Vec<i32>; 6] = [
             [own.hour for own in found.live], [own.hour for own in found.fallen], [own.hour for own in found.rosters], [own.hour for own in found.gone]
@@ -451,8 +456,14 @@ impl facts.sweep.Sweep for BattleSweep {
         if !sweep.is_lit { return }
         sweep.follow(past, is_anew)
         let courses = sweep.parts.has_courses()
-        let at = BattleHour { hour: past.hour, is_first: past.whole, is_anew, lives: sweep.lives.clone(), moved: moved_combats(past), results: moved_results(past, courses), all_results: all_results(past, is_anew) || (courses && past.moves(facts.kit.NAVAL_COMBAT_RESULT_DETAILS).stood) }
-        if sweep.parts.has_courses() { sweep.sides.follow(past, is_anew); sweep.courses.follow(past, is_anew) }
+        let every = all_results(past, is_anew) || (courses && (past.moves(facts.kit.NAVAL_COMBAT_RESULT_DETAILS).stood || past.moves(facts.kit.VARIANT_STATS).stood))
+        let results = moved_results(past, courses)
+        if courses {
+            sweep.sides.follow(past, is_anew)
+            sweep.courses.follow(past, is_anew)
+            if !every { sweep.courses.repriced(past, mut results) }
+        }
+        let at = BattleHour { hour: past.hour, is_first: past.whole, is_anew, lives: sweep.lives.clone(), moved: moved_combats(past), results, all_results: every }
         let crowds = CrowdBook.nothing()
         if sweep.parts.log { sweep.sights.hour(past, at, sweep.origins, mut crowds, mut sweep.sides, mut sweep.courses, mut sweep.found) }
         if sweep.parts.links { sweep.links.hour(past, at, mut sweep.found.links) }
@@ -729,32 +740,49 @@ priv fn first_hour_of(tables: facts.kit.Tables, origins: Origins) -> FirstHour {
 /// A saved result owns a copy of each participant. The game counts a loss by
 /// the nonempty sunk-by field, including for convoys.
 /// By result, for all who ask: a result is asked about whenever a row beside it moves, and its own cell is one of the largest and hardly ever another one. Nothing stands for a cell that cannot be read.
-struct CourseBook { of: Map<u64, Option<FoundCourse>> }
+struct CourseBook { of: Map<u64, Option<[ResultSideGlance; 2]>> }
 fn CourseBook.nothing() -> CourseBook { CourseBook { of: Map.new() } }
 /// Drops what moved, and all of it after hours in which nobody looked at what moved.
 priv fn CourseBook.follow(mut book: CourseBook, past: facts.sweep.Past, is_anew: bool) {
     if is_anew || past.moves(facts.kit.NAVAL_COMBAT_RESULT_DETAILS).stood { book.of = Map.new(); return }
     for result in moved_keys(past, facts.kit.NAVAL_COMBAT_RESULT_DETAILS) { let _ = book.of.remove(result) }
 }
+/// A design can arrive after the saved result, without any change to the participant list.
+priv fn CourseBook.repriced(book: CourseBook, past: facts.sweep.Past, mut results: Vec<u64>) {
+    if !past.moved(facts.kit.VARIANT_STATS) { return }
+    let changed = moved_keys(past, facts.kit.VARIANT_STATS)
+    changed.sort_u64()
+    for result in book.of.keys_view() {
+        let .Some(.Some(sides)) = book.of.get_view(result) else { continue }
+        if sides.any({ side => side.ships.variants.any({ variant => holds_number(changed, variant) }) }) { results.push(result) }
+    }
+    results.sort_u64()
+    results.dedup()
+}
 fn CourseBook.course(mut book: CourseBook, tables: facts.kit.Tables, result: u64, status: u8) -> Option<FoundCourse> {
     let details: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_RESULT_DETAILS)
     if !details.complete() { return .None }
     let row = details.find(0, result)?
-    let held: Option<Option<FoundCourse>> = book.of.get_cloned(result)
-    let known = if held is .Some(own) { own } else {
-        let own = copied_course(details, row)
-        book.of.insert(result, own)
-        own
+    if !book.of.contains(result) {
+        let sides: Option<[ResultSideGlance; 2]> = facts.kit.decoded(details, RESULT_SIDES, row)
+        book.of.insert(result, sides)
     }
-    if known is .Some(course) { .Some(FoundCourse { status, ..course }) } else { .None }
-}
-fn copied_course(details: facts.kit.TableAt, row: u32) -> Option<FoundCourse> {
-    let sides: [ResultSideGlance; 2] = facts.kit.decoded(details, RESULT_SIDES, row)?
-    let (one, other) = (sides[0].ships, sides[1].ships)
+    let .Some(.Some(sides)) = book.of.get_view(result) else { return .None }
+    let (one, other): (view ShipTally, view ShipTally) = (sides[0].ships, sides[1].ships)
     .Some(FoundCourse {
-        status: 0, resulted: true, ships: [.Some(one.ships), .Some(other.ships)], convoys: [.Some(one.convoys), .Some(other.convoys)], sunk: [.Some(one.sunk), .Some(other.sunk)]
-        convoys_sunk: [.Some(one.convoys_sunk), .Some(other.convoys_sunk)], ic: [one.ic, other.ic]
+        status, resulted: true, ships: [.Some(one.ships), .Some(other.ships)], convoys: [.Some(one.convoys), .Some(other.convoys)]
+        sunk: [.Some(one.variants.len().to_u32()), .Some(other.variants.len().to_u32())], convoys_sunk: [.Some(one.convoys_sunk), .Some(other.convoys_sunk)]
+        ic: [lost_variants(tables, one.variants), lost_variants(tables, other.variants)]
     })
+}
+/// Only the ship list belongs to the result. A later reading may know more of the designs.
+fn lost_variants(tables: facts.kit.Tables, variants: [u64]) -> Option<i64> {
+    let sum: i64 = 0
+    for variant in variants {
+        let cost = variant_cost(tables, variant)?
+        sum = (try sum.checked_add(cost)).ok()?
+    }
+    .Some(sum)
 }
 priv fn SightWatch.see_results(mut watch: SightWatch, past: facts.sweep.Past, at: BattleHour, mut courses: CourseBook, mut found: NavalBattles) {
     let results: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULTS)

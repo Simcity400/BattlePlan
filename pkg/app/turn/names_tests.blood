@@ -167,7 +167,8 @@ test "what a campaign was opened with is not made before the game's files are re
                     let _ = opened_with(mut own, works, orders, making, move recording, false, .None)
                     is_held = own.holds_back()
                     let _ = own.act(.Go(.Analytics))
-                    own.follow_campaigns()
+                    // What is wanted of a page its widgets in sight say, once they stand in their places.
+                    let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
                     stays_held = own.holds_back()
                     wants_some = !own.own.held[0].campaign.wanted().is_empty()
                 }

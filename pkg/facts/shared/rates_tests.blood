@@ -110,6 +110,41 @@ test "a factory without a price has no payment total even after it stops or the 
     assert shown_figures(loaded[0].totals)[1] == known(147)
 }
 
+priv fn Readings.partly_priced(book: Readings, early: bool, amount: i64) -> RateRows {
+    book.inputs.priced(1, { step => if (step.hour == 100) == early { .Known(amount) } else { .Unread("Missing power") } })
+}
+
+test "priced work stays in a trade or licence total on either side of an unpriced spell" {
+    let before = RateEntry.nothing()
+    let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 109 }, counted_from: 110, whole: true, joined: true, seam: .None }
+    let first = inputs()
+    first.put(COAL, 0, .Known(1))
+    first.close(100)
+    let next = inputs()
+    next.put(COAL, 0, .Known(1))
+    next.close(110)
+    next.close(120)
+    let whole = inputs()
+    whole.put(COAL, 0, .Known(1))
+    whole.close(100)
+    whole.put(COAL, 0, .Known(1))
+    whole.close(110)
+    whole.close(120)
+    for early in [true, false] {
+        for amount in [5i64, 0i64] {
+            let entry = RateEntry.handed_on(before, first.partly_priced(early, amount), over)
+            let after = next.partly_priced(early, amount)
+            let all = whole.partly_priced(early, amount)
+            for hour in [115i32, 120i32, 125i32] {
+                let hours = if early || hour >= 120 { 10i64 } else { 5i64 }
+                let expected = [known(hours * amount)]
+                assert shown_figures(rates_at(all, before, 1, hour)[0].totals) == expected
+                assert shown_figures(rates_at(after, entry, 1, hour)[0].totals) == expected
+            }
+        }
+    }
+}
+
 test "a stop between two unread rates supplies no measured zero, even without a resume marker" {
     for legacy in [true, false] {
         let book = inputs()

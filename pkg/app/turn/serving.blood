@@ -220,7 +220,7 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
     if ask.is_card_wanted { provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } { card = a.card_seen() } } } }
     if ask.is_card_wanted && card.is_empty() { card = a.map_card_seen() }
     let windows = a.own.windows.waiting_for(false)
-    if a.awaits_map_click() { windows.push("the map is reading the window that was clicked") }
+    if a.awaits_map_click(true) { windows.push("the map window is opening") }
     let file = a.file_use()
     let (running, _) = Errands.running()
     let countries: Option<view dash.countries.Countries> = .None
@@ -248,6 +248,10 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
     if ask.is_app_wanted { seen.usable = .Some(a.usable()) }
     // Without a campaign nothing is waited for, but one that is on its way is.
     if a.is_opening() && a.state.campaigns().shown().is_none() { seen.awaited.push(app.agent.Awaited { title: "Recording", reason: .Some("the recording is being opened") }) }
+    // The first picture can still have empty labels while the new history names its rows.
+    if has_page && (a.page.is_naming() || a.own.held.any({ held => held.waits_for_comparison(a.page.widgets()) })) {
+        seen.awaited.push(app.agent.Awaited { title: "Dashboard", reason: .Some("the visible widgets are still waiting for names") })
+    }
     if a.asked.needs_art_frame || a.own.art.is_waiting() || a.ui.bars.waits_for_art() { seen.awaited.push(app.agent.Awaited { title: "Pictures" }) }
     if a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && !a.own.maps.live[0].stands().is_whole {
         seen.awaited.push(app.agent.Awaited { title: "Map", reason: .Some("some of the map\u{2019}s layers are still being drawn") })

@@ -40,6 +40,20 @@ test "only the same army, cause, month and design replace their earlier combat l
     assert entries.len() == 1 && entries[0].own.units == 1_300_000
 }
 
+test "an empty loss list after a gap tells neither units nor cost" {
+    let whys = Whys.none()
+    let gap = whys.of("a missing hour")
+    let tree = PartTree.new()
+    let zero = Amount.known(game.number.Wide.ZERO)
+    let (units, cost, why) = tree.loss_totals(gap, mut whys)
+    assert units == Amount.missing(gap) && cost == units && why == gap
+    let (none, free, _) = tree.loss_totals(0, mut whys)
+    assert none == zero && free == zero
+    tree.add_priced([fixed_part(SUNK_SHIPS_PART), NO_PART, NO_PART], Amount.known(wide(1)), zero, zero)
+    let (lost, spent, _) = tree.loss_totals(gap, mut whys)
+    assert lost == Amount.known(wide(1)) && spent == zero
+}
+
 test "equipment lost counts the month's convoy snapshot once and in the same units as the writer" {
     let hour = facts.naval.FEBRUARY + 24
     let opening = facts.naval.convoy_run(hour, 8, 3)

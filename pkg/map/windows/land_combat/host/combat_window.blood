@@ -952,6 +952,10 @@ pub fn CombatWindow.next_tip_change(own: CombatWindow, defines: map.gui.sprites.
 /// Whether the hour on the screen is still being read, and whether pictures of the interface are.
 /// Whether somebody has opened it and nothing was read for it yet, also in the turn in which he did.
 pub fn CombatWindow.is_awaited(own: CombatWindow) -> bool { own.selection is .Some(_) && (own.answer.is_empty() || own.is_loading || own.is_loading_art) }
+/// The rows have arrived, but the window has yet to appear or is sliding into place.
+pub fn CombatWindow.is_arriving(own: CombatWindow) -> bool {
+    own.is_showing() && !own.filled.is_empty() && (!own.is_drawn || own.root.any({ window => window.root.instance.transitioning() }))
+}
 pub fn CombatWindow.is_loading(own: CombatWindow) -> bool { own.selection is .Some(_) && own.is_loading }
 pub fn CombatWindow.is_loading_art(own: CombatWindow) -> bool { own.selection is .Some(_) && own.is_loading_art }
 /// Whether it waits for pictures that its hour names, which come with that hour (`MapDone.bring_pictures`), and not for its own.

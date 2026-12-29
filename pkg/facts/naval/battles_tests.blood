@@ -87,7 +87,7 @@ priv fn retained_result(reads: [facts.kit.Field], more: bool) -> Vec<facts.kit.T
     let first: record.tables.domains.land.NavalResultSideDetails = record.rows.Value.zero()
     let second = first.clone()
     first.ships.push(record.tables.domains.land.NavalResultShip { member: 1, ..empty.clone() })
-    second.ships.push(record.tables.domains.land.NavalResultShip { member: 2, build_cost_ic: 700_000, sunk_by: [1], ..empty.clone() })
+    second.ships.push(record.tables.domains.land.NavalResultShip { member: 2, variant: 3, build_cost_ic: 400_000, sunk_by: [1], ..empty.clone() })
     second.ships.push(record.tables.domains.land.NavalResultShip { member: 3, is_convoy: 1, sunk_by: [2], ..empty.clone() })
     if more { second.ships.push(record.tables.domains.land.NavalResultShip { member: 4, ..empty }) }
     let sides = facts.kit.NAVAL_COMBAT_RESULT_DETAILS.field("sides")
@@ -107,6 +107,22 @@ test "an opening naval result counts copied ships and convoys without a live obs
     assert log.changes.len() == 1 && log.changes[0].ships[1] == .Some(2)
     assert found.details.courses.len() == 2 && found.details.courses[1].ships == log.changes[0].ships
     assert found.details.courses[1].ic == log.rows[0].ic && found.details.courses[1].convoys_sunk == log.rows[0].convoys_sunk
+}
+
+test "a copied battle gets and loses its design price when only the designs change" {
+    let sweep = BattleSweep.new(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let missing = retained_result(reads, false)
+    for table in mut missing {
+        if table.table == facts.kit.VARIANT_STATS.id { table = there_if(table, false) }
+    }
+    go_through(mut sweep, [(20, missing.clone()), (21, retained_result(reads, false)), (22, missing)], 22)
+    let found = sweep.found()
+    let log = battles_log(found, BattleSpan { run: 0, first: 20, last: 22 }, OpenBattles.nothing())
+    assert log.rows.len() == 1 && log.rows[0].ic == [.Some(0), .None]
+    assert log.changes.len() == 2 && log.changes[0].ic == [.Some(0), .Some(700_000)] && log.changes[1].ic == log.rows[0].ic
+    assert found.details.courses.len() == 3 && found.details.courses[0].ic == log.rows[0].ic
+    for i in 0..2 { assert found.details.courses[i + 1].ic == log.changes[i].ic }
 }
 
 test "a battle is one row from its beginning to its result" {

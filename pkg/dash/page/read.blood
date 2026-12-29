@@ -239,20 +239,18 @@ pub fn Page.unannounced(page: Page, role: settings.campaigns.Role, own: campaign
     let .Some(place) = page.leaves[at].fields.find_index({ field => field.role == role }) else { return [] }
     page.leaves[at].fields[place].board.unannounced(own)
 }
-/// What is known of what the widgets in sight ask a campaign, for `Campaign.want_seen`. `Laid`: the page was turned to and they stand in their places, so what they ask is what they may ask (`datasets_of`). `Asked`: they have
-/// asked. `Away`: it is being found out beside the frames, and what was known before counts until then. The number is another one whenever it may be something else.
-@derive(Copy, Eq)
-pub enum Sight { Laid(u64), Asked(u64), Away }
-/// In a frame: a step for each widget and no memory.
-pub fn Page.sight(page: Page, role: settings.campaigns.Role) -> Sight {
-    if page.is_blank() { return .Away }
-    let leaf: view Leaf = page.leaves[page.at]
-    if leaf.fields.find_index({ field => field.role == role }) is .Some(at) && !leaf.fields[at].is_turned_to {
-        return if leaf.fields[at].away is .Some(_) { .Away } else { .Asked((page.visits << 32) ^ leaf.fields[at].board.plans()) }
-    }
+/// A number that is another one whenever other widgets of the page are in sight, or another page is: `in_sight` says what they are then. In a frame: a step for each widget and no memory.
+pub fn Page.sight(page: Page) -> u64 {
+    if page.is_blank() { return 0 }
     let seen: u64 = page.visits
-    for tile in leaf.tiles { seen = ((seen ^ (if tile.is_hidden { 1u64 } else { 2 })) & 0xff_ffff_ffff) * 1_099_511 }
-    .Laid(seen)
+    for tile in page.leaves[page.at].tiles { seen = ((seen ^ (if tile.is_hidden { 1u64 } else { 2 })) & 0xff_ffff_ffff) * 1_099_511 }
+    seen
+}
+/// The same of what they have asked this campaign (`datasets_asked`).
+pub fn Page.plans(page: Page, role: settings.campaigns.Role) -> u64 {
+    if page.is_blank() { return 0 }
+    let .Some(at) = page.leaves[page.at].fields.find_index({ field => field.role == role }) else { return 0 }
+    page.leaves[page.at].fields[at].board.plans()
 }
 /// The widgets in sight as they are drawn, for `datasets_of`.
 pub fn Page.in_sight(page: Page) -> Vec<settings.pages.Placement> { if page.is_blank() { [] } else { [tile.drawn.clone() for tile in page.leaves[page.at].tiles if !tile.is_hidden && !tile.is_preview] } }

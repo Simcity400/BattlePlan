@@ -115,8 +115,14 @@ struct Army { slot: u32, handle: u64 }
 @inline
 fn army_key(country: u32, group: u32) -> u64 { (country.to_u64() << 32) | group.to_u64() }
 
-/// The armies in the log whose country holds one of the slots, by country and the lower number of the army.
-fn active_armies(tables: facts.kit.Tables, held: [u32], scope: Scope, manpower: bool = false) -> Map<u64, Army> {
+/// A disbanded army can still own a combat log. Only a known army group is excluded.
+priv fn is_army_group(orders: facts.kit.TableAt, handle: u64) -> bool {
+    let .Some(order) = orders.find(0, handle) else { return false }
+    (orders.number(IS_GROUP, order) ?? 0) != 0
+}
+
+/// Each log is keyed by country and the army number shared with its loss rows.
+fn active_armies(tables: facts.kit.Tables, held: [u32], scope: Scope) -> Map<u64, Army> {
     let groups: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_GROUPS)
     let orders: view facts.kit.TableAt = tables.at(facts.kit.ORDERS_GROUPS)
     let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
@@ -127,7 +133,7 @@ fn active_armies(tables: facts.kit.Tables, held: [u32], scope: Scope, manpower: 
             if !has(held, of) || !has(only, of) { continue }
             for row in groups.rows_between(record.file.Key { high: country.to_u64(), low: 0 }, record.file.Key { high: country.to_u64(), low: std.u64.MAX }) {
                 let key = groups.key(row)
-                if orders.find(0, key.low) is .Some(order) && (orders.number(IS_GROUP, order) ?? 0) != 0 { continue }
+                if is_army_group(orders, key.low) { continue }
                 active.insert(army_key(country, (key.low >> 32).to_u32()), Army { slot: of, handle: key.low })
             }
         }
@@ -143,11 +149,7 @@ fn active_armies(tables: facts.kit.Tables, held: [u32], scope: Scope, manpower: 
             if slot is .Some(of) && !has(held, of) { slot = .None }
         }
         let .Some(of) = slot else { continue }
-        // Manpower belongs to surviving armies. Equipment can still name a former army.
-        if orders.find(0, key.low) is .Some(order) {
-            let group = orders.number(IS_GROUP, order)
-            if (group ?? 0) != 0 || (manpower && group.is_none()) { continue }
-        } else if manpower { continue }
+        if is_army_group(orders, key.low) { continue }
         active.insert(army_key(key.high.to_u32(), (key.low >> 32).to_u32()), Army { slot: of, handle: key.low })
     }
     active

@@ -792,7 +792,7 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
         .Step(own) => { let _ = steps.send(HoursStep.Hold(own)) }
     }
 }
-fn App.awaits_map_click(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && a.own.maps.live[0].awaits_click() }
+fn App.awaits_map_click(a: App, picture: bool = false) -> bool { !a.own.maps.live.is_empty() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && a.own.maps.live[0].awaits_click(picture) }
 /// Whether somebody waits for something that he has clicked: on the map, or for the window of a battle.
 fn App.awaits_click(a: App) -> bool { a.awaits_map_click() || !a.is_hour_moving() && !a.own.windows.is_playing() && !a.own.windows.waiting_for(false).is_empty() }
 /// What somebody clicks ends the work for other hours. Nothing of it is lost: a step gives what it has.
