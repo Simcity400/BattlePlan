@@ -112,6 +112,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Take the draft compiler checked in this run
+        if: github.ref == 'refs/heads/release/blood-nightly' && github.repository == 'Simcity400/BattlePlan'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/compilers/battleplan-compiler-b07684778963-linux-x64-no-gcc.tar.xz
+          key: candidate-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+
       - name: Make the runner ready for Blood
         uses: ./.github/actions/blood
         with:
