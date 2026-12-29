@@ -200,38 +200,64 @@ priv fn check_stacks(base: str, from: u64, to: u64) -> u64 needs { content.Readi
     changed
 }
 
-test "patched stacks 0..50 agree with reading each stack from scratch" {
+priv fn run_range(from: u64, to: u64) -> u64 needs { content.Reading, std.sys.Env, lua.Native, std.r#test.Asserts } fails { std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("script-stack-$from")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    check_stacks(folder.path().replace("\\", "/"), from, to)
+}
+
+test "patched stacks 0..25 agree with reading each stack from scratch" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
-        let folder = std.r#test.TempDir.with_prefix("script-stack-0")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let changed = check_stacks(folder.path().replace("\\", "/"), 0, 50)
-        assert changed > 0 && changed < 50 * 4
+        let changed = run_range(0, 25)?
+        assert changed > 0 && changed < 25 * 4
     }
 }
 
-test "patched stacks 50..100 agree with reading each stack from scratch" {
+test "patched stacks 25..50 agree with reading each stack from scratch" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
-        let folder = std.r#test.TempDir.with_prefix("script-stack-50")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let changed = check_stacks(folder.path().replace("\\", "/"), 50, 100)
-        assert changed > 0 && changed < 50 * 4
+        let changed = run_range(25, 50)?
+        assert changed > 0 && changed < 25 * 4
     }
 }
 
-test "patched stacks 100..150 agree with reading each stack from scratch" {
+test "patched stacks 50..75 agree with reading each stack from scratch" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
-        let folder = std.r#test.TempDir.with_prefix("script-stack-100")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let changed = check_stacks(folder.path().replace("\\", "/"), 100, 150)
-        assert changed > 0 && changed < 50 * 4
+        let changed = run_range(50, 75)?
+        assert changed > 0 && changed < 25 * 4
     }
 }
 
-test "patched stacks 150..200 agree with reading each stack from scratch" {
+test "patched stacks 75..100 agree with reading each stack from scratch" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
-        let folder = std.r#test.TempDir.with_prefix("script-stack-150")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let changed = check_stacks(folder.path().replace("\\", "/"), 150, 200)
-        assert changed > 0 && changed < 50 * 4
+        let changed = run_range(75, 100)?
+        assert changed > 0 && changed < 25 * 4
+    }
+}
+
+test "patched stacks 100..125 agree with reading each stack from scratch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let changed = run_range(100, 125)?
+        assert changed > 0 && changed < 25 * 4
+    }
+}
+
+test "patched stacks 125..150 agree with reading each stack from scratch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let changed = run_range(125, 150)?
+        assert changed > 0 && changed < 25 * 4
+    }
+}
+
+test "patched stacks 150..175 agree with reading each stack from scratch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let changed = run_range(150, 175)?
+        assert changed > 0 && changed < 25 * 4
+    }
+}
+
+test "patched stacks 175..200 agree with reading each stack from scratch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let changed = run_range(175, 200)?
+        assert changed > 0 && changed < 25 * 4
     }
 }

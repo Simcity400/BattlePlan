@@ -191,11 +191,13 @@ priv fn says(session: str, rests: bool, beat: u64) needs { std.sys.Fs } {
     said.push_u32_le(if rests { 1 } else { 0 })
     said.push_u64_le(beat)
     let path = path_in(session, record.session.GAME_WORD)
-    let part = "$path.tmp"
-    if (try std.sys.Fs.write(part, said.into_vec())).is_ok() { let _ = try std.sys.Fs.rename(part, path) }
+    if move (try std.sys.Fs.open(path, .ReadWriteCreate)) is .Ok(file) {
+        let _ = try std.sys.Fs.write_at(file, 0, said.view_of())
+        std.sys.Fs.close_quiet(move file)
+    }
 }
 /// Beside a helper whose game runs at full speed, until it waits. How long the recording was once it was there, half a second later, and as soon as it grew again, plus how many hours stood in it while the game ran.
-priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str, end: FinishOrder) -> (Vec<u64>, Option<u64>, Vec<str>) needs { publish.Outside, std.tasks.Tasks } {
+priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str, end: FinishOrder) -> (Vec<u64>, Option<u64>, Vec<str>) needs { publish.Outside, std.tasks.Tasks, sys.process.Native } {
     let (lengths, told): (Vec<u64>, Vec<str>) = ([], [])
     let while_running: Option<u64> = .None
     let (beat, waited): (u64, u32) = (1, 0)
@@ -215,7 +217,17 @@ priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str
         let said = game.text.trim(line).to_owned()
         let .Some(news) = news_in(said) else { continue }
         told.push(said)
-        if news is .Finished(_) | .Failed(_) { break }
+        if news is .Failed(_) { break }
+        if news is .Finished(step) {
+            if step.later.is_empty() { break }
+            let _ = try std.sys.Fs.write(path_in(session, COMPLETED_FILE), std.bytes.of_str(sys.json.text(step.completed)))
+            inbox.takes(.AddLater)
+            continue
+        }
+        if news is .Undecided(_) {
+            inbox.takes(.Decided)
+            continue
+        }
         if news is .Rested(_) { inbox.takes(.Finish(end.clone())) }
         let .Recordings(paths) = news else { continue }
         if !lengths.is_empty() { continue }
@@ -234,7 +246,14 @@ priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str
         says(session, true, beat)
         for step in 0..600u32 {
             let _ = try std.tasks.sleep(std.time.millis(100))
-            if step % 10 == 9 { beat += 1; says(session, true, beat) }
+            if step % 5 == 4 { beat += 1; says(session, true, beat) }
+            while lines.try_recv() is .Ok(more) {
+                let text = game.text.trim(more).to_owned()
+                if news_in(text) is .Some(next) {
+                    told.push(text)
+                    if next is .Recordings(updated) && !updated.is_empty() { path = updated[0].text.clone() }
+                }
+            }
             let now = (std.sys.Fs.stat(path) ?? continue).len
             if now > lengths[1] { lengths.push(now); break }
         }
@@ -647,9 +666,10 @@ test "a campaign whose load can't be decided at the end is owed, and the next st
     }
 }
 
-priv fn Inbox.takes(inbox: Inbox, order: Order) {
-    let _ = inbox.lines.send(game.text.trim(order_line(order)).to_owned())
-    inbox.came.release(1)
+priv fn Inbox.takes(inbox: Inbox, order: Order) needs { std.sys.Clock, sys.process.Native } {
+    let came = std.bytes.Bytes.new()
+    came.push_str(order_line(order))
+    inbox.hear(mut came)
 }
 priv layer Overheard(lines: std.sync.Channel<str>): std.sys.Stdio needs { std.sys.Stdio } {
     fn write_out(bytes: [u8]) fails { std.sys.IoError } { let _ = lines.send(std.text.from_utf8_lossy(bytes)) }
@@ -657,7 +677,7 @@ priv layer Overheard(lines: std.sync.Channel<str>): std.sys.Stdio needs { std.sy
 }
 /// The recorder beside the helper, on a disk that is full at its first answer and has room again at the next. `decided`: what it writes down then, answer by answer. It writes the session's record, and has
 /// the hours added that still waited. What it heard.
-priv fn full_for_a_moment(inbox: Inbox, lines: std.sync.Channel<str>, session: str, decided: Vec<Vec<u8>>) -> Vec<str> needs { std.sys.Fs } {
+priv fn full_for_a_moment(inbox: Inbox, lines: std.sync.Channel<str>, session: str, decided: Vec<Vec<u8>>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, sys.process.Native } {
     let told: Vec<str> = []
     let asked: u64 = 0
     while lines.recv_timeout(60 * SECOND) is .Ok(line) {

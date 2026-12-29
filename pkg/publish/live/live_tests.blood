@@ -343,45 +343,82 @@ priv fn end_cut_off(path: str, folder: str, lent: Lent) needs { publish.Outside 
     writer.finish_stopped(mut journal, Orders.everything(), mut heard, lent, "it went away")?
 }
 
-priv const CUT_CASES: [(u32, u64, Option<u64>, u64, i32, Option<u32>); 7] = [
-    (1, 721, .Some(8), 1, 719, .Some(1)), (1, 721, .Some(0), 1, 719, .Some(1)), (1, 721, .None, 1, 719, .None), (1, 722, .Some(0), 1, 719, .Some(2)), (1, 722, .None, 1, 719, .Some(2))
-    // The second run had begun, and none of its hours is there.
-    (3, 1, .None, 1, 729, .None), (3, 3, .None, 2, 101, .None),
-]
+/// For each journal ending, recover directly and after a restart. In both cases check the last
+/// recorded hour and whether the recorder named a damaged segment.
+priv fn check_cut(cut: u32, records: u64, left: Option<u64>, branch: u64, hour: i32, damaged: Option<u32>)
+    needs { publish.Outside, std.sys.Env }
+    fails { record.Invalid, record.frame.Refused, std.sys.IoError, publish.Failed, Failed, record.file.Refused } {
+    let segment = publish.made.a_segment(1, [
+        publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 730, load: 0, players: 1 }
+        publish.made.Stretch { branch: 2, first: publish.made.FIRST + 100, count: 5, load: 77, players: 1 }
+    ])?
+    let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+    defer pace.close()
+    let lent = Lent { pace, beside: .None, installed }
+    let base = std.r#test.TempDir.with_prefix("cut-base")?
+    defer std.r#test.TempDir.close_quiet(move base)
+    let whole = std.path.join(base.path(), "journal")
+    publish.made.write_journal(whole, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+    // What the journal could still tell again, segment by segment.
+    let kept = record.journal.Journal.open(whole, 0, true)
+    let hours = try kept.first_hours()
+    kept.close()
+    assert hours is .Ok(told) && told == [(1u64, publish.made.FIRST), (1, publish.made.FIRST + 720), (2, publish.made.FIRST + 100)]
+    for restart in [false, true] {
+        let folder = std.r#test.TempDir.with_prefix("cut")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
+        copy_journal(whole, journal)?
+        cut_journal(journal, cut, records, left)?
+        if restart { read_along(path, journal, lent)? }
+        end_cut_off(path, journal, lent)?
+        let told = told_of_end(path)?
+        assert told.stops.len() == 1 && told.stops[0].branch == branch && told.stops[0].last_hour == .Some(publish.made.FIRST + hour) && told.stops[0].reason == "it went away"
+        let segments: Vec<u32> = [note.segment for note in told.notes]
+        let wanted: Vec<u32> = if damaged is .Some(at) { [at] } else { [] }
+        assert segments == wanted
+    }
+}
 
-test "a journal that a power cut ends says from which hour on something may be missing" {
+test "a power cut leaves just the next segment header" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        let segment = publish.made.a_segment(1, [
-            publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 730, load: 0, players: 1 }
-            publish.made.Stretch { branch: 2, first: publish.made.FIRST + 100, count: 5, load: 77, players: 1 }
-        ])?
-        let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
-        defer pace.close()
-        let lent = Lent { pace, beside: .None, installed }
-        let base = std.r#test.TempDir.with_prefix("cut-base")?
-        defer std.r#test.TempDir.close_quiet(move base)
-        let whole = std.path.join(base.path(), "journal")
-        publish.made.write_journal(whole, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
-        // What the journal could still tell again, segment by segment.
-        let kept = record.journal.Journal.open(whole, 0, true)
-        let hours = try kept.first_hours()
-        kept.close()
-        assert hours is .Ok(told) && told == [(1u64, publish.made.FIRST), (1, publish.made.FIRST + 720), (2, publish.made.FIRST + 100)]
-        // The segment, how many records of it are left, what is left of the next one, and what is told: the branch and hour of the stop,
-        // and the segment of the damage. The records are a run's beginning, its hours, and that another segment follows.
-        for (cut, records, left, branch, hour, damaged) in CUT_CASES {
-            let folder = std.r#test.TempDir.with_prefix("cut")?
-            defer std.r#test.TempDir.close_quiet(move folder)
-            let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
-            copy_journal(whole, journal)?
-            cut_journal(journal, cut, records, left)?
-            end_cut_off(path, journal, lent)?
-            let told = told_of_end(path)?
-            assert told.stops.len() == 1 && told.stops[0].branch == branch && told.stops[0].last_hour == .Some(publish.made.FIRST + hour) && told.stops[0].reason == "it went away"
-            let segments: Vec<u32> = [note.segment for note in told.notes]
-            let wanted: Vec<u32> = if damaged is .Some(at) { [at] } else { [] }
-            assert segments == wanted
-        }
+        check_cut(1, 721, .Some(8), 1, 719, .Some(1))?
+    }
+}
+
+test "a power cut leaves an empty segment without a link to it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(1, 721, .Some(0), 1, 719, .Some(1))?
+    }
+}
+
+test "a power cut leaves the last hour without a link or another segment" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(1, 721, .None, 1, 719, .None)?
+    }
+}
+
+test "a power cut leaves a link to an empty segment" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(1, 722, .Some(0), 1, 719, .Some(2))?
+    }
+}
+
+test "a power cut leaves a link to a missing segment" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(1, 722, .None, 1, 719, .Some(2))?
+    }
+}
+
+test "a power cut leaves only the beginning of the second run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(3, 1, .None, 1, 729, .None)?
+    }
+}
+
+test "a power cut leaves two hours of the second run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_cut(3, 3, .None, 2, 101, .None)?
     }
 }
 
@@ -409,7 +446,7 @@ test "a cut before a new session's first hour never puts its stop in the previou
     }
 }
 
-test "after a restart a power cut still tells of the run before" {
+test "a power cut after reading the second run still tells of the run before" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let segment = publish.made.a_segment(1, [
             publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 730, load: 0, players: 1 }
@@ -420,24 +457,8 @@ test "after a restart a power cut still tells of the run before" {
         let lent = Lent { pace, beside: .None, installed }
         let base = std.r#test.TempDir.with_prefix("cut-base")?
         defer std.r#test.TempDir.close_quiet(move base)
-        let whole_ended = std.path.join(base.path(), "ended")
         let whole_open = std.path.join(base.path(), "open")
-        publish.made.write_journal(whole_ended, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment.clone()], true)?
         publish.made.write_journal(whole_open, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], false)?
-        for (cut, records, left, branch, hour, damaged) in CUT_CASES {
-            let folder = std.r#test.TempDir.with_prefix("cut-re")?
-            defer std.r#test.TempDir.close_quiet(move folder)
-            let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
-            copy_journal(whole_ended, journal)?
-            cut_journal(journal, cut, records, left)?
-            read_along(path, journal, lent)?
-            end_cut_off(path, journal, lent)?
-            let told = told_of_end(path)?
-            assert told.stops.len() == 1 && told.stops[0].branch == branch && told.stops[0].last_hour == .Some(publish.made.FIRST + hour) && told.stops[0].reason == "it went away"
-            let segments: Vec<u32> = [note.segment for note in told.notes]
-            let wanted: Vec<u32> = if damaged is .Some(at) { [at] } else { [] }
-            assert segments == wanted
-        }
         // A recorder had read all before the cut (run 0 ended, nothing of branch 2 committed yet), and the cut leaves only the new
         // run's beginning, an empty segment 3, or no segment 3.
         for kind in 0..3u8 {

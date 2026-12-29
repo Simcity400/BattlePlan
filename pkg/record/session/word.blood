@@ -26,39 +26,53 @@ fn GameWord.close(move word: GameWord) {
     let _ = Mutex.into_inner(move told)
 }
 fn GameWord.listen(word: GameWord, session: str) { word.told.with { mut told => told = Told { file: .Some(sys.files.join(session, GAME_WORD)) } } }
+@derive(Copy)
+priv enum ReadWord { Word(bool, u64), Missing, Busy }
+
 /// Whether the game waits by itself. Nothing where no collector says so.
 fn GameWord.rests(word: GameWord) -> Option<bool> needs { std.sys.Fs, std.sys.Clock } {
     let now = std.sys.Clock.now()
     let file: Option<str> = word.told.with { mut told => if told.looked != 0 && now.saturating_sub(told.looked) < HOLDS_FOR { Option<str>.None } else { told.file.clone() } }
-    let said: Option<(bool, u64)> = if file is .Some(path) { said_in(path) } else { Option<(bool, u64)>.None }
+    let said: ReadWord = if file is .Some(path) { said_in(path) } else { .Busy }
     word.told.with { mut told =>
         if file.is_none() { return told.rests }
         told.looked = now
-        let .Some((rests, beat)) = said else {
-            told.rests = .None
-            return .None
+        match said {
+            .Missing => {
+                told.rests = .None
+                return .None
+            }
+            .Busy => {
+                if told.beat_at != 0 && now.saturating_sub(told.beat_at) >= GOES_ON_WITHIN { told.rests = .None }
+                return told.rests
+            }
+            .Word(rests, beat) => {
+                if beat != told.beat || told.beat_at == 0 {
+                    told.beat = beat
+                    told.beat_at = now
+                }
+                told.rests = if now.saturating_sub(told.beat_at) >= GOES_ON_WITHIN { Option<bool>.None } else { .Some(rests) }
+                if rests { told.rested = now }
+                told.rests
+            }
         }
-        if beat != told.beat || told.beat_at == 0 {
-            told.beat = beat
-            told.beat_at = now
-        }
-        told.rests = if now.saturating_sub(told.beat_at) >= GOES_ON_WITHIN { Option<bool>.None } else { .Some(rests) }
-        if rests { told.rested = now }
-        told.rests
     }
 }
 fn GameWord.asks_again_in(word: GameWord) -> u64 needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     word.told.with { mut told => if told.rested != 0 && now.saturating_sub(told.rested) < LATELY { SOON } else { SELDOM } }
 }
-priv fn said_in(path: str) -> Option<(bool, u64)> needs { std.sys.Fs } {
+priv fn said_in(path: str) -> ReadWord needs { std.sys.Fs } {
     let opened = try std.sys.Fs.open(path, .Read)
-    let .Ok(file) = move opened else { return .None }
+    let file = match move opened {
+        .Ok(own) => own
+        .Err(error) => return if error.kind == .NotFound { .Missing } else { .Busy }
+    }
     let bytes = std.bytes.Bytes.with_capacity(WORD_BYTES)
     let read = try std.sys.Fs.read_at(file, 0, WORD_BYTES, mut bytes)
     std.sys.Fs.close_quiet(move file)
-    if read.is_err() || bytes.len() < WORD_BYTES { return .None }
+    if read.is_err() || bytes.len() < WORD_BYTES { return .Busy }
     let said = bytes.view_of()
-    for at in 0..MARK.len() { if said[at] != MARK[at] { return .None } }
-    .Some((std.bytes.load_u32_le(said, 4) != 0, std.bytes.load_u64_le(said, 8)))
+    for at in 0..MARK.len() { if said[at] != MARK[at] { return .Busy } }
+    .Word(std.bytes.load_u32_le(said, 4) != 0, std.bytes.load_u64_le(said, 8))
 }

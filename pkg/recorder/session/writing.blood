@@ -202,7 +202,7 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
         let wrote_before = lent.pace.wrote_hours()
         let (before, since) = (sys.process.thread_ns(), std.sys.Clock.now())
         let grew = false
-        match (try live.advance(writing.places, { _ => saves }, naming, lent, { => inbox.has_news() || (!is_promoted && std.sys.Clock.now() >= yield_at) || lent.pace.holds_back() || (only_first && lent.pace.wrote_hours() != wrote_before) })) {
+        match (try live.advance(writing.places, { _ => saves }, naming, lent, { => inbox.has_news() || (!is_promoted && !only_first && std.sys.Clock.now() >= yield_at) || lent.pace.holds_back() || (only_first && lent.pace.wrote_hours() != wrote_before) })) {
             .Ok(more) => grew = more
             .Err(refused) => {
                 if !writing.told_pause { std.sys.Stdio.eprintln("Writing the recordings paused: ${refused.why}") }
@@ -216,8 +216,8 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
         }
         // The next hours may wait for long, and a recording without a commit can't be opened.
         if grew && !has_written && lent.pace.game_rests().is_some() { live.work_ahead(writing.places, saves, lent, { => true }) }
-        writing.tell_recordings(live)
         has_written = has_written || grew
+        if has_written { writing.tell_recordings(live) }
         if std.sys.Clock.now() < yield_at && !inbox.has_news() { writing.is_called_for = false }
         if writing.names_asked { writing.tell_names(mut live, texts, lent, exit) }
         worked += sys.process.thread_ns().saturating_sub(before)
