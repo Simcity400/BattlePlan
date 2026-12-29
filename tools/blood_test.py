@@ -900,7 +900,8 @@ fastest:
         quiet, ran = blood.quiet_file(), []
 
         def run(command, env, **options):
-            ran.append((Path(command[1]).name, tickets.held(), quiet.exists()))
+            script = 2 if command[1] == "-B" else 1
+            ran.append((command[1:script], Path(command[script]).name, tickets.held(), quiet.exists()))
             if len(ran) == 1:
                 quiet.write_text("the lead times the drag")
             return 0
@@ -908,7 +909,11 @@ fastest:
         with mock.patch.object(tickets, "run", run), mock.patch.object(tickets.time, "sleep", side_effect=lambda _: quiet.unlink()), \
                 mock.patch.object(blood, "uncommitted", return_value=0), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(blood.main(["ci"]), 0)
-        self.assertEqual(ran, [(name, {"heavy"}, False) for name in ("ci.py", "test-python.py", "kit.py")])
+        self.assertEqual(ran, [
+            ([], "ci.py", {"heavy"}, False),
+            ([], "test-python.py", {"heavy"}, False),
+            (["-B"], "kit.py", {"heavy"}, False),
+        ])
         self.assertRegex(said.getvalue(), r"^Waiting for a heavy ticket: .*QUIET exists \(the lead times the drag\)\n$")
 
     def test_ci_stops_at_a_file_that_only_this_checkout_has(self):
