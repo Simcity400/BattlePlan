@@ -106,7 +106,8 @@ typedef struct HeapReport { uint64_t reused, kept_bytes; } HeapReport;
 void core_heap_report(HeapReport *out) { *out = (HeapReport){atomic_load(&reused), atomic_load(&kept_bytes)}; }
 
 typedef struct Before { uint64_t shelf; void *start; } Before;
-void *_aligned_malloc(size_t size, size_t alignment) {
+void *allocate_aligned(size_t size, size_t alignment) __asm__("_aligned_malloc");
+void *allocate_aligned(size_t size, size_t alignment) {
     if (alignment < sizeof(Before)) alignment = sizeof(Before);
     if (size > SIZE_MAX - alignment - sizeof(void *)) return NULL;
     size_t whole = size + alignment + sizeof(void *);
@@ -119,7 +120,8 @@ void *_aligned_malloc(size_t size, size_t alignment) {
     ((Before *)at)[-1] = (Before){shelf < SHELVES ? shelf + 1 : 0, start};
     return (void *)at;
 }
-void _aligned_free(void *block) {
+void release_aligned(void *block) __asm__("_aligned_free");
+void release_aligned(void *block) {
     if (!block) return;
     Before before = ((Before *)block)[-1];
     if (before.shelf) ours();
