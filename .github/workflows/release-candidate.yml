@@ -142,14 +142,17 @@ jobs:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
         run: python tools/leak-gate.py "$RUNNER_TEMP/out"
 
-      - name: Keep the ${{ matrix.system }} programs
-        uses: actions/upload-artifact@v7
+      - name: Stage bin-${{ matrix.system }} in the branch cache
+        run: |
+          mkdir -p .draft/bin-${{ matrix.system }}
+          cp "$RUNNER_TEMP"/out/* .draft/bin-${{ matrix.system }}/
+
+      - name: Keep bin-${{ matrix.system }} for this draft run
+        uses: actions/cache/save@v6
         with:
-          name: bin-${{ matrix.system }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/out/*
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 1
+          path: .draft/bin-${{ matrix.system }}
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-${{ matrix.system }}
+          enableCrossOsArchive: true
 
   windows:
     name: Windows x64 setup
@@ -163,6 +166,7 @@ jobs:
       run:
         shell: bash
     steps:
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -184,11 +188,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Take the built Windows programs
-        uses: actions/download-artifact@v8
+      - name: Take bin-windows for this draft run
+        uses: actions/cache/restore@v6
         with:
-          name: bin-windows-${{ github.run_id }}
-          path: ${{ runner.temp }}/prebuilt
+          path: .draft/bin-windows
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-windows
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+
+      - name: Prepare the Windows payload
+        run: mv .draft/bin-windows "$RUNNER_TEMP/prebuilt"
 
       - name: Check the Windows programs before packing
         run: |
@@ -251,16 +260,17 @@ jobs:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
         run: python tools/leak-gate.py "$RUNNER_TEMP/windows"
 
-      - name: Keep the package
-        uses: actions/upload-artifact@v7
+      - name: Stage windows in the branch cache
+        run: |
+          mkdir -p .draft/windows
+          cp "$RUNNER_TEMP"/windows/{package.json,windows-package-manifest.json,battleplan-*-x64-setup.exe} .draft/windows/
+
+      - name: Keep windows for this draft run
+        uses: actions/cache/save@v6
         with:
-          name: package-windows-x86_64-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/windows/package.json
-            ${{ runner.temp }}/windows/windows-package-manifest.json
-            ${{ runner.temp }}/windows/battleplan-*-x64-setup.exe
-          if-no-files-found: error
-          retention-days: 1
+          path: .draft/windows
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-windows
+          enableCrossOsArchive: true
 
   linux:
     name: Linux packages
@@ -272,6 +282,7 @@ jobs:
       FEED: ${{ needs.version.outputs.feed }}
       COMMIT: ${{ needs.version.outputs.commit }}
     steps:
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -295,17 +306,26 @@ jobs:
             "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
           wait "$pid_setup"
 
-      - name: Take the Linux programs
-        uses: actions/download-artifact@v8
+      - name: Take bin-linux for this draft run
+        uses: actions/cache/restore@v6
         with:
-          name: bin-linux-${{ github.run_id }}
-          path: ${{ runner.temp }}/bin
+          path: .draft/bin-linux
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-linux
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
 
-      - name: Take the matching Windows programs for Proton
-        uses: actions/download-artifact@v8
+      - name: Take bin-windows for this draft run
+        uses: actions/cache/restore@v6
         with:
-          name: bin-windows-${{ github.run_id }}
-          path: ${{ runner.temp }}/prebuilt
+          path: .draft/bin-windows
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-windows
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+
+      - name: Prepare the native and Proton payloads
+        run: |
+          mv .draft/bin-linux "$RUNNER_TEMP/bin"
+          mv .draft/bin-windows "$RUNNER_TEMP/prebuilt"
 
       - name: Pack the Debian package and the AppImage
         env:
@@ -344,27 +364,29 @@ jobs:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
         run: python tools/leak-gate.py "$RUNNER_TEMP/deb" "$RUNNER_TEMP/appimage"
 
-      - name: Keep the Debian package
-        uses: actions/upload-artifact@v7
-        with:
-          name: package-linux-deb-amd64-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/deb/package.json
-            ${{ runner.temp }}/deb/*.deb
-            ${{ runner.temp }}/deb/*.deb.inventory.json
-          if-no-files-found: error
-          retention-days: 1
+      - name: Stage deb in the branch cache
+        run: |
+          mkdir -p .draft/deb
+          cp "$RUNNER_TEMP"/deb/{package.json,*.deb,*.deb.inventory.json} .draft/deb/
 
-      - name: Keep the AppImage
-        uses: actions/upload-artifact@v7
+      - name: Keep deb for this draft run
+        uses: actions/cache/save@v6
         with:
-          name: package-linux-appimage-x86_64-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/appimage/package.json
-            ${{ runner.temp }}/appimage/*.AppImage
-            ${{ runner.temp }}/appimage/*.AppImage.inventory.json
-          if-no-files-found: error
-          retention-days: 1
+          path: .draft/deb
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-deb
+          enableCrossOsArchive: true
+
+      - name: Stage appimage in the branch cache
+        run: |
+          mkdir -p .draft/appimage
+          cp "$RUNNER_TEMP"/appimage/{package.json,*.AppImage,*.AppImage.inventory.json} .draft/appimage/
+
+      - name: Keep appimage for this draft run
+        uses: actions/cache/save@v6
+        with:
+          path: .draft/appimage
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-appimage
+          enableCrossOsArchive: true
 
   candidate:
     name: Candidate
@@ -377,6 +399,7 @@ jobs:
       COMMIT: ${{ needs.version.outputs.commit }}
       FEED: ${{ needs.version.outputs.feed }}
     steps:
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -389,17 +412,35 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Take the three packages
-        uses: actions/download-artifact@v8
+      - name: Take windows for this draft run
+        uses: actions/cache/restore@v6
         with:
-          pattern: package-*-${{ github.run_id }}
-          path: ${{ runner.temp }}/packages
+          path: .draft/windows
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-windows
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+
+      - name: Take deb for this draft run
+        uses: actions/cache/restore@v6
+        with:
+          path: .draft/deb
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-deb
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+
+      - name: Take appimage for this draft run
+        uses: actions/cache/restore@v6
+        with:
+          path: .draft/appimage
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-appimage
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
 
       - name: Gather and check the candidate
         id: collect
         run: |
           python tools/package_release.py aggregate --channel "$CHANNEL" --version "$VERSION" --commit "$COMMIT" \
-            --feed "$FEED" --out dist "$RUNNER_TEMP"/packages/*/
+            --feed "$FEED" --out dist .draft/*/
           name="candidate-${CHANNEL}-${COMMIT}"
           if [[ "$CHANNEL" == stable ]]; then name="${name}-${VERSION}"; fi
           echo "artifact=$name" >> "$GITHUB_OUTPUT"
@@ -409,10 +450,43 @@ jobs:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
         run: python tools/leak-gate.py dist/*.json
 
-      - name: Keep the candidate
+      - name: Encrypt the candidate for the private installation test
+        run: |
+          cat > "$RUNNER_TEMP/recipient.crt" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEITCCAomgAwIBAgIUbSWEwvResRHZuEfL6iPgg1BHiHYwDQYJKoZIhvcNAQEL
+          BQAwIDEeMBwGA1UEAwwVQmF0dGxlUGxhbi1EcmFmdC1Pbmx5MB4XDTI2MTIyOTE0
+          MDQwM1oXDTI2MTIzMTE0MDQwM1owIDEeMBwGA1UEAwwVQmF0dGxlUGxhbi1EcmFm
+          dC1Pbmx5MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAxkHYDDkLLVL6
+          Xqp7FMfQS/exnNbBKS2gch5U3Vv57Zlp9Eu9cjbfnjfokIq+XfuZ4shXxPTezEO6
+          U1fxsu6KeTRt9t48QhKfOvqHBkSemkunt5ME0vzYzY9Dti+qhbOpgydkcOUAV57j
+          qZvbpYawFqkQi9CO5b4u6rOqyhVQLsBfHLkMsP7iaFduKPivQEwnskW+NVhtZjLE
+          niF+zYczwW0oPQfHTjAiOB9DUHueuYQlQizR/aQPja37lUZznMv9QZWww8VgZIBu
+          y9+vcVjfQEE8g1VCXIbc7pN35nTV1GT1WScNtkaeX4ziTlbONl0dEniOfyO7vsUL
+          RNoL4Cll/h46eK7o0klrn2xnmtX4TKy6QvTC3OUyhMD5nF7ZUsa+9VeQFFVr+eM5
+          TS80h19Ads0y3kXvF/nd9OyuLZTOqMICUmmdUQuFgYd9u8h3MSt0r2exhuGGAWnO
+          YHkf4I07CAssSfsPSjjRY8qvZsLr73fjDVSCq2Wj6/7M96lCWhFRAgMBAAGjUzBR
+          MB0GA1UdDgQWBBSzRKIgk187Zxm//OxVHEmiifxLkzAfBgNVHSMEGDAWgBSzRKIg
+          k187Zxm//OxVHEmiifxLkzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUA
+          A4IBgQB62f+fUenOLDRfXaWBgAnzhsT/IJ6Rq0Phkbphuu1xLX4Ccl0ywjBvtkd4
+          zwQ23A6HeVuwiDCdWxixlgRL4AidouY3ObrbFV4L+Y1eJ52+fVn+O/qipp4hxuoa
+          ph0HTet9EA+HKLEl39O7MsqkbpdZbyCHRjtf8TFE+NIc1H4PDpVfrWGy/Vjlpfyr
+          +uw8SunbEh/BRN+M/HqC9B0muqI+8JSogA2H9jROlLI53P+QmhGHx70e7/ufUNYm
+          YJh1bza4DfrKoNpvWPAGMHJRWSbbaIvXs5+Su2piRx3Vr8t+uJI4Gh6cPpo6Hbtz
+          /RCnHt5UzwEjjJClyhLdgMue3K28+X0a+06pIhwqZUSih3q69F91gqjL4MYYUnxt
+          kjf5vJ3JhcAPCTbReM4HZ2lI7bZoiqGt+GWVqEb5KjMIj70qLZXf5IXOSqXv0R9x
+          rjtz2yeRNOO5DudY1/JqkUNfzymBkiQlOD1aRHB/vB/3Y6+jZl9WB1lccoIgu+bm
+          k9rgEio=
+          -----END CERTIFICATE-----
+          CERT
+          tar -cf - -C dist . | openssl cms -encrypt -binary -aes-256-gcm -stream -outform DER -out rehearsal.cms "$RUNNER_TEMP/recipient.crt"
+          sha256sum rehearsal.cms
+
+      - name: Keep only the encrypted candidate
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.collect.outputs.artifact }}
-          path: dist/
+          name: encrypted-${{ steps.collect.outputs.artifact }}
+          path: rehearsal.cms
           if-no-files-found: error
-          retention-days: ${{ env.CHANNEL == 'nightly' && 30 || 7 }}
+          retention-days: 1
+          compression-level: 0
