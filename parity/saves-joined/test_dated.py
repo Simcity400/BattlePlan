@@ -367,7 +367,6 @@ class Check(unittest.TestCase):
         end = dated.schedule(self.input, month_end=True)
         self.assertEqual(game.date_of(end.target - 1), "1936.3.31.24")
         self.assertEqual(end.name, "autosave_date_1936_04_01_01.hoi4")
-        # AirLossEvents at H-1 needs every hour since H-48, excluding the partial load hour.
         first = 60815880
         self.input.write_bytes(b"HOI4binJ(\x01\x00\x0c\x00" + struct.pack("<i", first) + CAMPAIGN.encode())
         war = dated.schedule(self.input)

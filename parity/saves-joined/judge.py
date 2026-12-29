@@ -28,8 +28,6 @@ def lines(path):
     return out
 
 
-# The reference predates the timed-goal writer fix and the independent mission checks.
-# Always keep every other row, even another date or a reassignment penalty on the same wing.
 OLD_DATE = re.compile(r"WargoalJustifications \S+\[\d+\]\.(?:start|end): replay Some\(919791264\), save None")
 NEW_AIR = {
     "AirMissionInputs": re.compile(r"air mission \d+ (?:registration|wing|effective_planes_count): replay .*"),
@@ -38,7 +36,6 @@ NEW_AIR = {
 }
 
 
-# The recorder's own sums, counted again (pkg/oracle/recount). The reference has no such check.
 RECOUNT = ("Compared recount of ", "  recounts ")
 
 
@@ -76,7 +73,6 @@ def shared(report, rust):
         at += count
     if at != boundary:
         raise ValueError("unaccounted difference rows")
-    # The updated wording moves four limitation headings in lexical order. Retain their subjects.
     limits = report.index("Limitations:", boundary)
     out.extend(report[boundary:limits + 1])
     changed = {}

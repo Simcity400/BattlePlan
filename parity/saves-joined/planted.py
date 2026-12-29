@@ -21,7 +21,6 @@ import sys
 HERE = Path(__file__).resolve().parent
 PACKAGE = HERE.parents[1] / "pkg"
 HELD = HERE / "held.tsv"
-# Folders of pkg/oracle whose check has another name in planted.blood, or two.
 BESIDE = {"production": ["production", "production_output"], "construction": ["construction", "construction_output"], "fuel_demand": ["economy"],
           "country_rosters": ["pass_inputs"], "naval_missions": ["pass_inputs"]}
 FAULTS = ("by one", "next row", "other country")
@@ -31,15 +30,12 @@ def checks():
     """The checks that name each table, read from their source. One that is missing here shows as an unseen fault, never as a seen one."""
     row_table = dict(re.findall(r"impl Tabled for record\.tables\.[\w.]*?(\w+Row) \{ fn table\(\) -> record\.tables\.Table \{ \.(\w+) \}",
                                 (PACKAGE / "record/derive/frame/tabled.blood").read_text(encoding="utf-8")))
-    # A row shared by two tables can only name one in Tabled. complete_in names the other explicitly.
     rows = (PACKAGE / "record/tables/rows.blood").read_text(encoding="utf-8")
     tables = set(re.findall(r"\.(\w+) => record\.rows\.Row\.columns<", rows)) | set(row_table.values())
     named = collections.defaultdict(list)
     for folder in sorted([*(PACKAGE / "oracle/rest").iterdir(), *(PACKAGE / "oracle/state").iterdir()]):
         if not folder.is_dir():
             continue
-        # A file can define more checks after an inline test. Skip only the test,
-        # up to the next unindented declaration.
         text = "\n".join(re.sub(r'^test ".*?(?=^\w|\Z)', "", file.read_text(encoding="utf-8"), flags=re.M | re.S)
                          for file in sorted(folder.glob("*.blood")) if not file.name.endswith("_tests.blood"))
         found = {row_table[name] for name in re.findall(r"\b\w+Row\b", text) if name in row_table} | {name for name in re.findall(r"\.(\w+)\b", text) if name in tables}
@@ -50,7 +46,6 @@ def checks():
     for table in counted:
         if table in tables:
             named[table].insert(0, f"recount:{table}")
-    # A wrong row in a table that is counted from shows in the sum. That proves the two agree, and no more.
     for groups, sources in re.findall(r"^        (\.\w+(?: \| \.\w+)*) => \[([^\]]+)\]$", re.search(r"fn sources_of.*?\n}", recount, re.S)[0], re.M):
         for source in re.findall(r"\.(\w+)", sources):
             named[source] += [f"recount:{table}" for table in re.findall(r"\.(\w+)", groups)]
@@ -133,8 +128,6 @@ def main():
                 place = (line[1], line[2])
                 if seen[line[0]].get(place, "UNSEEN") == "UNSEEN":
                     seen[line[0]][place] = line[3]
-    # The plan itself can lose a check. Require the tables witnessed by earlier plays
-    # even if no current check names them. Only --whole visits row-only witnesses.
     expected = set(counted)
     for table, (_, columns, _, rows) in held.items():
         if columns or (asked.whole and rows):
@@ -142,7 +135,6 @@ def main():
     for table in sorted(expected - tried):
         print(f"NO FAULT TRIED {table}")
         bad += 1
-    # A surviving row swap must not hide the disappearance of a previously checked cell.
     for table in sorted(expected & tried & held.keys()):
         _, columns, _, rows = held[table]
         required = columns if asked.whole or table in counted else columns[:1]
@@ -160,7 +152,6 @@ def main():
                 bad += 1
                 print(f"UNSEEN {table} {fault} {column}")
     if asked.update and not bad:
-        # A table that is itself counted again counts as proved by that; one that only a sum is counted from proves no more than the sum.
         rows = ["table\tchecks\tcolumns held\tcolumns that only show in a sum\tcolumns unseen\twhole rows seen"]
         for table in sorted(tried):
             got = {place: by for place, by in seen[table].items() if by != "UNSEEN"}

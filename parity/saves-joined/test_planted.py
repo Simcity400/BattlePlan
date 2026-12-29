@@ -18,7 +18,6 @@ class Check(unittest.TestCase):
         held = planted.held_before()
         for table in counted:
             self.assertEqual(named[table][0], f"recount:{table}")
-            # A dictionary has only a text column. Its witness is a different row's bytes.
             if table in ("TagNames", "TagHolders", "AirForceWingSignatures"):
                 self.assertIn("next row", held[table][3], table)
             else:
@@ -28,7 +27,6 @@ class Check(unittest.TestCase):
                     self.assertTrue(held[table][3], table)
         self.assertIn("start", held["Campaign"][1])
         self.assertGreater(len(planted.plan_of(named, counted, held, True)), 350)
-        # The three faults that passed the whole check of 26 December.
         self.assertIn("owner_divisions", held["ArmyTotals"][1])
         self.assertIn("progress_raw", held["ResearchInputs"][1])
         self.assertIn("next row", held["ResearchInputs"][3])
@@ -53,7 +51,6 @@ class Check(unittest.TestCase):
         _, named, counted = planted.checks()
         held = planted.held_before()
         plan = planted.plan_of(named, counted, held, False)
-        # market.blood defines both of these checks after an inline test.
         self.assertIn("economy", named["MarketContractTerms"])
         self.assertIn("economy", named["LendLeaseAgreements"])
         with tempfile.TemporaryDirectory() as folder:
@@ -73,13 +70,11 @@ class Check(unittest.TestCase):
                 return end.exception.code
             whole = "\n".join(lines)
             self.assertFalse(judged(whole))
-            # States has a known save comparison, but isn't one of the recounts.
             self.assertNotIn("States", counted)
             self.assertIn("owner", held["States"][1])
             without_states = "\n".join(line for line in lines if not line.startswith("States\t"))
             self.assertTrue(judged(without_states))
             self.assertTrue(judged(without_states + "\nStates\tno rows"))
-            # A surviving row swap cannot stand in for the missing owner check, or vice versa.
             for move in ("by one", "other country"):
                 incomplete = "\n".join(line for line in lines if not line.startswith(f"States\t{move}\t"))
                 self.assertTrue(judged(incomplete))

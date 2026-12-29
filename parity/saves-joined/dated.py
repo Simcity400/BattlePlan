@@ -65,15 +65,12 @@ def require(condition, reason):
 
 
 def schedule(save, month_end=False):
-    # The raw hour in the binary save header, followed to a day boundary in the game's 365-day calendar.
     with save.open("rb") as stream:
         head = stream.read(4096)
     stamp = re.search(rb"J\(\x01\x00\x0c\x00(.{4})", head, re.S)
     identity = re.search(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", head)
     require(head.startswith(b"HOI4bin") and stamp and identity, f"Unknown input header in {save}")
     first = struct.unpack("<i", stamp[1])[0]
-    # The air loss ledger at H-1 visits H-48 through H-1. The loaded hour
-    # always has a partial event interval, so H-48 must be strictly later.
     target = (first // 24 + 3) * 24
     if month_end:
         while game.date_of(target).split(".")[2] != "1":
@@ -92,7 +89,6 @@ def qpc():
 
 
 def observe_save(path, copy, cancel):
-    # Pin the exact file for reading before the timestamp. An open writer denies this handle.
     kernel = game.windows()[0]
     until = time.monotonic() + 180
     while time.monotonic() < until and not cancel.is_set():
@@ -117,8 +113,6 @@ def observe_save(path, copy, cancel):
 
 
 def witnesses(folder, session, load, target):
-    # record/spool/spool.blood, record/records/control.blood, record/frame/writer.blood.
-    # The collector writes a ClockWitness immediately before its frame. Take it while attached.
     found = []
     for segment in sorted(folder.rglob("spool.*.h4s")):
         with segment.open("rb") as src:
@@ -165,7 +159,6 @@ def previous_save(save, copy, plan, seed):
     """Change one header value in a new file. Keep original bytes, line endings and nested dates."""
     data = save.read_bytes()
     require(data.startswith(b"HOI4txt"), "Expected a text save")
-    # text_save.py writes nested keys without indentation. Only consider the initial header.
     identity = re.search(rb'(?m)^game_unique_id="([^"]+)"\r?$', data)
     require(identity and identity[1] == plan.campaign.encode(), "Wrong saved campaign")
     section = re.compile(rb"(?m)^\w+=\{").search(data, identity.end())
@@ -184,7 +177,6 @@ ROW_COMPARISONS = ("WeatherProvinces", "WeatherRegions", "Raids", "AirTransferIn
                    "AirMissionInputs", "AirRegionalMissions", "WargoalJustifications", "DivisionStatus", "UnitLeaders")
 
 
-# The recorder's own sums, each counted again from rows that are held against the save (pkg/oracle/recount).
 RECOUNTS = ("ArmyTotals", "ArmyMix", "ArmyGroupTotals", "TerritoryTotals", "AirForceTotals", "AirForceParts", "NavyTotals", "NavyClasses",
             "CountryStability", "CountryNukeTotals", "StockByVariant", "TradeFlows", "SupplyHealth", "CasualtyLifetimes", "ResearchInputs",
             "FactionTotals", "ThreatTotals",
@@ -240,11 +232,8 @@ def report_problems(text, hour, session):
         if line.startswith(("  Comparison ", "Warning:")) or ": publication deferred (" in line:
             yield line.strip()
 
-    # The census alone says nothing about equality. Require the actual comparisons too.
     kinds = re.findall(r"(?m)^Replay format \d+: comparison checks (\d+) table types$", text)
     rows = dict(re.findall(r"(?m)^  (\w+): (\d+) rows$", text))
-    # schedule.blood Table.is_recorded_in excludes this map-only table from Full.
-    # It is outside the comparison, and contributes zero to the measured counts.
     map_only = f"  DivisionModelInputs: hour {hour} DivisionModelInputs is not recorded in a full recording\n"
     if kinds != [str(len(rows) + 1)] or text.count(map_only) != 1:
         yield "missing recorded tables"
@@ -257,7 +246,6 @@ def report_problems(text, hour, session):
     yield from recount_problems(text)
     if rows.get("AirRegionalMissions") != rows.get("AirMissionInputs"):
         yield "mission roster and input counts disagree"
-    # An unselected mission bit has no column value. The oracle checks those cells against the wing masks.
     if "AirMissionCounts" not in measured or measured["AirMissionCounts"] != rows.get("AirMissionCounts"):
         yield "missing regional mission totals"
     for table, field in re.findall(r"(?m)^    (\w+)\.(.+): \d+ rows not recorded$", text):
@@ -284,7 +272,6 @@ def report_problems(text, hour, session):
     if counts != [str(total)] or len(dict(groups)) != len(groups):
         yield "missing, duplicate or inconsistent difference counts"
     if total:
-        # Check the actual rows, so a truncated report or an unlisted group cannot pass.
         marker = f"\nAll {total} differences, by group:\n"
         details = iter(text.partition(marker)[2].partition("\nBoundary witness (")[0].splitlines())
         for name, count in groups:
@@ -308,8 +295,6 @@ def problems(before, at, target, session):
     issues = []
     saved = {}
     for hour, text in [(target - 1, before), (target, at)]:
-        # The earlier frame can disagree even on membership and the boundary. It
-        # verifies which save was used and can never excuse a difference at H.
         check = report_problems if hour == target else control_problems
         issues.extend(f"{hour}: {why}" for why in check(text, hour, session))
         counters = re.findall(r"(?m)^  (\w+): recorded (-?\d+), save (-?\d+), gap ([+-]\d+)$", text)
@@ -521,8 +506,6 @@ class Dated(game.Run):
         return ours
 
     def prove_transfer_progress(self, replay, saved, hour, report):
-        # compare_transfers counts even a wing whose eligibility test skipped its
-        # progress. Removing the keys must expose one difference per incoming wing.
         count = int(re.search(r"(?m)^Compared AirTransferInputs: (\d+)$", report)[1])
         if not count:
             return
@@ -651,8 +634,6 @@ class Dated(game.Run):
         require(previous_qpc < capture_qpc and previous_qpc < saved_qpc, "Unordered frame or save witnesses")
         self.advance(target + 1)
         after = self.posted(target + 1, "after-save")
-        # The game can finish one whole file during H, then replace its contents
-        # at the same date. Take the file after the next frame has been posted.
         copy = self.out / "dated.hoi4"
         final_qpc = observe_save(self.saved, copy, threading.Event())
         self.clock_at(target + 1)
@@ -700,8 +681,6 @@ def stage_programs(build, reference, out):
     for name in game.PROGRAMS:
         shutil.copy2(reference / name, today / name)
     shutil.copy2(build / "parity_z4.exe", out / "parity_z4.exe")
-    # Older Z4 drivers select by the recorder's entry point. The manifest-based
-    # selector also checks each image when the process starts.
     if hasattr(game, "identity"):
         identity = game.identity
         declared = identity.manifest(build)
