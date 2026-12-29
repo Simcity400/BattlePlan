@@ -836,7 +836,11 @@ fastest:
     retq
 """
         asm, obj, dll = (self.folder / f"words.{ext}" for ext in ("s", "obj", "dll"))
+        limited = source.replace("callq probe", "callq probe\n    movl $2, %edx\n    cmpl %edx, %eax\n    cmoval %edx, %eax")
         for code, entry, expected in ((source, "over", 0), (source, "alias=faster", 1), (source, "faster,@8,NONAME", 1),
+                                      (limited, "over", 0), (limited.replace("cmoval", "cmovbl"), "over", 1),
+                                      (limited.replace("cmpl %edx, %eax", "cmpl %eax, %edx"), "over", 1),
+                                      (limited.replace("callq probe", "callq words"), "over", 1),
                                       (source.replace("$1, choice", "$1, other"), "over", 1),
                                       (source.replace("vzeroupper", "vprold $1, %ymm0, %ymm0"), "over", 1),
                                       (source.replace("words:", "words:\n    shlxq %rcx, %rdx, %rax"), "over", 1)):

@@ -12,6 +12,7 @@ A Windows test job runs the binaries produced on Linux with tools/blood/kit.py r
 """
 import argparse
 import contextlib
+from collections import deque
 import filecmp
 from functools import cache
 import hashlib
@@ -393,6 +394,7 @@ def from_outside(start, end, lines, data):
     return wrong
 
 
+AVX512_LIMIT = [b"movl\t$0x2, %edx", b"cmpl\t%edx, %eax", b"cmoval\t%edx, %eax"]
 CPU_STORE = re.compile(rb"\tmovl\t%eax, \S*\(%rip\)\s+# (0x[0-9a-f]+)")
 
 
@@ -402,14 +404,16 @@ def wide_code(program, allowed=()):
     seeks = [WIDE.pattern, *(b"0x%x[0-9a-f]{3}\\b" % page for page in (range(start >> 12, (end - 1 >> 12) + 1) if end else ()))]
     wanted, wide, inside, others = re.compile(b"|".join(seeks)), [], [], []
     probes, stores = [], []
-    previous, last_return, state = b"", 0, None
+    previous = deque(maxlen=1 + len(AVX512_LIMIT))
+    last_return, state = 0, None
     display = [] if end else ["--no-show-raw-insn"]
     with subprocess.Popen([llvm("llvm-objdump"), "-d", *display, str(program)], stdout=subprocess.PIPE) as listing:
         section = b""
         for line in listing.stdout:
             if line.startswith(b"Disassembly of section "):
                 section = line.split()[-1].rstrip(b":")
-                previous, last_return, state = b"", 0, None
+                previous.clear()
+                last_return, state = 0, None
             elif section == b"wide":
                 if b"\t" in line:
                     inside.append(line.decode(errors="replace").strip())
@@ -425,11 +429,16 @@ def wide_code(program, allowed=()):
                     elif state and b"\tcpuid" in line:
                         probes.append((last_return, state))
                         state = None
-                    elif b"\tcallq" in previous and (store := CPU_STORE.search(line)):
-                        call = re.search(rb"\tcallq\t(0x[0-9a-f]+)", previous)
+                    elif previous and b"\tmovl\t%eax," in line and (store := CPU_STORE.search(line)):
+                        entry = previous[-1]
+                        if len(previous) == previous.maxlen:
+                            probe, *limit = previous
+                            if [step.partition(b"\t")[2].strip() for step in limit] == AVX512_LIMIT:
+                                entry = probe
+                        call = re.search(rb"\tcallq\t(0x[0-9a-f]+)", entry)
                         if call:
                             stores.append((int(call[1], 16), int(store[1], 16)))
-                    previous = line
+                    previous.append(line)
     if listing.returncode:
         raise Refused(f"llvm-objdump could not read {program}")
     wide = switch_tables.instructions(program, wide)
