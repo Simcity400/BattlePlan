@@ -34,7 +34,7 @@ pub enum Concern {
 }
 
 /// `5 March 1936, 14:00`, as the game shows it.
-priv fn moment(hour: i32) -> str {
+fn moment(hour: i32) -> str {
     let .Some(date) = game.time.game_date(hour) else { return "hour $hour" }
     "${date.day} ${game.time.month_name(date.month)} ${date.year}, ${if date.hour < 10 { "0" } else { "" }}${date.hour}:00"
 }

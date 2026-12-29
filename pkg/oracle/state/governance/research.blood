@@ -64,6 +64,26 @@ priv fn note_schedule(captured: oracle.Captured, table: record.tables.Table, mut
     report.limitation("Research family ${record.tables.STAGGER_LIMITATION}", "${table.name()} refreshes on ${table.cadence().text()} (oracle hour ${captured.frame.hour})")
 }
 
+/// The cost multiplier is common to every slot, including those read on different hours.
+/// The verified stack supplies its own value even when every slot has the same error.
+pub fn compare_scale(captured: oracle.Captured, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) {
+    if !captured.frame.is_complete(.ResearchInputs) { return }
+    let _ = report.attempt("governance ResearchInputs.cost_scale_raw") { mut report =>
+        try check_scale(captured, defines, mut report)
+    }
+}
+
+priv fn check_scale(captured: oracle.Captured, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.ResearchInputRow> = captured.frame.complete()?
+    if rows.is_empty() { return }
+    let .Ok(settings) = defines else { fail oracle.invalid("NTechnology.BASE_TECH_COST unavailable in recorded content") }
+    let scale = settings.fixed5("NTechnology", "BASE_TECH_COST") catch { refused => fail oracle.invalid(refused.why.clone()) }
+    for row in rows {
+        report.check({ => "ResearchInputs ${row.country}:${row.index}.cost_scale_raw (NTechnology.BASE_TECH_COST)" }, row.cost_scale_raw, scale)
+    }
+    report.compared("ResearchInputs.cost_scale_raw", rows.len())
+}
+
 fn compare_research(captured: oracle.Captured, modifiers: Result<Vec<record.tables.domains.politics.ResearchModifierRow>, record.Invalid>, pack: content.save.governance.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
     let is_current = is_technology_current(captured, report)
     let definitions = definitions_of(captured, tokens, mut report)?

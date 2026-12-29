@@ -28,6 +28,7 @@ pkg/record/hour/kept.blood Kept.hold Kept.keep Kept.of Kept.of_hours made: a col
 pkg/record/hour/kept.blood Kept.of_keys Kept.with keys_shelf: gives sections, each with its own refusal
 pkg/record/held/lay.blood eras_in eras_of lay_jobs: a result for each epoch, with its refusal
 pkg/record/derive/frame/read.blood held_of note_sampled read_frame table_keys: Stand.Unavailable of the table with the words, for this hour alone
+pkg/record/derive/frame/read.blood held_of_many: held_from_keys carries a refused key block into Stand.Unavailable for each affected table and hour
 pkg/record/derive/frame/logs.blood held_of_log held_of_logs log_at_hours: Stand.Unavailable of the log with the words, for these hours alone
 pkg/record/looks/looks.blood at_hour at_hour_near: the words in place of the look, for this hour alone
 pkg/facts/kit/worlds.blood WorldWanted.read bring_worlds: the table of the world says that it isn't there, for this hour alone
@@ -259,6 +260,7 @@ pkg/recorder/tools/ship_names.blood compare_names: the refusals that it prints
 
 # The recorder in the game: what can't be read refuses the campaign by name (collector.core.NotContinued) or ends its segment, and nothing is written over it.
 pkg/collector/spool/history.blood History.begin History.begin_recorded History.behind History.of History.read History.read_all History.read_file is_recorded prior_behind prior_of read_held read_recording: Unread, which is tried again for a while and then refuses the campaign
+pkg/collector/spool/history.blood place_of: record.settings.Failed becomes NotHeld in held_again. History.read_file retries the old path and refuses the campaign if it stays unreadable
 pkg/collector/spool/writer.blood held_again: NotHeld with the words
 pkg/collector/spool/writer.blood Writer.answer Writer.begin Writer.finish Writer.open_campaign Writer.place Writer.place_in Writer.set_aside Writer.turn Writer.write_placed: Progress.failed, or NotBegun with the words
 pkg/collector/spool/commands.blood Writer.place_world Writer.write_commands Writer.write_packed: Progress.failed, or NotBegun with the words

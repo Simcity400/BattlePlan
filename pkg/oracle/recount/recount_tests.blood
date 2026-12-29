@@ -1,0 +1,199 @@
+/// The recounts against hours made by hand. Which faults they see in a whole recorded hour, parity/saves-joined/planted.py shows.
+namespace oracle.recount
+
+/// GER has the number 7 and the slot 3, ENG the number 8 and the slot 4. GER lent a wing of ten planes to ENG and has five more.
+priv fn hour_with(totals: [record.tables.derived.AirForceTotalRow]) -> oracle.Captured fails { record.Invalid } {
+    let frame = record.derive.Frame.empty(9)
+    let ger: record.tables.domains.world.CountryRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    ger.canonical_slot = 3
+    ger.tag = b"GER".to_vec()
+    let eng: record.tables.domains.world.CountryRow = record.rows.Row.blank(uint.U128.from_u64(8))
+    eng.canonical_slot = 4
+    eng.tag = b"ENG".to_vec()
+    frame.put(record.derive.Held.of_rows([ger, eng], .Complete, .None)?)
+    let first: record.tables.domains.world.CountryLinkRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    first.canonical_slot = 3
+    let second: record.tables.domains.world.CountryLinkRow = record.rows.Row.blank(uint.U128.from_u64(8))
+    second.canonical_slot = 4
+    frame.put(record.derive.Held.of_rows([first, second], .Complete, .None)?)
+    let lent: record.tables.domains.air.AirWingRow = record.rows.Row.blank(uint.U128.from_u64(20))
+    lent.owner = 7
+    lent.country_override = 8
+    lent.planes = 10
+    let kept: record.tables.domains.air.AirWingRow = record.rows.Row.blank(uint.U128.from_u64(21))
+    kept.owner = 7
+    kept.planes = 5
+    frame.put(record.derive.Held.of_rows([lent, kept], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows(totals, .Complete, .None)?)
+    oracle.Captured.of(1, move frame)
+}
+priv fn total(slot: u32, cells: [i64; 4]) -> record.tables.derived.AirForceTotalRow { record.tables.derived.AirForceTotalRow { slot, roster_planes: .Value(cells[0]), roster_wings: .Value(cells[1]), effective_planes: .Value(cells[2]), effective_wings: .Value(cells[3]) } }
+priv fn said(totals: [record.tables.derived.AirForceTotalRow]) -> Vec<str> fails { record.Invalid } {
+    let report = oracle.Report.new(.None)
+    compare_table(hour_with(totals)?, .AirForceTotals, .Err("not asked"), mut report)
+    assert report.failed_comparisons.len() == 0
+    report.differences.clone()
+}
+
+test "a sum that is right says nothing" { assert said([total(3, [15, 2, 5, 1]), total(4, [0, 0, 10, 1])])?.is_empty() }
+test "a sum that is off by one, of the row before, missing or of nobody is named" {
+    assert said([total(3, [16, 2, 5, 1]), total(4, [0, 0, 10, 1])])? == ["AirForceTotals 3.roster_planes: recorded 16, counted 15"]
+    assert said([total(3, [15, 2, 5, 1]), total(4, [15, 2, 5, 1])])?.len() == 3
+    assert said([total(3, [15, 2, 5, 1])])? == ["AirForceTotals 4: recorded \"no row\", counted \"one\""]
+    assert said([total(3, [15, 2, 5, 1]), total(4, [0, 0, 10, 1]), total(5, [0, 0, 0, 0])])? == ["AirForceTotals 5: recorded \"a row\", counted \"none\""]
+}
+test "a table that was not recorded is not counted, and the report says so" {
+    let captured = hour_with([])?
+    captured.frame.put(record.derive.Held.without(.AirForceTotals, .Unavailable { reason: "x" }))
+    let report = oracle.Report.new(.None)
+    compare_table(captured, .AirForceTotals, .Err("not asked"), mut report)
+    assert report.differences.is_empty() && report.compared_tables.len() == 0
+    assert report.limitations.get_cloned("recounts that could not be made") is .Some(subjects) && subjects.len() == 1 && subjects[0].starts_with("AirForceTotals: ")
+}
+
+test "a returning country keeps its spelling number and gets a new holder epoch" {
+    let tags = Tags.new()
+    let captured = hour_with([])?
+    tags.observe(captured.frame)?
+    let away = hour_with([])?
+    let countries: Vec<record.tables.domains.world.CountryRow> = away.frame.complete()?
+    countries[0].tag = b"OLD".to_vec()
+    away.frame.put(record.derive.Held.of_rows(countries, .Complete, .None)?)
+    tags.observe(away.frame)?
+    tags.observe(captured.frame)?
+    let names = [
+        record.tables.derived.TagNameRow { number: 0, tag: b"GER".to_vec() }
+        record.tables.derived.TagNameRow { number: 1, tag: b"ENG".to_vec() }
+        record.tables.derived.TagNameRow { number: 2, tag: b"OLD".to_vec() }
+    ]
+    let holders = [
+        record.tables.derived.TagHolderRow { number: 0, epoch: 3, slot: 3, id: 7, tag: b"GER".to_vec() }
+        record.tables.derived.TagHolderRow { number: 1, epoch: 1, slot: 4, id: 8, tag: b"ENG".to_vec() }
+    ]
+    captured.frame.put(record.derive.Held.of_rows(names, .Complete, .None)?)
+    captured.frame.put(record.derive.Held.of_rows(holders, .Complete, .None)?)
+    let report = oracle.Report.new(.None)
+    tags.compare(captured, .TagNames, mut report)?
+    tags.compare(captured, .TagHolders, mut report)?
+    assert report.differences.is_empty()
+    captured.frame.put(record.derive.Held.of_rows(names[..2], .Complete, .None)?)
+    holders[0].epoch = 0
+    captured.frame.put(record.derive.Held.of_rows(holders, .Complete, .None)?)
+    tags.compare(captured, .TagNames, mut report)?
+    assert report.differences.len() == 1
+    tags.compare(captured, .TagHolders, mut report)?
+    assert report.differences.len() == 3
+
+    // Both dictionaries agree with each other after this swap. Neither agrees with Countries.
+    names[0].tag = b"ENG".to_vec()
+    names[1].tag = b"GER".to_vec()
+    holders[0].epoch = 3
+    holders[0].tag = b"ENG".to_vec()
+    holders[1].tag = b"GER".to_vec()
+    captured.frame.put(record.derive.Held.of_rows(names, .Complete, .None)?)
+    captured.frame.put(record.derive.Held.of_rows(holders, .Complete, .None)?)
+    let swapped = oracle.Report.new(.None)
+    tags.compare(captured, .TagNames, mut swapped)?
+    tags.compare(captured, .TagHolders, mut swapped)?
+    assert swapped.compared_tables.get_cloned("recount of TagNames") == .Some(3)
+    assert swapped.compared_tables.get_cloned("recount of TagHolders") == .Some(2)
+    assert swapped.differences.len() == 4
+    assert swapped.differences[0].starts_with("TagNames ") && swapped.differences[2].starts_with("TagHolders ")
+}
+
+test "the second slot compares its active technology cost to the definition" {
+    let captured = hour_with([])?
+    let first = uint.U128.from_u64(7u64 << 32)
+    let next = uint.U128.from_u64(7u64 << 32 | 1)
+    let slots: Vec<record.tables.domains.politics.ResearchSlotRow> = [record.rows.Row.blank(first), record.rows.Row.blank(next)]
+    let inputs: Vec<record.tables.domains.politics.ResearchInputRow> = [record.rows.Row.blank(first), record.rows.Row.blank(next)]
+    let technology: record.tables.domains.politics.ResearchTechnologyRow = record.rows.Row.blank(uint.U128.from_u64(7u64 << 32 | 17))
+    let definition: record.tables.domains.politics.TechnologyDefinitionRow = record.rows.Row.blank(uint.U128.from_u64(17))
+    definition.research_cost_raw = 80
+    definition.id = b"rail".to_vec()
+    slots[1].technology_present = 1
+    slots[1].database_index = .Value(17)
+    inputs[1].technology_present = 1
+    inputs[1].database_index = .Value(17)
+    inputs[1].token = definition.id.clone()
+    inputs[1].cost_raw = 81
+    captured.frame.put(record.derive.Held.of_rows(slots, .Complete, .None)?)
+    captured.frame.put(record.derive.Held.of_rows([technology], .Complete, .None)?)
+    captured.frame.put(record.derive.Held.of_rows([definition], .Complete, .None)?)
+    captured.frame.put(record.derive.Held.of_rows(inputs, .Complete, .None)?)
+    let report = oracle.Report.new(.None)
+    check_research(captured, mut report)?
+    assert report.differences == ["ResearchInputs 7:1.cost_raw: recorded 81, counted 80"]
+    assert report.compared_tables.get_cloned("recount of ResearchInputs") == .Some(2)
+
+    // A daily slot sample cannot establish the progress of an earlier input.
+    let read = record.tables.domains.politics.SliceReadRow { table: record.tables.Table.ResearchInputs.id().to_u32(), owner: 7, sample_hour: 8 }
+    let frame = std.mem.replace(mut captured.frame, record.derive.Frame.empty(9))
+    frame.put(record.derive.Held.of_rows([read], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows(slots, .Complete, .Some(9))?)
+    let different_hours = oracle.Captured.of(1, move frame)
+    let stale = oracle.Report.new(.Some(std.BTreeMap.new()))
+    check_research(different_hours, mut stale)?
+    assert stale.differences.is_empty()
+    assert stale.limitations.get_cloned("recounts that could not be made") is .Some(skipped) && skipped[0].starts_with("ResearchInputs: ")
+    assert stale.compared_tables.get_cloned("recount of ResearchInputs") == .Some(0)
+    // The planted check must see both wrong multipliers even when the other operands belong to different hours.
+    provide { lua.Native } {
+        let settings = oracle.content_read(try content.defines_values.Defines.load([("base", b"NDefines = { NTechnology = { BASE_TECH_COST = 76 } }".to_vec())]))
+        let planted = oracle.Report.new(.Some(std.BTreeMap.new()))
+        compare_table(different_hours, .ResearchInputs, settings, mut planted)
+        assert planted.differences.len() == 2 && planted.differences.all({ why => why.contains("cost_scale_raw") })
+    }
+}
+
+test "the last casualties of a war count even when both countries and all their wars have vanished" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("ended.battleplan", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(0, record.file.RunStart { first: 10, ..record.file.RunStart.nowhere() })?
+        let tables = record.write.hours.recorded_tables(.Full)
+        let .State(index) = writer.declare(run, tables[record.tables.Table.CasualtyLifetimes.id().to_u64()].declared.clone())? else { assert false; return }
+        let war = record.tables.derived.CasualtyLifetimeRow { slot_a: 3, id_a: 7, slot_b: 4, id_b: 8, start_hour: 8, taken_a: 11, taken_b: 12, unknown_a: 0, unknown_b: 0 }
+        let table = index.to_u64()
+        writer.runs[run].states[table].stand(.Complete)
+        let row = writer.runs[run].states[table].born(wide_key(record.rows.Row.key(war)))?
+        for field in 0..4u16 { writer.runs[run].states[table].set(row, field, .Number([11i64, 12, 0, 0][field.to_u64()]))? }
+        writer.end_hour(run, 10)?
+        writer.runs[run].states[table].set(row, 0, .Number(15))?
+        writer.runs[run].states[table].set(row, 2, .Number(3))?
+        writer.end_hour(run, 11)?
+        writer.runs[run].states[table].died(row)?
+        writer.end_hour(run, 12)?
+        writer.finish_run(0, [])?
+
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("ended.battleplan", .Today, mut unpacker)?
+        defer recording.close()
+        let zero: [u8; 32] = [0; 32]
+        let identity = record.identity.Identity {
+            game_version: "", exe_hash: zero, exe_size: 0, vanilla_hash: zero, dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "", collector_hash: zero, verification: .Unchecked
+        }
+        let campaign = record.session.RecordedCampaign {
+            campaign: [], identity, capture_mode: .Full, records: record.records.CampaignRecords.none()
+            spans: [record.session.Span { branch: 1, run: 0, why: 0, first_hour: 10, last_hour: 12 }], warnings: [], damaged_parts: 0
+        }
+        let kept = record.hour.Kept.nothing()
+        let past = oracle.Past.of(recording, kept, campaign, mut unpacker)?
+        let .Hour(frame) = past.tables_at(1, 12, [.CasualtyLifetimes])? else { assert false; return }
+        let captured = oracle.Captured.of(1, frame.take())
+        let totals: Vec<record.tables.derived.CasualtyTotalRow> = []
+        captured.frame.put(record.derive.Held.of_rows(totals, .Complete, .None)?)
+        let missing = oracle.Report.new(.None)
+        compare_table_behind(past, captured, .CasualtyTotals, mut missing)
+        assert missing.differences.len() == 2
+
+        totals.push(record.tables.derived.CasualtyTotalRow { slot: 3, id: 7, dealt: .Value(12), taken: .Value(15), unknown: .Value(3), partial: 0 })
+        totals.push(record.tables.derived.CasualtyTotalRow { slot: 4, id: 8, dealt: .Value(15), taken: .Value(12), unknown: .Value(0), partial: 0 })
+        captured.frame.put(record.derive.Held.of_rows(totals, .Complete, .None)?)
+        let correct = oracle.Report.new(.None)
+        compare_table_behind(past, captured, .CasualtyTotals, mut correct)
+        assert correct.differences.is_empty() && correct.failed_comparisons.len() == 0
+        assert correct.compared_tables.get_cloned("recount of CasualtyTotals") == .Some(2)
+    }
+}

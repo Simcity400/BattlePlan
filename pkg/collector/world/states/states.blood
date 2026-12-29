@@ -64,6 +64,9 @@ pub fn States.new(maps: collector.core.ScriptedMaps) -> States {
 /// Its kept pictures, for `each_picture` of the folder above.
 pub fn States.each_picture(mut states: States, visit: (mut collector.raw.Picture) -> ()) { visit(mut states.census.picture); states.census.panel.each_picture(visit) }
 
+/// Behind the closed gate, before the pass: whom the hooks have told of (`Panel.asks_heard`).
+pub fn States.asks_heard(mut states: States, look: u32) needs { collector.timing.Marking } { states.census.panel.asks_heard(look) }
+
 /// Behind the closed gate. False when there was no memory for the jobs: give up the capture then.
 ///
 /// **Cost, counted and not measured.** For a state whose people, category, marks or construction differ from the picture these; for one that was touched its owner, names and movement too; for one whose resistance was touched

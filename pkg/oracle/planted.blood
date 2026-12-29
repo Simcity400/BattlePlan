@@ -1,0 +1,318 @@
+/// Proves that the checks can see. One cell or one row of a table is made wrong at a time, and the checks that read the table have to say so.
+/// A comparison without a difference is worth no more than this.
+namespace oracle
+
+/// What the checks are given beside the hour.
+struct PlantedSave {
+    document: view content.save.countries.SaveDocument
+    save: view content.save.Save
+    recount: view Option<oracle.state.intel.Recount>
+    recorded: view Result<content.script.Vocabulary, str>
+    files: view GameFiles
+    start: view record.records.BranchStart
+    boundary: record.identity.SampleBoundary
+}
+
+/// What a check says when it is asked alone.
+@derive(Eq)
+priv struct Said { differences: Vec<str>, refusals: Vec<str> }
+priv fn said_of(report: Report) -> Said {
+    let refusals: Vec<str> = []
+    report.failed_comparisons.for_each { group, why => refusals.push("$group: $why") }
+    // A recount that can't be made is no error of the hour, but a fault that prevents one is seen.
+    report.limitations.for_each { reason, subjects => if reason.starts_with("recounts that") { for subject in subjects { refusals.push(subject.clone()) } } }
+    Said { differences: report.differences.clone(), refusals }
+}
+
+/// How a row is made wrong.
+@derive(Copy, Eq)
+priv enum Fault { ByOne, NextRow, OtherCountry }
+priv fn Fault.name(fault: Fault) -> str {
+    match fault {
+        .ByOne => "by one"
+        .NextRow => "next row"
+        .OtherCountry => "other country"
+    }
+}
+
+/// Rows that are tried before a fault counts as unseen: a save leaves many rows out by the game's own rules.
+priv const TRIED: u64 = 4
+
+/// Each line of the plan names a table, `*` for each of its columns of numbers or one of them, and the checks that read it:
+///
+///     ArmyTotals owner_manpower recount
+///     States * core construction
+///     Campaign only:start core
+///     TagNames only:next recount:TagNames
+///
+/// Prefix a column or "next" with "only:" to run a single kind of fault.
+///
+/// Prints a line for each fault: the table, the fault, the column, and the check that saw it or `UNSEEN`.
+fn plant(past: Past, mut captured: Captured, given: PlantedSave, plan: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
+    let fresh = Report.new(.None)
+    fresh.record_tables(captured)
+    fresh.record_country_emissions(given.save)
+    fresh.sample_boundary = .Some(given.boundary)
+    fresh.set_load_hour(given.start)
+    let clean: std.BTreeMap<str, Said> = std.BTreeMap.new()
+    let (seen, unseen) = (0u64, 0u64)
+    for line in plan.split("\n") {
+        let words: Vec<str> = ["$word" for word in line.split(" ") if word.len() != 0]
+        if words.len() < 3 { continue }
+        let .Some(table) = table_named(words[0]) else { fail invalid("no table is called ${words[0]}") }
+        let checks = words[2..].to_vec()
+        for check in checks {
+            if clean.contains(check) { continue }
+            let began = std.sys.Clock.now()
+            let said = check_alone(past, captured, given, fresh, check)?
+            say("clean\t$check\t${said.differences.len()} differences\t${said.refusals.len()} refusals\t${(std.sys.Clock.now() - began) / 1_000_000} ms")?
+            for why in said.refusals { say("refused\t$check\t$why")? }
+            clean.insert(check.clone(), move said)
+        }
+        let whole = if captured.frame.table(table) is .Some(held) { held.stand == .Complete && held.len() != 0 } else { false }
+        if !whole {
+            say("${table.name()}\tno rows")?
+            continue
+        }
+        let single = words[1].starts_with("only:")
+        let selected = words[1].replace("only:", "")
+        let described = table.columns()
+        for at in 0..described.len() {
+            if !described[at].kind.is_number() || (selected != "*" && selected != described[at].name) { continue }
+            let answer = try_fault(past, mut captured, given, fresh, clean, table, .ByOne, at, checks)?
+            let .Some(by) = answer else { continue }
+            if by == UNSEEN { unseen += 1 } else { seen += 1 }
+            say("${table.name()}\tby one\t${described[at].name}\t$by")?
+        }
+        for fault in [Fault.NextRow, .OtherCountry] {
+            if single && (selected != "next" || fault != .NextRow) { continue }
+            let answer = try_fault(past, mut captured, given, fresh, clean, table, fault, 0, checks)?
+            let .Some(by) = answer else { continue }
+            if by == UNSEEN { unseen += 1 } else { seen += 1 }
+            say("${table.name()}\t${fault.name()}\t*\t$by")?
+        }
+    }
+    say("planted\t$seen seen\t$unseen unseen")?
+}
+priv const UNSEEN: str = "UNSEEN"
+priv fn table_named(name: str) -> Option<record.tables.Table> {
+    let found: Option<record.tables.Table> = .None
+    each_table { table => if table.name() == name { found = .Some(table) } }
+    found
+}
+
+/// Plants the fault in one row after the other until a check sees it. Nothing when the table has no row that it can be planted in.
+priv fn try_fault(past: Past, mut captured: Captured, given: PlantedSave, fresh: Report, clean: std.BTreeMap<str, Said>, table: record.tables.Table, fault: Fault, column: u64, checks: [str]) -> Option<str> needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let .Some(held) = captured.frame.table(table) else { return .None }
+    let numbers: Vec<u16> = [at.to_u16() for at in 0..table.columns().len()]
+    let (places, planes) = held.cells_of(numbers)
+    let (keys, sampled, mask) = (held.keys.clone(), held.sampled, held.mask)
+    let targets = targets_of(table, keys, places, planes, fault, column)
+    if targets.is_empty() { return .None }
+    let answer = UNSEEN.clone()
+    for (row, source) in targets {
+        let wrong = [plane.clone() for plane in planes]
+        let at = places[row].to_u64()
+        if fault == .ByOne { wrong[column].put_number(at, planes[column].numbers[at].wrapping_add(1)) } else {
+            for number in 0..wrong.len() { if mask >> number & 1 == 1 { wrong[number].set_cell(at, planes[number], places[source].to_u64()) catch { refused => fail invalid(refused.text()) } } }
+        }
+        swap_table(mut captured, table, keys, places, mask, sampled, move wrong)
+        for check in checks {
+            let said = check_alone(past, captured, given, fresh, check)?
+            if clean.get_view(check) is .Some(before) && before != said { answer = check.clone() }
+            if answer != UNSEEN { break }
+        }
+        if answer != UNSEEN { break }
+    }
+    swap_table(mut captured, table, keys, places, mask, sampled, move planes)
+    .Some(answer)
+}
+priv fn swap_table(mut captured: Captured, table: record.tables.Table, keys: Vec<record.file.Key>, places: Vec<u32>, mask: u64, sampled: Option<i32>, move planes: Vec<record.file.Plane>) {
+    let held = record.derive.Held.of_planes(table, .Complete, keys.clone(), places.clone(), mask, move planes)
+    held.sampled = sampled
+    captured.frame.put(move held)
+    // What more than one check asks of these is worked out when the hour is made.
+    if table is .Countries | .CountryLinks | .LexicalTokens | .SliceReads {
+        let (branch, hour) = (captured.branch, captured.frame.hour)
+        let frame = std.mem.replace(mut captured.frame, record.derive.Frame.empty(hour))
+        captured = Captured.of(branch, move frame)
+    }
+}
+
+/// The rows to spoil, each with the row whose cells it gets.
+priv fn targets_of(table: record.tables.Table, keys: [record.file.Key], places: [u32], planes: [record.file.Plane], fault: Fault, column: u64) -> Vec<(u64, u64)> { if fault == .ByOne { cells_to_raise(places, planes[column]) } else { rows_to_replace(table, keys, places, planes, fault) } }
+/// Cells with a value, spread over the table, those with an amount first.
+priv fn cells_to_raise(places: [u32], plane: record.file.Plane) -> Vec<(u64, u64)> {
+    let targets: Vec<(u64, u64)> = []
+    let count = places.len()
+    for wants_amount in [true, false] {
+        for turn in 0..count {
+            if targets.len() == TRIED { return targets }
+            // The first is in the middle; 7919 is a prime above any step that the rows of one country have.
+            let row = (count / 2 + turn * 7919) % count
+            let at = places[row].to_u64()
+            if plane.state(at) != .Value || (wants_amount && plane.numbers[at] == 0) || targets.any({ one => one.0 == row }) { continue }
+            targets.push((row, row))
+        }
+    }
+    targets
+}
+/// The rows that differ most from the next one, or from the next one of another country: a country that isn't in play has the same
+/// row as its neighbour but for a number that no save has.
+priv fn rows_to_replace(table: record.tables.Table, keys: [record.file.Key], places: [u32], planes: [record.file.Plane], fault: Fault) -> Vec<(u64, u64)> {
+    let count = keys.len()
+    let country = country_column(table)
+    // Behind each row the first that stands for another country.
+    let sources: Vec<u64> = [count for _ in 0..count]
+    for back in 1..count {
+        let row = count - 1 - back
+        if fault == .NextRow { sources[row] = row + 1; continue }
+        let own = country_at(country, keys, places, planes, row)
+        if own is .None { continue }
+        sources[row] = if country_at(country, keys, places, planes, row + 1) != own { row + 1 } else { sources[row + 1] }
+    }
+    let found: Vec<(u64, u64, u64)> = []
+    for row in 0..count {
+        if sources[row] == count { continue }
+        let differing = differing_cells(planes, places[row].to_u64(), places[sources[row]].to_u64())
+        if differing != 0 { found.push((differing, row, sources[row])) }
+    }
+    found.sort_by { a, b => b.0.cmp(a.0).then(a.1.cmp(b.1)) }
+    found.truncate(TRIED)
+    [(one.1, one.2) for one in found]
+}
+priv fn differing_cells(planes: [record.file.Plane], at: u64, other: u64) -> u64 {
+    let count: u64 = 0
+    for plane in planes { if plane.len() != 0 && !plane.same_cell(at, plane, other) { count += 1 } }
+    count
+}
+
+/// Where a row says whose it is: in a column, or in its key.
+@derive(Copy)
+priv enum Holder { Column(u64), Key(u64), Nowhere }
+priv fn country_column(table: record.tables.Table) -> Holder {
+    let described = table.columns()
+    for name in ["owner", "country", "roster_owner", "slot"] { if described.find_index({ one => one.name == name }) is .Some(at) { return .Column(at) } }
+    let bits = table.key_bits()
+    // A country or its slot leads the key of every table that has one there; what is left of 64 bits and more is a handle.
+    if bits == 32 { .Key(0) } else if bits > 32 && bits <= 64 { .Key(32) } else if bits > 64 && bits < 96 { .Key(bits - 32) } else { .Nowhere }
+}
+priv fn country_at(holder: Holder, keys: [record.file.Key], places: [u32], planes: [record.file.Plane], row: u64) -> Option<i64> {
+    match holder {
+        .Column(at) => if planes[at].state(places[row].to_u64()) == .Value { .Some(planes[at].numbers[places[row].to_u64()]) } else { .None }
+        .Key(shift) => .Some(uint.U128.from_halves(keys[row].high, keys[row].low).shr(shift).low_u64().to_u32().to_i64())
+        .Nowhere => .None
+    }
+}
+
+/// A report that knows the hour, as `compare_hour` begins one. Every group is asked for, whenever its tables were read.
+priv fn begun(fresh: Report) -> Report {
+    let report = Report.new(.None)
+    report.hour = fresh.hour
+    report.load_hour = fresh.load_hour
+    report.recorded_tables = fresh.recorded_tables.clone()
+    report.not_recorded = fresh.not_recorded.clone()
+    report.read_now = fresh.read_now.clone()
+    report.forced_full = fresh.forced_full
+    report.intel_walked = fresh.intel_walked
+    report.country_emissions = fresh.country_emissions.clone()
+    report.canonical_country_tags = fresh.canonical_country_tags.clone()
+    report.sample_boundary = fresh.sample_boundary
+    report
+}
+/// Asks one check, by the name of its folder.
+priv fn check_alone(past: Past, captured: Captured, given: PlantedSave, fresh: Report, check: str) -> Said needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let report = begun(fresh)
+    let (save, files): (view content.save.Save, view GameFiles) = (given.save, given.files)
+    match check {
+        "core" => {
+            oracle.state.core.compare_campaign(captured, given.document, mut report)
+            oracle.state.core.compare_boundary_counters(captured, save, mut report)
+            oracle.state.core.compare_map(captured, save, files.membership, files.equipment, mut report)
+            oracle.state.core.compare_players(captured, save, mut report)
+            oracle.state.core.compare_province_names(captured, save, mut report)
+            oracle.state.core.compare_state_flags(captured, save, mut report)
+            oracle.state.core.compare_railway_infrastructure(captured, save, files.buildings, files.defines, mut report)
+        }
+        "military" => {
+            oracle.rest.military.compare_battles(captured, save, files.membership, mut report)
+            oracle.rest.military.compare_divisions(captured, save, files.membership, mut report)
+            oracle.rest.military.compare_units(captured, save, files.membership, mut report)
+            let kept = oracle.rest.military.Kept.of(captured)
+            oracle.rest.military.compare_movement(save, kept, mut report)
+            oracle.rest.military.compare_transports(captured, save, files.sub_units, files.air_transport, mut report)
+            oracle.rest.military.compare_status(captured, save, kept, files.defines, mut report)
+            oracle.rest.military.compare_templates(captured, save, files.stats, mut report)
+        }
+        "relations" => {
+            oracle.state.relations.compare(captured, save, mut report)
+            oracle.state.relations.compare_reserved(captured, save, mut report)
+            oracle.state.relations.compare_relation_tuples(captured, save, mut report)
+        }
+        "faction_theatres" => oracle.rest.faction_theatres.compare(captured, save, mut report)
+        "plans" => oracle.rest.plans.compare(captured, save, mut report)
+        "map_inputs" => oracle.rest.map_inputs.compare(captured, save, mut report)
+        "counters" => oracle.rest.counters.compare(captured, save, mut report)
+        "railway_guns" => oracle.rest.railway_guns.compare(captured, save, mut report)
+        "unit_combat_references" => oracle.rest.unit_combat_references.compare(captured, mut report)
+        "selected_routes" => oracle.rest.selected_routes.compare(captured, save, files.graph, mut report)
+        "pass_inputs" => oracle.rest.pass_inputs.compare(captured, save, mut report)
+        "supply_trains" => oracle.rest.supply_trains.compare(captured, save, files.membership, mut report)
+        "combat_details" => oracle.rest.combat_details.compare(captured, save, mut report)
+        "modifier_breakdowns" => oracle.rest.modifier_breakdowns.compare(captured, save, mut report)
+        "game_score" => oracle.rest.game_score.compare(captured, save, files.membership, files.defines, mut report)
+        "wars" => oracle.state.wars.compare(captured, save, mut report)
+        "politics" => oracle.rest.politics.compare(captured, save, mut report)
+        "naval_history" => {
+            oracle.rest.naval_history.compare_railway_buildings(captured, save, mut report)
+            oracle.rest.naval_history.compare(captured, save, files.railways, mut report)
+        }
+        "air_missions" => oracle.rest.air_missions.compare(captured, save, files.defines, given.recorded, mut report)
+        "governance" => oracle.state.governance.compare(captured, save, mut report)
+        "production" => oracle.state.production.compare(captured, save, files.equipment, mut report)
+        "production_output" => oracle.state.production.compare_line_output(past, captured, mut report)
+        "economy" => oracle.state.economy.compare(captured, save, files.equipment, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, given.recorded, mut report) }
+        "power_ledger" => oracle.rest.power_ledger.compare(captured, save, mut report)
+        "combat_log" => oracle.rest.combat_log.compare(captured, save, mut report)
+        "factories" => oracle.rest.factories.compare(captured, save, files.membership, files.buildings, mut report)
+        "construction" => oracle.state.construction.compare(captured, save, files.membership, files.base_resources, files.buildings, files.defines, mut report)
+        "construction_output" => oracle.state.construction.compare_output(past, captured, mut report)
+        "characters" => oracle.state.characters.compare(captured, save, files.leader_traits, mut report)
+        "intel" => {
+            oracle.state.intel.compare_surrender_inputs(captured, save, given.recount, mut report)
+            oracle.state.intel.compare(captured, save, files.agency_upgrades, files.membership, mut report)
+        }
+        "air" => oracle.rest.air.compare(captured, save, files.defines, mut report)
+        "projects" => {
+            oracle.state.projects.compare(captured, save, files.graph, mut report)
+            oracle.state.projects.compare_scientists(captured, save, mut report)
+        }
+        "saved_event_targets" => oracle.rest.saved_event_targets.compare(captured, save, mut report)
+        "equipment_destruction" => {
+            oracle.rest.equipment_destruction.compare(captured, mut report)
+            oracle.rest.equipment_destruction.compare_deletions(past, captured, save, mut report)
+        }
+        "session" => oracle.rest.session.compare(captured, save, mut report)
+        "modifiers" => oracle.rest.modifiers.compare(captured, save, mut report)
+        "stability" => oracle.rest.stability.compare(captured, save, mut report)
+        "weather" => oracle.state.weather.compare(captured, save, files.temperature, files.province_modifiers, mut report)
+        "fog" => oracle.state.fog.compare(captured, save, mut report)
+        "visibility" => oracle.state.visibility.compare(captured, save, files.equipment, files.essential_caps, mut report)
+        "rocket_output" => oracle.rest.rocket_output.compare(past, captured, mut report)
+        "peace" => oracle.state.peace.compare(past, captured, save, mut report)
+        "land" => {
+            oracle.rest.land.compare_units(captured, given.document, mut report)
+            oracle.rest.land.compare_history(past, captured, given.document, save, mut report)
+        }
+        "naval_result_sources" => oracle.rest.naval_result_sources.compare(past, captured, mut report)
+        "event_feed" => oracle.rest.event_feed.compare(past, captured, given.document, mut report)
+        "air_ledger" => oracle.rest.air_ledger.compare(past, captured, save, files.areas, files.buildings, mut report)
+        _ => {
+            // `recount:ArmyTotals`: that table alone.
+            let name = check.replace("recount:", "")
+            let .Some(table) = table_named(name) else { fail invalid("no check is called $check") }
+            if oracle.recount.COUNTED.any({ one => one == table }) { oracle.recount.compare_table(captured, table, files.defines, mut report) } else { oracle.recount.compare_table_behind(past, captured, table, mut report) }
+        }
+    }
+    said_of(report)
+}

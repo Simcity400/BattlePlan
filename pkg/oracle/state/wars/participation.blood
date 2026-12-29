@@ -9,9 +9,7 @@ fn compare_participation(captured: oracle.Captured, save: content.save.Save, cou
     report.limitation("The text save omits the runtime unknown-casualty participation score and computed participation totals/shares.", "war participation")
     compare_ledgers(ledgers, captures, save, countries, mut report)?
     let owned: Vec<record.tables.domains.wars.WarOwnedRelationRow> = captured.frame.complete()?
-    let owners: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for row in owned { for raw in [row.owner, row.first_country, row.second_country] { let _ = owners.insert(countries.required_tag(raw)?.to_owned()) } }
-    let deliveries = compare_histories(histories, owners, save, countries, mut report)?
+    let deliveries = compare_histories(histories, save, countries, mut report)?
     report.compared("WarParticipation saved score components and endpoints", ledgers.len())
     report.compared("WarCapturedProvinces complete membership", captures.len())
     report.compared("WarLendLeaseHistories native delivery inputs", deliveries)
@@ -63,10 +61,9 @@ priv fn compare_scores(row: record.tables.domains.wars.WarParticipationRow, save
 }
 
 /// Answers how many histories were compared: the recorded ones, and the saved ones that must be zero because nobody recorded them.
-priv fn compare_histories(histories: [record.tables.domains.wars.WarLendLeaseHistoryRow], owners: std.BTreeSet<Vec<u8>>, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+priv fn compare_histories(histories: [record.tables.domains.wars.WarLendLeaseHistoryRow], save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) -> u64 fails { record.Invalid } {
     let saved: std.BTreeMap<(Vec<u8>, Vec<u8>), [i64; 4]> = std.BTreeMap.new()
     for history in save.war_delivery_histories {
-        if !owners.contains(history.owner) { continue }
         let key = (history.owner.clone(), history.target.clone())
         if saved.contains(key) { fail oracle.invalid("ambiguous saved participation delivery history") }
         saved.insert(key, [history.industry_sent, history.fuel_sent, history.industry_received, history.fuel_received])
@@ -77,8 +74,13 @@ priv fn compare_histories(histories: [record.tables.domains.wars.WarLendLeaseHis
         let owner = countries.required_tag(row.country)?
         let target = countries.required_tag(row.target)?
         let label = "WarLendLeaseHistories ${oracle.shown(owner)} -> ${oracle.shown(target)}"
-        if !owners.contains(owner) { report.difference("$label owner", "recorded owner", "outside recorded war rosters") }
-        let actual: [i64; 4] = [row.industry_sent, row.fuel_sent, row.industry_received, row.fuel_received]
+        let (.Some(sent), .Some(fuel), .Some(received), .Some(got)) = (row.industry_sent.value, row.fuel_sent.value, row.industry_received.value, row.fuel_received.value) else {
+            let _ = saved.remove((owner.to_owned(), target.to_owned()))
+            report.difference(label, "incomplete recorded history", "all four balances")
+            compared -= 1
+            continue
+        }
+        let actual: [i64; 4] = [sent, fuel, received, got]
         if saved.remove((owner.to_owned(), target.to_owned())) is .Some(expected) { report.equal({ => label.clone() }, actual, expected) } else {
             // The game leaves out a history that is zero in its own binary fractions.
             let kept: [i64; 4] = [record.tables.base.fixed5_to_q15(actual[0]), record.tables.base.fixed5_to_q15(actual[1]), record.tables.base.fixed5_to_q15(actual[2]), record.tables.base.fixed5_to_q15(actual[3])]

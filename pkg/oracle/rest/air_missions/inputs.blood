@@ -28,8 +28,16 @@ fn compare_inputs(captured: oracle.Captured, save: content.save.Save, kept: Kept
     let missions = kept.missions()?
     let rows: Vec<record.tables.domains.air.AirMissionInputRow> = captured.frame.complete()?
     let is_same = rows.len() == missions.len()
-    for at in 0..std.num.min(rows.len(), missions.len()) { if rows[at].wing != missions[at].wing { is_same = false } }
+    for at in 0..std.num.min(rows.len(), missions.len()) {
+        if rows[at].wing != missions[at].wing { is_same = false }
+        if at > 0 && rows[at - 1].wing >= rows[at].wing { fail oracle.invalid("air mission wing repeats or is out of order") }
+    }
     if !is_same { fail oracle.invalid("air mission inputs differ from the registered missions") }
+    save.air_wings.for_each { id, wing =>
+        if wing.mission_region.is_some() && oracle.found(rows.len(), { at => rows[at].wing }, id).is_none() {
+            report.difference("air mission $id registration", "absent", "present")
+        }
+    }
     let clocks = Clocks { is_asked: false, observed: false, held: false }
     for row in rows {
         if check_input(row, factors)? {
@@ -40,13 +48,22 @@ fn compare_inputs(captured: oracle.Captured, save: content.save.Save, kept: Kept
         let has_members = wings[at].mission_mask & record.tables.domains.air.AIR_MISSION_REACHED_IDS != 0
         let is_right = if has_members { row.reached_provinces.len().to_i64() == row.reached_count.to_i64() } else { row.reached_provinces.is_empty() }
         if !is_right { fail oracle.invalid("air mission ${row.wing} reached provinces disagree with its mask or count") }
-        let saved: Option<i64> = if save.air_wings.get_view(row.wing) is .Some(own) { own.region_change_penalty } else { .None }
+        let .Some(own) = save.air_wings.get_view(row.wing) else {
+            report.difference("air mission ${row.wing} wing", "present", "absent")
+            continue
+        }
+        if own.mission_region.is_none() { report.difference("air mission ${row.wing} registration", "present", "absent") }
+        // check_input requires a count exactly when executing. The writer omits zero counts.
+        let aircraft: Option<i32> = row.effective_aircraft.require("AirMissionInputs.effective_aircraft")?.to_owned()
+        let expected: Option<i32> = if own.executing_mission.is_some() { .Some(own.effective_planes_count ?? 0) } else { .None }
+        report.equal({ => "air mission ${row.wing} effective_planes_count" }, aircraft, expected)
+        let saved = own.region_change_penalty
         if saved != .Some(row.reassignment_penalty_raw) { report.difference("air mission ${row.wing} region_change_penalty", row.reassignment_penalty_raw, if saved is .Some(raw) { "$raw" } else { "absent" }) }
     }
     report.compared("AirMissionInputs", rows.len())
     for row in rows { if row.cas_ratio_raw is .NotRecorded { report.limitation("The older recording did not capture the CAS diversion ratio.", "AirMissionInputs ${row.wing} cas_ratio_raw") } }
     report.limitation(
-        "The save holds no other sortie operand: mission coverage, last target, reached provinces and pool-definition flags are checked for structure only. The mission's CAS diversion ratio, retained-count interception predicate, current execution/count and cached aircraft-detection statistics have no saved counterpart; compare its recorded value or read refusal with an independent native read at the same paused hour.",
+        "Execution and effective count are checked through the shared wing fuel inputs. Coverage, last target, reached provinces and pool-definition flags are checked for structure only. The CAS diversion ratio, retained-count interception predicate and cached aircraft-detection statistics need a matched native read.",
         "AirMissionInputs"
     )
 }

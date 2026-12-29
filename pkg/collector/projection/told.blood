@@ -87,6 +87,11 @@ fn Last.take(mut last: Last, at: Moment) -> Option<i32> {
     on
 }
 fn Last.is_told(mut last: Last, at: Moment) { last.told = .Some((at.branch, at.hour)) }
+fn Last.goes_on<R>(mut last: Last, at: Moment) -> Option<Told<R>> {
+    let on = last.on(at)?
+    last.is_told(at)
+    .Some(.Same { on })
+}
 fn Last.carried(mut last: Last, at: Moment, witness: [u64]) -> Option<i32> {
     if witness.is_empty() || last.witness.view_of() != witness { return .None }
     let on = last.on(at)?

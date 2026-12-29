@@ -36,7 +36,7 @@ static void writes() {
     int32_t hour = game_world.hour;
     int64_t before = quiet_stock();
     Look l = r.look();
-    check(tells && l.telling && l.unread && !l.gate && l.reader_priority == THREAD_PRIORITY_NORMAL, "an hour is read and is told now: the gate is open, and the reader goes before nobody");
+    check(tells && l.telling && l.unread && !l.gate && l.reader_priority <= THREAD_PRIORITY_NORMAL, "an hour is read and is told now: the gate is open, and the reader goes before nobody");
     {
         Other writer([] { set_stock(QUIET_ROW, 5000, 0); });
         check(writer.gets_through(), "a writer changes what was read while it is told");

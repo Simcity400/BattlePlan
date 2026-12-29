@@ -5,13 +5,13 @@ struct FightsWork { progress: collector.combat.progress.Progress, land: collecto
 struct FightsSaid { progress: collector.combat.progress.Tables, land: collector.combat.land.Tables, log: collector.combat.log.Tables }
 
 fn FightsWork.tell(mut work: FightsWork, hour: Common, mut took: Took) -> FightsSaid needs { collector.core.Afterwards } {
-    took.telling(.Combat) { mut _times => work.tell_parts(hour) }
+    took.telling(.Combat) { mut times => work.tell_parts(hour, mut times) }
 }
 /// Battles whose losses couldn't be read count among the events that are lost.
-priv fn FightsWork.tell_parts(mut work: FightsWork, hour: Common) -> FightsSaid needs { collector.memory.Keeping } {
-    let progress = work.progress.tell(hour.at, hour.stretch)
-    let land = work.land.tell(hour.at, hour.events, hour.stretch, hour.standing.land, work.progress.lost_reads())
-    FightsSaid { progress: move progress, land: move land, log: work.log.tell(hour.at_of(.CombatLog), hour.stretch) }
+priv fn FightsWork.tell_parts(mut work: FightsWork, hour: Common, mut times: collector.timing.TableTimes) -> FightsSaid needs { collector.memory.Keeping, std.sys.Clock } {
+    let progress = times.timed(.LandCombatProgress, { mut _t => work.progress.tell(hour.at, hour.stretch) })
+    let land = times.timed(.LandCombatResults, { mut _t => work.land.tell(hour.at, hour.events, hour.stretch, hour.standing.land, work.progress.lost_reads()) })
+    FightsSaid { progress: move progress, land: move land, log: times.timed(.CombatLogEquipment, { mut _t => work.log.tell(hour.at_of(.CombatLog), hour.stretch) }) }
 }
 
 fn hand_fights(move said: FightsSaid, mut hour: collector.spool.Hour) {

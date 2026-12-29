@@ -74,6 +74,10 @@ priv fn LiveWriter.learn(mut writer: LiveWriter, fd: std.os.Fd, container: recor
     writer.known.has_stop = records.stops.any({ stop => stop.spool == writer.source && stop.capture == writer.capture })
     writer.known.has_facts = container.root.facts.any({ fact => fact.name == FACTS_NAME })
     writer.known.sessions = records.sessions.clone()
+    for session in records.sessions {
+        let is_ours = records.cursors.any({ held => held.session == session.id && held.source == writer.source })
+        if !is_ours || records.cursors.any({ held => held.session == session.id && held.source != writer.source }) { writer.known.others.push(session.id) }
+    }
     writer.known.gaps = records.gaps.clone()
     writer.known.losses = [control.clone() for control in records.controls if control is .EventLoss { .. }]
     writer.known.doubts = records.doubts.clone()
@@ -126,6 +130,8 @@ priv fn LiveWriter.go_on(mut writer: LiveWriter, mut file: record.write.hours.Ho
     }
     writer.segments = state.at.segment
     writer.restore_session(state, cursor)?
+    // A build before this one took the branches of this capture in under the numbers that they have.
+    if writer.begun.is_some() && writer.numbers.is_empty() { writer.known.others.clear() }
     if writer.begun.is_some() { file.follow_journal(writer.columns) }
     if file.open().is_none() { writer.ended = writer.last_run(container.runs) }
     // What was left half moved lies in its place now, and `container` knows only the old ones.

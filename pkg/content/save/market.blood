@@ -172,12 +172,16 @@ pub fn terms(root: content.save.Fields) -> Option<Vec<Terms>> fails { content.Fa
     }
     let requests = market.required_block("requests")?
     if requests.len() == 0 || requests.items[0].key is .Some(_) { fail content.save.invalid("market requests lacks sparse size") }
-    let _: u32 = requests.int_at(0)?
+    let size: u32 = requests.int_at(0)?
     for at in 1..requests.len() {
         requests.unnamed(at, "market request sparse entry must be unkeyed")?
         let holder = requests.inside(at)?
-        let _: u32 = holder.required_int("index")?
-        let .Some(entries) = holder.block("value")? else { continue }
+        let index: u32 = holder.required_int("index")?
+        if index >= size { fail content.save.invalid("market request index outside sparse array") }
+        let data = holder.block("data")?
+        let value = holder.block("value")?
+        if data.is_some() && value.is_some() { fail content.save.invalid("market request has both data and value") }
+        let .Some(entries) = (if data.is_some() { data } else { value }) else { continue }
         for place in 0..entries.len() {
             entries.unnamed(place, "market request must be unkeyed")?
             let fields = entries.inside(place)?

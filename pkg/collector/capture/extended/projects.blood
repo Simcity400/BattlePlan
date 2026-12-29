@@ -23,27 +23,27 @@ struct ProjectsSaid {
 }
 
 fn ProjectsWork.tell(mut work: ProjectsWork, hour: Common, mut took: Took) -> ProjectsSaid needs { std.sys.Clock } {
-    took.telling(.Projects) { mut _times => tell_projects(mut work.projects, mut work.sorties, hour) }
+    took.telling(.Projects) { mut times => tell_projects(mut work.projects, mut work.sorties, hour, mut times) }
 }
-priv fn tell_projects(mut projects: collector.capture.sampling.Projects, mut sorties: collector.capture.sampling.Sorties, hour: Common) -> ProjectsSaid {
+priv fn tell_projects(mut projects: collector.capture.sampling.Projects, mut sorties: collector.capture.sampling.Sorties, hour: Common, mut times: collector.timing.TableTimes) -> ProjectsSaid needs { std.sys.Clock } {
     ProjectsSaid {
-        programs: projects.programs.tell(hour.at_of(.Programs), hour.stretch)
-        scientists: projects.scientists.tell(hour.at_of(.Scientists), hour.stretch)
-        arsenal: projects.arsenal.tell(hour.at_of(.Arsenal), hour.stretch)
-        projects: projects.projects.tell(hour.at, hour.stretch)
-        guns: projects.guns.tell(hour.at, hour.stretch)
-        forces: projects.forces.tell(hour.at, hour.stretch)
-        sights: projects.sights.tell(hour.at, hour.stretch)
-        paths: projects.paths.tell(hour.at, hour.stretch)
-        intel: projects.intel.tell(hour.at, hour.stretch)
-        launch: projects.launch.tell(hour.at, hour.stretch)
-        raids: projects.raids.tell(hour.at, hour.stretch)
-        states: if hour.rests.has(.States) { collector.projects.resources.StateTables.untold() } else { projects.states.tell(hour.at, hour.stretch) }
-        trade: projects.trade.tell(hour.at_of(.Trade), hour.stretch)
-        supply: projects.supply.tell(hour.at, hour.stretch)
-        combats: sorties.combats.tell(hour.at, hour.stretch)
-        partners: sorties.partners.tell(hour.at, hour.stretch)
-        patrols: sorties.patrols.tell(hour.at, hour.stretch)
+        programs: times.timed(.ProjectPrograms, { mut _t => projects.programs.tell(hour.at_of(.Programs), hour.stretch) })
+        scientists: times.timed(.Scientists, { mut _t => projects.scientists.tell(hour.at_of(.Scientists), hour.stretch) })
+        arsenal: times.timed(.Nukes, { mut _t => projects.arsenal.tell(hour.at_of(.Arsenal), hour.stretch) })
+        projects: times.timed(.Projects, { mut _t => projects.projects.tell(hour.at, hour.stretch) })
+        guns: times.timed(.RailwayGunCounterInputs, { mut _t => projects.guns.tell(hour.at, hour.stretch) })
+        forces: times.timed(.RaidSpeedInputs, { mut _t => projects.forces.tell(hour.at, hour.stretch) })
+        sights: times.timed(.RaidTargetStatuses, { mut _t => projects.sights.tell(hour.at, hour.stretch) })
+        paths: times.timed(.RaidPathDistances, { mut _t => projects.paths.tell(hour.at, hour.stretch) })
+        intel: times.timed(.RaidIntelInputs, { mut _t => projects.intel.tell(hour.at, hour.stretch) })
+        launch: times.timed(.RaidCountryInputs, { mut _t => projects.launch.tell(hour.at, hour.stretch) })
+        raids: times.timed(.Raids, { mut _t => projects.raids.tell(hour.at, hour.stretch) })
+        states: if hour.rests.has(.States) { collector.projects.resources.StateTables.untold() } else { times.timed(.StateResourceInputs, { mut _t => projects.states.tell(hour.at, hour.stretch) }) }
+        trade: times.timed(.ResourceOrigins, { mut _t => projects.trade.tell(hour.at_of(.Trade), hour.stretch) })
+        supply: times.timed(.SupplyNodes, { mut _t => projects.supply.tell(hour.at, hour.stretch) })
+        combats: times.timed(.AirRegionCombat, { mut _t => sorties.combats.tell(hour.at, hour.stretch) })
+        partners: times.timed(.AirCountryRelations, { mut _t => sorties.partners.tell(hour.at, hour.stretch) })
+        patrols: times.timed(.AirNavalPatrolHistories, { mut _t => sorties.patrols.tell(hour.at, hour.stretch) })
     }
 }
 

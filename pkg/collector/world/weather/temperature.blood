@@ -55,8 +55,8 @@ fn Passes.moved(passes: Passes, hour: i32, words: Words) -> Option<Run> {
     .Some(Run { first: before.cursor.to_u32(), length: span.to_u32(), count: count.to_u32() })
 }
 
-/// An hour more. `is_proved`: no temperature differs from the hour before but those that `moved` named. Answers whether a new pass has begun, so that every province is to be told.
-fn Passes.go_on(mut passes: Passes, hour: i32, words: Words, is_proved: bool, rows: [engine.world.WeatherManagerProvinceWeatherRow]) -> bool {
+/// An hour more, with the sum over its temperatures (`Provinces.witness`). `is_proved`: no temperature differs from the hour before but those that `moved` named. Answers whether a new pass has begun, so that every province is to be told.
+fn Passes.go_on(mut passes: Passes, hour: i32, words: Words, is_proved: bool, rows: [engine.world.WeatherManagerProvinceWeatherRow], witness: u64) -> bool {
     let seed: Option<u32> = if is_proved && words.goes_on() { .Some(words.seed) } else { .None }
     let begins = !is_proved || !passes.is_on() || hour.to_i64() - passes.from.to_i64() >= LONGEST
     if begins {
@@ -68,8 +68,7 @@ fn Passes.go_on(mut passes: Passes, hour: i32, words: Words, is_proved: bool, ro
     } else {
         passes.hours.push(seed)
     }
-    let temperatures: Vec<i64> = [row.temperature for row in rows]
-    passes.witness = record.tables.domains.weather.temperature.witness(temperatures)
+    passes.witness = witness
     passes.before = .Some((hour, words))
     begins
 }

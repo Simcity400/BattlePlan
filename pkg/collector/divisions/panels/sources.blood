@@ -136,8 +136,7 @@ fn read_sources(mut kept: [Kept], seeds: [engine.army.DivisionSeed], who: [u64],
             kept[i].source.refusal = move refusal
             kept[i].source.refusal_at = hour.at.look
         }
-        let before = kept[i].source.designs.clone()
-        if kept[i].source.read_pool(seeds[i], hour, heard) && !is_anew && wishes.holds(kept[i].source.designs, before) { has_new_pool = true }
+        if kept[i].source.read_pool(seeds[i], hour, heard) is .Some(before) && !is_anew && wishes.holds(kept[i].source.designs, before) { has_new_pool = true }
     }
     wishes.is_common_new = is_common_new
     if is_common_new { wishes.common = wishes.uses.listed() }
@@ -178,10 +177,10 @@ priv fn stand(seed: engine.army.DivisionSeed, state: u64, mut grounds: Grounds, 
 }
 fn pair_of(high: u32, low: u32) -> u64 { high.to_u64() << 32 | low.to_u64() }
 
-/// Reads a pool that doesn't stand. Answers whether it has other designs now.
-priv fn Source.read_pool(mut source: Source, seed: engine.army.DivisionSeed, hour: Hour, heard: Heard) -> bool needs { collector.core.Reading } {
+/// Reads a pool that doesn't stand. Answers the previous designs when it has other designs now, `.None` when unchanged.
+priv fn Source.read_pool(mut source: Source, seed: engine.army.DivisionSeed, hour: Hour, heard: Heard) -> Option<Vec<Design>> needs { collector.core.Reading } {
     let stands = source.is_read && heard.pools.is_same(seed.pointer.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset))
-    if stands && !source.designs.any({ one => !heard.lives.is_same(one.pointer) }) { return false }
+    if stands && !source.designs.any({ one => !heard.lives.is_same(one.pointer) }) { return .None }
     let designs: Vec<Design> = []
     let read = try engine.land.DivisionPanelOperands.held_variants(seed) { entry => designs.push(Design { place: entry.source_ordinal, handle: entry.variant_handle, pointer: entry.variant_pointer }) }
     let refusal: Option<str> = .None
@@ -189,12 +188,12 @@ priv fn Source.read_pool(mut source: Source, seed: engine.army.DivisionSeed, hou
         refusal = .Some(refused.why.clone())
         designs.clear()
     }
-    if source.is_read && designs == source.designs && refusal == source.pool_refusal { return false }
+    if source.is_read && designs == source.designs && refusal == source.pool_refusal { return .None }
     source.is_read = true
-    source.designs = move designs
+    let before = std.mem.replace(mut source.designs, move designs)
     source.pool_refusal = move refusal
     source.pool_at = hour.at.look
-    true
+    .Some(move before)
 }
 
 /// Something shared, with what it said when it was read last.
@@ -323,10 +322,14 @@ priv fn terrain_numbers(asked: Asked) -> Content needs { engine.memory.Game } fa
     .Numbers(move numbers)
 }
 priv fn state_numbers(asked: Asked, game: u64) -> Content needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let numbers: Vec<i64> = []
-    // The list of the state's modifiers is looked for once, for all three.
+    let numbers: Vec<i64> = Vec.with_capacity(STATE_KEYS.len())
+    // One walk of the state's modifier accumulator answers all three rising keys.
     let _ = engine.world.State.movement_modifier_with(game, asked.at, asked.owner.to_u32(), STATE_KEYS[0]) { list, _first =>
-        for key in STATE_KEYS { numbers.push(engine.world.ModifierAccumulator.lookup_effective_at(list, key)?.effective) }
+        let values = [engine.memory.ModifierValue { raw: 0, present: false }; 3]
+        engine.world.ModifierAccumulator.lookup_many_at(list, STATE_KEYS, mut values)?
+        for i in 0..STATE_KEYS.len() {
+            numbers.push(if values[i].present { engine.world.ModifierDefinition.effective(STATE_KEYS[i], values[i].raw)? } else { 0 })
+        }
         0i64
     }?
     .Numbers(move numbers)

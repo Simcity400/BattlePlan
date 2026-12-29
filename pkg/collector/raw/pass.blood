@@ -114,7 +114,11 @@ pub fn Pass.shows(mut pass: Pass, mut picture: Picture) needs { Comparing } {
     picture.begins(pass.doubles)
     if picture.is_beside { return }
     if picture.list != pass.list { picture.changes_list(pass.list) }
-    if pass.has_doubts { picture.was_doubted(Comparing.doubts(pass.list, picture.blocks) + Comparing.doubts(pass.list, picture.left), pass.places) }
+    if pass.has_doubts {
+        let count = Comparing.doubts(pass.list, picture.blocks) + Comparing.doubts(pass.list, picture.left)
+        picture.was_doubted(count, pass.places)
+        if count != 0 && picture.is_vouched { picture.asks_all_again() }
+    }
     picture.left.clear()
     for block in picture.blocks { pass.shown[block.to_u64()] = pass.number }
     if picture.in_turns && pass.has_compared && !picture.blocks.is_empty() { Comparing.asks(pass.list, picture.wanted()) }
@@ -152,10 +156,12 @@ pub fn Pass.takes(mut pass: Pass, mut picture: Picture) needs { Comparing } {
     if picture.is_beside { return }
     picture.seen.resize_u8(picture.kept.pieces.len(), NOT_ASKED)
     if !pass.has_compared || picture.blocks.is_empty() { return picture.walks_all() }
-    if picture.asks_all { return Comparing.says(pass.list, picture.blocks, mut picture.seen) }
-    let all = Vec.zeroed_u8(picture.seen.len())
-    Comparing.says(pass.list, picture.blocks, mut all)
-    for at in picture.asked { picture.seen[at.to_u64()] = all[at.to_u64()] }
+    if picture.asks_all { Comparing.says(pass.list, picture.blocks, mut picture.seen) } else {
+        let all = Vec.zeroed_u8(picture.seen.len())
+        Comparing.says(pass.list, picture.blocks, mut all)
+        for at in picture.asked { picture.seen[at.to_u64()] = all[at.to_u64()] }
+    }
+    picture.holds_hooks()
 }
 /// All of it for a picture alone.
 pub fn Pass.over(mut pass: Pass, closing: u32, mut picture: Picture) needs { Comparing } {

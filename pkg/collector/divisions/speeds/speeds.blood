@@ -111,9 +111,10 @@ pub fn Speeds.read(mut speeds: Speeds, at: collector.projection.At, census: coll
 priv fn ways_of_hour(mut ground: Ground, mut rails: collector.divisions.Rails, census: collector.divisions.Census, before: Ways, since: u32, at: collector.projection.At, sees_buildings: bool) -> (Ways, Option<engine.country.CountryReader>) needs { collector.core.Reading } {
     rails.begins(at.game)
     let is_same_ground = ground.begin(at.game, collector.observe.changes.world_inputs.is_map_stable(sees_buildings))
-    // A division that is what it was goes the same way over the same ground.
+    // A division that is what it was goes the same way over the same ground, even when another division came or went in the roster.
     let stand = if is_same_ground { census.standing(since, 0, census.seeds.len()) } else { [] }
-    let found = ground.ways(census.seeds, at.look, before, stand)
+    let changes = if is_same_ground && stand.is_empty() { census.changes_since(since, 0, census.seeds.len()) } else { [] }
+    let found = ground.ways(census.seeds, at.look, before, stand, changes)
     let countries: Option<engine.country.CountryReader> = .None
     if !found.movers.is_empty() {
         countries = (try engine.country.CountryReader.new(at.game)).ok()

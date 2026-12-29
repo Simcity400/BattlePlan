@@ -108,6 +108,8 @@ pub struct Progress {
 pub enum ContentDoubt {
     /// The settings on the disk are not what the game runs with, and the recording follows the game.
     Differs(str)
+    /// The game and its hours are known, but some content could not be verified.
+    Incomplete(str)
     /// Nobody can say what the game has loaded, so what is read from its files is withheld.
     Unknown(str)
 }
@@ -205,6 +207,8 @@ pub struct Captured {
     pub failure_report: Option<str>
     /// What the user has to know of recorded hours, in whole sentences.
     pub concerns: Vec<str> = []
+    /// Which campaigns have hours that no recording has, and where those are kept (`publish.session.campaigns_apart`).
+    pub kept: Vec<str> = []
     /// Hours still waited when it was saved, and the helper adds them behind it (`Control.take_adding`).
     pub is_adding: bool = false
     /// How many, if that is known.
@@ -362,7 +366,7 @@ priv fn record_new(around: Around, handed: [HandedSession], mut crew: Crew, mut 
     let .Some(gathered) = await_installation(around, mut crew, { => around.mounted() }, { => try wait_for_campaign(around) })? else { return Captured.nothing() }
     Owner.connecting()
     let (session, events) = begin_session_behind(around.made.root, around.made.target, around.target, around.recorder, gathered, around.demands, handed)?
-    let done = try attach_and_record(around, session, around.made.target, events, false, gathered.differs, mut crew, mut known)
+    let done = try attach_and_record(around, session, around.made.target, events, false, gathered.doubt(), mut crew, mut known)
     if done is .Err(_) && !known.started { let _ = try remove_active(path_in(around.made.root, ACTIVE_FILE), session.folder) }
     session.let_go()
     events.close()
@@ -385,7 +389,7 @@ priv fn Around.call_off(around: Around, session: Session, mut known: Known) need
     if around.control.loadings().holds(around.target.pid, around.target.start_time) { fail failed("collector loading is still pending; spool retained") }
     let presence = Leaving.of(session.folder, session.configured.start, around.process.has_exited()?).observe()
     if !presence.is_gone() { fail failed("$COLLECTOR_UNLOAD_WARNING; spool retained") }
-    if !campaigns_at_end(session.folder)?.is_empty() { fail failed("recorded hours await recovery; spool retained") }
+    if !publish.session.written_campaigns(session.folder)?.is_empty() || !publish.session.spools_apart(session.folder)?.is_empty() { fail failed("recorded hours await recovery; spool retained") }
     let places = publish.session.Places { session: session.folder.clone(), recordings: session.configured.recordings()? }
     let completed = game.json.object([
         ("replays", game.json.list([])), ("nothing_recorded", game.json.of_bool(true)), (CLEANUP_IF_EMPTY, game.json.of_bool(true)), ("detach_requested", game.json.of_bool(true)), ("drain_complete", game.json.of_bool(true))
@@ -551,9 +555,9 @@ priv fn wait_for_campaign(around: Around) -> bool needs { Looking, std.sys.Stdio
 }
 
 /// Loads the collector unless it is there already, and records until the end is written down.
-priv fn attach_and_record(around: Around, session: Session, recordings: str, events: Events, is_taken: bool, differs: Option<str>, mut crew: Crew, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
+priv fn attach_and_record(around: Around, session: Session, recordings: str, events: Events, is_taken: bool, doubt: Option<ContentDoubt>, mut crew: Crew, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
     let course = Course.begin(around, publish.session.Places { session: session.folder.clone(), recordings: recordings.clone() })?
-    course.doubt(differs)
+    course.content = doubt.clone()
     let version = session.configured.start.identity.recorder_version.clone()
     if version != around.made.version { course.begun_by = .Some(version) }
     // The helper packs the game's facts while the collector gets ready.
@@ -676,13 +680,17 @@ priv fn Course.take(mut course: Course, news: News) needs { std.sys.Stdio, Owner
         .Failed(why) => std.sys.Stdio.eprintln("The recorder's helper: $why")
         .Gathered(found) => {
             for line in found.lines { say(line) }
-            course.doubt(found.differs)
+            if !(course.content is .Some(.Unknown(_))) { course.content = found.doubt() }
         }
         .Ungathered(why) => std.sys.Stdio.eprintln("The recorder's helper goes on writing without the installation: $why")
         _ => ()
     }
 }
-priv fn Course.doubt(mut course: Course, differs: Option<str>) { if differs is .Some(why) && course.content is .None { course.content = .Some(.Differs(why.clone())) } }
+fn GatheredNews.doubt(found: GatheredNews) -> Option<ContentDoubt> {
+    if found.incomplete is .Some(why) { return .Some(.Incomplete(why.clone())) }
+    if found.differs is .Some(why) { return .Some(.Differs(why.clone())) }
+    .None
+}
 /// Hears once what the collector says of the game's lists.
 priv fn Course.judge(mut course: Course) needs { std.sys.Fs, std.sys.Stdio } {
     if course.is_judged { return }
@@ -1023,7 +1031,7 @@ fn Course.write_down(course: Course, around: Around, session: Session, found: Fo
     let undiscarded: Option<Undiscarded> = if discard_target(found.ending, course.read_at_stop) is .Some(.Err(why)) { .Some(why) } else { .None }
     Captured {
         detach_requested: course.requested_detach || was_asked, was_asked, process_exited: found.process_exited, recordings: finished.recordings.clone(), discarded: finished.discarded, undiscarded, rerouted: course.rerouted && !was_asked, not_continued: found.refusal.clone()
-        omitted: omissions_of(finished.omitted), waiting: finished.waiting.clone(), unrenamed: finished.unrenamed.clone(), failure_report: finished.failure_report.clone(), concerns: finished.concerns.clone()
+        omitted: omissions_of(finished.omitted), waiting: finished.waiting.clone(), unrenamed: finished.unrenamed.clone(), failure_report: finished.failure_report.clone(), concerns: finished.concerns.clone(), kept: finished.kept.clone()
     }
 }
 fn omissions_of(told: [OmissionNews]) -> Vec<publish.session.Omission> {

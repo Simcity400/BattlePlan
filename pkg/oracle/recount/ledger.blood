@@ -1,0 +1,99 @@
+/// A save retains two days of air activity. The totals in the recording cover
+/// the entire run, including events published after the hour they describe.
+namespace oracle.recount
+
+/// The owner of a number can change during the run. Keep the small country
+/// index only at its changes, independently of the hourly event lists.
+struct Owners { hour: i32, identities: Map<u32, (u32, u32)> }
+
+fn owner_history(past: oracle.Past, captured: oracle.Captured) -> Vec<Owners> needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let owners: Vec<Owners> = []
+    let reads = [record.derive.Reads { table: .Countries, columns: "canonical_slot" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }]
+    past.changes(captured, reads) { frame => try owners_at(frame, mut owners) }?
+    owners
+}
+priv fn owners_at(frame: record.derive.Frame, mut owners: Vec<Owners>) fails { record.Invalid } {
+    let countries = frame.column(.Countries, "canonical_slot")?
+    let links = frame.column(.CountryLinks, "canonical_slot")?
+    let slots: Map<u32, u32> = Map.new()
+    for at in 0..countries.len() {
+        let slot = countries.number(at).to_u32()
+        let id = countries.keys()[at].low
+        if links.find(id) is .Some(link) && links.number(link) == slot.to_i64() && !slots.contains(slot) { let _ = slots.put(slot, id.to_u32()) }
+    }
+    let identities: Map<u32, (u32, u32)> = Map.new()
+    for at in 0..links.len() {
+        let slot = links.number(at).to_u32()
+        let raw = links.keys()[at].low.to_u32()
+        if raw != 0 && slots.lookup(slot) is .Some(id) { let _ = identities.put(raw, (slot, id)) }
+    }
+    owners.push(Owners { hour: frame.hour, identities })
+}
+
+priv struct Ledger {
+    book: Book
+    delays: Map<record.file.Key, i64>
+}
+
+priv fn Ledger.note(mut ledger: Ledger, key: record.file.Key, column: u64, amount: i64, hour: i32, occurred: i32) {
+    ledger.book.add(key, column, .Some(amount))
+    let delay = hour.saturating_sub(occurred).to_i64()
+    let longest = std.num.max(ledger.delays.lookup(key) ?? 0, delay)
+    let _ = ledger.delays.put(key, longest)
+}
+priv fn loss_owner(owners: Owners, country: u32) -> (u32, u32) {
+    let none = record.tables.derived.AirLossTotalRow.NONE
+    if country == 0 { return (none, none) }
+    owners.identities.lookup(country) ?? (none, country)
+}
+priv fn Ledger.observe(mut ledger: Ledger, frame: record.derive.Frame, owners: Owners, losses: bool) fails { record.Invalid } {
+    if losses {
+        let rows: Vec<record.tables.domains.air.AirLossEventRow> = frame.complete()?
+        if rows.is_empty() { return }
+        for row in rows {
+            let (slot, id) = loss_owner(owners, row.country)
+            let known = row.opponent is .Some(other) && owners.identities.contains(other)
+            let key = record.tables.derived.AirLossTotalRow.key_of(slot, id, row.area, row.native_cause)
+            let column = if row.credited_enemy { 0u64 } else { 2u64 }
+            ledger.note(wide_key(key), if known { column } else { column + 1 }, row.amount_raw, frame.hour, row.game_hour)
+        }
+    } else {
+        let rows: Vec<record.tables.domains.air.BuildingBombingDamageRow> = frame.complete()?
+        if rows.is_empty() { return }
+        for row in rows {
+            if !(row.cause is .AirMission | .AirNaval) { continue }
+            let cause = std.arena.Ordinal.index(row.cause).to_u8()
+            for (column, country) in [(0u64, row.attacker ?? 0), (1u64, row.victim)] {
+                let (slot, id) = loss_owner(owners, country)
+                let key = record.tables.derived.BombingTotalRow.key_of(slot, id, cause)
+                ledger.note(wide_key(key), column, row.amount_raw, frame.hour, row.game_hour)
+            }
+        }
+    }
+}
+
+fn check_ledger(past: oracle.Past, captured: oracle.Captured, table: record.tables.Table, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let losses = table == .AirLossTotals
+    let source: record.tables.Table = if losses { .AirLossEvents } else { .BuildingBombingDamage }
+    let columns: Vec<str> = if losses { ["dealt_known", "dealt_unknown", "taken_known", "taken_unknown", "late"] } else { ["dealt", "taken", "late"] }
+    let ledger = Ledger { book: Book.new(columns.len()), delays: Map.new() }
+    let owners = owner_history(past, captured)?
+    let now = captured.frame.hour
+    let since = owners[0].hour
+    let index: u64 = 0
+    let failed: Option<str> = .None
+    if since < now {
+        past.visit(captured.branch, since, now - 1, [], [source]) { frame =>
+            // The recorder starts a fresh sum at a load, where there is no
+            // completed interval to publish. A later gap still refuses the sum.
+            if frame.hour == since && frame.table(source) is .Some(held) && held.stand is .Unavailable { reason } && reason == "event ledger first/branch/recovery interval is partial" { return true }
+            while index + 1 < owners.len() && owners[index + 1].hour <= frame.hour { index += 1 }
+            if (try ledger.observe(frame, owners[index], losses)) is .Err(refused) { failed = .Some(refused.why.clone()) }
+            failed.is_none()
+        }?
+    }
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
+    ledger.observe(captured.frame, owners[owners.len() - 1], losses)?
+    for (key, delay) in ledger.delays.entries() { ledger.book.add(key, columns.len() - 1, .Some(delay)) }
+    check(captured, table, columns, ledger.book, mut report)?
+}

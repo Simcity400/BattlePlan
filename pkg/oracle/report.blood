@@ -110,11 +110,14 @@ pub fn Report.difference<A: Debug, B: Debug>(mut report: Report, field: str, rep
     Debug.debug(replay, mut text)
     text.push(", save ")
     Debug.debug(save, mut text)
+    report.note_difference(text)
+}
+priv fn Report.note_difference(mut report: Report, text: str) {
     let group: str = if report.active_comparison is .Some(name) { name.clone() } else { "direct comparisons" }
     let count = report.difference_groups.remove(group) ?? 0
     report.difference_groups.insert(group.clone(), count + 1)
     report.difference_owners.push(group)
-    report.differences.push(text)
+    report.differences.push(text.clone())
 }
 /// Notes a difference if there is one.
 ///
@@ -233,6 +236,19 @@ pub fn Report.compared(mut report: Report, table: str, rows: u64) {
     let earlier = report.compared_tables.remove(table) ?? 0
     report.compared_tables.insert(table.clone(), earlier + rows)
 }
+/// Notes a sum of the recorder that is not what the rows of its hour add up to. Neither side is from a save.
+fn Report.miscounted<A: Debug, B: Debug>(mut report: Report, field: str, recorded: A, counted: B) {
+    let text = "$field: recorded "
+    Debug.debug(recorded, mut text)
+    text.push(", counted ")
+    Debug.debug(counted, mut text)
+    report.note_difference(text)
+}
+/// Adds to the count of rows that were counted again. They are no field comparisons with the save.
+fn Report.recounted(mut report: Report, table: record.tables.Table, rows: u64) { report.compared("recount of ${table.name()}", rows) }
+/// Notes why a table was not counted again, and what of one was not.
+fn Report.not_recounted(mut report: Report, table: record.tables.Table, why: str) { report.limitation("recounts that could not be made", "${table.name()}: $why") }
+fn Report.recount_leaves_out(mut report: Report, columns: str, why: str) { report.limitation("recounts leave these columns out", "$columns: $why") }
 /// Notes something that a save can't prove. The report shows the subjects of each reason in the order they came.
 pub fn Report.limitation(mut report: Report, reason: str, move subject: str) {
     let subjects = report.limitations.remove(reason) ?? []

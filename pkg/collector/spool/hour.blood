@@ -90,14 +90,29 @@ priv fn before_told(table: record.tables.Table) -> record.frame.TableGiven { if 
 /// every hour, or `hand_over` has nothing to hand over.
 ///
 /// A table that is carried is told by whoever carries it, and `.NotRead` of its part, which wasn't called, says nothing.
+///
+/// **Most of some 416 tables have no rows for an hour,** and each kind of row has a function of its own here. So whatever has none goes the one way that all share, or every hour would fetch the code of all of them.
+@inline
 pub fn Hour.tell<R: record.rows.Row>(mut hour: Hour, table: record.tables.Table, move told: collector.projection.Told<R>, into: (move Vec<R>) -> record.tables.TableRows) {
+    if told is .Same { on } { return hour.tell_same(table, on) }
+    if told is .NotRead { return hour.tell_nothing(table) }
+    hour.tell_rows(table, move told, into)
+}
+fn Hour.tell_same(mut hour: Hour, table: record.tables.Table, on: i32) { if hour.is_first(table, .Looked) { hour.given.tables[std.arena.Ordinal.index(table)] = .Same { since: hour.hour_of(table, on) } } }
+fn Hour.tell_nothing(mut hour: Hour, table: record.tables.Table) { if !hour.carried.contains(table) && hour.is_first(table, .Passed) { hour.given.tables[std.arena.Ordinal.index(table)] = .NotRead } }
+/// False when somebody has told the table already: then it is unavailable.
+priv fn Hour.is_first(mut hour: Hour, table: record.tables.Table, stand: Stand) -> bool {
     let at = std.arena.Ordinal.index(table)
-    if told is .NotRead && hour.carried.contains(table) { return }
     if hour.stands[at] != .Untold {
         hour.refuse(table, "${table.name()}: two parts of the collector told this table in one hour")
-        return
+        return false
     }
-    hour.stands[at] = if told.is_looked_at() { .Looked } else { .Passed }
+    hour.stands[at] = stand
+    true
+}
+@cold
+fn Hour.tell_rows<R: record.rows.Row>(mut hour: Hour, table: record.tables.Table, move told: collector.projection.Told<R>, into: (move Vec<R>) -> record.tables.TableRows) {
+    if !hour.is_first(table, .Looked) { return }
     let given: record.frame.TableGiven = match move told {
         .Same { on } => .Same { since: hour.hour_of(table, on) }
         .NotRead => .NotRead
@@ -107,7 +122,7 @@ pub fn Hour.tell<R: record.rows.Row>(mut hour: Hour, table: record.tables.Table,
         .Partial { rows, missing } => .Truncated { rows: into(move rows), missing }
         .Unavailable(why) => .Unavailable { reason: why }
     }
-    hour.given.tables[at] = move given
+    hour.given.tables[std.arena.Ordinal.index(table)] = move given
 }
 
 /// Nobody was called for the table, because nothing that it is made of is another one: it was looked at, and is what it was in the hour `since`, the last that the recording has of it. Before any `tell`.

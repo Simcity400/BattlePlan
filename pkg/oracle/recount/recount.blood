@@ -1,0 +1,202 @@
+/// The recorder's sums, counted again from recorded rows at and before the compared hour. This checks internal consistency.
+/// Where the game also saves an operand, `oracle.rest` and `oracle.state` check it independently. Production output and technology
+/// costs are examples of operands the save cannot establish.
+///
+/// The recorder keeps its sums from hour to hour and changes only what moved. Here everything is counted from nothing, by code of its own,
+/// so a row that was missed, counted twice or credited to another country shows. It holds at every hour, not only at that of a save.
+namespace oracle.recount
+
+/// What a cell has to hold.
+@derive(Copy, Eq)
+enum Cell { Is(i64), Unrecorded, Nothing }
+impl oracle.Debug for Cell {
+    fn debug(value: Self, mut out: str) {
+        match value {
+            .Is(number) => out.push("$number")
+            .Unrecorded => out.push("not recorded")
+            .Nothing => out.push("nothing")
+        }
+    }
+}
+
+/// A sum, and whether one of its parts is not known. Such a sum is not recorded, and neither is one past 64 bits.
+@derive(Copy)
+struct Sum { amount: game.number.Wide, is_unknown: bool }
+const NOTHING: Sum = Sum { amount: game.number.Wide.from_i64(0), is_unknown: false }
+fn Sum.add(mut sum: Sum, part: Option<i64>) { if part is .Some(own) { sum.amount = sum.amount.wrapping_add(game.number.Wide.from_i64(own)) } else { sum.is_unknown = true } }
+fn Sum.known(sum: Sum) -> Option<i64> { if sum.is_unknown { .None } else { (try sum.amount.to_i64()).ok() } }
+fn Sum.cell(sum: Sum) -> Cell { if sum.known() is .Some(own) { .Is(own) } else { .Unrecorded } }
+
+/// The rows that a table has to have, each with a sum for every column that is counted.
+struct Book { width: u64, places: Map<record.file.Key, u64>, keys: Vec<record.file.Key>, sums: Vec<Sum> }
+fn Book.new(width: u64) -> Book { Book { width, places: Map.new(), keys: [], sums: [] } }
+/// The place of a row. One that was not there has nothing yet.
+fn Book.row(mut book: Book, key: record.file.Key) -> u64 {
+    if book.places.lookup(key) is .Some(at) { return at }
+    let at = book.keys.len()
+    let _ = book.places.put(key, at)
+    book.keys.push(key)
+    for _ in 0..book.width { book.sums.push(NOTHING) }
+    at
+}
+fn Book.add(mut book: Book, key: record.file.Key, column: u64, part: Option<i64>) {
+    let at = book.row(key) * book.width + column
+    let sum = book.sums[at]
+    sum.add(part)
+    book.sums[at] = sum
+}
+/// Nobody knows this column of any row but `except`: something in it belongs to a country that nobody knows.
+fn Book.forget(mut book: Book, column: u64, except: Option<record.file.Key>) { for at in 0..book.keys.len() { if except != .Some(book.keys[at]) { book.sums[at * book.width + column].is_unknown = true } } }
+
+fn one_key(number: u64) -> record.file.Key { record.file.Key { high: 0, low: number } }
+/// A key whose number is below 64 bits but for a part that is shifted out at the top: `slot << 40 | side << 32 | last`.
+fn side_key(slot: u32, side: u64, last: u32) -> record.file.Key { record.file.Key { high: slot.to_u64() >> 24, low: slot.to_u64() << 40 | side << 32 | last.to_u64() } }
+fn key_text(key: record.file.Key) -> str { if key.high == 0 && key.low >> 32 == 0 { "${key.low}" } else if key.high == 0 { "${key.low >> 32}:${key.low & 0xffff_ffff}" } else { "${key.high}/${key.low >> 32}:${key.low & 0xffff_ffff}" } }
+
+/// The place in the game's list that a country's number leads to. 0 is no country.
+fn slot_of(countries: oracle.Countries, number: u32) -> Option<u32> {
+    if number == 0 { return .None }
+    if countries.by_number(number) is .Some(row) { .Some(row.canonical_slot) } else { .None }
+}
+
+/// Holds the named columns of a table against the book, and the rows against its rows, both ways.
+fn check(captured: oracle.Captured, table: record.tables.Table, columns: [str], book: Book, mut report: oracle.Report) fails { record.Invalid } { check_cells(captured, table, columns, book, { place, column => book.sums[place * book.width + column].cell() }, mut report)? }
+/// The same for a book of which only the rows count; `cell` tells what the row at a place of the book has to have in a column.
+fn check_cells(captured: oracle.Captured, table: record.tables.Table, columns: [str], book: Book, cell: (u64, u64) -> Cell, mut report: oracle.Report) fails { record.Invalid } {
+    let frame: view record.derive.Frame = captured.frame
+    frame.check_complete(table)?
+    let .Some(held) = frame.table(table) else { fail oracle.invalid(record.derive.NOT_SELECTED.clone()) }
+    let name = table.name()
+    let seen: u64 = 0
+    for place in 0..held.keys.len() {
+        let key = held.keys[place]
+        if book.places.lookup(key).is_none() { report.miscounted("$name ${key_text(key)}", "a row", "none") } else { seen += 1 }
+    }
+    if seen != book.keys.len() { for key in book.keys { if held.place_of(key).is_none() { report.miscounted("$name ${key_text(key)}", "no row", "one") } } }
+    for column in 0..columns.len() {
+        let cells = held.loose_column(frame.hour, columns[column])?
+        for place in 0..held.keys.len() {
+            let .Some(at) = book.places.lookup(held.keys[place]) else { continue }
+            let recorded: Cell = match cells.recorded(place)? {
+                .Value(.Some(number)) => .Is(number)
+                .Value(.None) => .Nothing
+                .NotRecorded => .Unrecorded
+            }
+            let counted = cell(at, column)
+            if recorded != counted { report.miscounted("$name ${key_text(held.keys[place])}.${columns[column]}", recorded, counted) }
+        }
+    }
+    report.recounted(table, seen)
+}
+
+/// The tables that are counted again from the hour alone.
+pub const COUNTED: [record.tables.Table; 21] = [
+    record.tables.Table.ArmyTotals, .ArmyMix, .ArmyGroupTotals, .TerritoryTotals, .AirForceTotals, .AirForceParts, .NavyTotals, .NavyClasses, .CountryStability, .CountryNukeTotals
+    .StockByVariant, .TradeFlows, .SupplyHealth, .CasualtyLifetimes, .ResearchInputs, .FactionTotals, .ThreatTotals
+    .CountryGameScores, .AirForceWingSignatures, .AirForceWingKinds, .AirRegionWings
+]
+/// Those that need the hours before it too.
+pub const COUNTED_BEHIND: [record.tables.Table; 10] = [
+    record.tables.Table.CasualtyTotals, .ProductionTotals, .ProductionCountryTotals, .ProductionTypeTotals, .ProducedValues
+    .TagNames, .TagHolders, .NavalLossTotals, .AirLossTotals, .BombingTotals
+]
+
+/// What a table is counted from.
+priv fn sources_of(table: record.tables.Table) -> Vec<record.tables.Table> {
+    match table {
+        .ArmyTotals => [.Divisions, .DivisionLandInputs, .DivisionTemplateIcons]
+        .ArmyMix => [.Divisions, .DivisionTemplateIcons]
+        .ArmyGroupTotals => [.Divisions, .DivisionLandInputs, .OrdersGroups]
+        .TerritoryTotals => [.States, .Provinces]
+        .AirForceTotals => [.AirWings]
+        .AirForceParts => [.AirWings, .WingEquipment]
+        .AirForceWingSignatures => [.AirWings, .WingEquipment]
+        .AirRegionWings => [.AirWings]
+        .AirForceWingKinds => [.AirWings, .WingEquipment, .AirForceWingSignatures]
+        .CountryGameScores => [.Countries, .CountryLinks, .CountryGameScoreInputs, .GameScoreMultipliers, .CountryFactories, .AirBaseRegistrations, .AirWingGameScoreStats]
+        .NavyTotals => [.TaskForces, .Ships, .ShipModels]
+        .NavyClasses => [.TaskForces, .Ships]
+        .CountryStability => [.CountryStabilityInputs, .CountryCommandPower]
+        .CountryNukeTotals => [.Nukes]
+        .StockByVariant => [.Stockpiles]
+        .TradeFlows => [.ResourceExchanges]
+        .SupplyHealth => [.Divisions, .DivisionLandInputs, .DivisionStatus]
+        .CasualtyLifetimes => [.WarRelations]
+        .ResearchInputs => [.ResearchSlots, .ResearchTechnologies, .TechnologyDefinitions]
+        .FactionTotals => [.FactionMembers, .TerritoryTotals, .CountryFactories]
+        .ThreatTotals => [.ThreatCountryAggregates]
+        .CasualtyTotals => [.CasualtyLifetimes]
+        .TagNames | .TagHolders => [.Countries, .CountryLinks]
+        .NavalLossTotals => [.SunkShips, .SunkConvoys, .Countries, .CountryLinks]
+        .AirLossTotals => [.AirLossEvents, .Countries, .CountryLinks]
+        .BombingTotals => [.BuildingBombingDamage, .Countries, .CountryLinks]
+        .ProductionTotals => [.ProductionLineOutput]
+        .ProductionCountryTotals | .ProductionTypeTotals => [.ProductionTotals]
+        .ProducedValues => [.ProductionCountryTotals, .ProductionTypeTotals, .ProductionCoverage]
+        _ => []
+    }
+}
+/// The table, or one that it is counted from, that is not whole at this hour, and why. A recording of an older recorder has no such sums at all.
+priv fn lacking(captured: oracle.Captured, table: record.tables.Table) -> Option<str> {
+    let asked = sources_of(table)
+    asked.push(table)
+    for one in asked { if (try captured.frame.check_complete(one)) is .Err(refused) { return .Some(refused.why.clone()) } }
+    .None
+}
+/// One recount as a group of its own, so that a difference names the table and a refusal stops no other.
+priv fn count_again(captured: oracle.Captured, table: record.tables.Table, mut report: oracle.Report, count: (mut oracle.Report) -> Result<(), record.Invalid>) {
+    if lacking(captured, table) is .Some(why) {
+        report.not_recounted(table, why)
+        return
+    }
+    let _ = report.attempt("recount of ${table.name()}") { mut report => count(mut report) }
+}
+
+/// Every recount that needs the hour alone.
+pub fn compare(captured: oracle.Captured, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) { for table in COUNTED { compare_table(captured, table, defines, mut report) } }
+pub fn compare_table(captured: oracle.Captured, table: record.tables.Table, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) {
+    // Scale depends only on the stack and the slots. The other operands can be missing or stale.
+    if table == .ResearchInputs { oracle.state.governance.compare_scale(captured, defines, mut report) }
+    count_again(captured, table, mut report) { mut report =>
+        match table {
+            .ArmyTotals => try check_army(captured, mut report)
+            .ArmyMix => try check_mix(captured, mut report)
+            .ArmyGroupTotals => try check_groups(captured, mut report)
+            .TerritoryTotals => try check_territory(captured, mut report)
+            .AirForceTotals => try check_air_force(captured, mut report)
+            .AirForceParts => try check_air_parts(captured, mut report)
+            .AirRegionWings => try check_air_regions(captured, mut report)
+            .AirForceWingSignatures | .AirForceWingKinds => try check_wing_kinds(captured, table, mut report)
+            .CountryGameScores => try check_scores(captured, mut report)
+            .NavyTotals => try check_navy(captured, mut report)
+            .NavyClasses => try check_navy_classes(captured, mut report)
+            .CountryStability => try check_stability(captured, mut report)
+            .CountryNukeTotals => try check_nukes(captured, mut report)
+            .StockByVariant => try check_stock(captured, mut report)
+            .TradeFlows => try check_trade(captured, mut report)
+            .SupplyHealth => try check_supply(captured, defines, mut report)
+            .CasualtyLifetimes => try check_wars(captured, mut report)
+            .ResearchInputs => try check_research(captured, mut report)
+            .FactionTotals => try check_factions(captured, mut report)
+            .ThreatTotals => try check_threat(captured, mut report)
+            _ => .Err(oracle.invalid("nobody counts ${table.name()} again"))
+        }
+    }
+}
+/// Every recount that follows a table through the hours before.
+pub fn compare_behind(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } { for table in COUNTED_BEHIND { compare_table_behind(past, captured, table, mut report) } }
+pub fn compare_table_behind(past: oracle.Past, captured: oracle.Captured, table: record.tables.Table, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } {
+    count_again(captured, table, mut report) { mut report =>
+        match table {
+            .CasualtyTotals => try check_casualties(past, captured, mut report)
+            .TagNames | .TagHolders => try check_tags(past, captured, table, mut report)
+            .NavalLossTotals => try check_naval_losses(past, captured, mut report)
+            .AirLossTotals | .BombingTotals => try check_ledger(past, captured, table, mut report)
+            .ProductionTotals => try check_production(past, captured, mut report)
+            .ProductionCountryTotals => try check_producers(captured, mut report)
+            .ProductionTypeTotals => try check_kinds(captured, mut report)
+            .ProducedValues => try check_produced(captured, mut report)
+            _ => .Err(oracle.invalid("nobody counts ${table.name()} again"))
+        }
+    }
+}

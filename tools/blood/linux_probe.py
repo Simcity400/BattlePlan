@@ -3,6 +3,7 @@
     python3 tools/blood/linux_probe.py      Linux, with GCC and binutils
 """
 from collections import defaultdict
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -71,7 +72,7 @@ def check(root, tree, out):
             continue
         includes = [f"-I{path}" for path in inputs["include_dirs"]]
         target = out / f"{name}.o"
-        subprocess.run(["gcc", "-fPIC", "-nostdlib", "-r", *inputs["c_flags"], *includes,
+        subprocess.run([os.environ.get("CC", "gcc"), "-fPIC", "-nostdlib", "-r", *inputs["c_flags"], *includes,
                         *sources, "-o", target], cwd=folder, check=True)
         objects.append(target)
 

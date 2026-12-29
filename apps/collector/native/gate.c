@@ -8,12 +8,18 @@ static u32 answers;
 
 static _Atomic(u32) work, wants_held, wants_beside, game_runs_on, is_over, is_calm, crews_hurry;
 static HANDLE reader, stirs, alarm;
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_LOCAL(collector_is_reader, 4, ".long 0")
+WIN_TLS_PTR(int, collector_is_reader)
+#define is_reader (*win_tls_at_collector_is_reader())
+#else
 static __declspec(thread) int is_reader;
+#endif
 static _Atomic(u64) reads[2], refused, late_hours, longest_wait, waited_for, shut_since, shut_for, longest_shut;
 static _Atomic(u32) telling, kept_waiting;
 static Thread *_Atomic stands_still;
 static _Atomic(u32) reads_behind, looks_at_writers, is_last, reads_past;
-static _Atomic(u32) goes_without, cut_short;
+static _Atomic(u32) goes_without, waits_once_more, cut_short;
 static _Atomic(u64) times_without, moves;
 static int is_torn;
 static _Atomic(u64) half_done;
@@ -43,7 +49,7 @@ static void crews_rest(void) {
 }
 void core_moves(void) { atomic_fetch_add_explicit(&moves, 1, memory_order_relaxed); }
 static u64 moves_now(void) { return atomic_load_explicit(&moves, memory_order_relaxed) + list_done(); }
-typedef struct Wait { u64 since, looked, moves, ran, silent, idle; int is_halfway; } Wait;
+typedef struct Wait { u64 since, looked, moves, ran, silent, idle, most_ms; int is_halfway; } Wait;
 static Wait begin_to_wait(void) {
     u64 since = now();
     core_moment_waits(since);
@@ -88,16 +94,16 @@ static int reader_stands(Wait *w) {
     LARGE_INTEGER second;
     QueryPerformanceFrequency(&second);
     u64 ms = (u64)second.QuadPart / 1000, at = now(), since = at - w->looked;
-    if (since < LOOKS_LATER_MS * ms) return 0;
+    if (since < (w->most_ms ? LOOKS_AGAIN_MS : LOOKS_LATER_MS) * ms) return 0;
     u32 cut = atomic_load(&cut_short);
-    u64 moved = moves_now(), ran = core_readers_ran(), step = since < 2 * LOOKS_LATER_MS * ms ? since : 2 * LOOKS_LATER_MS * ms, longest = LONGEST_MS * ms << (cut < DOUBLED ? cut : DOUBLED);
+    u64 moved = moves_now(), ran = core_readers_ran(), step = since < 2 * LOOKS_LATER_MS * ms ? since : 2 * LOOKS_LATER_MS * ms, longest = w->most_ms ? w->most_ms * ms : LONGEST_MS * ms << (cut < DOUBLED ? cut : DOUBLED);
     w->silent = moved != w->moves ? 0 : w->silent + step;
     int has_worked = moved != w->moves || ran - w->ran >= REAL_WORK_US;
     w->idle = has_worked ? 0 : w->idle + step;
     if (has_worked) w->ran = ran;
     w->looked = at;
     w->moves = moved;
-    if (!w->is_halfway && w->idle > longest / 2) { w->is_halfway = 1; core_stands_halfway(); }
+    if (!w->is_halfway && !w->most_ms && w->idle > longest / 2) { w->is_halfway = 1; core_stands_halfway(); }
     return w->idle > longest || w->silent > WHILE_IT_RUNS * longest;
 }
 enum { LAPSE_BEGINS = 1, HAS_LAPSED };
@@ -105,6 +111,7 @@ static void until_lapse_stands(void) { while (atomic_load(&core_lapsed) == LAPSE
 static void wake_reader(void);
 static void go_without(void) {
     u32 closing = atomic_load(&core_gate), nobody = 0;
+    if (!atomic_load(&goes_without)) atomic_store(&waits_once_more, 1);
     atomic_store(&goes_without, 1);
     if (closing && !(closing & OF_A_STOP)) {
         if (atomic_compare_exchange_strong(&core_lapsed, &nobody, LAPSE_BEGINS)) {
@@ -148,7 +155,7 @@ void core_wait_until_read(u32 closing) {
 
 #ifdef _WIN32
 enum { FLUSHES = 16, ROUNDS = 8, GAP = 700, CLOSE_BY = 5000, NOTICES_WITHIN = 200000, UP_WITHIN_MS = 20 };
-typedef struct Felt { __declspec(align(64)) _Atomic(u64) began; _Atomic(u32) gaps, is_up; __declspec(align(64)) _Atomic(u32) is_over; } Felt;
+typedef struct Felt { COLLECTOR_ALIGN(64) _Atomic(u64) began; _Atomic(u32) gaps, is_up; COLLECTOR_ALIGN(64) _Atomic(u32) is_over; } Felt;
 static DWORD WINAPI feel(void *of) {
     Felt *felt = of;
     for (u64 last = __rdtsc(), at; !atomic_load_explicit(&felt->is_over, memory_order_relaxed); last = at) {
@@ -321,9 +328,11 @@ static void read_hour(u32 placement, u32 closing) {
     } else if (is_torn = 0, core_events_cut(), core_notes_play() && (core_events_number(), core_passes_look(), core_capture(placement, &capture))) {
         core_attempted_hour = capture.hour;
         atomic_store(&reads_behind, closing);
+        core_reading_begins();
         u32 answer = core_try(core_read, &capture, "reading an hour");
         int is_broken = !answer && !core_is_gone() && core_outlives_reading("reading an hour");
         if (is_broken) answer = core_frame_is_staged() ? STAGED : UNREADABLE;
+        else if (answer == UNREADABLE && !is_torn) core_reading_gave_up();
         atomic_store(&reads_behind, 0);
         core_attempted_hour = NO_HOUR;
         if (is_torn || (atomic_load(&core_gate) != closing && !atomic_load(&telling))) answer = answer ? UNREADABLE : answer;
@@ -412,6 +421,17 @@ void core_batch_left(void) {
     if (reader) ask_reader(&wants_beside);
     else if (!atomic_load(&telling)) read_held(anything_waits);
 }
+static int is_away(void) { return (atomic_load(&goes_without) || atomic_load(&core_lapsed)) && atomic_load(&admitted) && !atomic_load(&core_stopped) && !core_is_gone(); }
+static void until_it_is_back(void) {
+    enum { WITHOUT_A_STEP_MS = 100 };
+    if (!reader || !is_away() || !atomic_exchange(&waits_once_more, 0)) return;
+    Wait w = begin_to_wait();
+    w.most_ms = WITHOUT_A_STEP_MS;
+    w.ran = core_readers_ran();
+    hurry_reader();
+    for (u32 turn; turn = atomic_load(&turns), is_away() && !reader_stands(&w);) sleep_until_next(turn, 0);
+    has_waited(&w);
+}
 static void read_in_time(u32 (*waits)(void), int last) {
     if (!waits() || !may_read() || atomic_load(&goes_without)) return;
     atomic_fetch_add(&kept_waiting, 1);
@@ -449,10 +469,14 @@ u32 core_wait_for_hour(u32 is_batch) {
     return 1;
 }
 void core_read_before_update(void) {
+    until_it_is_back();
     read_in_time(hour_waits, 1);
     read_in_time(core_world_unread, 0);
 }
-void core_read_before_load(void) { read_in_time(hour_waits, 1); }
+void core_read_before_load(void) {
+    until_it_is_back();
+    read_in_time(hour_waits, 1);
+}
 
 static void read_beside(void) {
     u32 question = atomic_load(&asked);
@@ -471,8 +495,8 @@ static void read_for_them(void) {
     if (may_read() && atomic_load(&stands_still)) read_hour(HELD, closing); else open_gate(closing);
 }
 static void comes_back(void) {
-    atomic_store(&goes_without, 0);
-    if (!atomic_load(&core_lapsed)) return;
+    int was_away = atomic_exchange(&goes_without, 0);
+    if (!atomic_load(&core_lapsed)) { if (was_away) next_turn(); return; }
     until_lapse_stands();
     atomic_fetch_add(&cut_short, 1);
     atomic_store(&serves, 0);
@@ -481,6 +505,7 @@ static void comes_back(void) {
     core_step("reading_cut_short: the game went on without it", NULL, (i64)atomic_load(&times_without));
     core_tell_what_stood();
     core_world_resumes();
+    next_turn();
 }
 static DWORD WINAPI run_reader(void *unused) {
     (void)unused;

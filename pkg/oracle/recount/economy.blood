@@ -1,0 +1,236 @@
+/// Stockpiles, trade and what was produced.
+namespace oracle.recount
+
+fn wide_key(key: uint.U128) -> record.file.Key { record.file.Key { high: key.high_u64(), low: key.low_u64() } }
+
+fn check_stock(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let (designs, amounts) = (captured.frame.column(.Stockpiles, "variant_handle")?, captured.frame.column(.Stockpiles, "amount_raw")?)
+    let book = Book.new(2)
+    let has_stranger = false
+    for at in 0..designs.len() {
+        let .Some(slot) = slot_of(countries, (designs.keys()[at].low >> 32).to_u32()) else {
+            has_stranger = true
+            continue
+        }
+        let key = record.file.Key { high: slot.to_u64(), low: designs.number(at).to_u64() }
+        book.add(key, 0, .Some(amounts.number(at)))
+        book.add(key, 1, .Some(1))
+    }
+    if has_stranger { for column in 0u64..2 { book.forget(column, .None) } }
+    check(captured, .StockByVariant, ["amount", "positions"], book, mut report)?
+}
+
+/// What each country sells to each other one of a resource, over all their deals.
+fn check_trade(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let deals: Vec<record.tables.domains.economy.ResourceExchangeRow> = captured.frame.complete()?
+    // A flow names the lowest number that ever stood in a slot, also when its country is gone.
+    let first: Map<u32, u32> = Map.new()
+    for row in countries.rows { let _ = first.put(row.canonical_slot, std.num.min(first.lookup(row.canonical_slot) ?? row.id, row.id)) }
+    let ever: Option<Vec<record.tables.derived.TagHolderRow>> = captured.frame.whole()?
+    if ever is .Some(held) { for row in held { if row.number != record.tables.derived.TagHolderRow.UNKNOWN && row.slot != record.tables.derived.TagHolderRow.NONE { let _ = first.put(row.slot, std.num.min(first.lookup(row.slot) ?? row.id, row.id)) } } }
+    let book = Book.new(5)
+    for deal in deals {
+        let (seller, buyer) = (named(countries, first, deal.exporter), named(countries, first, deal.importer))
+        let flow = record.tables.derived.TradeFlowRow {
+            seller_slot: seller.0, seller: seller.1, buyer_slot: buyer.0, buyer: buyer.1, resource: deal.resource, delivered: .NotRecorded, factories: .NotRecorded, convoys_assigned: .NotRecorded, convoys_required: .NotRecorded, deals: 0
+        }
+        let key = wide_key(record.rows.Row.key(flow))
+        book.add(key, 0, .Some(deal.delivered))
+        book.add(key, 1, .Some(deal.assigned_factories.to_i64()))
+        book.add(key, 2, .Some(deal.convoys_assigned.to_i64()))
+        book.add(key, 3, .Some(deal.convoys_required.to_i64()))
+        book.add(key, 4, .Some(1))
+    }
+    check(captured, .TradeFlows, ["delivered", "factories", "convoys_assigned", "convoys_required", "deals"], book, mut report)?
+}
+priv fn named(countries: oracle.Countries, first: Map<u32, u32>, number: u32) -> (u32, u32) {
+    let none = record.tables.derived.TagHolderRow.NONE
+    if slot_of(countries, number) is .Some(slot) && first.lookup(slot) is .Some(id) { (slot, id) } else { (none, none) }
+}
+
+/// A production line as it was read last. `country` is who gets what it makes: whoever had it when it made something first.
+@derive(Copy)
+priv struct Line { country: Option<u32>, variant: u64, purpose: u8, units: i64, spent: Option<i64>, is_exact: bool, is_ended: bool }
+priv fn total_key(country: u32, variant: u64, purpose: u8) -> record.file.Key { record.file.Key { high: country.to_u64() << 8 | variant >> 56, low: variant << 8 | purpose.to_u64() } }
+
+/// Follows every line from the first hour of the run: each counts for itself since then, and what it made counts for the design it made.
+fn check_production(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let now = captured.frame.hour
+    let owners = owner_history(past, captured)?
+    let at: u64 = 0
+    let tally = Tally { since: .None, lines: Map.new(), book: Book.new(3), stranger: false }
+    let failed: Option<str> = .None
+    past.visit(captured.branch, owners[0].hour, now, [.ProductionLineOutput], []) { frame =>
+        // An hour that did not get the whole table is told by the recorder's own coverage.
+        if oracle.daily_read(frame, .ProductionLineOutput) {
+            let rows: Result<Vec<record.tables.domains.economy.ProductionLineOutputRow>, record.Invalid> = try frame.complete()
+            match rows {
+                .Ok(own) => {
+                    while at + 1 < owners.len() && owners[at + 1].hour <= frame.hour { at += 1 }
+                    tally.take(owners[at], own)
+                }
+                .Err(refused) => failed = .Some(refused.why.clone())
+            }
+        }
+        failed.is_none()
+    }?
+    if failed is .Some(why) {
+        report.not_recounted(.ProductionTotals, why)
+        return
+    }
+    if tally.stranger {
+        report.not_recounted(.ProductionTotals, "a line belongs to a country that nobody knows")
+        return
+    }
+    check(captured, .ProductionTotals, ["units", "inexact_rows", "spent"], tally.book, mut report)?
+}
+/// `since` is the hour from which the recorder counts. When it began anew, so does this.
+priv struct Tally { since: Option<i32>, lines: Map<record.file.Key, Line>, book: Book, stranger: bool }
+priv fn Tally.take(mut tally: Tally, owners: Owners, rows: [record.tables.domains.economy.ProductionLineOutputRow]) {
+    if tally.since is .Some(since) && rows.any({ row => row.since_hour != since }) { tally = Tally { since: .None, lines: Map.new(), book: Book.new(3), stranger: false } }
+    if tally.since.is_none() && !rows.is_empty() { tally.since = .Some(rows[0].since_hour) }
+    let gone = std.mem.replace(mut tally.lines, Map.new())
+    for row in rows {
+        let place = wide_key(record.rows.Row.key(row))
+        let before = gone.remove(place)
+        let country: Option<u32> = if before is .Some(own) { own.country } else { .None }
+        // Pin a line to the holder at its first observation. Its raw number
+        // can point to a different holder by the hour of the save.
+        if country.is_none() && owners.identities.lookup(row.country) is .Some(own) { country = .Some(own.1) }
+        if country.is_none() && (row.units != 0 || !row.exact) { tally.stranger = true }
+        let spent: Option<i64> = if row.spent_raw is .Value(amount) { amount } else { .None }
+        let purpose: u8 = if row.purpose is .Value(raw) { raw } else { 0 }
+        let known = (record.tables.base.OutputPurpose.from_raw(purpose) ?? record.tables.base.OutputPurpose.Unknown).raw()
+        let line = Line { country, variant: row.variant, purpose: known, units: row.units, spent, is_exact: row.exact, is_ended: row.ended }
+        let _ = tally.lines.put(place, line)
+        let .Some(owner) = country else { continue }
+        let key = total_key(owner, line.variant, line.purpose)
+        let (units, earlier, was_exact): (i64, Option<i64>, bool) = if before is .Some(own) { (own.units, own.spent, own.is_exact) } else { (0, .Some(0), true) }
+        tally.book.add(key, 0, .Some(line.units - units))
+        tally.book.add(key, 1, .Some(if was_exact && !line.is_exact { 1 } else { 0 }))
+        // Once a line's spending is not known, that of the design isn't either.
+        tally.book.add(key, 2, if spent is .Some(amount) { .Some(amount - (earlier ?? amount)) } else { .None })
+    }
+    for line in gone.values_view() {
+        if line.is_ended { continue }
+        let .Some(owner) = line.country else { continue }
+        let key = total_key(owner, line.variant, line.purpose)
+        tally.book.add(key, 1, .Some(if line.is_exact { 1 } else { 0 }))
+        tally.book.add(key, 2, .None)
+    }
+}
+
+/// Units, designs whose count is not exact, and spending; then the same without what was only refitted.
+priv const SUMS: [str; 6] = ["units", "units_inexact", "spent", "units_without_refits", "units_without_refits_inexact", "spent_without_refits"]
+priv fn add_design(mut book: Book, key: record.file.Key, row: record.tables.derived.ProductionTotalRow) {
+    let spent: Option<i64> = if row.spent is .Value(amount) { .Some(amount) } else { .None }
+    for part in 0u64..2 {
+        let counts = part == 0 || row.purpose != record.tables.base.OutputPurpose.Refit.raw()
+        book.add(key, part * 3, .Some(if counts { row.units } else { 0 }))
+        book.add(key, part * 3 + 1, .Some(if counts && row.inexact_rows > 0 { 1 } else { 0 }))
+        book.add(key, part * 3 + 2, if counts { spent } else { .Some(0) })
+    }
+}
+fn check_producers(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let designs: Vec<record.tables.derived.ProductionTotalRow> = captured.frame.complete()?
+    let book = Book.new(6)
+    let countries = captured.countries()?
+    for row in countries.rows {
+        if countries.by_number(row.id) is .Some(holder) && holder.id == row.id { let _ = book.row(one_key(row.id.to_u64())) }
+    }
+    for row in designs {
+        // A retired holder can retain empty design rows after the recorder
+        // has discarded its zero country sum.
+        if row.units == 0 && row.inexact_rows == 0 && row.spent == .Value(0) { continue }
+        add_design(mut book, one_key(row.country.to_u64()), row)
+    }
+    check(captured, .ProductionCountryTotals, SUMS, book, mut report)?
+}
+fn check_kinds(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let designs: Vec<record.tables.derived.ProductionTotalRow> = captured.frame.complete()?
+    let book = Book.new(6)
+    for row in designs { for owner in [row.country, record.tables.derived.ProductionTypeTotalRow.WORLD] { add_design(mut book, record.derive.pair_key(owner, row.archetype), row) } }
+    // A kind that a design belonged to before its own was known keeps a row of nothing.
+    let kinds: Vec<record.tables.derived.ProductionTypeTotalRow> = captured.frame.complete()?
+    for row in kinds { if row.units == 0 && row.spent == .Value(0) && row.units_inexact == 0 { let _ = book.row(record.derive.pair_key(row.country, row.archetype)) } }
+    check(captured, .ProductionTypeTotals, SUMS, book, mut report)?
+}
+
+/// Units and spending, each with refits and without.
+priv const COUNTS: u64 = 4
+priv fn amounts_of(units: i64, inexact: u32, spent: record.rows.Recorded<i64>, others: i64, others_inexact: u32, others_spent: record.rows.Recorded<i64>) -> [Option<i64>; 4] {
+    [if inexact == 0 { .Some(units) } else { .None }, if others_inexact == 0 { .Some(others) } else { .None }, known(spent), known(others_spent)]
+}
+priv fn known(value: record.rows.Recorded<i64>) -> Option<i64> { if value is .Value(number) { .Some(number) } else { .None } }
+
+/// What a country's rockets were, by their kind of equipment.
+@derive(Copy)
+priv struct Rockets { country: u32, kind: u32, amounts: [Option<i64>; 4] }
+
+/// What the pages show as produced: the lines and the rockets of a country, whole and by kind, or that it is not known.
+fn check_produced(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let hour = captured.frame.hour
+    let whole: Vec<record.tables.derived.ProductionCountryTotalRow> = captured.frame.complete()?
+    let kinds: Vec<record.tables.derived.ProductionTypeTotalRow> = captured.frame.complete()?
+    let coverage: Vec<record.tables.derived.ProductionCoverageRow> = captured.frame.complete()?
+    let run = record.tables.derived.ProductionCoverageRow.RUN
+    let has_rockets = captured.frame.is_complete(.RocketProductionOutput) && captured.frame.find_by<record.tables.domains.economy.RocketProductionOutputRow>(0)?.is_some()
+    let rockets: Vec<Rockets> = []
+    if has_rockets {
+        let made: Vec<record.tables.domains.economy.RocketProductionOutputRow> = captured.frame.complete()?
+        for row in made {
+            if row.country == 0 || row.variant == 0 { continue }
+            let design: Option<record.tables.domains.economy.VariantDefinitionRow> = if captured.frame.is_complete(.VariantDefinitions) { captured.frame.find_by(row.variant)? } else { .None }
+            let units: Option<i64> = if row.units_exact { .Some(row.units) } else { .None }
+            rockets.push(Rockets { country: row.country, kind: if design is .Some(own) { own.archetype_token } else { 0 }, amounts: [units, units, .Some(row.spent_raw), .Some(row.spent_raw)] })
+        }
+    }
+    let by_kind: Map<u64, [Option<i64>; 4]> = Map.new()
+    let told: Map<u32, Vec<u32>> = Map.new()
+    for row in whole { let _ = told.put(row.country, [record.tables.derived.ProducedValueRow.WHOLE, record.tables.derived.ProducedValueRow.REST]) }
+    for row in kinds {
+        if row.country == record.tables.derived.ProductionTypeTotalRow.WORLD { continue }
+        let _ = by_kind.put(row.country.to_u64() << 32 | row.archetype.to_u64(), amounts_of(row.units, row.units_inexact, row.spent, row.units_without_refits, row.units_without_refits_inexact, row.spent_without_refits))
+        told.push_entry(row.country, row.archetype)
+    }
+    for own in rockets { if told.contains(own.country) && !by_kind.contains(own.country.to_u64() << 32 | own.kind.to_u64()) { told.push_entry(own.country, own.kind) } }
+    let book = Book.new(6)
+    for row in whole {
+        let country = row.country
+        let nameless = by_kind.lookup(country.to_u64() << 32) ?? [.Some(0), .Some(0), .Some(0), .Some(0)]
+        let all = amounts_of(row.units, row.units_inexact, row.spent, row.units_without_refits, row.units_without_refits_inexact, row.spent_without_refits)
+        let own_kinds = told.take_or(country, [])
+        own_kinds.sort_unstable()
+        own_kinds.dedup()
+        for kind in own_kinds {
+            let key = record.derive.pair_key(country, kind)
+            for count in 0..COUNTS {
+                let is_units = count < 2
+                let is_dark = !has_rockets || coverage.any({ one => (one.country == run || (one.country == country && one.source == record.tables.derived.ProductionCoverageRow.ROCKET)) && (if is_units { one.units_unknown_from } else { one.spending_unknown_from }) is .Some(from) && from <= hour })
+                book.add(key, count, if is_dark { .None } else { produced(kind, count, all, nameless, by_kind.lookup(country.to_u64() << 32 | kind.to_u64()), rockets, country) })
+            }
+        }
+    }
+    let clock = book.row(wide_key(record.tables.derived.ProducedValueRow.clock()))
+    let since: Option<i32> = .None
+    for row in coverage { if row.country == run && row.observation_since is .Some(from) { since = .Some(std.num.max(since ?? from, from)) } }
+    let read: Option<i32> = if captured.frame.table(.ProductionLineOutput) is .Some(lines) { lines.sampled } else { .None }
+    check_cells(captured, .ProducedValues, ["units", "units_without_refits", "ic", "ic_without_refits", "since", "as_of"], book, { place, column =>
+        if place == clock { if column < COUNTS { .Unrecorded } else { hour_cell(if column == COUNTS { since } else { read }) } } else if column < COUNTS { book.sums[place * book.width + column].cell() } else { .Nothing }
+    }, mut report)?
+}
+priv fn hour_cell(hour: Option<i32>) -> Cell { if hour is .Some(own) { .Is(own.to_i64()) } else { .Nothing } }
+/// The amount of a kind, of the whole country, or of every kind without a row. While something of the country has no known kind, only the
+/// whole is known.
+priv fn produced(kind: u32, count: u64, all: [Option<i64>; 4], nameless: [Option<i64>; 4], own: Option<[Option<i64>; 4]>, rockets: [Rockets], country: u32) -> Option<i64> {
+    let is_whole = kind == record.tables.derived.ProducedValueRow.WHOLE
+    let sum = NOTHING
+    if is_whole { sum.add(all[count]) } else if kind == 0 { sum.add(nameless[count]) } else if nameless[count] != .Some(0) { return .None } else if own is .Some(amounts) { sum.add(amounts[count]) }
+    for rocket in rockets {
+        if rocket.country != country { continue }
+        if is_whole || rocket.kind == kind { sum.add(rocket.amounts[count]) } else if rocket.kind == 0 && rocket.amounts[count] != .Some(0) { return .None }
+    }
+    sum.known()
+}

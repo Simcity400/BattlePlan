@@ -183,6 +183,175 @@ test "a recorder that stops in between goes on with the numbers that it gave" {
     }
 }
 
+/// The same game, recorded once more: its process and so its session are the same, and its collector knew nothing of what the one before had written.
+test "recordings of one running game keep every hour, in either order and also when they are cut off" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let first = [stretch(1, 0, 6, 0)]
+        let second = [stretch(1, 11, 11, 0), saved_on(stretch(2, 14, 3, 72), 1)]
+        let third = [stretch(1, 30, 4, 0)]
+        // Whether the second and the third were ended by their collector, and which of them is taken in first.
+        for (ends, order) in [(true, [0u64, 1, 2]), (false, [0, 1, 2]), (true, [2, 1, 0]), (false, [1, 0, 2])] {
+            let folder = std.r#test.TempDir.with_prefix("same-game")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let sessions = [session_at(folder.path(), "1"), session_at(folder.path(), "2"), session_at(folder.path(), "3")]
+            lay(sessions[0], 0, 7, first, false)?
+            lay(sessions[1], 0, 7, second, ends)?
+            lay(sessions[2], 0, 7, third, ends)?
+            let path = ""
+            for at in order { path = end_whole(sessions[at])? }
+            let expected: Vec<(u64, u64, i32, i32)> = []
+            let next: u64 = 1
+            for at in order {
+                for (own, from, count) in [(0u64, 0i32, 6i32), (1, 11, 11), (1, 14, 3), (2, 30, 4)] {
+                    if own != at { continue }
+                    expected.push((next, 7, from, count))
+                    next += 1
+                }
+            }
+            assert runs_in(path)? == expected && publish.made.count_right_hours(path)? == 24
+            let held = records_of(path)?
+            assert held.sessions.len() == 1 && held.branches.len() == 4
+            let load = held.branches.find_index({ start => start.loaded_hour.is_some() }) ?? 9
+            assert held.branches[load].parent == .Probable { branch: held.branches[load].id - 1, hour: after(14) }
+            // Whoever comes again finds nothing to do and doubles nothing.
+            for one in sessions { let _ = try finish_all(one) }
+            assert runs_in(path)? == expected
+            remove_names(sessions[0])?
+        }
+    }
+}
+
+test "two recordings of one game that loaded the same save alike are two branches, and one that goes on is one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for goes_on in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("alike")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+            lay(one, 0, 7, [stretch(1, 3, 6, 71)], true)?
+            let _ = end_whole(one)?
+            lay(two, 0, 7, [if goes_on { publish.made.Stretch { began: .Some(after(3)), ..stretch(1, 9, 8, 71) } } else { stretch(1, 3, 8, 71) }], true)?
+            let path = end_whole(two)?
+            assert runs_in(path)? == [(1, 7, 3, 6), if goes_on { (1u64, 7u64, 9i32, 8i32) } else { (2, 7, 3, 8) }]
+            assert publish.made.count_right_hours(path)? == 14
+            remove_names(one)?
+        }
+    }
+}
+
+test "a save of the first recording that is loaded in the second one of the same game keeps where it came from" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("same-game-parent")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        lay(one, 0, 7, [stretch(1, 0, 10, 0), saved_on(stretch(2, 8, 8, 71), 1)], true)?
+        let _ = end_whole(one)?
+        // Its collector knew the recording. It loads a save of the second branch, one of an hour that both have, and one of its own.
+        lay(two, 0, 7, [saved_on(stretch(3, 12, 10, 72), 2), stretch(4, 9, 2, 73), saved_on(stretch(5, 20, 2, 74), 3)], true)?
+        let path = end_whole(two)?
+        assert runs_in(path)? == [(1, 7, 0, 10), (2, 7, 8, 8), (3, 7, 12, 10), (4, 7, 9, 2), (5, 7, 20, 2)]
+        let parents: Vec<record.records.Parentage> = [start.parent for start in records_of(path)?.branches]
+        assert parents == [.Unknown, .Probable { branch: 1, hour: after(8) }, .Probable { branch: 2, hour: after(12) }, .Unknown, .Probable { branch: 3, hour: after(20) }]
+        remove_names(one)?
+    }
+}
+
+/// Orders that were given in a world before its first hour, with what they tell of its branch.
+priv fn orders_in(world: u64, start: record.records.BranchStart) -> record.spool.SpoolRecord needs { codec.zstd.Library } fails { record.Invalid } {
+    let campaign: [u8; 36] = [0; 36]
+    sys.bytes.copy(mut campaign, std.bytes.of_str(CAMPAIGN))
+    let packet = record.records.Packet.pack(record.records.PacketHead { branch: start.id, capture: 1, world, ordinal: 0, from_qpc: 5, to_qpc: 6, lost: 0 }, record.records.Batch.none())?
+    packet.phase = .Some(Box.new(record.records.Phase { start, campaign, qpc: 9_000_000, hour: start.first_hour, load_signal: 0 }))
+    .Control(.PlayerCommands { session: start.session, packet })
+}
+
+/// Whether the journal says enough of the branch that its first record behind the beginning begins.
+priv fn is_told(folder: str, read: [record.spool.SpoolRecord], world: Option<u64>) -> bool needs { publish.Outside } fails { publish.live.Failed } {
+    let journal = record.journal.Journal.open(folder, 0, true)
+    defer journal.close()
+    let _ = journal.record() catch { why => fail .Journal(why) }
+    journal.advance()
+    if !((journal.record() catch { why => fail .Journal(why) }) is .Some(.Controls(_))) { fail .Wrong { why: "the journal begins otherwise" } }
+    publish.live.is_run_told(read, journal, world)?
+}
+
+test "orders given before a save is loaded hold up no hour of what is played then" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("orders-first")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        lay(one, 0, 7, [stretch(1, 0, 10, 0)], true)?
+        let path = end_whole(one)?
+        // The game stood still at the first recording's last hour. It never gave another hour of that branch.
+        let paused = record.records.BranchStart { id: 1, session: 7, loaded_hour: .None, first_hour: after(0), parent: .Unknown, reason: .SessionStart }
+        let orders = orders_in(1, paused)?
+        let first: Vec<u8> = record.spool.SpoolRecord.SessionStart(publish.made.a_session(7)).encode()?
+        first.push_bytes(orders.encode()?)
+        let (journal, copy) = (two.campaign(CAMPAIGN), sys.files.join(folder.path(), "copy"))
+        for to in [journal.clone(), copy.clone()] { publish.made.write_journal(to, 0, std.bytes.of_str(CAMPAIGN), [first.clone(), publish.made.segment_for(CAMPAIGN, 7, [saved_on(stretch(2, 5, 40, 72), 1)])?], false)? }
+        // What the collector has written until now is the orders alone, or the first hours of the loaded game as well.
+        assert is_told(copy, [orders.clone()], .Some(1))?
+        for held in record.journal.segments(copy)? { if held.segment > 0 { std.sys.Fs.remove(sys.files.join(copy, held.text()))? } }
+        assert !is_told(copy, [orders.clone()], .Some(1))?
+        let names: Vec<str> = [sys.files.join(journal, held.text()) for held in record.journal.segments(journal)?]
+        for name in names[1..] { std.sys.Fs.rename(name, "$name.later")? }
+        // Only Windows can tell that the collector still writes the capture. It has the last segment open.
+        for is_loaded in [false, true] {
+            if is_loaded { for name in names[1..] { std.sys.Fs.rename("$name.later", name)? } }
+            let written = std.sys.Fs.open(names[if is_loaded { names.len() - 1 } else { 0 }], .ReadWrite)?
+            let grew = try read_along(two)
+            std.sys.Fs.close_quiet(move written)
+            assert grew.is_ok() && publish.made.count_right_hours(path)? == if is_loaded { 50u64 } else { 10 }
+        }
+        // Orders in a world that was loaded later say it as well, before any hour of that one.
+        std.sys.Fs.make_dir_all(sys.files.join(folder.path(), "worlds"))?
+        for world in [1u64, 2] {
+            let worlds = sys.files.join(folder.path(), "worlds/$world")
+            let told: Vec<u8> = record.spool.SpoolRecord.SessionStart(publish.made.a_session(7)).encode()?
+            told.push_bytes(orders_in(world, record.records.BranchStart { id: 2, ..paused })?.encode()?)
+            publish.made.write_journal(worlds, 0, std.bytes.of_str(CAMPAIGN), [told], false)?
+            assert is_told(worlds, [orders.clone(), orders_in(world, paused)?], .Some(1))? == (world == 2)
+        }
+        let whole = end_whole(two)?
+        assert runs_in(whole)? == [(1, 7, 0, 10), (2, 7, 5, 40)] && records_of(whole)?.branches[1].parent == .Probable { branch: 1, hour: after(5) }
+        remove_names(one)?
+    }
+}
+
+test "a recorder that stops within the second recording of one game goes on with the numbers that it gave" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("same-game-stops")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        lay(one, 0, 7, [stretch(1, 0, 6, 0)], true)?
+        let _ = end_whole(one)?
+        lay(two, 0, 7, [stretch(1, 11, 6, 0), stretch(2, 14, 5, 72)], true)?
+        let (saved, _) = end_in_two(two, 6, .Some(1))?
+        assert saved > 6 && saved < 17
+        let path = locate(two.recordings, CAMPAIGN)? ?? ""
+        assert runs_in(path)? == [(1, 7, 0, 6), (2, 7, 11, 6), (3, 7, 14, 5)] && publish.made.count_right_hours(path)? == 17
+        remove_names(one)?
+    }
+}
+
+test "what an earlier build set apart of a second recording of one game comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("same-game-kept")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        lay(one, 0, 7, [stretch(1, 0, 6, 0)], true)?
+        let path = end_whole(one)?
+        lay(two, 0, 7, [stretch(1, 11, 11, 0)], true)?
+        set_apart(two, 0)?
+        // That build had tried it with this very recording.
+        std.sys.Fs.write(sys.files.join(two.campaign(CAMPAIGN), "kept.json"), std.bytes.of_str("{\"bringing\":[],\"tried\":[{\"capture\":0,\"copy\":0,\"reader\":1,\"recording\":null}]}"))?
+        assert bring_back_kept(two)? == [CAMPAIGN.clone()]
+        let ended = finish_all(two)?
+        assert ended.errors.is_empty() && ended.concerns.len() == 1 && ended.concerns[0].contains("11 hours")
+        assert runs_in(path)? == [(1, 7, 0, 6), (2, 7, 11, 11)] && kept_in(two.campaign(CAMPAIGN))?.is_empty()
+        remove_names(one)?
+    }
+}
+
 test "a session ended out of order cannot inherit hours played by a later process" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("later-process")?
@@ -293,7 +462,7 @@ priv fn end_twice(places: Places, naming: Naming, lent: publish.live.Lent) -> (b
     (done?, told)
 }
 priv fn end_twice_in(mut campaign: Campaign, places: Places, way: Way, lent: publish.live.Lent) -> bool needs { publish.Outside } fails { publish.Failed } {
-    campaign.open(places, 0, way, lent)?
+    campaign.open(places, 1, way, lent)?
     let orders = campaign.orders(places, way)?
     let loads: Vec<Load> = []
     assert campaign.read_on(places, mut loads, orders, lent, { => false })? == .Waiting && campaign.broken.is_some()
@@ -310,11 +479,13 @@ test "two starts of one branch stay refused when the end is tried a second time"
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("twice")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        // A later capture of the same recording. Another recording of the game would have numbers of its own.
+        let one = session_at(folder.path(), "1")
+        let two = one
         lay(one, 0, 1, [stretch(1, 0, 5, 0)], true)?
         let path = end_whole(one)?
         // The recording has two hours of the capture, so a writer that is opened anew knows its session and could go on at the run behind the clash.
-        lay(two, 0, 1, [stretch(9, 15, 2, 0), stretch(1, 20, 3, 0)], true)?
+        lay(two, 1, 1, [stretch(9, 15, 2, 0), stretch(1, 20, 3, 0)], true)?
         read_hourly(two)?
         let (goes_on, told) = with_recorder(folder.path(), { naming, lent => try end_twice(two, naming, lent) })?
         assert !goes_on && told.contains("conflicting branch context")

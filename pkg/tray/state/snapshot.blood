@@ -84,6 +84,7 @@ pub struct Snapshot {
     @game.json.Serde(rename: "settingsDiffer", leave_out: true) pub settings_differ: Option<str> = .None
     /// Nobody can say which files the game has loaded, and why. Its hours are recorded, and what is read from its files is withheld.
     @game.json.Serde(rename: "contentUnknown", leave_out: true) pub content_unknown: Option<str> = .None
+    @game.json.Serde(rename: "contentIncomplete", leave_out: true) pub content_incomplete: Option<str> = .None
     /// So many hours are not written yet: while the game runs, while its recording is being saved when that takes longer than a second, and behind that, when it was saved while they waited. 0 there when
     /// nobody can say how many.
     @game.json.Serde(leave_out: true) pub behind: Option<u64> = .None
@@ -102,6 +103,12 @@ pub struct Snapshot {
     pub revision: u64 = 0
 }
 /// Whether a campaign is being recorded and nobody has asked for the end.
+pub fn Snapshot.content_warning(snapshot: Snapshot) -> Option<str> {
+    if snapshot.content_unknown.is_some() { return snapshot.content_unknown.clone() }
+    if snapshot.content_incomplete.is_some() { return snapshot.content_incomplete.clone() }
+    snapshot.settings_differ.clone()
+}
+
 pub fn Snapshot.is_live(snapshot: Snapshot) -> bool { snapshot.phase is .Recording && !snapshot.is_stopping }
 
 /// For a panel in another program than its recorder, as on Linux, and for the cases of `tray.picture`. Every field by its name in small and

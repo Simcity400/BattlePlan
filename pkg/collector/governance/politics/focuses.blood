@@ -101,9 +101,9 @@ fn Focuses.tell(mut own: Focuses, stretch: collector.projection.Stretch, at: col
     if own.why is .None {
         own.lost.clear()
         for table in 0u64..2 { for part in found { if part.whys[table] is .Some(why) { collector.governance.refuse_first(mut whys[table], why) } } }
-        let gone = own.rows.strangers({ owner => own.selection.is_there(owner) })
+        let gone = own.selection.gone(own.rows.owners)
         own.rows.drop(gone)
-        gone = own.completed.strangers({ owner => own.selection.is_there(owner) })
+        gone = own.selection.gone(own.completed.owners)
         own.completed.drop(gone)
     }
     for part in found {

@@ -137,8 +137,42 @@ pub fn Selection.finish(mut selection: Selection, mut prints: Prints, is_complet
 /// The next hour is as this one was: the same owners, nobody touched, and whoever is read in every hour is read again.
 pub fn Selection.goes_on(mut selection: Selection, hour: i32) { selection.hour = hour }
 
+/// The next hour has the same owners, and nobody of them is read.
+pub fn Selection.rests(mut selection: Selection, hour: i32) {
+    assert selection.has_all && selection.turns == .Hooked
+    selection.hour = hour
+    selection.is_whole = false
+    selection.settled.owners.clear()
+    selection.early.owners.clear()
+    selection.marked.owners.clear()
+    selection.walked = .None
+}
+/// Of `owners`, when they are all that the selection has seen and all of them were read whom it reads: visits the places of those. False, and nobody is visited, when it isn't so.
+///
+/// For whoever keeps something of every owner: in most hours they are the same ones and few are read, and then nobody else is gone over but by his number.
+pub fn Selection.each_read<T>(selection: Selection, kept: [T], owner_of: T -> u32, visit: u64 -> ()) -> bool {
+    let count = selection.seen.owners.len()
+    if !selection.has_all || selection.walked.is_some() || kept.len() != count { return false }
+    for i in 0..count { if owner_of(kept[i]) != selection.seen.owners[i] { return false } }
+    for owner in selection.early.owners { if !selection.seen.contains(owner) { return false } }
+    let is_all = selection.is_whole || selection.turns == .Daily && selection.is_turn(0)
+    if !is_all && selection.turns != .Staggered {
+        for owner in selection.early.owners { visit(std.slice.partition_point(selection.seen.owners) { one => one < owner }) }
+        return true
+    }
+    let walk = Walk.new()
+    for i in 0..count { if walk.contains(selection, selection.seen.owners[i]) { visit(i) } }
+    true
+}
+
 /// Whether there still is such an owner, as far as one can say.
 pub fn Selection.is_there(selection: Selection, owner: u32) -> bool { !selection.has_all || selection.seen.contains(owner) }
+/// Those of `before`, which rises, who aren't there any more. Mostly they are the very ones that it has seen, and then nobody looks for each.
+pub fn Selection.gone(selection: Selection, before: [u32]) -> Vec<u32> {
+    if !selection.has_all || selection.seen.owners.view_of() == before { return [] }
+    let walk = Walk.new()
+    [owner for owner in before if !walk.is_there(selection, owner)]
+}
 /// Whether anybody is read at all.
 pub fn Selection.reads_any(selection: Selection) -> bool { selection.is_whole || !selection.early.owners.is_empty() || selection.seen.owners.any({ owner => selection.contains(owner) }) }
 /// From now on only those count as read that `note_read` names.

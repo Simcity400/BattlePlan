@@ -227,6 +227,16 @@ test "hours that a collector lost become gaps" {
     assert overlapping is .Err(record.Invalid { why }) && why == "uncommitted range overlaps or precedes a committed frame"
 }
 
+test "two recordings of one game can both have failed" {
+    let held = earlier()?
+    held.records.controls = [.Partial { session: 1, reason: LOST_REASON.clone(), failed_hour: .Some(8) }]
+    let refused = try told(a_witness(.Some(1), .Some(5), .Some(21)), .Some(held.clone()), [], false, true)
+    assert refused is .Err(record.Invalid { why }) && why == "recorded partial outcome differs from the failure witness"
+    for source in ["one", "two"] { held.records.cursors.push(record.records.JournalCursor { source: source.clone(), capture: 0, session: 1, segments: 1, finished: true }) }
+    let own = told(a_witness(.Some(1), .Some(5), .Some(21)), .Some(held), [], false, true)?
+    assert gaps_told(own) == [(1u64, 21i32, 21i32)] && own.controls == [.Partial { session: 1, reason: LOST_REASON.clone(), failed_hour: .Some(21) }]
+}
+
 fn short_spool(campaign: str) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
     publish.made.segment_for(campaign, 1, [
         publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }

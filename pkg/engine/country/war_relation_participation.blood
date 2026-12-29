@@ -122,28 +122,39 @@ priv const DELIVERY_SHAPE: engine.memory.Shape<RelationStatus> = engine.memory.S
 /// it holds against that country, the number and the slot of that country, and what went to and fro. `visit` answers
 /// false when the number does not belong to the slot.
 pub fn WarRelationParticipation.walk_delivery_histories(diplomacy: u64, visit: (u64, u32, u32, game.values.war_participation.DeliveryHistory) -> bool fails E) -> DeliverySeedWork needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let missing: Vec<u32> = []
+    WarRelationParticipation.read_delivery_histories(diplomacy, true, mut missing) { status, target, slot, amounts =>
+        let (.Some(sent), .Some(fuel), .Some(received), .Some(got)) = (amounts[0], amounts[1], amounts[2], amounts[3]) else { return refused("war delivery status batch unreadable")? }
+        visit(status, target, slot, game.values.war_participation.DeliveryHistory { industry_sent: sent, fuel_sent: fuel, industry_received: received, fuel_received: got })?
+    }?
+}
+
+/// The recorder keeps independent relations when a neighbour cannot be read.
+pub fn WarRelationParticipation.read_delivery_histories(diplomacy: u64, strict: bool, mut missing: Vec<u32>, visit: (u64, u32, u32, [Option<i64>; 4]) -> bool fails E) -> DeliverySeedWork needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let matrix = relation_matrix(diplomacy, "war lend-lease relation matrix unreadable")?
     let .Some(table) = exe.sites.at(RelationStatus.VTABLE_RVA) else { return refused("war lend-lease vtable withheld")? }
     let work = DeliverySeedWork { matrix_entries: matrix.count.to_u64(), status_entries: 0, nonzero_histories: 0 }
     let first: u32 = 0
     while first < matrix.count {
-        let (statuses, slots) = filled_slots(matrix, first)?
+        let (statuses, slots) = filled_slots(matrix, first, strict, mut missing)?
         first += std.num.min(matrix.count - first, SLOTS_AT_ONCE)
         let rows = engine.memory.gather(move statuses, DELIVERY_SHAPE)
-        expect_whole(rows, "war delivery status batch unreadable")?
+        if strict { expect_whole(rows, "war delivery status batch unreadable")? }
         work.status_entries += rows.len()
         for i in 0..rows.len() {
-            if rows.get(i, STATUS_TABLE) != .Some(table) || rows.get(i, RelationStatus.DIPLOMACY_STATUS) != .Some(diplomacy) { return refused("war delivery status authentication mismatch")? }
-            let history = game.values.war_participation.DeliveryHistory {
-                industry_sent: rows.get(i, delivery_field(0)) ?? 0
-                fuel_sent: rows.get(i, delivery_field(1)) ?? 0
-                industry_received: rows.get(i, delivery_field(2)) ?? 0
-                fuel_received: rows.get(i, delivery_field(3)) ?? 0
+            if rows.read(i, STATUS_TABLE) != .Some(table) || rows.read(i, RelationStatus.DIPLOMACY_STATUS) != .Some(diplomacy) {
+                if strict { return refused("war delivery status authentication mismatch")? }
+                missing.push(slots[i])
+                continue
             }
-            let is_nothing = history == std.Default.default()
-            if is_nothing { continue }
-            let target = rows.get(i, RelationStatus.TARGET_COUNTRY) ?? 0
-            if !visit(rows.object(i).address, target, slots[i], history)? { return refused("war delivery target disagrees with matrix slot")? }
+            let amounts: [Option<i64>; 4] = [rows.read(i, delivery_field(0)), rows.read(i, delivery_field(1)), rows.read(i, delivery_field(2)), rows.read(i, delivery_field(3))]
+            if amounts == [.Some(0); 4] { continue }
+            let .Some(target) = rows.read(i, RelationStatus.TARGET_COUNTRY) else { missing.push(slots[i]); continue }
+            if !visit(rows.object(i).address, target, slots[i], amounts)? {
+                if strict { return refused("war delivery target disagrees with matrix slot")? }
+                missing.push(slots[i])
+                continue
+            }
             work.nonzero_histories += 1
         }
     }
@@ -151,15 +162,28 @@ pub fn WarRelationParticipation.walk_delivery_histories(diplomacy: u64, visit: (
 }
 priv const SLOTS_AT_ONCE: u32 = 64
 /// The entries of the matrix from `first` on that are there, with their slots.
-priv fn filled_slots(matrix: engine.memory.List, first: u32) -> (Vec<u64>, Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn filled_slots(matrix: engine.memory.List, first: u32, strict: bool, mut missing: Vec<u32>) -> (Vec<u64>, Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let statuses: Vec<u64> = []
     let slots: Vec<u32> = []
-    matrix.window(first, std.num.min(matrix.count - first, SLOTS_AT_ONCE), 8)?.pointers("war delivery matrix entries unreadable") { place, pointer =>
+    let page = matrix.window(first, std.num.min(matrix.count - first, SLOTS_AT_ONCE), 8)?
+    let walked = try page.pointers("war delivery matrix entries unreadable") { place, pointer =>
         if pointer != 0 {
             statuses.push(pointer)
             slots.push(first + place)
         }
-    }?
+    }
+    if walked is .Err(lost) {
+        if strict { return refused(lost.why)? }
+        statuses.clear()
+        slots.clear()
+        for place in 0u32..page.count {
+            let .Some(at) = page.element(place, 8) else { missing.push(first + place); continue }
+            let .Some(pointer) = engine.memory.read<u64>(at) else { missing.push(first + place); continue }
+            if pointer == 0 { continue }
+            statuses.push(pointer)
+            slots.push(first + place)
+        }
+    }
     (statuses, slots)
 }
 priv fn delivery_field(index: u64) -> engine.memory.Field<RelationStatus, i64> { engine.memory.Field { offset: WarRelationParticipation.DELIVERY_FIELDS[index] } }

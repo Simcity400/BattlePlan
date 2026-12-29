@@ -6,7 +6,7 @@ namespace publish.session
 /// Beside them: what was tried, so that nobody reads it at every start, and what is on its way back.
 priv const KEPT_FILE: str = "kept.json"
 /// One more with every build that takes in what the one before set apart.
-priv const READER: u64 = 1
+priv const READER: u64 = 2
 
 /// What was set apart of one capture at one time.
 @derive(Copy, Eq)
@@ -122,10 +122,10 @@ pub fn kept_to_bring_back(places: Places) -> Vec<str> needs { publish.Outside } 
 }
 
 /// What the recording says that decides about a capture that was set apart.
-priv struct Holding { records: record.records.CampaignRecords, spans: Vec<(u64, i32, i32)>, numbers: Vec<publish.live.Numbered> }
+struct Holding { records: record.records.CampaignRecords, spans: Vec<(u64, i32, i32)>, numbers: Vec<publish.live.Numbered> }
 
 /// Nothing when it can't be read. `is_damaged` then tells that only another file can be.
-priv fn holding_of(path: str, source: str) -> Result<Holding, record.file.Refused> needs { publish.Outside } {
+fn holding_of(path: str, source: str) -> Result<Holding, record.file.Refused> needs { publish.Outside } {
     try {
         let container = record.file.Container.open(path, .Today)?
         defer container.close()
@@ -158,13 +158,14 @@ priv fn Holding.judge(holding: Holding, capture: [u8], spans: [(u64, i32, i32)],
     for (told, first, last) in spans {
         let number = publish.live.number_in(holding.numbers, told)
         // The number of another session's branch says nothing. Then no branch of this session may have the hours.
-        let is_known = number is .Some(branch) && own.contains(branch)
+        let beginning = starts.find_index({ start => start.id == told && start.session == session.id })
+        // Another recording of the same game may have given the number to a branch that began otherwise.
+        let is_known = number is .Some(branch) && holding.records.branches.any({ held => held.id == branch && held.session == session.id && !(beginning is .Some(at) && !publish.live.same_beginning(held, starts[at])) })
         let is_free = number is .Some(branch) && !holding.records.branches.any({ start => start.id == branch })
         if is_free { continue }
         // With no exchange left, the journal's number can now name a different branch of this very session.
         // A number can only have moved up. Compare those branches by their original beginnings.
         let exchanged = holding.numbers.any({ entry => entry.told.session == session.id && entry.told.id == told })
-        let beginning = starts.find_index({ start => start.id == told && start.session == session.id })
         for (branch, from, through) in holding.spans {
             if from > last || through < first || !own.contains(branch) { continue }
             if !is_known || number == .Some(branch) { return .Never }
@@ -174,6 +175,16 @@ priv fn Holding.judge(holding: Holding, capture: [u8], spans: [(u64, i32, i32)],
         }
     }
     .Takes
+}
+
+/// Behind every capture that a campaign's folder has or had, and that the recording has of this session.
+fn free_capture(folder: str, cursors: [record.records.JournalCursor], source: str) -> u32 needs { publish.Outside } fails { publish.Failed } {
+    let next: u32 = 0
+    for held in record.journal.segments(folder) catch { error => fail refused(folder, error) } { next = std.num.max(next, held.capture.saturating_add(1)) }
+    for cursor in cursors { if cursor.source == source { next = std.num.max(next, cursor.capture.saturating_add(1)) } }
+    for (kept, _) in whole_kept(folder) { next = std.num.max(next, kept.capture.saturating_add(1)) }
+    for one in read_note(folder).tried { next = std.num.max(next, one.kept.capture.saturating_add(1)) }
+    next
 }
 
 /// Gives a capture its names back, the first segment at last: without that one nobody takes the others for a capture. Goes on where it was stopped.
@@ -227,11 +238,7 @@ priv fn judge_kept(mut note: KeptNote, folder: str, path: str, source: str) need
             return
         }
     }
-    let next: u32 = 0
-    for held in record.journal.segments(folder) catch { error => fail refused(folder, error) } { next = std.num.max(next, held.capture.saturating_add(1)) }
-    for cursor in holding.records.cursors { if cursor.source == source { next = std.num.max(next, cursor.capture.saturating_add(1)) } }
-    for (kept, _) in whole_kept(folder) { next = std.num.max(next, kept.capture.saturating_add(1)) }
-    for one in note.tried { next = std.num.max(next, one.kept.capture.saturating_add(1)) }
+    let next = free_capture(folder, holding.records.cursors, source)?
     for (kept, count) in whole {
         let capture: Option<Vec<u8>> = .None
         let spans: Vec<(u64, i32, i32)> = []

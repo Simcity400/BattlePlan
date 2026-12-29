@@ -1,4 +1,4 @@
-/// usage: parity_collector play GAME TRACE ROWS full|map HOURS POISON SHOWN OUT [looked|refused|lost|torn|no-room|trap|read-whole|unsaid|owed|walked|crew|crew4|written|sampled|cold|sampled-cold|loads|stands|loads-written]
+/// usage: parity_collector play GAME TRACE ROWS full|map HOURS POISON SHOWN OUT [looked|refused|lost|torn|no-room|trap|read-whole|unsaid|owed|walked|crew|crew4|written|sampled|cold|sampled-cold|loads|stands|loads-written|walked-written]
 ///        parity_collector limits GAME FROM TO ROUNDS SEED     every callback with arguments and memory at their limits (limits.blood)
 ///        parity_collector lines            the hooks, one a line: name, family, folder of the family
 ///
@@ -12,6 +12,7 @@
 /// `cold`: the caches are emptied before every hour, and `sampled-cold`: both. In the game other processors have worked on the hour, so times without it are too good.
 /// `loads`: behind the last hour another world comes fifty times, in every way in which it can, and `stands`: a thousand hours more; what we hold may not grow by it (loads.blood). `loads-written`: fewer loads, and what is told goes to the writer besides.
 /// `walked`: every piece of a kept picture is compared AND walked, and the first that calls itself the same and isn't ends the run, with its table and key. The lines of OUT:
+/// `walked-written`: the same for a day without a recording.
 ///     T HOUR TABLE SUM verdict | how it was told | columns       and below it, indented, rows and values that differ
 ///     A HOUR TABLE ours HOUR app HOUR          the hour in which it was read, where the two aren't the same
 ///     E HOUR TABLE why it couldn't be told or written            J what `reading` in status.json says of the whole run
@@ -91,6 +92,8 @@ priv fn open_units() needs { Outside, exe.sites.Sites } fails { collector.core.F
     if !collector.combat.land.open() { fail collector.core.Failure { why: "no memory for the hooks of battles" } }
 }
 
+/// Its hours go to the writer, and nobody holds them against a recording.
+priv fn is_unjudged(word: str) -> bool { word == "written" || word == "loads-written" || word == "walked-written" || word.starts_with("sampled") }
 /// As many as Rust and ours have on a computer of eight cores.
 priv const CREW: u32 = 7
 
@@ -107,7 +110,7 @@ priv fn play(args: [str]) needs { Outside } fails { Failure } {
     let word = if args.len() == 10 { args[9].clone() } else { "" }
     let is_cold = word == "cold" || word == "sampled-cold"
     let is_sampled = word == "sampled" || word == "sampled-cold"
-    let is_written = word == "written" || word == "loads-written" || is_sampled
+    let is_written = is_unjudged(word)
     if is_written { begin_writing("${args[8]}.files", mode)? }
     if is_sampled && Ground.look_begin() == 0 { fail Failure { text: "nobody can look at this thread" } }
     let judge = Judge.new(Recorded.open(read_file(args[3])?)?, mode, number(args[7])?)
@@ -142,7 +145,7 @@ priv fn play(args: [str]) needs { Outside } fails { Failure } {
                 if days.is_empty() { days.push(Day.new(mode, step.hour, if word == "lost" { LOSES } else { 0 }, Cut.named(word), word == "owed", has_crew)?) }
                 if is_written { days[0].is_looked_at = true }
                 days[0].is_cold = is_cold
-                if word == "walked" && done == 0 { days[0].parts.walks_everything() }
+                if (word == "walked" || word == "walked-written") && done == 0 { days[0].parts.walks_everything() }
                 let blinded = std.mem.replace(mut blind.text, "")
                 judge.text.push(blinded)
                 let one: [u64; 5] = [0; 5]
@@ -188,12 +191,14 @@ priv fn hour(mut day: Day, mut judge: Judge, lines: [Line], number: i32, is_firs
     let events = std.mem.take(mut day.kept_events)
     events.append_cloned(events_told())
     push_lost(mut judge.text, number, lines, events)
-    if !judge.begin(number) { fail Failure { text: "the recording has no hour $number" } }
+    // What nobody judges needs no recording of the day.
+    let is_written = is_unjudged(word)
+    if !is_written && !judge.begin(number) { fail Failure { text: "the recording has no hour $number" } }
     let made = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { day.read(number, events.clone(), is_first, has_round, word == "looked", mut judge.text) } } ?? .None
     for one in day.parts.unlike() { fail Failure { text: "hour $number: $one" } }
     let .Some(told) = move made else { fail Failure { text: "hour $number was given up" } }
     match move told {
-        .Whole(whole) if word == "written" || word == "loads-written" || word.starts_with("sampled") => {
+        .Whole(whole) if is_written => {
             let tables = write(move whole, number, is_first, day.told_in, mut judge.text)?
             day.refused(tables, number)
         }

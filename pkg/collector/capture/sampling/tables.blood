@@ -294,8 +294,8 @@ priv fn Provinces.look(mut provinces: Provinces, at: collector.projection.At) ne
     provinces.outcome = if walked is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(walk.capture.rows.len()) }
     provinces.has_areas = walked.is_ok() && walk.areas_refusal.is_none()
     let counts = walk.capture.province_store.counts()
-    // As long as nobody was touched the areas are those of the hour before, if that hour had them. A province that has left the list is read by nobody, so only their number tells of it.
-    let is_same = had_areas && provinces.has_areas && counts.quiet && counts.read == 0 && counts.refreshed == 0 && walk.capture.rows.len() == count_before
+    // As long as nobody was touched but for his buildings the areas are those of the hour before, if that hour had them. A building that is repaired has its province read again, which mostly says what it said. A province that has left the list is read by nobody, so only their number tells of it.
+    let is_same = had_areas && provinces.has_areas && walk.has_same_areas && !counts.full && counts.others == 0 && walk.capture.rows.len() == count_before
     if !is_same { provinces.is_changed = true }
     provinces.walk = move walk
 }

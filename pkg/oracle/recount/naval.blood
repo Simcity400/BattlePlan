@@ -1,0 +1,80 @@
+/// The game's retained lists forget old entries. Keep the positive increases
+/// of the ship multiset and the signed corrections to each convoy month.
+namespace oracle.recount
+
+priv struct NavyHistory {
+    since: Option<i32>
+    ships: Map<Vec<u8>, u64>
+    convoys: Map<record.file.Key, i32>
+    book: Book
+}
+
+priv fn NavyHistory.count(mut history: NavyHistory, frame: record.derive.Frame, raw: u32, attribution: u8, kind: u8, amount: i64, broken: bool) fails { record.Invalid } {
+    let links = frame.column(.CountryLinks, "canonical_slot")?
+    let slots = frame.column(.Countries, "canonical_slot")?
+    let none = record.tables.derived.NavalLossTotalRow.NONE
+    let slot = if links.find(raw.to_u64()) is .Some(at) { links.number(at).to_u32() } else { none }
+    let owners: Vec<u32> = []
+    if slot != none { for at in 0..slots.len() { if slots.number(at).to_u32() == slot { owners.push(slots.keys()[at].low.to_u32()) } } }
+    if owners.is_empty() { owners.push(if slot == none { raw } else { none }) }
+    for owner in owners {
+        let holder = slot.to_u64() << 32 | owner.to_u64()
+        let key = record.tables.derived.NavalLossTotalRow.holder_key(holder, attribution, kind)
+        history.book.add(wide_key(key), if broken { 1 } else { 0 }, .Some(amount))
+    }
+}
+
+priv fn NavyHistory.observe(mut history: NavyHistory, frame: record.derive.Frame) fails { record.Invalid } {
+    let ships: Vec<record.tables.domains.weather.SunkShipsRow> = frame.complete()?
+    let convoys: Vec<record.tables.domains.weather.SunkConvoyRow> = frame.complete()?
+    let before = std.mem.replace(mut history.ships, Map.new())
+    let bytes = std.bytes.Bytes.new()
+    for row in ships {
+        for ship in row.entries {
+            bytes.clear()
+            record.rows.Value.put(ship, mut bytes)?
+            let key = bytes.view_of().to_vec()
+            let count = (history.ships.lookup(key) ?? 0) + 1
+            let _ = history.ships.put(key.clone(), count)
+            let .Some(first) = history.since else { continue }
+            if ship.sink_hour < first || count <= (before.lookup(key) ?? 0) { continue }
+            let broken = ship.sink_hour > frame.hour || ship.cause_record > 1 || ship.assisted_kill > 1 || ship.province_present > 1 || ship.attribution_class_present > 1
+            history.count(frame, ship.victim_country, 0, 0, 1, broken)?
+            if broken || ship.cause_record == 0 && ship.assisted_kill == 0 { history.count(frame, ship.attacker_country, 1, 0, 1, broken)? }
+        }
+    }
+    let previous = std.mem.replace(mut history.convoys, Map.new())
+    for row in convoys {
+        let key = wide_key(record.rows.Row.key(row))
+        let _ = history.convoys.put(key, row.convoys)
+        let rise = row.convoys.to_i64() - (previous.lookup(key) ?? 0).to_i64()
+        if history.since.is_none() || rise == 0 { continue }
+        history.count(frame, row.owner_country, 0, 1, rise, false)?
+        history.count(frame, row.killer_country, 1, 1, rise, false)?
+    }
+    if history.since.is_none() { history.since = .Some(frame.hour) }
+}
+
+fn check_naval_losses(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let history = NavyHistory { since: .None, ships: Map.new(), convoys: Map.new(), book: Book.new(2) }
+    let reads = [
+        record.derive.Reads { table: .Countries, columns: "canonical_slot" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+        record.derive.Reads { table: .SunkShips, columns: "*" }, record.derive.Reads { table: .SunkConvoys, columns: "*" }
+    ]
+    past.changes(captured, reads) { frame => try history.observe(frame) }?
+    // The two coverage rows belong to the run, never to a country.
+    let first = history.book.row(wide_key(record.tables.derived.NavalLossTotalRow.run_key(0)))
+    let _ = history.book.row(wide_key(record.tables.derived.NavalLossTotalRow.run_key(1)))
+    check_cells(captured, .NavalLossTotals, ["total", "unknown", "counted_from", "known", "lost_from"], history.book, { place, column =>
+        if place < first {
+            if column < 2 { history.book.sums[place * 2 + column].cell() } else { .Unrecorded }
+        } else {
+            match column {
+                2 => hour_cell(history.since)
+                3 => .Is(1)
+                4 => .Nothing
+                _ => .Unrecorded
+            }
+        }
+    }, mut report)?
+}

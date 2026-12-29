@@ -122,7 +122,7 @@
 /// for nothing only makes its thread look once more.
 ///
 /// **Nobody waits for ever.** Our reader may stand still for seconds: Windows has no memory and fetches a page, or gives it no processor. So whoever of the game waits for it looks every 50 ms whether it gets on,
-/// and once it hasn't for 750 ms he goes on without it (`go_without`); until the reader is back nobody waits for it again (`goes_without`). **Slowness is no reason:** a reading that gets on is waited for however long it
+/// and once it hasn't for 750 ms he goes on without it (`go_without`); until the reader is back nobody waits for it again (`goes_without`) but whoever begins the next update or load, once, and only while it gets on (`until_it_is_back`): behind 100 ms without a step he goes on. So a reader that was only held up costs no hour, and one that stands costs the game those 100 ms, once. **Slowness is no reason:** a reading that gets on is waited for however long it
 /// takes, for the next one would take as long and nobody would ever get through. It gets on when `moves` goes up, which counts the jobs of the pictures and of the crew, the marks of each table and the pieces of notes, or when one of the reading threads
 /// has had a processor since. With the second alone he waits six seconds, so a loop without an end holds nobody for ever. Each time the reader stood so long that the game went on, it gets twice the time, until a reading is through: a disk that needs a second for every page
 /// would let none through otherwise. A look that comes late counts for 100 ms at the most, because a computer that stands still altogether says nothing about our reader.
@@ -134,7 +134,7 @@
 /// next update writes over is lost by count and by name. If it was reading, the gate opens under it, and what it reads from then on is worth nothing (`is_torn`). Blood hears so from `reading_is_over`, before it tells or settles anything: the events that it was handed come again, and so must the texts that they name. Then the world counts as another
 /// one and no hook is heard (`core_lapsed`): Blood and the notes have to be left alone while the reader may stand in the middle of them. Only a call whose beginning was heard is heard to its end, for a
 /// unit may count who is under way. Once the reader is back the world counts as another one again, everything is marked and the hooks are heard, so the next hour is read whole, on nothing that was
-/// told before. The last hour that ended is read then, late, if no update has begun since; those before it are lost. **For the recording it is the same world all the time** (`Capture.played`): no save was loaded, so the lost hours
+/// told before. The last hour that ended is read then, late, if no update has begun since, and the next update waits for a reader that is on its way; those before it are lost. **For the recording it is the same world all the time** (`Capture.played`): no save was loaded, so the lost hours
 /// stand by their clocks in the branch that goes on. A world of which an hour was read isn't read once more without a new hour, for a branch has each hour once. What the players did meanwhile counts as one loss (`lapses`).
 /// While the reader waits for a writer of the game to come out it has an end of its own, half a second, and the hour says so. A stop has its own end (stand.c), and where no thread of ours reads the game's own thread does, so nobody can go on without it. No recorder has a part in any of
 /// this: the game waits for none, dead, asleep or busy.

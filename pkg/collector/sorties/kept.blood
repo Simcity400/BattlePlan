@@ -52,6 +52,11 @@ priv fn key_of(kind: u64, object: u64, number: u64) -> u64 fails { engine.memory
     kind | object >> 3 << 16 | number
 }
 
+/// Whether the hour has read nothing anew: each piece that was asked for is what it was in the hour before.
+fn Kept.is_as_before(kept: Kept) -> bool {
+    let cost = kept.picture.cost()
+    cost.walked == 0 && cost.copied == 0
+}
 /// Of an hour that begins with nothing, nothing older stays.
 fn Kept.begin(mut kept: Kept) {
     if kept.picture.len() != 0 { return }

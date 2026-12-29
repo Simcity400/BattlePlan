@@ -179,7 +179,7 @@ test "marked provinces and those of marked states are read again, from where the
     let made = carried_game()
     let capture = carrying()
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { capture.walk_carrying(0x1000, TAKEN)? }
-    assert capture.province_store.counts() == ProvinceCarryCounts { read: 67, full: true }
+    assert capture.province_store.counts() == ProvinceCarryCounts { read: 67, others: 67, full: true }
     assert capture.rows[2].fort_positive == 1 && capture.rows[2].fort_bunker == .Some(0)
     made.put_u32(place_of(5) + Province.CONTROLLER.offset, 44)
     made.put_u32(0x13800 + State.OWNER.offset, 8)
@@ -219,11 +219,25 @@ test "of an hour without marks only a hundredth of the list is read" {
             capture.province_store.modifier_take = .Some(1)
             capture.province_store.marks = [5]
             if (try capture.walk_carrying(0x1000, TAKEN)).is_err() { break }
-            assert capture.province_store.counts().read == 1 && capture.province_store.counts().carried == 66
+            assert capture.province_store.counts().read == 1 && capture.province_store.counts().carried == 66 && capture.province_store.counts().others == 0
             hours += 1
         }
     }
     assert hours == PARTS - 1
+}
+
+test "of the marked provinces those are counted that say something else" {
+    let made = carried_game()
+    let capture = carrying()
+    for (points, others) in [(0i32, 67u64), (0, 0), (12, 1), (12, 0)] {
+        if points != 0 { made.put_i32(place_of(5) + Province.VICTORY_POINTS.offset, points) }
+        capture.province_store.modifier_take = .Some(1)
+        capture.province_store.marks = [5, 6]
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            capture.walk_carrying(0x1000, TAKEN)?
+            assert capture.province_store.counts().others == others && is_like_new(capture)
+        }
+    }
 }
 
 test "a province that appears, moves or goes without a mark is found within a hundred hours" {

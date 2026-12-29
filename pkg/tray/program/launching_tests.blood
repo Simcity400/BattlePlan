@@ -290,3 +290,54 @@ test "told_end does not report saved for campaign A when fresh campaign B has ze
         assert after.phase is .NotRecording && after.campaign == .Some(other_campaign)
     }
 }
+
+/// What the task that works findings out has not begun yet.
+priv fn Held.given(held: Held) -> Vec<str> { held.treats.with({ treats => treats.files.clone() }) }
+
+test "recordings of two ends get their findings once, and not before the last hours are in" {
+    provide { Whole } {
+        let folder = std.r#test.TempDir.with_prefix("findings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two) = (std.path.join(folder.path(), "Germany 1936.battleplan"), std.path.join(folder.path(), "Italy 1936.battleplan"))
+        for path in [one.clone(), two.clone()] { std.sys.Fs.write(path, b"none")? }
+        let held = Held.new(places_in(folder.path()))
+        let watch = Watch.new()
+        let shelves = held.places.shelves(held.exit)
+        // A helper still adds hours when both have ended, the first of them twice.
+        let _ = held.adding.fetch_add(1, .AcqRel)
+        for path in [one.clone(), two.clone(), one.clone()] {
+            let captured = recorder.session.Captured {
+                detach_requested: false, was_asked: false, process_exited: true, recordings: [path.clone()], discarded: false
+                undiscarded: .None, rerouted: false, not_continued: .None, omitted: [], waiting: [], unrenamed: [], failure_report: .None
+            }
+            let _ = held.told_end(recorder.session.Ended { result: .Ok(captured), leaving: .None, started: true, last_load: .None }, false)
+            held.pack_later(mut watch, shelves)
+            assert held.given().is_empty()
+        }
+        let _ = held.adding.fetch_sub(1, .AcqRel)
+        // It failed, and the hours are owed.
+        held.owes_hours.store(true, .Release)
+        held.pack_later(mut watch, shelves)
+        assert held.given().is_empty()
+        held.owes_hours.store(false, .Release)
+        held.pack_later(mut watch, shelves)
+        let first = held.given()
+        assert first.len() == 2 && first.contains(one) && first.contains(two) && !watch.is_treating
+        // An idle look takes nothing from the task, and what comes meanwhile waits until it has begun.
+        held.lacks_findings([one.clone()])
+        held.pack_later(mut watch, shelves)
+        assert held.given() == first
+        let _ = held.treats.with { mut treats => std.mem.replace(mut treats, Treats {}) }
+        held.pack_later(mut watch, shelves)
+        assert held.given() == [one.clone()]
+        let _ = held.treats.with { mut treats => std.mem.replace(mut treats, Treats {}) }
+        // A minute after the last game all of them are packed, also one from another folder.
+        held.lacks_findings([two.clone()])
+        watch.closed_at = .Some(0)
+        held.pack_later(mut watch, shelves)
+        let treatment = held.treats.with({ treats => treats.treatment })
+        assert held.given() == [two.clone()] && treatment == .WithLooks && watch.is_treating
+        watch.close()
+        held.close()
+    }
+}

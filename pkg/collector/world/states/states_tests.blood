@@ -333,7 +333,7 @@ priv const COUNTRY_KEYS: u64 = 400
 priv const PROVINCE_MAXIMUM_AT: u64 = 0x2bc
 priv const KEYS_AT: [u64; 4] = [0x394, 0x3a0, 0x398, 0x3b8]
 /// The states of two countries by turns, each with three empty provinces and one that has a fort, and countries with long lists of modifiers. Answers where the first country's values lie, a state's fort and the technology limits.
-priv struct Realm { made: collector.world.Made, values: u64, forts: Vec<u64>, limits: u64 }
+priv struct Realm { made: collector.world.Made, values: u64, states: Vec<u64>, forts: Vec<u64>, limits: u64 }
 priv fn realm() -> Realm {
     let (made, countries) = collector.world.Made.with_countries(2, 0x1800)
     let database = made.alloc(0x400)
@@ -417,7 +417,7 @@ priv fn realm() -> Realm {
     made.put_elsewhere(DEFAULT_MAXIMUM_AT, number_bytes(0))
     made.put_elsewhere(STATE_DATABASE_AT, number_bytes(0))
     made.put_elsewhere(LARGEST_SHARED_AT, number_bytes(25))
-    Realm { made: move made, values, forts: move forts, limits }
+    Realm { made: move made, values, states: move states, forts: move forts, limits }
 }
 /// Reads an hour of the panel alone. Answers how many bytes were read, how many states were walked and whether a row may be another one.
 priv fn panel_hour(mut panel: Panel, realm: Realm) -> (u64, u64, bool) needs { std.sys.Clock } {
@@ -507,6 +507,55 @@ test "a country's modifiers are read once for all of its states, and only those 
         assert walked == COUNTRY_STATES / 2 + 1
         assert forts_of(panel, 2) == [(4u64, 7i32, 6i32)] && forts_of(panel, 1) == [(1u64, 6i32, 6i32), (3, 4, 4)]
         assert panel_hour(mut panel, realm) == (0u64, 0u64, false)
+    }
+}
+
+/// The same behind a look of its own, with what the hooks have told of since the last one.
+priv fn heard_hour(mut panel: Panel, realm: Realm) -> (u64, u64, bool) needs { collector.timing.Marking, std.sys.Clock } {
+    panel.asks_heard(collector.timing.Marking.look())
+    panel_hour(mut panel, realm)
+}
+test "a state's provinces are compared when a hook names one of them, and one state after the other besides" {
+    provide { std.sys.Clock.Live, collector.timing.Marking } {
+        let all = [marks(.States), marks(.Provinces), marks(.BuildingProvinces), marks(.ProvinceStates)]
+        for watch in all { assert collector.timing.Marking.open(watch, 64) != 0 }
+        let realm = realm()
+        let panel = Panel.new()
+        let _ = heard_hour(mut panel, realm)
+        let whole = panel.grounds.cost().lines
+        for _ in 0..3 { let _ = heard_hour(mut panel, realm) }
+        // One of the forty is looked at, and all of them were at first.
+        assert panel.grounds.cost().compared == 1 && panel.grounds.cost().lines * 20 < panel.grounds.len() * 32 && panel.grounds.unheard().is_empty() && whole == 0
+        let provinces = provide { engine.memory.Memory.Recorded(realm.made.image()) } { [engine.memory.read<u64>(realm.made.long_at(realm.states[21] + engine.world.State.PROVINCES.offset) + i * 8) ?? 0 for i in 0..4u64] }
+        // Another country takes a province of the 21st state, and the fort of another is gone.
+        realm.made.put_32(provinces[2] + engine.world.Province.CONTROLLER.offset, 2)
+        collector.observe.changes.territory.PROVINCES.touch_also(83)
+        let (_, walked, changed) = heard_hour(mut panel, realm)
+        assert walked == 1 && changed && forts_of(panel, 20).len() == 2 && panel.grounds.unheard().is_empty()
+        realm.made.put_list(provinces[0] + engine.world.Province.BUILDING_STATUS.offset + engine.world.ProvinceBuildings.BUILDINGS.offset, 0, 0)
+        realm.made.put_list(provinces[0] + engine.world.Province.BUILDING_STATUS.offset + engine.world.ProvinceBuildings.BUILDING_INDICES.offset, 0, 0)
+        collector.observe.changes.territory.BUILDING_PROVINCES.touch_also(81)
+        let (_, walked, _) = heard_hour(mut panel, realm)
+        assert walked == 1 && panel.grounds.unheard().is_empty()
+        // Who can't say who it was has all of them compared.
+        collector.observe.changes.territory.STATES.touch_every()
+        let _ = heard_hour(mut panel, realm)
+        assert panel.grounds.cost().compared == COUNTRY_STATES && panel.grounds.unheard().is_empty()
+        // One that no hook tells of is found by the slow walk, is read right then, and nobody rests any more.
+        realm.made.put_32(provinces[3] + engine.world.Province.CONTROLLER.offset, 2)
+        let hours: u64 = 0
+        while panel.grounds.unheard().is_empty() {
+            let _ = heard_hour(mut panel, realm)
+            hours += 1
+            assert hours <= collector.raw.SLOWLY
+        }
+        assert panel.grounds.unheard() == [20u64]
+        let _ = heard_hour(mut panel, realm)
+        assert panel.grounds.cost().compared == COUNTRY_STATES
+        let anew = Panel.new()
+        let _ = panel_hour(mut anew, realm)
+        for place in 0..COUNTRY_STATES { assert forts_of(panel, place) == forts_of(anew, place) }
+        for watch in all { collector.timing.Marking.close(watch) }
     }
 }
 

@@ -1,14 +1,29 @@
 #include "core.h"
 
+#if defined(_WIN32) && !defined(__clang__)
+BOOL WINAPI GetSystemCpuSetInformation(PSYSTEM_CPU_SET_INFORMATION Information, ULONG BufferLength, PULONG ReturnedLength, HANDLE Process, ULONG Flags);
+BOOL WINAPI SetThreadSelectedCpuSets(HANDLE Thread, const ULONG *CpuSetIds, ULONG CpuSetIdCount);
+#endif
+
 enum { MOST = 64 };
 static struct { uint8_t processor, core; ULONG id; } sets[MOST];
 static u32 count, known;
+#if defined(_WIN32) && !defined(__clang__)
+_Static_assert(CORE_NOBODY == 0xffffffffu, "kept_from initial value");
+WIN_TLS_STORAGE_LOCAL(collector_kept_from, 4, ".long 0xffffffff")
+WIN_TLS_PTR(u32, collector_kept_from)
+#define kept_from (*win_tls_at_collector_kept_from())
+WIN_TLS_STORAGE_LOCAL(collector_confined, 4, ".long 0")
+WIN_TLS_PTR(u32, collector_confined)
+#define confined (*win_tls_at_collector_confined())
+#else
 static __declspec(thread) u32 kept_from = CORE_NOBODY;
 static __declspec(thread) u32 confined;
+#endif
 _Atomic(u64) core_away_captures, core_away_failures;
 
 void core_cores_read(void) {
-    static __declspec(align(8)) uint8_t bytes[64 * 1024];
+    static COLLECTOR_ALIGN(8) uint8_t bytes[64 * 1024];
     ULONG length = 0;
     DWORD_PTR ours = 0, all = 0;
     if (known) return;
@@ -66,7 +81,13 @@ void core_keep_away(u32 processor) {
         confined = n != 0;
     }
 }
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_LOCAL(collector_was_away, 4, ".long 0")
+WIN_TLS_PTR(u32, collector_was_away)
+#define was_away (*win_tls_at_collector_was_away())
+#else
 static __declspec(thread) u32 was_away;
+#endif
 static u32 is_away(void) { return confined && core_of(GetCurrentProcessorNumber()) != core_of(kept_from); }
 void core_read_away(void) {
     if (was_away || is_away()) atomic_fetch_add(&core_away_captures, 1);

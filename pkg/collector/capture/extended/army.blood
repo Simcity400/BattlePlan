@@ -12,11 +12,11 @@ struct ArmySaid {
 }
 
 fn ArmyWork.tell(mut work: ArmyWork, hour: Common, mut took: Took) -> ArmySaid needs { std.sys.Clock } {
-    let divisions = took.telling(.Army) { mut _times => work.army.divisions.tell(hour.at, hour.stretch) }
-    let models = took.telling(.Army) { mut _times => work.army.models.tell(hour.at, hour.stretch) }
-    let provinces = took.telling(.Army) { mut _times => work.army.provinces.tell(hour.at, hour.stretch) }
-    let speeds = took.telling(.Army) { mut _times => work.army.speeds.tell(hour.at, hour.stretch) }
-    let panels = took.telling(.Army) { mut _times => tell_panels(mut work.army.panels, work.army.speeds, work.transports, hour) }
+    let divisions = took.telling(.Army) { mut times => times.timed(.Divisions, { mut _t => work.army.divisions.tell(hour.at, hour.stretch) }) }
+    let models = took.telling(.Army) { mut times => times.timed(.DivisionModelInputs, { mut _t => work.army.models.tell(hour.at, hour.stretch) }) }
+    let provinces = took.telling(.Army) { mut times => times.timed(.ProvinceUnitOrder, { mut _t => work.army.provinces.tell(hour.at, hour.stretch) }) }
+    let speeds = took.telling(.Army) { mut times => times.timed(.DivisionTransportSpeeds, { mut _t => work.army.speeds.tell(hour.at, hour.stretch) }) }
+    let panels = took.telling(.Army) { mut times => times.timed(.DivisionPanelStats, { mut _t => tell_panels(mut work.army.panels, work.army.speeds, work.transports, hour) }) }
     let battles = took.telling(.Workers) { mut times => tell_land_battles(mut work.army.battles, work.army.panels, hour, mut times) }
     ArmySaid { divisions: move divisions, models: move models, provinces: move provinces, speeds: move speeds, panels: move panels, battles: move battles }
 }

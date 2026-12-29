@@ -218,6 +218,8 @@ test "the pass of temperatures goes on for every hour that is proved, and begins
         let anew = hour(mut weather, sky, 5).provinces
         assert pass_of(anew).anchor == 5 && pass_of(anew).cursor == sky.cursor.to_i32() && pass_of(anew).anchor_seed.is_none() && pass_of(anew).hours.is_empty()
         assert rows_of(anew)[1].temperature_temperature == .Value(5)
+        let now: Vec<i64> = [row.temperature for row in weather.provinces.rows]
+        assert now != temperatures && pass_of(anew).witness == .Some(record.tables.domains.weather.temperature.witness(now))
         // The seed can't be read: no pass, and each row says what holds now.
         sky.goes_on()
         let torn = sky.made.without(sky.manager + engine.world.WeatherManager.SEED.offset, 4)
@@ -232,7 +234,7 @@ test "the pass of temperatures goes on for every hour that is proved, and begins
 priv fn go_on_to(mut passes: Passes, hour: i32, words: Words) -> bool {
     let rows = [engine.world.WeatherManagerProvinceWeatherRow { id: 0, snow: 0, permanent_snow: 0, raw_mud: 0, temperature: 3, drift: 0, staged_temperature: 0, working_drift: 0 }]
     let is_proved = passes.moved(hour, words).is_some()
-    passes.go_on(hour, words, is_proved, rows)
+    passes.go_on(hour, words, is_proved, rows, 0)
 }
 test "a pass is no longer than half a year" {
     let passes = Passes.new()

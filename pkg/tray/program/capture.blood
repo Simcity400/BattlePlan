@@ -231,8 +231,8 @@ fn Held.told_end(held: Held, ended: recorder.session.Ended, was_stopped: bool) -
     let saved: Option<(tray.state.Saved, Option<str>)> = if captured.discarded { .None } else { held.shown_among(captured.recordings) }
     held.known.with { mut known => known.course.ended(ended, saved); held.settle(mut known) }
     held.tell(.Recordings)
-    // Now that it is told: whoever quits meanwhile loses nothing. Not while somebody plays: then the pass after the game does it.
-    if captured.process_exited && !captured.recordings.is_empty() && !captured.is_adding && !on_battery() { held.treat(newest_first(captured.recordings), .Findings) }
+    // Now that it is told: whoever quits meanwhile loses nothing.
+    held.lacks_findings(captured.recordings)
     if saved is .Some(own) { if own.0.first_hour.is_some() && shows_saved(captured, was_stopped) && held.snapshot().phase is .Saved { held.show_saved(own.0.path) } }
     After.captured(captured, was_stopped)
 }
@@ -286,7 +286,7 @@ priv fn Held.follow_to_the_end(held: Held, mut adding: recorder.session.Adding, 
                 let saved = held.shown_among(recordings)
                 held.known.with { mut known => known.course.added(saved, omitted); held.settle(mut known) }
                 held.recovered(concerns)
-                if !recordings.is_empty() && !on_battery() && !held.snapshot().is_game_running { held.treat(newest_first(recordings), .Findings) }
+                held.lacks_findings(recordings)
                 return
             }
             .Failed(why) => {

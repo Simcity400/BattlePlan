@@ -136,6 +136,21 @@ test "a file that couldn't be read just now needs no new one" {
     assert unread(.NotARecording).is_new_file && unread(.Damaged { what: "a run", detail: "is short" }).is_new_file
 }
 
+test "a recording that got its name between the listing and the look is read where it is now" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let history = History.of(REPLAYS, a_session(), [], { _ => true })?
+        defer history.close()
+        // Nothing was committed to it yet, which is what is said of it then.
+        let now = record.settings.unsaved_path(REPLAYS, CAMPAIGN)
+        std.sys.Fs.make_dir_all(record.settings.unsaved_folder(REPLAYS))?
+        std.sys.Fs.write(now, [])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        history.read_file(std.path.join(REPLAYS, "before.battleplan"), CAMPAIGN, a_session(), { _ => true }, mut unpacker)?
+        assert beginning(mut history, CAMPAIGN, a_session()).starts_with("$CAMPAIGN: $now: ")
+    }
+}
+
 test "branches are numbered behind those of sessions that are not in the recording yet" {
     provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
         let history = History.of(REPLAYS, a_session(), [], { _ => true })?

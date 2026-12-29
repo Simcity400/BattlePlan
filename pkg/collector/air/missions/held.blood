@@ -32,6 +32,8 @@ struct Lists {
     priv held: Held
     labels: Labels
     rows: Result<Vec<engine.air.AirRegionalMissionRow>, engine.memory.Refused>
+    /// Goes up whenever the lists were read again, so it vouches for the rows and the labels.
+    number: u64
     priv facts: Vec<Fact>
     /// Countries whose missions stood in the last hour, and countries that were read.
     reuse: collector.air.Reuse
@@ -40,7 +42,7 @@ struct Lists {
 @derive(Copy, Eq)
 priv struct Fact { mission: u64, wing: u64, owner: u32, slot: u32, area: Option<u32> }
 priv const ALL: u64 = 0
-fn Lists.new() -> Lists { Lists { picture: collector.raw.Picture.new("AirRegionalMissions"), held: Held.new(), labels: Labels.new(), rows: .Ok([]), facts: [], reuse: collector.air.Reuse { kept: 0, read: 0 } } }
+fn Lists.new() -> Lists { Lists { picture: collector.raw.Picture.new("AirRegionalMissions"), held: Held.new(), labels: Labels.new(), rows: .Ok([]), number: 0, facts: [], reuse: collector.air.Reuse { kept: 0, read: 0 } } }
 fn Lists.each_picture(mut lists: Lists, visit: (mut collector.raw.Picture) -> ()) { visit(mut lists.picture) }
 
 /// `wings` rise by their missions. `are_same`: they are those of the hour before.
@@ -53,6 +55,7 @@ fn Lists.read(mut lists: Lists, game: u64, wings: [engine.air.WingIdentity], are
         }
     }
     let seen = look_at_lists(mut lists.picture, game, wings, mut lists.held, mut lists.labels, mut lists.rows)
+    if seen != .Same { lists.number += 1 }
     let count = lists.held.countries.len()
     lists.reuse = if seen == .Same { collector.air.Reuse { kept: count, read: 0 } } else { collector.air.Reuse { kept: 0, read: count } }
 }

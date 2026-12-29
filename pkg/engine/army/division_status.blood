@@ -138,13 +138,9 @@ priv fn planned(countries: engine.country.CountryReader, seed: DivisionSeed, hel
 priv fn attrition_threshold(country: u64, mut memo: AttritionMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if memo.thresholds.lookup(country) is .Some(kept) { return kept }
     let key = game.values.modifier_keys.UNIT_UPKEEP_ATTRITION_FACTOR
-    let factor: i64 = 0
-    let is_present = false
-    engine.world.ModifierAccumulator.entries_at(country.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset)) { found, raw => if found == key {
-        factor = raw
-        is_present = true
-    } }?
-    if is_present {
+    let found = engine.world.ModifierAccumulator.lookup_at(country.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), key)?
+    let factor: i64 = found.raw
+    if found.present {
         if memo.flags.is_none() { memo.flags = .Some(try attrition_flags(key)) }
         if settled(memo.flags.clone() ?? .Ok(0))? & game.values.modifiers.CLAMP_MAXIMUM != 0 { factor = std.num.clamp(factor, 0, 100_000) }
     }

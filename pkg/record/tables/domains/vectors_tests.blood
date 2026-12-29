@@ -29,6 +29,10 @@ priv fn rows_of(table: record.tables.Table, file: [u8], mut at: u64) -> record.t
 }
 
 priv fn check_prefix<T: record.rows.Row + std.Eq>(file: [u8], mut at: u64, added: [str]) needs { std.test.Asserts } fails { record.Invalid } {
+    let _ = check_hours<T>(file, mut at, added)?
+}
+
+priv fn check_hours<T: record.rows.Row + std.Eq>(file: [u8], mut at: u64, added: [str]) -> Vec<T> from {} needs { std.test.Asserts } fails { record.Invalid } {
     let all = record.rows.Row.columns<T>()
     assert all.len() >= added.len()
     let prefix = all.len() - added.len()
@@ -60,6 +64,41 @@ priv fn check_prefix<T: record.rows.Row + std.Eq>(file: [u8], mut at: u64, added
     let read: u64 = 0
     let applied = record.rows.take_changes_onto_prefix(move old, prefix, changes, mut read)?
     assert read == changes.len() && applied == new
+    applied
+}
+
+/// The Rust vectors predate the distinction between a missing transfer total and a measured zero.
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+struct PriorTransfers {
+    @record.rows.Row(key_shift: 32) country: u32
+    @record.rows.Row(key_shift: 0) target: u32
+    industry_sent: i64
+    fuel_sent: i64
+    industry_received: i64
+    fuel_received: i64
+}
+
+priv fn check_transfers(file: [u8], mut at: u64) needs { std.test.Asserts } fails { record.Invalid } {
+    let transfers = check_hours<PriorTransfers>(file, mut at, [])?
+    assert !transfers.is_empty()
+    let old = record.rows.Row.columns<PriorTransfers>()
+    let columns = record.tables.Table.WarLendLeaseHistories.columns()
+    assert old.len() == columns.len()
+    for i in 0..columns.len() {
+        assert old[i].name == columns[i].name && columns[i].kind == .OptionalI64 && columns[i].step.is_none()
+    }
+    let all = record.rows.all_columns<PriorTransfers>()
+    for prior in transfers {
+        let cells = record.rows.Cells.new()
+        record.rows.Row.put_cells(prior, all, mut cells)?
+        let row: record.tables.domains.wars.WarLendLeaseHistoryRow = record.rows.blank_row(record.rows.Row.key(prior))?
+        record.rows.Row.take_cells(mut row, all, cells)?
+        record.rows.Row.check_taken(row)?
+        assert row.country == prior.country && row.target == prior.target
+        assert row.industry_sent.value == .Some(prior.industry_sent) && row.fuel_sent.value == .Some(prior.fuel_sent)
+        assert row.industry_received.value == .Some(prior.industry_received) && row.fuel_received.value == .Some(prior.fuel_received)
+    }
 }
 
 test "every table has the columns and bytes of the Rust app" {
@@ -72,6 +111,7 @@ test "every table has the columns and bytes of the Rust app" {
         assert table.is_some()
         let own = table ?? .Clock
         match own {
+            .WarLendLeaseHistories => check_transfers(file, mut at)?
             .MarketContractTerms => check_prefix<record.tables.domains.economy.MarketContractTermsRow>(file, mut at, ["delivered"])?
             .StateBuildingInputs => check_prefix<record.tables.domains.economy.StateBuildingInputRow>(file, mut at, ["energy_sources", "slot_sources", "slot_category", "resource_sources", "population_sources"])?
             .NuclearStrikes => check_prefix<record.tables.domains.events.NuclearStrikeRow>(file, mut at, ["impact_order"])?

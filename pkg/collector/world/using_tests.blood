@@ -14,6 +14,7 @@ struct Kept {
     places: collector.world.places.Places
     visibility: collector.world.visibility.Visibility
     factories: collector.world.factories.Factories
+    building_inputs: collector.world.factories.BuildingInputs
     theatres: collector.world.theatres.Theatres
     definitions: collector.world.definitions.Definitions
     doctrines: collector.world.doctrines.Doctrines
@@ -25,7 +26,7 @@ fn Kept.new(maps: collector.core.ScriptedMaps, last: collector.world.ledgers.Num
     Kept {
         weather: collector.world.weather.Weather.new(), states: collector.world.states.States.new(maps), wars: collector.world.wars.Wars.new()
         players: collector.world.map.Players.new(), combats: collector.world.map.Combats.new(), forces: collector.world.map.Forces.new(), icons: collector.world.map.Icons.new(), army_orders: collector.world.map.ArmyOrders.new()
-        places: collector.world.places.Places.new(), visibility: collector.world.visibility.Visibility.new(), factories: collector.world.factories.Factories.new(), theatres: collector.world.theatres.Theatres.new()
+        places: collector.world.places.Places.new(), visibility: collector.world.visibility.Visibility.new(), factories: collector.world.factories.Factories.new(), building_inputs: collector.world.factories.BuildingInputs.new(), theatres: collector.world.theatres.Theatres.new()
         definitions: collector.world.definitions.Definitions.new(), doctrines: collector.world.doctrines.Doctrines.new(), ledgers: collector.world.ledgers.Ledgers.new(last)?, map_events: collector.world.events.MapEvents.new(epoch, last_sequence)?
     }
 }
@@ -55,6 +56,7 @@ priv fn behind_the_gate(mut kept: Kept, mut others: Others, at: collector.projec
     others.finish(bases)
     kept.visibility.read(at, mut times)
     kept.factories.read(at, mut times)
+    if kept.building_inputs.is_due(at) { kept.building_inputs.read(at, mut times) }
     kept.theatres.read(at, mut times)
     kept.definitions.read(at, mut times)
     kept.doctrines.read(at, events, true, mut times)
@@ -78,6 +80,7 @@ priv fn with_the_gate_open(mut kept: Kept, at: collector.projection.At, stretch:
     let places = kept.places.tell(stretch, mut times)
     let visibility = kept.visibility.tell(stretch, mut times)
     let factories = kept.factories.tell(stretch, mut times)
+    let building_inputs = kept.building_inputs.tell(stretch, mut times)
     let theatres = kept.theatres.tell(stretch, mut times)
     let definitions = kept.definitions.tell(stretch, mut times)
     let doctrines = kept.doctrines.tell(stretch, mut times)
@@ -96,6 +99,7 @@ priv fn with_the_gate_open(mut kept: Kept, at: collector.projection.At, stretch:
     if places.bases is .Changed { .. } { changed += 1 }
     if visibility.wars is .Changed { .. } { changed += 1 }
     if factories.factories is .Changed { .. } { changed += 1 }
+    if building_inputs is .Changed { .. } { changed += 1 }
     if theatres.theatres is .Changed { .. } { changed += 1 }
     if definitions is .Whole(_) { changed += 1 }
     if doctrines.tracks is .Changed { .. } { changed += 1 }
@@ -125,6 +129,7 @@ priv fn forget_all(mut kept: Kept) {
     kept.places.forget()
     kept.visibility.forget()
     kept.factories.forget()
+    kept.building_inputs.forget()
     kept.theatres.forget()
     kept.definitions.forget()
     kept.doctrines.forget()
@@ -144,6 +149,7 @@ priv fn miss_all(mut kept: Kept, stretch: collector.projection.Stretch, at: coll
     let _ = kept.places.missed(stretch, at, why)
     let _ = kept.visibility.missed(stretch, at, why)
     let _ = kept.factories.missed(stretch, at, why)
+    let _ = kept.building_inputs.missed(stretch, at, why)
     let _ = kept.theatres.missed(stretch, at, why)
     let _ = kept.definitions.missed(stretch, at, why)
     let _ = kept.doctrines.missed(stretch, at, why)

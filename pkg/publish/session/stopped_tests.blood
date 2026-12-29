@@ -114,6 +114,11 @@ priv fn stop_and_go_on(root: str, stop: Stop) needs { publish.Outside } fails { 
     if stop.words != "" { assert ended.concerns[0].contains(stop.words) }
     let kept: Vec<str> = ["columnar.0.$at.h4j.kept" for at in 0..3u64 if stop.kept[at]]
     assert kept_in(folder)? == kept
+    // Whoever asks hears of them, also when he asks again, and nobody has to when everything is saved.
+    assert campaigns_apart(places)? == if kept.is_empty() { [] } else { [CAMPAIGN.clone()] }
+    std.sys.Fs.write(sys.files.join(places.session, "completed.json"), b"{}")?
+    let again = finish_all(places)?
+    assert campaigns_apart(places)?.is_empty() == kept.is_empty() && again.recordings.is_empty() && again.errors.is_empty()
     for at in 0..3u64 { if stop.kept[at] { assert std.sys.Fs.read("${names[at]}.kept")? == before[at] } }
     if stop.hours > 0 { assert ended.recordings.len() == 1 && publish.made.count_right_hours(ended.recordings[0])? == stop.hours }
     assert hours_after_second(root)? == stop.hours + 4
@@ -127,6 +132,29 @@ test "whatever a stop leaves of a session, its whole hours are saved and the nex
             let folder = std.r#test.TempDir.with_prefix("stopped")?
             defer std.r#test.TempDir.close_quiet(move folder)
             stop_and_go_on(folder.path(), stop)?
+        }
+    }
+}
+
+test "an hour that only the spool has goes into the branch that has another number in the recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for spooled in [3i32, 4] {
+            let folder = std.r#test.TempDir.with_prefix("spooled")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            // The same number is another branch in the recording.
+            let (first, places) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+            let own = publish.made.Stretch { branch: 1, first: publish.made.FIRST + 10, count: 3, load: 0, players: 1 }
+            for is_first in [true, false] {
+                let stretch = if is_first { publish.made.Stretch { first: publish.made.FIRST, count: 5, ..own } } else { own }
+                publish.made.write_journal(if is_first { first.campaign(CAMPAIGN) } else { places.campaign(CAMPAIGN) }, 0, std.bytes.of_str(CAMPAIGN), [publish.made.segment_for(CAMPAIGN, 1, [stretch])?], true)?
+            }
+            assert finish_all(first)?.recordings.len() == 1 && campaigns_apart(first)?.is_empty()
+            let spool = sys.files.join(places.campaign(CAMPAIGN), "spool.0000.h4s")
+            std.sys.Fs.write(spool, publish.made.segment_for(CAMPAIGN, 1, [publish.made.Stretch { count: spooled, ..own }])?)?
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && publish.made.count_right_hours(ended.recordings[0])? == 5 + spooled.to_u64()
+            assert records_of(ended.recordings[0])?.branches.len() == 2 && campaigns_apart(places)?.is_empty() && !std.sys.Fs.exists(spool)?
+            remove_names(first)?
         }
     }
 }
@@ -273,7 +301,9 @@ test "a conflicting branch keeps its journal and the reason, leaving the origina
         for (session, missing_start, has_prefix) in cases {
             let folder = std.r#test.TempDir.with_prefix("different-start")?
             defer std.r#test.TempDir.close_quiet(move folder)
-            let (first, second) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+            // Two starts are refused of one recording. Another recording of the game would have numbers of its own.
+            let (first, second) = (session_at(folder.path(), "1"), session_at(folder.path(), if missing_start { "2" } else { "1" }))
+            let capture: u32 = if missing_start { 0 } else { 1 }
             publish.made.write_journal(first.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [short_spool(CAMPAIGN)?], true)?
             let path = finish_all(first)?.recordings[0].clone()
             let journal = second.campaign(CAMPAIGN)
@@ -282,7 +312,7 @@ test "a conflicting branch keeps its journal and the reason, leaving the origina
             if has_prefix { stretches.push(publish.made.Stretch { branch: 9, first: before, count: 1, load: 0, players: 1 }) }
             stretches.push(publish.made.Stretch { branch: 1, first: before + 1, count: 1, load: 0, players: 1 })
             let segment = publish.made.segment_for(CAMPAIGN, session, stretches)?
-            publish.made.write_journal(journal, 0, std.bytes.of_str(CAMPAIGN), [segment], true)?
+            publish.made.write_journal(journal, capture, std.bytes.of_str(CAMPAIGN), [segment], true)?
             if missing_start {
                 // The spool requires a start. Remove its control record from the journal, leaving the run and link intact.
                 let opening = sys.files.join(journal, "columnar.0.0.h4j")
@@ -299,6 +329,7 @@ test "a conflicting branch keeps its journal and the reason, leaving the origina
             let ended = finish_all(second)?
             let cause = if missing_start { "branch belongs to another session" } else { "conflicting branch context" }
             assert ended.errors.is_empty() && ended.concerns.len() == 1
+            assert campaigns_apart(second)? == [CAMPAIGN.clone()] && apart_words(second, CAMPAIGN).contains(journal)
             assert ended.concerns[0].contains(cause) && ended.concerns[0].contains(journal)
             assert !originals.is_empty() && record.journal.segments(journal)?.is_empty()
             let kept = kept_in(journal)?
@@ -376,15 +407,16 @@ test "a capture whose number comes back is not taken for the one that is saved" 
 }
 
 /// Takes over what the journal has, with a commit after every hour, and stops as a program does that is ended.
-priv fn read_hourly(places: Places) needs { publish.Outside } fails { publish.Failed } {
-    let grew = with_recorder(places.session, { naming, lent => {
+priv fn read_hourly(places: Places) needs { publish.Outside } fails { publish.Failed } { assert read_along(places)? }
+/// The same, also when there is nothing to read yet. Whether the recording grew.
+priv fn read_along(places: Places) -> bool needs { publish.Outside } fails { publish.Failed } {
+    with_recorder(places.session, { naming, lent => {
         let live = Live.new()
         live.rhythm = publish.live.Rhythm { cadence: record.write.hours.Cadence { hours: 1, bytes: 1 }, compacts: 0, defers: false }
         let done = try live.advance(places, { _ => true }, naming, lent, { => false })
         live.close()
         done
     } })?
-    assert grew
 }
 
 /// Follow the recorder's links, one for each hourly commit of the open run.

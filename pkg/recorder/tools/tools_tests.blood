@@ -448,40 +448,80 @@ priv fn replay_bytes_in(text: str) -> Option<u64> {
     .None
 }
 
+/// A session of game 1 that its collector has ended: `hours` hours of branch 1.
+priv fn lay_ended(root: str, name: str, first: i32, hours: i32) -> (str, recorder.session.Configured) needs { recorder.session.Helping } fails { publish.Failed, std.sys.IoError, record.Invalid } {
+    let session = std.path.join(std.path.join(root, "sessions"), name)
+    let output = std.path.join(root, "recordings")
+    std.sys.Fs.make_dir_all(std.path.join(session, "bin"))?
+    std.sys.Fs.make_dir_all(output)?
+    let identity = nobody()
+    identity.verification = .Unchecked
+    let start = session_with(identity, 1)
+    let encoded = std.bytes.Bytes.new()
+    start.put(mut encoded)?
+    let start_bytes: Vec<std.json.Value> = [game.json.of_u64(byte.to_u64()) for byte in encoded.view_of()]
+    let config = game.json.object([("session_id", game.json.of_u64(start.id)), ("session_start", game.json.list(move start_bytes)), ("replay_dir", game.json.of_text(output))])
+    publish.session.write_json(std.path.join(std.path.join(session, "bin"), "collector.json"), config)?
+    let witness: Vec<u8> = Vec.zeroed_u8(record.witness.BYTES)
+    record.witness.prepare_into(start.id, start.process_start_time, mut witness)
+    std.sys.Fs.write(std.path.join(session, record.witness.FILE_NAME), witness)?
+    publish.made.write_journal(std.path.join(session, CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [finalize_segment(start, first, hours)], true)?
+    (session, recorder.session.configured(session)?)
+}
+
+/// As the command line does it, once the game has gone.
+priv fn finalized(root: str, session: str, configured: recorder.session.Configured) -> Result<Vec<str>, publish.Failed> needs { recorder.session.Helping } {
+    let config = std.path.join(root, "config")
+    let no_process: Option<publish.games.Process> = .None
+    let ran = try finalize_beside(session, std.path.join(root, "recordings"), configured, no_process, sys.process.Folders.under(config, config))
+    if move no_process is .Some(open) { open.close() }
+    ran
+}
+
+test "dev finalize brings in both recordings of one game, and says so when hours are set apart" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("same-game")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().clone()
+        let first = game.time.HOUR_EPOCH + 1_936 * game.time.weather_period.HOURS_PER_YEAR
+        std.sys.Fs.make_dir_all(std.path.join(root, "config"))?
+        let (one, one_is) = lay_ended(root, "1-5", first, 6)?
+        let (two, two_is) = lay_ended(root, "2-5", first + 11, 11)?
+        let (three, three_is) = lay_ended(root, "3-5", first + 40, 4)?
+        let broken = std.path.join(std.path.join(three, CAMPAIGN), "columnar.0.1.h4j")
+        let bytes = std.sys.Fs.read(broken)?
+        bytes[bytes.len() / 2] ^= 1
+        std.sys.Fs.write(broken, bytes)?
+        assert finalized(root, one, one_is).is_ok() && finalized(root, two, two_is).is_ok()
+        let path = publish.session.locate(std.path.join(root, "recordings"), CAMPAIGN)? ?? ""
+        {
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            assert [(run.first - first, run.through - first) for run in container.runs] == [(0, 5), (11, 21)]
+        }
+        // Asked again it is no better.
+        for _ in 0..2u32 {
+            assert finalized(root, three, three_is) is .Err(refused) && refused.why.contains("recording completion is partial") && refused.why.contains(std.path.join(three, CAMPAIGN))
+            let completed = recorder.session.read_status(std.path.join(three, recorder.session.COMPLETED_FILE)) ?? .Null
+            assert recorder.session.is_true(completed, "partial") && recorder.session.texts_at(completed, "issues").len() == 1
+        }
+        assert publish.session.has_kept_hours(three)
+    }
+}
+
 test "dev finalize prints the final size of the recording after findings are added" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, sys.maths.C } {
         let folder = std.r#test.TempDir.with_prefix("finalize")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let session = std.path.join(std.path.join(folder.path(), "sessions"), "1-5")
+        let first = game.time.HOUR_EPOCH + 1_936 * game.time.weather_period.HOURS_PER_YEAR
+        let (session, configured) = lay_ended(folder.path(), "1-5", first, 60)?
         let output = std.path.join(folder.path(), "recordings")
         let config_dir = std.path.join(folder.path(), "config")
-        std.sys.Fs.make_dir_all(std.path.join(session, "bin"))?
-        std.sys.Fs.make_dir_all(output)?
         std.sys.Fs.make_dir_all(config_dir)?
-        let identity = nobody()
-        identity.verification = .Unchecked
-        let start = session_with(identity, 1)
-        let encoded = std.bytes.Bytes.new()
-        assert (try start.put(mut encoded)).is_ok()
-        let start_bytes: Vec<std.json.Value> = [game.json.of_u64(byte.to_u64()) for byte in encoded.view_of()]
-        let config = game.json.object([("session_id", game.json.of_u64(start.id)), ("session_start", game.json.list(move start_bytes)), ("replay_dir", game.json.of_text(output))])
-        assert (try publish.session.write_json(std.path.join(std.path.join(session, "bin"), "collector.json"), config)).is_ok()
-        let witness_bytes: [u8; 256] = [0; 256]
-        record.witness.prepare_into(start.id, start.process_start_time, mut witness_bytes)
-        let witness_buf: Vec<u8> = [b for b in witness_bytes]
-        std.sys.Fs.write(std.path.join(session, record.witness.FILE_NAME), witness_buf)?
-        let first = game.time.HOUR_EPOCH + 1_936 * game.time.weather_period.HOURS_PER_YEAR
-        let segment = finalize_segment(start, first, 60)
-        assert (try publish.made.write_journal(std.path.join(session, CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], true)).is_ok()
         // An older recorder mistook a cancellation for an empty session.
         let completion = std.path.join(session, recorder.session.COMPLETED_FILE)
         publish.session.write_json(completion, game.json.object([("cleanup_pending", game.json.of_bool(true)), ("nothing_recorded", game.json.of_bool(true))]))?
         let folders = sys.process.Folders.under(config_dir, config_dir)
-        let read_cfg = try recorder.session.configured(session)
-        let .Ok(configured) = read_cfg else {
-            assert false
-            return
-        }
         let out = std.sync.Channel.unbounded<str>()
         let no_process: Option<publish.games.Process> = .None
         let ran = provide { CaptureStdio(out) } { try finalize_beside(session, output, configured, no_process, folders) }

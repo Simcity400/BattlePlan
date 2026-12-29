@@ -235,7 +235,7 @@ pub fn main() -> u8 {
             let arguments = std.os.args()
             let verb = if arguments.is_empty() { "" } else { arguments[0].clone() }
             let words: u64 = match verb {
-                "traced" | "pictured" | "journal" | "spool" | "recording" | "span" | "gaps" => 2
+                "traced" | "pictured" | "journal" | "spool" | "recording" | "span" | "witnesses" | "gaps" => 2
                 "players" | "world" | "compared" | "compared-today" | "compared-gap" => 4
                 "history" => 6
                 "shared" => 7
@@ -244,7 +244,7 @@ pub fn main() -> u8 {
                 _ => 0
             }
             if arguments.len() != words || words == 0 {
-                fail Problem { why: "parity_z4 takes sites HOI4.EXE HOOKS.DEF, capitals RECORDING HOUR, traced TRACE, players or world HOI4.EXE PROCESS BASE, players-traced HOI4.EXE TRACE, players-recorded RECORDING HOUR, journal FOLDER, spool FOLDER, recording RECORDING, pictured TRACE, compared OURS THEIRS HOUR, compared-today FIRST SECOND HOUR, span or gaps RECORDING, audit RECORDING all|HOURS, history RECORDING TABLE KEY FIRST THROUGH, or shared ENDING STARTING HOUR ENDING_KIND STARTING_KIND BEHIND, where BEHIND is what ending's status says of the commands behind its last hour, or unknown, or planted with the same and TABLE KEY COLUMN VALUE for a wrong value in starting" }
+                fail Problem { why: "parity_z4 takes sites HOI4.EXE HOOKS.DEF, capitals RECORDING HOUR, traced TRACE, players or world HOI4.EXE PROCESS BASE, players-traced HOI4.EXE TRACE, players-recorded RECORDING HOUR, journal FOLDER, spool FOLDER, recording RECORDING, pictured TRACE, compared OURS THEIRS HOUR, compared-today FIRST SECOND HOUR, span or witnesses or gaps RECORDING, audit RECORDING all|HOURS, history RECORDING TABLE KEY FIRST THROUGH, or shared ENDING STARTING HOUR ENDING_KIND STARTING_KIND BEHIND, where BEHIND is what ending's status says of the commands behind its last hour, or unknown, or planted with the same and TABLE KEY COLUMN VALUE for a wrong value in starting" }
             }
             let why = ""
             match verb {
@@ -253,6 +253,7 @@ pub fn main() -> u8 {
                 "spool" => spools(arguments[1])?
                 "recording" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recorded_hours(arguments[1])? }
                 "span" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recording_span(arguments[1])? }
+                "witnesses" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recording_span(arguments[1], true)? }
                 "gaps" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recording_gaps(arguments[1])? }
                 "audit" => provide { std.tasks.PoolTasks, codec.zstd.Library } { audit(arguments[1], arguments[2])? }
                 "history" => provide { std.tasks.PoolTasks, codec.zstd.Library } { history(arguments[1], arguments[2], arguments[3], whole_number(arguments[4])?.to_i32(), whole_number(arguments[5])?.to_i32())? }

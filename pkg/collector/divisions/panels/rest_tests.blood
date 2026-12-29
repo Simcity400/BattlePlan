@@ -706,7 +706,7 @@ test "whoever stands when the lists change rests, says his new place in his coun
     }
 }
 
-test "something that nobody vouches for is found within a day, by the table's name, and from then on none rests" {
+test "something that nobody vouches for is found within ten days, by the table's name, and from then on none rests" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
         let world = whole_world()

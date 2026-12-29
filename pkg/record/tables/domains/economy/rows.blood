@@ -890,8 +890,8 @@ pub struct MarketContractTermsRow {
     @record.rows.Row(name: "runtime.history_collected_raw") pub runtime_history_collected_raw: i64
     @record.rows.Row(nested: true) pub variables: Vec<MarketVariable>
     pub variable_state: u64
-    /// Whole pieces already transferred, on the same basis as the next delivery's delta.
-    @record.rows.Row(nested: true) pub delivered: MarketPool
+    /// Whole pieces already transferred. No bytes means no reading, a written empty pool means zero.
+    @record.rows.Row(nested: true) pub delivered: record.rows.Recorded<record.rows.Witnessed<MarketPool>>
 }
 
 /// The columns `runtime` as one value.

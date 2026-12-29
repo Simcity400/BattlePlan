@@ -46,7 +46,7 @@ priv fn Parts.read_with(mut parts: Parts, at: collector.projection.At, stretch: 
     costs.reading(.Sampling) { mut times => times.timed(.Countries) { mut _times => known.prepare(at.game) } }
     let read = provide { engine.memory.Known.Countries(known), engine.equipment.PreImages.Logged } { parts.read_known(at, stretch, move given, standing, known, mut costs, is_alone) }
     parts.known = move known
-    parts.count_pictures(mut costs)
+    parts.count_pictures(at.hour, mut costs)
     read
 }
 
@@ -318,6 +318,10 @@ fn LandWork.read(mut work: LandWork, sight: Sight, mut took: Took) -> bool needs
     took.reading(.World) { mut times => read_land(mut work, when, mut times) }
     took.reading(.World) { mut times => work.doctrines.read(when.at, sight.events, sight.standing.hears_doctrines, mut times) }
     true
+}
+/// Whoever deals the jobs has asked whether it is due.
+fn read_inputs(mut inputs: collector.world.factories.BuildingInputs, sight: Sight, mut took: Took) needs { Behind } {
+    took.reading(.World) { mut times => inputs.read(sight.when.of(.Factories), mut times) }
 }
 priv fn read_sky(mut world: LandWork, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     world.weather.read(at, mut times)

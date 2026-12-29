@@ -109,6 +109,7 @@ priv fn finalize_locked(session: str, output: str, configured: recorder.session.
         .Err(refused) => terminal.issues.push("replay finalization failed: ${refused.why}")
     }
     for error in finalized.errors { terminal.issues.push("replay finalization failed: $error") }
+    for campaign in publish.session.campaigns_apart(places)? { terminal.issues.push(publish.session.apart_words(places, campaign)) }
     for words in finalized.concerns { terminal.warnings.push(words.clone()) }
     complete(places, finalized, terminal, process)?
     // Not while somebody plays.

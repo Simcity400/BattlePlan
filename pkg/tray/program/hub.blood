@@ -33,6 +33,8 @@ struct Known {
     ended: Vec<(u64, tray.state.Snapshot)> = []
     tickets: u64 = 0
     saving: Option<str> = .None
+    /// Saved recordings that still get what the next opening would have to work out, each once. The task that records hands them on when nobody plays and no hours come any more (`pack_later`).
+    unfound: Vec<str> = []
 }
 struct Held {
     places: Places

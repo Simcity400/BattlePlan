@@ -1,0 +1,44 @@
+how = """
+What the recorder does beside the game to say that nothing changed (30 December 2026). One rule: whatever rests on what it rested on when it was told last is told on, and isn't laid, compared or handed over once more.
+
+  projection                              `goes_on` of `Rows` and `Held`: the rows are those that were told last, as whoever makes them knows without making one
+  sorties                                 four tables; before, some 800 rows were laid, sorted and compared in every hour. Whatever else a row is made of goes into `Found.asks_the_same`
+  projects/resources/trade.blood          the hour behind a change is an hour of rest as well: `Selection.rests` names nobody, where `goes_on` named once more those who were read before
+  naval/theatres                          the three tables of the order of battle go by the number of hours in which it was another one (`takes_battle`, the one way to set it, also for a refusal)
+  spool/hour.blood                        `Hour.tell`: a table without rows goes the one way that all share; before, each of some 416 went through a function of its own kind of row
+  spool/reads.blood, workers/owners       owners whose hour of reading is another one are found in one walk along two rising lists (`each_read`, `gone`)
+  capture/sampling, capture/extended      a job works on its parts where they lie; before, they were copied out of a box and into a new one
+  raw/picture.blood                       a question for a kept piece looks at the place behind the last one before it looks the key up
+  capture/extended, air                   every part that tells has its table's clock: projects, army, production, battles and the hours of owners had none
+"""
+folders = ["pkg/collector/projection", "pkg/collector/sorties", "pkg/collector/projects/resources", "pkg/collector/naval/theatres", "pkg/collector/spool", "pkg/collector/workers/owners", "pkg/collector/capture/sampling", "pkg/collector/capture/extended", "pkg/collector/raw", "pkg/collector/air", "pkg/collector/air/missions", "pkg/collector/intel", "pkg/collector/economy/stability", "pkg/collector/governance/politics"]
+
+cost = """
+Million instructions of the player's thread in an ordinary hour, median (a count, so the load of the computer doesn't matter; two runs of one program differ by 0.005 %)
+                         telling            gate               the list          the writer
+  1936                   20.3 -> 17.3       72.3 -> 71.6       5.8 -> 5.8        14.7 -> 14.7
+  1939, peace            26.8 -> 23.8       96.3 -> 95.9       18.1 -> 18.1      25.5 -> 23.3
+  1942, war              56.4 -> 52.9       163.5 -> 162.9     43.5 -> 43.5      46.3 -> 43.5
+The writer's code is the same in both; what its medians differ by is not explained (its means don't differ in the war).
+THE REAL GAME has not been played with it.
+"""
+
+[[case]]
+name = "days"
+kind = "comparison"
+what = "parity_collector over both recorded days, 416 tables, plain, walked, lost and refused, against NEXT13 (89d0060656): 0 of 85,696 verdicts differ, twice: on 246f6ff98b's product and on c4268c4e3d"
+
+[[case]]
+name = "1936"
+kind = "comparison"
+what = "the recorded day of 1936, `written`, against 89d0060656. Marking unavailable tables as looked at adds 8 bytes to the journal. With the same marks in both builds, the journal and spool match byte for byte."
+
+[[case]]
+name = "hours"
+kind = "test"
+what = "sorties_tests plays 200 hours in two ways and holds what a recording takes in against a reading of everything; goods_tests the trade in 239 hours; reads_tests 600 hours of owners in three kinds of turns against going over all; theatres_tests a refused list of armies; picture_tests pieces asked for in any order"
+
+[[case]]
+name = "wrong"
+kind = "test"
+what = "ten wrong lines, one behind each rule, all seen by the test beside it: resting though something was read anew, though a script says other numbers; an unseen owner with rows; owners picked early; yesterday's reads counted again; a refusal that isn't counted; a table told twice; another hour in `Same`; as many gone as came; the guard of the next place"

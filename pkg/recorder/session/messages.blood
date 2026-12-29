@@ -138,6 +138,8 @@ struct GatheredNews {
     scripted_maps: std.json.Value
     /// How the settings on the disk differ from what the game runs with.
     differs: Option<str> = .None
+    /// Content or settings that could not be verified when gathering this session.
+    incomplete: Option<str> = .None
 }
 /// Something by a campaign: its name or its file.
 @derive(Eq, std.Json)
@@ -170,6 +172,8 @@ struct FinishedNews {
     failure_report: Option<str>
     /// What the user has to know of recorded hours.
     concerns: Vec<str> = []
+    /// What the record says of campaigns with hours that no recording has (`publish.session.campaigns_apart`).
+    kept: Vec<str> = []
     /// How long each phase took after the game's end, in seconds, by its name in the report.
     phases: std.json.Value
     /// Campaigns of which hours still wait in the journal. The helper adds them once it is told `AddLater`, and says `Finished` again when they are in their recordings.

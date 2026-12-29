@@ -56,14 +56,14 @@ fn After.captured(captured: recorder.session.Captured, was_stopped: bool) -> Aft
 }
 /// Whether the panel may show a recording that was saved because the game ended: only when there is nothing else to say of it.
 fn shows_saved(captured: recorder.session.Captured, was_stopped: bool) -> bool {
-    captured.process_exited && !was_stopped && !captured.discarded && !captured.recordings.is_empty() && captured.failure_report.is_none() && captured.undiscarded.is_none() && captured.unrenamed.is_empty() && captured.omitted.is_empty() && captured.concerns.is_empty()
+    captured.process_exited && !was_stopped && !captured.discarded && !captured.recordings.is_empty() && captured.failure_report.is_none() && captured.undiscarded.is_none() && captured.unrenamed.is_empty() && captured.omitted.is_empty() && captured.concerns.is_empty() && captured.kept.is_empty()
 }
 
 /// The game that is looked at. A build whose data is withheld stays so; any other refusal is tried again.
 struct Game { pid: u32, start: u64, why: Option<str> = .None, is_withheld: bool = false }
 
 /// What the task remembers from one look to the next.
-priv linear struct Watch {
+linear struct Watch {
     hold: Option<Hold>
     blocked: Option<Blocked>
     game: Option<Game>
@@ -84,13 +84,13 @@ priv linear struct Watch {
     closed_at: Option<u64>
     is_treating: bool
 }
-priv fn Watch.new() -> Watch {
+fn Watch.new() -> Watch {
     Watch {
         hold: .None, blocked: .None, game: .None, probes: Vec.new_linear<recorder.session.Probe>(), file: FileOf {}, result: FileOf {}, is_rerouted: false, handover: .None, has_ended_abandoned: false
         abandoned: recorder.session.Backoff.up_to(300 * SECOND), attach: recorder.session.Backoff.attaching(), pressed: .None, given_up: .None, present: [], closed_at: .None, is_treating: false
     }
 }
-priv fn Watch.close(move watch: Watch) needs { recorder.session.Looking } {
+fn Watch.close(move watch: Watch) needs { recorder.session.Looking } {
     let Watch { probes, .. } = move watch
     Vec.drain_with(move probes) { move probe => probe.close() }
 }
@@ -196,7 +196,7 @@ priv fn Held.end_abandoned(held: Held, shelves: Shelves) -> Option<bool> needs {
 
 /// How long after the last game recordings get what they lack. Somebody may start it again at once.
 priv const SETTLES: u64 = 60 * SECOND
-priv fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { Outside } {
+fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { Outside } {
     if on_battery() {
         held.stop_packing(mut watch)
         // The tray can leave while unplugged. A return to mains begins a fresh quiet minute.
@@ -206,10 +206,18 @@ priv fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { 
     let now = std.sys.Clock.now()
     let since = watch.closed_at ?? now
     watch.closed_at = .Some(since)
-    if watch.is_treating || now - since < SETTLES || held.adding.load(.Acquire) > 0 { return }
-    watch.is_treating = true
-    held.treat(newest_first(saved_files(true_path(shelves.root()), true).paths), .WithLooks)
+    // Hours that still come go first, and what the other task has not begun yet is not taken from it.
+    if held.adding.load(.Acquire) > 0 || held.owes_hours.load(.Acquire) || held.treats.with({ treats => !treats.files.is_empty() }) { return }
+    let is_due = !watch.is_treating && now - since >= SETTLES
+    let files = held.known.with { mut known => std.mem.take(mut known.unfound) }
+    if is_due {
+        watch.is_treating = true
+        for path in saved_files(true_path(shelves.root()), true).paths { if !files.contains(path) { files.push(path.clone()) } }
+    }
+    if is_due || !files.is_empty() { held.treat(newest_first(files), if is_due { .WithLooks } else { .Findings }) }
 }
+/// They get what they lack once there is time for it.
+fn Held.lacks_findings(held: Held, paths: [str]) { held.known.with { mut known => for path in paths { if !known.unfound.contains(path) { known.unfound.push(path.clone()) } } } }
 /// Both the immediate findings and the later packing pass start with the most recently played campaign.
 fn newest_first(paths: [str]) -> Vec<str> needs { std.sys.Fs } {
     let files: Vec<(i64, str)> = []

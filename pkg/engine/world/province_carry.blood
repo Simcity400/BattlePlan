@@ -1,8 +1,9 @@
 /// The provinces as the last hour left them, and which of them changed since.
 namespace engine.world
 
+/// `others`: of those that were read again the ones that may say something else than before, but for what they have of the areas.
 @derive(Copy, Eq)
-pub struct ProvinceCarryCounts { pub carried: u64 = 0, pub read: u64 = 0, pub refreshed: u64 = 0, pub quiet: bool = false, pub full: bool = false }
+pub struct ProvinceCarryCounts { pub carried: u64 = 0, pub read: u64 = 0, pub refreshed: u64 = 0, pub others: u64 = 0, pub quiet: bool = false, pub full: bool = false }
 
 /// `pointer` is 0 for a number that no province has.
 @derive(Copy)

@@ -93,7 +93,15 @@ priv fn compare_object(row: record.tables.domains.wars.CountryWargoalRow, saved:
 }
 /// An amount as the save has it: left out when it isn't above 0.
 priv fn above_zero(amount: i64) -> Option<i64> { if amount > 0 { .Some(amount) } else { .None } }
-priv fn dated(hour: i32) -> Option<i32> { if hour == content.parser.SavedDate.INVALID_HOUR { .None } else { .Some(hour) } }
+/// The timed_wargoal writer omits only the end-of-time sentinel, for both dates.
+priv fn dated(hour: i32) -> Option<i32> {
+    if hour == record.tables.domains.wars.WargoalJustificationRow.END_OF_TIME { .None } else { .Some(hour) }
+}
+test "a timed goal omits only the writer's end-of-time date" {
+    assert dated(919791264) == .None
+    assert dated(content.parser.SavedDate.INVALID_HOUR) == .Some(content.parser.SavedDate.INVALID_HOUR)
+    assert dated(60815952) == .Some(60815952)
+}
 priv fn compare_justification(row: record.tables.domains.wars.WargoalJustificationRow, saved: content.save.war_goals.Justification, subject: str, targets: Targets, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
     report.equal({ => "$subject.ordinal" }, row.ordinal, saved.ordinal)
     report.equal({ => "$subject.owner" }, countries.required_tag(row.actor)?, saved.actor)

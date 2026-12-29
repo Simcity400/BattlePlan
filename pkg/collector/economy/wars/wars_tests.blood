@@ -113,15 +113,151 @@ test "after the first hour only what was touched is read, and only new provinces
     }
 }
 
-priv fn status(sent: [i64; 4]) -> engine.memory.Image {
+priv fn status(sent: [i64; 4], other: u64 = 0, missing: Option<u64> = .None, has_matrix: bool = true) -> engine.memory.Image {
     let made = collector.observe.changes.Made.new()
+    if has_matrix { made.put_list(DIPLOMACY + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x24000, [0, other, STATUS]) }
+    made.put_list(0x22000 + engine.parts.DiplomacyStatus.RELATIONS.offset, 0, [])
     made.put_64(STATUS, engine.country.RelationStatus.VTABLE_RVA.at)
     made.put_64(STATUS + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, DIPLOMACY)
     made.put_32(STATUS + engine.country.RelationStatus.TARGET_COUNTRY.offset, 8)
-    for i in 0u64..4 { made.put_64(STATUS + engine.country.WarRelationParticipation.DELIVERY_FIELDS[i], sent[i].to_u64()) }
+    for i in 0u64..4 {
+        if missing != .Some(i) { made.put_64(STATUS + engine.country.WarRelationParticipation.DELIVERY_FIELDS[i], sent[i].to_u64()) }
+    }
     made.image()
 }
-test "what a country sends stands until it is nothing, and is nobody's when the country has no war" {
+priv fn history(amount: i64) -> record.tables.domains.wars.WarLendLeaseHistoryRow {
+    record.tables.domains.wars.WarLendLeaseHistoryRow {
+        country: 7, target: 8
+        industry_sent: record.rows.Witnessed { value: .Some(amount) }, fuel_sent: record.rows.Witnessed { value: .Some(2) }
+        industry_received: record.rows.Witnessed { value: .Some(3) }, fuel_received: record.rows.Witnessed { value: .Some(4) }
+    }
+}
+test "a lost delivery field stays empty through the row codec and is read again on its own" {
+    let done = Done.new()
+    done.begin()
+    done.match_senders([], [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }, engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }])?
+    for lost in 0u64..4 {
+        provide { engine.memory.Memory.Recorded(status([0, 2, 3, 4], 0, .Some(lost))), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            if lost == 0 { done.refresh_deliveries(0, true, true, [])? } else { done.look_at_delivery(STATUS)? }
+        }
+        let rows = done.deliveries()
+        assert rows.len() == 1
+        let cells = record.rows.Cells.new()
+        record.rows.Row.put_cells(rows[0], std.u64.MAX, mut cells)?
+        let decoded = history(20)
+        record.rows.Row.take_cells(mut decoded, std.u64.MAX, cells)?
+        assert decoded == rows[0]
+        let values: [i64; 4] = [0, 2, 3, 4]
+        for i in 0u64..4 {
+            let expected: Option<i64> = if i == lost { .None } else { .Some(values[i]) }
+            assert cells.optional(i)? == expected
+        }
+        done.begin()
+        provide { engine.memory.Memory.Recorded(status([91, 2, 3, 4])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            done.refresh_deliveries(0, false, true, [])?
+        }
+        assert done.are_deliveries_new && done.deliveries() == [history(91)]
+    }
+}
+test "a missing first matrix leaves its balances unknown until it answers, even when it then proves zero" {
+    let done = Done.new()
+    done.begin()
+    done.match_senders([], [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }, engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }])?
+    provide { engine.memory.Memory.Recorded(status([0; 4], 0, .None, false)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        done.refresh_deliveries(0, true, true, [])?
+    }
+    let rows = done.deliveries()
+    assert rows.len() == 1 && rows[0].country == 7 && rows[0].target == 8
+    assert rows[0].industry_sent.value.is_none() && rows[0].fuel_sent.value.is_none() && rows[0].industry_received.value.is_none() && rows[0].fuel_received.value.is_none()
+    done.begin()
+    provide { engine.memory.Memory.Recorded(status([0; 4])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        done.refresh_deliveries(0, false, true, [])?
+    }
+    assert done.are_deliveries_new && done.deliveries().is_empty()
+}
+
+test "one unreadable or misplaced relation leaves the other history in place" {
+    let owners = [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }, engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }]
+    for other in [STATUS, STATUS + 0x1000] {
+        let done = Done.new()
+        done.begin()
+        done.match_senders([], owners)?
+        provide { engine.memory.Memory.Recorded(status([91, 2, 3, 4], other)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            done.refresh_deliveries(0, true, true, [])?
+        }
+        assert done.deliveries() == [history(91)]
+    }
+}
+
+test "a missing relation hides just its own balances after a touch or a matrix read, until the next census" {
+    let owners = [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }, engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }]
+    for touched in [true, false] {
+        let done = Done.new()
+        done.begin()
+        done.match_senders([], owners)?
+        if touched {
+            provide { engine.memory.Memory.Recorded(status([91, 2, 3, 4])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                done.refresh_deliveries(0, true, true, [])?
+            }
+            assert done.deliveries() == [history(91)]
+        }
+        done.begin()
+        let made = collector.observe.changes.Made.new()
+        made.put_list(DIPLOMACY + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x24000, [0, 0, STATUS])
+        made.put_list(0x22000 + engine.parts.DiplomacyStatus.RELATIONS.offset, 0, [])
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            if touched { done.look_at_delivery(STATUS)? } else { done.refresh_deliveries(0, true, true, [])? }
+        }
+        let rows = done.deliveries()
+        assert done.are_deliveries_new && rows.len() == 1
+        assert rows[0].country == 7 && rows[0].target == 8 && rows[0].industry_sent.value.is_none() && rows[0].fuel_received.value.is_none()
+        done.begin()
+        provide { engine.memory.Memory.Recorded(status([23, 2, 3, 4])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            done.refresh_deliveries(0, false, true, [])?
+        }
+        assert done.are_deliveries_new && done.deliveries() == [history(23)]
+    }
+}
+
+test "a missing delivery owner leaves both directional scores and captured provinces readable" {
+    let done = Done.new()
+    let made = collector.observe.changes.Made.new()
+    put_war(mut made, FIRST_WAR, 7, 40)
+    provide { collector.slots.Native, collector.timing.Marking, engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let since = collector.observe.changes.begin([LEDGERS, DELIVERIES, collector.observe.changes.relations.WAR_HISTORIES, collector.observe.changes.relations.WAR_RELATIONS])
+        done.read(0, [owned(FIRST_WAR, 1, 1, 2, 0)], engine.country.DiscoveryCache.new(), false, true, since, [])
+        assert done.outcome() == .Rows(0) && convoys(done)[0].3 == 7
+        assert done.delivery_failure == .Some("war history owner census source absent")
+        let held = collector.projection.Keys.new()
+        let moment = collector.projection.Stretch.from_hour(1, 1).at(.WarCapturedProvinces, 1)
+        assert done.tell_provinces(mut held, moment, true) == .Whole([taken_by(1, 2, 40)])
+        done.read(0, [], engine.country.DiscoveryCache.new(), false, false, since, [])
+        assert done.delivery_failure is .None && done.are_deliveries_new && done.deliveries().is_empty()
+    }
+}
+
+test "a retained delivery survives the last war and an earlier load replaces all four amounts" {
+    let done = Done.new()
+    let owners = [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }, engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }]
+    for amount in [91i64, 35] {
+        done.forget()
+        done.begin()
+        done.match_senders([], owners)?
+        provide { engine.memory.Memory.Recorded(status([amount, 2, 3, 4])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            done.refresh_deliveries(0, true, true, [])?
+        }
+        assert done.deliveries() == [history(amount)]
+        done.is_unknown = false
+        done.begin()
+        provide { engine.memory.Memory.Recorded(status([amount + 1, 2, 3, 4])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            done.refresh_deliveries(0, false, true, [])?
+            assert !done.are_deliveries_new && done.deliveries()[0].industry_sent.value == .Some(amount)
+            done.refresh_deliveries(0, false, true, [DIPLOMACY])?
+            assert done.are_deliveries_new && done.deliveries()[0].industry_sent.value == .Some(amount + 1)
+        }
+    }
+}
+test "what a country sends stands until it is nothing" {
     let done = Done.new()
     done.match_senders([owned(FIRST_WAR, 1, 1, 2, 1)], [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }, engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }, engine.country.CountrySource { country: 9, slot: 3, diplomacy: 0x23000 }])?
     for (sent, rows, is_new) in [([3i64, 0, 0, 0], 1u64, true), ([3, 0, 0, 0], 1, false), ([3, 0, 0, -4], 1, true), ([0, 0, 0, 0], 0, true), ([0, 0, 0, 0], 0, false)] {
@@ -133,9 +269,9 @@ test "what a country sends stands until it is nothing, and is nobody's when the 
         }
         let told = done.deliveries()
         assert told.len() == rows && done.are_deliveries_new == is_new
-        if rows == 1 { assert told[0].country == 7 && told[0].target == 8 && told[0].industry_sent == 3 && told[0].fuel_received == sent[3] }
+        if rows == 1 { assert told[0].country == 7 && told[0].target == 8 && told[0].industry_sent.value == .Some(3) && told[0].fuel_received.value == .Some(sent[3]) }
     }
-    // Country 9 has no war, and a war without one of its countries can't be right.
+    // A war without one of its countries can't be right.
     assert (try done.match_senders([owned(FIRST_WAR, 1, 1, 5, 0)], [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }])) is .Err(refused) && refused.why == "war history owner census source absent"
 }
 

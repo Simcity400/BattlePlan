@@ -53,14 +53,8 @@ priv fn Past.frames(past: Past, run: u32, hours: [i32], tables: [record.tables.T
     let wishes = [one.wish() for one in wanted]
     let at = [record.file.RunHour { run, hour } for hour in hours]
     let planes = record.hour.read(past.recording, past.kept, wishes, at)
-    let found: Vec<record.derive.Held> = []
-    let places: Vec<u64> = []
-    let next: u64 = 0
-    for one in move planes {
-        found.push(record.derive.held_of(past.recording, past.kept, wanted[next % wanted.len()], move one))
-        places.push(next / wanted.len())
-        next += 1
-    }
+    let found = record.derive.held_of_many(past.recording, run, wanted, move planes)
+    let places: Vec<u64> = if wanted.is_empty() { [] } else { [index / wanted.len() for index in 0..found.len()] }
     let logs = [table for table in tables if table.is_recorded_in(mode) && table.is_log()]
     for rows in move record.derive.held_of_logs(past.recording, logs, run, hours) {
         let hour: u64 = 0
@@ -70,7 +64,7 @@ priv fn Past.frames(past: Past, run: u32, hours: [i32], tables: [record.tables.T
             hour += 1
         }
     }
-    let damages = std.tasks.par_map_dynamic(found.view_of(), 1) { held => damage_in(held) }
+    let damages = std.tasks.par_map_dynamic(found.view_of(), 1) { held => held.damage() }
     let frames: Vec<record.derive.Frame> = [record.derive.Frame.empty(hour) for hour in hours]
     let at_table: u64 = 0
     for held in move found {
@@ -87,29 +81,6 @@ priv fn Past.frames(past: Past, run: u32, hours: [i32], tables: [record.tables.T
     }
     frames
 }
-/// Why a table has a row that can't be made, by the first such row: a damaged value inside a column, a number that no case has. All of the
-/// table is unavailable then, as in the Rust app, which makes every row before anybody asks. Else the report would count the rows of a damaged
-/// table, and one that no check asks for would be damaged without a word.
-priv fn damage_in(held: record.derive.Held) -> Option<str> {
-    if !held.stand.has_rows() || held.keys.is_empty() { return .None }
-    let columns = held.table.columns().len()
-    let every: Vec<u16> = [column.to_u16() for column in 0..columns]
-    let (places, planes) = record.derive.Held.cells_of(held, every)
-    let cells = record.rows.Cells.with_capacity(columns)
-    let rows = record.tables.TableRows.empty(held.table)
-    for at in 0..held.keys.len() {
-        // The rows are only tried; a few hundred at a time are kept until they are dropped together.
-        if at % 256 == 255 { rows = record.tables.TableRows.empty(held.table) }
-        cells.clear()
-        for column in 0..columns { if held.mask >> column & 1 == 0 { cells.push(.Absent, 0) } else { cells.push_from(planes[column], places[at].to_u64()) } }
-        let key = held.keys[at]
-        match move (try record.tables.TableRows.push_from_cells(move rows, uint.U128.from_u64(key.high).shl(64).bit_or(uint.U128.from_u64(key.low)), held.mask, cells)) {
-            .Ok(more) => rows = more
-            .Err(record.Invalid { why }) => return .Some(why)
-        }
-    }
-    .None
-}
 /// The hour, up to `hour`, in which the run read the table last.
 priv fn Past.last_read(past: Past, run: record.file.Run, table: record.tables.Table, hour: i32) -> Option<i32> {
     let .Some(at) = past.runs.find_index({ one => one.run == run.directory.run }) else { return .None }
@@ -117,6 +88,34 @@ priv fn Past.last_read(past: Past, run: record.file.Run, table: record.tables.Ta
     let .Some(marks) = own.marks else { return .None }
     let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return .None }
     record.hour.sampling(directory, marks, hour, own.read_from).last
+}
+
+/// A derived table starts anew with its run. Read only the columns that affect the
+/// count, skipping whole intervals for which the reader proves them unchanged.
+/// The last observation comes from the caller, including any planted fault.
+pub fn Past.changes(past: Past, captured: Captured, reads: [record.derive.Reads], see: (record.derive.Frame) -> Result<(), record.Invalid>) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let now = captured.frame.hour
+    let .Some(at) = past.campaign.spans.find_index({ span => span.branch == captured.branch && span.first_hour <= now && now <= span.last_hour }) else { fail invalid("no run has the hour") }
+    let span = past.campaign.spans[at]
+    // Adjacent changes can be one hour apart. Keep their numeric columns so
+    // that a year's casualties need only one decode. Lists can be much larger.
+    let columns: Vec<record.file.Column> = []
+    for wanted in record.derive.gathered(reads) {
+        let described = wanted.table.columns()
+        for at in 0..described.len() {
+            if wanted.mask >> at & 1 == 1 && described[at].kind.is_number() {
+                columns.push(record.file.Column { table: .Recorded(wanted.table.id()), field: .Value(at.to_u16()) })
+            }
+        }
+    }
+    let kept = record.hour.Kept.of(past.recording, columns, [span.run])
+    let hour = span.first_hour
+    while hour < now {
+        let (frame, same) = record.derive.read_frame(past.recording, kept, reads, record.file.RunHour { run: span.run, hour })
+        if see(frame) is .Err(refused) { fail invalid(refused.why.clone()) }
+        hour = std.num.max(hour + 1, same.until)
+    }
+    if see(captured.frame) is .Err(refused) { fail invalid(refused.why.clone()) }
 }
 
 /// How many hours a walk reads at once. A column's section covers up to a year, so one hour at a time would unpack it again and again;
@@ -172,19 +171,41 @@ priv fn Past.hours_read(past: Past, run: u32, first: i32, last: i32, read: [reco
 }
 
 /// The first row that a table had in the last hour, up to `hour`, in which it had any. The newest stretch of the branch comes first. Hours
-/// in which nothing of the table changed are passed over in one step; the Rust app decodes them all.
-fn Past.newest_first_row<T: record.rows.Row + record.derive.Tabled>(past: Past, branch: u64, hour: i32) -> Option<T> from {} needs { record.file.Reading, std.tasks.Tasks } {
-    let reads = [record.derive.Reads { table: record.derive.Tabled.table<T>(), columns: "*" }]
+/// in which nothing of the table changed are passed over in one step; the Rust app decodes them all. Damaged data in an earlier hour
+/// refuses the table instead of passing for no rows.
+fn Past.newest_first_row<T: record.rows.Row + record.derive.Tabled>(past: Past, branch: u64, hour: i32) -> Option<T> from {} needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let table = record.derive.Tabled.table<T>()
+    let wanted = record.derive.Wanted { table, mask: record.rows.full_mask(table.columns().len()) }
     let spans = [span for span in past.campaign.spans if span.branch == branch && span.first_hour <= hour]
     spans.sort_by { a, b => b.first_hour.cmp(a.first_hour) }
     for span in spans {
+        let .Some(run) = past.recording.run(span.run) else { continue }
+        let .Some(directory) = run.directory.table(.Recorded(table.id())) else { continue }
         let at = std.num.min(hour, span.last_hour)
         loop {
-            let (frame, same) = record.derive.read_frame(past.recording, past.kept, reads, record.file.RunHour { run: span.run, hour: at })
-            let rows: Vec<T> = (try frame.complete<T>()).ok() ?? []
-            if !rows.is_empty() {
-                rows.truncate(1)
-                return (try rows.pop()).ok()
+            let (standing, standing_held) = record.hour.standing_of(run, directory, at)
+            if standing != .Complete {
+                if standing_held.from <= span.first_hour || standing_held.from > at { break }
+                at = standing_held.from - 1
+                continue
+            }
+            let planes = record.hour.read(past.recording, past.kept, [wanted.wish()], [record.file.RunHour { run: span.run, hour: at }])
+            let same = record.hour.Held.at(at)
+            for one in move planes {
+                same = one.held
+                match one.standing {
+                    .Unreadable(damage) => fail record.Invalid { why: "hour $at ${table.name()} is unavailable: ${damage.told_of(table.name(), at)}" }
+                    .Complete => {
+                        let held = record.derive.held_of(past.recording, past.kept, wanted, move one)
+                        if held.stand is .Unavailable { reason } { fail record.Invalid { why: "hour $at ${table.name()} is unavailable: ${reason.clone()}" } }
+                        let rows: Vec<T> = held.rows<T>(at)?
+                        if !rows.is_empty() {
+                            rows.truncate(1)
+                            return (try rows.pop()).ok()
+                        }
+                    }
+                    _ => {}
+                }
             }
             if same.from <= span.first_hour || same.from > at { break }
             at = same.from - 1
@@ -196,12 +217,139 @@ fn Past.newest_first_row<T: record.rows.Row + record.derive.Tabled>(past: Past, 
 test "a table with one damaged value is damaged" {
     let row: record.tables.domains.politics.StateFlagRow = record.rows.Row.blank(uint.U128.from_u64(7))
     let whole = record.derive.Held.of_rows([row], .Complete, .None)?
-    assert damage_in(whole).is_none()
+    assert whole.damage().is_none()
     let every: Vec<u16> = [column.to_u16() for column in 0..record.tables.Table.StateFlags.columns().len()]
     let (places, planes) = record.derive.Held.cells_of(whole, every)
     // A list of nine pairs that ends behind its count.
     assert (try planes[every.len() - 1].put_bytes(0, [9])).is_ok()
     let broken = record.derive.Held.of_planes(.StateFlags, .Complete, whole.keys.clone(), places, whole.mask, planes)
-    assert damage_in(broken) is .Some(why) && why.starts_with("row 7 column border_conflict_countries: ")
-    assert damage_in(record.derive.Held.without(.StateFlags, .Unavailable { reason: "x" })).is_none()
+    assert broken.damage() is .Some(why) && why.starts_with("row 7 column border_conflict_countries: ")
+    assert record.derive.Held.without(.StateFlags, .Unavailable { reason: "x" }).damage().is_none()
+}
+
+test "damaged production or construction output in an earlier hour counts as damage" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("damaged-output.battleplan", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(0, record.file.RunStart { first: 10, ..record.file.RunStart.nowhere() })?
+        let all = record.write.hours.recorded_tables(.Full)
+        let .State(prod_at) = writer.declare(run, all[record.tables.Table.ProductionLineOutput.id().to_u64()].declared.clone())? else { assert false; return }
+        let .State(cons_at) = writer.declare(run, all[record.tables.Table.ConstructionLineOutput.id().to_u64()].declared.clone())? else { assert false; return }
+        let (prod, cons) = (prod_at.to_u64(), cons_at.to_u64())
+        writer.runs[run].states[prod].stand(.Complete)
+        // A key wider than 96 bits refuses ProductionLineOutput when its rows are decoded.
+        let prod_row = writer.runs[run].states[prod].born(record.file.Key { high: 1u64 << 32, low: 5 })?
+        for field in 0..9u16 { writer.runs[run].states[prod].set(prod_row, field, .Number(0))? }
+        writer.runs[run].states[cons].stand(.Complete)
+        let cons_row = writer.runs[run].states[cons].born(record.file.Key { high: 0, low: 5 })?
+        for field in 0..13u16 { writer.runs[run].states[cons].set(cons_row, field, .Number(0))? }
+        // Truncated nested ConstructionCompletion (tag 1 = Some, then only one byte).
+        writer.runs[run].states[cons].set(cons_row, 13, .Bytes([1, 0xff]))?
+        writer.end_hour(run, 10)?
+        writer.runs[run].states[prod].died(prod_row)?
+        writer.runs[run].states[cons].died(cons_row)?
+        writer.end_hour(run, 11)?
+        writer.finish_run(0, [])?
+
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("damaged-output.battleplan", .Today, mut unpacker)?
+        defer recording.close()
+        let zero: [u8; 32] = [0; 32]
+        let identity = record.identity.Identity {
+            game_version: "", exe_hash: zero, exe_size: 0, vanilla_hash: zero, dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "", collector_hash: zero, verification: .Unchecked
+        }
+        let campaign = record.session.RecordedCampaign {
+            campaign: [], identity, capture_mode: .Full, records: record.records.CampaignRecords.none()
+            spans: [record.session.Span { branch: 1, run: 0, why: 0, first_hour: 10, last_hour: 11 }], warnings: [], damaged_parts: 0
+        }
+        let kept = record.hour.Kept.nothing()
+        let past = Past.of(recording, kept, campaign, mut unpacker)?
+        let .Hour(frame) = past.tables_at(1, 11, [.ProductionLineOutput, .ConstructionLineOutput])? else { assert false; return }
+        let captured = Captured.of(1, frame.take())
+        let report = Report.new(.None)
+        oracle.state.production.compare_line_output(past, captured, mut report)
+        oracle.state.construction.compare_output(past, captured, mut report)
+        assert report.failed_comparisons.get_cloned("ProductionLineOutput").is_some()
+        assert report.failed_comparisons.get_cloned("ConstructionLineOutput").is_some()
+    }
+}
+
+test "truncated hour with broken column is skipped in newest_first_row" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let all = record.write.hours.recorded_tables(.Full)
+        let writer = record.write.Writer.create(std.sys.Fs.open("truncated-broken.battleplan", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        // Run 0 (hour 10): complete valid rows with since_hour = 10.
+        let r0 = writer.begin_run(0, record.file.RunStart { first: 10, ..record.file.RunStart.nowhere() })?
+        let .State(p0_at) = writer.declare(r0, all[record.tables.Table.ProductionLineOutput.id().to_u64()].declared.clone())? else { assert false; return }
+        let .State(c0_at) = writer.declare(r0, all[record.tables.Table.ConstructionLineOutput.id().to_u64()].declared.clone())? else { assert false; return }
+        let (p0, c0) = (p0_at.to_u64(), c0_at.to_u64())
+        writer.runs[r0].states[p0].stand(.Complete)
+        let p0_row = writer.runs[r0].states[p0].born(record.file.Key { high: 0, low: 5 })?
+        for field in 0..9u16 { writer.runs[r0].states[p0].set(p0_row, field, .Number(if field == 5 { 10 } else { 0 }))? }
+        writer.runs[r0].states[c0].stand(.Complete)
+        let c0_row = writer.runs[r0].states[c0].born(record.file.Key { high: 0, low: 5 })?
+        for field in 0..13u16 { writer.runs[r0].states[c0].set(c0_row, field, .Number(if field == 7 { 10 } else { 0 }))? }
+        writer.runs[r0].states[c0].set(c0_row, 13, .Bytes([0]))?
+        writer.end_hour(r0, 10)?
+        writer.finish_run(0, [])?
+
+        // Run 1 (hour 11): truncated hours whose .Alive column bytes we will corrupt below.
+        let r1 = writer.begin_run(1, record.file.RunStart { first: 11, ..record.file.RunStart.nowhere() })?
+        let .State(p1_at) = writer.declare(r1, all[record.tables.Table.ProductionLineOutput.id().to_u64()].declared.clone())? else { assert false; return }
+        let .State(c1_at) = writer.declare(r1, all[record.tables.Table.ConstructionLineOutput.id().to_u64()].declared.clone())? else { assert false; return }
+        let (p1, c1) = (p1_at.to_u64(), c1_at.to_u64())
+        writer.runs[r1].states[p1].stand(.Truncated { missing: 1 })
+        let p1_row = writer.runs[r1].states[p1].born(record.file.Key { high: 0, low: 6 })?
+        for field in 0..9u16 { writer.runs[r1].states[p1].set(p1_row, field, .Number(0))? }
+        writer.runs[r1].states[c1].stand(.Truncated { missing: 1 })
+        let c1_row = writer.runs[r1].states[c1].born(record.file.Key { high: 0, low: 6 })?
+        for field in 0..13u16 { writer.runs[r1].states[c1].set(c1_row, field, .Number(0))? }
+        writer.runs[r1].states[c1].set(c1_row, 13, .Bytes([0]))?
+        writer.end_hour(r1, 11)?
+        writer.finish_run(1, [])?
+
+        // Corrupt Run 1's .Alive section bytes in both output tables while leaving Run 0 intact.
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let raw = std.sys.Fs.read("truncated-broken.battleplan")?
+        {
+            let before = record.file.Recording.open_runs("truncated-broken.battleplan", .Today, mut unpacker)?
+            defer before.close()
+            let .Some(run1) = before.run(1) else { assert false; return }
+            for tid in [record.tables.Table.ProductionLineOutput.id(), record.tables.Table.ConstructionLineOutput.id()] {
+                let .Some(dir) = run1.directory.table(.Recorded(tid)) else { assert false; return }
+                let .Some(col) = dir.column(.Alive) else { assert false; return }
+                let ext = col.recent.parts_of(col.recent.entries[0])[0].section.extent
+                raw[ext.offset + 2] ^= 0xff
+            }
+        }
+        std.sys.Fs.write("truncated-broken.battleplan", raw)?
+
+        let recording = record.file.Recording.open_runs("truncated-broken.battleplan", .Today, mut unpacker)?
+        defer recording.close()
+        let kept = record.hour.Kept.nothing()
+        // Positive control: record.hour.read really sees the broken column in Run 1 hour 11 as Unreadable.
+        let probe = record.hour.read(recording, kept, [record.hour.Wish { table: .Recorded(record.tables.Table.ProductionLineOutput.id()), fields: [.Value(0)], rows: .All }], [record.file.RunHour { run: 1, hour: 11 }])
+        assert probe[0].standing is .Unreadable(_)
+
+        let zero: [u8; 32] = [0; 32]
+        let identity = record.identity.Identity {
+            game_version: "", exe_hash: zero, exe_size: 0, vanilla_hash: zero, dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "", collector_hash: zero, verification: .Unchecked
+        }
+        let campaign = record.session.RecordedCampaign {
+            campaign: [], identity, capture_mode: .Full, records: record.records.CampaignRecords.none()
+            spans: [
+                record.session.Span { branch: 1, run: 0, why: 0, first_hour: 10, last_hour: 10 }
+                record.session.Span { branch: 1, run: 1, why: 5, first_hour: 11, last_hour: 11 }
+            ]
+            warnings: [], damaged_parts: 0
+        }
+        let past = Past.of(recording, kept, campaign, mut unpacker)?
+        let prod: Option<record.tables.domains.economy.ProductionLineOutputRow> = past.newest_first_row(1, 11)?
+        let cons: Option<record.tables.domains.economy.ConstructionLineOutputRow> = past.newest_first_row(1, 11)?
+        assert prod is .Some(prow) && prow.since_hour == 10
+        assert cons is .Some(crow) && crow.since_hour == 10
+    }
 }

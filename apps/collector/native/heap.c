@@ -5,17 +5,31 @@
 
 void core_handles_watch(void);
 static HANDLE heap;
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_GLOBAL(core_refused_bytes, 8, ".quad 0")
+WIN_TLS_PTR(uint64_t, core_refused_bytes)
+#define core_refused_bytes (*win_tls_at_core_refused_bytes())
+WIN_TLS_STORAGE_GLOBAL(core_refused_while_running, 4, ".long 0")
+WIN_TLS_PTR(uint32_t, core_refused_while_running)
+#define core_refused_while_running (*win_tls_at_core_refused_while_running())
+_Atomic(uint32_t) core_was_refused;
+extern _Atomic(uint32_t) core_stopped;
+WIN_TLS_PTR(uint64_t, core_anchor)
+#define core_anchor (*win_tls_at_core_anchor())
+#else
 __declspec(thread) uint64_t core_refused_bytes;
 __declspec(thread) uint32_t core_refused_while_running;
 _Atomic(uint32_t) core_was_refused;
 extern _Atomic(uint32_t) core_stopped;
 extern __declspec(thread) uint64_t core_anchor;
-static inline __attribute__((always_inline)) HANDLE ours(void) {
+#endif
+COLLECTOR_INLINE HANDLE ours(void) {
     if (stack_is_short(STACK_FOR_THE_HEAP) && core_anchor) stack_touch(STACK_FOR_THE_HEAP);
     return heap;
 }
 extern uint32_t core_heap_enters(void);
 extern void core_heap_leaves(uint32_t own);
+extern void core_reading_refused(uint64_t bytes);
 static void *take_from(HANDLE from, DWORD how, void *old, size_t size) {
     uint32_t own = core_heap_enters();
     void *block = old ? HeapReAlloc(from, how, old, size) : HeapAlloc(from, how, size);
@@ -41,15 +55,17 @@ static void *got(void *block, size_t size) {
         if (!core_refused_bytes) core_refused_while_running = !atomic_load(&core_stopped);
         core_refused_bytes = size ? size : 1;
         atomic_store(&core_was_refused, 1);
+        core_reading_refused(core_refused_bytes);
     }
     return block;
 }
 
 enum { SMALLEST_BIT = 12, DOUBLINGS = 14, STEP_BITS = 3, SHELVES = DOUBLINGS << STEP_BITS, SHELVES_AN_HOUR = 8, HOURS_KEPT = 26 };
 typedef struct Kept { struct Kept *next; uint64_t given; } Kept;
-typedef struct Shelf { __declspec(align(64)) SRWLOCK lock; Kept *first; } Shelf;
+typedef struct Shelf { COLLECTOR_ALIGN(64) SRWLOCK lock; Kept *first; } Shelf;
 static Shelf shelves[SHELVES];
 static _Atomic(uint64_t) hours, reused, kept_bytes;
+static _Atomic(uint32_t) under_pressure;
 static size_t size_on(uint32_t shelf) { return ((size_t)(1u << STEP_BITS) + (shelf & ((1u << STEP_BITS) - 1)) + 1) << (SMALLEST_BIT - STEP_BITS + (shelf >> STEP_BITS)); }
 static uint32_t shelf_for(size_t size) {
     unsigned long bit;
@@ -71,6 +87,10 @@ static void *taken_from(uint32_t shelf) {
 static int put_on(uint32_t shelf, void *block) {
     Shelf *to = &shelves[shelf];
     if (!TryAcquireSRWLockExclusive(&to->lock)) return 0;
+    if (atomic_load_explicit(&under_pressure, memory_order_relaxed)) {
+        ReleaseSRWLockExclusive(&to->lock);
+        return 0;
+    }
     *(Kept *)block = (Kept){to->first, atomic_load_explicit(&hours, memory_order_relaxed)};
     to->first = block;
     atomic_fetch_add_explicit(&kept_bytes, size_on(shelf), memory_order_relaxed);
@@ -102,6 +122,12 @@ static void empty_shelves(void) {
     }
     ReleaseSRWLockExclusive(&one_at_a_time);
 }
+void core_heap_pressure(HANDLE low_memory) {
+    if (!low_memory) return;
+    DWORD state = WaitForSingleObject(low_memory, 0);
+    if (state == WAIT_TIMEOUT) atomic_store(&under_pressure, 0);
+    if (state == WAIT_OBJECT_0 && !atomic_exchange(&under_pressure, 1)) empty_shelves();
+}
 typedef struct HeapReport { uint64_t reused, kept_bytes; } HeapReport;
 void core_heap_report(HeapReport *out) { *out = (HeapReport){atomic_load(&reused), atomic_load(&kept_bytes)}; }
 
@@ -132,6 +158,8 @@ void *calloc(size_t count, size_t size) { return size && count > SIZE_MAX / size
 void *realloc(void *block, size_t size) { return block ? got(take(0, block, size), size) : malloc(size); }
 void free(void *block) { if (block) give(block); }
 
+void *(*__imp__aligned_malloc)(size_t, size_t) = allocate_aligned;
+void (*__imp__aligned_free)(void *) = release_aligned;
 void *(*__imp_malloc)(size_t) = malloc;
 void *(*__imp_calloc)(size_t, size_t) = calloc;
 void *(*__imp_realloc)(void *, size_t) = realloc;

@@ -153,15 +153,18 @@ fn Costs.add_reading(mut costs: Costs, times: collector.timing.TableTimes, units
 fn Costs.note_dealt(mut costs: Costs, took: u64) { costs.dealt_ns += took }
 /// The pass over all kept pictures, and what each of them had in it.
 fn Costs.note_pass(mut costs: Costs, took: u64) { costs.pass_ns += took }
-/// How many divisions were read in the hour and how many there are, and the tables of which one that rested had said something wrong, with the hour in which that was found.
-fn Costs.note_rest(mut costs: Costs, read: u64, all: u64, woken: [u64; 21], pieces: [u64; 8], wrong: ([str], i32)) {
+/// How many divisions were read in the hour and how many there are.
+fn Costs.note_rest(mut costs: Costs, read: u64, all: u64, woken: [u64; 21], pieces: [u64; 8]) {
     costs.rest.divisions_read += read
     costs.rest.divisions += all
     for i in 0..woken.len() { costs.rest.woken[i] += woken[i] }
     for i in 0..pieces.len() { costs.rest.pieces[i] += pieces[i] }
-    if costs.rest.wrong.len() == wrong.0.len() { return }
-    costs.rest.wrong = wrong.0.to_vec()
-    costs.rest.since = .Some(wrong.1)
+}
+/// Something that rested had said something wrong: the table, or the picture and the piece of it that changed without a word of the hooks. `hour`: when that was found.
+fn Costs.note_wrong(mut costs: Costs, what: str, hour: i32) {
+    if costs.rest.wrong.any({ one => one == what }) { return }
+    costs.rest.wrong.push(what.clone())
+    if costs.rest.since.is_none() { costs.rest.since = .Some(hour) }
 }
 /// In how many hours so far each part has rested as a whole.
 fn Costs.note_parts(mut costs: Costs, rested: [u64; 5]) { costs.rest.parts = rested }

@@ -266,13 +266,7 @@ fn compare_roster(captured: oracle.Captured, pack: content.save.characters.Pack,
         report.equal({ => "$label.specialization records" }, to - from, std.num.max(row.skill_count, 0).to_u64())
         compared_skills += compare_skills(skills.view_of()[from..to], saved.skills, label, tokens, mut omitted, mut report)
     }
-    manager.characters.for_each { id, character =>
-        if character.scientist.is_some() && character.country.is_some() {
-            let number = (id >> 32).to_u32()
-            let at = rows.view_of().partition_point({ row => row.character < number })
-            if at == rows.len() || rows[at].character != number { report.difference("scientist $number", "absent", "present") }
-        }
-    }
+    check_membership(rows, pack.character_status, countries, mut report)?
     if omitted.levels != 0 || omitted.experience != 0 {
         report.limitation(
             "the game emits a specialization level and its experience only while each is strictly positive; an omitted field proves a nonpositive raw value but cannot distinguish zero from a negative one",
@@ -280,11 +274,51 @@ fn compare_roster(captured: oracle.Captured, pack: content.save.characters.Pack,
         )
     }
     report.limitation(
-        "no writer serializes the country scientist roster itself, so its native membership order is recorded but has no saved counterpart; saved scientists without a positive country reference cannot belong to a roster and are not required to be recorded",
-        "Scientists.ordinal and unowned saved scientists"
+        "active character statuses identify the country's scientists but do not give the order of its scientist roster",
+        "Scientists.ordinal"
     )
     report.compared("Scientists", compared)
     report.compared("ScientistSkills", compared_skills)
+}
+/// A role in the manager can survive retirement or a country reset. Only an active
+/// character_status with scientist=yes places that character on the country's list.
+priv fn check_membership(rows: [record.tables.domains.intelligence.ScientistRow], rosters: std.BTreeMap<Vec<u8>, Vec<content.save.characters.CharacterStatus>>, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let active: std.BTreeMap<u64, Vec<u8>> = std.BTreeMap.new()
+    rosters.for_each { tag, statuses =>
+        for status in statuses {
+            if status.scientist != .Some(true) { continue }
+            if status.character.to_u32() != game.values.native.character.REFERENCE_TYPE { fail oracle.invalid("scientist status is not a character reference") }
+            if active.contains(status.character) { fail oracle.invalid("duplicate active scientist status for ${status.character}") }
+            active.insert(status.character, tag.clone())
+        }
+    }
+    for row in rows {
+        let id = oracle.handle(game.values.native.character.REFERENCE_TYPE, row.character)
+        let owner = active.remove(id)
+        report.equal({ => "scientist ${row.character}.active roster" }, oracle.present(countries.required_tag(row.country)?), oracle.lent(owner))
+    }
+    active.for_each { id, _ => report.difference("scientist ${id >> 32}", "absent", "present") }
+}
+test "scientist membership requires the active status and the right country" {
+    let countries = oracle.Countries.of([(1, "ABC"), (2, "DEF")])
+    let status = content.save.characters.CharacterStatus { character: oracle.handle(game.values.native.character.REFERENCE_TYPE, 7), advisor: .None, unit_leader: .None, scientist: .Some(true) }
+    let inactive = content.save.characters.CharacterStatus { character: oracle.handle(game.values.native.character.REFERENCE_TYPE, 8), scientist: .Some(false), ..status }
+    let rosters: std.BTreeMap<Vec<u8>, Vec<content.save.characters.CharacterStatus>> = std.BTreeMap.new()
+    rosters.insert(b"ABC".to_vec(), [status, inactive])
+    let row: record.tables.domains.intelligence.ScientistRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.character = 7
+    row.country = 1
+    let report = oracle.Report.new(.None)
+    check_membership([row], rosters, countries, mut report)?
+    assert report.differences.is_empty()
+    check_membership([], rosters, countries, mut report)?
+    assert report.differences.len() == 1
+    row.country = 2
+    check_membership([row], rosters, countries, mut report)?
+    assert report.differences.len() == 2
+    row.character = 8
+    check_membership([row], rosters, countries, mut report)?
+    assert report.differences.len() == 4
 }
 /// Refuses skills that are not numbered 0, 1, 2 and so on, and those of nobody.
 priv fn check_skills(skills: [record.tables.domains.intelligence.ScientistSkillRow], rows: [record.tables.domains.intelligence.ScientistRow]) fails { record.Invalid } {

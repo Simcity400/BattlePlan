@@ -82,8 +82,24 @@ pub fn OwnerReads.note(mut reads: OwnerReads, hour: Hour, table: record.tables.T
     }
 }
 
+/// Whether the owners are those of the hour before and each has rows only if he is one of them: then only those who were read say another hour.
+fn OwnerReads.renews(mut reads: OwnerReads, table: u64, returned: [u32], selection: collector.workers.owners.Selection) -> bool {
+    // They rise, as those do whom it has seen.
+    let walk = collector.workers.owners.Walk.new()
+    for owner in returned { if !walk.is_there(selection, owner) { return false } }
+    let read: Vec<u64> = []
+    if !selection.each_read(reads.hours[table], { one => one.0 }, { place => read.push(place) }) { return false }
+    for place in read {
+        let (owner, before) = reads.hours[table][place]
+        if before == selection.hour { continue }
+        reads.hours[table][place] = (owner, selection.hour)
+        reads.touched.push(key_of(table, owner))
+    }
+    true
+}
 /// Who has rows, who was read, and who was there before: three lists that rise, gone through side by side.
 fn OwnerReads.take(mut reads: OwnerReads, table: u64, returned: [u32], selection: collector.workers.owners.Selection) {
+    if reads.renews(table, returned, selection) { return }
     let read = selection.read_owners()
     reads.next.clear()
     let count = reads.hours[table].len()

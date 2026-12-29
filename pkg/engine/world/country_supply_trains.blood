@@ -47,6 +47,16 @@ pub fn SupplyTrains.clear(mut trains: SupplyTrains) {
 pub fn CountrySupplySystem.walk_trains(state: u64, mut trains: SupplyTrains) needs { engine.memory.Game } fails { engine.memory.Refused } { push_trains(state, false, mut trains) { _ => true }? }
 /// The same for the countries that `select` names by their number.
 pub fn CountrySupplySystem.walk_trains_selected(state: u64, mut trains: SupplyTrains, select: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } { push_trains(state, true, mut trains) { id => select(id) }? }
+/// The same for an explicit list of country slots, rising.
+pub fn CountrySupplySystem.walk_trains_slots(state: u64, slots: [u32], mut trains: SupplyTrains) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    trains.clear()
+    let systems = CountrySupplySystemWorldReader.new(state)?
+    let demand = TruckDemand.new(state)
+    for slot in slots {
+        if slot == 0 || slot >= systems.count() { continue }
+        push_train_slot(systems, slot, mut demand, mut trains)?
+    }
+}
 
 priv fn push_trains(state: u64, is_selecting: bool, mut trains: SupplyTrains, select: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
     trains.clear()
@@ -57,7 +67,11 @@ priv fn push_trains(state: u64, is_selecting: bool, mut trains: SupplyTrains, se
             let .Some(country) = systems.country(slot)? else { continue }
             if !select(country.id) { continue }
         }
-        let .Some(system) = systems.at(slot)? else { continue }
+        push_train_slot(systems, slot, mut demand, mut trains)?
+    }
+}
+priv fn push_train_slot(systems: CountrySupplySystemWorldReader, slot: u32, mut demand: TruckDemand, mut trains: SupplyTrains) needs { engine.memory.Game } fails { engine.memory.Refused } {
+        let .Some(system) = systems.at(slot)? else { return }
         let own = engine.memory.Object<CountrySupplySystem> { address: system.pointer }
         let companion = engine.memory.Object<engine.parts.SupplyCompanion> { address: system.companion }
         let used = supply_list(own, CountrySupplySystem.ALLOCATED_TRAINS, TRAIN_ENTRY_STRIDE)?
@@ -90,7 +104,6 @@ priv fn push_trains(state: u64, is_selecting: bool, mut trains: SupplyTrains, se
             required_trucks_raw
             required_trains
         })
-    }
 }
 
 /// Pushes the bytes of a list that are not 0, and the runs in which they stand.

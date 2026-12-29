@@ -61,4 +61,10 @@ test "a state pays off once the hours since the last one cost as much as its byt
     // Nothing to replay is never worth a state.
     let still = Cutter.after(10, KAPPA)
     for _ in 0..1_000 { assert !still.hour(0, 0) }
+    // Few remaining hours cannot pay back a state, nor can a larger actual state than the opening one.
+    assert !cutter.would_pay(1) && cutter.would_pay(2)
+    assert cutter.pays_for(1, 7_100 * 6, 2) && !cutter.pays_for(1, 7_100 * 6, 1)
+    assert !cutter.pays_for(2, 7_100 * 6, 10)
+    cutter.raise_limit(2, 7_100 * 6)
+    assert !cutter.hour(0, 0) && cutter.hour(0, 0)
 }

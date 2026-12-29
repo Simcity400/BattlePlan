@@ -743,6 +743,7 @@ test "a disk that is full for a moment at Stop costs no hour: the campaign is sa
         }
         assert asked == [5i64, 5, 77] && steps.len() == 2
         assert steps[0].failed.is_none() && steps[0].later == [campaign.clone()] && steps[0].recordings.len() == 1
+        assert steps[0].hours_later == .Some(459)
         assert texts_at(steps[0].completed, UNFINISHED) == [campaign.clone()] && texts_at(steps[0].completed, SAVES) == [campaign.clone()]
         // Whoever comes after a kill in between finds it in this list, or refuses the session.
         let pending = path_in(places.session, WAITING_FILE)
@@ -871,5 +872,62 @@ test "a second Stop is over at once while hours of the first still wait, and the
             assert publish.made.count_right_hours(publish.session.locate(one.recordings, campaign)? ?? "")? == if lets_in { 480u64 } else { 460 }
             for places in [one, two] { assert !is_unfinished(read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null) && publish.session.written_campaigns(places.session)?.is_empty() }
         }
+    }
+}
+
+test "after damage only the next recording moves to a fresh folder and every earlier hour remains" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("damaged-edge")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let destination = path_in(root, "recordings")
+        let pace = record.session.Pace.new()
+        defer pace.close()
+        let exit = record.settings.Exit.new()
+        defer exit.close()
+        let lent = publish.live.Lent { pace, beside: .None, installed: publish.made.an_installation() }
+        let naming = publish.session.Naming { texts: .None, settings: path_in(root, "settings.json"), exit }
+        let first = publish.made.FIRST
+        let original = publish.made.a_segment(1, [
+            publish.made.Stretch { branch: 1, first, count: 4, load: 0, players: 1 }
+            publish.made.Stretch { branch: 2, first: first + 1, count: 2, load: 77, players: 1 }
+        ])?
+        let places = session_with_journal(root, move original)?
+        let ended = publish.session.finalize_session(places, publish.session.Live.new(), naming, lent, { _ => .Recording }, { => true })?
+        assert ended.errors.is_empty() && ended.recordings.len() == 1
+        let path = ended.recordings[0].clone()
+        assert publish.made.count_right_hours(path)? == 6
+        let good = std.sys.Fs.read(path)?
+        let damaged = good.clone()
+        let container = record.file.Container.open(path, .Today)?
+        let record_at = container.root.named.find_index({ item => item.name == record.write.RECORDS_NAME }) ?? std.u64.MAX
+        assert record_at < container.root.named.len()
+        let at = container.root.named[record_at].extent.offset + 2
+        container.close()
+        damaged[at] = damaged[at] ^ 1
+        std.sys.Fs.write(path, damaged)?
+        let second = publish.session.Places { session: path_in(root, "sessions/2"), recordings: destination.clone() }
+        let campaign = publish.made.CAMPAIGN
+        let more = publish.made.a_segment(2, [publish.made.Stretch { branch: 9, first: first + 40, count: 4, load: 0, players: 1 }])?
+        publish.made.write_journal(path_in(second.session, campaign), 0, std.bytes.of_str(campaign), [more], true)?
+        let live = publish.session.Live.new()
+        let moved = try live.advance(second, { _ => false }, naming, lent, { => false })
+        live.close()
+        let _ = moved?
+        let .Some(refusal) = not_continued(second) else { assert false; return }
+        assert refusal.campaign == campaign && refusal.reason.contains(path) && refusal.new_file
+        let next = goes_on_in(exit, naming.settings, destination, refusal.folder, refusal.campaign)?
+        assert next.new_file && next.folder == path_in(destination, "$campaign (2)")
+        let again = goes_on_in(exit, naming.settings, destination, refusal.folder, refusal.campaign)?
+        assert !again.new_file && again.folder == next.folder
+        let third = publish.session.Places { session: path_in(root, "sessions/3"), recordings: next.folder.clone() }
+        let resumed = publish.made.a_segment(3, [publish.made.Stretch { branch: 1, first: first + 40, count: 4, load: 0, players: 1 }])?
+        publish.made.write_journal(path_in(third.session, campaign), 0, std.bytes.of_str(campaign), [resumed], true)?
+        let saved = publish.session.finalize_session(third, publish.session.Live.new(), naming, lent, { _ => .Recording }, { => true })?
+        assert saved.errors.is_empty() && saved.recordings.len() == 1
+        assert saved.recordings[0].starts_with(next.folder) && publish.made.count_right_hours(saved.recordings[0])? == 4
+        assert std.sys.Fs.read(path)? == damaged
+        std.sys.Fs.write(path, good)?
+        assert publish.made.count_right_hours(path)? == 6 && publish.made.count_right_hours(saved.recordings[0])? == 4
     }
 }

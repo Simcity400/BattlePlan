@@ -32,7 +32,49 @@ uint64_t core_world_now(void) { return world; }
 uint32_t core_has_stopped(void) { return 0; }
 static uint32_t closing;
 uint32_t core_reading_now(void) { return closing; }
+#ifndef _WIN32
+#include <signal.h>
+#include "../../../../pkg/collector/native/crew.h"
+uint32_t sys_catch_begin(void);
+void sys_catch_end(void);
+uint32_t sys_reads_are_caught(uint32_t yes);
+static CrewContext cp_ctx(void) { return (CrewContext){{0, 0}}; }
+static uint32_t cp_ans(uint32_t crew, CrewDoor door, uint64_t job, const CrewContext *ctx) {
+    (void)ctx;
+    uint32_t before = sys_reads_are_caught(crew == CREW_READERS);
+    uint32_t ans = door(job);
+    sys_reads_are_caught(before);
+    return ans;
+}
+static void cp_noop_u32(uint32_t crew) { (void)crew; }
+static void cp_noop(void) {}
+static const CrewRules cp_rules = {cp_ctx, cp_ans, cp_noop_u32, cp_noop_u32, cp_noop};
+static int cp_caught, cp_unreset;
+void cp_shut(uint32_t number) {
+    closing = number;
+    if (number) {
+        if (!cp_unreset) {
+            int sigs[2] = {SIGSEGV, SIGBUS};
+            for (int i = 0; i < 2; i++) {
+                struct sigaction sa;
+                if (sigaction(sigs[i], NULL, &sa) == 0 && (sa.sa_flags & SA_RESETHAND)) {
+                    sa.sa_flags &= ~SA_RESETHAND;
+                    sigaction(sigs[i], &sa, NULL);
+                }
+            }
+            cp_unreset = 1;
+        }
+        crew_rules(&cp_rules);
+        if (!cp_caught && sys_catch_begin()) { sys_reads_are_caught(1); cp_caught = 1; }
+    } else if (cp_caught) {
+        sys_reads_are_caught(0);
+        sys_catch_end();
+        cp_caught = 0;
+    }
+}
+#else
 void cp_shut(uint32_t number) { closing = number; }
+#endif
 void cp_cold(void) {
     enum { LARGER_THAN_ANY = 160 << 20 };
     static volatile uint8_t *much;

@@ -20,27 +20,41 @@ packages = Path(__file__).resolve().parents[3] / "pkg"
 MISTAKES = [
     ("collector/capture/sampling/reading.blood", "    took.reading(.Production) { mut times => times.timed(.ArmyOrders) { mut _t => work.orders.read() } }\n    took.reading(.Economy) { mut times => read_all_plans(mut work.economy.plans, work.orders, when.at, mut times) }\n    let transports = took.reading(.Economy) { mut times => times.timed(.InvasionPreparations) { mut _t => read_transports(mut work.economy.plans, work.orders, when.at) } }\n",
      "    took.reading(.Economy) { mut times => read_all_plans(mut work.economy.plans, work.orders, when.at, mut times) }\n    let transports = took.reading(.Economy) { mut times => times.timed(.InvasionPreparations) { mut _t => read_transports(mut work.economy.plans, work.orders, when.at) } }\n    took.reading(.Production) { mut times => times.timed(.ArmyOrders) { mut _t => work.orders.read() } }\n", "ArmyOrderPlans", "the plans are read before the orders that they go by"),
-    ("collector/capture/extended/army.blood", "    let panels = took.telling(.Army) { mut _times => tell_panels(mut work.army.panels, work.army.speeds, work.transports, hour) }\n    let battles = took.telling(.Workers) { mut _times => tell_land_battles(mut work.army.battles, work.army.panels, hour) }\n",
-     "    let battles = took.telling(.Workers) { mut _times => tell_land_battles(mut work.army.battles, work.army.panels, hour) }\n    let panels = took.telling(.Army) { mut _times => tell_panels(mut work.army.panels, work.army.speeds, work.transports, hour) }\n", "LandCombatDivisions", "the battles are told before the panels that they leave out"),
+    ("collector/capture/extended/army.blood", "    let panels = took.telling(.Army) { mut _times => tell_panels(mut work.army.panels, work.army.speeds, work.transports, hour) }\n    let battles = took.telling(.Workers) { mut times => tell_land_battles(mut work.army.battles, work.army.panels, hour, mut times) }\n",
+     "    let battles = took.telling(.Workers) { mut times => tell_land_battles(mut work.army.battles, work.army.panels, hour, mut times) }\n    let panels = took.telling(.Army) { mut _times => tell_panels(mut work.army.panels, work.army.speeds, work.transports, hour) }\n", "LandCombatDivisions", "the battles are told before the panels that they leave out"),
     ("collector/capture/extended/telling.blood", "parts.combat.lines.sample(), parts.combat.construction.sample()", "parts.combat.construction.sample(), parts.combat.lines.sample()", "Clock", "the clock has the hours of the two outputs the wrong way round"),
     ("collector/capture/extended/asked.blood", "    each(.ResearchTechnologies, technologies)\n", "    each(.ResearchTechnologies, research)\n", "SliceReads", "technologies say that they were read when the slots of research were"),
     ("collector/capture/sampling/tables.blood", "        manpower_residual: one.manpower_residual\n        border_land_doctrine_level: one.border_land_doctrine_level\n    }\n}\npriv fn country_row", "        manpower_residual: 0\n        border_land_doctrine_level: one.border_land_doctrine_level\n    }\n}\npriv fn country_row", "Countries", "what a country's row was made from lacks its manpower"),
     ("collector/spool/hour.blood", "            .Untold | .Passed => 0\n", "            .Untold => 0\n            .Passed => record.frame.NOT_TIMED\n", "StrategicRegionWeights", "a table that nobody looked at counts as read"),
-    ("collector/spool/hour.blood", "        .Changed { on, rows, gone, kept } => .Changed { since: on,", "        .Changed { on, rows, gone, .. } if rows.len() == 1 && gone.is_empty() => .Same { since: on }\n        .Changed { on, rows, gone, kept } => .Changed { since: on,", "InvasionPreparations", "an hour in which one row changed is told as unchanged"),
+    ("collector/spool/hour.blood", "        .Changed { on, rows, gone, kept } => .Changed { since: hour.hour_of(table, on),", "        .Changed { on, rows, gone, .. } if rows.len() == 1 && gone.is_empty() => .Same { since: hour.hour_of(table, on) }\n        .Changed { on, rows, gone, kept } => .Changed { since: hour.hour_of(table, on),", "InvasionPreparations", "an hour in which one row changed is told as unchanged"),
     ("collector/observe/changes/looks/looks.blood", "    if is_read && !has_round && opinions.pieces.stands { return true }\n", "    if is_read && opinions.pieces.stands { return true }\n", "RelationOpinions", "nobody looks at the opinions behind the daily round, which has no hook"),
 ]
 READS = "void cp_read(uint64_t address, uint64_t length);\n"
 ENTER = "    engine.memory.Memory.hint(0x8000000000000000 + {0}, 0)\n    defer engine.memory.Memory.hint(0xc000000000000000, 0)\n"
+PAGE = "uint64_t sys_test_page(uint32_t kind) {"
+WITH_COUNTS = READS + """
+#define COUNT_WORD(bits) \\
+    int32_t sys_counted_##bits(uint64_t from, uint64_t *to) { cp_read(from, bits / 8); return sys_read_##bits(from, to); }
+COUNT_WORD(8)
+COUNT_WORD(16)
+COUNT_WORD(32)
+COUNT_WORD(64)
+int32_t sys_counted_bytes(uint64_t from, uint8_t *to, size_t length) {
+    cp_read(from, length);
+    return sys_read_bytes(from, to, length);
+}
+""" + PAGE
 COUNTED = [
-    ("sys/native/windows/reads.c", "#define ALONE static __declspec(noinline)", READS + "#define ALONE static __declspec(noinline)"),
-    ("sys/native/windows/reads.c", "        __try { load##bits(to, from); return 1; } \\", "        cp_read(from, bits / 8); __try { load##bits(to, from); return 1; } \\"),
-    ("sys/native/windows/reads.c", "    __try { copy(to, from, length); return 1; }", "    cp_read(from, length);\n    __try { copy(to, from, length); return 1; }"),
-    ("engine/native/windows/rows.c", "#define ALONE static __declspec(noinline)", READS + "void cp_label(uint64_t label);\n#define ALONE static __declspec(noinline)"),
+    ("sys/native/windows/reads.c", PAGE, WITH_COUNTS),
+    ("sys/native/linux/reads.c", PAGE, WITH_COUNTS),
+    ("engine/native/windows/rows.c", "void engine_guard_again(uint64_t at) {", READS + "void cp_label(uint64_t label);\nvoid engine_guard_again(uint64_t at) {"),
     ("engine/native/windows/rows.c", "    Rows rows = {objects, count, parts, part_count, stride, to, 0};", "    Rows rows = {objects, count, parts, part_count, stride, to, 0};\n    for (size_t i = 0; i < count; i++) for (size_t j = 0; j < part_count; j++) cp_read(objects[i] + parts[j].from, parts[j].length);"),
     ("engine/native/windows/rows.c", "    Spans all = {spans, count, to, room, 0};", "    Spans all = {spans, count, to, room, 0};\n    for (size_t i = 0; i < count; i++) cp_read(spans[i].address, spans[i].length);"),
     ("engine/native/windows/rows.c", "void engine_hint(uint64_t address, uint64_t length) {\n", "void engine_hint(uint64_t address, uint64_t length) {\n    if (address >> 63) { cp_label(address); return; }\n"),
     ("collector/memory/withheld.blood", "read: () -> T from { read } fails E) -> T needs { exe.sites.Sites } fails E {\n", "read: () -> T from { read } fails E) -> T needs { exe.sites.Sites, engine.memory.Memory } fails E {\n" + ENTER.format("std.arena.Ordinal.index(table)")),
     ("collector/memory/withheld.blood", "priv fn Withheld.note(", "pub fn Withheld.reading_apart<T>(mut withheld: Withheld, table: record.tables.Table, read: () -> T from { read } fails E) -> T needs { exe.sites.Sites } fails E {\n    let (site, word) = (exe.sites.Sites.take_taint(), exe.sites.Sites.take_tainted_token())\n    defer withheld.note(table, site, word)\n    read()?\n}\npriv fn Withheld.note("),
+    ("collector/production/organisations/reading.blood", "withheld.reading(.IndustrialOrganisationDetails, { => try details_over(", "withheld.reading_apart(.IndustrialOrganisationDetails, { => try details_over("),
+    ("collector/production/organisations/reading.blood", "withheld.reading(.IndustrialOrganisations, { => try identity_over(", "withheld.reading_apart(.IndustrialOrganisations, { => try identity_over("),
     ("collector/world/map/combats.blood", "is .Some(site) { withheld.reading(", "is .Some(site) { withheld.reading_apart("),
     ("collector/world/map/combats.blood", "is .Some(word) { withheld.reading(", "is .Some(word) { withheld.reading_apart("),
     ("collector/world/ledgers/ledgers.blood", "ledgers.withheld.reading(BOMBING, ", "ledgers.withheld.reading_apart(BOMBING, "),
@@ -48,8 +62,11 @@ COUNTED = [
     ("collector/projects/listed.blood", "Result<(), engine.memory.Refused>) needs { exe.sites.Sites } {", "Result<(), engine.memory.Refused>) needs { exe.sites.Sites, engine.memory.Memory } {"),
     ("collector/capture/sampling/costs.blood", "    let clock = std.time.Timer.start()\n    defer costs.note_reading(", ENTER.format("1000 + std.arena.Ordinal.index(unit)") + "    let clock = std.time.Timer.start()\n    defer costs.note_reading("),
     ("collector/native/list.c", "void engine_guard_again(uint64_t at);\n", READS + "void engine_guard_again(uint64_t at);\n"),
-    ("collector/native/list.c", "    __try { list_over(work, c, next, from); return c->lines; }\n", "    for (uint32_t i = from; i < c->lines; i++) cp_read((uint64_t)(uintptr_t)address_of(c, i), LINE);\n    __try { list_over(work, c, next, from); return c->lines; }\n"),
+    ("collector/native/list.c", "    Look look = {work, c, next, from, &line, 0};\n", "    for (uint32_t i = from; i < c->lines; i++) cp_read((uint64_t)(uintptr_t)address_of(c, i), LINE);\n    Look look = {work, c, next, from, &line, 0};\n"),
 ]
+
+for kind in ("8", "16", "32", "64", "bytes"):
+    COUNTED.append(("sys/memory/guarded.blood", f'"sys_read_{kind}"', f'"sys_counted_{kind}"'))
 
 
 def change(changes):

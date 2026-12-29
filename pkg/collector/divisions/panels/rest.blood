@@ -24,7 +24,7 @@
 /// **What hangs on more than that is restless** and is read every hour: the way of a division that sails without one, the state of one that fights a border war, and what couldn't be read. So is all of every division in an hour in
 /// which one of the hooks can't vouch.
 ///
-/// **That this list is whole is proved and not only believed.** Of the divisions that rest a slice is read all the same in each hour (`SLICES`), so that all of each is within a day, and held against what it would have said resting. One that differs is told as it was read, its table is named in
+/// **That this list is whole is proved and not only believed.** Of the divisions that rest a slice is read all the same in each hour (`SLICES`), so that all of each is within ten days and not always at the same hour of the day, and held against what it would have said resting. One that differs is told as it was read, its table is named in
 /// the status, and no division rests from then on. What a hook vouches for (numbers, name, history, equipment, what a commander adds) isn't read anew in a slice, so a hook that misses something isn't found there. A comparison finds that too: it reads all
 /// of them in every hour, and as if nobody had ever seen them (`Panels.proves_everything`).
 namespace collector.divisions.panels
@@ -33,7 +33,7 @@ namespace collector.divisions.panels
 @derive(Copy, Eq)
 enum LooksAt { Slices, All, Proofs }
 /// Each division is looked at within so many hours.
-priv const SLICES: u64 = 24
+priv const SLICES: u64 = 235
 
 /// What is read of a division, piece by piece. Its state and its numbers.
 const CONDITION: u16 = 1

@@ -181,7 +181,7 @@ priv fn tell_owners<R: record.rows.Row>(mut keys: collector.projection.Keys, tab
     if selection.is_whole { return keys.tell_whole(moment, outcome, move rows) }
     if !keys.stands(moment) { return keys.missed(table, moment, at.is_forced, NO_BASELINE) }
     let covers: Vec<collector.projection.Range> = [collector.projection.Range.from_owner<R>(owner) for owner in selection.read_owners() if !same.contains(owner)]
-    for owner in before { if !selection.is_there(owner) { covers.push(collector.projection.Range.from_owner<R>(owner)) } }
+    for owner in selection.gone(before) { covers.push(collector.projection.Range.from_owner<R>(owner)) }
     keys.tell(moment, covers, move rows)
 }
 priv const NO_BASELINE: str = "relation rows of the hours before were not recorded"

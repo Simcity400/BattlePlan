@@ -5,6 +5,25 @@
 /// refuses nothing itself, and what it is given as a `Result` may be a refusal.
 namespace oracle.state.core
 
+/// The save header identifies the campaign. Its root start_date is the
+/// campaign's original clock, even for a recording begun after a load.
+pub fn compare_campaign(captured: oracle.Captured, document: content.save.countries.SaveDocument, mut report: oracle.Report) {
+    let _ = report.attempt_table(.Campaign) { mut report => try compare_start(captured, document, mut report) }
+}
+priv fn compare_start(captured: oracle.Captured, document: content.save.countries.SaveDocument, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.CampaignRow> = captured.frame.complete()?
+    if rows.len() != 1 { fail oracle.invalid("campaign table must contain one identity") }
+    let root = content.save.Fields { items: document.items() }
+    let saved = oracle.told_by_content(try root.game_date("start_date"))?
+    if rows[0].start is .Value(start) && saved is .Some(date) {
+        let hour = oracle.told_by_content(try date.engine_hour())?
+        report.equal({ => "Campaign.start" }, start, .Some(hour))
+        report.compared("Campaign.start", 1)
+    } else {
+        report.limitation("the recording or save lacks the campaign start date", "Campaign.start")
+    }
+}
+
 /// Group "boundary counters": the game's own counters at the compared hour against the save's. Sets the witness and the verdict.
 pub fn compare_boundary_counters(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
     let _ = report.attempt("boundary counters") { mut report => try compare_counters(captured, save.counters, mut report) }

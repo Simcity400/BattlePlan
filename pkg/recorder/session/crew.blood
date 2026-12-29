@@ -71,15 +71,15 @@ pub linear struct Adding { priv helper: Helper, priv admission: Admission, pub h
 pub enum Added {
     /// It is at it. So many hours are left, if that is known.
     Left(Option<u64>)
-    /// Every hour is in its recording. `omitted`: but those of loads that weren't let in.
-    All { recordings: Vec<str>, waiting: Vec<str>, concerns: Vec<str>, omitted: Vec<publish.session.Omission> }
+    /// Every hour is in its recording. `omitted`: but those of loads that weren't let in. `kept`: but those that no recording takes.
+    All { recordings: Vec<str>, waiting: Vec<str>, concerns: Vec<str>, kept: Vec<str>, omitted: Vec<publish.session.Omission> }
     /// It isn't done. The journal has the hours, and `end_abandoned_sessions` adds them.
     Failed(str)
 }
 /// Waits up to a second for its next word. A load that only these hours tell of is asked about here (`Owner.admit`), as while the session was recorded.
 pub fn Adding.next(mut adding: Adding) -> Added needs { System, Owner } {
     match adding.helper.hear_answer(SECOND) {
-        .Said(.Finished(all)) => if all.failed is .Some(why) { .Failed(why.clone()) } else { .All { recordings: all.recordings.clone(), waiting: all.waiting.clone(), concerns: all.concerns.clone(), omitted: omissions_of(all.omitted) } }
+        .Said(.Finished(all)) => if all.failed is .Some(why) { .Failed(why.clone()) } else { .All { recordings: all.recordings.clone(), waiting: all.waiting.clone(), concerns: all.concerns.clone(), kept: all.kept.clone(), omitted: omissions_of(all.omitted) } }
         .Said(.Failed(why)) => .Failed(why.clone())
         .Said(.HoursLeft(hours)) => {
             adding.hours = .Some(hours)

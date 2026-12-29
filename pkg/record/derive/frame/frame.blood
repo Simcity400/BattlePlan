@@ -564,3 +564,31 @@ pub fn Held.first<T: record.rows.Row>(held: Held, hour: i32) -> Option<T> from {
     if held.keys.is_empty() { return .None }
     .Some(held.one<T>(hour, 0)?)
 }
+
+/// Why a table has a row that can't be made, by the first such row: a damaged value inside a column, a number that no case has,
+/// or a key that no row has. Nothing when every row can be made. Reads the held columns directly without copying them.
+pub fn Held.damage(held: Held) -> Option<str> {
+    if !held.stand.has_rows() || held.keys.is_empty() { return .None }
+    let columns = held.columns.len()
+    let read = [column for column in 0..columns if held.mask >> column & 1 == 1]
+    let are_numbers = std.slice.all(read, { column => held.columns[column].kind == .Number })
+    let cells = record.rows.Cells.with_capacity(columns)
+    let rows = record.tables.TableRows.empty(held.table)
+    for at in 0..held.keys.len() {
+        // The rows are only tried; a few dozen at a time are kept until they are dropped together.
+        if at % 64 == 63 { rows = record.tables.TableRows.empty(held.table) }
+        let place = held.places[at].to_u64()
+        if at == 0 || !are_numbers { held.fill(mut cells, place) } else {
+            for column in read {
+                let state = held.columns[column].state(place)
+                cells.replace_number(column, state, if state == .Value { held.columns[column].numbers[place] } else { 0 })
+            }
+        }
+        let key = held.keys[at]
+        match move (try record.tables.TableRows.push_from_cells(move rows, uint.U128.from_u64(key.high).shl(64).bit_or(uint.U128.from_u64(key.low)), held.mask, cells)) {
+            .Ok(more) => rows = more
+            .Err(record.Invalid { why }) => return .Some(why)
+        }
+    }
+    .None
+}

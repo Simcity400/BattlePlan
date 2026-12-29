@@ -142,6 +142,7 @@ static int end_questions(void) {
 
 static void watch_over(HMODULE module) {
     core_is_ours = 1;
+    HANDLE low_memory = CreateMemoryResourceNotification(LowMemoryResourceNotification);
     begin_questions();
     core_answer(tells, NULL, OWN);
     core_step("ready", NULL, -1);
@@ -149,6 +150,7 @@ static void watch_over(HMODULE module) {
     for (u64 told = GetTickCount64(), looked = told; WaitForSingleObject(held[DETACH], 20) == WAIT_TIMEOUT && !atomic_load(&core_stopped) && !core_is_called_off();) {
         core_side_looks();
         core_word_looks();
+        core_heap_pressure(low_memory);
         if (!core_admitted() && GetTickCount64() - looked >= 100) {
             core_answer(looks_for_unseen, module, OWN);
             looked = GetTickCount64();
@@ -157,6 +159,7 @@ static void watch_over(HMODULE module) {
         told = GetTickCount64();
         core_answer(tells, NULL, OWN);
     }
+    if (low_memory) CloseHandle(low_memory);
 }
 
 enum { THE_HOUR, MOST, WORLDS };

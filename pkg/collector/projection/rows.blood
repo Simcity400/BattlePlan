@@ -17,6 +17,8 @@ pub fn Rows.len<R>(kept: Rows<R>) -> u64 { kept.rows.len() }
 pub fn Rows.carried<R>(mut kept: Rows<R>, at: Moment, witness: [u64]) -> Option<i32> { kept.last.carried(at, witness) }
 /// Whether what was told last still stands, so that `carried` goes by the witness alone.
 pub fn Rows.stands<R>(kept: Rows<R>, at: Moment) -> bool { kept.last.on(at).is_some() }
+/// The rows are those that were told last, as whoever makes them knows without making one: everything that they are made of is what it was then. `.None` when nothing stands, and then they have to be made.
+pub fn Rows.goes_on<R>(mut kept: Rows<R>, at: Moment) -> Option<Told<R>> { kept.last.goes_on(at) }
 pub fn Rows.vouch<R>(mut kept: Rows<R>, witness: [u64]) { kept.last.witness = witness.to_vec() }
 /// The reader could not even begin. In an hour in which it would have been read, the table has nothing then, and is told whole the next time.
 pub fn Rows.missed<R>(mut kept: Rows<R>, table: record.tables.Table, at: Moment, is_forced: bool, why: str) -> Told<R> {

@@ -21,18 +21,18 @@ static _Atomic(uint8_t) refused[FAMILIES];
 static _Atomic(u32) refusals;
 u32 core_family_refused(u32 family) { return atomic_load_explicit(&refused[family], memory_order_acquire); }
 
-static inline __attribute__((always_inline)) void tell_inside(Thread *t, u32 depth, u32 inside) {
+COLLECTOR_INLINE void tell_inside(Thread *t, u32 depth, u32 inside) {
     atomic_store_explicit(&t->inside, inside, memory_order_relaxed);
     if (depth == 0 && atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic_thread_fence(memory_order_seq_cst);
     else atomic_signal_fence(memory_order_seq_cst);
 }
-static inline __attribute__((always_inline)) u32 hour_is_due(void) { return atomic_load_explicit(&core_hour_due, memory_order_relaxed); }
-static inline __attribute__((always_inline)) void writer_leaves(Thread *t, u32 depth) {
+COLLECTOR_INLINE u32 hour_is_due(void) { return atomic_load_explicit(&core_hour_due, memory_order_relaxed); }
+COLLECTOR_INLINE void writer_leaves(Thread *t, u32 depth) {
     atomic_store_explicit(&t->inside, depth, memory_order_release);
     atomic_signal_fence(memory_order_seq_cst);
     if (depth == 0 && atomic_load_explicit(&core_gate, memory_order_relaxed)) core_writer_left();
 }
-static __declspec(noinline) int stand_aside(Thread *t, u32 depth) {
+static COLLECTOR_NOINLINE int stand_aside(Thread *t, u32 depth) {
     if (core_reads_past(t)) { core_wait_at_gate(); return 1; }
     if (depth != 1 || !core_may_stand_aside(t)) return 0;
     core_short_off(t);
@@ -49,7 +49,7 @@ static __declspec(noinline) int stand_aside(Thread *t, u32 depth) {
     core_short_on(t);
     return 1;
 }
-static inline __attribute__((always_inline)) void writer_enters(Thread *t, u32 depth, u32 duty, u32 family) {
+COLLECTOR_INLINE void writer_enters(Thread *t, u32 depth, u32 duty, u32 family) {
     int waited = 0, asked = 0;
     int first = depth == 0 && duty != HOUR;
     if (duty == VOIDS) core_word_loads();
@@ -72,11 +72,11 @@ static inline __attribute__((always_inline)) void writer_enters(Thread *t, u32 d
     }
     if (first && hour_is_due() == DUE) core_hour_is_late(LATE);
 }
-static inline __attribute__((always_inline)) void looker_enters(const Thread *t) {
+COLLECTOR_INLINE void looker_enters(const Thread *t) {
     if (hour_is_due() == DUE && !core_is_no_writer(t)) core_hour_is_late(LATE);
 }
 
-static inline __attribute__((always_inline)) void count_in(Call *call, u32 family) {
+COLLECTOR_INLINE void count_in(Call *call, u32 family) {
     enum { TIMED_OF = 4096, FIRST_TIMED = 64 };
     Thread *t = core_own;
     u64 earlier;
@@ -90,16 +90,16 @@ static inline __attribute__((always_inline)) void count_in(Call *call, u32 famil
     call->timed = family == FAMILY_hours || earlier % TIMED_OF == FIRST_TIMED;
     call->begun = call->original = 0;
 }
-static inline __attribute__((always_inline)) void count_out(const Call *call, u32 family) {
+COLLECTOR_INLINE void count_out(const Call *call, u32 family) {
     if (call->timed) core_timed(call, family);
     bump(&call->thread->passed[family].left);
 }
-static inline __attribute__((always_inline)) void time_ours(Call *call) { if (call->timed) call->begun = core_ticks(); }
-static inline __attribute__((always_inline)) void time_original(Call *call) { if (call->timed) call->original = core_ticks() - call->original; }
+COLLECTOR_INLINE void time_ours(Call *call) { if (call->timed) call->begun = core_ticks(); }
+COLLECTOR_INLINE void time_original(Call *call) { if (call->timed) call->original = core_ticks() - call->original; }
 
 enum { ASKED = 1, HEARD };
 int32_t sys_read_8(uint64_t from, uint64_t *to), sys_read_32(uint64_t from, uint64_t *to), sys_read_64(uint64_t from, uint64_t *to);
-static inline __attribute__((always_inline)) u64 length_of(u64 list) {
+COLLECTOR_INLINE u64 length_of(u64 list) {
     enum { MOST = INT32_MAX };
     u64 data, room;
     if (!sys_read_64(list, &data) || !sys_read_64(list + 8, &room)) return 0;
@@ -107,29 +107,29 @@ static inline __attribute__((always_inline)) u64 length_of(u64 list) {
     return count > capacity || capacity > MOST || (count && (!data || data >> 48)) ? 0 : count | 1ull << 32;
 }
 uint64_t slots_local_load(uint32_t at);
-static inline __attribute__((always_inline)) int is_idle_before(Call *call, const Idle *idle) {
+COLLECTOR_INLINE int is_idle_before(Call *call, const Idle *idle) {
     if (idle->what == WHILE_NO_LOCAL) return !slots_local_load(idle->argument);
     u64 at = call->arguments[idle->argument] + (u64)idle->offset, value;
     if (idle->what == WHILE_AS_LONG) return (call->kept[0] = length_of(at)) != 0;
     return (idle->what == WHILE_NO_BYTE ? sys_read_8(at, &value) : sys_read_32(at, &value)) && !value;
 }
-static inline __attribute__((always_inline)) int is_idle_after(const Call *call, const Idle *idle) {
+COLLECTOR_INLINE int is_idle_after(const Call *call, const Idle *idle) {
     if (idle->what == WHILE_NO_LOCAL && slots_local_load(idle->argument)) return 0;
     if (idle->what != WHILE_AS_LONG) return !call->kept[0] && !call->kept[1];
     return call->kept[0] && call->kept[0] == length_of(call->arguments[idle->argument] + (u64)idle->offset);
 }
-static inline __attribute__((always_inline)) u32 ask_callback(void *callback, void *of, const Rules *rules, u32 hook) {
+COLLECTOR_INLINE u32 ask_callback(void *callback, void *of, const Rules *rules, u32 hook) {
     u32 answer = core_try(callback, of, rules->name);
     if (!answer && !core_is_gone()) core_give_family_up(hook);
     return answer;
 }
-static inline __attribute__((always_inline)) void begin(Call *call) {
+COLLECTOR_INLINE void begin(Call *call) {
     call->depth = atomic_load_explicit(&call->thread->inside, memory_order_relaxed);
     call->row = EVERY_ROW;
     call->has_event = call->counted = 0;
     call->kept[0] = call->kept[1] = 0;
 }
-static inline __attribute__((always_inline)) void before(Call *call, const Rules *rules) {
+COLLECTOR_INLINE void before(Call *call, const Rules *rules) {
     begin(call);
     if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);
     else looker_enters(call->thread);
@@ -148,7 +148,7 @@ static inline __attribute__((always_inline)) void before(Call *call, const Rules
     if (rules->marks != MARKS_NO_MARKS) core_mark(rules->marks, call->row);
 }
 
-static inline __attribute__((always_inline)) void after(Call *call, const Rules *rules) {
+COLLECTOR_INLINE void after(Call *call, const Rules *rules) {
     i64 named = call->row;
     if (rules->duty & WRITES && atomic_load_explicit(&core_gate, memory_order_relaxed) && core_reads_past(call->thread)) core_wait_at_gate();
     if (!(rules->duty & WRITES) && rules->after) looker_enters(call->thread);
@@ -178,7 +178,7 @@ static inline __attribute__((always_inline)) void after(Call *call, const Rules 
 }
 
 extern u32 core_escaped(Call *call);
-static __declspec(noinline) void escaped(Call *call, const Rules *rules) {
+static COLLECTOR_NOINLINE void escaped(Call *call, const Rules *rules) {
     int first = core_stop(ESCAPED, rules->name, NULL);
     if (rules->duty == VOIDS) core_world_void();
     if (call->counted) core_hour_ends(call->row);
@@ -222,10 +222,10 @@ void core_noticed(const u64 *registers, u32 hook, u64 stack) { notice(registers,
 enum { RETURN_SLOT = 25 };
 void core_tapped(const u64 *registers, u64 hook) { notice(registers, (u64)&registers[RETURN_SLOT], rules_of((u32)hook), (u32)hook); }
 
-static inline __attribute__((always_inline)) u64 bits_of_f64(f64 value) { union { f64 value; u64 bits; } u = {value}; return u.bits; }
-static inline __attribute__((always_inline)) u64 bits_of_f32(f32 value) { union { f32 value; u32 bits; } u = {value}; return u.bits; }
-static inline __attribute__((always_inline)) u64 bits_of_i32(i32 value) { return (u64)(i64)value; }
-static inline __attribute__((always_inline)) u64 bits_of_word(u64 value) { return value; }
+COLLECTOR_INLINE u64 bits_of_f64(f64 value) { union { f64 value; u64 bits; } u = {value}; return u.bits; }
+COLLECTOR_INLINE u64 bits_of_f32(f32 value) { union { f32 value; u32 bits; } u = {value}; return u.bits; }
+COLLECTOR_INLINE u64 bits_of_i32(i32 value) { return (u64)(i64)value; }
+COLLECTOR_INLINE u64 bits_of_word(u64 value) { return value; }
 #define BITS(value) _Generic((value), f64: bits_of_f64, f32: bits_of_f32, i32: bits_of_i32, default: bits_of_word)(value)
 
 #define TYPES_1(a) a p0
@@ -277,8 +277,19 @@ static inline __attribute__((always_inline)) u64 bits_of_word(u64 value) { retur
 #define ASKS_NOTED(name) NULL, NULL
 enum { IS_BEFORE, IS_AFTER = 0, IS_BOTH = 0, IS_NEITHER = 0, IS_NOTICE = 0, IS_NOTED };
 
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_GLOBAL(core_target, 8, ".quad 0")
+WIN_TLS_PTR(u64, core_target)
+#define core_target (*win_tls_at_core_target())
+typedef u64 core_seen_t[17];
+_Static_assert(sizeof(core_seen_t) == 136, "core_seen bytes");
+WIN_TLS_STORAGE_GLOBAL(core_seen, 8, ".zero 136")
+WIN_TLS_PTR(core_seen_t, core_seen)
+#define core_seen (*win_tls_at_core_seen())
+#else
 __declspec(thread) u64 core_target;
 __declspec(thread) u64 core_seen[17];
+#endif
 u64 core_passed(u32 which) { return which < ARRAYSIZE(core_seen) ? core_seen[which] : 0; }
 #define WITHIN(rva, bytes) ((u64)(rva) | (u64)(bytes) << 32)
 #define BY_NAME 0
@@ -287,16 +298,16 @@ u64 core_passed(u32 which) { return which < ARRAYSIZE(core_seen) ? core_seen[whi
 enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 6, SKIPS = 7 };
 
 #if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 15)
-#define MUST_TAIL __attribute__((musttail))
+#define COLLECTOR_MUSTTAIL __attribute__((musttail))
 #else
-#define MUST_TAIL
+#define COLLECTOR_MUSTTAIL
 #endif
 
 #ifdef _WIN32
 #define ANSWER
 #define ITS_ANSWER NULL
-static inline __attribute__((always_inline)) void arrives(Call *call, u64 *answer) { (void)call; (void)answer; }
-static inline __attribute__((always_inline)) void comes_back(Call *call, u64 *answer) { (void)call; (void)answer; }
+COLLECTOR_INLINE void arrives(Call *call, u64 *answer) { (void)call; (void)answer; }
+COLLECTOR_INLINE void comes_back(Call *call, u64 *answer) { (void)call; (void)answer; }
 #ifndef __clang__
 #define COLLECTOR_RETURN_ADDR() __builtin_return_address(0)
 #define COLLECTOR_RETURN_SLOT() ((void *)((uint64_t *)__builtin_dwarf_cfa() - 1))
@@ -360,13 +371,13 @@ EXCEPTION_DISPOSITION core_through_unwind(EXCEPTION_RECORD *fault, void *frame, 
     THROUGH(value = original(NAMES_##count); returned = 1;)
 #endif
 
-static __declspec(noinline) void goes_in(Call *call, const Rules *rules, u64 *answer) {
+static COLLECTOR_NOINLINE void goes_in(Call *call, const Rules *rules, u64 *answer) {
     count_in(call, rules->family);
     arrives(call, answer);
     before(call, rules);
     time_original(call);
 }
-static __declspec(noinline) void comes_out(Call *call, const Rules *rules, u64 *answer) {
+static COLLECTOR_NOINLINE void comes_out(Call *call, const Rules *rules, u64 *answer) {
     time_original(call);
     comes_back(call, answer);
     after(call, rules);
@@ -379,9 +390,9 @@ static __declspec(noinline) void comes_out(Call *call, const Rules *rules, u64 *
     _Static_assert(!IS_##asks || (duty) != LOOKS, "a note is written by a writer: whoever only looks is never waited for, so the reader may empty his list under him"); \
     SAYS_##asks(name) \
     typedef type (*Type_##name)(TYPES_##count types); \
-    SHELL_HELPER(name, type, count, types) \
     void *original_##name; \
     type enter_##name(TYPES_##count types); \
+    SHELL_HELPER(name, type, count, types) \
     static Rules rules_##name = {#name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, IS_##asks, {0, 0, 0}, (void *)entry, &original_##name, site, kind, 1, count, {KINDS_##count types}, 0, 0, NULL, quick}; \
     type enter_##name(TYPES_##count types) { \
         const Rules *rules = &rules_##name; \
@@ -403,8 +414,8 @@ static __declspec(noinline) void comes_out(Call *call, const Rules *rules, u64 *
     type quick_##name(TYPES_##count types); \
     SHELL(name, family, marks, duty, asks, INLINE, enter_##name, (duty) == LOOKS ? (void *)quick_##name : NULL, site, type, count, types, original_##name, 0) \
     type quick_##name(TYPES_##count types) { \
-        if (!slots_local_load(rules_##name.idle.argument)) MUST_TAIL return ((Type_##name)original_##name)(NAMES_##count); \
-        MUST_TAIL return enter_##name(NAMES_##count); \
+        if (!slots_local_load(rules_##name.idle.argument)) COLLECTOR_MUSTTAIL return ((Type_##name)original_##name)(NAMES_##count); \
+        COLLECTOR_MUSTTAIL return enter_##name(NAMES_##count); \
     }
 #define CALL(name, family, marks, duty, asks, site, type, count, types) SHELL(name, family, marks, duty, asks, OVER_CALL, enter_##name, NULL, site, type, count, types, original_##name, 0)
 #define CALL_SEEN(name, family, marks, duty, asks, site, type, count, types) \

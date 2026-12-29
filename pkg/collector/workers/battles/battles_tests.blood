@@ -72,14 +72,41 @@ test "only a row in which something differs is told again, and not when only its
     battles.fighters[1].stats.scales[2] = 99
     battles.set_tags[4] = 14
     let next = battles.tell(stretch, 7) { _ => false }
-    if next.divisions is .Changed { rows, .. } { assert rows.len() == 1 && rows[0].scales_2 == 99 } else { assert false }
+    if next.divisions is .ChangedCells { cells, gone, .. } { assert cells.len() == 1 && gone.is_empty() && !cells.is_full(0) } else { assert false }
     assert next.sides is .Changed { .. } && next.division_modifiers is .Same { .. }
     // Its own values are told elsewhere from now on, and may change without this row.
     let joined = battles.tell(stretch, 8) { _ => true }
-    if joined.divisions is .Changed { rows, .. } { assert rows.len() == 2 && rows[0].own.is_none() } else { assert false }
+    if joined.divisions is .ChangedCells { cells, gone, .. } { assert cells.len() == 2 && gone.is_empty() && !cells.is_full(0) } else { assert false }
     battles.fighters[0].stats.armour = 1
     battles.names = std.bytes.of_str("xxba")
     assert (battles.tell(stretch, 9) { _ => true }).divisions is .Same { .. }
+}
+
+test "details tell only changed cells when side inputs tick without side details changing" {
+    let battles = two_divisions()
+    let row = engine.land.DetailsRow { id: 8, province: 5, phase: 1, width_factor: 100, attacker_bonus: 0, defender_bonus: 0, stored_terrain_valid: 0, stored_terrain_name: engine.memory.Span { start: 0, length: 0 }, sides: [engine.land.SideDetails {}, engine.land.SideDetails {}], border_war: .None }
+    row.sides[0].commander = 42
+    row.sides[0].commander_experience = 10_000
+    row.sides[0].next_skill = .Some(engine.ship.SkillDefinition { present: 1, valid: 1, level: 2, required_experience: 100, category: 0 })
+    let tactics = engine.land.LandTacticInputsContextRow { preferred_tactic_ids: [[0; 3]; 2], country_weights: [.None, .None] }
+    battles.fought.push(Fought { row: move row, tactics })
+    let stretch = since(5)
+    let first = battles.tell(stretch, 5) { _ => true }
+    assert first.details is .Whole(_)
+    let second = battles.tell(stretch, 6) { _ => true }
+    assert second.details is .Same { .. }
+    battles.fought[0].row.sides[0].commander_experience = 25_000
+    let ticked = battles.tell(stretch, 7) { _ => true }
+    if ticked.details is .ChangedCells { cells, gone, .. } {
+        let row_cells = record.rows.Cells.new()
+        cells.put_cells(0, mut row_cells)
+        assert cells.len() == 1 && gone.is_empty() && !cells.is_full(0)
+        assert row_cells.states[DETAIL_SIDE_INPUTS] == .Value && row_cells.states[DETAIL_SIDES] == .Absent
+    } else { assert false }
+    // A battle ends: gone emits its key.
+    battles.fought.clear()
+    let ended = battles.tell(stretch, 8) { _ => true }
+    if ended.details is .ChangedCells { cells, gone, .. } { assert cells.len() == 0 && gone == [uint.U128.from_u64(8)] } else { assert false }
 }
 
 test "modifiers name their division when the table of the divisions can't say it" {
@@ -146,5 +173,272 @@ test "timed telling answers the same tables and clocks each of them" {
         for table in [record.tables.Table.LandCombatDetails, .LandCombatDivisions, .LandCombatModifiers, .LandCombatSides, .LandCombatDivisionModifiers, .ReserveModifierTrees] {
             assert taken[std.arena.Ordinal.index<record.tables.Table>(table)] > 0
         }
+    }
+}
+
+priv const B_LIST: u64 = 0x2_7000
+priv const B_COMBAT: u64 = 0x2_8000
+priv const B_ATT: u64 = 0x2_9000
+priv const B_DEF: u64 = 0x2_a000
+priv const B_TERRAIN: u64 = 0x2_b000
+priv const B_TACTIC: u64 = 0x2_b400
+priv const B_NULL_TACTIC: u64 = 0x2_b800
+priv const B_LEADER1: u64 = 0x2_c000
+priv const B_SKILL1: u64 = 0x2_d400
+priv const B_LEADER2: u64 = 0x2_e000
+priv const B_SKILL2: u64 = 0x2_f400
+priv const B_ATT_UNITS: u64 = 0x3_0000
+priv const B_DEF_UNITS: u64 = 0x3_0100
+priv const B_ATT_COMMITTED: u64 = 0x3_0200
+priv const B_ATT_RESERVES: u64 = 0x3_0300
+priv const B_DEF_COMMITTED: u64 = 0x3_0400
+priv const B_NODE_ATT: u64 = 0x3_0500
+priv const B_NODE_DEF: u64 = 0x3_0600
+priv const B_MODS_A1: u64 = 0x3_0700
+priv const B_MODS_A2: u64 = 0x3_0800
+priv const B_SKILL_DB: u64 = 0x3_1000
+
+priv fn put_short_world(mut world: collector.divisions.World, at: u64, text: [u8]) {
+    assert text.len() <= 15
+    for i in 0..text.len() { world.u8(at + i, text[i]) }
+    for i in text.len()..16u64 { world.u8(at + i, 0) }
+    world.u64(at + 16, text.len())
+    world.u64(at + 24, 15)
+}
+
+priv fn put_leader_world(mut world: collector.divisions.World, leader: u64, skill: u64, id: u32, level: i32, country: u32) {
+    world.table(leader, engine.army.ArmyLeader.VTABLE_RVA)
+    world.u64(leader + engine.army.UnitLeader.TYPE.offset, collector.divisions.reference(id, engine.army.UnitLeader.REFERENCE_TYPE))
+    world.u32(leader + engine.army.UnitLeader.OWNER.offset, country)
+    world.u64(leader + engine.army.UnitLeader.SKILL.offset, skill)
+    world.u32(leader + engine.army.UnitLeader.CATEGORY.offset, 0)
+    world.table(skill, engine.parts.UnitLeaderSkill.VTABLE_RVA)
+    world.u32(skill + engine.parts.UnitLeaderSkill.LEVEL.offset, level.to_u32())
+    world.u64(leader + engine.land.LandTacticInputs.LEADER_PREFERRED_TACTIC.offset, B_NULL_TACTIC)
+    for off in [engine.army.UnitLeader.TOKEN.offset, engine.army.UnitLeader.DESCRIPTION_TOKEN.offset, 0xc0, 0xe0, 0x100] { put_short_world(mut world, leader + off, []) }
+}
+
+/// Builds a complete synthetic world with one land battle: attacker has A1 (committed) + A2 (reserve) under G1/LEADER1, defender has A3 (committed) with no leader.
+priv fn battle_world(with_battle: bool) -> collector.divisions.World {
+    let world = fielded()
+    for div in [collector.divisions.A2, collector.divisions.A3] {
+        world.u64(div + engine.army.Unit.STAT_BLOCK.offset, SUMS)
+        world.u64(div + engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset, CALLED)
+    }
+    world.u32(collector.divisions.P1 + engine.world.Province.CONTROLLER.offset, 2)
+    world.u32(collector.divisions.P2 + engine.world.Province.CONTROLLER.offset, 3)
+    world.table(B_NULL_TACTIC, engine.parts.NullCombatTactic.VTABLE_RVA)
+    world.u64(collector.divisions.FIRST_LAND + engine.parts.Country.PREFERRED_TACTIC.offset, B_NULL_TACTIC)
+    world.u64(collector.divisions.SECOND_LAND + engine.parts.Country.PREFERRED_TACTIC.offset, B_NULL_TACTIC)
+    world.table(B_TERRAIN, engine.parts.TerrainType.VTABLE_RVA)
+    world.u8(B_TERRAIN + engine.parts.TerrainType.VALID.offset, 1)
+    put_short_world(mut world, B_TERRAIN + engine.parts.TerrainType.NAME.offset, std.bytes.of_str("plain"))
+    world.table(B_TACTIC, engine.army.CombatTactic.VTABLE_RVA)
+    world.u32(B_TACTIC + engine.army.CombatTactic.ID.offset, 8)
+    world.u32(B_TACTIC + engine.army.CombatTactic.COUNTER_ID.offset, 9)
+    put_short_world(mut world, B_TACTIC + engine.army.CombatTactic.TOKEN.offset, std.bytes.of_str("attack"))
+    put_leader_world(mut world, B_LEADER1, B_SKILL1, 41, 4, 3)
+    put_leader_world(mut world, B_LEADER2, B_SKILL2, 42, 5, 3)
+    world.u64(collector.divisions.G1 + engine.army.OrdersGroup.LEADER.offset, B_LEADER1)
+    world.global(engine.ship.NavalCommanderInputs.SKILL_DATABASE_RVA, [B_SKILL_DB])
+    world.pointers(B_SKILL_DB + 0xe8, B_SKILL_DB + 0x200, [B_SKILL1])
+    world.global(engine.ship.NavalCommanderInputs.LEARNING_THRESHOLD_RVA, [5000])
+    world.global(engine.world.ModifierDefinition.COUNTRY_PREFERRED_TACTIC_FACTOR_RVA, [100_000])
+    // Set combat handle, terrain, sides, rosters, country sets, and one division modifier on A1.
+    world.table(B_COMBAT, engine.army.LandCombat.VTABLE_RVA)
+    world.table(B_COMBAT + engine.army.LandCombat.BODY.offset, engine.army.LandCombat.BODY_VTABLE_RVA)
+    world.u64(B_COMBAT + engine.army.LandCombat.HANDLE.offset, collector.divisions.reference(101, engine.army.LandCombat.TYPE_WORD))
+    world.u64(B_COMBAT + engine.army.LandCombat.PROVINCE.offset, collector.divisions.P1)
+    world.u32(B_COMBAT + engine.army.LandCombat.DAY.offset, 1)
+    world.u32(B_COMBAT + engine.army.LandCombat.DURATION.offset, 2)
+    world.u64(B_COMBAT + engine.army.LandCombat.ATTACKER.offset, B_ATT)
+    world.u64(B_COMBAT + engine.army.LandCombat.DEFENDER.offset, B_DEF)
+    world.u64(B_COMBAT + engine.army.LandCombat.STORED_TERRAIN.offset, B_TERRAIN)
+    for (side, is_att) in [(B_ATT, 1u8), (B_DEF, 0u8)] {
+        world.table(side, engine.army.LandCombatant.VTABLE_RVA)
+        world.u64(side + engine.army.LandCombatant.COMBAT.offset, B_COMBAT)
+        world.u8(side + engine.army.LandCombatant.IS_ATTACKER.offset, is_att)
+        world.u64(side + engine.army.LandCombatant.TACTIC.offset, B_TACTIC)
+    }
+    world.pointers(B_ATT + engine.army.LandCombatant.UNITS.offset, B_ATT_UNITS, [collector.divisions.A1, collector.divisions.A2])
+    world.pointers(B_ATT + engine.army.LandCombatant.COMMITTED.offset, B_ATT_COMMITTED, [collector.divisions.A1])
+    world.pointers(B_ATT + engine.army.LandCombatant.RESERVES.offset, B_ATT_RESERVES, [collector.divisions.A2])
+    world.pointers(B_DEF + engine.army.LandCombatant.UNITS.offset, B_DEF_UNITS, [collector.divisions.A3])
+    world.pointers(B_DEF + engine.army.LandCombatant.COMMITTED.offset, B_DEF_COMMITTED, [collector.divisions.A3])
+    // Primary country sets: attacker=[3], defender=[2].
+    world.u32(B_NODE_ATT, 3)
+    world.u64(B_ATT + engine.army.LandCombatant.COUNTRIES.offset, B_NODE_ATT)
+    world.u64(B_ATT + engine.army.LandCombatant.COUNTRIES.offset + 8, B_NODE_ATT)
+    world.u32(B_ATT + engine.army.LandCombatant.COUNTRIES.offset + 16, 1)
+    world.u32(B_NODE_DEF, 2)
+    world.u64(B_DEF + engine.army.LandCombatant.COUNTRIES.offset, B_NODE_DEF)
+    world.u64(B_DEF + engine.army.LandCombatant.COUNTRIES.offset + 8, B_NODE_DEF)
+    world.u32(B_DEF + engine.army.LandCombatant.COUNTRIES.offset + 16, 1)
+    // Division combat modifier on A1.
+    world.list(collector.divisions.A1 + engine.army.Unit.COMBAT_MODIFIER_DATA.offset, B_MODS_A1, 1)
+    world.u32(B_MODS_A1, 7)
+    world.i64(B_MODS_A1 + 8, 123)
+    world.i64(B_MODS_A1 + 16, 456)
+    world.i64(collector.divisions.A1 + engine.army.Unit.ATTACK_ACCUMULATOR.offset, 1000)
+    if with_battle { world.pointers(collector.divisions.GAME + engine.world.GameState.COMBATS.offset + 8, B_LIST, [B_COMBAT]) }
+    world
+}
+
+priv fn step_picture(mut kept: Battles, world: collector.divisions.World, stretch: collector.projection.Stretch, hour: i32, is_lost: bool) -> (TablesTold, u64) needs { collector.slots.Native } {
+    let walked: u64 = 0
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        kept.each_picture { mut pic => pic.compare_by_reading() }
+        kept.read(collector.divisions.GAME) { _ => false }
+        walked = kept.picture.cost().walked
+    }
+    let told = kept.tell(stretch, hour) { _ => true }
+    if !is_lost { kept.each_picture { mut pic => pic.settled() } }
+    (move told, walked)
+}
+priv fn step_direct(mut direct: Battles, world: collector.divisions.World, stretch: collector.projection.Stretch, hour: i32) -> TablesTold needs { collector.slots.Native } {
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        direct.read(collector.divisions.GAME) { _ => false }
+    }
+    direct.tell(stretch, hour) { _ => true }
+}
+priv fn assert_tables_equal(a: TablesTold, b: TablesTold) {
+    assert a.details == b.details
+    assert a.divisions == b.divisions
+    assert a.modifiers == b.modifiers
+    assert a.sides == b.sides
+    assert a.division_modifiers == b.division_modifiers
+    assert a.trees == b.trees
+}
+
+test "picture mode matches direct when a battle begins, ticks quietly, ticks scales, and ends" {
+    provide { collector.slots.Native } {
+        let world = battle_world(false)
+        let (kept, direct) = (Battles.new(), Battles.new())
+        let stretch = since(5)
+        // Hour 5: no battles yet.
+        let (k5, _) = step_picture(mut kept, world, stretch, 5, false)
+        assert_tables_equal(k5, step_direct(mut direct, world, stretch, 5))
+        // Hour 6: battle begins.
+        world.pointers(collector.divisions.GAME + engine.world.GameState.COMBATS.offset + 8, B_LIST, [B_COMBAT])
+        let (k6, w6) = step_picture(mut kept, world, stretch, 6, false)
+        assert w6 > 0 && kept.is_kept
+        assert_tables_equal(k6, step_direct(mut direct, world, stretch, 6))
+        // Hour 7: DAY and DURATION tick, nothing else changes -> 0 walks and .Same on every table!
+        world.u32(B_COMBAT + engine.army.LandCombat.DAY.offset, 2)
+        world.u32(B_COMBAT + engine.army.LandCombat.DURATION.offset, 3)
+        let (k7, w7) = step_picture(mut kept, world, stretch, 7, false)
+        assert w7 == 0
+        assert k7.details is .Same { .. } && k7.divisions is .Same { .. } && k7.sides is .Same { .. } && k7.division_modifiers is .Same { .. }
+        assert_tables_equal(k7, step_direct(mut direct, world, stretch, 7))
+        // Hour 8: only scales tick on A1 -> 0 picture walks, divisions uses only_runs partial cells, matches direct.
+        world.i64(collector.divisions.A1 + engine.army.Unit.ATTACK_ACCUMULATOR.offset, 2500)
+        let (k8, w8) = step_picture(mut kept, world, stretch, 8, false)
+        assert w8 == 0
+        if k8.divisions is .ChangedCells { cells, gone, .. } { assert cells.len() == 1 && gone.is_empty() && !cells.is_full(0) } else { assert false }
+        assert_tables_equal(k8, step_direct(mut direct, world, stretch, 8))
+        // Hour 9: battle ends -> gone emitted and kept maps pruned.
+        world.list(collector.divisions.GAME + engine.world.GameState.COMBATS.offset + 8, B_LIST, 0)
+        let (k9, _) = step_picture(mut kept, world, stretch, 9, false)
+        assert_tables_equal(k9, step_direct(mut direct, world, stretch, 9))
+        assert kept.kept_rosters.len() == 0 && kept.kept_tactics.len() == 0 && kept.kept_stats.len() == 0
+    }
+}
+
+test "picture mode matches direct when battle changes owner, leader, or reuses combat address" {
+    provide { collector.slots.Native } {
+        let world = battle_world(true)
+        // Clear defender COUNTRIES so commander_country falls back to province.CONTROLLER.
+        world.u64(B_DEF + engine.army.LandCombatant.COUNTRIES.offset, 0)
+        world.u64(B_DEF + engine.army.LandCombatant.COUNTRIES.offset + 8, 0)
+        world.u32(B_DEF + engine.army.LandCombatant.COUNTRIES.offset + 16, 0)
+        let (kept, direct) = (Battles.new(), Battles.new())
+        let stretch = since(5)
+        let (k5, _) = step_picture(mut kept, world, stretch, 5, false)
+        assert_tables_equal(k5, step_direct(mut direct, world, stretch, 5))
+        // Hour 6: province controller changes (owner change with commander == 0 and empty COUNTRIES).
+        world.u32(collector.divisions.P1 + engine.world.Province.CONTROLLER.offset, 3)
+        let (k6, w6) = step_picture(mut kept, world, stretch, 6, false)
+        assert w6 > 0 && k6.details is .ChangedCells { .. }
+        assert_tables_equal(k6, step_direct(mut direct, world, stretch, 6))
+        // Hour 7: attacker army changes leader (LEADER1 -> LEADER2).
+        world.u64(collector.divisions.G1 + engine.army.OrdersGroup.LEADER.offset, B_LEADER2)
+        let (k7, w7) = step_picture(mut kept, world, stretch, 7, false)
+        assert w7 > 0 && k7.details is .ChangedCells { .. } && k7.divisions is .ChangedCells { .. }
+        assert_tables_equal(k7, step_direct(mut direct, world, stretch, 7))
+        // Hour 8: combat object address reused for a brand new battle handle!
+        world.u64(B_COMBAT + engine.army.LandCombat.HANDLE.offset, collector.divisions.reference(202, engine.army.LandCombat.TYPE_WORD))
+        let (k8, _) = step_picture(mut kept, world, stretch, 8, false)
+        assert_tables_equal(k8, step_direct(mut direct, world, stretch, 8))
+    }
+}
+
+test "picture mode matches direct when a division leaves and another shifts ordinal and role in the same hour" {
+    provide { collector.slots.Native } {
+        let world = battle_world(true)
+        let (kept, direct) = (Battles.new(), Battles.new())
+        let stretch = since(5)
+        let (k5, _) = step_picture(mut kept, world, stretch, 5, false)
+        assert_tables_equal(k5, step_direct(mut direct, world, stretch, 5))
+        // Hour 6: A1 leaves attacker UNITS, A2 moves from ordinal 1 reserve to ordinal 0 committed in the same hour.
+        world.pointers(B_ATT + engine.army.LandCombatant.UNITS.offset, B_ATT_UNITS, [collector.divisions.A2])
+        world.pointers(B_ATT + engine.army.LandCombatant.COMMITTED.offset, B_ATT_COMMITTED, [collector.divisions.A2])
+        world.list(B_ATT + engine.army.LandCombatant.RESERVES.offset, B_ATT_RESERVES, 0)
+        world.list(collector.divisions.A2 + engine.army.Unit.COMBAT_MODIFIER_DATA.offset, B_MODS_A2, 1)
+        world.u32(B_MODS_A2, 9)
+        world.i64(B_MODS_A2 + 8, 55)
+        world.i64(B_MODS_A2 + 16, 66)
+        let (k6, _) = step_picture(mut kept, world, stretch, 6, false)
+        assert_tables_equal(k6, step_direct(mut direct, world, stretch, 6))
+        // Hour 7: quiet again -> 0 walks and .Same.
+        let (k7, w7) = step_picture(mut kept, world, stretch, 7, false)
+        assert w7 == 0 && k7.divisions is .Same { .. } && k7.division_modifiers is .Same { .. }
+        assert_tables_equal(k7, step_direct(mut direct, world, stretch, 7))
+        // Hour 8: A2 switches role (committed -> reserve) at the same (combat, side, ordinal) with same fighter count.
+        world.list(B_ATT + engine.army.LandCombatant.COMMITTED.offset, B_ATT_COMMITTED, 0)
+        world.pointers(B_ATT + engine.army.LandCombatant.RESERVES.offset, B_ATT_RESERVES, [collector.divisions.A2])
+        let (k8, w8) = step_picture(mut kept, world, stretch, 8, false)
+        assert w8 > 0 && k8.divisions is .ChangedCells { .. }
+        assert_tables_equal(k8, step_direct(mut direct, world, stretch, 8))
+    }
+}
+
+test "picture mode matches direct when loaded over via forget or lost frame, and on refusal fallback" {
+    provide { collector.slots.Native } {
+        let world = battle_world(true)
+        let (kept, direct) = (Battles.new(), Battles.new())
+        let stretch = since(5)
+        let (k5, _) = step_picture(mut kept, world, stretch, 5, false)
+        assert_tables_equal(k5, step_direct(mut direct, world, stretch, 5))
+        // Hour 6: lost frame (settled NOT called) -> next hour picture empties itself cleanly!
+        let _ = step_picture(mut kept, world, stretch, 6, true)
+        let _ = step_direct(mut direct, world, stretch, 6)
+        world.i64(B_MODS_A1 + 8, 999)
+        let stretch2 = collector.projection.Stretch.from_hour(2, 7)
+        let (k7, _) = step_picture(mut kept, world, stretch2, 7, false)
+        assert_tables_equal(k7, step_direct(mut direct, world, stretch2, 7))
+        // Loaded over: explicit forget() preserves use_picture and rebuilds everything cleanly.
+        kept.forget()
+        direct.forget()
+        assert kept.use_picture
+        let stretch3 = collector.projection.Stretch.from_hour(3, 8)
+        let (k8, w8) = step_picture(mut kept, world, stretch3, 8, false)
+        assert w8 > 0 && kept.is_kept
+        assert_tables_equal(k8, step_direct(mut direct, world, stretch3, 8))
+        // Refusal fallback: corrupt A1 stat block vtable -> DIVISIONS refuses, DETAILS/SIDES/MODIFIERS still succeed!
+        world.u64(SUMS, 0xdead)
+        let (k9, _) = step_picture(mut kept, world, stretch3, 9, false)
+        let d9 = step_direct(mut direct, world, stretch3, 9)
+        assert !kept.is_kept && k9.divisions is .Unavailable(_) && k9.divisions == d9.divisions
+        assert k9.modifiers == d9.modifiers && k9.sides == d9.sides && k9.trees == d9.trees
+        assert (k9.details is .Same { .. } || k9.details is .ChangedCells { .. }) && (k9.division_modifiers is .Same { .. } || k9.division_modifiers is .Changed { .. })
+        // Hour 10: restore SUMS -> picture mode recovers cleanly and matches direct.
+        world.table(SUMS, engine.army.SubUnitDefinition.VTABLE_RVA)
+        let (k10, _) = step_picture(mut kept, world, stretch3, 10, false)
+        let d10 = step_direct(mut direct, world, stretch3, 10)
+        assert kept.is_kept && k10.divisions == d10.divisions && k10.modifiers == d10.modifiers && k10.sides == d10.sides && k10.trees == d10.trees
+        // Hour 11: quiet again -> 0 walks and exact equality across all 6 tables.
+        let (k11, w11) = step_picture(mut kept, world, stretch3, 11, false)
+        assert w11 == 0
+        assert_tables_equal(k11, step_direct(mut direct, world, stretch3, 11))
     }
 }

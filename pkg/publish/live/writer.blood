@@ -154,6 +154,8 @@ pub linear struct LiveWriter {
     has_conflicting_start: bool = false
     /// The branches that have another number in the recording than in the journal, and those that were told after them.
     numbers: Vec<Numbered> = []
+    /// The first hour of each run of the journal, where `foresee` had to look for them.
+    begins: Vec<(u64, i32)> = []
     told_loads: Vec<i64>
     run: Option<RunNow>
     started: Option<record.session.RunStarted>

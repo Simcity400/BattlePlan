@@ -93,7 +93,16 @@ fn Taken.news(taken: Taken, version: str, build: exe.build.Identity, recorder_ve
     let identity = recorded_identity(own, version, build.size, taken.recorded_language(), recorder_version)
     let encoded = std.bytes.Bytes.new()
     record.records.put_identity(mut encoded, identity) catch { invalid => fail failed(invalid.why) }
-    GatheredNews { identity: encoded.into_vec(), lines, order_notes: taken.order_notes(warning), expected_mounts: taken.found.expected_mounts.clone(), mount_layers: taken.mount_layers(), mod_descriptors: taken.found.mod_descriptors.clone(), scripted_maps: demand.json(), differs: taken.found.differs.clone(), lacks_playset: taken.found.lacks_playset }
+    let incomplete = taken.incomplete(warning)
+    GatheredNews { incomplete, identity: encoded.into_vec(), lines, order_notes: taken.order_notes(warning), expected_mounts: taken.found.expected_mounts.clone(), mount_layers: taken.mount_layers(), mod_descriptors: taken.found.mod_descriptors.clone(), scripted_maps: demand.json(), differs: taken.found.differs.clone(), lacks_playset: taken.found.lacks_playset }
+}
+
+priv fn Taken.incomplete(taken: Taken, warning: Option<str>) -> Option<str> {
+    if taken.found.withheld.is_empty() && !taken.found.lacks_playset && warning.is_none() { return .None }
+    let reasons: Vec<str> = []
+    if warning is .Some(why) { reasons.push(why.clone()) }
+    if taken.found.unproven_note(taken.mount) is .Some(note) { reasons.push(note.clone()) }
+    .Some(std.text.join(reasons, "\n"))
 }
 
 priv fn Taken.recorded_language(taken: Taken) -> str {

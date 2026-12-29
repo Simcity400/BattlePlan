@@ -27,7 +27,10 @@ pub struct Places {
 ///     ["a.battleplan", "a.hoi4", "--hour", "x"]   => refused with "--hour requires an engine i32 hour"
 ///
 /// Never in a frame: it hashes the mounted game and unpacks a whole hour, which takes seconds.
-pub fn command(args: [str], places: Places) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
+pub fn command(args: [str], places: Places) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } { run(args, places, .None)? }
+/// The same hour and the same save, but in place of the report: which faults the checks would see. `plan` is what `plant` takes.
+pub fn command_planted(args: [str], places: Places, plan: str) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } { run(args, places, .Some(plan.clone()))? }
+priv fn run(args: [str], places: Places, plan: Option<str>) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
     if args.any({ arg => arg == "--help" || arg == "-h" }) {
         say(USAGE)?
         return
@@ -47,7 +50,8 @@ pub fn command(args: [str], places: Places) needs { content.Reading, lua.Native,
     let past = Past.of(recording, kept, campaign, mut unpacker)?
     let captured = hour_of(past, hour, asked.branch)?
     let words = recorded_words(recording, session_of(campaign, captured.branch)?.identity, mut unpacker)
-    let report = compare_hour(past, captured, document, words, asked, places)?
+    let compared = compare_hour(past, mut captured, document, words, asked, places, plan)?
+    let .Some(report) = compared else { return }
     write_stdout(report.text())?
     say("Oracle elapsed: ${game.text.fixed((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 3)} s")?
     // Behind the last line, so that differences are told with the whole report before them.
@@ -155,7 +159,8 @@ priv fn boundary_limitation(boundary: record.identity.SampleBoundary) -> str {
 }
 
 /// Everything from the save's own checks to the finished report, which is not printed yet.
-priv fn compare_hour(past: Past, captured: Captured, document: content.save.countries.SaveDocument, recorded: Result<content.script.Vocabulary, str>, asked: Asked, places: Places) -> Report from {} needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
+/// With a `plan` that is done instead, and there is none.
+priv fn compare_hour(past: Past, mut captured: Captured, document: content.save.countries.SaveDocument, recorded: Result<content.script.Vocabulary, str>, asked: Asked, places: Places, plan: Option<str>) -> Option<Report> from {} needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
     let start = branch_of(past.campaign, captured.branch)?
     let session = session_of(past.campaign, captured.branch)?
     let identity: view record.identity.Identity = session.identity
@@ -185,16 +190,24 @@ priv fn compare_hour(past: Past, captured: Captured, document: content.save.coun
     let recount: Option<oracle.state.intel.Recount> = .None
     if asked.recounted is .Some(tag) { recount = .Some(oracle.state.intel.Recount { tag: tag.clone(), weights: reasoned(try recounted_weights(save, tag, files, mount.layers())) }) }
 
+    let is_same_program = installed.tables.identity.sha256 == identity.exe_hash
+    if plan is .Some(faults) {
+        let ignored = Report.new(.None)
+        oracle.rest.naval_missions.bind_save_fields(captured, document, mut save, mut ignored)
+        plant(past, mut captured, PlantedSave { document, save, recount, recorded, files, start, boundary: session.sample_boundary }, faults)?
+        return .None
+    }
     let report = Report.new(.Some(last_read_hours(captured.frame)))
+    oracle.state.core.compare_campaign(captured, document, mut report)
     compare_core(captured, session.sample_boundary, save, files, mut report)
     report.set_load_hour(start)
     if roster is .Some(fitted) { oracle.state.characters.note_saved_roster(mut report, fitted) }
     oracle.rest.naval_missions.bind_save_fields(captured, document, mut save, mut report)
     oracle.state.intel.compare_surrender_inputs(captured, save, recount, mut report)
-    compare_extended(captured, save, files, mut report)
-    compare_behind(past, captured, document, save, recorded, files, installed.tables.identity.sha256 == identity.exe_hash, mut report)
+    compare_extended(captured, save, files, recorded, mut report)
+    compare_behind(past, captured, document, save, recorded, files, is_same_program, mut report)
     report.content_warning = uncovered_warning(mount.notes.so_far())
-    report
+    .Some(report)
 }
 /// A folder that whoever started the program knows, or why he does not.
 priv fn told(place: Result<str, str>) -> str fails { record.Invalid } {
@@ -211,7 +224,7 @@ priv fn last_read_hours(frame: record.derive.Frame) -> std.BTreeMap<record.table
 }
 
 /// The groups of the map and the units, in the order of the Rust app. `check_identity` came before.
-priv fn compare_core(captured: Captured, boundary: record.identity.SampleBoundary, save: content.save.Save, files: GameFiles, mut report: Report) {
+fn compare_core(captured: Captured, boundary: record.identity.SampleBoundary, save: content.save.Save, files: GameFiles, mut report: Report) {
     report.record_tables(captured)
     report.record_country_emissions(save)
     report.refuse_uncaptured_reserved_operands()
@@ -245,7 +258,7 @@ priv fn compare_countries(captured: Captured, save: content.save.Save, files: Ga
 }
 
 /// The other groups that need nothing but the hour, in the order of the Rust app.
-priv fn compare_extended(captured: Captured, save: content.save.Save, files: GameFiles, mut report: Report) {
+fn compare_extended(captured: Captured, save: content.save.Save, files: GameFiles, recorded: Result<content.script.Vocabulary, str>, mut report: Report) {
     report.record_country_emissions(save)
     report.refuse_uncaptured_reserved_operands()
     oracle.state.relations.compare_reserved(captured, save, mut report)
@@ -271,13 +284,13 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.rest.military.compare_status(captured, save, divisions, files.defines, mut report)
     oracle.state.core.compare_railway_infrastructure(captured, save, files.buildings, files.defines, mut report)
     oracle.rest.naval_history.compare_railway_buildings(captured, save, mut report)
-    oracle.rest.air_missions.compare(captured, save, files.defines, mut report)
+    oracle.rest.air_missions.compare(captured, save, files.defines, recorded, mut report)
     oracle.rest.military.compare_templates(captured, save, files.stats, mut report)
     let _ = report.attempt("content base resources", { _ => try needed("verified base resources", files.base_resources) })
     let _ = report.attempt("content railway adjacency", { _ => try needed("verified railway adjacency", files.railways) })
     oracle.state.governance.compare(captured, save, mut report)
     oracle.state.production.compare(captured, save, files.equipment, mut report)
-    oracle.state.economy.compare(captured, save, files.equipment, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, mut report) }
+    oracle.state.economy.compare(captured, save, files.equipment, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, recorded, mut report) }
     oracle.rest.power_ledger.compare(captured, save, mut report)
     oracle.rest.combat_log.compare(captured, save, mut report)
     oracle.rest.factories.compare(captured, save, files.membership, files.buildings, mut report)
@@ -297,9 +310,10 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.state.weather.compare(captured, save, files.temperature, files.province_modifiers, mut report)
     oracle.state.fog.compare(captured, save, mut report)
     oracle.state.visibility.compare(captured, save, files.equipment, files.essential_caps, mut report)
+    oracle.recount.compare(captured, files.defines, mut report)
 }
 /// The groups that follow a table through the hours before this one, and those of the game's program.
-priv fn compare_behind(past: Past, captured: Captured, document: content.save.countries.SaveDocument, save: content.save.Save, recorded: Result<content.script.Vocabulary, str>, files: GameFiles, is_same_program: bool, mut report: Report) needs { record.file.Reading, std.tasks.Tasks } {
+fn compare_behind(past: Past, captured: Captured, document: content.save.countries.SaveDocument, save: content.save.Save, recorded: Result<content.script.Vocabulary, str>, files: GameFiles, is_same_program: bool, mut report: Report) needs { record.file.Reading, std.tasks.Tasks } {
     oracle.state.production.compare_line_output(past, captured, mut report)
     oracle.rest.rocket_output.compare(past, captured, mut report)
     oracle.state.peace.compare(past, captured, save, mut report)
@@ -316,6 +330,7 @@ priv fn compare_behind(past: Past, captured: Captured, document: content.save.co
     oracle.rest.naval_result_sources.compare(past, captured, mut report)
     oracle.rest.event_feed.compare(past, captured, document, mut report)
     oracle.rest.air_ledger.compare(past, captured, save, files.areas, files.buildings, mut report)
+    oracle.recount.compare_behind(past, captured, mut report)
 }
 
 test "arguments are read as rust reads them" {

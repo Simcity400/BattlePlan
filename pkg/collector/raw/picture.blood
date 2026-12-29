@@ -26,6 +26,9 @@
 /// **Nobody vouches.** Every piece that is asked for is compared, at every hour. Where the game itself works in turns, `asks_next` says which pieces the next pass is to compare; one that is wanted and wasn't asked for is walked, so a wrong
 /// guess costs time and never a value. A picture made by `Picture.in_turns` pays nothing for those that nobody asks for. A place that the game writes once and never again (`Log.read_lasting`) isn't compared at all.
 ///
+/// **Where hooks tell of every change: `Picture.vouched`.** What thousands of objects say that the game writes only in functions that we hear needs no look while nobody was heard. Behind the gate and before the pass the unit hands over the keys that were heard of (`asks_heard`), and only those are compared.
+/// **That is proved and not only believed:** besides those a few others are compared in every hour, one after the other, so that all have had their turn within `SLOWLY` hours. One that differs though nobody was heard is named (`unheard`), and from then on all of them are compared in every hour.
+///
 /// **For a table that is due once a day: `Picture.beside`.** It stands beside the list, and the pass knows nothing of it. Each piece is held against the game when `piece` asks for it, by the thread that asks, so a crew may share its pictures; an hour without `is_due`
 /// costs nothing and changes nothing, and in one with it whatever isn't asked for is gone, also when that is all of it. A line that is compared so costs some five times what it does in the pass, and one that differs a tenth: the list keeps the order of all lines, and what the
 /// game makes anew at other places each day (trees of modifiers) costs more there than reading everything (measured on 28 December, notes of gate-3).
@@ -130,10 +133,19 @@ pub struct Picture {
     in_turns: bool
     /// It never stands in the list (`Picture.beside`).
     is_beside: bool
+    /// Hooks tell of every change (`Picture.vouched`), and once they didn't.
+    is_vouched: bool
+    priv is_doubtful: bool
+    /// Where the slow walk goes on, and whom this hour compares though nobody was heard of him.
+    priv slowly: u64
+    priv unasked: Vec<u64>
+    priv unheard: Vec<u64>
     /// Its unit asks in this hour.
     priv has_come: bool
     priv known: Vec<Known>
     priv free: Vec<u32>
+    /// The place behind that of the piece that was asked for last: units mostly ask for their objects in the same order hour after hour, and then nobody has to be looked up.
+    priv next_place: u64
     /// The places in `known` that have something new.
     priv anew: Vec<u32>
     /// Reads in `kept` that belong to no piece any more.
@@ -172,7 +184,7 @@ pub struct Picture {
 /// `name`: the tables that it is for, as the recording calls them. A refusal says it.
 pub fn Picture.new(name: str) -> Picture {
     Picture {
-        name: name.clone(), places: Map.new(), kept: Store.new(), fresh: Store.new(), idle: 0, list: 0, blocks: [], left: [], is_told: false, in_turns: false, is_beside: false, has_come: false, known: [], free: [], anew: [], dead: 0, lines: 0, torn: 0, hour: 0, is_begun: false, is_lent: false, met: 0, has_all: false, asks_all: true, is_forgotten: false, has_dropped: false, asked: [], next: .None
+        name: name.clone(), places: Map.new(), kept: Store.new(), fresh: Store.new(), idle: 0, list: 0, blocks: [], left: [], is_told: false, in_turns: false, is_beside: false, is_vouched: false, is_doubtful: false, slowly: 0, unasked: [], unheard: [], has_come: false, known: [], free: [], next_place: 0, anew: [], dead: 0, lines: 0, torn: 0, hour: 0, is_begun: false, is_lent: false, met: 0, has_all: false, asks_all: true, is_forgotten: false, has_dropped: false, asked: [], next: .None
         seen: [], cost: PictureCost {}, doubles: false, unlike: [], log: Log.new()
     }
 }
@@ -182,6 +194,52 @@ pub fn Picture.in_turns(name: str) -> Picture {
     picture.in_turns = true
     picture
 }
+/// For what hooks tell of: see the head of this file.
+pub fn Picture.vouched(name: str) -> Picture {
+    let picture = Picture.in_turns(name)
+    picture.is_vouched = true
+    picture
+}
+/// Within so many hours each piece of a vouched picture is compared, whether anybody was heard or not.
+pub const SLOWLY: u64 = 240
+/// Behind the closed gate and before the pass: those of whom the hooks have told since they were asked last. `.None`: they can't say, and all are compared. A key that nobody has is nothing.
+pub fn Picture.asks_heard(mut picture: Picture, move heard: Option<Vec<u64>>) {
+    assert picture.is_vouched && !picture.is_lent
+    picture.unasked.clear()
+    picture.next = .None
+    let .Some(next) = move heard else { return }
+    if picture.is_doubtful || picture.is_begun { return }
+    // Whom the last hour couldn't read in whole.
+    if picture.torn != 0 { for known in picture.known { if known.met != 0 && known.is_short { next.push(known.key) } } }
+    let asked: Set<u64> = Set.new()
+    for key in next { asked.insert(key) }
+    for _ in 0..(picture.known.len() + SLOWLY - 1) / SLOWLY {
+        if picture.slowly >= picture.known.len() { picture.slowly = 0 }
+        let known = picture.known[picture.slowly]
+        picture.slowly += 1
+        if known.met == 0 || asked.contains(known.key) { continue }
+        next.push(known.key)
+        picture.unasked.push(known.key)
+    }
+    picture.next = .Some(move next)
+}
+/// Somebody has written behind the gate of the hour before into one of them: all are compared, and none of that is a hook's fault.
+fn Picture.asks_all_again(mut picture: Picture) {
+    picture.asks_all = true
+    picture.asked.clear()
+    picture.unasked.clear()
+    picture.cost.lines = picture.lines
+    picture.cost.compared = picture.places.len()
+}
+/// Behind the pass: whether the hooks have told of all that differs.
+fn Picture.holds_hooks(mut picture: Picture) {
+    for key in picture.unasked { if picture.places.lookup(key) is .Some(at) && at.to_u64() < picture.seen.len() { if picture.seen[at.to_u64()] == COPIED || picture.seen[at.to_u64()] == LOOKED { picture.unheard.push(key) } } }
+    picture.unasked.clear()
+    if !picture.unheard.is_empty() { picture.is_doubtful = true }
+}
+/// The keys of those that differed though no hook had told of them. Mostly none, and for the log and the status.
+pub fn Picture.unheard(picture: Picture) -> [u64] from { picture } { picture.unheard.view_of() }
+
 /// For what is due once a day: see the head of this file.
 pub fn Picture.beside(name: str) -> Picture {
     let picture = Picture.new(name)
@@ -317,6 +375,7 @@ fn Picture.begins(mut picture: Picture, doubles: bool) {
     picture.is_begun = true
     picture.is_lent = true
     picture.hour += 1
+    picture.next_place = 0
     picture.doubles = doubles
     picture.met = 0
     picture.has_all = false
@@ -333,6 +392,14 @@ fn Picture.begins(mut picture: Picture, doubles: bool) {
             picture.cost.compared = picture.places.len()
         }
         .Some(keys) => {
+            if picture.is_vouched && doubles {
+                // A comparison asks for all, and holds the hooks' word against each.
+                let heard: Set<u64> = Set.new()
+                for key in keys { if !picture.unasked.contains(key) { heard.insert(key) } }
+                picture.asks_all_again()
+                picture.unasked = [known.key for known in picture.known if known.met != 0 && !heard.contains(known.key)]
+                return
+            }
             picture.asks_all = false
             for key in keys {
                 let .Some(at) = picture.places.lookup(key) else { continue }
@@ -376,6 +443,7 @@ pub fn Picture.begins_alone(mut picture: Picture) {
 }
 /// There was no memory for the pass.
 fn Picture.walks_all(mut picture: Picture) {
+    picture.unasked.clear()
     picture.cost.unseen = picture.cost.compared
     picture.cost.compared = 0
     picture.cost.lines = 0
@@ -393,6 +461,7 @@ pub fn Picture.compare_by_reading(mut picture: Picture) needs { engine.memory.Me
             picture.seen[at] = picture.read_again(at)
         }
     }
+    picture.holds_hooks()
 }
 priv fn Picture.read_again(picture: Picture, at: u64) -> u8 needs { engine.memory.Memory } {
     let piece = picture.kept.pieces[at]
@@ -418,9 +487,17 @@ priv fn append_bytes(mut to: Vec<u8>, from: [u8]) {
 /// One object of this hour, once in an hour. `walk` reads it through the log, and is left out where the picture still holds. Only behind the pass of the hour: a picture that nobody shows it is a mistake of its folder's `each_picture`, and stops here.
 pub fn Picture.piece(mut picture: Picture, key: u64, walk: (mut Log) -> ()) -> Seen needs { engine.memory.Memory } {
     assert picture.is_begun && !picture.is_lent && (!picture.is_beside || picture.has_come)
-    let at = (picture.places.lookup(key) ?? picture.room_for(key)).to_u64()
+    let at = (picture.place_near(key) ?? picture.room_for(key)).to_u64()
+    picture.next_place = at + 1
     if picture.known[at].met == picture.hour { return picture.known[at].said }
     picture.seen_anew(at, walk)
+}
+/// Where the piece of a key stands, if there is one. A place that nobody has any more still says whose it was, but not that he was ever met.
+@inline
+priv fn Picture.place_near(picture: Picture, key: u64) -> Option<u32> {
+    let at = picture.next_place
+    if at < picture.known.len() && picture.known[at].key == key && picture.known[at].met != 0 { return .Some(at.to_u32()) }
+    picture.places.lookup(key)
 }
 /// All pieces at once that the pass has compared, for a unit that knows that its objects are the same ones: walks those that differ, and answers them with what was seen. Behind the
 /// closed gate this costs a byte for each of the others, and `piece` a look-up. `.None` when nothing is kept, or when the hour before has left out any piece and so dropped it: then ask for each object by `piece`, which costs a look-up for those that stand. One that is new

@@ -65,6 +65,9 @@ test "what the game runs with is not what the settings say: told while it record
     now.content = .Some(.Differs("mod/a.mod is enabled there"))
     course.recording(now, .None, 3000)
     assert course.snapshot().settings_differ == .Some("mod/a.mod is enabled there") && course.snapshot().content_unknown.is_none() && course.snapshot().phase is .Recording
+    now.content = .Some(.Incomplete("mod alpha.mod changed"))
+    course.recording(now, .None, 3500)
+    assert course.snapshot().content_warning() == .Some("mod alpha.mod changed") && course.snapshot().settings_differ.is_none()
     now.content = .Some(.Unknown("the lists are gone"))
     course.recording(now, .None, 4000)
     assert course.snapshot().settings_differ.is_none() && course.snapshot().content_unknown == .Some("the lists are gone")
@@ -404,4 +407,17 @@ test "what became of an interrupted recording is shown until somebody has seen i
     course.seen()
     course.idle(Idle { is_game_running: false, is_automatic: true })
     assert course.snapshot().problem.is_none()
+}
+
+test "after damage the next campaign names the new file and explains why" {
+    let course = Course.new()
+    let own = loaded(GERMANY, START)
+    let refused = recorder.session.NotContinued { folder: "recordings", campaign: GERMANY, reason: "Earlier records could not be read", new_file: true }
+    course.goes_on_anew(refused)
+    course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true)
+    course.connecting()
+    course.recording(progress("", .None), .None, 1000)
+    course.recording(progress(r#"{"hours":1}"#, .Some(own)), .None, 2000)
+    assert course.snapshot().phase is .Recording
+    assert course.snapshot().problem is .Some(note) && note.title == NEW_FILE && note.problem is .Some(.NewFile) && note.details == .Some(refused.reason.clone())
 }

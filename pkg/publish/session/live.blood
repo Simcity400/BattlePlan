@@ -47,9 +47,19 @@ pub linear struct Live {
     pub is_packing_facts: bool
     campaigns: Vec<Campaign>
     loads: Vec<Load>
+    /// What only the spool has was looked for.
+    has_brought: bool = false
 }
 
 pub fn Live.new() -> Live { Live { rhythm: publish.live.WHILE_PLAYING, is_packing_facts: false, campaigns: Vec.new_linear<Campaign>(), loads: [] } }
+
+/// Brings the hours that only the spool has into the journals (`bring_spools`), once the collector writes no more. The end of the session does it when nobody has: whoever decides about loads before that has to
+/// know of theirs.
+pub fn Live.bring_spools(mut live: Live, places: Places) -> Brought needs { publish.Outside } fails { publish.Failed } {
+    if live.has_brought { return Brought { told: [], owed: [] } }
+    live.has_brought = true
+    bring_all_spools(places)?
+}
 
 /// Lets go of all recordings. What was not committed is still in the journals.
 pub fn Live.close(move live: Live) needs { publish.Outside } {

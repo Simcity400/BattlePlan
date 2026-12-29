@@ -280,7 +280,7 @@ fn Laying.lay_run(mut laying: Laying, container: record.file.Container, move dir
             for column in mut directory.tables[number].columns { column.years = [] }
         } else if ended && laying.ends { laying.split_table(container, directory.tables[number], first, mut table, mut unpacker, stop)? }
         laying.bundle(directory.tables[number], mut table, roles)
-        if !laying.regroups { laying.pack_table(directory.tables[number], mut table, roles) }
+        laying.pack_table(directory.tables[number], mut table, roles)
         laying.move_rest(directory.tables[number], number, mut table, roles, mut mixed) catch { why => fail .Held(why) }
         laid.push(move table)
         laying.lay_keys(container, mut directory.tables[number], place, mut waiting, mut unpacker) catch { why => fail .Held(why) }

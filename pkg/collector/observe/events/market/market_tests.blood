@@ -198,6 +198,34 @@ priv fn amounts(events: collector.projection.Told<record.tables.domains.economy.
 priv fn open_watch() needs { Tested } { let _ = collector.timing.Marking.open(std.arena.Ordinal.index<collector.timing.Marks>(.CapitalMarks).to_u32(), 64) }
 priv fn close_watch() needs { Tested } { collector.timing.Marking.close(std.arena.Ordinal.index<collector.timing.Marks>(.CapitalMarks).to_u32()) }
 
+test "an unreadable delivery total keeps the contract and the next delivery needs a baseline" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        open_watch()
+        let yard = made()
+        let play = Play.new()?
+        yard.progress(CONTRACT, 50_000)
+        let missing = [(CONTRACT + engine.production.PurchaseContract.EQUIPMENT_PROGRESS.offset, 8u64)]
+        let first = whole(play.look(yard, missing).contracts)
+        assert first.len() == 1 && first[0].equipment.items[0].amount_raw == 2_000_000
+        assert first[0].delivered == .Value(record.rows.Witnessed { value: .None })
+        play.call(yard, .ContractDelivery, false, CONTRACT, 0)
+        let restored = play.look(yard, [])
+        assert amounts(restored.events, CONTRACT_DELIVERED).is_empty()
+        assert amounts(restored.events, DELIVERY_UNAVAILABLE).len() == 1
+        yard.progress(CONTRACT, 100_000)
+        play.call(yard, .ContractDelivery, false, CONTRACT, 0)
+        let next = play.look(yard, [])
+        assert amounts(next.events, CONTRACT_DELIVERED) == [1_000_000]
+        play.call(yard, .ContractDelivery, false, CONTRACT, 0)
+        let broken = play.look(yard, missing)
+        assert whole(broken.contracts).len() == 1 && whole(broken.contracts)[0].delivered == .Value(record.rows.Witnessed { value: .None })
+        assert amounts(broken.events, DELIVERY_UNAVAILABLE).len() == 1
+        let again = whole(play.look(yard, []).contracts)
+        assert again.len() == 1 && again[0].delivered is .Value(witness) && witness.value is .Some(total) && total.items[0].amount_raw == 2_000_000
+        close_watch()
+    }
+}
+
 test "the first hour reads everything, and a country made anew is read again" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         open_watch()
@@ -211,7 +239,7 @@ test "the first hour reads everything, and a country made anew is read again" {
         for row in countries { assert row.inventory.items[0].amount_raw == 700_000 && row.auto_send_market_access }
         let contracts = whole(first.contracts)
         assert contracts.len() == 1 && contracts[0].variables[0].name == std.bytes.of_str("paid") && contracts[0].equipment.items[0].amount_raw == 2_000_000
-        assert contracts[0].delivered.items.len() == 1 && contracts[0].delivered.items[0].amount_raw == 1_000_000
+        assert contracts[0].delivered is .Value(witness) && witness.value is .Some(sent) && sent.items.len() == 1 && sent.items[0].amount_raw == 1_000_000
 
         play.call(yard, .OptionsSet, false, GROUND + 0x6000, 0)
         play.events.clear()
@@ -475,15 +503,29 @@ priv fn with_agreement() -> Books {
 priv fn Books.with_contract(mut books: Books, id: u64, equipment: record.tables.domains.economy.MarketPool, delivered: record.tables.domains.economy.MarketPool, cost: i64) {
     let row = blank_contract(id)
     row.equipment = equipment.clone()
-    row.delivered = delivered.clone()
-    let _ = books.contracts.put(contract_key(5000, id, 1), HeldContract { pointer: std.u64.MAX, since: 0, row, cost, looked: 0 })
+    row.delivered = .Value(record.rows.Witnessed { value: .Some(delivered.clone()) })
+    let _ = books.contracts.put(contract_key(5000, id, 1), HeldContract { pointer: std.u64.MAX, since: 0, row, cost: .Some(cost), looked: 0 })
 }
 priv fn blank_contract(id: u64) -> record.tables.domains.economy.MarketContractTermsRow {
     record.tables.domains.economy.MarketContractTermsRow {
         country: 5000, id, kind: 1, buyer: 0, speed: 0, equipment: none(), prices: none(), price_levels: [], subsidies: [], runtime_route_equipment: none(), runtime_route_length: 0, runtime_route_type: 0
         runtime_route_request: 0, runtime_route_sunk_convoys_raw: 0, runtime_period_days: 0, runtime_meta_cic_raw: 0, runtime_meta_convoys_raw: 0, runtime_meta_efficiency_raw: 0
-        runtime_history_factory_raw: 0, runtime_history_equipment_raw: 0, runtime_history_collected_raw: 0, variables: [], variable_state: 0, delivered: none()
+        runtime_history_factory_raw: 0, runtime_history_equipment_raw: 0, runtime_history_collected_raw: 0, variables: [], variable_state: 0, delivered: .Value(record.rows.Witnessed { value: .Some(none()) })
     }
+}
+
+test "old market terms without the delivery column keep every original value" {
+    let original = blank_contract(18)
+    original.buyer = 3
+    original.equipment = some(2_000_000)
+    let cells = record.rows.Cells.new()
+    record.rows.Row.put_cells(original, std.u64.MAX, mut cells)?
+    assert cells.len() == 21
+    cells.states[20] = .Unrecorded
+    let decoded = blank_contract(18)
+    record.rows.Row.take_cells(mut decoded, std.u64.MAX, cells)?
+    assert decoded.buyer == original.buyer && decoded.equipment == original.equipment
+    assert record.rows.Row.unrecorded(decoded) == 1u64 << 20
 }
 
 test "what was delivered to the end is told before the country is made anew" {
@@ -507,7 +549,7 @@ test "a country made anew keeps what its contracts and agreements have delivered
     books.play(step(1, 17, .AgreementMarked { demand: READ_DELIVERED, pointer: 5 }), mut events)
     books.play(step(1, 18, .ContractMarked { demand: READ_PURCHASE_TOTAL, pointer: 5 }), mut events)
     books.play(step(2, 0, .Reset), mut events)
-    assert events.is_empty() && books.agreements.all[0].row.delivered == some(99) && books.contracts.all[0].row.delivered == some(99)
+    assert events.is_empty() && books.agreements.all[0].row.delivered == some(99) && books.contracts.all[0].row.delivered == .Value(record.rows.Witnessed { value: .Some(some(99)) })
     assert books.agreement_marks.all.len() == 1 && books.contract_marks.all.len() == 1
 }
 

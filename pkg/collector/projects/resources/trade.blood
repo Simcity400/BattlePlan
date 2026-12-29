@@ -41,7 +41,7 @@ pub struct Trade {
     priv stands: Option<u32>
     priv told: Option<u32>
     priv goods: GoodsMap
-    /// What the map had counted when its six tables were told whole and nobody had other routes: as long as it is that, all six stand.
+    /// What the map had counted when its six tables were told: as long as it is that, all six stand, and nobody's routes are read.
     priv still_at: Option<(u64, u64)>
     priv found: Option<Goods>
     pub withheld: collector.memory.Withheld
@@ -180,7 +180,7 @@ fn Trade.is_still(trade: Trade, at: collector.projection.At, stretch: collector.
     has_map && trade.efficiency.stands(stretch.at(.RegionalConvoyEfficiency, at.hour)) && trade.routes.keys.stands(stretch.at(.TradeRoutes, at.hour))
 }
 priv fn Trade.tell_still(mut trade: Trade, at: collector.projection.At, stretch: collector.projection.Stretch) -> MapTables {
-    trade.selection.goes_on(at.hour)
+    trade.selection.rests(at.hour)
     let covers = trade.routes.covers<record.tables.domains.economy.TradeRouteRow>(trade.selection)
     let changes = trade.goods.changes
     MapTables {
@@ -217,7 +217,7 @@ priv fn Trade.tell_map(mut trade: Trade, at: collector.projection.At, stretch: c
         .Err(refused) => ([], .Unavailable(refused.why))
     }
     let is_whole = census.is_ok() && ends.origins is .Rows(_) && rights_end is .Rows(_) && oil_end is .Rows(_) && ends.clients is .Rows(_) && fares_end is .Rows(_)
-    trade.still_at = if is_whole && !trade.selection.reads_any() { .Some((trade.goods.changes, trade.goods.fare_changes)) } else { .None }
+    trade.still_at = if is_whole { .Some((trade.goods.changes, trade.goods.fare_changes)) } else { .None }
     MapTables {
         origins: collector.projects.tell_kept(mut trade.origins, trade.goods.changes, .ResourceOrigins, at, stretch, ends.origins, origins) { one => origin_row(one) }
         rights: collector.projects.tell_kept(mut trade.rights, trade.goods.changes, .ResourceRights, at, stretch, rights_end, rights) { one => record.tables.domains.economy.ResourceRightRow { state: one.state, resource: one.resource, holder: one.holder, ordinal: one.ordinal } }

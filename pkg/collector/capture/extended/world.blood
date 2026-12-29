@@ -7,6 +7,7 @@ struct WorldSaid {
     doctrines: collector.world.doctrines.Tables
     events: collector.projection.Told<record.tables.domains.events.MapEventsRow>
     factories: collector.world.factories.Tables
+    building_inputs: collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow>
     ledgers: collector.world.ledgers.Tables
     battles: collector.world.map.CombatTables
     forces: collector.world.map.ForceTables
@@ -30,6 +31,7 @@ priv fn tell_world(mut world: collector.capture.sampling.World, orders: collecto
         doctrines: world.doctrines.tell(hour.stretch, mut times)
         events: world.events.tell(hour.stretch, hour.at, hour.events, hour.standing.map_events, mut times)
         factories: world.factories.tell(hour.stretch, mut times)
+        building_inputs: world.building_inputs.tell(hour.stretch, mut times)
         ledgers: world.ledgers.tell(hour.stretch, hour.at, hour.events, hour.standing.ledgers, mut times)
         battles: world.combats.tell(hour.stretch, mut times)
         forces: world.forces.tell(hour.stretch, mut times)
@@ -46,7 +48,7 @@ priv fn tell_world(mut world: collector.capture.sampling.World, orders: collecto
 }
 
 fn hand_world(move said: WorldSaid, mut hour: collector.spool.Hour) {
-    let WorldSaid { definitions, doctrines, events, factories, ledgers, battles, forces, players, icons, army_orders, places, states, theatres, visibility, wars, weather } = move said
+    let WorldSaid { definitions, doctrines, events, factories, building_inputs, ledgers, battles, forces, players, icons, army_orders, places, states, theatres, visibility, wars, weather } = move said
     hour.tell(.ModifierDefinitions, move definitions, { move rows => .ModifierDefinitions(rows) })
     hour.tell(.MapEvents, move events, { move rows => .MapEvents(rows) })
     hour.tell(.ArmyIconInputs, move icons, { move rows => .ArmyIconInputs(rows) })
@@ -54,6 +56,7 @@ fn hand_world(move said: WorldSaid, mut hour: collector.spool.Hour) {
     hour.tell(.WarRelations, move wars, { move rows => .WarRelations(rows) })
     hand_doctrines(move doctrines, mut hour)
     hand_factories(move factories, mut hour)
+    hour.tell(.StateBuildingInputs, move building_inputs, { move rows => .StateBuildingInputs(rows) })
     hand_ledgers(move ledgers, mut hour)
     hand_battles(move battles, mut hour)
     hand_forces(move forces, mut hour)
@@ -76,9 +79,8 @@ priv fn hand_doctrines(move told: collector.world.doctrines.Tables, mut hour: co
     hour.tell(.DoctrineEquipmentBonuses, move equipment, { move rows => .DoctrineEquipmentBonuses(rows) })
 }
 priv fn hand_factories(move told: collector.world.factories.Tables, mut hour: collector.spool.Hour) {
-    let collector.world.factories.Tables { factories, building_inputs, logistics, availability } = move told
+    let collector.world.factories.Tables { factories, logistics, availability } = move told
     hour.tell(.CountryFactories, move factories, { move rows => .CountryFactories(rows) })
-    hour.tell(.StateBuildingInputs, move building_inputs, { move rows => .StateBuildingInputs(rows) })
     hour.tell(.LogisticsEquipment, move logistics, { move rows => .LogisticsEquipment(rows) })
     hour.tell(.EquipmentAvailability, move availability, { move rows => .EquipmentAvailability(rows) })
 }

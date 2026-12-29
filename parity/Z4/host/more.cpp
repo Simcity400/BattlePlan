@@ -1408,7 +1408,7 @@ static void undone() {
         Recorder r(dll, folder);
         attach_undone(r, (void *)game_strike);
         check(r.wait_ready(), "ready although a page of the game didn't close behind a hook");
-        check(!stays_open && !catches && original.same(STRIKE) && has(r.status(), "\"family\":\"strikes\",\"site\":\"strike\",\"stage\":\"publication\""), "its family is taken out again and stays out by name, while a call was on its way through it");
+        check(!stays_open && !catches && original.same(STRIKE) && has(r.status(), "\"family\":\"strikes\",\"site\":\"strike, enroll, quote\",\"stage\":\"publication\""), "its family is taken out again and stays out by name, while a call was on its way through it");
         int64_t before = begun;
         ResumeThread(caught);
         check(wait_until([&] { return begun > before + 1000; }), "that call goes on, and all that come after it");

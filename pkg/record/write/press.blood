@@ -84,12 +84,8 @@ fn Presses.press_behind(mut presses: Presses, press: Press, whole: [u8], raw: [u
 /// Packs a section that is finished as small as it gets, or leaves it as it is when that is no longer. Looks after every step
 /// whether to stop.
 fn Presses.press_tight(mut presses: Presses, move raw: Vec<u8>, stop: Stop) -> Pressed fails { NotWritten } {
-    // A short section that LZ4 makes shorter stays with that, which opens faster.
-    let quick: Option<Pressed> = if raw.len() <= QUICK_BYTES { .Some(presses.press(.Settled, raw.clone())?) } else { .None }
-    if quick is .Some(held) && held.codec == .Lz4 { return held.clone() }
     let length = section_length(raw.len())?
-    let packed = presses.shorter(.Tight, move raw, length, { => !stop.is_asked() })?
-    if quick is .Some(held) && held.bytes.len() <= packed.bytes.len() { held.clone() } else { packed }
+    presses.shorter(.Tight, move raw, length, { => !stop.is_asked() })?
 }
 
 /// Packs in zstd, or leaves the section as it is when that is no longer. A frame that doesn't read back is none: then the section is

@@ -689,3 +689,50 @@ test "contains_sorted finds new, retained and absent slots in empty and sorted v
     assert contains_sorted(slots, 2) && contains_sorted(slots, 5) && contains_sorted(slots, 14)
     assert !contains_sorted(slots, 0) && !contains_sorted(slots, 6) && !contains_sorted(slots, 20)
 }
+
+test "recovery strings wait for commit instead of leaving superseded bytes on a single-commit finish" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let strings: Vec<Vec<u8>> = [std.bytes.of_str("recovery_string_entry_${i}_payload_${i * 7919}") for i in 0..500u64]
+        let appends: Vec<[u8]> = [text.view_of() for text in strings]
+        {
+            let writer = HourWriter.create(std.sys.Fs.open("single", .ReadWriteCreate)?, SOON, RECORDING, made_recorded())?
+            defer writer.close()
+            writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+            let store = made_store(FIRST)
+            store.begin_hour(FIRST, appends)?
+            for table in 0..TABLES { store.set_status(table, .Complete, true, .Some(FIRST), table != EVENTS)? }
+            store.end_hour()?
+            writer.hour(mut store, FIRST)?
+            writer.finish_run(CALLER)?
+        }
+        let container = record.file.Container.open("single", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let census = container.census(mut unpacker)?
+        let superseded: u64 = 0
+        census.parts.each(.Some(.Superseded)) { name, bytes => if name.starts_with("earlier") { superseded = bytes } }
+        assert superseded == 0
+        // With an intermediate commit, recovery strings are still written and rebuilt on resume.
+        {
+            let writer = HourWriter.create(std.sys.Fs.open("resumed", .ReadWriteCreate)?, SOON, RECORDING, made_recorded())?
+            defer writer.close()
+            writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+            let store = made_store(FIRST)
+            store.begin_hour(FIRST, appends)?
+            for table in 0..TABLES { store.set_status(table, .Complete, true, .Some(FIRST), table != EVENTS)? }
+            store.end_hour()?
+            writer.hour(mut store, FIRST)?
+            writer.commit(store, CALLER)?
+        }
+        let open = record.file.Container.open("resumed", .Today)?
+        defer open.close()
+        let writer = HourWriter.resume(std.sys.Fs.open("resumed", .ReadWrite)?, open, SOON, RECORDING, made_recorded())?
+        defer writer.close()
+        let again = made_store(FIRST)
+        let _ = writer.rebuild(open, mut again) { _ => () }?
+        assert again.strings.next() == 500
+        for i in 0..500u64 { assert (again.strings.get(i.to_u32()) ?? b"") == strings[i].view_of() }
+        writer.finish_run(CALLER)?
+    }
+}

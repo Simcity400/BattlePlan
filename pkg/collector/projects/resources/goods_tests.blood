@@ -177,7 +177,8 @@ test "a recording that takes in what is told of the trade has the rows of a read
         let routes: Map<uint.U128, record.tables.domains.economy.TradeRouteRow> = Map.new()
         let fares: Map<uint.U128, record.tables.domains.economy.RegionalConvoyEfficiencyRow> = Map.new()
         let seed: u64 = 11
-        let (still, whole): (u64, u64) = (0, 0)
+        let (still, whole, behind): (u64, u64, u64) = (0, 0, 0)
+        let had_routes = false
         for hour in 1i32..240 {
             for _ in 0u64..(if hour % 3 == 1 { 2u64 } else { 0 }) {
                 seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
@@ -191,8 +192,15 @@ test "a recording that takes in what is told of the trade has the rows of a read
             provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
                 trade.each_picture { mut picture => picture.compare_by_reading() }
                 trade.read(at, false)
-                if trade.is_still(at, stretch) { still += 1 }
+                let is_still = trade.is_still(at, stretch)
                 let told = trade.tell(at, stretch)
+                if is_still {
+                    still += 1
+                    if had_routes { behind += 1 }
+                    // Whose routes the hour before has read counts as read in that one alone.
+                    assert trade.selection().hour == hour && !trade.selection().reads_any()
+                }
+                had_routes = trade.selection().reads_any()
                 let read = engine.production.ResourceMapOutputs.new()
                 let ends = engine.production.ResourceMap.walk(collector.sorties.GAME, mut read)
                 assert collector.sorties.take_in(told.origins, mut origins) == (ends.origins is .Rows(_)) && collector.sorties.has_all(origins, [origin_row(one) for one in read.origins])
@@ -216,6 +224,6 @@ test "a recording that takes in what is told of the trade has the rows of a read
             trade.each_picture { mut picture => picture.settled() }
             trade.settled()
         }
-        assert still > 40 && whole > 60
+        assert still > 40 && whole > 60 && behind > 4
     }
 }

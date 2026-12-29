@@ -37,8 +37,10 @@ pub fn capture_columns(mut store: record.columnar.store.Store, schema: [u8; 32])
     let kinds: Vec<Vec<record.rows.Kind>> = [held.shape.kinds.clone() for held in store.tables]
     if record.columnar.section.schema_digest(kinds) != schema {
         // Undo the extensions in reverse order. Each earlier recorder wrote a complete layout.
-        for table in [record.tables.Table.IntelligenceAgencies, .MarketContractTerms, .Raids] {
-            if table.column_place(first_added_column(table)) is .Some(width) { kinds[table.id().to_u64()].truncate(width) }
+        for table in [record.tables.Table.WarLendLeaseHistories, .IntelligenceAgencies, .MarketContractTerms, .Raids] {
+            if table == .WarLendLeaseHistories {
+                kinds[table.id().to_u64()] = [.I64, .I64, .I64, .I64]
+            } else if table.column_place(first_added_column(table)) is .Some(width) { kinds[table.id().to_u64()].truncate(width) }
             if record.columnar.section.schema_digest(kinds) == schema { break }
         }
         if record.columnar.section.schema_digest(kinds) != schema {
@@ -52,9 +54,9 @@ pub fn capture_columns(mut store: record.columnar.store.Store, schema: [u8; 32])
         let shapes: Vec<record.columnar.store.TableShape> = [held.shape.clone() for held in store.tables]
         for id in 0..shapes.len() {
             shapes[id].columns.truncate(kinds[id].len())
-            shapes[id].kinds.truncate(kinds[id].len())
+            shapes[id].kinds = std.mem.take(mut kinds[id])
         }
         store = record.columnar.store.Store.new(shapes)
     }
-    [columns.len() for columns in kinds]
+    [held.shape.kinds.len() for held in store.tables]
 }

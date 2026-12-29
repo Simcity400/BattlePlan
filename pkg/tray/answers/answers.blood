@@ -88,8 +88,7 @@ pub fn status(snapshot: tray.state.Snapshot, around: Around) -> std.json.Value {
     ]
     if snapshot.problem is .Some(problem) { members.push(("problem", game.json.object([("details", of_text(problem.details)), ("reason", of_text(problem.reason)), ("title", game.json.of_text(problem.title))]))) }
     if snapshot.build_warning is .Some(warning) { members.push(("buildWarning", game.json.of_text(warning))) }
-    let doubt: Option<str> = if snapshot.content_unknown.is_some() { snapshot.content_unknown.clone() } else { snapshot.settings_differ.clone() }
-    if doubt is .Some(warning) { members.push(("contentWarning", game.json.of_text(warning))) }
+    if snapshot.content_warning() is .Some(warning) { members.push(("contentWarning", game.json.of_text(warning))) }
     game.json.object(move members)
 }
 

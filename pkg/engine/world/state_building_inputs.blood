@@ -105,18 +105,37 @@ priv const INPUT_SHAPE: engine.memory.Shape<State> = engine.memory.Shape.new([
 /// decides which of them the refusal names.
 priv const STATES_AT_ONCE: u32 = 32
 
+/// A state as the game's roster has it, checked.
+@derive(Copy)
+priv struct ListedState { number: u32, pointer: u64, owner: u32, controller: u32, extra_shared_slots: i32, header: Option<[u8; 17]> }
+/// Some of the states, in the order of the roster, and what it takes to read them. No two shares hold states of the same controller, so its national trees are read once and stand in its first state.
+pub struct StateBuildingInputsShare { priv game_state: u64, priv status_table: u64, priv keys: Vec<Option<InputKey>>, priv resources: Option<Vec<engine.raids.ResourceDescriptor>>, priv states: Vec<ListedState> }
+
 /// Pushes a row for every state.
 pub fn StateBuildingInputs.walk(game_state: u64, mut held: StateBuildingInputsKeys, mut output: Vec<StateBuildingInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for share in StateBuildingInputs.shares(game_state, mut held, std.u64.MAX)? { share.read(mut output)? }
+}
+
+/// The same for several threads: each reads a share, and `in_order` puts the rows together. Whatever refuses the table does so here, in the order of the roster, so it makes no difference who reads what.
+///
+/// `together`: how many states a share is meant to have. One with a controller of more has more.
+pub fn StateBuildingInputs.shares(game_state: u64, mut held: StateBuildingInputsKeys, together: u64) -> Vec<StateBuildingInputsShare> needs { engine.memory.Game } fails { engine.memory.Refused } {
     held.resolve()?
     let keys = [input_key(key) for key in held.keys]
     let countries = engine.country.CountryReader.new(game_state)?
-    let known: Map<u32, CountryInputs> = Map.new()
-    let sources = InputSources { countries, national: Map.new(), categories: Map.new() }
     let resources = (try engine.raids.resource_descriptors()).ok()
-    let controller_states: Map<u32, u32> = Map.new()
     let list = some(engine.memory.Object<GameState> { address: game_state }.list(GameState.STATES, 8), "state roster unreadable")?
     let state_table = site(State.VTABLE_RVA, NO_TABLE)?
     let status_table = site(engine.equipment.ProductionStatus.VTABLE_RVA, NO_TABLE)?
+    let states = listed_states(list, state_table)?
+    let (dealt, count) = dealt_by_controller(countries, states, together)
+    let shares: Vec<StateBuildingInputsShare> = [StateBuildingInputsShare { game_state, status_table, keys: keys.clone(), resources: resources.clone(), states: [] } for _ in 0..count]
+    for i in 0..states.len() { shares[dealt[i]].states.push(states[i]) }
+    shares
+}
+
+priv fn listed_states(list: engine.memory.List, state_table: u64) -> Vec<ListedState> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let states: Vec<ListedState> = []
     let bytes: [u8; 256] = [0; 256]
     let numbers: [u32; 32] = [0; 32]
     let pointers: [u64; 32] = [0; 32]
@@ -137,32 +156,98 @@ pub fn StateBuildingInputs.walk(game_state: u64, mut held: StateBuildingInputsKe
         for i in 0..n { if !records.is_whole(i) { fail engine.memory.Refused { why: "state building input fields unreadable" } } }
         for i in 0..n {
             if records.get(i, State.TABLE) != .Some(state_table) || records.get(i, State.ID) != .Some(numbers[i]) { fail engine.memory.Refused { why: "state building input identity invalid" } }
-            let owner = records.get(i, State.OWNER) ?? 0
-            let controller = records.get(i, State.CONTROLLER) ?? 0
-            let of_owner = country_inputs(countries, keys, status_table, owner, mut known)
-            let of_controller = country_inputs(countries, keys, status_table, controller, mut known)
-            let by_owner = state_modifiers(countries, records, i, owner)
-            let by_controller = if controller == owner { by_owner } else { state_modifiers(countries, records, i, controller) }
-            let inputs = StateBuildingInputsRow {
-                state: numbers[i]
-                owner
-                controller
-                extra_shared_slots: records.get(i, State.EXTRA_SHARED_SLOTS) ?? 0
-                owner_state: two_values(by_owner, keys, OWNER_STATE)
-                owner_country: if of_owner is .Some(country) { country.slots } else { .None }
-                controller_state: three_values(by_controller, keys, CONTROLLER_STATE)
-                controller_country: if of_controller is .Some(country) { country.energy } else { .None }
-                energy_factor: if of_controller is .Some(country) { country.factor } else { .None }
+            let header: Option<[u8; 17]> = .None
+            if records.bytes(i, State.COUNTRY_MODIFIERS.offset, 17) is .Some(raw) {
+                let own: [u8; 17] = [0; 17]
+                sys.bytes.copy(mut own, raw)
+                header = .Some(own)
             }
-            sources.read(mut inputs, pointers[i], by_owner, by_controller, keys)
-            if resources is .Some(descriptors) {
-                inputs.resource_sources = resource_sources(pointers[i].wrapping_add(State.BASE_MODIFIERS.offset), descriptors)
-            }
-            inputs.population_sources = population_sources(game_state, countries, controller, by_controller, numbers[i], mut controller_states)
-            output.push(move inputs)
+            states.push(ListedState {
+                number: numbers[i], pointer: pointers[i], owner: records.get(i, State.OWNER) ?? 0, controller: records.get(i, State.CONTROLLER) ?? 0, extra_shared_slots: records.get(i, State.EXTRA_SHARED_SLOTS) ?? 0, header
+            })
         }
         first += count
     }
+    states
+}
+
+/// The share of each state, and how many there are. The controllers with the most states are dealt first, each to the share that has the fewest so far.
+priv fn dealt_by_controller(countries: engine.country.CountryReader, states: [ListedState], together: u64) -> (Vec<u64>, u64) needs { engine.memory.Game } {
+    // Two numbers can mean one country. One that means none is a group of its own.
+    let by_number: Map<u32, u64> = Map.new()
+    let by_slot: Map<u32, u64> = Map.new()
+    let sizes: Vec<u64> = []
+    let group_of: Vec<u64> = Vec.with_capacity(states.len())
+    for state in states {
+        if by_number.lookup(state.controller) is .Some(known) {
+            sizes[known] += 1
+            group_of.push(known)
+            continue
+        }
+        let slot = (try countries.canonical(state.controller)).ok()
+        let group = sizes.len()
+        if slot is .Some(slot) { if by_slot.lookup(slot) is .Some(known) { group = known } else { by_slot.insert(slot, group) } }
+        if group == sizes.len() { sizes.push(0) }
+        sizes[group] += 1
+        by_number.insert(state.controller, group)
+        group_of.push(group)
+    }
+    let wanted = if together >= states.len() { 1 } else { std.num.min((states.len() + together - 1) / together, sizes.len()) }
+    let order: Vec<u64> = [group for group in 0..sizes.len()]
+    order.sort_by { a, b => if sizes[a] == sizes[b] { a.cmp(b) } else { sizes[b].cmp(sizes[a]) } }
+    let loads: Vec<u64> = Vec.filled(wanted, 0)
+    let share_of: Vec<u64> = Vec.filled(sizes.len(), 0)
+    for group in order {
+        let least: u64 = 0
+        for i in 1..loads.len() { if loads[i] < loads[least] { least = i } }
+        loads[least] += sizes[group]
+        share_of[group] = least
+    }
+    ([share_of[group] for group in group_of], wanted)
+}
+
+/// Pushes a row for every state of the share.
+pub fn StateBuildingInputsShare.read(share: StateBuildingInputsShare, mut output: Vec<StateBuildingInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(share.game_state)?
+    let known: Map<u32, CountryInputs> = Map.new()
+    let sources = InputSources { countries, national: Map.new(), categories: Map.new() }
+    let controller_states: Map<u32, u32> = Map.new()
+    for state in share.states {
+        let of_owner = country_inputs(countries, share.keys, share.status_table, state.owner, mut known)
+        let of_controller = country_inputs(countries, share.keys, share.status_table, state.controller, mut known)
+        let by_owner = state_modifiers(countries, state, state.owner)
+        let by_controller = if state.controller == state.owner { by_owner } else { state_modifiers(countries, state, state.controller) }
+        let inputs = StateBuildingInputsRow {
+            state: state.number
+            owner: state.owner
+            controller: state.controller
+            extra_shared_slots: state.extra_shared_slots
+            owner_state: two_values(by_owner, share.keys, OWNER_STATE)
+            owner_country: if of_owner is .Some(country) { country.slots } else { .None }
+            controller_state: three_values(by_controller, share.keys, CONTROLLER_STATE)
+            controller_country: if of_controller is .Some(country) { country.energy } else { .None }
+            energy_factor: if of_controller is .Some(country) { country.factor } else { .None }
+        }
+        sources.read(mut inputs, state.pointer, by_owner, by_controller, share.keys)
+        if share.resources is .Some(descriptors) {
+            inputs.resource_sources = resource_sources(state.pointer.wrapping_add(State.BASE_MODIFIERS.offset), descriptors)
+        }
+        inputs.population_sources = population_sources(share.game_state, countries, state.controller, by_controller, state.number, mut controller_states)
+        output.push(move inputs)
+    }
+}
+
+/// The rows of all shares by their states. Each share has its own in rising order.
+pub fn StateBuildingInputs.in_order(move shares: Vec<Vec<StateBuildingInputsRow>>) -> Vec<StateBuildingInputsRow> {
+    let order: Vec<(u32, u64)> = []
+    for i in 0..shares.len() {
+        for row in shares[i] { order.push((row.state, i)) }
+        shares[i].reverse()
+    }
+    order.sort()
+    let rows: Vec<StateBuildingInputsRow> = Vec.with_capacity(order.len())
+    for (_, share) in order { if shares[share].try_pop() is .Some(row) { rows.push(move row) } }
+    rows
 }
 
 /// The game prints a cost tree even if its leaves cancel. Keep the whole
@@ -302,10 +387,8 @@ priv fn input_key(key: Option<u32>) -> Option<InputKey> needs { engine.memory.Ga
 }
 
 /// Where a state keeps its modifiers for a country.
-priv fn state_modifiers(countries: engine.country.CountryReader, records: engine.memory.GatheredRows<State>, at: u64, raw: u32) -> Option<u64> needs { engine.memory.Game } {
-    let header: [u8; 17] = [0; 17]
-    sys.bytes.copy(mut header, records.bytes(at, State.COUNTRY_MODIFIERS.offset, 17)?)
-    let found = try State.country_modifier_accumulator_with_canonical(records.object(at).address, raw, header) { raw => if raw == 0 { 0u32 } else { countries.canonical(raw)? } }
+priv fn state_modifiers(countries: engine.country.CountryReader, state: ListedState, raw: u32) -> Option<u64> needs { engine.memory.Game } {
+    let found = try State.country_modifier_accumulator_with_canonical(state.pointer, raw, state.header?) { raw => if raw == 0 { 0u32 } else { countries.canonical(raw)? } }
     if found is .Ok(address) { .Some(address) } else { .None }
 }
 

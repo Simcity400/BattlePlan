@@ -72,13 +72,23 @@ static _Atomic(u64) breaks;
 static int ends_reading(u32 consecutive, u64 total) {
     return consecutive >= BREAKS_IN_A_ROW || total >= BREAKS_IN_ALL;
 }
+static _Atomic(u64) refused_to_reading;
+void core_reading_refused(u64 bytes) { if (core_phase == P_ACQUISITION) atomic_store(&refused_to_reading, bytes); }
+static void tells_refusal(u64 bytes) {
+    char when[sizeof " at -9223372036854775808:"] = "";
+    if (core_attempted_hour != NO_HOUR) snprintf(when, sizeof when, " at %lld:", (long long)core_attempted_hour);
+    core_step("reading_refused_bytes", when, (i64)bytes);
+}
+void core_reading_begins(void) { atomic_store(&refused_to_reading, 0); }
+void core_reading_gave_up(void) {
+    u64 bytes = atomic_load(&refused_to_reading);
+    if (bytes) tells_refusal(bytes);
+}
 void core_reading_breaks(const char *what) {
     if (!blood_cdylib_last_trap()) { core_trapped(what); return; }
     if (core_refused_bytes) {
         if (ends_reading(breaks_in_a_row + 1, atomic_load(&breaks) + 1)) { core_trapped(what); return; }
-        char when[sizeof " at -9223372036854775808:"] = "";
-        if (core_attempted_hour != NO_HOUR) snprintf(when, sizeof when, " at %lld:", (long long)core_attempted_hour);
-        core_step("reading_refused_bytes", when, (i64)core_refused_bytes);
+        tells_refusal(core_refused_bytes);
     }
     if (atomic_exchange(&is_breaking, 1)) return;
     core_join(broke_by, sizeof broke_by, blood_last_trap_msg(), NULL, NULL);

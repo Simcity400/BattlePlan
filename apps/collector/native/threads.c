@@ -1,6 +1,10 @@
 #include "core.h"
 
+#if defined(_WIN32) && !defined(__clang__)
+__asm__(".section .tls$,\"dw\"\n.balign 8\n.globl core_own\ncore_own:\n.quad 0\n.text\n");
+#else
 __declspec(thread) Thread *core_own;
+#endif
 _Atomic(Thread *) core_threads;
 static _Atomic(u32) arriving;
 static Thread spare;
@@ -31,7 +35,7 @@ static Thread *adopt(void) {
     return t;
 }
 
-__declspec(noinline) Thread *core_arrive(u32 family) {
+COLLECTOR_NOINLINE Thread *core_arrive(u32 family) {
     atomic_fetch_add(&arriving, 1);
     Thread *t = adopt();
     if (!t) { core_stop(NO_MEMORY, "a new thread", "no memory for its record"); return &spare; }

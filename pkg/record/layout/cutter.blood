@@ -25,10 +25,25 @@ pub struct Cutter {
 /// Begins at a state that takes `state_bytes` in the file.
 pub fn Cutter.after(state_bytes: u64, kappa: u64) -> Cutter { Cutter { owed: 0, bytes: 0, changes: 0, limit: state_bytes.saturating_mul(kappa) } }
 
+/// What one more hour costs to replay from the last state.
+priv fn Cutter.step_cost(cutter: Cutter) -> u64 { cutter.bytes.saturating_mul(A_BYTE).saturating_add(cutter.changes.saturating_mul(A_CHANGE)) }
+
 /// Adds an hour with what changed in it. True when a new epoch begins with it.
 pub fn Cutter.hour(mut cutter: Cutter, bytes: u64, changes: u64) -> bool {
     cutter.bytes += bytes
     cutter.changes += changes
-    cutter.owed = cutter.owed.saturating_add(cutter.bytes * A_BYTE + cutter.changes * A_CHANGE)
+    cutter.owed = cutter.owed.saturating_add(cutter.step_cost())
     cutter.owed >= cutter.limit
 }
+
+/// Whether `remaining` hours behind a cut can still save as much as the current limit.
+pub fn Cutter.would_pay(cutter: Cutter, remaining: u64) -> bool { cutter.step_cost().saturating_mul(remaining) >= cutter.limit }
+
+/// Whether a new state of `state_bytes` pays off in what was already replayed and over `remaining` hours behind it.
+pub fn Cutter.pays_for(cutter: Cutter, state_bytes: u64, kappa: u64, remaining: u64) -> bool {
+    let need = state_bytes.saturating_mul(kappa)
+    cutter.owed >= need && cutter.step_cost().saturating_mul(remaining) >= need
+}
+
+/// Raises the limit once the actual state is known to take more than the opening one did.
+pub fn Cutter.raise_limit(mut cutter: Cutter, state_bytes: u64, kappa: u64) { cutter.limit = std.num.max(cutter.limit, state_bytes.saturating_mul(kappa)) }

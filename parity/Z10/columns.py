@@ -39,6 +39,8 @@ def main(rows):
         number, name = line.split("\t")[:2]
         columns = [part.split("\t") for part in (rows / f"{name}.columns").read_text(encoding="utf-8").splitlines() if part]
         columns.extend(ADDED.get(name, ()))
+        if name == "WarLendLeaseHistories":
+            columns = [(field, "OptionalI64") for field, *_ in columns]
         const = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).upper()
         text = " ".join(f"{column}:{letter(kind)}" for column, kind, *_ in columns)
         lines.append(f'pub const {const}: Table = Table {{ id: {number}, name: "{name}", columns: "{text}" }}')

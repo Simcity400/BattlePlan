@@ -727,6 +727,7 @@ def ship():
     code = "\n".join(line for folder in ("pkg/collector", "apps/collector") for path in (source / folder).rglob("*.blood")
                      for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("//"))
     ok &= says(not starts_pool(code), "nothing of ours starts Blood's own threads, which never end")
+    ok &= says(subprocess.run([sys.executable, str(HERE / "unwound.py"), str(dll)]).returncode == 0, "Windows finds the way out from every instruction of it")
     ok &= leaves_a_stranger(dll, "ship")
     ok &= says("@indirect" not in code, "Blood has no way to call an address, so it never stands above the game's code")
     return ok

@@ -20,6 +20,8 @@ pub struct Stretch { pub branch: u64, pub first: i32, pub count: i32, pub load: 
     pub parent: record.records.Parentage = .Unknown
     /// By which number of a branch the computer's clock goes, if not by its own.
     pub clock: Option<u64> = .None
+    /// The frames have only what the collector's spool keeps of these tables.
+    pub is_spooled: bool = false
 }
 
 /// The first hour reads both. LexicalTokens is read once more against its rule, 30 hours later, and PreferredTactics is left out on its second day.
@@ -105,7 +107,9 @@ pub fn segment_in(name: str, move started: record.records.Session, stretches: [S
         }
         if !stretch.goes_on { out.push_bytes(record.spool.SpoolRecord.BranchStart(start).encode()?) }
         let run = record.journal.RunWriter.new()
-        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, true))
+        let kept = Vec.filled(record.tables.TABLE_COUNT, !stretch.is_spooled)
+        for table in [record.tables.Table.Clock, record.tables.Table.Campaign, record.tables.Table.Players] { kept[place_of(table)] = true }
+        let frames = record.frame.FrameWriter.new(kept)
         for hour in stretch.first..stretch.first + stretch.count {
             let given = an_hour(stretch, hour, name)?
             assert run.admit(mut given)?.is_empty()
@@ -113,10 +117,10 @@ pub fn segment_in(name: str, move started: record.records.Session, stretches: [S
             let ready = run.prepare(made)?
             frames.commit(made)?
             run.commit(ready)?
-            let sealed = record.spool.Sealed.frame(mut made)?
-            out.push_bytes(sealed.bytes)
             let qpc = ((stretch.clock ?? stretch.branch) * 1_000_000).wrapping_add((hour - FIRST).to_u64())
             out.push_bytes(record.spool.SpoolRecord.Control(.ClockWitness { session, qpc, hour, load_signal: if stretch.load == 0 { .None } else { .Some(stretch.load) } }).encode()?)
+            let sealed = record.spool.Sealed.frame(mut made)?
+            out.push_bytes(sealed.bytes)
         }
     }
     out
@@ -162,3 +166,12 @@ priv fn count_right_in(recording: record.file.Recording, last: u32) -> u64 needs
 
 /// A folder of its own and what a test needs from outside.
 fn an_installation() -> content.layers.ResolveOptions { content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" } }
+
+/// Files with this in their path can't be opened: the disk is full, or another program has them.
+pub layer Shut(part: str): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path.contains(part) { fail std.sys.IoError { kind: .Other { code: 5 }, path: path.clone() } }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}

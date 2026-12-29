@@ -1,0 +1,58 @@
+namespace oracle.recount
+
+fn check_air_regions(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let missions = captured.frame.loose_column(.AirWings, "mission_region")?
+    let book = Book.new(1)
+    for at in 0..missions.len() {
+        if missions.optional(at)? is .Some(area) { book.add(one_key(area.to_u32().to_u64()), 0, .Some(1)) }
+    }
+    check(captured, .AirRegionWings, ["wings"], book, mut report)?
+}
+
+/// A signature is the sorted set of designs with positive quantities. The
+/// recording allocates numbers as sets appear, so compare sets by content and
+/// then use the verified dictionary to count the two rosters.
+fn check_wing_kinds(captured: oracle.Captured, table: record.tables.Table, mut report: oracle.Report) fails { record.Invalid } {
+    let signatures: Vec<record.tables.derived.AirForceWingSignatureRow> = captured.frame.complete()?
+    let numbers: Map<Vec<u8>, u32> = Map.new()
+    for row in signatures {
+        if numbers.contains(row.variants) { report.miscounted("AirForceWingSignatures ${row.number}", "repeated designs", "one row") }
+        let _ = numbers.put(row.variants.clone(), row.number)
+    }
+    let designs = captured.frame.column(.WingEquipment, "variant")?
+    let amounts = captured.frame.column(.WingEquipment, "amount_raw")?
+    let held: Map<u64, Vec<u64>> = Map.new()
+    for at in 0..designs.len() {
+        if amounts.number(at) <= 0 { continue }
+        let key = designs.keys()[at]
+        held.push_entry(key.high << 32 | key.low >> 32, designs.number(at).to_u64())
+    }
+    let slots = wing_slots(captured)?
+    let wings = captured.frame.column(.AirWings, "owner")?
+    let used: Set<u32> = Set.new()
+    let book = Book.new(1)
+    for at in 0..wings.len() {
+        let id = wings.keys()[at].low
+        let own = held.take_or(id, [])
+        own.sort_unstable()
+        own.dedup()
+        let signature = record.tables.derived.AirForceWingSignatureRow.encode(own)
+        let .Some(number) = numbers.lookup(signature) else {
+            report.miscounted("AirForceWingSignatures wing $id", "no row", "its designs")
+            continue
+        }
+        let _ = used.insert(number)
+        if table == .AirForceWingKinds {
+            for side in 0u64..2 {
+                let .Some(slot) = slots[at][side] else { fail oracle.invalid("a wing belongs to a country that nobody knows") }
+                book.add(side_key(slot, side, number), 0, .Some(1))
+            }
+        }
+    }
+    if table == .AirForceWingKinds {
+        check(captured, table, ["wings"], book, mut report)?
+    } else {
+        for row in signatures { if !used.contains(row.number) { report.miscounted("AirForceWingSignatures ${row.number}", "a row", "no wing") } }
+        report.recounted(table, used.len())
+    }
+}

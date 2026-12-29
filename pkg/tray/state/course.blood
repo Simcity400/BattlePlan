@@ -302,6 +302,7 @@ priv fn Course.follow(mut course: Course, now: recorder.session.Progress, file: 
     } else if course.shown.phase is .Connecting { course.shown.phase = .WaitingForCampaign }
     if live.build_warning.is_some() { course.shown.build_warning = live.build_warning.clone() }
     course.shown.begun_by = now.begun_by.clone()
+    course.shown.content_incomplete = if now.content is .Some(.Incomplete(why)) { .Some(why.clone()) } else { .None }
     course.shown.settings_differ = if now.content is .Some(.Differs(why)) { .Some(why.clone()) } else { .None }
     course.shown.content_unknown = if now.content is .Some(.Unknown(why)) { .Some(why.clone()) } else { .None }
     course.shown.behind = live.behind

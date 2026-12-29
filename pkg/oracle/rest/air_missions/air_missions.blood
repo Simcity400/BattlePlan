@@ -10,16 +10,19 @@ fn Kept.bases(kept: Kept) -> [record.tables.domains.air.AirBaseRow] from { kept 
 fn wing_at(wings: [record.tables.domains.air.AirWingRow], id: u64) -> Option<u64> { oracle.found(wings.len(), { at => wings[at].id }, id) }
 fn base_at(bases: [record.tables.domains.air.AirBaseRow], id: u64) -> Option<u64> { oracle.found(bases.len(), { at => bases[at].id }, id) }
 
-/// The group "air missions" with twelve inside.
-pub fn compare(captured: oracle.Captured, save: content.save.Save, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) { let _ = report.attempt("air missions") { mut report => try compare_tables(captured, save, defines, mut report) } }
-priv fn compare_tables(captured: oracle.Captured, save: content.save.Save, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) fails { record.Invalid } {
+/// The groups for air missions.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, defines: Result<content.defines_values.Defines, str>, recorded: Result<content.script.Vocabulary, str>, mut report: oracle.Report) {
+    let _ = report.attempt("air missions") { mut report => try compare_tables(captured, save, defines, recorded, mut report) }
+}
+priv fn compare_tables(captured: oracle.Captured, save: content.save.Save, defines: Result<content.defines_values.Defines, str>, recorded: Result<content.script.Vocabulary, str>, mut report: oracle.Report) fails { record.Invalid } {
     let countries = captured.required_countries()?
     let kept = Kept { wings: try captured.frame.complete(), missions: try captured.frame.complete(), bases: try captured.frame.complete() }
-    let _ = report.attempt("Air wing fuel operands") { mut report => try check_fuel(captured, kept, mut report) }
+    let _ = report.attempt("Air wing fuel operands") { mut report => try check_fuel(captured, save, recorded, kept, mut report) }
     let _ = report.attempt("country Air modifier operands") { mut report => try check_modifiers(captured, mut report) }
     let _ = report.attempt_table(.AirTransferInputs) { mut report => try compare_transfers(captured, save, kept, mut report) }
     let _ = report.attempt_table(.AirGroundCrews) { mut report => try compare_crews(captured, save, kept, countries, mut report) }
     let _ = report.attempt_table(.AirRegionalMissions) { mut report => try check_registrations(kept, countries, mut report) }
+    let _ = report.attempt_table(.AirMissionCounts) { mut report => try check_counts(captured.frame, kept, mut report) }
     let _ = report.attempt_table(.AirCountryRelations) { mut report => try compare_relations(captured, save, countries, mut report) }
     let _ = report.attempt_table(.AirReferenceWitnesses) { mut report => try compare_witnesses(captured, save, kept, mut report) }
     let _ = report.attempt_table(.NavalRegionalMines) { mut report => try compare_mines(captured, save, countries, mut report) }
@@ -41,13 +44,27 @@ priv fn check_contiguous(positions: std.BTreeSet<u32>, label: str) fails { recor
 }
 
 /// What a wing burns is worked out from numbers that the recorder has to have read.
-priv fn check_fuel(captured: oracle.Captured, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+priv fn check_fuel(captured: oracle.Captured, save: content.save.Save, recorded: Result<content.script.Vocabulary, str>, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
     let wings = kept.wings()?
     let missions: Vec<record.tables.domains.air.AirMissionInputRow> = captured.frame.complete()?
     for wing in wings {
         let label = "AirWings ${wing.id} fuel_inputs"
         let input = record.derive.told(try wing.fuel_inputs())?
         let current = check_fuel_of(wing, input, label)?
+        if save.air_wings.get_view(wing.id) is .Some(saved) {
+            let expected = saved_execution(saved, recorded)?
+            report.equal({ => "$label.executing_mission" }, current.to_u32(), expected)
+            if input.effective_aircraft is .Some(count) {
+                report.equal({ => "$label.effective_planes_count" }, count, saved.effective_planes_count ?? 0)
+            }
+            if input.context_mode is .Some(period) {
+                let signed: Option<i8> = .Some(period.to_i8())
+                report.equal({ => "$label.period" }, signed, saved.period)
+            }
+            if input.capacity_class is .Some(class) {
+                report.equal({ => "$label.aggressiveness" }, class, saved.aggressiveness)
+            }
+        }
         let .Some(at) = oracle.found(missions.len(), { at => missions[at].wing }, wing.id) else { continue }
         let mission_type: Option<u32> = missions[at].current_type.require("AirMissionInputs.current_type")?.to_owned()
         let aircraft: Option<i32> = missions[at].effective_aircraft.require("AirMissionInputs.effective_aircraft")?.to_owned()
@@ -57,9 +74,15 @@ priv fn check_fuel(captured: oracle.Captured, kept: Kept, mut report: oracle.Rep
     for ace in aces { check_ace(ace)? }
     report.compared("AirWings fuel columns", wings.len())
     report.limitation(
-        "Wing cached fuel statistics, execution, training capacity and registry liveness, and living ace raw fuel modifiers are unsaved. Demanded packet leaves and shared execution joins are checked; compare their signed values with an independent native read at the matched paused hour.",
+        "Wing cached fuel statistics, registry liveness and living ace raw fuel modifiers need a matched native read. Demanded execution, effective aircraft, period and aggressiveness are checked against the save.",
         "AirWings fuel columns / AceRangeInputs.fuel_modifier"
     )
+}
+/// A saved execution is a name. Resolve its bit with the game's own recorded mission dictionary.
+pub fn saved_execution(saved: content.save.units.AirWing, recorded: Result<content.script.Vocabulary, str>) -> u32 fails { record.Invalid } {
+    let .Some(name) = oracle.lent(saved.executing_mission) else { return 0 }
+    let words = oracle.required("recorded air missions", recorded)?
+    content.names.equipment.mission_mask(words, name.view_of()) catch { content.Refused { why } => fail oracle.invalid(why.clone()) }
 }
 /// Answers which mission the wing is flying, 0 for none.
 priv fn check_fuel_of(wing: record.tables.domains.air.AirWingRow, input: record.tables.domains.air.AirWingFuelInputs, label: str) -> i32 fails { record.Invalid } {
@@ -109,6 +132,7 @@ priv fn compare_transfers(captured: oracle.Captured, save: content.save.Save, ke
         if wing.transferring_to.is_some() && oracle.found(rows.len(), { at => rows[at].wing }, wing.id).is_none() { fail oracle.invalid("Air transfer $id saved destination has no incoming membership") }
     }
     let ordinals: std.BTreeMap<u64, std.BTreeSet<u32>> = std.BTreeMap.new()
+    let progress_read: u64 = 0
     for row in rows {
         let .Some(at) = wing_at(wings, row.wing) else { fail oracle.invalid("Air transfer has no current wing") }
         if row.base == 0 || row.base != wings[at].base_override { fail oracle.invalid("Air transfer destination differs from its current wing") }
@@ -124,10 +148,12 @@ priv fn compare_transfers(captured: oracle.Captured, save: content.save.Save, ke
         if wings[at].eligibility_counter > wings[at].eligibility_limit { continue }
         let .Some(progress) = row.progress_raw else { fail oracle.invalid("Air transfer ${row.wing} progress is unreadable") }
         if row.distance_raw.is_none() { fail oracle.invalid("Air transfer ${row.wing} total distance is unreadable") }
+        progress_read += 1
         if saved.transfer_progress != .Some(progress) { report.difference("Air transfer ${row.wing} progress", progress, if saved.transfer_progress is .Some(raw) { "$raw" } else { "absent" }) }
     }
     ordinals.for_each { _, own => check_contiguous(own, "Air incoming-wing")? }
     report.compared("AirTransferInputs", rows.len())
+    report.compared("AirTransferInputs.progress", progress_read)
     report.limitation(
         "The save does not serialize direct incoming-wing order or the retained total relocation distance. Current admitted progress is compared exactly; incoming order and total distance need the integration live comparison.",
         "Air transfer order and total distance"
@@ -189,9 +215,46 @@ priv fn check_registrations(kept: Kept, countries: oracle.Countries, mut report:
     ordinals.for_each { _, own => check_contiguous(own, "regional air mission")? }
     report.compared("AirRegionalMissions", rows.len())
     report.limitation(
-        "The save stores each wing's mission, not its regional or all-active registration vectors. Membership, owner, region and contiguous regional ordinals are checked against AirWings. Certified all-active labels must be nonzero and unique within a country, with country-wide availability; both native orders need a live comparison.",
+        "The save stores each wing's mission, not its regional or all-active registration vectors. AirMissionInputs checks membership against saved regions. Owner, region and contiguous regional ordinals are checked against AirWings. Certified all-active labels must be nonzero and unique within a country, with country-wide availability; both native orders need a live comparison.",
         "AirRegionalMissions order"
     )
+}
+
+/// Rebuild the regional totals from the independently checked wing roster, masks and plane counts.
+priv fn check_counts(frame: record.derive.Frame, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let wings = kept.wings()?
+    let links = record.derive.Links.read(frame)?
+    let groups = record.derive.air.owners_air(kept.missions()?, wings, links)?
+    let rows: Vec<record.tables.derived.AirMissionCountRow> = frame.complete()?
+    let expected: u64 = 0
+    for country in groups {
+        for area in country.areas {
+            expected += 1
+            let key = country.owner.to_u64() << 32 | area.area.to_u64()
+            let label = "air mission counts ${country.owner}/${area.area}"
+            let found = oracle.found(rows.len(), { at => rows[at].slot.to_u64() << 32 | rows[at].area.to_u64() }, key)
+            let .Some(at) = found else {
+                report.difference(label, "absent", "present")
+                continue
+            }
+            let row = rows[at]
+            report.equal({ => "$label.wings" }, row.wings, area.wings.len().to_i64())
+            let counts = [
+                row.mission_0, row.mission_1, row.mission_2, row.mission_3, row.mission_4, row.mission_5
+                row.mission_6, row.mission_7, row.mission_8, row.mission_9, row.mission_10, row.mission_11
+                row.mission_12, row.mission_13, row.mission_14, row.mission_15, row.mission_16, row.mission_17
+            ]
+            let selected: u32 = 0
+            for wing in area.wings { if wings[wing].mission_mask.to_i32() > 0 { selected |= wings[wing].mission_mask } }
+            for bit in 0..counts.len() {
+                let actual: Option<i32> = if counts[bit] is .Value(value) { .Some(value) } else { .None }
+                let wanted: Option<i32> = if selected >> bit.to_u32() & 1 != 0 { .Some(area.counts[bit]) } else { .None }
+                report.equal({ => "$label.mission_$bit" }, actual, wanted)
+            }
+        }
+    }
+    report.equal({ => "air mission counts groups" }, rows.len(), expected)
+    report.compared("AirMissionCounts", rows.len())
 }
 
 /// Whom the air force of a country fights, helps and is helped by.

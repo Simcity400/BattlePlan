@@ -410,6 +410,53 @@ test "a controller has one national population tree even across several state ro
     assert rows[1].population_sources is .Some(second) && second.national.is_none() && second.national_state == rows[0].state
 }
 
+/// The same world with 40 states: 0 and 2 as they were, and copies of the second behind them, which the two countries control by turns.
+priv fn many_states() -> Made {
+    let made = building_world()
+    while made.bytes.len() < 0x4_0000 { made.bytes.push(0) }
+    made.put_list(0x1000 + GameState.STATES.offset, 0xb000, 40)
+    made.put_u64(0xb000, 0x8000)
+    made.put_u64(0xb010, 0x9000)
+    for number in 3u64..40 {
+        let at = 0x1_0000 + number * 0x1000
+        made.put_u64(0xb000 + number * 8, at)
+        put_state(mut made, at, number.to_u32(), 1 + (number % 2).to_u32())
+        made.put_u32(at + State.CONTROLLER.offset, if number % 5 == 0 { 0 } else { 1 + (number % 3 / 2).to_u32() })
+        made.put_i32(at + State.EXTRA_SHARED_SLOTS.offset, number.to_i32())
+        made.put_u64(at + State.COUNTRY_MODIFIERS.offset, 0x2600)
+        made.put_u8(at + State.COUNTRY_MODIFIERS.offset + 16, 1)
+        put_modifiers(mut made, at + State.BASE_MODIFIERS.offset, 0x2200, [(0x10, 100_000)])
+        made.put_u64(at + State.CATEGORY.offset, 0x2800)
+        made.put_text(at + State.BASE_MODIFIERS.offset + 0x48, "other")
+    }
+    made
+}
+test "shares of the states read the same rows as one walk, and a controller lies in one of them" {
+    let made = many_states()
+    let whole = inputs_of(made, input_keys())
+    assert whole.why == ""
+    assert whole.rows.len() == 39
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        for (together, count) in [(1u64, 3u64), (15, 3), (20, 2), (39, 1)] {
+            let held = StateBuildingInputsKeys { keys: input_keys(), list: .Some(engine.memory.List { data: DEFINITIONS_AT, count: 24 }) }
+            let shares = StateBuildingInputs.shares(0x1000, mut held, together)?
+            assert shares.len() == count
+            let brought: Vec<Vec<StateBuildingInputsRow>> = []
+            let controllers: Map<u32, u64> = Map.new()
+            for i in 0..shares.len() {
+                let rows: Vec<StateBuildingInputsRow> = []
+                shares[i].read(mut rows)?
+                for row in rows {
+                    assert (controllers.lookup(row.controller) ?? i) == i
+                    controllers.insert(row.controller, i)
+                }
+                brought.push(move rows)
+            }
+            assert StateBuildingInputs.in_order(move brought) == whole.rows
+        }
+    }
+}
+
 test "an unknown modifier hides only the values beside it" {
     let keys = input_keys()
     keys[3] = .None
@@ -739,7 +786,7 @@ test "the controller's research limits a level that needs it" {
 priv fn panel_of(plans: StateBuildingPlans) -> StatePanel needs { engine.memory.Game } fails { engine.memory.Refused } {
     let shares = BuildingShares.new()
     for _ in 0..8 {
-        if shares.panel(plans, 0x1000, MAP_STATE) is .Some(read) { return read }
+        if shares.panel(plans, 0x1000, MAP_STATE, PanelProvinces.read(MAP_STATE)) is .Some(read) { return read }
         for share in shares.lacking() { assert shares.read(plans, 0x1000, share) }
     }
     fail engine.memory.Refused { why: "it goes on lacking something" }

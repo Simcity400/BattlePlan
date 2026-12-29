@@ -18,7 +18,7 @@ struct HeldContract {
     since: u64
     row: record.tables.domains.economy.MarketContractTermsRow
     /// Cost of the complete order, for the final reading when the contract leaves.
-    cost: i64
+    cost: Option<i64>
     /// The look at which its variables were read last.
     looked: u32
 }
@@ -239,9 +239,20 @@ priv fn Books.finish_contract(mut books: Books, event: record.tables.domains.eco
     let .Some(at) = place else { return }
     if event.occurrence < books.contracts.all[at].since { return }
     let next = record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }
-    if has_delivered { next = contract_total(books.contracts.all[at].row.equipment, progress, if has_cost { cost } else { books.contracts.all[at].cost }) }
-    increments(books.contracts.all[at].row.delivered.items, next.items, event, CONTRACT_DELIVERED, mut events)
-    books.contracts.all[at].row.delivered = next
+    if has_delivered {
+        let known_cost: Option<i64> = if has_cost { .Some(cost) } else { books.contracts.all[at].cost }
+        let .Some(price) = known_cost else {
+            books.miss(event, true, READ_PURCHASE_TOTAL, NOT_READ, mut events)
+            return
+        }
+        next = contract_total(books.contracts.all[at].row.equipment, progress, price)
+    }
+    if books.contracts.all[at].row.delivered is .Value(witness) && witness.value is .Some(before) {
+        increments(before.items, next.items, event, CONTRACT_DELIVERED, mut events)
+    } else {
+        books.miss(event, true, READ_PURCHASE_TOTAL, NO_BASELINE, mut events)
+    }
+    books.contracts.all[at].row.delivered = .Value(record.rows.Witnessed { value: .Some(move next) })
 }
 /// Everything about the country's market is read again. Its contracts and agreements stay.
 priv fn Books.reset_country(mut books: Books, country: u32) {

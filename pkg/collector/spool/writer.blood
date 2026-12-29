@@ -466,9 +466,7 @@ priv fn Writer.hold(mut writer: Writer, campaign: str, move lease: Option<std.os
 
 /// Opens the campaign's file again, wherever it is by now. None when there is none.
 priv fn held_again(folder: str, campaign: str) -> Option<std.os.Fd> needs { record.file.Reading, sys.files.Native } fails { NotHeld } {
-    let unsaved = record.settings.unsaved_recording(folder, campaign) catch { record.settings.Failed { why, .. } => fail NotHeld { why } }
-    let path = unsaved
-    if path.is_none() { path = record.settings.recording_of(folder, campaign) catch { record.settings.Failed { why, .. } => fail NotHeld { why } } }
+    let path = place_of(folder, campaign) catch { record.settings.Failed { why, .. } => fail NotHeld { why } }
     let .Some(own) = path else { return .None }
     let lease = std.sys.Fs.open(own, .Read) catch { error => fail NotHeld { why: "the history file could not be held: ${error.kind.message()}" } }
     .Some(move lease)

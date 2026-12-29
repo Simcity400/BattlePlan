@@ -39,6 +39,8 @@ struct Provinces {
     priv torn_statics: Vec<u32>
     /// What differs from what was told last, in any order and perhaps twice.
     priv changed: Vec<u32>
+    /// The sum over the temperatures in `rows`.
+    witness: u64
     /// Everything may.
     priv is_new: bool
     /// Room for the records of an hour.
@@ -48,7 +50,7 @@ fn Provinces.new() -> Provinces {
     Provinces {
         rows: [], modifiers: Spans.new(), statics: Spans.new(), snow: [], mud: [], told_snow: [], told_mud: [], is_updated: false
         daylight: record.tables.domains.weather.WeatherDaylight { updated: false, held: .None, held_feather: .None }, display: .None, display_failure: .None
-        torn: [], torn_statics: [], changed: [], is_new: true, fresh: []
+        torn: [], torn_statics: [], changed: [], witness: 0, is_new: true, fresh: []
     }
 }
 
@@ -101,6 +103,8 @@ fn Provinces.read_display(mut provinces: Provinces, reader: engine.world.Weather
 fn Provinces.awaits_display(provinces: Provinces) -> bool { if provinces.display_failure is .Some(why) { engine.world.WeatherManager.is_display_being_redrawn(why) } else { false } }
 priv fn Provinces.make_room(mut provinces: Provinces, fresh: [engine.world.WeatherManagerProvinceWeatherRow]) {
     provinces.rows = fresh.to_vec()
+    let temperatures: Vec<i64> = [row.temperature for row in fresh]
+    provinces.witness = record.tables.domains.weather.temperature.witness(temperatures)
     provinces.modifiers = Spans.of(fresh.len())
     provinces.statics = Spans.of(fresh.len())
     provinces.is_new = true
@@ -114,6 +118,7 @@ priv fn Provinces.take_over(mut provinces: Provinces, fresh: [engine.world.Weath
         let old = provinces.rows[place]
         if now.snow != old.snow || now.permanent_snow != old.permanent_snow || now.raw_mud != old.raw_mud { provinces.changed.push(now.id) }
         if is_proved && state_of(now) != state_of(old) && !may_move.holds(now.id) { is_proved = false }
+        if now.temperature != old.temperature { provinces.witness = provinces.witness.wrapping_sub(record.tables.domains.weather.temperature.province_witness(now.id, old.temperature)).wrapping_add(record.tables.domains.weather.temperature.province_witness(now.id, now.temperature)) }
         provinces.rows[place] = engine.world.WeatherManagerProvinceWeatherRow { local_hour: old.local_hour, night_factor: old.night_factor, ..now }
     }
     is_proved

@@ -106,6 +106,8 @@ test "a mod that lost an idea after launch cannot expose the idea below it" {
     }
 }
 
+fn just_before_change(path: str) -> u64 needs { std.sys.Fs } fails { content.Failure } { stamp_of(path)?.modified - 1 }
+
 test "a workshop replacement cannot supply the game facts of a mod already in memory" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-replaced")?
@@ -116,7 +118,7 @@ test "a workshop replacement cannot supply the game facts of a mod already in me
         let (running, before) = started(root)?
         let path = "$root/player/mod/alpha/common/ideas/own.txt"
         put(path, "new version")?
-        let began = stamp_of(path)?.modified - 1
+        let began = just_before_change(path)?
         let (mount, found) = gather(GatherOptions { running: .Some(running), started: .Some(began), ..options_of(root) })?
         let _ = mount.close()
         assert found.mods.any({ one => one.id == "alpha.mod" && one.hash == WITHHELD_HASH })

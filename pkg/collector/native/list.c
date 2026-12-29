@@ -22,7 +22,11 @@ enum { ROOMS = 19, KB = 1024, KINDS = 96, SLAB = 1 << 20 };
 #define USER_END (1ull << 47)
 #define EACH_BYTE 0x0101010101010101ull
 #ifdef _WIN32
+#if defined(__GNUC__)
+#define ALONE static __attribute__((noinline))
+#else
 #define ALONE static __declspec(noinline)
+#endif
 #else
 #define ALONE static __attribute__((noinline))
 #endif

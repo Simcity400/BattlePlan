@@ -38,6 +38,7 @@ test "a recording is shown only when the game ended and nothing is to be told of
     assert !shows_saved(recorder.session.Captured { process_exited: false, ..an_end() }, false)
     assert !shows_saved(recorder.session.Captured { recordings: [], ..an_end() }, false)
     assert !shows_saved(recorder.session.Captured { unrenamed: ["x"], ..an_end() }, false)
+    assert !shows_saved(recorder.session.Captured { kept: ["x"], ..an_end() }, false)
 }
 
 test "only confirmed battery power suspends the work after play" {

@@ -112,6 +112,15 @@ impl<T: Value> Value for Unwritten<T> {
 @derive(Eq, Copy)
 pub struct Witnessed<T> { pub value: Option<T> }
 
+/// A missing numeric witness occupies no value in the number column.
+impl Cell for Witnessed<i64> {
+    fn kind() -> Kind { .OptionalI64 }
+    fn blank() -> Witnessed<i64> { Witnessed { value: .None } }
+    fn put(x: Witnessed<i64>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(x.value) }
+    fn take(cells: Cells, column: u64) -> Witnessed<i64> fails { record.Invalid } { Witnessed { value: cells.optional(column)? } }
+    fn is_held(x: Witnessed<i64>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_optional(slot, x.value) }
+}
+
 impl<T: Value> Value for Witnessed<T> {
     fn zero() -> Witnessed<T> { Witnessed { value: .None } }
     fn put(x: Witnessed<T>, mut out: std.bytes.Bytes) fails { record.Invalid } { if x.value is .Some(value) { Value.put(value, mut out)? } }

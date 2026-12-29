@@ -9,7 +9,7 @@
 namespace parity_z4
 
 /// Print `span PROCESS_START FIRST THROUGH` for each run in a recording (used by whole_game.py shared).
-priv fn recording_span(path: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn recording_span(path: str, with_witnesses: bool = false) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Problem { why: refused.text() } }
@@ -18,7 +18,31 @@ priv fn recording_span(path: str) needs { record.file.Reading, std.tasks.Tasks, 
         let .Some(branch) = recording.records.branch_of(run.directory.run) else { fail Problem { why: "no branch holds run ${run.directory.run}" } }
         let session = game_session(recording.records, branch)?
         std.sys.Stdio.write_out("span $session ${run.directory.first} ${run.directory.through}\n")?
+        if with_witnesses {
+            witnesses(recording, run, run.directory.first)?
+            if run.directory.through != run.directory.first { witnesses(recording, run, run.directory.through)? }
+        }
     }
+}
+
+/// Read both ends of each published run, including the values behind the three raid choices.
+priv fn witnesses(recording: record.file.Recording, run: record.file.Run, hour: i32) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let read = record.hour.rows(recording, record.hour.Kept.nothing(), run, [.Clock, .WarLendLeaseHistories, .Raids], hour)
+    let clocks = typed<record.tables.domains.world.ClockRow>(read[0], hour)?
+    if clocks.len() != 1 || clocks[0].hour != hour { fail Problem { why: "the recording has another clock at hour $hour" } }
+    let histories = typed<record.tables.domains.wars.WarLendLeaseHistoryRow>(read[1], hour)?
+    let raids = typed<record.tables.domains.projects.RaidRow>(read[2], hour)?
+    let (risk, automatic, threshold) = (0u64, 0u64, 0u64)
+    for row in raids {
+        if row.risk is .Value(.Some(_)) { risk += 1 }
+        if row.auto_launch is .Value(.Some(_)) { automatic += 1 }
+        if row.launch_threshold is .Value(.Some(_)) { threshold += 1 }
+    }
+    let known: u64 = 0
+    for row in histories {
+        if row.industry_sent.value.is_some() && row.fuel_sent.value.is_some() && row.industry_received.value.is_some() && row.fuel_received.value.is_some() { known += 1 }
+    }
+    std.sys.Stdio.write_out("witnesses $hour ${histories.len()} $known ${raids.len()} $risk $automatic $threshold\n")?
 }
 
 /// The hours that a recording says it lacks, by the game and the branch that they belong to, and why. One that knows nothing else has no run.

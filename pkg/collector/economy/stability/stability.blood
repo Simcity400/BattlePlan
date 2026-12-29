@@ -216,8 +216,7 @@ pub fn Stability.tell(mut stability: Stability, at: collector.projection.At, str
         let count = lines.len()
         StabilityTables { inputs: stability.held_inputs.tell_whole(inputs_at, .Rows(inputs.len()), move inputs), lines: stability.held_lines.tell_whole(lines_at, .Rows(count), move lines) }
     } else {
-        for owner in stability.owners {
-            if stability.chosen.is_there(owner) { continue }
+        for owner in stability.chosen.gone(stability.owners) {
             covers.push(collector.projection.Range.from_owner<record.tables.domains.politics.CountryStabilityInputRow>(owner))
             covers_lines.push(collector.projection.Range.from_owner<record.tables.domains.politics.CountryStabilityLineRow>(owner))
         }

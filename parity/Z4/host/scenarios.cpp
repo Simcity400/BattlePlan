@@ -1163,30 +1163,26 @@ static void refuse_memory(HMODULE module, int64_t from, int64_t count) {
     replace_import(module, "VirtualAllocEx", poor_reserve, real_reserve);
 }
 void refuse_all(HMODULE module, int64_t from) { refuse_memory(module, from, INT64_MAX / 2); }
-struct HeapRequest {
-    HANDLE heap;
-    DWORD flags;
-    SIZE_T bytes;
-    bool operator==(const HeapRequest &) const = default;
-};
+static std::atomic<SIZE_T> refused_size;
+static std::atomic<int64_t> refuses_after, refuses_at_most;
 static LPVOID WINAPI refuse_read(HANDLE heap, DWORD flags, SIZE_T bytes) {
-    if (GetCurrentThreadId() != refuse_thread || refused >= 2) return real_alloc(heap, flags, bytes);
-    static thread_local HeapRequest first;
-    HeapRequest request{heap, flags, bytes};
-    if (!refused) first = request;
-    if (request != first) {
-        refuse_thread = NOBODY;
-        return real_alloc(heap, flags, bytes);
-    }
+    if (GetCurrentThreadId() != refuse_thread || refuses_after-- > 0 || refused >= refuses_at_most) return real_alloc(heap, flags, bytes);
+    refused_size = bytes;
     ++refused;
     return nullptr;
 }
-void refuse_one_allocation(HMODULE module, DWORD reader) {
-    if (!real_alloc) replace_import(module, "HeapAlloc", refuse_read, real_alloc);
+void refuse_reader(HMODULE module, DWORD reader, int64_t after, int64_t at_most) {
+    decltype(&HeapAlloc) before;
+    real_alloc = HeapAlloc;
+    replace_import(module, "HeapAlloc", refuse_read, before);
     refused = 0;
+    refuses_after = after;
+    refuses_at_most = at_most;
     refuse_thread = reader;
 }
+void memory_is_back() { refuse_thread = NOBODY; }
 int64_t refused_requests() { return refused.load(); }
+size_t refused_bytes() { return refused_size.load(); }
 static size_t count_wrong(const Session &s, const Verdict &v) {
     bool says_so = s.lost || s.stopped || !s.ended;
     return v.torn + v.stale + v.broken_hours + (s.ended && s.hours != v.frames + s.lost) + (says_so ? 0 : v.holes + v.numbers);

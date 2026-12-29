@@ -328,7 +328,7 @@ fn standing_at(on: record.file.Recording, table: record.file.TableId, at: record
     standing
 }
 /// How a table stands at an hour, and the hours in which it stands so.
-fn standing_of(run: record.file.Run, table: record.file.TableDirectory, hour: i32) -> (Standing, Held) {
+pub fn standing_of(run: record.file.Run, table: record.file.TableDirectory, hour: i32) -> (Standing, Held) {
     let (low, high) = (0u64, table.standings.len())
     while low < high {
         let middle = (low + high) / 2

@@ -9,6 +9,7 @@
 extern void *_aligned_malloc(size_t, size_t);
 extern void _aligned_free(void *);
 extern void core_heap_hour(void);
+extern void core_heap_pressure(HANDLE low_memory);
 extern void core_heap_report(uint64_t *out);
 extern void refuses_beyond(uint64_t room, uint32_t ms_for_a_free);
 extern int counts_at_release(void);
@@ -75,6 +76,24 @@ int main(int count, char **words) {
     for (uint32_t h = 0; h < 60; h++) core_heap_hour();
     core_heap_report(report);
     SAYS(full && !report[1], "what no hour wants for more than a day goes back to Windows: %.1f MB, then %.1f", full / 1e6, report[1] / 1e6);
+    HANDLE low = CreateEventW(NULL, TRUE, FALSE, NULL);
+    hour(3);
+    uint64_t paused = kept();
+    core_heap_pressure(low);
+    SAYS(low && paused && paused == kept(), "a quiet pause retains %llu spare bytes", (unsigned long long)paused);
+    SetEvent(low);
+    core_heap_pressure(low);
+    uint64_t returned = kept();
+    _aligned_free(_aligned_malloc(LARGE, 16));
+    SAYS(!returned && !kept() && !atomic_load(&core_was_refused), "low memory while paused returns %llu spare bytes, %llu left, %llu cached again",
+        (unsigned long long)paused, (unsigned long long)returned, (unsigned long long)kept());
+    ResetEvent(low);
+    core_heap_pressure(low);
+    CloseHandle(low);
+    hour(3);
+    core_heap_hour();
+    SAYS(!atomic_load(&wrong) && kept(), "after recovery the next hour is intact and the collector caches again%s", "");
+    for (uint32_t h = 0; h < 60; h++) core_heap_hour();
     uint64_t full_now = fill_then_refuse();
     void *block = malloc(full_now / 2);
     SAYS(full_now && block && !kept(), "Windows has no memory left: what lies on the shelves (%.1f MB) is given back, and who asked gets his block", full_now / 1e6);

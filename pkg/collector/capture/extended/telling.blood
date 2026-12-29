@@ -87,19 +87,19 @@ priv fn Telling.tell_with(
 
     // Each part leaves its place here and is back in it below. The longest job first, as far as the design's budgets tell: that is the best order once several threads take them.
     let errands: Vec<Errand> = Vec.with_capacity(10)
-    errands.push(.World(Box.new(WorldWork { world: move parts.world, orders: move parts.production.orders })))
-    errands.push(.Army(Box.new(ArmyWork { army: move parts.army, transports: move transports })))
-    errands.push(.Works(Box.new(WorksWork {
+    errands.push(.World([WorldWork { world: move parts.world, orders: move parts.production.orders }]))
+    errands.push(.Army([ArmyWork { army: move parts.army, transports: move transports }]))
+    errands.push(.Works([WorksWork {
         designs: move parts.production.designs, equipment: move parts.production.equipment, industry: move parts.production.industry, modifiers: move parts.production.modifiers
         organisations: move parts.production.organisations, economy: move parts.economy, lines: move parts.combat.lines, output: move parts.combat.construction
-    })))
-    errands.push(.Air(Box.new(AirWork { air: move parts.air, naval: move parts.naval, roots: move roots, has_reserved_prefix })))
-    errands.push(.Government(Box.new(GovernmentWork { government: move parts.government, countries: move parts.countries, provinces: move parts.provinces, factions: move parts.factions, words: move parts.words })))
-    errands.push(.Projects(Box.new(ProjectsWork { projects: move parts.projects, sorties: move parts.sorties })))
-    errands.push(.Intel(Box.new(move parts.intel)))
-    errands.push(.Designs(Box.new(move parts.designs)))
-    errands.push(.Fights(Box.new(FightsWork { progress: move parts.combat.progress, land: move parts.combat.land, log: move parts.combat.log })))
-    errands.push(.People(Box.new(move parts.people)))
+    }]))
+    errands.push(.Air([AirWork { air: move parts.air, naval: move parts.naval, roots: move roots, has_reserved_prefix }]))
+    errands.push(.Government([GovernmentWork { government: move parts.government, countries: move parts.countries, provinces: move parts.provinces, factions: move parts.factions, words: move parts.words }]))
+    errands.push(.Projects([ProjectsWork { projects: move parts.projects, sorties: move parts.sorties }]))
+    errands.push(.Intel([move parts.intel]))
+    errands.push(.Designs([move parts.designs]))
+    errands.push(.Fights([FightsWork { progress: move parts.combat.progress, land: move parts.combat.land, log: move parts.combat.log }]))
+    errands.push(.People([move parts.people]))
 
     let neighbours = collector.combat.countries.Neighbours { launch_bases: .Some(launch), land_theatres: .None, country_intel: .None }
     let back = Back {}
@@ -147,15 +147,13 @@ priv fn Telling.tell_with(
     parts.people = given_back(move back.people)
 
     // What asks several jobs: the looks of the countries, and the clock.
-    hand_looks(costs.telling(.Combat) { mut _times => parts.combat.countries.tell(at, stretch, neighbours) }, mut hour)
+    hand_looks(costs.telling(.Combat) { mut times => times.timed(.CountryAppearance, { mut _t => parts.combat.countries.tell(at, stretch, neighbours) }) }, mut hour)
     hour.tell(.Clock, collector.capture.sampling.tell_clock(clock, counters, parts.combat.lines.sample(), parts.combat.construction.sample()), { move rows => .Clock(rows) })
     hour.tell(.Campaign, collector.capture.sampling.tell_campaign(clock), { move rows => .Campaign(rows) })
     hand_read(move new_divisions, move market, move feed, mut hour)
     parts.resting.told(rests, hour)
     // By what the units have told, and not by what is withheld from it below: in Rust an owner counts as read in such a table too.
-    let mode = telling.mode
-    each_selection(parts, { table, selection => if table.is_recorded_in(mode) { telling.reads.note(hour, table, selection) } })
-    let slices = telling.reads.tell(stretch.at(.SliceReads, at.hour))
+    let slices = costs.telling(.Core) { mut times => times.timed(.SliceReads, { mut _t => telling.tell_reads(parts, hour, stretch.at(.SliceReads, at.hour)) }) }
     hour.tell(.SliceReads, move slices, { move rows => .SliceReads(rows) })
     // The first reason for a table stays. In Rust a site that is withheld is noted last and writes over a hook that is missing.
     hour.withhold(withheld_of(parts).told())
@@ -164,6 +162,11 @@ priv fn Telling.tell_with(
     hour.took(reading_ns, table_ns)
 }
 
+priv fn Telling.tell_reads(mut telling: Telling, parts: collector.capture.sampling.Parts, hour: collector.spool.Hour, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.politics.SliceReadRow> {
+    let mode = telling.mode
+    each_selection(parts, { table, selection => if table.is_recorded_in(mode) { telling.reads.note(hour, table, selection) } })
+    telling.reads.tell(at)
+}
 /// What reads and tells in one, behind the gate, and lies there told. `market` and `feed` are empty in a map recording.
 priv fn hand_read(
     move new_divisions: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>, move market: Vec<collector.observe.events.market.Tables>, move feed: Vec<record.tables.domains.events.EventFeedHistoryRow>

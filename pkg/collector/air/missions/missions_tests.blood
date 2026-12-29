@@ -286,13 +286,13 @@ test "without missions every table says what it lacks" {
         missions.each_picture({ mut picture => picture.begins_alone() })
         missions.read(collector.sorties.hour_of(5), .Nobody, false, mut withheld, mut times)
         missions.ask_crews([], mut withheld, mut times)
-        let told = missions.tell(collector.sorties.hour_of(5), collector.sorties.since(5), .None, .None, .None)
+        let told = missions.tell(collector.sorties.hour_of(5), collector.sorties.since(5), .None, .None, .None, mut times)
         assert collector.sorties.why_of(told.missions) == NO_WINGS && collector.sorties.why_of(told.witnesses) == NO_CENSUS && collector.sorties.why_of(told.crews) == NO_CENSUS
         assert collector.sorties.why_of(told.patrols) == "country array unreadable or invalid" && collector.sorties.why_of(told.transfers) == "Air transfers lack the complete wing census"
         assert collector.sorties.why_of(told.sorties.missions) == NO_WITNESSES
         missions.each_picture({ mut picture => picture.begins_alone() })
         missions.read(collector.sorties.hour_of(6), .Wings([]), false, mut withheld, mut times)
-        let told = missions.tell(collector.sorties.hour_of(6), collector.sorties.since(5), .None, .None, .None)
+        let told = missions.tell(collector.sorties.hour_of(6), collector.sorties.since(5), .None, .None, .None, mut times)
         assert collector.sorties.why_of(told.missions) == "country array unreadable or invalid" && collector.sorties.why_of(told.transfers) == NO_TRANSFER_BASES
     }
 }
@@ -340,7 +340,7 @@ test "look: the crews that are told by part are those that are put together whol
         let read: Result<Vec<record.tables.domains.air.AirGroundCrewRow>, engine.memory.Refused> = if is_read { .Ok(alone.clone()) } else { refusal("torn") }
         let summaries: Option<[engine.raids.MapAirSupplySummary]> = if has_supply { .Some(supply.view_of()) } else { .None }
         let slots: Option<[u32]> = if has_supply && knows { .Some(moved.view_of()) } else { .None }
-        let told = missions.tell_crews(collector.sorties.hour_of(hour), stretch, move read, summaries, slots)
+        let told = missions.tell_crews(collector.sorties.hour_of(hour), stretch, mut read, summaries, slots)
         knows = has_supply
         if told is .Changed { gone: keys, .. } {
             parts += 1

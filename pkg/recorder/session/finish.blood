@@ -237,7 +237,13 @@ priv fn settle_decision(root: str, places: publish.session.Places, choice: Choic
 fn finish_session(order: FinishOrder, root: str, places: publish.session.Places, mut live: publish.session.Live, facts: Result<str, str>, naming: publish.session.Naming, lent: publish.live.Lent, inbox: Inbox) -> FinishedNews needs { Helping } fails { publish.Failed } {
     let terminal = order.terminal.clone()
     let asks = order.saves_by_itself.is_some()
-    let recorded_here = campaigns_at_end(places.session)?
+    // From here on what only the spool has stands in a journal, and whatever is decided about its campaign holds for it.
+    let brought = publish.session.Brought { told: [], owed: [] }
+    if terminal.recovery_allowed { match move (try live.bring_spools(places)) {
+        .Ok(own) => brought = move own
+        .Err(refused) => terminal.issues.push("hours that only the spool has were not looked for: ${refused.why}")
+    } }
+    let recorded_here = publish.session.written_campaigns(places.session)?
     let choices: Vec<Choice> = []
     for choice in latest_choices(order.decisions) {
         if !recorded_here.contains(choice.campaign) {
@@ -326,7 +332,8 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
             }
         }
     }
-    if (order.nothing_recorded_is_ok || order.is_refusal_read) && terminal.recovery_allowed && terminal.issues.is_empty() && terminal.witness.is_none() && spooled.is_empty() {
+    let has_only_spools = spooled.is_empty() && !publish.session.spools_apart(places.session)?.is_empty()
+    if (order.nothing_recorded_is_ok || order.is_refusal_read) && terminal.recovery_allowed && terminal.issues.is_empty() && terminal.witness.is_none() && spooled.is_empty() && !has_only_spools {
         if recordings.is_empty() { say("Nothing was recorded in this session.") }
         let completed = game.json.object([
             ("replays", game.json.of_texts(recordings)), ("nothing_recorded", game.json.of_bool(recordings.is_empty())), (CLEANUP_IF_EMPTY, game.json.of_bool(order.is_refusal_read))
@@ -339,7 +346,7 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     let progress = FinishProgress.begin(places.session, if dropped.is_empty() && decisions.blocked.is_empty() && !latest_choices(order.decisions).any({ choice => choice.discard }) { journal_hours(places.session) } else { 0u64 })
     if spooled.any({ campaign => decisions.destination(campaign) == .Recording }) { tell(.Saving) }
     let finalized = publish.session.Finalized.nothing()
-    if terminal.recovery_allowed {
+    if terminal.recovery_allowed && !has_only_spools {
         live.rhythm = publish.live.AT_THE_END
         let began = std.sys.Clock.now()
         // Without its recorder nobody would write the session's record, so it is left for the next one to end.
@@ -355,6 +362,13 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
         live.keep(finalized.later)
     }
     if inbox.is_over() { fail failed("the recorder ended before its session was finished") }
+    for words in brought.told { finalized.concerns.push(words.clone()) }
+    let owed: Vec<str> = []
+    for (campaign, why) in brought.owed {
+        if decisions.destination(campaign) == .Neither { continue }
+        owed.push(campaign.clone())
+        finalized.errors.push("campaign $campaign: $why; spool retained")
+    }
     for error in finalized.errors { terminal.issues.push("replay finalization failed: $error") }
     for words in finalized.concerns { terminal.warnings.push(words.clone()) }
     let saved: Vec<str> = finalized.recordings.clone()
@@ -386,7 +400,12 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     let left = publish.session.written_campaigns(places.session) ?? []
     // One whose load could not be decided is owed as well: the next start decides about it.
     let unfinished = [campaign.clone() for campaign in spooled if terminal.recovery_allowed && left.contains(campaign) && (decisions.publishes(campaign) || finalized.failed_campaigns.contains(campaign) || finalized.later.contains(campaign)) && decisions.destination(campaign) != .Neither]
+    for campaign in owed { if !unfinished.contains(campaign) { unfinished.push(campaign.clone()) } }
     let saves: Vec<str> = [campaign.clone() for campaign in unfinished if decisions.destination(campaign) == .Recording]
+    // What came of the end by itself. Hours that were set apart are no failed end, and still not everything is saved.
+    let failed = partial_failure(terminal, places.session)
+    let kept = [publish.session.apart_words(places, campaign) for campaign in publish.session.campaigns_apart(places)? if decisions.destination(campaign) != .Neither]
+    for words in kept { terminal.issues.push(words.clone()) }
     let members = terminal_members(terminal)
     for member in [
         ("replays", game.json.of_texts(saved)), ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(move entries))
@@ -394,8 +413,8 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
         (UNFINISHED, game.json.of_texts(unfinished)), (SAVES, game.json.of_texts(saves))
     ] { members.push((member.0.clone(), member.1.clone())) }
     FinishedNews {
-        completed: game.json.object(move members), failed: partial_failure(terminal, places.session), recordings: saved, omitted: omission_news(finalized.omitted), waiting
-        unrenamed: finalized.unrenamed.clone(), discarded: discarded.is_some(), is_plain: false, failure_report: .None, concerns: finalized.concerns.clone(), phases: phases_json(lent.pace)
+        completed: game.json.object(move members), failed, recordings: saved, omitted: omission_news(finalized.omitted), waiting
+        unrenamed: finalized.unrenamed.clone(), discarded: discarded.is_some(), is_plain: false, failure_report: .None, concerns: finalized.concerns.clone(), kept, phases: phases_json(lent.pace)
         later: finalized.later.to_vec_cloned(), hours_later: progress.hours_left(lent.pace, finalized.later.to_vec_cloned().any({ campaign => live.awaits(campaign) }))
     }
 }
@@ -459,10 +478,13 @@ fn add_later(first: FinishedNews, root: str, places: publish.session.Places, ins
     }
     for words in told { finalized.concerns.push(words.clone()) }
     let issues = ["replay finalization failed: $error" for error in finalized.errors]
-    let waiting = settle_later(places, first.later, finalized, issues)?
+    let kept = [publish.session.apart_words(places, campaign) for campaign in publish.session.campaigns_apart(places)? if first.later.contains(campaign)]
+    let noted = issues.clone()
+    for words in kept { noted.push(words.clone()) }
+    let waiting = settle_later(places, first.later, finalized, noted)?
     FinishedNews {
         completed: .Null, failed: if issues.is_empty() { .None } else { .Some("recording completion is partial: ${std.text.join(issues, "; ")}; session evidence retained at ${places.session}") }, recordings: finalized.recordings.clone(), omitted: omission_news(finalized.omitted), waiting
-        unrenamed: finalized.unrenamed.clone(), discarded: false, is_plain: false, failure_report: .None, concerns: finalized.concerns.clone(), phases: .Null
+        unrenamed: finalized.unrenamed.clone(), discarded: false, is_plain: false, failure_report: .None, concerns: finalized.concerns.clone(), kept, phases: .Null
     }
 }
 /// Writes into the session's record what became of the campaigns that were `later`. Answers those whose hours wait to be saved.

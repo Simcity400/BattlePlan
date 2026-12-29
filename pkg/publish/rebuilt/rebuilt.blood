@@ -1,0 +1,120 @@
+/// Writes a journal out of what a spool holds, as the collector writes its own beside it.
+namespace publish.rebuilt
+
+priv fn failed(why: str) -> publish.Failed { publish.Failed { why: why.clone() } }
+
+/// A run of the journal, and the hour that comes next.
+priv struct Making { run: record.journal.RunWriter, frames: record.frame.FrameWriter, branch: u64, next: i32, hours: u32 }
+
+/// A capture that is being written.
+pub linear struct Rebuilding {
+    journal: record.journal.JournalWriter
+    making: Option<Making>
+    /// What belongs to no hour: it is written before the next one, or by `tell`.
+    pub waiting: Vec<record.spool.SpoolRecord>
+}
+
+pub fn Rebuilding.begin(folder: str, capture: u32, campaign: [u8], session: record.records.Session) -> Rebuilding needs { publish.Outside } fails { publish.Failed } {
+    if session.capture_mode != .Full { fail failed("map-only capture is read-only") }
+    std.sys.Fs.make_dir_all(folder) catch { error => fail failed(std.text.show(error)) }
+    let (content, own) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    record.records.put_identity(mut content, session.identity) catch { record.Invalid { why } => fail failed(why) }
+    session.put(mut own) catch { record.Invalid { why } => fail failed(why) }
+    let kinds: Vec<Vec<record.rows.Kind>> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        kinds.push([column.kind for column in table.columns()])
+    }
+    let identity = record.columnar.section.CaptureIdentity { schema: record.columnar.section.schema_digest(kinds), campaign: campaign.to_vec(), content: content.view_of().to_vec(), capture_mode: 0 }
+    let raw = std.bytes.Bytes.new()
+    identity.put(mut raw)
+    let told = record.journal.Capture {
+        campaign: campaign.to_vec(), content: content.view_of().to_vec(), capture_mode: 0, sessions: [own.into_vec()], run_sessions: [], stop: .None
+        format: record.spool.ROW_FORMAT, journaled: 0, controls: []
+    }
+    let journal = record.journal.JournalWriter.create(folder, capture, raw.view_of(), told) catch { why => fail failed(why.text()) }
+    Rebuilding { journal: move journal, making: .None, waiting: [] }
+}
+
+/// Lets go of the capture where it is, as a crash would.
+pub fn Rebuilding.close(move own: Rebuilding) needs { publish.Outside } {
+    let Rebuilding { journal, .. } = move own
+    journal.close()
+}
+
+/// Ends the capture. What still waits has to be told before.
+pub fn Rebuilding.finish(move own: Rebuilding) needs { publish.Outside } fails { publish.Failed } {
+    let Rebuilding { journal, .. } = move own
+    journal.finish(.None) catch { why => fail failed(why.text()) }
+}
+
+/// Writes what belongs to no hour.
+pub fn Rebuilding.tell(mut own: Rebuilding) needs { publish.Outside } fails { publish.Failed } {
+    let encoded: Vec<Vec<u8>> = []
+    for told in own.waiting { encoded.push(told.encode() catch { record.Invalid { why } => fail failed(why) }) }
+    own.journal.controls(encoded) catch { why => fail failed(why.text()) }
+    own.waiting.clear()
+}
+
+/// Writes an hour that `decoder` has just read. Fails as `Invalid` when the hour is at fault, and as `Failed` when the disk is. `lacking`: why the hour lacks the tables that the frame leaves out. Without it the recording says nothing of them.
+pub fn Rebuilding.hour(mut own: Rebuilding, decoder: record.frame.FrameDecoder, head: record.frame.FrameHead, witness: Option<record.journal.Witness>, lacking: Option<str>) needs { publish.Outside } fails { publish.Failed, record.Invalid } {
+    if head.mode != .Full { fail record.Invalid { why: "map-only capture is read-only" } }
+    own.tell()?
+    own.write_hour(given_of(decoder, head, lacking), head, witness, lacking.is_some())?
+}
+
+priv fn Rebuilding.write_hour(mut own: Rebuilding, move given: record.frame.HourGiven, head: record.frame.FrameHead, witness: Option<record.journal.Witness>, may_lack: bool) needs { publish.Outside } fails { publish.Failed, record.Invalid } {
+    let held = std.mem.replace(mut own.making, .None)
+    let why = record.columnar.section.RUN_START
+    let goes_on = false
+    if held is .Some(before) {
+        goes_on = before.branch == head.branch && before.next == head.hour
+        why = if before.branch != head.branch { record.columnar.section.RUN_BRANCH } else { record.columnar.section.RUN_GAP }
+    }
+    let making: Making = match move held {
+        .Some(before) => if goes_on { before } else { own.begin_run(head, why)? }
+        .None => own.begin_run(head, why)?
+    }
+    let not_taken = making.run.admit(mut given)?
+    if !not_taken.is_empty() && !may_lack { fail record.Invalid { why: "${not_taken[0].0.name()}: ${not_taken[0].1}" } }
+    let made = making.run.frame(mut making.frames, move given) catch { record.frame.Refused { why: refused } => fail record.Invalid { why: refused } }
+    let ready = making.run.prepare(made)?
+    making.frames.commit(made) catch { record.frame.Refused { why: refused } => fail record.Invalid { why: refused } }
+    own.journal.hour(witness, ready.manifest.view_of(), ready.sections.view_of()) catch { refused => fail failed(refused.text()) }
+    making.run.commit(ready)?
+    making.next = head.hour + 1
+    making.hours += 1
+    if making.hours % record.columnar.section.BLOCK_HOURS == 0 { own.end_segment()? }
+    own.making = .Some(making)
+}
+
+priv fn Rebuilding.begin_run(mut own: Rebuilding, head: record.frame.FrameHead, why: u8) -> Making needs { publish.Outside } fails { publish.Failed } {
+    own.end_segment()?
+    own.journal.run(head.branch, why, head.hour) catch { refused => fail failed(refused.text()) }
+    Making { run: record.journal.RunWriter.new(), frames: record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false)), branch: head.branch, next: head.hour, hours: 0 }
+}
+
+priv fn Rebuilding.end_segment(mut own: Rebuilding) needs { publish.Outside } fails { publish.Failed } {
+    let ended = own.journal.next_segment() catch { why => fail failed(why.text()) }
+    if move ended is .Some(file) { std.sys.Fs.close_quiet(move file) }
+}
+
+/// The tables of a frame that was read, as the collector would give them.
+priv fn given_of(decoder: record.frame.FrameDecoder, head: record.frame.FrameHead, lacking: Option<str>) -> record.frame.HourGiven {
+    let tables: Vec<record.frame.TableGiven> = Vec.with_capacity(decoder.tables.len())
+    let metrics = decoder.metrics.clone()
+    for id in 0..decoder.tables.len() {
+        tables.push(match decoder.tables[id] {
+            .Rows(rows) => .Whole(rows.clone())
+            .Truncated { rows, missing } => .Truncated { rows: rows.clone(), missing }
+            .Unavailable { reason } => .Unavailable { reason: reason.clone() }
+            .NotRecorded | .NotAsked => {
+                if lacking is .Some(why) && record.frame.is_stored(std.arena.Ordinal.of(id), head.mode) {
+                    metrics.table_ns[id] = 0
+                    record.frame.TableGiven.Unavailable { reason: why.clone() }
+                } else { .NotRecorded }
+            }
+        })
+    }
+    record.frame.HourGiven { branch: head.branch, hour: head.hour, tables, metrics }
+}

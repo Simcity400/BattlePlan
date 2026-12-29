@@ -37,6 +37,8 @@ pub struct Theatres {
     priv armies: Armies
     priv battle: Result<engine.army.OrderOfBattle, engine.memory.Refused>
     priv names: Vec<u8>
+    /// Counts the hours in which the order of battle was another one: with the same number its three tables are those that were told last.
+    priv changes: u64
     /// Which group of a theatre each army names.
     priv named: Result<Vec<engine.world.OrdersMembership>, engine.memory.Refused>
     priv reserved: Option<u32>
@@ -70,7 +72,7 @@ priv fn nothing_read() -> engine.world.TheatreWalk {
 pub fn Theatres.new(mode: record.file.CaptureMode) -> Theatres {
     Theatres {
         withheld: collector.memory.Withheld.nothing(), is_full: record.tables.Table.LandTheatres.is_recorded_in(mode), storage: engine.world.TheatreStorage.new(), walk: nothing_read(), is_detailed: false, armies: Armies.new()
-        battle: .Err(engine.memory.Refused { why: NOT_READ.clone() }), names: [], named: .Err(engine.memory.Refused { why: NOT_READ.clone() }), reserved: .None, held: TellHeld.new()
+        battle: .Err(engine.memory.Refused { why: NOT_READ.clone() }), names: [], changes: 0, named: .Err(engine.memory.Refused { why: NOT_READ.clone() }), reserved: .None, held: TellHeld.new()
     }
 }
 
@@ -84,7 +86,7 @@ pub fn Theatres.read(mut theatres: Theatres, at: collector.projection.At, roots:
     theatres.is_detailed = theatres.is_full && record.tables.Table.LandTheatreGroups.should_walk(at.hour, at.is_forced)
     if no_roots(went, roots.len()) is .Some(why) {
         theatres.named = .Err(engine.memory.Refused { why: why.clone() })
-        theatres.battle = .Err(engine.memory.Refused { why: why.clone() })
+        theatres.takes_battle(.Err(engine.memory.Refused { why: why.clone() }))
         theatres.armies.is_laid = false
     } else {
         let known: [engine.army.OrdersGroupRoot] = roots[..went.count()]
@@ -117,14 +119,20 @@ fn Theatres.look_at_battle(mut theatres: Theatres, roots: [engine.army.OrdersGro
     match move (try theatres.armies.look(roots)) {
         .Ok(found) => if move found is .Some(both) {
             let (battle, names) = move both
-            theatres.battle = .Ok(move battle)
+            theatres.takes_battle(.Ok(move battle))
             theatres.names = move names
         }
         .Err(_) => {
             theatres.armies.forget()
-            theatres.battle = try theatres.read_battle(roots)
+            let read = try theatres.read_battle(roots)
+            theatres.takes_battle(move read)
         }
     }
+}
+/// The order of battle is this one from here on, or can't be read.
+fn Theatres.takes_battle(mut theatres: Theatres, move battle: Result<engine.army.OrderOfBattle, engine.memory.Refused>) {
+    theatres.battle = move battle
+    theatres.changes += 1
 }
 fn Theatres.read_battle(mut theatres: Theatres, roots: [engine.army.OrdersGroupRoot]) -> engine.army.OrderOfBattle needs { engine.memory.Game } fails { engine.memory.Refused } {
     let battle = engine.army.OrdersGroup.walk_order_of_battle(roots)?
@@ -206,10 +214,24 @@ pub fn Theatres.tell(mut theatres: Theatres, at: collector.projection.At, stretc
             }, { one => record.tables.domains.air.AirTheatreGroupRow { id: one.id, theatre: one.theatre, ordinal: one.ordinal, name: text_of(names, one.name_start, one.name_len).to_vec() } })
         }) } else { .NotRead }
         air_members: if is_due { times.timed(.AirTheatreMembers, { mut _times => held.air_members.tell(stretch.at(.AirTheatreMembers, hour), theatres.air_members_outcome(wings), [record.tables.domains.air.AirTheatreMemberRow { group: one.group, wing: one.wing, ordinal: one.ordinal } for one in theatres.storage.air_members]) }) } else { .NotRead }
-        orders_groups: times.timed(.OrdersGroups, { mut _times => theatres.tell_groups(mut held, stretch.at(.OrdersGroups, hour)) })
-        orders_group_members: if theatres.is_full { times.timed(.OrdersGroupMembers, { mut _times => theatres.tell_members(mut held, stretch.at(.OrdersGroupMembers, hour)) }) } else { .NotRead }
-        army_group_members: if theatres.is_full { times.timed(.ArmyGroupMembers, { mut _times => theatres.tell_children(mut held, stretch.at(.ArmyGroupMembers, hour)) }) } else { .NotRead }
+        orders_groups: times.timed(.OrdersGroups, { mut _times =>
+            let on = held.orders_groups.carried(stretch.at(.OrdersGroups, hour), [theatres.changes])
+            if on is .Some(last) { .Same { on: last } } else { theatres.tell_groups(mut held, stretch.at(.OrdersGroups, hour)) }
+        })
+        orders_group_members: if theatres.is_full { times.timed(.OrdersGroupMembers, { mut _times =>
+            let on = held.orders_group_members.carried(stretch.at(.OrdersGroupMembers, hour), [theatres.changes])
+            if on is .Some(last) { .Same { on: last } } else { theatres.tell_members(mut held, stretch.at(.OrdersGroupMembers, hour)) }
+        }) } else { .NotRead }
+        army_group_members: if theatres.is_full { times.timed(.ArmyGroupMembers, { mut _times =>
+            let on = held.army_group_members.carried(stretch.at(.ArmyGroupMembers, hour), [theatres.changes])
+            if on is .Some(last) { .Same { on: last } } else { theatres.tell_children(mut held, stretch.at(.ArmyGroupMembers, hour)) }
+        }) } else { .NotRead }
         reserved_count: theatres.reserved
+    }
+    if theatres.battle.is_ok() {
+        held.orders_groups.vouch([theatres.changes])
+        held.orders_group_members.vouch([theatres.changes])
+        held.army_group_members.vouch([theatres.changes])
     }
     theatres.held = move held
     tables
@@ -317,7 +339,7 @@ priv fn Theatres.clear(mut theatres: Theatres) {
     theatres.storage.clear()
     theatres.walk = nothing_read()
     theatres.is_detailed = false
-    theatres.battle = .Err(engine.memory.Refused { why: NOT_READ.clone() })
+    theatres.takes_battle(.Err(engine.memory.Refused { why: NOT_READ.clone() }))
     theatres.named = .Err(engine.memory.Refused { why: NOT_READ.clone() })
     theatres.reserved = .None
     theatres.armies.is_laid = false

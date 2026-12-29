@@ -360,7 +360,9 @@ priv fn Campaign.end_stopped(mut campaign: Campaign, orders: publish.live.Orders
         if ended is .Err(why) { done = .Err(why.clone()) }
     }
     let path = writer.wrote.path.clone()
+    let folder = journal.folder()
     campaign.put_back(move writer, move journal)
+    campaign.heard.concerns.retain({ concern => !is_brought(folder, campaign.capture, concern) })
     campaign.tell_news()
     match done {
         .Ok(resumes) => resumes
@@ -369,6 +371,17 @@ priv fn Campaign.end_stopped(mut campaign: Campaign, orders: publish.live.Orders
             fail failure(path, why.text())
         }
     }
+}
+
+/// Whether the hour with which a capture stopped comes behind it in a later one, which only the spool had. What the user has to know of it was told then (`bring_spools`).
+priv fn is_brought(folder: str, capture: u32, concern: publish.live.Concern) -> bool needs { publish.Outside } {
+    let next: Option<i64> = match concern {
+        .Unfinished { hour } => .Some(hour.to_i64())
+        .Uncertain { last } => if last is .Some(hour) { .Some(hour.to_i64() + 1) } else { .None }
+        _ => return false
+    }
+    let .Ok(later) = try record.journal.hours_in(folder, .Some(capture)) else { return false }
+    if next is .Some(hour) { later.any({ span => span.1.to_i64() <= hour && hour <= span.2.to_i64() }) } else { !later.is_empty() }
 }
 
 priv fn Campaign.tell_concern(mut campaign: Campaign, text: str) needs { std.sys.Stdio } {

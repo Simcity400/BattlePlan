@@ -14,7 +14,7 @@ fn follow_output(past: oracle.Past, captured: oracle.Captured, mut report: oracl
     let rows: Vec<record.tables.domains.economy.ProductionLineOutputRow> = captured.frame.complete()?
     let start: Option<i32> = .None
     if rows.is_empty() {
-        let first: Option<record.tables.domains.economy.ProductionLineOutputRow> = past.newest_first_row(captured.branch, now)
+        let first: Option<record.tables.domains.economy.ProductionLineOutputRow> = past.newest_first_row(captured.branch, now)?
         if first is .Some(row) { start = .Some(row.since_hour) }
     } else { start = .Some(rows[0].since_hour) }
     let .Some(since) = start else {

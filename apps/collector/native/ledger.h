@@ -21,6 +21,8 @@ u64 core_stack_left(void);
 void core_frame_settle(u32 answer, const Capture *capture);
 u32 core_frame_is_staged(void);
 int core_outlives_reading(const char *what);
+void core_reading_begins(void);
+void core_reading_gave_up(void);
 void core_hour_is_broken(void);
 typedef struct Account { u64 ended, written, lost, events, next_number, worlds, lost_to_load, worlds_unread, frames; } Account;
 void core_account(Account *out);

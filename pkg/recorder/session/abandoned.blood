@@ -163,8 +163,11 @@ fn prepare_destination(recordings: str, session: Option<str>) needs { System } f
 struct HandedSession { name: str, told: record.session.HandedOver }
 
 /// What a session handed over of the campaigns of which hours still wait in its journal. Nothing when its collector left nothing, or not of all of them.
-priv fn handed_over(session: str, start: record.records.Session, unfinished: [str]) -> Option<record.session.HandedOver> needs { std.sys.Fs } {
+priv fn handed_over(session: str, start: record.records.Session, unfinished: [str]) -> Option<record.session.HandedOver> needs { publish.Outside } {
     let .Ok(bytes) = try std.sys.Fs.read(path_in(session, record.session.HANDED_OVER_FILE)) else { return .None }
+    // The recording gets no hour of a load that was refused, and what the collector left doesn't say which hours those are.
+    let .Ok(decided) = try publish.session.session_admissions(session) else { return .None }
+    if decided is .Some(own) && unfinished.any({ campaign => own.has_refused(campaign) }) { return .None }
     let .Ok(all) = try record.session.HandedOver.read(bytes) else { return .None }
     let told = record.session.HandedOver { numbers: all.numbers.clone(), campaigns: [own.clone() for own in all.campaigns if unfinished.any({ campaign => std.text.eq_ignore_ascii_case(campaign, own.campaign) })] }
     if told.campaigns.len() != unfinished.len() { return .None }
@@ -208,7 +211,7 @@ fn recover_before_attachment(root: str, recordings: str, game: ProcessOf, folder
         let read = try configured(session)
         let is_of_this_game = if read is .Ok(configured) { ProcessOf.session(configured.start) == game } else { false }
         if !is_of_this_game { continue }
-        let written = try campaigns_at_end(session)
+        let written = try publish.session.written_campaigns(session)
         let has_hours = if written is .Ok(campaigns) { !campaigns.is_empty() } else { true }
         if has_hours { fail failed_at(session, "its hours from this game are saved before more are recorded, and that isn't done yet") }
     }
@@ -223,27 +226,6 @@ fn recover_before_attachment(root: str, recordings: str, game: ProcessOf, folder
 /// The recorder inherits the helper's recovery result even when the next attachment succeeds.
 fn tell_recovery(words: [str]) needs { Owner } {
     if !words.is_empty() { Owner.recovered(words) }
-}
-
-/// The collector writes a frame to the spool before opening its journal. After a power cut
-/// between those writes even a session without a single journal can hold recorded hours.
-fn campaigns_at_end(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } {
-    let written = publish.session.written_campaigns(session)?
-    let alone = spools_without_journals(session, written)?
-    if !alone.is_empty() { fail failed_at(path_in(session, alone[0]), "campaign has spool segments but no journal; spool retained") }
-    written
-}
-
-fn spools_without_journals(session: str, written: Vec<str>) -> Vec<str> needs { publish.Outside } fails { publish.Failed } {
-    let alone: Vec<str> = []
-    let entries = std.sys.Fs.list(session) catch { refused => fail refused_at(session, refused) }
-    for entry in entries {
-        if entry.kind != .Dir || written.contains(entry.name) || !record.witness.is_campaign_uuid(std.bytes.of_str(entry.name)) { continue }
-        let folder = path_in(session, entry.name)
-        let files = record.spool.segment_files(folder) catch { why => fail failed_at(folder, why.text()) }
-        if !files.is_empty() { alone.push(entry.name.clone()) }
-    }
-    alone
 }
 
 // In the helper.
@@ -303,6 +285,8 @@ priv fn end_locked(order: EndOrder, places: publish.session.Places, start: recor
 }
 priv fn end_hours(order: EndOrder, places: publish.session.Places, before: std.json.Value, move terminal: Terminal, mut live: publish.session.Live, lent: publish.live.Lent, exit: record.settings.Exit) -> HeldEnd needs { Helping } fails { publish.Failed } {
     let naming = publish.session.Naming { texts: .None, settings: order.settings.clone(), exit }
+    // First of all: what only the spool tells of may be a load that nobody has decided about.
+    let brought = live.bring_spools(places)?
     let admission = Admission.resume(places)?
     let is_admitting = publish.session.session_admissions(places.session)?.is_some()
     if is_admitting {
@@ -311,7 +295,7 @@ priv fn end_hours(order: EndOrder, places: publish.session.Places, before: std.j
         decide_by_settings(mut admission, mut live, places, settings, naming, lent)?
     }
     let spooled: Vec<str> = []
-    for campaign in campaigns_at_end(places.session)? {
+    for campaign in publish.session.written_campaigns(places.session)? {
         let is_undecided = is_admitting && !admission.admitted.holds(campaign) && !admission.admitted.has_refused(campaign)
         if !is_undecided {
             spooled.push(campaign.clone())
@@ -329,8 +313,20 @@ priv fn end_hours(order: EndOrder, places: publish.session.Places, before: std.j
         let .Some(held) = read_status(pending) else { fail failed_at(pending, "unreadable") }
         check_waiting_target(pending, held, places.recordings)?
         listed = waiting_ids(pending, held)?
-        for campaign in expected { if !listed.contains(campaign) { fail failed_at(pending, "waiting list omits campaign $campaign; spool retained") } }
         discarded = game.json.text_at(held, "discarded_campaign")
+        // Its hours came into a journal only when the list was there already, out of a spool. Whoever didn't want them has refused their load or noted a discard, so they are ended with the others.
+        let later = [campaign.clone() for campaign in expected if !listed.contains(campaign)]
+        if !later.is_empty() {
+            if discarded is .Some(gone) && later.contains(gone) { fail failed_at(pending, "campaign $gone was discarded") }
+            let entries = [entry.clone() for entry in list_at(held, "waiting")]
+            for campaign in later {
+                entries.push(waiting_json(campaign, .None))
+                listed.push(campaign.clone())
+            }
+            listed.sort()
+            let _ = game.json.put(mut held, "waiting", game.json.list(move entries))
+            publish.session.write_session_end(places, .Waiting, held)?
+        }
     } else {
         discarded = game.json.text_at(before, "discarded_campaign")
         for campaign in noted { if discarded.is_none() && (!is_admitting || admission.admitted.holds(campaign)) { discarded = .Some(campaign.clone()) } }
@@ -341,7 +337,7 @@ priv fn end_hours(order: EndOrder, places: publish.session.Places, before: std.j
     }
     // An end that was not whole has said something already, which stays.
     let waiting = [entry.clone() for entry in list_at(before, "waiting") if !listed.contains(game.json.text_at(entry, "campaign") ?? "")]
-    let told: Vec<str> = []
+    let told: Vec<str> = brought.told.clone()
     let replays = texts_at(before, "replays")
     if !listed.is_empty() {
         live.rhythm = publish.live.AT_THE_END
@@ -357,8 +353,18 @@ priv fn end_hours(order: EndOrder, places: publish.session.Places, before: std.j
         }
         for campaign in listed { if waits(places.recordings, campaign) is .Some(entry) { waiting.push(entry.clone()) } }
     }
+    if !brought.owed.is_empty() {
+        let why = std.text.join(["campaign $campaign: $refused; spool retained" for (campaign, refused) in brought.owed], "; ")
+        note_unfinished(pending, why)
+        fail failed(why)
+    }
     let presence = CollectorPresence { process_exited: order.process_exited, collector_loaded: order.collector_loaded }
-    let nothing_recorded = spooled.is_empty() && listed.is_empty()
+    let apart = publish.session.campaigns_apart(places)?
+    for campaign in apart {
+        std.sys.Stdio.eprintln("${places.session}: ${publish.session.apart_words(places, campaign)}")
+        terminal.issues.push(publish.session.apart_words(places, campaign))
+    }
+    let nothing_recorded = spooled.is_empty() && listed.is_empty() && apart.is_empty()
     let removes = nothing_recorded && presence.is_gone()
     for words in told { terminal.warnings.push(words.clone()) }
     let members = terminal_members(terminal)

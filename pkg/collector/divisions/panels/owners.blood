@@ -70,9 +70,12 @@ priv fn Asker.forget_groups(mut asker: Asker) {
 fn Asker.ask(mut asker: Asker, parts: [Part], game: u64) needs { collector.core.Reading } {
     asker.rails.begins(game)
     asker.said.railway = asker.rails.memo.clone()
+    let seen_owners: Set<u64> = Set.new()
+    let seen_groups: Set<u64> = Set.new()
     for part in parts {
         for one in part.rest.owners {
             let name = pair_of(one.roster, one.lent)
+            if !seen_owners.insert(name) { continue }
             let read: Vec<Owner> = []
             let _ = asker.owners.piece(name) { mut log =>
                 provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
@@ -85,6 +88,7 @@ fn Asker.ask(mut asker: Asker, parts: [Part], game: u64) needs { collector.core.
             if !read.is_empty() { asker.said.owners.insert(name, read[0]) }
         }
         for one in part.rest.groups {
+            if !seen_groups.insert(one.template) { continue }
             let read: Vec<Group> = []
             let _ = asker.groups.piece(one.template) { mut log =>
                 provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {

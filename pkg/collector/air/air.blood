@@ -219,8 +219,8 @@ pub fn Air.tell(mut air: Air, at: collector.projection.At, stretch: collector.pr
     let are_known = air.bases.push_sources(mut sources)
     let standing: Option<[engine.air.AirBaseRow]> = if are_known { .Some(sources.view_of()) } else { .None }
     let supply = std.mem.replace(mut air.supply, collector.air.supply.Supply.new())
-    supply.lay_rows()
-    let missions = times.timed(.AirRegionalMissions, { mut _times => air.flights.missions.tell(at, stretch, standing, supply.rows(), supply.moved()) })
+    times.timed(.AirGroundCrews, { mut _times => supply.lay_rows() })
+    let missions = air.flights.missions.tell(at, stretch, standing, supply.rows(), supply.moved(), mut times)
     air.supply = move supply
     let scores = if rests.has(.Scores) { collector.air.scores.Told.untold() } else { times.timed(.CountryGameScoreInputs, { mut _times => air.countries.tell(at, stretch, mode, is_scored) }) }
     air.withheld.add(air.flights.missions.withheld())
@@ -235,8 +235,8 @@ pub fn Air.tell(mut air: Air, at: collector.projection.At, stretch: collector.pr
         wing_cumulative: move cumulative
         bases: move base_rows
         base_registrations: move registrations
-        aces: air.aces.tell(stretch.at(.AirAces, at.hour))
-        statistics: air.statistics.tell(stretch.at(.AirStatistics, at.hour))
+        aces: times.timed(.AirAces, { mut _times => air.aces.tell(stretch.at(.AirAces, at.hour)) })
+        statistics: times.timed(.AirStatistics, { mut _times => air.statistics.tell(stretch.at(.AirStatistics, at.hour)) })
         regional_missions: move regional
         mission_inputs: move inputs
         reference_witnesses: move witnesses
@@ -248,12 +248,12 @@ pub fn Air.tell(mut air: Air, at: collector.projection.At, stretch: collector.pr
         ground_crews: move crews
         transfers: move transfers
         raid_scores: times.timed(.RaidAirScores, { mut _times => air.raids.tell(stretch.at(.RaidAirScores, at.hour)) })
-        radar: air.radars.tell(stretch.at(.RadarCoverage, at.hour))
+        radar: times.timed(.RadarCoverage, { mut _times => air.radars.tell(stretch.at(.RadarCoverage, at.hour)) })
         volunteer_hosts: air.volunteers.tell_hosts(stretch.at(.VolunteerHosts, at.hour))
         sent_volunteers: air.volunteers.tell_sent(stretch.at(.SentVolunteers, at.hour))
-        theatre_areas: air.theatres.tell_areas(stretch.at(.TheatreAreas, at.hour))
-        stationed_units: air.theatres.tell_units(stretch.at(.StationedUnits, at.hour))
-        unit_intel: air.viewers.tell(stretch.at(.UnitIntel, at.hour))
+        theatre_areas: times.timed(.TheatreAreas, { mut _times => air.theatres.tell_areas(stretch.at(.TheatreAreas, at.hour)) })
+        stationed_units: times.timed(.StationedUnits, { mut _times => air.theatres.tell_units(stretch.at(.StationedUnits, at.hour)) })
+        unit_intel: times.timed(.UnitIntel, { mut _times => air.viewers.tell(stretch.at(.UnitIntel, at.hour)) })
         country_scores: move countries
         wing_scores: move wing_scores
         score_multipliers: move multipliers

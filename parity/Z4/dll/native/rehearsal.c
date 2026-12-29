@@ -13,9 +13,13 @@ __declspec(dllexport) void core_rehearse(u32 place, u32 what, i64 pass) {
 }
 __declspec(dllexport) u32 core_reached(u32 place) { return atomic_load(&places[place].reached); }
 
+#if defined(_WIN32) && !defined(__clang__)
+__asm__(".section .drectve,\"yn\"\n.ascii \" /EXPORT:core_stopped,DATA /EXPORT:core_gate,DATA /EXPORT:core_hour_waits,DATA \"\n.text\n");
+#else
 #pragma comment(linker, "/EXPORT:core_stopped,DATA")
 #pragma comment(linker, "/EXPORT:core_gate,DATA")
 #pragma comment(linker, "/EXPORT:core_hour_waits,DATA")
+#endif
 __declspec(dllexport) void core_enlist(void) { hooks_ours_begins(); }
 
 typedef struct Look { u64 inside, gate, waiting, stopped, unread, admitted, callbacks_asked, callbacks_run; i64 reader_priority; u64 reader_ran_on, telling, helped; i64 spool_priority; SideReport side; } Look;
@@ -28,7 +32,13 @@ __declspec(dllexport) void core_look(Look *out) {
     core_callbacks(&out->callbacks_asked, &out->callbacks_run);
 }
 
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_LOCAL(rehearsal_asked, 8, ".quad 0")
+WIN_TLS_PTR(const char *, rehearsal_asked)
+#define asked (*win_tls_at_rehearsal_asked())
+#else
 static __declspec(thread) const char *asked;
+#endif
 void core_asking(const char *what) { asked = what; }
 void core_touches(void) {
     if (!core_own || core_phase == P_ACQUISITION || atomic_load(&core_own->inside) || !atomic_load(&core_watching)) return;
@@ -38,12 +48,12 @@ void core_touches(void) {
 void core_compares(void) { core_reach(AT_PASS); }
 void core_helps(void) { core_reach(AT_HELP); }
 
-static __declspec(noinline) u32 deeper(u32 depth) {
+static COLLECTOR_NOINLINE u32 deeper(u32 depth) {
     volatile uint8_t room[2048];
     room[depth % sizeof room] = (uint8_t)depth;
     return depth == UINT32_MAX ? 0 : deeper(depth + 1) + room[depth % sizeof room];
 }
-static __declspec(noinline) u32 deeper_in_the_heap(u32 depth) {
+static COLLECTOR_NOINLINE u32 deeper_in_the_heap(u32 depth) {
     volatile u32 kept = depth;
     core_free(core_zeroed(20000));
     return depth == UINT32_MAX ? 0 : deeper_in_the_heap(depth + 1) + kept;

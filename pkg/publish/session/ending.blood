@@ -74,12 +74,19 @@ priv fn finalize(places: Places, mut live: Live, naming: Naming, lent: publish.l
     if !go_on() { fail interrupted(places.session) }
     std.sys.Fs.make_dir_all(places.recordings) catch { error => fail refused(places.recordings, error) }
     reconcile_session(places)?
+    let brought = live.bring_spools(places)?
     let admissions = session_admissions(places.session)?
     let witness = session_witness(places.session)?
     let campaigns = written_campaigns(places.session)?
     let has_ended = is_file(sys.files.join(places.session, SessionEnd.file_name(.Completed))) || is_file(sys.files.join(places.session, SessionEnd.file_name(.Waiting)))
     if campaigns.is_empty() && admissions.is_none() && !has_ended { fail failure(places.session, "no campaign journal found") }
     let finalized = Finalized.nothing()
+    finalized.concerns = brought.told.clone()
+    for (campaign, why) in brought.owed {
+        if destination(campaign) == .Neither { continue }
+        finalized.failed_campaigns.insert(campaign.clone())
+        finalized.errors.push("Campaign $campaign: hours that only the spool has could not be brought in: $why; spool retained")
+    }
     for campaign in campaigns {
         let to = destination(campaign)
         if to == .Neither { continue }
@@ -126,39 +133,72 @@ priv fn finalize(places: Places, mut live: Live, naming: Naming, lent: publish.l
     finalized
 }
 
+/// The campaigns of a session with hours that no recording has and that no end brings in: their journal was set apart, or the spool has some that could not go into the journal (`bring_spools`), or an end that can't be read. While there is one, nobody may say that
+/// everything of the session is saved. One that still has a journal is not over, and one that nobody wanted lacks nothing. They hinder none of the others, so an end goes on and names them.
+pub fn campaigns_apart(places: Places) -> Vec<str> needs { publish.Outside } fails { publish.Failed } { [name.clone() for (name, _) in without_journal(places.session, .Some(places.recordings.clone()))?] }
+
+/// Those of which only the spool is there, and an hour in it, whether or not a recording has it. The collector writes an hour to the spool before it opens the journal, so after a power cut a session without a single
+/// journal can have one.
+pub fn spools_apart(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } { [name.clone() for (name, is_kept) in without_journal(session, .None)? if !is_kept] }
+
+/// With each, whether its journal was set apart. A spool that has only the beginning of a campaign, or orders, lacks no hour.
+priv fn without_journal(session: str, recordings: Option<str>) -> Vec<(str, bool)> needs { publish.Outside } fails { publish.Failed } {
+    let admissions = session_admissions(session)?
+    let discarded: Option<str> = if read_json_if_whole(sys.files.join(session, SessionEnd.file_name(.Completed))) is .Some(held) { game.json.text_at(held, "discarded_campaign") } else { .None }
+    let left: Vec<(str, bool)> = []
+    for name in folders_in(session)? {
+        if !record.witness.is_campaign_uuid(std.bytes.of_str(name)) || discarded == .Some(name.clone()) || is_unwanted(admissions, name) { continue }
+        let folder = sys.files.join(session, name)
+        if !(record.journal.segments(folder) catch { error => fail refused(folder, error) }).is_empty() { continue }
+        let is_kept = has_kept(folder)
+        if is_kept || has_spooled(session, recordings, name, refused_of(admissions, name)) { left.push((name.clone(), is_kept)) }
+    }
+    left
+}
+
+/// What the session's record says of such a campaign.
+pub fn apart_words(places: Places, campaign: str) -> str { "campaign $campaign has hours that are not in its recording; they are kept in ${places.campaign(campaign)}" }
+
 /// Only a failure pays for reading the surviving journal again, and what the recording has of it. The file which failed can have an arbitrary name.
 fn retained(places: Places, campaign: str, why: str) -> str needs { publish.Outside } {
     let folder = places.campaign(campaign)
     if (record.journal.segments(folder) ?? []).is_empty() { return "Campaign $campaign: $why" }
     let reason = if why.ends_with("journal retained") { why.clone() } else { "$why; journal retained" }
-    "Campaign $campaign: $reason (${record.journal.hours_left(folder, recorded_hours(places, campaign))})"
+    "Campaign $campaign: $reason (${record.journal.hours_left(folder, recorded_of(places, campaign).hours)})"
 }
 
-/// Branch, first and last hour of everything that the campaign's recording has of this session, by the numbers that its journal has, as far as it can be read.
-priv fn recorded_hours(places: Places, campaign: str) -> Vec<(u64, i32, i32)> needs { publish.Outside } {
-    let .Ok(.Some(path)) = try locate(places.recordings, campaign) else { return [] }
-    let opened = try record.file.Container.open(path, .Today)
-    let container = match move opened {
-        .Ok(container) => container
-        .Err(_) => return []
+/// Branch, first and last hour of what a recording has. `is_sure`: every branch is the one that the journal calls so.
+struct Recorded { hours: Vec<(u64, i32, i32)>, gaps: Vec<(u64, i32, i32)>, is_sure: bool }
+
+/// Everything that the campaign's recording has of this session, by the numbers that its journal has, as far as it can be read.
+fn recorded_of(places: Places, campaign: str) -> Recorded needs { publish.Outside } {
+    let nothing = Recorded { hours: [], gaps: [], is_sure: false }
+    let (.Ok(.Some(path)), .Ok(source)) = (try locate(places.recordings, campaign), try source_of(places.session)) else { return nothing }
+    match move holding_of(path, source) {
+        .Ok(holding) => holding.recorded(source)
+        .Err(_) => nothing
     }
-    defer container.close()
-    let unpacker = container.unpacker()
-    defer unpacker.close()
-    let .Ok((records, runs)) = try record.session.read_records(container, mut unpacker) else { return [] }
-    let source = source_of(places.session) catch { publish.Failed { .. } => return [] }
+}
+
+fn Holding.recorded(holding: Holding, source: str) -> Recorded {
     // Another session may have the same numbers. Its hours say nothing of this one's.
-    let own: Vec<u64> = [cursor.session for cursor in records.cursors if cursor.source == source]
-    let numbers = publish.live.numbers_left(container, source, mut unpacker)
-    let hours: Vec<(u64, i32, i32)> = []
-    for held in container.runs {
-        for run in runs {
-            if run.run != held.run || !records.branches.any({ start => start.id == run.branch && own.contains(start.session) }) { continue }
-            let branch = if numbers.find_index({ known => known.start.id == run.branch }) is .Some(at) { numbers[at].told.id } else { run.branch }
-            hours.push((branch, held.first, held.through))
-        }
+    let own: Vec<u64> = [cursor.session for cursor in holding.records.cursors if cursor.source == source]
+    // So may another recording of the same game, which has the same session.
+    let is_beside = holding.records.cursors.any({ cursor => cursor.source != source && own.contains(cursor.session) })
+    let recorded = Recorded { hours: [], gaps: [], is_sure: !is_beside || !holding.numbers.is_empty() }
+    // By the recording's numbers, those of the journal.
+    let branches: Vec<(u64, u64)> = []
+    for start in holding.records.branches {
+        if !own.contains(start.session) { continue }
+        let at = holding.numbers.find_index({ known => known.start.id == start.id })
+        if at.is_none() && is_beside && !holding.numbers.is_empty() { continue }
+        branches.push((start.id, if at is .Some(place) { holding.numbers[place].told.id } else { start.id }))
     }
-    hours
+    for (branch, told) in branches {
+        for (id, first, last) in holding.spans { if id == branch { recorded.hours.push((told, first, last)) } }
+        for gap in holding.records.gaps { if gap.branch == branch { recorded.gaps.push((told, gap.first_hour, gap.last_hour)) } }
+    }
+    recorded
 }
 
 /// What the recorder's log says of a recording that was saved.
@@ -265,7 +305,10 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
         say("Campaign $campaign: $words")
         ended.told.push("Campaign $campaign: $words")
     }
-    trim_spool(folder, true)
+    // Hours that were left out are told of (`Finalized.omitted`). All others stay until the recording has them.
+    let unwanted = refused_of(admissions, campaign)
+    for (load, _) in ended.left_out { unwanted.push(load) }
+    if !has_kept(folder) && !has_spooled(places.session, .Some(places.recordings.clone()), campaign, unwanted) { trim_spool(folder, true) }
     for name in [STATE_FILE, WRITING_FILE] { let _ = try std.sys.Fs.remove(sys.files.join(folder, name)) }
     ended
 }

@@ -9,6 +9,8 @@ priv enum Taken {
     Settled
     Waits(Asked)
     AwaitsFacts
+    /// The journal does not have yet what decides about this record.
+    AwaitsMore
 }
 
 /// Takes over what the journal holds, commits when it is time, and lets go of segments that are committed. After each record
@@ -38,6 +40,7 @@ priv fn LiveWriter.read_on(mut writer: LiveWriter, mut journal: record.journal.J
         match writer.take(move found, mut journal, orders, mut heard, lent)? {
             .Waits(asked) => return .Undecided(asked)
             .AwaitsFacts => return .AwaitsFacts
+            .AwaitsMore => return .Waiting
             .Moved => {
                 journal.advance()
                 if !ends_segment { writer.read += 1 }
@@ -86,10 +89,9 @@ priv fn LiveWriter.take(mut writer: LiveWriter, move found: record.journal.Journ
             .Moved
         }
         .Controls(controls) => {
-            for bytes in controls {
-                let told = record.spool.SpoolRecord.decode(bytes) catch { record.Invalid { why } => fail .Wrong { why } }
-                writer.told(move told, orders, mut heard)?
-            }
+            let read = told_in(controls)?
+            if !writer.foresee(read, mut journal, orders.is_over)? { return .AwaitsMore }
+            for told in move read { writer.told(move told, orders, mut heard)? }
             .Moved
         }
         .Run { branch: told, why, first_hour } => {

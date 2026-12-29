@@ -207,7 +207,7 @@ priv fn Writer.table_ended(mut writer: Writer, at: u64, table: TableAt, hour: i3
     match table {
         .State(place) => end_whole_table(mut writer.runs[at].states[place.to_u64()], hour, first, mut waiting, step)?
         .Log(place) => {
-            writer.runs[at].logs[place.to_u64()].end_hour(hour, mut waiting)?
+            writer.runs[at].logs[place.to_u64()].end_hour(hour, true, mut waiting)?
             writer.runs[at].logs[place.to_u64()].flush(mut waiting)?
         }
     }
@@ -320,7 +320,8 @@ priv fn Writer.hour_ended(mut writer: Writer, at: u64, hour: i32, step: () -> bo
             .Log(held) => {
                 let place = held.to_u64()
                 if writer.runs[at].logs[place].ended == .Some(hour) && !writer.runs[at].logs[place].is_dirty { continue }
-                writer.runs[at].logs[place].end_hour(hour, mut waiting)?
+                let flushes = !is_recovery(writer.forms, writer.runs[at].directory.tables[table].table)
+                writer.runs[at].logs[place].end_hour(hour, flushes, mut waiting)?
             }
         }
         writer.store_batch(at, mut waiting, step)?
@@ -387,7 +388,7 @@ fn Writer.settle_run(mut writer: Writer, at: u64, ends: bool, leaves_out: [u32],
             }
             .Log(held) => {
                 let place = held.to_u64()
-                if ends && last is .Some(hour) { writer.runs[at].logs[place].end_hour(hour, mut waiting)? }
+                if ends && last is .Some(hour) { writer.runs[at].logs[place].end_hour(hour, true, mut waiting)? }
                 writer.runs[at].logs[place].flush(mut waiting)?
             }
         }

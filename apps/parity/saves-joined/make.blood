@@ -1,0 +1,286 @@
+/// Rewrites a real recording into made oracle test cases: multiple runs, a load branch, a gap,
+/// event losses, truncated standings, and damaged ProductionLineOutput / ConstructionLineOutput.
+///
+/// usage: parity_saves_joined --make CASE IN.battleplan OUT.battleplan
+///   CASE: runs-load | gap | lost-events | truncated | damaged-output
+namespace parity_saves_joined
+
+priv struct RunSpec {
+    out_run: u32
+    branch: u64
+    first: i32
+    last: i32
+    start_reason: u8
+    run_why: u8
+    loaded: Option<i32>
+    truncate_hour: Option<i32>
+    truncate_end: bool
+    event_loss_hour: Option<i32>
+    damage_output_hour: Option<i32>
+}
+
+pub fn make_case(kind: str, src_path: str, out_path: str) needs { std.sys.Fs, std.tasks.Tasks, codec.zstd.Library } fails { record.Invalid } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(src_path, mut unpacker) catch { refused => fail oracle.invalid(refused.text()) }
+    defer recording.close()
+    let campaign = record.session.RecordedCampaign.of(recording, mut unpacker) catch { refused => fail oracle.invalid(refused.text()) }
+    if recording.runs.is_empty() || campaign.records.branches.is_empty() || campaign.records.sessions.is_empty() {
+        fail oracle.invalid("source recording lacks a run, branch or session")
+    }
+    let src_run: view record.file.Run = recording.runs[0]
+    let (first, through) = (src_run.directory.first, src_run.directory.through)
+    if through - first < 20 { fail oracle.invalid("source recording needs at least 21 hours") }
+    let branch1 = campaign.records.branches[0].id
+    let session = campaign.records.sessions[0].id
+    let specs: Vec<RunSpec> = []
+    match kind {
+        "runs-load" => {
+            let mid = first + 10
+            let load_hour = first + 15
+            let branch2 = branch1 + 1
+            specs.push(RunSpec { out_run: 0, branch: branch1, first, last: mid, start_reason: 0, run_why: 0, loaded: .None, truncate_hour: .None, truncate_end: false, event_loss_hour: .None, damage_output_hour: .None })
+            specs.push(RunSpec { out_run: 1, branch: branch1, first: mid + 1, last: through, start_reason: 5, run_why: 0, loaded: .None, truncate_hour: .None, truncate_end: false, event_loss_hour: .None, damage_output_hour: .None })
+            specs.push(RunSpec { out_run: 2, branch: branch2, first: load_hour, last: through, start_reason: 1, run_why: 1, loaded: .Some(load_hour), truncate_hour: .None, truncate_end: false, event_loss_hour: .None, damage_output_hour: .None })
+            campaign.records.branches.push(record.records.BranchStart {
+                id: branch2, session, loaded_hour: .Some(load_hour), first_hour: load_hour, parent: .Probable { branch: branch1, hour: load_hour }, reason: .LoadSignal
+            })
+        }
+        "gap" => {
+            let gap_from = first + 10
+            let gap_to = first + 12
+            specs.push(RunSpec { out_run: 0, branch: branch1, first, last: gap_from - 1, start_reason: 0, run_why: 0, loaded: .None, truncate_hour: .None, truncate_end: false, event_loss_hour: .None, damage_output_hour: .None })
+            specs.push(RunSpec { out_run: 1, branch: branch1, first: gap_to + 1, last: through, start_reason: 3, run_why: 0, loaded: .None, truncate_hour: .None, truncate_end: false, event_loss_hour: .None, damage_output_hour: .None })
+            campaign.records.gaps.push(record.records.Gap { branch: branch1, first_hour: gap_from, last_hour: gap_to, reason: "made gap for oracle test" })
+        }
+        "lost-events" => {
+            let loss_hour = first + 13
+            specs.push(RunSpec { out_run: 0, branch: branch1, first, last: through, start_reason: 0, run_why: 0, loaded: .None, truncate_hour: .None, truncate_end: false, event_loss_hour: .Some(loss_hour), damage_output_hour: .None })
+            campaign.records.controls.push(.EventLoss { session, branch: branch1, after_hour: loss_hour - 1, hour: loss_hour })
+        }
+        "truncated" => {
+            specs.push(RunSpec { out_run: 0, branch: branch1, first, last: through, start_reason: 0, run_why: 0, loaded: .None, truncate_hour: .Some(first + 12), truncate_end: true, event_loss_hour: .None, damage_output_hour: .None })
+        }
+        "damaged-output" => {
+            specs.push(RunSpec { out_run: 0, branch: branch1, first, last: through, start_reason: 0, run_why: 0, loaded: .None, truncate_hour: .None, truncate_end: false, event_loss_hour: .None, damage_output_hour: .Some(through - 3) })
+        }
+        _ => fail oracle.invalid("unknown made case: $kind")
+    }
+    let fd = std.sys.Fs.open(out_path, .ReadWriteCreate) catch { std.sys.IoError { kind, .. } => fail oracle.invalid(kind.message()) }
+    let writer = record.write.Writer.create(move fd, record.write.LIVE_RULES) catch { why => fail oracle.invalid(why.text()) }
+    defer writer.close()
+    for form in recording.container.root.forms { let _ = writer.form(form.clone()) }
+    for fact in recording.container.root.facts {
+        let raw = recording.container.section(fact.extent, mut unpacker) catch { refused => fail oracle.invalid(refused.text()) }
+        writer.put_facts(fact.name, fact.format, raw[1..]) catch { why => fail oracle.invalid(why.text()) }
+    }
+    for named in recording.container.root.named {
+        if named.name == "recorder.records" || named.name == "format.settled" || named.name == "format.pending" || named.name == "format.tight" { continue }
+        let raw = recording.container.section(named.extent, mut unpacker) catch { refused => fail oracle.invalid(refused.text()) }
+        writer.put_named(named.name, raw[1..]) catch { why => fail oracle.invalid(why.text()) }
+    }
+    let started: Vec<record.session.RunStarted> = [record.session.RunStarted { run: spec.out_run, branch: spec.branch, why: spec.run_why, first_hour: spec.first } for spec in specs]
+    let rec_chunk = record.session.encode_records(campaign.records, started)?
+    writer.chain("recorder.records", rec_chunk) catch { why => fail oracle.invalid(why.text()) }
+
+    let words = recording.container.lexicon(src_run.directory, mut unpacker) catch { refused => fail oracle.invalid(refused.text()) }
+    let kept = record.hour.Kept.nothing()
+    let key_extents: Vec<record.file.Extent> = []
+    for dir in src_run.directory.tables {
+        if dir.shape == .State { for block in dir.key_blocks { key_extents.push(block.section.extent) } }
+    }
+    let key_sections = recording.container.sections_beside(record.file.Shelf.empty(), move key_extents)
+    let all_keys: Vec<Vec<record.file.Key>> = []
+    for dir in src_run.directory.tables {
+        if dir.shape == .State {
+            let keys = key_sections.keys(dir.key_blocks) catch { refused => fail oracle.invalid(refused.text()) }
+            all_keys.push(move keys)
+        } else { all_keys.push([]) }
+    }
+
+    for spec in specs {
+        write_run(recording, kept, src_run, words, all_keys, spec, mut writer)?
+    }
+}
+
+priv fn write_run(
+    recording: record.file.Recording
+    kept: record.hour.Kept
+    src_run: record.file.Run
+    words: [str]
+    all_keys: [Vec<record.file.Key>]
+    spec: RunSpec
+    mut writer: record.write.Writer
+) needs { record.file.Reading, std.tasks.Tasks, record.write.Writing } fails { record.Invalid } {
+    let at = writer.begin_run(spec.out_run, record.file.RunStart { first: spec.first, reason: spec.start_reason, join: .None, carried: false, candidates: [], branch: .Some(spec.branch), loaded: spec.loaded }) catch {
+        why => fail oracle.invalid(why.text())
+    }
+    for word in words { let _ = writer.runs[at].words.number(word) }
+    let places: Vec<record.write.TableAt> = []
+    let state_indices: Vec<u64> = []
+    let wishes: Vec<record.hour.Wish> = []
+    let has_read: Vec<bool> = []
+    let slot_at: Vec<Option<u64>> = []
+    let value_cols: Vec<Vec<(u16, u64)>> = []
+    for t in 0..src_run.directory.tables.len() {
+        let dir: view record.file.TableDirectory = src_run.directory.tables[t]
+        let cols: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(c.field, c.kind, c.class) for c in dir.columns]
+        let declared = record.write.table_of(dir.table, dir.shape, cols)
+        declared.spatial = dir.spatial
+        declared.refresh = dir.refresh
+        declared.truncatable = dir.truncatable
+        declared.capture = dir.capture
+        declared.owner = dir.owner
+        let place = writer.declare(at, move declared) catch { why => fail oracle.invalid(why.text()) }
+        places.push(place)
+        if dir.shape == .State {
+            state_indices.push(t)
+            let fields: Vec<record.file.Field> = []
+            let values: Vec<(u16, u64)> = []
+            let read_col = false
+            let slot_col: Option<u64> = .None
+            for c in dir.columns {
+                match c.field {
+                    .Alive => ()
+                    .Read => read_col = true
+                    .Slot => {
+                        slot_col = .Some(fields.len())
+                        fields.push(.Slot)
+                    }
+                    .Value(n) => {
+                        values.push((n, fields.len()))
+                        fields.push(.Value(n))
+                    }
+                }
+            }
+            has_read.push(read_col)
+            slot_at.push(slot_col)
+            value_cols.push(move values)
+            wishes.push(record.hour.Wish { table: dir.table, fields, rows: .All })
+        }
+    }
+    let hours: Vec<i32> = [h for h in spec.first..=spec.last]
+    let logs_data: Vec<Option<record.hour.LogAt>> = []
+    for t in 0..src_run.directory.tables.len() {
+        let dir: view record.file.TableDirectory = src_run.directory.tables[t]
+        if dir.shape == .Log { logs_data.push(.Some(record.hour.log_born(recording, dir.table, src_run.directory.run, hours))) } else { logs_data.push(.None) }
+    }
+    let was_alive: Vec<Vec<bool>> = [Vec.filled(all_keys[state_indices[s]].len(), false) for s in 0..state_indices.len()]
+    let row_map: Vec<Vec<u32>> = [Vec.filled(all_keys[state_indices[s]].len(), 0u32) for s in 0..state_indices.len()]
+    let extra_bad: Vec<Option<u32>> = Vec.filled(state_indices.len(), .None)
+    let prev_planes: Vec<record.hour.Planes> = []
+    let prod_id: record.file.TableId = .Recorded(record.tables.Table.ProductionLineOutput.id())
+    let cons_id: record.file.TableId = .Recorded(record.tables.Table.ConstructionLineOutput.id())
+    let naval_sources_id: record.file.TableId = .Recorded(record.tables.Table.NavalResultSources.id())
+
+    for h in spec.first..=spec.last {
+        record.hour.read_again(recording, kept, wishes, record.file.RunHour { run: src_run.directory.run, hour: h }, mut prev_planes)
+        for s in 0..state_indices.len() {
+            let t = state_indices[s]
+            let .State(place_u32) = places[t] else { continue }
+            let place = place_u32.to_u64()
+            let dir: view record.file.TableDirectory = src_run.directory.tables[t]
+            let is_trunc_mid = spec.truncate_hour == .Some(h) && is_mid_truncated(dir.table)
+            let is_trunc_end = spec.truncate_end && h >= spec.last - 1 && is_end_truncated(dir.table)
+            let standing = if is_trunc_mid { record.file.Standing.Truncated { missing: 3 } } else if is_trunc_end { record.file.Standing.Truncated { missing: 2 } } else { standing_at(dir.standings, h) }
+            writer.runs[at].states[place].stand(standing)
+
+            if spec.damage_output_hour is .Some(bad_hour) && (dir.table == prod_id || dir.table == cons_id) {
+                writer.runs[at].states[place].stand(.Complete)
+                if h == bad_hour {
+                    if dir.table == prod_id {
+                        let bad = writer.runs[at].states[place].born(record.file.Key { high: 1u64 << 32, low: 999_999 }) catch { why => fail oracle.invalid(why.text()) }
+                        for field in 0..9u16 { writer.runs[at].states[place].set(bad, field, .Number(0)) catch { why => fail oracle.invalid(why.text()) } }
+                        extra_bad[s] = .Some(bad)
+                    } else {
+                        let bad = writer.runs[at].states[place].born(record.file.Key { high: 0, low: 999_999 }) catch { why => fail oracle.invalid(why.text()) }
+                        for field in 0..13u16 { writer.runs[at].states[place].set(bad, field, .Number(0)) catch { why => fail oracle.invalid(why.text()) } }
+                        writer.runs[at].states[place].set(bad, 13, .Bytes([1, 0xff])) catch { why => fail oracle.invalid(why.text()) }
+                        extra_bad[s] = .Some(bad)
+                    }
+                } else if extra_bad[s] is .Some(bad) {
+                    writer.runs[at].states[place].died(bad) catch { why => fail oracle.invalid(why.text()) }
+                    extra_bad[s] = .None
+                }
+                continue
+            }
+
+            let pl: view record.hour.Planes = prev_planes[s]
+            let keys: view Vec<record.file.Key> = all_keys[t]
+            let count = std.num.min(pl.len(), keys.len())
+            for r in 0..count {
+                let alive = pl.alive.state(r) == .Value
+                if alive {
+                    let row = if !was_alive[s][r] {
+                        let made = writer.runs[at].states[place].born_to_fill(keys[r]) catch { why => fail oracle.invalid(why.text()) }
+                        was_alive[s][r] = true
+                        row_map[s][r] = made
+                        made
+                    } else { row_map[s][r] }
+                    if slot_at[s] is .Some(sc) {
+                        if pl.columns[sc].state(r) == .Value {
+                            writer.runs[at].states[place].set_slot(row, pl.columns[sc].numbers[r].to_u32()) catch { why => fail oracle.invalid(why.text()) }
+                        }
+                    }
+                    for (field_num, col_idx) in value_cols[s] {
+                        let cell = record.write.Cell.in_plane(pl.columns[col_idx], r)
+                        writer.runs[at].states[place].set(row, field_num, cell) catch { why => fail oracle.invalid(why.text()) }
+                    }
+                    if has_read[s] {
+                        if is_trunc_mid || is_trunc_end {
+                            writer.runs[at].states[place].set_read(row, r % 2 == 0) catch { why => fail oracle.invalid(why.text()) }
+                        } else if pl.read is .Some(read_plane) {
+                            let was_read = read_plane.state(r) == .Value && read_plane.numbers[r] != 0
+                            writer.runs[at].states[place].set_read(row, was_read) catch { why => fail oracle.invalid(why.text()) }
+                        }
+                    }
+                } else if was_alive[s][r] {
+                    writer.runs[at].states[place].died(row_map[s][r]) catch { why => fail oracle.invalid(why.text()) }
+                    was_alive[s][r] = false
+                }
+            }
+        }
+        for t in 0..src_run.directory.tables.len() {
+            let .Log(place_u32) = places[t] else { continue }
+            let place = place_u32.to_u64()
+            let dir: view record.file.TableDirectory = src_run.directory.tables[t]
+            let is_trunc_mid = spec.truncate_hour == .Some(h) && is_mid_truncated(dir.table)
+            let is_loss = spec.event_loss_hour == .Some(h) && dir.table == naval_sources_id
+            let standing = if is_loss {
+                record.file.Standing.Unavailable { reason: writer.runs[at].words.number("naval result sources first/branch interval is partial") }
+            } else if is_trunc_mid { record.file.Standing.Truncated { missing: 3 } } else { standing_at(dir.standings, h) }
+            writer.runs[at].logs[place].stand(standing)
+            if is_loss { continue }
+            match logs_data[t] {
+                .Some(log) => {
+                    for r in 0..log.born.len() {
+                        if log.born[r] != h { continue }
+                        let cells: Vec<record.write.Cell> = [record.write.Cell.in_plane(log.columns[c], r) for c in 0..log.columns.len()]
+                        let _ = writer.runs[at].logs[place].born(h, log.keys[r], cells) catch { why => fail oracle.invalid(why.text()) }
+                    }
+                }
+                .None => ()
+            }
+        }
+        writer.end_hour(at, h) catch { why => fail oracle.invalid(why.text()) }
+    }
+    writer.finish_run(spec.out_run, []) catch { why => fail oracle.invalid(why.text()) }
+}
+
+priv fn standing_at(standings: [record.file.StandingRun], hour: i32) -> record.file.Standing {
+    let held = record.file.Standing.Complete
+    for one in standings { if one.from <= hour { held = one.standing } }
+    held
+}
+
+priv fn is_mid_truncated(table: record.file.TableId) -> bool {
+    let .Recorded(id) = table else { return false }
+    let .Some(own) = record.tables.Table.of(id) else { return false }
+    own is .ProductionLineOutput | .ProductionLines | .ConstructionLineOutput | .BuildingConstruction | .Divisions | .LandCombatResults | .EventFeedHistory
+}
+
+priv fn is_end_truncated(table: record.file.TableId) -> bool {
+    let .Recorded(id) = table else { return false }
+    let .Some(own) = record.tables.Table.of(id) else { return false }
+    own is .States | .AirWings | .Divisions
+}

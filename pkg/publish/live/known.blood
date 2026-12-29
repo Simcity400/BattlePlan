@@ -29,6 +29,8 @@ struct Known {
     sessions: Vec<record.records.Session>
     /// By their number.
     branches: Vec<record.records.BranchStart>
+    /// The sessions of which another recording of the same game wrote something.
+    others: Vec<u64> = []
     gaps: Vec<record.records.Gap>
     losses: Vec<record.records.Control>
     /// Whether it says how this capture stopped.

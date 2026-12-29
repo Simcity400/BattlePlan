@@ -13,7 +13,8 @@
 /// | | `ArmyOrders` | ArmyOrders, from the orders that K8 has walked |
 /// | `places` | `Places` | NavalBases, FloatingHarborDeployments, FacilityMapFlags, GlobalSavedEventTargets, BattleSounds |
 /// | `visibility` | `Visibility` | SimulationFeatures, CountryVisibility, StateVisibility, RelationLinks, CountryWars, NavalRegionAccess, LocalPlayer, LandUnitOrder |
-/// | `factories` | `Factories` | CountryFactories, StateBuildingInputs, LogisticsEquipment, EquipmentAvailability |
+/// | `factories` | `Factories` | CountryFactories, LogisticsEquipment, EquipmentAvailability |
+/// | | `BuildingInputs` | StateBuildingInputs |
 /// | `theatres` | `Theatres` | FactionTheatres, FactionAdvisors |
 /// | `definitions` | `Definitions` | ModifierDefinitions |
 /// | `doctrines` | `Doctrines` | CountryTacticUnlocks and the seven of doctrines |

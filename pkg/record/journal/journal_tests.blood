@@ -27,6 +27,12 @@ test "the capture identity selects all the earlier insert widths and refuses an 
     let contracts = record.tables.Table.MarketContractTerms.id().to_u64()
     let agencies = record.tables.Table.IntelligenceAgencies.id().to_u64()
     assert widths[agencies] == 16 && widths[contracts] == 21
+    let deliveries = record.tables.Table.WarLendLeaseHistories.id().to_u64()
+    assert kinds[deliveries] == [.OptionalI64, .OptionalI64, .OptionalI64, .OptionalI64]
+    kinds[deliveries] = [.I64, .I64, .I64, .I64]
+    let before_balances = record.columnar.store.Store.new(store_shapes([]))
+    assert capture_columns(mut before_balances, record.columnar.section.schema_digest(kinds))? == widths
+    assert before_balances.tables[deliveries].shape.kinds == kinds[deliveries]
     kinds[agencies].truncate(15)
     let market = record.columnar.store.Store.new(store_shapes([]))
     let sizes = capture_columns(mut market, record.columnar.section.schema_digest(kinds))?

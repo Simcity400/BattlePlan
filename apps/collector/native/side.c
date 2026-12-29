@@ -1,9 +1,13 @@
 #include "ledger.h"
 
 enum { BEHIND_FROM = 8, SOON_MS = 500, IN_A_ROW = 4, LEAST_REST = 16, MOST_REST = 1024, CALM = 64 };
+#if defined(_WIN32) && !defined(__clang__)
+__asm__(".section .tls$,\"dw\"\n.balign 4\n.globl core_side\ncore_side:\n.long 0\n.globl core_idles\ncore_idles:\n.long 0\n.globl core_is_ours\ncore_is_ours:\n.long 0\n.text\n");
+#else
 __declspec(thread) u32 core_side;
 __declspec(thread) u32 core_idles;
 __declspec(thread) u32 core_is_ours;
+#endif
 static _Atomic(u32) is_low, is_over, lifting, lowering, in_heap[2], at_the_heap, was_behind;
 static _Atomic(u64) low_since, gave_way, raised[SIDE_CAUSES], hours_behind, hours_starved;
 static _Atomic(u32) was_short;

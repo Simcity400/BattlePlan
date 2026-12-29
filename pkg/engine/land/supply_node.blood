@@ -150,9 +150,21 @@ priv fn hub_list(system: engine.world.CountrySystem) -> engine.memory.List needs
 pub fn SupplyNode.walk_part(state: u64, part: u64, parts: u64, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) -> SupplyNodeReport needs { engine.memory.Game } {
     walk_supply(state, part, parts, true, { _country => true }, mut output, mut paths, mut memo)
 }
-/// The same for the countries that `select` wants.
+/// The same for the countries that `select` names by their number.
 pub fn SupplyNode.walk_part_where(state: u64, part: u64, parts: u64, select: (u32) -> bool, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) -> SupplyNodeReport needs { engine.memory.Game } {
     walk_supply(state, part, parts, false, select, mut output, mut paths, mut memo)
+}
+/// The same for an explicit list of country slots, rising.
+pub fn SupplyNode.walk_slots(state: u64, slots: [u32], mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) -> SupplyNodeReport needs { engine.memory.Game } {
+    let before = output.len()
+    let paths_before = paths.len()
+    let report = SupplyNodeReport { outcome: .Rows(0), null_provinces: 0, last_null_province: .None, refusal: .None }
+    let walk = SupplyWalk { report: move report, routes: no_routes(), root: 0, census: engine.memory.List {} }
+    let read = try push_country_slots(state, slots, mut walk, mut output, mut paths, mut memo)
+    if read.is_err() { paths.truncate(paths_before) }
+    let SupplyWalk { report: done, .. } = move walk
+    done.outcome = engine.memory.Outcome.of(read, mut output, before)
+    done
 }
 
 priv fn walk_supply(state: u64, part: u64, parts: u64, takes_all: bool, select: (u32) -> bool, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) -> SupplyNodeReport needs { engine.memory.Game } {
@@ -183,6 +195,23 @@ priv fn push_countries(state: u64, part: u64, parts: u64, takes_all: bool, selec
             let .Some(country) = systems.country(place)? else { continue }
             if !select(country.id) { continue }
         }
+        let .Some(system) = systems.at(place)? else { continue }
+        let hubs = hub_list(system)?
+        if hubs.count == 0 { continue }
+        let parents = supply_map(need(plus(system.companion, PARENT_MAP), "supply map address overflow")?, PARENT_STRIDE, 0)?
+        push_hubs(system.country.id, hubs, parents, mut hub_room, mut own, mut between, mut met, mut walk, mut output, mut paths, mut memo)?
+    }
+}
+priv fn push_country_slots(state: u64, slots: [u32], mut walk: SupplyWalk, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let systems = engine.world.CountrySupplySystemWorldReader.new(state)?
+    walk.root = engine.world.CountrySupplySystemWorld.read_root(state)?
+    walk.census = need(object<engine.world.GameState>(state).list(engine.world.GameState.PROVINCES, 8), "supply provinces invalid")?
+    let hub_room = engine.memory.GatherRoom.new()
+    let own: Vec<SupplyNodeRow> = []
+    let between: Vec<SupplyNodeRow> = []
+    let met: Map<u32, bool> = Map.new()
+    for place in slots {
+        if place == 0 || place >= systems.count() { continue }
         let .Some(system) = systems.at(place)? else { continue }
         let hubs = hub_list(system)?
         if hubs.count == 0 { continue }

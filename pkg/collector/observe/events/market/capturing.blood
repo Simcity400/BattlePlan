@@ -143,10 +143,9 @@ priv fn Books.read_requests(mut books: Books, country: engine.memory.Country, ma
 }
 priv fn Books.read_request_in(mut books: Books, pointer: u64, number: u64) needs { collector.core.Reading } fails { engine.memory.Refused } {
     let row = read_contract(pointer, 0)?
-    books.keep_contract(pointer, number, move row, 0, 0)
+    books.keep_contract(pointer, number, move row, .None, 0)
 }
-/// Puts a contract into the books, of which nothing was delivered yet.
-priv fn Books.keep_contract(mut books: Books, pointer: u64, number: u64, move row: record.tables.domains.economy.MarketContractTermsRow, cost: i64, look: u32) {
+priv fn Books.keep_contract(mut books: Books, pointer: u64, number: u64, move row: record.tables.domains.economy.MarketContractTermsRow, cost: Option<i64>, look: u32) {
     let key = contract_key(row.country, row.id, row.kind)
     let _ = books.contracts.put(key, HeldContract { pointer, since: number, row: move row, cost, looked: look })
     books.changed[CONTRACTS].push(key)
@@ -187,8 +186,12 @@ priv fn Books.read_contracts(mut books: Books, manager: u64, number: u64, look: 
         if books.contracts.has(key) { continue }
         let read = try withheld.reading(.MarketContractTerms, { =>
             let row = read_contract(pointer, 1)?
-            let (delivered, cost) = read_contract_total(pointer, row)?
-            row.delivered = move delivered
+            let cost: Option<i64> = .None
+            let total = try read_contract_total(pointer, row)
+            if total is .Ok((delivered, price)) {
+                row.delivered = .Value(record.rows.Witnessed { value: .Some(delivered.clone()) })
+                cost = .Some(price)
+            } else { row.delivered = .Value(record.rows.Witnessed { value: .None }) }
             books.keep_contract(pointer, number, move row, cost, look)
         })
         if read is .Err(refusal) { books.refuse(CONTRACTS, refusal.why) }
@@ -236,7 +239,7 @@ fn Books.admit(mut books: Books, number: u64, look: u32) needs { collector.core.
 priv fn Books.admit_one(mut books: Books, key: uint.U128, pointer: u64, kind: u8, number: u64, look: u32) needs { collector.core.Reading } fails { engine.memory.Refused } {
     let row = read_contract(pointer, kind)?
     if contract_key(row.country, row.id, row.kind) != key { return refused("market admitted contract identity changed")? }
-    let cost = if kind == 1 { read_cost(pointer, row.price_levels)? } else { 0 }
+    let cost: Option<i64> = if kind == 1 { (try read_cost(pointer, row.price_levels)).ok() } else { .None }
     books.keep_contract(pointer, number, move row, cost, look)
 }
 
@@ -314,14 +317,21 @@ priv fn Books.read_marked_contract(mut books: Books, key: uint.U128, marked: Mar
     let .Some(at) = books.contracts.place(key) else { return refused("market marked contract not admitted")? }
     let pointer = marked.pointer
     let changed = "market marked contract identity changed"
-    if engine.memory.read<u64>(pointer.wrapping_add(engine.production.PurchaseContract.ID_TYPE.offset)) != .Some(books.contracts.all[at].row.id) { return refused(changed)? }
-    let .Some(table) = exe.sites.at(engine.production.PurchaseContract.VTABLE_RVA) else { return refused(changed)? }
-    if engine.memory.read<u64>(pointer) != .Some(table) { return refused(changed)? }
+    if !is_contract(pointer, books.contracts.all[at].row.id) { return refused(changed)? }
     if missing != 0 {
-        let (next, cost) = read_contract_total(pointer, books.contracts.all[at].row)?
-        increments(books.contracts.all[at].row.delivered.items, next.items, marked.event, CONTRACT_DELIVERED, mut events)
-        books.contracts.all[at].row.delivered = next
-        books.contracts.all[at].cost = cost
+        let total = try read_contract_total(pointer, books.contracts.all[at].row)
+        if total is .Ok((next, price)) {
+            if books.contracts.all[at].row.delivered is .Value(witness) && witness.value is .Some(before) {
+                increments(before.items, next.items, marked.event, CONTRACT_DELIVERED, mut events)
+            } else {
+                push_missing(marked.event, true, READ_PURCHASE_TOTAL, NO_BASELINE, mut events)
+            }
+            books.contracts.all[at].row.delivered = .Value(record.rows.Witnessed { value: .Some(next.clone()) })
+            books.contracts.all[at].cost = .Some(price)
+        } else {
+            books.contracts.all[at].row.delivered = .Value(record.rows.Witnessed { value: .None })
+            push_missing(marked.event, true, READ_PURCHASE_TOTAL, NOT_READ, mut events)
+        }
         missing = 0
     }
     if marked.event.occurrence >= books.contracts.all[at].since {
@@ -331,11 +341,24 @@ priv fn Books.read_marked_contract(mut books: Books, key: uint.U128, marked: Mar
     books.changed[CONTRACTS].push(key)
 }
 
+priv fn is_contract(pointer: u64, id: u64) -> bool needs { engine.memory.Game } {
+    let .Some(table) = exe.sites.at(engine.production.PurchaseContract.VTABLE_RVA) else { return false }
+    engine.memory.read<u64>(pointer) == .Some(table) && engine.memory.read<u64>(pointer.wrapping_add(engine.production.PurchaseContract.ID_TYPE.offset)) == .Some(id)
+}
+
 /// The variables that a script has written. They are read again where nobody can say that they are as they were.
 priv fn Books.read_touched_variables(mut books: Books, look: u32, variables: collector.timing.Watch) needs { collector.core.Reading } {
     for at in 0..books.contracts.all.len() {
         if books.contracts.all[at].row.kind == 0 { continue }
         let pointer = books.contracts.all[at].pointer
+        if books.contracts.all[at].row.delivered == .Value(record.rows.Witnessed { value: .None }) && is_contract(pointer, books.contracts.all[at].row.id) {
+            let total = try read_contract_total(pointer, books.contracts.all[at].row)
+            if total is .Ok((delivered, price)) {
+                books.contracts.all[at].row.delivered = .Value(record.rows.Witnessed { value: .Some(delivered.clone()) })
+                books.contracts.all[at].cost = .Some(price)
+                books.changed[CONTRACTS].push(books.contracts.keys[at])
+            }
+        }
         if books.contracts.all[at].looked != look && !variables.is_same(variables_at(pointer), books.contracts.all[at].looked) {
             if (try books.read_contract_variables(at)) is .Err(refusal) {
                 books.refuse(CONTRACTS, refusal.why)

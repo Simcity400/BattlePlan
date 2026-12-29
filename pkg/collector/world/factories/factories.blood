@@ -1,4 +1,4 @@
-/// Factories, what states can build, and what every country has in store: four tables (Rust: `country_factories`, `state_building_inputs` and `logistics` of `collector-slow-tables`).
+/// Factories and what every country has in store: three tables (Rust: `country_factories` and `logistics` of `collector-slow-tables`). What states can build has a part of its own, `BuildingInputs`.
 ///
 ///     let factories = Factories.new()                       // when the recording is opened
 ///     factories.read(at, mut times)                         // behind the closed gate
@@ -6,15 +6,12 @@
 namespace collector.world.factories
 
 priv const FACTORIES: record.tables.Table = .CountryFactories
-priv const INPUTS: record.tables.Table = .StateBuildingInputs
 priv const LOGISTICS: record.tables.Table = .LogisticsEquipment
 priv const AVAILABILITY: record.tables.Table = .EquipmentAvailability
 
 pub struct Tables {
     /// At every hour: the factories of each country by kind, and what uses them. Nobody vouches for the counts. Which national projects and building sites use civilian factories is only looked up for a country in which some do.
     pub factories: collector.projection.Told<record.tables.domains.economy.CountryFactoriesRow>
-    /// Once a day, with the base resources of the states.
-    pub building_inputs: collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow>
     /// Both once a day, at midnight, whole. `available_raw` is what K2's hooks have caught (`collector.workers.balance`).
     pub logistics: collector.projection.Told<record.tables.domains.economy.LogisticsEquipmentRow>
     pub availability: collector.projection.Told<record.tables.domains.economy.EquipmentAvailabilityRow>
@@ -34,10 +31,7 @@ pub struct Factories {
     priv countries: collector.world.Objects<Counted>
     priv is_kept: bool
     priv kept: collector.projection.Rows<record.tables.domains.economy.CountryFactoriesRow>
-    /// The keys of nine modifiers, looked up again only when the game has made its list of modifiers anew.
-    priv keys: engine.world.StateBuildingInputsKeys
     /// `.None` in an hour in which nobody looked.
-    priv inputs: Daily<engine.world.StateBuildingInputsRow>
     priv logistics: Daily<engine.land.LogisticsStatusRow>
     priv availability: Daily<engine.land.LogisticsStatusAvailabilityRow>
     priv refusals: Refusals
@@ -72,8 +66,7 @@ priv const NOT_READ: str = "factories were not read"
 pub fn Factories.new() -> Factories {
     Factories {
         withheld: collector.memory.Withheld.nothing(), hour: 0, counts: [], sinks: [], counts_went: .Unavailable(NOT_READ), lines: [], roster: collector.world.Roster.new(), countries: collector.world.Objects.new("CountryFactories"), is_kept: false, kept: collector.projection.Rows.new()
-        keys: engine.world.StateBuildingInputsKeys.new(), inputs: Daily.nothing(), logistics: Daily.nothing(), availability: Daily.nothing()
-        refusals: Refusals { undecided_countries: 0, why: .None }
+        logistics: Daily.nothing(), availability: Daily.nothing(), refusals: Refusals { undecided_countries: 0, why: .None }
     }
 }
 pub fn Factories.refusals(factories: Factories) -> Refusals { factories.refusals.clone() }
@@ -84,19 +77,10 @@ pub fn Factories.each_picture(mut factories: Factories, visit: (mut collector.ra
 /// Behind the closed gate.
 ///
 /// **Cost, counted and not measured:** at every hour each country that differs from the kept picture: its counts, and for one with projects or building sites its tree of modifiers and its lines. At midnight every kind of equipment of every
-/// country, twice. With base resources the collector reads each state's building, resource and population modifiers. A daily list gives its room back afterwards.
+/// country, twice. A daily list gives its room back afterwards.
 pub fn Factories.read(mut factories: Factories, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.balance.Balances } {
     factories.hour = at.hour
     times.timed(FACTORIES) { mut _inner => factories.read_counts(at.game) }
-    if INPUTS.should_walk(at.hour, at.is_forced) {
-        times.timed(INPUTS) { mut _inner =>
-            let rows: Vec<engine.world.StateBuildingInputsRow> = []
-            let keys = std.mem.replace(mut factories.keys, engine.world.StateBuildingInputsKeys.new())
-            let walked = factories.withheld.reading(INPUTS, { => try engine.world.StateBuildingInputs.walk(at.game, mut keys, mut rows) })
-            factories.keys = move keys
-            factories.inputs = Daily.of(walked, move rows)
-        }
-    }
     if LOGISTICS.should_walk(at.hour, at.is_forced) {
         times.timed(LOGISTICS) { mut _inner =>
             let rows: Vec<engine.land.LogisticsStatusRow> = []
@@ -219,12 +203,10 @@ priv fn project_sources(country: u64) -> Vec<game.values.modifier_breakdown.Node
 /// The tables of the hour that was read last. Once for each `read`.
 pub fn Factories.tell(mut factories: Factories, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let counts = times.timed(FACTORIES) { mut _inner => factories.tell_counts(stretch.at(FACTORIES, factories.hour)) }
-    let inputs = std.mem.replace(mut factories.inputs, Daily.nothing())
     let logistics = std.mem.replace(mut factories.logistics, Daily.nothing())
     let availability = std.mem.replace(mut factories.availability, Daily.nothing())
     Tables {
         factories: counts
-        building_inputs: if inputs.went is .None { .NotRead } else { times.timed(INPUTS) { mut _inner => inputs.told({ row => inputs_of(row) }) } }
         logistics: if logistics.went is .None { .NotRead } else { times.timed(LOGISTICS) { mut _inner => logistics.told({ row => logistics_of(row) }) } }
         availability: if availability.went is .None { .NotRead } else { times.timed(AVAILABILITY) { mut _inner => availability.told({ row => availability_of(row) }) } }
     }
@@ -292,43 +274,6 @@ priv fn factories_of(row: engine.equipment.FactoryRow, move sinks: record.tables
         sinks: move sinks
     }
 }
-/// Each group of values is missing as a whole when one of them couldn't be read.
-priv fn inputs_of(row: engine.world.StateBuildingInputsRow) -> record.tables.domains.economy.StateBuildingInputRow {
-    record.tables.domains.economy.StateBuildingInputRow {
-        state: row.state
-        owner: row.owner
-        controller: row.controller
-        extra_shared_slots: row.extra_shared_slots
-        local_building_slots: if row.owner_state is .Some(values) { .Some(values[0]) } else { .None }
-        local_building_slots_factor: if row.owner_state is .Some(values) { .Some(values[1]) } else { .None }
-        global_building_slots: if row.owner_country is .Some(values) { .Some(values[0]) } else { .None }
-        global_building_slots_factor: if row.owner_country is .Some(values) { .Some(values[1]) } else { .None }
-        local_factories: if row.controller_state is .Some(values) { .Some(values[0]) } else { .None }
-        local_factory_energy_consumption: if row.controller_state is .Some(values) { .Some(values[1]) } else { .None }
-        local_factory_energy_consumption_per_infrastructure: if row.controller_state is .Some(values) { .Some(values[2]) } else { .None }
-        factory_energy_consumption: row.controller_country
-        factory_energy_factor: row.energy_factor
-        energy_sources: .Value(row.energy_sources.clone())
-        slot_sources: .Value(row.slot_sources.clone())
-        slot_category: .Value(row.slot_category.clone())
-        population_sources: .Value(if row.population_sources is .Some(trees) {
-            .Some(record.tables.domains.economy.PopulationTrees {
-                local: trees.local.clone(), has_factor: trees.has_factor, national_state: trees.national_state
-                national: if trees.national is .Some(own) {
-                    .Some(record.tables.domains.economy.NationalPopulation { trees: own.trees.clone(), has_factor: own.has_factor, faction_share: own.faction_share })
-                } else { .None }
-            })
-        } else { .None })
-        resource_sources: .Value(if row.resource_sources is .Some(trees) {
-            .Some(record.tables.domains.economy.StateResourceTrees {
-                global_factor: trees.global_factor.clone()
-                resources: [record.tables.domains.economy.ResourceTrees {
-                    token: one.token, keys: one.keys, addition: one.addition.clone(), factor: one.factor.clone(), cost: one.cost.clone()
-                } for one in trees.resources]
-            })
-        } else { .None })
-    }
-}
 priv fn logistics_of(row: engine.land.LogisticsStatusRow) -> record.tables.domains.economy.LogisticsEquipmentRow {
     record.tables.domains.economy.LogisticsEquipmentRow { country: row.country, archetype: row.archetype, token: row.token, balance_raw: row.balance_raw, stock_raw: row.stock_raw, available_raw: .Value(row.available_raw) }
 }
@@ -337,12 +282,10 @@ priv fn availability_of(row: engine.land.LogisticsStatusAvailabilityRow) -> reco
 }
 
 pub fn Factories.missed(mut factories: Factories, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
-    factories.inputs = Daily.nothing()
     factories.logistics = Daily.nothing()
     factories.availability = Daily.nothing()
     Tables {
         factories: factories.kept.missed(FACTORIES, stretch.at(FACTORIES, at.hour), at.is_forced, why)
-        building_inputs: collector.projection.whole_missed(INPUTS, at.hour, at.is_forced, why)
         logistics: collector.projection.whole_missed(LOGISTICS, at.hour, at.is_forced, why)
         availability: collector.projection.whole_missed(AVAILABILITY, at.hour, at.is_forced, why)
     }
@@ -355,7 +298,6 @@ pub fn Factories.forget(mut factories: Factories) {
     factories.is_kept = false
     factories.counts_went = .Unavailable(NOT_READ)
     factories.kept.forget()
-    factories.inputs = Daily.nothing()
     factories.logistics = Daily.nothing()
     factories.availability = Daily.nothing()
 }

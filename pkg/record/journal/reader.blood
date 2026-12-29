@@ -320,6 +320,17 @@ pub fn Journal.shed(mut journal: Journal) {
     journal.base = journal.sections
 }
 
+/// Another reader of the capture, behind the record that stands next. It lets go of no segment.
+pub fn Journal.ahead(journal: Journal) -> Journal needs { std.sys.Fs } {
+    let other = Journal.open(journal.folder, journal.capture, true)
+    other.segment = journal.segment
+    other.at = journal.at
+    other.checked = journal.checked
+    other.current = journal.current
+    other.advance()
+    other
+}
+
 /// Goes past the record.
 pub fn Journal.advance(mut journal: Journal) needs { std.sys.Fs } {
     let _ = journal.pass_record()
@@ -521,7 +532,7 @@ priv fn may_be(kind: u8, length: u64, body: [u8]) -> bool {
     }
 }
 
-priv fn hour_begins(length: u64, body: [u8]) -> (u64, i32) fails { record.Invalid } {
+fn hour_begins(length: u64, body: [u8]) -> (u64, i32) fails { record.Invalid } {
     let used: u64 = 0
     let (_, manifest) = take_head(body, mut used)?
     if manifest > length - used { fail record.Invalid { why: "A journal hour's manifest passes its record" } }

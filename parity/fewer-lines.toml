@@ -1,0 +1,48 @@
+how = """
+The recorder reads 23 MB of the game in an hour of 1936 to find that nearly nothing changed (29 December 2026). What needs no look because the game's own functions tell of it, and what was told anew though it said the same.
+
+  raw/picture.blood                       `Picture.vouched`: pieces that rest on what hooks tell. Before the pass the unit hands over whom they told of, and only those are compared; besides them a few others in every hour, all of them within 240 hours. One that differs unheard is
+                                          named in `reading.rest.wrong` of status.json, and from then on all are compared
+  world/states/panel.blood                the state window's provinces (eight lines to each of 10,000: number, definition, terrain, state, controller, which buildings) rest on PROVINCES, BUILDING_PROVINCES, STATES and PROVINCE_STATES
+  engine/world/province_capture.blood     a province that was read again after a repair counts only when it says something else; before, one touched building had 13,000 rows compared
+  air/missions                            the missions are told as they were while their lists stand; before, all rows were made anew and compared every hour
+  world/factories                         StateBuildingInputs: once a day the states whose row is another than on the day before; before, all of them whole
+  world/weather                           the sum over the temperatures is carried on; before, summed up over 13,000 provinces every hour
+  divisions/panels/rest.blood             the proof of resting divisions goes round in 235 hours, not in 24
+
+WHO WRITES A PROVINCE (the game's code, build 724a): number, definition and the status' flags, number and country in the constructors alone (140eed920, 140eedab0, 141201f00; the country is 0 and owner or controller changes never write it). Its lists of buildings in GetOrCreateBuilding, Clear, the status' reader
+(get_or_create_building, clear_building_status, read_building_status) and InitializeBuildingIndices, which only a reset of the game calls. Its controller in set_province_controller and the save's reader. All of these have hooks since the port of `Provinces` and `StateBuildings`, which rest on the same watches. What a building
+has under construction and how much more it may have (CBuilding+0x10, +0x28, +0x1e8) no hook tells, and that is compared as before.
+"""
+folders = ["pkg/collector/raw", "pkg/collector/world/states", "pkg/collector/world/factories", "pkg/collector/world/weather", "pkg/collector/air/missions", "pkg/collector/capture/sampling", "pkg/collector/observe/changes/territory", "pkg/engine/world"]
+
+cost = """
+A made-up world of the game's size (1,081 states of ten provinces), a quiet hour           before       now
+  lines of the state window that are compared                                             107,630    26,930
+THE REAL GAME has not been played with it. In the kept play of next11-slow (1936) an hour compared 361,809 lines, about 100,000 of them the state window's.
+"""
+
+[[case]]
+name = "days"
+kind = "comparison"
+what = "parity_collector over both recorded days, 416 tables, plain, walked, lost and refused, against NEXT12 (8d3f74d246): 0 of 85,696 verdicts differ"
+
+[[case]]
+name = "1936"
+kind = "comparison"
+what = "the recorded day of 1936 (recorder-join-12's trace), which has 109,227 lines of provinces: `walked-written` walks every piece and holds the hooks' word against each province in 25 hours, none changed unheard; `written` leaves the same files, byte for byte, as NEXT12"
+
+[[case]]
+name = "heard"
+kind = "test"
+what = "pkg/collector/raw/picture_tests, `what hooks tell of is compared ..`: 700 hours of 600 pieces, with and without the double walk: heard, nobody can say, a write behind the gate, and one that changes unheard"
+
+[[case]]
+name = "provinces"
+kind = "test"
+what = "pkg/collector/world/states/states_tests, `a state's provinces are compared when a hook names one of them ..`"
+
+[[case]]
+name = "planted"
+kind = "wrong values"
+what = "six: a building's watch isn't asked; a write behind the gate is forgotten; a day's trees aren't compared; a province that says something else isn't counted; the old temperature stays in the sum (each found by its folder's test); mission lists that were read again don't count (24 verdicts of the recorded days). The 1936 day alone does not find the first: no province gets or loses a building in its 25 hours"

@@ -173,7 +173,7 @@ priv fn Held.finish_here(held: Held, session: str, campaign: str, discard: bool)
 
 /// Which recordings the task gets next, and what is done to them.
 struct Treats { files: Vec<str> = [], treatment: recorder.session.Treatment = .Findings }
-/// Gives the task something to do. What it was given before and has not begun is in it, or comes with the next pass.
+/// Gives the task something to do. Only `pack_later` does, and not before the task has begun with what it was given before.
 fn Held.treat(held: Held, files: Vec<str>, treatment: recorder.session.Treatment) {
     held.treats.with { mut treats => treats = Treats { files: files.clone(), treatment } }
     held.stops_treating.store(false, .Release)
@@ -192,12 +192,16 @@ fn Held.treat_recordings(held: Held) needs { Outside } {
         held.treats_wanted.acquire(1)
         if held.is_over.load(.Acquire) { return }
         let wanted = held.treats.with { mut treats => std.mem.replace(mut treats, Treats {}) }
-        if held.stops_treating.load(.Acquire) { continue }
+        if held.stops_treating.load(.Acquire) {
+            held.lacks_findings(wanted.files)
+            continue
+        }
         if !wanted.files.is_empty() { match move (try recorder.session.Treating.start(wanted.files, wanted.treatment, held.places.folders)) {
             .Err(refused) => std.sys.Stdio.eprintln("Saved recordings get no findings, and opening them works those out: ${refused.why}")
             .Ok(treating) => {
-                held.treat_with(treating)
+                let left = held.treat_with(treating, wanted.files)
                 treating.end()
+                held.lacks_findings(left)
             }
         } }
         // One that a game has stopped is done after that game.
@@ -205,17 +209,21 @@ fn Held.treat_recordings(held: Held) needs { Outside } {
         if wanted.treatment == .WithLooks && !held.stops_treating.load(.Acquire) { held.has_packed.store(true, .Release) }
     }
 }
-priv fn Held.treat_with(held: Held, treating: recorder.session.Treating) needs { Outside } {
+/// Answers those that it did not come to, because a game has stopped it.
+priv fn Held.treat_with(held: Held, treating: recorder.session.Treating, files: [str]) -> Vec<str> needs { Outside } {
+    let left = files.to_vec()
     let is_done = std.sync.Atomic<bool>.new(false)
     scope {
         let watching = fork { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.stop_when_asked(treating, is_done) } }
         while treating.next() is .Some(done) {
+            left.retain({ path => path != done.path })
             if done.line() is .Some(line) { std.sys.Stdio.eprintln(line) }
             if done.outcome is .Completed(_) || done.outcome is .Unpacked(_) { held.tell(.Recordings) }
         }
         is_done.store(true, .Release)
         watching.join_ok()
     }
+    left
 }
 priv fn Held.stop_when_asked(held: Held, treating: recorder.session.Treating, is_done: std.sync.Atomic<bool>) needs { recorder.session.System } {
     while !is_done.load(.Acquire) {

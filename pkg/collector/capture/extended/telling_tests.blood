@@ -108,7 +108,7 @@ test "in a map recording nobody asks what happened in battles" {
                 at: collector.projection.At { game: 1, world: 1, hour: 8, look: 1, is_forced: true }, owed: collector.capture.sampling.Owed.nothing(), rests: collector.capture.sampling.Rests.nobody(), stretch: collector.projection.Stretch.from_hour(1, 8), standing: collector.capture.sampling.Standing.all(), events: [], is_full
             }
             let work = FightsWork { progress: collector.combat.progress.Progress.new(), land: collector.combat.land.LandEvents.new(), log: collector.combat.log.CombatLog.new() }
-            let done = do_alone(Round { errands: [.Fights(Box.new(move work))], common: move common })
+            let done = do_alone(Round { errands: [.Fights([move work])], common: move common })
             assert done.len() == 1 && done[0].errand is .Fights(_)
             assert done[0].said is .Fights(told) && told.is_empty() == !is_full
         }

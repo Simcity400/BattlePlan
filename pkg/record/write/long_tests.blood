@@ -502,3 +502,84 @@ test "what a compaction writes over was written anew and is not damaged, also be
         assert writer.settle(begun.from)? && !old.still_holds() && (try old.section(extent, mut unpacker)) is .Err(.Superseded { .. })
     }
 }
+
+test "regrouping packs large sibling columns of the same reader and span together" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let id = record.tables.Table.Characters.id()
+        let _ = writer.declare(0, table_of(.Recorded(id), .State, [(.Alive, .Number, 2), (.Value(4), .Bytes, 0), (.Value(5), .Bytes, 0)]))?
+        for key in 0..2_500u64 {
+            let row = writer.runs[0].states[0].born(record.file.Key { high: 0, low: key })?
+            let shared = big_value(key, 0, 32)
+            let left = std.bytes.of_str("n:").to_vec()
+            left.push_bytes(shared)
+            let right = std.bytes.of_str("t:").to_vec()
+            right.push_bytes(shared)
+            writer.runs[0].states[0].set(row, 4, .Bytes(left))?
+            writer.runs[0].states[0].set(row, 5, .Bytes(right))?
+        }
+        for hour in 1_000..1_010i32 { writer.end_hour(0, hour)? }
+        writer.finish_run(0, [])?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        tells_the_same(container, laid, Stop.new())?
+        let unpacker = laid.unpacker()
+        defer unpacker.close()
+        let directory = laid.run_directory(laid.runs[0], mut unpacker)?
+        let table = directory.tables[0]
+        let left_sec = table.columns[1].recent.parts_of(table.columns[1].recent.entries[0])[0].section
+        let right_sec = table.columns[2].recent.parts_of(table.columns[2].recent.entries[0])[0].section
+        assert left_sec.slot is .Some(_) && right_sec.slot is .Some(_) && left_sec.extent.offset == right_sec.extent.offset
+        assert left_sec.extent.stored.to_u64() < 110_000
+    }
+}
+
+test "regrouping does not cut a growing or short column when remaining hours cannot pay for a new state" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let id = record.tables.Table.Characters.id()
+        let _ = writer.declare(0, table_of(.Recorded(id), .State, [(.Alive, .Number, 2), (.Value(4), .Bytes, 0)]))?
+        let next_key: u64 = 0
+        for hour in 1_000..1_026i32 {
+            let add: u64 = if hour == 1_000 { 1 } else { 80 }
+            for _ in 0..add {
+                let row = writer.runs[0].states[0].born(record.file.Key { high: 0, low: next_key })?
+                writer.runs[0].states[0].set(row, 4, .Bytes(if hour == 1_000 { std.bytes.of_str("a").to_vec() } else { big_value(next_key, hour, 64) }))?
+                next_key += 1
+            }
+            writer.end_hour(0, hour)?
+        }
+        writer.finish_run(0, [])?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let directory = container.run_directory(container.runs[0], mut unpacker)?
+        let cuts = plan_cuts(container, directory, record.layout.KAPPA, Stop.new())?
+        let .Some(planned) = cuts.of(.Recorded(id), .Value(4)) else { assert false; return }
+        assert planned.len() == 1
+    }
+}
+
+test "tight packing uses zstd on short sections instead of forcing lz4" {
+    provide { codec.zstd.Library } {
+        let raw = std.bytes.Bytes.new()
+        for row in 0..400u64 { raw.push_str("country_${row % 37}_state_${row % 89}_value_${row * 7}\n") }
+        let bytes = raw.into_vec()
+        assert bytes.len() > 4_000 && bytes.len() <= QUICK_BYTES
+        let presses = Presses.new()
+        let settled = presses.press(.Settled, bytes.clone())?
+        assert settled.codec == .Lz4
+        let tight = presses.press_tight(bytes.clone(), Stop.new())?
+        assert tight.codec == .Zstd && tight.bytes.len() < settled.bytes.len()
+        let shrunk = smaller(settled.clone(), bytes, mut presses, Stop.new())?
+        assert shrunk.codec == .Zstd && shrunk.bytes.len() < settled.bytes.len()
+    }
+}

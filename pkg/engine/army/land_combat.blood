@@ -75,6 +75,128 @@ pub struct LandCombatSource {
 pub fn LandCombatSource.reader(source: LandCombatSource) -> LandCombatReader { LandCombatReader { provinces: source.provinces } }
 pub fn LandCombatSource.is_header(source: LandCombatSource, header: LandCombatHeader) -> bool { header.id == source.id && header.attackers == source.attackers && header.defenders == source.defenders }
 
+/// Static identity of a land battle from the combat registry (no ticking day/duration or unit rosters).
+@derive(Copy, Eq)
+pub struct LandCombatStatic { pub pointer: u64, pub id: u64, pub sides: [u64; 2], pub is_border_war: bool }
+
+/// Reads the combat registry and static headers of all land battles (skipping naval battles), plus the provinces list header.
+pub fn LandCombat.list_combats(game_state: u64) -> (Vec<LandCombatStatic>, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let battles = registry(game_state)?
+    let state = object<engine.world.GameState>(game_state)
+    let .Some(provinces) = state.list(engine.world.GameState.PROVINCES, 8) else { return refused("province array unreadable or invalid")? }
+    let reader = LandCombatReader { provinces }
+    let found: Vec<LandCombatStatic> = []
+    let unreadable = "land combat field unreadable or address overflow"
+    for index in 0..battles.count {
+        let pointer = reader.element(battles, index)?
+        let .Some(border_war) = reader.class(pointer)? else { continue }
+        let body: [u8; 16] = [0; 16]
+        if !engine.memory.read_bytes(pointer.wrapping_add(LandCombat.BODY.offset), mut body) { return refused(unreadable)? }
+        let expected = site(if border_war { engine.parts.LandBorderWarCombat.BODY_VTABLE_RVA } else { LandCombat.BODY_VTABLE_RVA }, "module address overflow")?
+        if std.bytes.load_u64_le(body, 0) != expected { return refused("land combat object vtable mismatch")? }
+        let id = std.bytes.load_u64_le(body, 8)
+        if id == 0 || (!border_war && id.to_u32() != LandCombat.TYPE_WORD) { return refused("land combat handle invalid")? }
+        let pair: [u8; 16] = [0; 16]
+        if !engine.memory.read_bytes(pointer.wrapping_add(LandCombat.ATTACKER.offset), mut pair) { return refused(unreadable)? }
+        let attacker = std.bytes.load_u64_le(pair, 0)
+        let defender = std.bytes.load_u64_le(pair, 8)
+        if attacker == defender { return refused("land combat sides are the same object")? }
+        for s in 0u64..2 {
+            let side_ptr = if s == 0 { attacker } else { defender }
+            reader.vtable(side_ptr, 0, if border_war { engine.parts.LandBorderWarCombatant.VTABLE_RVA } else { LandCombatant.VTABLE_RVA })?
+            let side_obj = object<LandCombatant>(side_ptr)
+            if reader.field(side_obj, LandCombatant.COMBAT)? != pointer { return refused("land combat side parent mismatch")? }
+            if reader.field(side_obj, LandCombatant.IS_ATTACKER)? != (if s == 0 { 1u8 } else { 0u8 }) { return refused("land combat side discriminator mismatch")? }
+        }
+        found.push(LandCombatStatic { pointer, id, sides: [attacker, defender], is_border_war: border_war })
+    }
+    (move found, provinces)
+}
+
+/// One side's division roster, roles, committed/reserve handles, and country sets.
+pub struct LandSideRoster {
+    pub pointers: Vec<u64>
+    pub handles: Vec<u64>
+    pub roles: Vec<u8>
+    pub committed: Vec<u64>
+    pub reserves: Vec<u64>
+    pub flags: u32
+    pub primary: Vec<u32>
+    pub secondary: Vec<u32>
+    pub fallback_country: u32
+}
+
+/// Reads one side's units, committed/reserve roles, and country sets in one pass.
+pub fn LandCombat.read_side_roster(battle: u64, side_ptr: u64, max_countries: u64) -> LandSideRoster needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = LandCombatReader { provinces: engine.memory.List {} }
+    let side_obj = object<LandCombatant>(side_ptr)
+    let .Some(units) = side_obj.list(LandCombatant.UNITS, 8) else { return refused("land combat participant vector unreadable or invalid")? }
+    let pointers: Vec<u64> = Vec.with_capacity(units.count.to_u64())
+    let handles: Vec<u64> = Vec.with_capacity(units.count.to_u64())
+    for ordinal in 0..units.count {
+        let unit = reader.element(units, ordinal)?
+        let handle = division_handle(unit)?
+        pointers.push(unit)
+        handles.push(handle)
+    }
+    let committed_list = reader.array(side_ptr, LandCombatant.COMMITTED.offset, 8)?
+    let reserves_list = reader.array(side_ptr, LandCombatant.RESERVES.offset, 8)?
+    let committed_ptrs: Vec<u64> = Vec.with_capacity(committed_list.count.to_u64())
+    let committed_handles: Vec<u64> = Vec.with_capacity(committed_list.count.to_u64())
+    let hint: u64 = 0
+    for i in 0..committed_list.count {
+        let unit = reader.element(committed_list, i)?
+        committed_ptrs.push(unit)
+        committed_handles.push(find_handle(pointers, handles, unit, mut hint)?)
+    }
+    let reserves_ptrs: Vec<u64> = Vec.with_capacity(reserves_list.count.to_u64())
+    let reserves_handles: Vec<u64> = Vec.with_capacity(reserves_list.count.to_u64())
+    hint = 0
+    for i in 0..reserves_list.count {
+        let unit = reader.element(reserves_list, i)?
+        reserves_ptrs.push(unit)
+        reserves_handles.push(find_handle(pointers, handles, unit, mut hint)?)
+    }
+    committed_ptrs.sort()
+    for i in 1..committed_ptrs.len() { if committed_ptrs[i - 1] == committed_ptrs[i] { return refused("land role subset has duplicate unit")? } }
+    reserves_ptrs.sort()
+    for i in 1..reserves_ptrs.len() { if reserves_ptrs[i - 1] == reserves_ptrs[i] { return refused("land role subset has duplicate unit")? } }
+    let roles: Vec<u8> = Vec.with_capacity(pointers.len())
+    let fighting: u64 = 0
+    let waiting: u64 = 0
+    for unit in pointers {
+        let is_c = holds(committed_ptrs, unit)
+        let is_r = holds(reserves_ptrs, unit)
+        if is_c && is_r { return refused("land role subsets overlap")? }
+        if is_c { fighting += 1 }
+        if is_r { waiting += 1 }
+        roles.push(if is_c { 1 } else if is_r { 2 } else { 0 })
+    }
+    if fighting != committed_ptrs.len() || waiting != reserves_ptrs.len() { return refused("land role subset outside full participants")? }
+    let primary: Vec<u32> = []
+    let secondary: Vec<u32> = []
+    let flags = read_side_country_sets(side_ptr, max_countries, mut primary, mut secondary)?
+    let fallback_country: u32 = if !primary.is_empty() {
+        primary[0]
+    } else {
+        let province = reader.field(object<LandCombat>(battle), LandCombat.PROVINCE)?
+        reader.field(object<engine.world.Province>(province), engine.world.Province.CONTROLLER)?
+    }
+    LandSideRoster { pointers: move pointers, handles: move handles, roles: move roles, committed: move committed_handles, reserves: move reserves_handles, flags, primary: move primary, secondary: move secondary, fallback_country }
+}
+priv fn find_handle(pointers: [u64], handles: [u64], unit: u64, mut hint: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !pointers.is_empty() {
+        for step in 0..pointers.len() {
+            let index = (hint + step) % pointers.len()
+            if pointers[index] == unit {
+                hint = index + 1
+                return handles[index]
+            }
+        }
+    }
+    division_handle(unit)?
+}
+
 /// The participants of a battle and their handles as a walk has read them, the attackers first. Readers that are given
 /// none read them again.
 @derive(Copy)

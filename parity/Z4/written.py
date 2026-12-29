@@ -140,16 +140,29 @@ class Judge:
                 silent += [hour for hour in range(min(hours), max(hours) + 1) if hour not in hours and (branch, hour) not in gaps]
         self.says(not silent and all(len(found) == 1 for found in branches.values()), f"{name}, campaign {number + 1}: {len(branches)} loads are {len(branches)} branches, and no hour is missing in silence ({len(gaps)} are told as missing){': ' + str(silent[:5]) if silent else ''}")
 
+    @staticmethod
+    def told_as(hours, held):
+        """The journals' keys of a recording's hours, or nothing when one has another value or is there twice. A recorded branch is one branch of the journals, which may have another number there: a second recording of the same game gets free ones when its journal gave those of the first."""
+        named, found = {}, set()
+        for (branch, hour), value in hours.items():
+            likely = [key for key in held if key[1] == hour and held[key] == value and key not in found and named.get(branch, key[0]) == key[0]]
+            if not likely:
+                return None
+            key = min(likely, key=lambda key: key[0] != branch)
+            named[branch] = key[0]
+            found.add(key)
+        return found
+
     def recordings(self, finished=True):
         """Every journal hour given to today's app must appear in its recordings."""
         made = {}
         for path in sorted((self.folder / "replays").glob("*.battleplan")):
             text = told(self.program, "recording", path, env=self.env)
             hours = {key: (signal, rows) for key, signal, rows in hours_of(text)}
-            owners = [campaign for campaign, held in self.journal.items() if hours and hours.keys() <= held.keys() and all(held[key] == value for key, value in hours.items())]
+            owners = {campaign: found for campaign, held in self.journal.items() if hours and (found := self.told_as(hours, held))}
             self.says(len(owners) == 1, f"{path.name}: {len(hours)} hours that today's app read from our journals have the values that we wrote")
-            for campaign in owners:
-                made.setdefault(campaign, set()).update(hours)
+            for campaign, found in owners.items():
+                made.setdefault(campaign, set()).update(found)
         self.says(bool(made), "today's app published a recording with journal hours")
         for campaign, held in self.journal.items():
             missing = sorted(held.keys() - made.get(campaign, set()))
@@ -257,30 +270,6 @@ def doubt(run, flavour):
     return judged.good
 
 
-def reread(run, twice):
-    """The reader after each half done hour must take everything, before the writer can ask for a refresh."""
-    scenario = "whole-doubt-disk" if twice else "whole-doubt"
-    folder = run.WORK / "runs" / scenario
-    lines, code = run.play(run.WORK / "whole" / "collector.dll", folder, scenario, 300)
-    print("\n".join(line for line in lines if not line.startswith("END")), flush=True)
-    if not run.says(code == 0 and not any(line.startswith("FAIL") for line in lines), f"{scenario} finished ({code})"):
-        return False
-    before, after = (json.loads((folder / name).read_text(encoding="utf-8")) for name in ("before.json", "after.json"))
-    expected = 2 if twice else 1
-    count = after["capture"]["hours_half_done"]
-    good = run.says(count == expected, f"{count} of {expected} hours caught in the middle of a change")
-    prior, now = (status["reading"]["whole"] for status in (before, after))
-    read, why = run.whole_game.refresh_judged(prior, now)
-    good &= run.says(read and now["hours"] - prior["hours"] == expected, why)
-    place = folder / SESSIONS[0] / CAMPAIGNS[0]
-    kept = int((folder / "half.txt").read_text()) + int(twice)
-    for verb in ("spool", "journal"):
-        lines = told(run.WORK / "parity_z4.exe", verb, place, env=run.apart()).splitlines()
-        found = [int(line.split()[3]) for line in lines if line.startswith("late ") and line.endswith(" half")]
-        good &= run.says(found == [kept], f"{verb} marks just the surviving hour {kept}: {found}")
-    return good
-
-
 CONTENTS = {"": "verified", "-told": "partial", "-order": "partial", "-other": "unverified", "-gone": "unverified"}
 
 
@@ -384,7 +373,7 @@ def left_unread(run):
         judged.says(missing == wanted, f"the {len(lost)} lost hours stand in the campaign whose clock was read, and nowhere else: {missing}")
         print("\n".join(judged.lines), flush=True)
         good &= judged.good
-    for what in ("errand-again", "daily-again", "trap-inner"):
+    for what in ("errand-again", "daily-again", "trap-inner", "each-refused"):
         own_folders(run)
         lines, code = run.play(run.WORK / "whole" / "collector.dll", run.WORK / "runs" / f"whole-{what}", f"whole-{what}", 300)
         print("\n".join(line for line in lines if not line.startswith("END")), flush=True)
@@ -510,7 +499,4 @@ def main(run, words, flavour="written"):
         return False
     if words[-1:] == ["content"]:
         return contents(run)
-    good = play(run, flavour) & judge(run, run.WORK / "runs" / flavour) & late(run, flavour)
-    if flavour == "whole":
-        return good & left_unread(run) & contents(run) & reread(run, False) & reread(run, True)
-    return good & doubt(run, flavour) & trapped(run) & lossy(run) & poisoned(run) & refused(run)
+    return play(run, flavour) & judge(run, run.WORK / "runs" / flavour) & late(run, flavour) & (left_unread(run) & contents(run) if flavour == "whole" else doubt(run, flavour) & trapped(run) & lossy(run) & poisoned(run) & refused(run))

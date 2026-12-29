@@ -170,6 +170,10 @@ pub struct AirWing {
     pub planes: i32
     pub mission_mask: u32
     pub mission_region: Option<u32>
+    pub executing_mission: Option<Vec<u8>>
+    pub effective_planes_count: Option<i32>
+    pub period: Option<i8>
+    pub aggressiveness: i32
     pub mission_active: Option<bool>
     pub stop_training_at_max_xp: bool
     pub region_change_penalty: Option<i64>
@@ -689,6 +693,10 @@ priv fn air_wing(owner: [u8], pool: content.save.Fields, fields: content.save.Fi
         planes
         mission_mask: mask.to_u32()
         mission_region
+        executing_mission: mission.bytes("executing_mission")?
+        effective_planes_count: mission.int("effective_planes_count")?
+        period: mission.int("period")?
+        aggressiveness: mission.int<i32>("aggressiveness")? ?? 0
         mission_active
         stop_training_at_max_xp
         region_change_penalty: if penalty is .Some(penalty) { .Some(penalty.raw) } else { .None }

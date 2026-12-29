@@ -6,7 +6,13 @@ static u32 ask(void *of) { Asked *asked = of; return asked->door(asked->job); }
 
 static CrewContext context(void) { return (CrewContext){{core_phase, (u64)core_attempted_hour}}; }
 static _Atomic(u32) away_from = CORE_NOBODY;
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_LOCAL(collector_helper, 4, ".long 0")
+WIN_TLS_PTR(u32, collector_helper)
+#define helper (*win_tls_at_collector_helper())
+#else
 static __declspec(thread) u32 helper;
+#endif
 static void begins(u32 crew) {
     if (crew == CREW_READERS) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     helper = 1;

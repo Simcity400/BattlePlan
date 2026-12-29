@@ -2,7 +2,7 @@
 namespace recorder.tools
 
 /// What the recordings of this run came to.
-priv struct Noted { session: str = "", recordings: Vec<str> = [], coverage: Option<recorder.session.Coverage> = .None }
+priv struct Noted { session: str = "", recordings: Vec<str> = [], kept: Vec<str> = [], coverage: Option<recorder.session.Coverage> = .None }
 priv fn Noted.look_at_the_end(mut noted: Noted) needs { std.sys.Fs } { if recorder.session.Coverage.at_the_end(noted.session) is .Some(own) { noted.coverage = .Some(own) } }
 
 /// Nobody is asked: every load is recorded, and every campaign is saved at the end.
@@ -68,6 +68,7 @@ fn record_games(options: Options, output: str, version: str, folders: sys.proces
         told.push(("missedHours", game.json.of_u64(coverage.missed_hours)))
     }
     recorded?
+    if !own.kept.is_empty() { fail failed("recording completion is partial: ${std.text.join(own.kept, "; ")}") }
 }
 /// On Linux the game is started here, because nobody else's could be recorded. It plays on when the recording ends.
 priv fn launch_native(options: Options, output: str, user: str, quitting: Quitting) needs { recorder.session.Helping } fails { publish.Failed } {
@@ -194,15 +195,19 @@ priv fn record_one(own: publish.games.GameProcess, options: Options, output: str
             }
             if ended.leaving is .Some(leaving) && (try leaving.finish()) is .Err(refused) { std.sys.Stdio.eprintln("Collector warning: ${refused.why}") }
             let recordings: Vec<str> = if ended.result is .Ok(captured) { captured.recordings.clone() } else { [] }
-            provide { Owner.Nobody(quitting.noted) } { follow_adding(quitting.control, output, folders, mut recordings) }
-            quitting.noted.with { mut own => own.recordings.append_cloned(recordings) }
+            let kept: Vec<str> = if ended.result is .Ok(captured) { captured.kept.clone() } else { [] }
+            provide { Owner.Nobody(quitting.noted) } { follow_adding(quitting.control, output, folders, mut recordings, mut kept) }
+            quitting.noted.with { mut own =>
+                own.recordings.append_cloned(recordings)
+                own.kept.append_cloned(kept)
+            }
             add_findings(ended, recordings, folders)
             weigh(ended, output, quitting.control)
         }
     }
 }
 /// Waits until the hours that still waited when the recordings were saved are in them. `recordings` are named as they are called then.
-priv fn follow_adding(control: recorder.session.Control, output: str, folders: sys.process.Folders, mut recordings: Vec<str>) needs { recorder.session.Helping, recorder.session.Owner } {
+priv fn follow_adding(control: recorder.session.Control, output: str, folders: sys.process.Folders, mut recordings: Vec<str>, mut kept: Vec<str>) needs { recorder.session.Helping, recorder.session.Owner } {
     for adding in move control.take_adding() {
         let told: Option<u64> = .None
         loop {
@@ -211,12 +216,14 @@ priv fn follow_adding(control: recorder.session.Control, output: str, folders: s
                     told = hours
                     if hours is .Some(left) { say("Saved. $left hours are still being added.") }
                 }
-                .All { recordings: all, omitted, .. } => {
+                .All { recordings: all, omitted, concerns, kept: apart, .. } => {
                     recordings.retain { own => recorder.session.is_there(own) && !all.contains(own) }
                     recordings.append_cloned(all)
                     let left_out: u64 = 0
                     for own in omitted { left_out += own.hours }
-                    say(if left_out == 0 { "Every hour is in its recording." } else { "Every hour is in its recording but $left_out of loads that weren't let in." })
+                    for words in concerns { std.sys.Stdio.eprintln(words) }
+                    kept.append_cloned(apart)
+                    if apart.is_empty() { say(if left_out == 0 { "Every hour is in its recording." } else { "Every hour is in its recording but $left_out of loads that weren't let in." }) }
                     break
                 }
                 .Failed(why) => {

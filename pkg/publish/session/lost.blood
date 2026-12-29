@@ -183,6 +183,9 @@ priv fn failure_session(session: str, witness: record.witness.TerminalWitness) -
 priv fn lost_from(recording: record.file.Recording, mut unpacker: record.file.Unpacker, path: str, told_lost: Lost, is_failing: bool, numbers: [publish.live.Numbered], past: u64) -> Option<record.records.CampaignRecords> needs { publish.Outside } fails { publish.Failed } {
     let own = record.session.RecordedCampaign.of(recording, mut unpacker) catch { why => fail failure(path, why.text()) }
     let lost = told_lost.in_recording(own.records.branches, numbers, past)
+    // The spool may have had hours of which the collector could not say any more that they are safe.
+    for range in mut lost.ranges { for span in own.spans { if span.branch == range.branch && span.first_hour <= range.first_hour && span.last_hour >= range.first_hour { range.first_hour = span.last_hour.saturating_add(1) } } }
+    lost.ranges.retain({ range => range.first_hour <= range.last_hour })
     let .Some(at) = own.records.sessions.find_index({ session => session.id == lost.witness.session }) else { return .None }
     let told = try own.history(recording)
     let history: Result<record.session.CampaignHistory, str> = match told {
@@ -621,10 +624,15 @@ priv fn Telling.failed_gap(telling: Telling, at: Context, resolved: Option<u64>)
 /// Whether it is said already that the capture is partial. Refused when something else is said.
 priv fn Telling.says(telling: Telling, partial: record.records.Control) -> bool fails { record.Invalid } {
     let said: Vec<record.records.Control> = []
+    // Two recordings of one game have the same session, and each may have failed.
+    let is_shared = false
+    if telling.held is .Some(held) {
+        for one in held.records.cursors { for other in held.records.cursors { if one.session == telling.witness.session && other.session == one.session && other.source != one.source { is_shared = true } } }
+    }
     for one in telling.found { if one is .Control(control) && control is .Partial { .. } { said.push(control.clone()) } }
     if telling.held is .Some(held) { for control in held.records.controls { if control is .Partial { session, .. } && session == telling.witness.session { said.push(control.clone()) } } }
-    for control in said { if control != partial { fail invalid("recorded partial outcome differs from the failure witness") } }
-    !said.is_empty()
+    if !is_shared { for control in said { if control != partial { fail invalid("recorded partial outcome differs from the failure witness") } } }
+    said.contains(partial)
 }
 
 /// The two gaps in their order, each behind the start of its branch where that has to be said. Two that touch are one.
@@ -653,11 +661,12 @@ priv fn joined(range_start: Option<record.records.BranchStart>, range: Option<re
 fn Telling.new_records(telling: Telling) -> record.records.CampaignRecords {
     let records = record.records.CampaignRecords.none()
     let known: record.records.CampaignRecords = if telling.held is .Some(held) { held.records.clone() } else { record.records.CampaignRecords.none() }
+    let spans: Vec<(u64, i32, i32)> = if telling.held is .Some(held) { [(span.branch, span.first_hour, span.last_hour) for span in held.spans] } else { [] }
     for one in telling.found {
         match one {
             .SessionStart(session) => if !known.sessions.any({ held => held.id == session.id }) { records.sessions.push(session.clone()) }
             .BranchStart(start) => if !known.branches.any({ held => held.id == start.id }) && !records.branches.any({ held => held.id == start.id }) { records.branches.push(start) }
-            .Gap(gap) => for lost in telling.not_recorded(gap) { if !known.gaps.contains(lost) { records.gaps.push(lost.clone()) } }
+            .Gap(gap) => for lost in gap.outside(spans) { if !known.gaps.contains(lost) { records.gaps.push(lost.clone()) } }
             .Control(control) => if control.doubt() is .Some(doubt) {
                 let held = known.doubts.clone()
                 if record.records.add_doubt(mut held, doubt) { let _ = record.records.add_doubt(mut records.doubts, doubt) }
@@ -665,20 +674,4 @@ fn Telling.new_records(telling: Telling) -> record.records.CampaignRecords {
         }
     }
     records
-}
-
-/// The stretches of a gap that no recorded hour lies in.
-priv fn Telling.not_recorded(telling: Telling, gap: record.records.Gap) -> Vec<record.records.Gap> {
-    let spans: Vec<(i64, i64)> = []
-    if telling.held is .Some(held) { for span in held.spans { if span.branch == gap.branch { spans.push((span.first_hour.to_i64(), span.last_hour.to_i64())) } } }
-    spans.sort()
-    let left: Vec<record.records.Gap> = []
-    let (first, last) = (gap.first_hour.to_i64(), gap.last_hour.to_i64())
-    for (from, to) in spans {
-        if to < first || from > last { continue }
-        if from > first { left.push(record.records.Gap { branch: gap.branch, first_hour: first.to_i32(), last_hour: (from - 1).to_i32(), reason: gap.reason.clone() }) }
-        first = to + 1
-    }
-    if first <= last { left.push(record.records.Gap { branch: gap.branch, first_hour: first.to_i32(), last_hour: last.to_i32(), reason: gap.reason.clone() }) }
-    left
 }

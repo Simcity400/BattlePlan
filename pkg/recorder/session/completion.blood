@@ -114,8 +114,7 @@ priv fn reopen_if_written(session: str, mut completed: std.json.Value) -> bool n
         publish.session.write_json(path_in(session, COMPLETED_FILE), completed)?
     }
     let written = publish.session.written_campaigns(session)?
-    let alone = spools_without_journals(session, written)?
-    for campaign in alone { written.push(campaign.clone()) }
+    for campaign in publish.session.spools_apart(session)? { if !written.contains(campaign) { written.push(campaign.clone()) } }
     if written.is_empty() { return false }
     let issues = texts_at(completed, "issues")
     issues.push("recorded hours await recovery; spool retained")

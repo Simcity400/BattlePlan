@@ -17,9 +17,13 @@ pub struct SortieTables {
 /// **What is read plainly** is little: the countries that fly and where they have sent volunteers, how much of the night counts while the game holds the weather still, and what a script has set.
 ///
 /// The four tables stand or fall together: the first refusal leaves all of them unavailable, and the next hour is told whole.
+///
+/// **An hour in which nothing was read anew and the same was asked for** makes no row: what the tables said last goes on. Whatever else a row is made of has to go into `Found.asks_the_same`.
 pub struct Sorties {
     priv kept: Kept
     priv found: Found
+    /// What was asked for in the hour that was told last, as long as its rows are those of the tables.
+    priv stood: Option<Found>
     priv missions: collector.projection.Held<MissionNote>
     priv base_countries: collector.projection.Rows<record.tables.domains.air.AirSortieBaseCountryRow>
     priv modifiers: collector.projection.Rows<record.tables.domains.air.AirSortieModifierRow>
@@ -41,6 +45,7 @@ struct Found {
     overrides: Result<Vec<record.tables.domains.air.AirSortieModifierRow>, engine.memory.Refused>
     metadata: Option<record.tables.domains.air.AirSortieModifierMetadataRow>
 }
+@derive(Copy, Eq)
 struct Mission {
     wing: u64
     area: Option<u32>
@@ -49,20 +54,20 @@ struct Mission {
     /// How much of the night counts over its region, if that matters to it.
     night: Option<i64>
 }
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Stay { handle: u64, special: u64, first: u64, count: u64 }
 /// `has_fuel`: the country flies itself. The fuel is only told of those.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Share { key: u64, slot: u32, has_fuel: bool }
 /// `place` is where the region lies.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Flight { slot: u32, area: u32, place: u64 }
 priv const NOT_READ: str = "air sortie inputs not captured"
 fn Found.nothing(why: str) -> Found { Found { failure: .Some(why.clone()), missions: [], stays: [], shares: [], areas: [], flights: [], fliers: [], overrides: .Ok([]), metadata: .None } }
 
 pub fn Sorties.new() -> Sorties {
     Sorties {
-        kept: Kept.new(), found: Found.nothing(NOT_READ), missions: collector.projection.Held.new(), base_countries: collector.projection.Rows.new(), modifiers: collector.projection.Rows.new()
+        kept: Kept.new(), found: Found.nothing(NOT_READ), stood: .None, missions: collector.projection.Held.new(), base_countries: collector.projection.Rows.new(), modifiers: collector.projection.Rows.new()
         special_bases: collector.projection.Rows.new(), withheld: collector.memory.Withheld.nothing()
     }
 }
@@ -86,6 +91,16 @@ pub fn Sorties.read(mut sorties: Sorties, at: collector.projection.At, wings: [e
 /// In place of `read`, when the wings, their missions or their bases couldn't be read. The tables are unavailable for this reason.
 pub fn Sorties.missed(mut sorties: Sorties, why: str) { sorties.found = Found.nothing(why) }
 
+/// Whether it asks for what `before` asked for, and what it has read plainly says the same: the night over the regions aside, which only the missions tell.
+fn Found.asks_the_same(found: Found, before: Found) -> bool {
+    if found.failure.is_some() || before.failure.is_some() || found.missions.len() != before.missions.len() { return false }
+    for i in 0..found.missions.len() { if (Mission { night: .None, ..found.missions[i] }) != (Mission { night: .None, ..before.missions[i] }) { return false } }
+    if found.stays != before.stays || found.shares != before.shares || found.areas != before.areas || found.flights != before.flights || found.fliers != before.fliers { return false }
+    match (found.overrides, before.overrides) {
+        (.Ok(now), .Ok(old)) => now == old
+        _ => false
+    }
+}
 priv fn Found.clear(mut found: Found) {
     found.failure = .None
     found.missions.clear()
@@ -395,7 +410,7 @@ fn Flown.note(mission: Flown, night: Option<i64>) -> MissionNote {
     }
     note
 }
-priv fn MissionNote.row(note: MissionNote, wing: u64, reached: [u32]) -> record.tables.domains.air.AirMissionInputRow {
+fn MissionNote.row(note: MissionNote, wing: u64, reached: [u32]) -> record.tables.domains.air.AirMissionInputRow {
     record.tables.domains.air.AirMissionInputRow {
         wing, coverage_raw: note.coverage_raw, reassignment_penalty_raw: note.reassignment_penalty_raw, last_target_province: note.last_target_province
         reached_count: note.reached_count.to_i32(), reached_provinces: reached.to_vec(), definition_map_flags: note.map_flags
@@ -411,6 +426,13 @@ priv fn MissionNote.row(note: MissionNote, wing: u64, reached: [u32]) -> record.
 pub fn Sorties.tell(mut sorties: Sorties, at: collector.projection.At, stretch: collector.projection.Stretch) -> SortieTables {
     let found = Found.nothing(NOT_READ)
     std.mem.swap(mut found, mut sorties.found)
+    let before = std.mem.replace(mut sorties.stood, .None)
+    if before is .Some(old) && sorties.kept.is_as_before() && found.asks_the_same(old) {
+        if sorties.goes_on(at, stretch, found, old) is .Some(told) {
+            sorties.stood = .Some(move found)
+            return told
+        }
+    }
     let read = try found.lay(sorties.kept)
     let laid = match move read {
         .Ok(rows) => rows
@@ -429,8 +451,21 @@ pub fn Sorties.tell(mut sorties: Sorties, at: collector.projection.At, stretch: 
         special_bases: sorties.special_bases.tell(stretch.at(.AirSortieSpecialBases, at.hour), ended[3], move special_bases)
         metadata: found.tell_metadata(at)
     }
-    sorties.found = move found
+    sorties.stood = .Some(move found)
     told
+}
+/// The tables of an hour whose rows are those of the last one. `.None` when one of them doesn't stand: then all are laid.
+priv fn Sorties.goes_on(mut sorties: Sorties, at: collector.projection.At, stretch: collector.projection.Stretch, found: Found, before: Found) -> Option<SortieTables> {
+    let (missions, base_countries, modifiers, special_bases) = (stretch.at(.AirMissionInputs, at.hour), stretch.at(.AirSortieBaseCountries, at.hour), stretch.at(.AirSortieModifiers, at.hour), stretch.at(.AirSortieSpecialBases, at.hour))
+    if !sorties.missions.stands(missions) || !sorties.base_countries.stands(base_countries) || !sorties.modifiers.stands(modifiers) || !sorties.special_bases.stands(special_bases) { return .None }
+    let told: Option<collector.projection.Told<record.tables.domains.air.AirMissionInputRow>> = if found.missions == before.missions { sorties.missions.goes_on(missions) } else { .None }
+    .Some(SortieTables {
+        missions: told ?? tell_missions(mut sorties.missions, sorties.kept, missions, .Rows(found.missions.len()), found.missions)
+        base_countries: sorties.base_countries.goes_on(base_countries)?
+        modifiers: sorties.modifiers.goes_on(modifiers)?
+        special_bases: sorties.special_bases.goes_on(special_bases)?
+        metadata: found.tell_metadata(at)
+    })
 }
 priv fn tell_missions(mut held: collector.projection.Held<MissionNote>, kept: Kept, moment: collector.projection.Moment, end: engine.memory.Outcome, missions: [Mission]) -> collector.projection.Told<record.tables.domains.air.AirMissionInputRow> {
     held.tell_noted(moment, end, missions, { mission, mut words =>
@@ -452,6 +487,7 @@ pub fn Sorties.settled(mut sorties: Sorties) { sorties.found.failure = .Some(NOT
 pub fn Sorties.forget(mut sorties: Sorties) {
     sorties.kept = Kept.new()
     sorties.found = Found.nothing(NOT_READ)
+    sorties.stood = .None
     sorties.missions.forget()
     sorties.base_countries.forget()
     sorties.modifiers.forget()

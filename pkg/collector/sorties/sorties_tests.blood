@@ -265,10 +265,17 @@ priv fn compare_sorties(alternate: bool) needs { collector.slots.Native, collect
     made.modifiers(thing + 0x50, LISTS + 0x3200, [(KEY, 300)])
     let ends = LISTS + 0x240
     for (at, value) in [(ends, node), (ends + 8, node), (node, ends), (node + 8, ends), (node + 0x10, AREA), (node + 0x18, thing), (country_at(2) + 0x4d8 + 0x10, 1u64)] { made.u64(at, value) }
+    made.header(PROGRAM + DETECTION.at, LISTS + 0x7000, 1)
+    made.u64(LISTS + 0x7000, 8)
     let sorties = Sorties.new()
     let bases: Vec<BaseWitness> = [BaseWitness { handle: 9, base: .Some(engine.raids.BaseReference { object: BASE, state: .Some(1), province: .Some(1), host: 0, kind: 0 }) }]
     let seed: u64 = 9
     let (quiet, walked): (u64, u64) = (0, 0)
+    // What a recording has that takes in what is told.
+    let base_countries: Map<uint.U128, record.tables.domains.air.AirSortieBaseCountryRow> = Map.new()
+    let modifiers: Map<uint.U128, record.tables.domains.air.AirSortieModifierRow> = Map.new()
+    let missions: Map<uint.U128, record.tables.domains.air.AirMissionInputRow> = Map.new()
+    let rested: u64 = 0
     for hour in 5i32..205 {
         let flown: Vec<u32> = [2, 0, 1]
         // For some hours one of them stays on the ground.
@@ -288,6 +295,8 @@ priv fn compare_sorties(alternate: bool) needs { collector.slots.Native, collect
                 _ => made.numbers(country_at(1) + engine.country.Country.VOLUNTEER_HOSTS.offset, LISTS + 0x400, [(1 + value % 2).to_u32()])
             }
         }
+        // A script changes how far a country sees, and nothing that is kept is another.
+        made.i64(LISTS + 0x7008, (hour / 7).to_i64())
         let fresh = Sorties.new()
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
             if alternate && hour % 2 == 0 { sorties.kept.picture.begins_alone() }
@@ -307,9 +316,18 @@ priv fn compare_sorties(alternate: bool) needs { collector.slots.Native, collect
         let cost = sorties.kept.picture.cost()
         if cost.walked == 0 { quiet += 1 }
         if hour > 5 { walked += cost.walked }
-        let _ = sorties.tell(hour_of(hour), since(5))
+        if sorties.stood is .Some(before) { if sorties.kept.is_as_before() && sorties.found.asks_the_same(before) { rested += 1 } }
+        let wanted: Vec<record.tables.domains.air.AirMissionInputRow> = []
+        for mission in fresh.found.missions {
+            let flown: view Flown = fresh.kept.flown[mission.place.to_u64()]
+            wanted.push(flown.note(mission.night).row(mission.wing, flown.reached))
+        }
+        let told = sorties.tell(hour_of(hour), since(5))
+        assert take_in(told.base_countries, mut base_countries) && has_all(base_countries, theirs.base_countries)
+        assert take_in(told.modifiers, mut modifiers) && has_all(modifiers, theirs.modifiers)
+        assert take_in(told.missions, mut missions) && has_all(missions, wanted)
         // A frame is lost.
         if hour != 120 { sorties.kept.picture.settled() }
     }
-    if !alternate { assert quiet > 50 && walked < 250 }
+    if !alternate { assert quiet > 50 && walked < 250 && rested > 40 }
 }

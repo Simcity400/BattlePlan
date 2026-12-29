@@ -75,7 +75,7 @@ fn LogTable.take_told(mut table: LogTable, id: record.file.TableId) -> Option<To
     .Some(ToldTable { table: id, keys: [], alive: ToldColumn.none(.Number), columns: [], standings: std.mem.take(mut table.told_standings), rows: .Some(std.mem.replace(mut table.told, next)) })
 }
 
-fn LogTable.end_hour(mut table: LogTable, hour: i32, mut out: Vec<Waiting>) fails { NotWritten } {
+fn LogTable.end_hour(mut table: LogTable, hour: i32, flushes: bool, mut out: Vec<Waiting>) fails { NotWritten } {
     table.ended = .Some(hour)
     if !table.is_dirty { return }
     table.is_dirty = false
@@ -87,6 +87,7 @@ fn LogTable.end_hour(mut table: LogTable, hour: i32, mut out: Vec<Waiting>) fail
         }
         table.next_standing = .None
     }
+    if !flushes { return }
     table.flush_full(mut out)
     if table.amendments.rows.len() >= MOST_AMENDMENTS { table.flush_amendments(mut out)? }
     if table.block.born.len() >= ENOUGH || table.amendments.rows.len() >= ENOUGH { table.flush(mut out)? }

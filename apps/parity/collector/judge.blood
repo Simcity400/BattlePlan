@@ -98,6 +98,11 @@ fn rust_rows(table: record.tables.Table, columns: [record.rows.Column], count: u
         let from = at
         let ends: Vec<u32> = Vec.with_capacity(kinds.len())
         cells.clear()
+        if table == .WarLendLeaseHistories {
+            for _ in kinds { record.rows.take_whole(.I64, bytes, mut at, mut cells)? }
+            rows.push(flat_of(key, kinds, std.u64.MAX, cells)?)
+            continue
+        }
         for kind in kinds {
             record.rows.take_whole(kind, bytes, mut at, mut cells)?
             ends.push((at - from).to_u32())

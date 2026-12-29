@@ -6,7 +6,13 @@ enum { CHUNK = 0x8000, SLACK = 0x1000, NEAR_SLOTS = 64, NEAR_AT = 0x1480, KEPT_S
 typedef struct Chunk { struct Chunk *next; u64 end; u32 thread; } Chunk;
 _Static_assert(sizeof(Chunk) <= 64, "the first note begins behind the head");
 
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_GLOBAL(core_cursor, 8, ".quad 0")
+WIN_TLS_PTR(u64, core_cursor)
+#define core_cursor (*win_tls_at_core_cursor())
+#else
 __declspec(thread) u64 core_cursor;
+#endif
 #ifdef _WIN32
 extern ULONG _tls_index;
 #endif
@@ -44,17 +50,35 @@ static int has_steady_clock(void) {
 }
 
 enum { NOTE_HOOK, NOTE_CALLER, NOTE_ARGUMENTS };
-static u64 cursor(void) { return near_at ? *(volatile u64 *)((u64)NtCurrentTeb() + near_at) : core_cursor; }
+static u64 cursor(void) {
+    if (!near_at) return core_cursor;
+    u64 at;
+    __asm__("movq %%gs:(%1), %0" : "=r"(at) : "r"((u64)near_at));
+    return at;
+}
 static SRWLOCK pausing = SRWLOCK_INIT;
 static _Atomic(u32) batches_open;
 static u32 has_due;
-void core_cursor_is(Thread *t) { t->cursor_at = near_at ? (volatile LONG64 *)((u64)NtCurrentTeb() + near_at) : (volatile LONG64 *)&core_cursor; }
+#if defined(_WIN32) && !defined(__clang__)
+static inline u64 read_gs_64(u32 off) {
+    u64 v;
+    __asm__("movq %%gs:(%1), %0" : "=r"(v) : "r"((u64)off));
+    return v;
+}
+#endif
+void core_cursor_is(Thread *t) {
+#if defined(_WIN32) && !defined(__clang__)
+    t->cursor_at = near_at ? (volatile LONG64 *)(read_gs_64(0x30) + near_at) : (volatile LONG64 *)&core_cursor;
+#else
+    t->cursor_at = near_at ? (volatile LONG64 *)((u64)NtCurrentTeb() + near_at) : (volatile LONG64 *)&core_cursor;
+#endif
+}
 void core_cursor_goes(Thread *t) {
     AcquireSRWLockExclusive(&pausing);
     t->cursor_at = NULL;
     ReleaseSRWLockExclusive(&pausing);
 }
-static __declspec(noinline) u64 close_cursor(Thread *t) {
+static COLLECTOR_NOINLINE u64 close_cursor(Thread *t) {
     u64 at;
     while ((at = (u64)*t->cursor_at)) {
         atomic_store(&t->paused_at, at);
@@ -63,27 +87,19 @@ static __declspec(noinline) u64 close_cursor(Thread *t) {
     return at;
 }
 #ifdef _WIN32
-typedef struct Pausing { Thread *thread; u64 at; } Pausing;
-
-static void pause_cursor(void *arg) {
-    Pausing *p = arg;
-    p->at = close_cursor(p->thread);
-}
-#endif
-
+int32_t sys_guarded(void (*what)(void *of), void *of, int (*refused)(const EXCEPTION_RECORD *fault, const void *of));
+typedef struct { Thread *thread; u64 at; } PauseCursor;
+static void pause_cursor_run(void *of) { PauseCursor *p = of; p->at = close_cursor(p->thread); }
+static int pause_cursor_any(const EXCEPTION_RECORD *fault, const void *of) { (void)fault; (void)of; return EXCEPTION_EXECUTE_HANDLER; }
 static u64 pause(Thread *t) {
     if (!t->cursor_at) return 0;
-#ifdef _WIN32
-    Pausing p = {t, 0};
-    if (!sys_guarded(pause_cursor, &p, stop_reading)) {
-        t->cursor_at = NULL;
-        return 0;
-    }
+    PauseCursor p = {t, 0};
+    if (!sys_guarded(pause_cursor_run, &p, pause_cursor_any)) { t->cursor_at = NULL; return 0; }
     return p.at;
-#else
-    return close_cursor(t);
-#endif
 }
+#else
+static u64 pause(Thread *t) { return t->cursor_at ? close_cursor(t) : 0; }
+#endif
 static u64 stands_at(const Thread *t) { return *(const volatile u32 *)&t->is_short ? atomic_load(&t->paused_at) : 0; }
 void core_pause_others(const Thread *own, int is_due) {
     if (!has_due && !atomic_load(&batches_open)) return;
@@ -116,8 +132,11 @@ int core_wrote_since(void) {
     }
     return wrote;
 }
-static void set_cursor(u64 at) { if (near_at) *(volatile u64 *)((u64)NtCurrentTeb() + near_at) = at; else core_cursor = at; }
-static __declspec(noinline) void close_own(Thread *t) {
+static void set_cursor(u64 at) {
+    if (!near_at) { core_cursor = at; return; }
+    __asm__("movq %0, %%gs:(%1)" : : "r"(at), "r"((u64)near_at) : "memory");
+}
+static COLLECTOR_NOINLINE void close_own(Thread *t) {
     AcquireSRWLockExclusive(&pausing);
     atomic_store(&t->paused_at, t->cursor);
     set_cursor(0);
@@ -135,7 +154,11 @@ static void open_short(Thread *t) {
 typedef struct Way { u32 near_at, index, offset, is_steady; u64 fault; } Way;
 EXCEPTION_DISPOSITION core_note_fault(EXCEPTION_RECORD *fault, void *frame, CONTEXT *context, DISPATCHER_CONTEXT *there);
 void core_note_way(Way *out) {
+#if defined(_WIN32) && !defined(__clang__)
+    u64 block = ((const u64 *)read_gs_64(0x58))[_tls_index];
+#else
     u64 block = ((const u64 *)__readgsqword(0x58))[_tls_index];
+#endif
     *out = (Way){near_at, _tls_index, (u32)((u64)&core_cursor - block), is_steady, (u64)core_note_fault};
 }
 #endif
@@ -367,8 +390,20 @@ static List *choose(void) {
     }
     return first;
 }
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_STORAGE_LOCAL(collector_played_clock, 8, ".quad 0")
+WIN_TLS_PTR(u64, collector_played_clock)
+#define played_clock (*win_tls_at_collector_played_clock())
+WIN_TLS_STORAGE_LOCAL(collector_played_thread, 4, ".long 0")
+WIN_TLS_PTR(u32, collector_played_thread)
+#define played_thread (*win_tls_at_collector_played_thread())
+WIN_TLS_STORAGE_LOCAL(collector_played_by_no_writer, 4, ".long 0")
+WIN_TLS_PTR(u32, collector_played_by_no_writer)
+#define played_by_no_writer (*win_tls_at_collector_played_by_no_writer())
+#else
 static __declspec(thread) u64 played_clock;
 static __declspec(thread) u32 played_thread, played_by_no_writer;
+#endif
 u64 core_played(u32 *thread, u32 *by_no_writer) {
     if (played_clock) { *thread = played_thread; *by_no_writer = played_by_no_writer; }
     return played_clock;

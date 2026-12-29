@@ -29,7 +29,8 @@ struct Missions {
 }
 /// What the hour has given, or why it hasn't.
 priv struct Hour {
-    missions: Result<Vec<engine.air.AirRegionalMissionRow>, engine.memory.Refused>
+    /// Whose rows lie in `lists`.
+    missions: Result<(), engine.memory.Refused>
     patrols: Result<Vec<record.tables.domains.air.AirNavalPatrolCombatRow>, engine.memory.Refused>
     witnesses: Result<Vec<collector.sorties.BaseWitness>, engine.memory.Refused>
     crews: Result<Vec<record.tables.domains.air.AirGroundCrewRow>, engine.memory.Refused>
@@ -57,17 +58,17 @@ enum Listed { Wings(Vec<engine.air.WingIdentity>), Same, Nobody }
 fn Missions.read(mut missions: Missions, at: collector.projection.At, move wings: Listed, is_same_list: bool, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     missions.crews.begin(at)
     let (has_wings, are_same) = (!(wings is .Nobody), wings is .Same)
-    let listed: Result<Vec<engine.air.AirRegionalMissionRow>, engine.memory.Refused> = refusal(NO_WINGS)
+    let listed: Result<(), engine.memory.Refused> = refusal(NO_WINGS)
     if move wings is .Wings(all) { missions.census.renew(move all, is_same_list) }
     if has_wings {
         times.timed(.AirRegionalMissions, { mut _times => withheld.reading(.AirRegionalMissions, { => missions.lists.read(at.game, missions.census.wings, are_same) }) })
-        listed = missions.lists.rows.clone()
+        listed = match missions.lists.rows { .Ok(_) => .Ok(()), .Err(refused) => refusal(refused.why) }
     }
     if listed is .Err(_) {
         missions.lack(at, has_wings, move listed, mut withheld)
         return
     }
-    let enlisted = match listed {
+    let enlisted = match missions.lists.rows {
         .Ok(rows) => try missions.census.enlist(rows)
         .Err(_) => refusal(NO_CENSUS)
     }
@@ -95,7 +96,7 @@ priv const NO_TRANSFER_BASES: str = "Air transfers lack the complete base witnes
 priv fn read_sorties(at: collector.projection.At, mut sorties: collector.sorties.Sorties, census: Census, witnesses: [collector.sorties.BaseWitness]) needs { collector.core.Reading } { sorties.read(at, census.wings, census.on_duty, witnesses) }
 
 /// The missions couldn't be read, and so none of what is made from them.
-priv fn Missions.lack(mut missions: Missions, at: collector.projection.At, has_wings: bool, move listed: Result<Vec<engine.air.AirRegionalMissionRow>, engine.memory.Refused>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+priv fn Missions.lack(mut missions: Missions, at: collector.projection.At, has_wings: bool, move listed: Result<(), engine.memory.Refused>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     missions.lack_joins(NO_CENSUS, has_wings)
     missions.hour.missions = move listed
     // Rust names what is wrong with the countries first, when nothing at all can be read.
@@ -130,29 +131,46 @@ struct Told {
 }
 /// `bases` are the rows of `AirBases` of the same hour, when all were read, and `supply` how well the units of every country are supplied in every region. Without it the rows of the crews stand alone. `moved` are the slots of the countries
 /// whose supply is another than in the hour before, if that is known: then only the rows of these are put together, and of those whose crews are others.
-fn Missions.tell(mut missions: Missions, at: collector.projection.At, stretch: collector.projection.Stretch, bases: Option<[engine.air.AirBaseRow]>, supply: Option<[engine.raids.MapAirSupplySummary]>, moved: Option<[u32]>) -> Told {
+fn Missions.tell(mut missions: Missions, at: collector.projection.At, stretch: collector.projection.Stretch, bases: Option<[engine.air.AirBaseRow]>, supply: Option<[engine.raids.MapAirSupplySummary]>, moved: Option<[u32]>, mut times: collector.timing.TableTimes) -> Told needs { std.sys.Clock } {
     let hour = std.mem.replace(mut missions.hour, Hour.nothing(NOT_READ))
     let Hour { missions: listed, patrols, witnesses, crews: alone, transfers } = move hour
-    let rows: Result<Vec<record.tables.domains.air.AirRegionalMissionRow>, engine.memory.Refused> = match move listed {
-        .Ok(found) => .Ok([record.tables.domains.air.AirRegionalMissionRow { wing: one.wing, ordinal: one.ordinal, active_order: missions.lists.labels.of(one.wing) } for one in found])
-        .Err(refused) => .Err(refused)
-    }
-    let references = match witnesses {
-        .Ok(found) => missions.references.tell(at, stretch, .Rows(found.len()), found, bases)
-        .Err(refused) => missions.references.tell(at, stretch, .Unavailable(refused.why.clone()), [], bases)
-    }
+    let told_missions = times.timed(.AirRegionalMissions, { mut _times => missions.tell_missions(at, stretch, listed) })
+    let references = times.timed(.AirReferenceWitnesses, { mut _times => tell_references(mut missions.references, at, stretch, witnesses, bases) })
     Told {
-        missions: tell_rows(mut missions.told_missions, .AirRegionalMissions, at, stretch, move rows)
+        missions: move told_missions
         patrols: tell_rows(mut missions.told_patrols, .AirNavalPatrolCombats, at, stretch, move patrols)
         witnesses: move references
-        sorties: missions.sorties.tell(at, stretch)
-        crews: missions.tell_crews(at, stretch, move alone, supply, moved)
+        sorties: times.timed(.AirMissionInputs, { mut _times => missions.sorties.tell(at, stretch) })
+        crews: times.timed(.AirGroundCrews, { mut _times => missions.tell_crews(at, stretch, mut alone, supply, moved) })
         transfers: tell_rows(mut missions.told_transfers, .AirTransferInputs, at, stretch, move transfers)
     }
 }
-fn Missions.tell_crews(mut missions: Missions, at: collector.projection.At, stretch: collector.projection.Stretch, move alone: Result<Vec<record.tables.domains.air.AirGroundCrewRow>, engine.memory.Refused>, supply: Option<[engine.raids.MapAirSupplySummary]>, moved: Option<[u32]>) -> collector.projection.Told<record.tables.domains.air.AirGroundCrewRow> {
+priv fn tell_references(mut references: collector.sorties.References, at: collector.projection.At, stretch: collector.projection.Stretch, witnesses: Result<Vec<collector.sorties.BaseWitness>, engine.memory.Refused>, bases: Option<[engine.air.AirBaseRow]>) -> collector.projection.Told<record.tables.domains.air.AirReferenceWitnessRow> {
+    match witnesses {
+        .Ok(found) => references.tell(at, stretch, .Rows(found.len()), found, bases)
+        .Err(refused) => references.tell(at, stretch, .Unavailable(refused.why.clone()), [], bases)
+    }
+}
+/// While the lists are those of the hour before, no row is made.
+priv fn Missions.tell_missions(mut missions: Missions, at: collector.projection.At, stretch: collector.projection.Stretch, listed: Result<(), engine.memory.Refused>) -> collector.projection.Told<record.tables.domains.air.AirRegionalMissionRow> {
+    let witness: [u64; 1] = [missions.lists.number]
+    let is_there = listed.is_ok()
+    if is_there { if missions.told_missions.carried(stretch.at(.AirRegionalMissions, at.hour), witness) is .Some(on) { return .Same { on } } }
+    let rows: Result<Vec<record.tables.domains.air.AirRegionalMissionRow>, engine.memory.Refused> = match listed {
+        .Ok(_) => match missions.lists.rows {
+            .Ok(found) => .Ok([record.tables.domains.air.AirRegionalMissionRow { wing: one.wing, ordinal: one.ordinal, active_order: missions.lists.labels.of(one.wing) } for one in found])
+            .Err(refused) => refusal(refused.why)
+        }
+        .Err(refused) => refusal(refused.why)
+    }
+    let told = tell_rows(mut missions.told_missions, .AirRegionalMissions, at, stretch, move rows)
+    if is_there { missions.told_missions.vouch(witness) }
+    told
+}
+fn Missions.tell_crews(mut missions: Missions, at: collector.projection.At, stretch: collector.projection.Stretch, mut alone: Result<Vec<record.tables.domains.air.AirGroundCrewRow>, engine.memory.Refused>, supply: Option<[engine.raids.MapAirSupplySummary]>, moved: Option<[u32]>) -> collector.projection.Told<record.tables.domains.air.AirGroundCrewRow> {
     let before = std.mem.take(mut missions.were_alone)
-    match move alone {
+    let read = std.mem.replace(mut alone, refusal(NOT_READ))
+    match move read {
         .Ok(rows) => {
             let moment = stretch.at(.AirGroundCrews, at.hour)
             if supply is .Some(summaries) && moved is .Some(slots) && missions.told_crews.stands(moment) {

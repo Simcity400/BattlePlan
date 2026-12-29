@@ -142,7 +142,7 @@ fn Part.covers<R: record.rows.Row>(mut part: Part, selection: collector.workers.
     let before = std.mem.replace(mut part.owners, selection.owners().to_vec())
     if selection.is_whole { return .None }
     let covers = covers_of<R>(selection.read_owners())
-    for owner in before { if !selection.is_there(owner) { covers.push(collector.projection.Range.from_owner<R>(owner)) } }
+    for owner in selection.gone(before) { covers.push(collector.projection.Range.from_owner<R>(owner)) }
     .Some(covers)
 }
 /// The same when it is known of all but these of those who were read that their rows are as they were.
@@ -150,7 +150,7 @@ fn Part.covers_some<R: record.rows.Row>(mut part: Part, selection: collector.wor
     let before = std.mem.replace(mut part.owners, selection.owners().to_vec())
     if selection.is_whole { return .None }
     let covers = covers_of<R>(others)
-    for owner in before { if !selection.is_there(owner) { covers.push(collector.projection.Range.from_owner<R>(owner)) } }
+    for owner in selection.gone(before) { covers.push(collector.projection.Range.from_owner<R>(owner)) }
     .Some(covers)
 }
 /// `covers` are the keys of everything that was read, or `.None` when that was all there is. `rows` are all rows there are with such keys.

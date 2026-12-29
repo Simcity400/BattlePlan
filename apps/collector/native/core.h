@@ -4,13 +4,6 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <intrin.h>
-int32_t sys_guarded(void (*what)(void *of), void *of, int (*refused)(const EXCEPTION_RECORD *fault, const void *of));
-
-static inline int stop_reading(const EXCEPTION_RECORD *fault, const void *of) {
-    (void)fault;
-    (void)of;
-    return EXCEPTION_EXECUTE_HANDLER;
-}
 #else
 #include "../../collector_linux/native/system.h"
 #endif
@@ -65,8 +58,15 @@ typedef u32 (*Question)(Call *);
 
 void *core_zeroed(size_t size);
 void core_free(void *block);
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_PTR(u64, core_refused_bytes)
+#define core_refused_bytes (*win_tls_at_core_refused_bytes())
+WIN_TLS_PTR(u32, core_refused_while_running)
+#define core_refused_while_running (*win_tls_at_core_refused_while_running())
+#else
 extern __declspec(thread) u64 core_refused_bytes;
 extern __declspec(thread) u32 core_refused_while_running;
+#endif
 extern _Atomic(u32) core_was_refused;
 
 typedef struct Take { uint8_t base, width; int32_t offset; } Take;
@@ -113,9 +113,14 @@ typedef struct Thread {
     char apart[64];
 } Thread;
 #define HALFWAY 0x80000000u
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_PTR(Thread *, core_own)
+#define core_own (*win_tls_at_core_own())
+#else
 extern __declspec(thread) Thread *core_own;
+#endif
 extern _Atomic(Thread *) core_threads;
-static inline __attribute__((always_inline)) int core_is_no_writer(const Thread *t) { return t && !atomic_load_explicit(&t->inside, memory_order_relaxed) && !atomic_load_explicit(&t->in_batch, memory_order_relaxed); }
+COLLECTOR_INLINE int core_is_no_writer(const Thread *t) { return t && !atomic_load_explicit(&t->inside, memory_order_relaxed) && !atomic_load_explicit(&t->in_batch, memory_order_relaxed); }
 Thread *core_arrive(u32 family);
 void core_thread_ends(void);
 void core_threads_lie_ready(void);
@@ -127,7 +132,7 @@ void core_helped_out(void);
 int core_gets_on(Thread *t, f64 most_ns);
 f64 core_tick_ns(void);
 
-static inline __attribute__((always_inline)) u64 core_ticks(void) { _mm_lfence(); return __rdtsc(); }
+COLLECTOR_INLINE u64 core_ticks(void) { _mm_lfence(); return __rdtsc(); }
 void core_timed(const Call *call, u32 family);
 
 extern _Atomic(u32) core_gate, core_fences, core_lapsed;
@@ -161,7 +166,16 @@ void core_gate_ends(void);
 enum { NO_SIDE, SIDE_HIGH, SIDE_LOW, SIDE_SPOOL };
 enum { BY_THE_GATE, BY_THE_NEXT_HOUR, BY_A_LOCK, BY_TIME, BY_THE_END, SIDE_CAUSES };
 enum { SIDE_LOOKS = 100 };
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_PTR(u32, core_side)
+#define core_side (*win_tls_at_core_side())
+WIN_TLS_PTR(u32, core_idles)
+#define core_idles (*win_tls_at_core_idles())
+WIN_TLS_PTR(u32, core_is_ours)
+#define core_is_ours (*win_tls_at_core_is_ours())
+#else
 extern __declspec(thread) u32 core_side, core_idles, core_is_ours;
+#endif
 typedef struct SideReport { u64 gave_way, raised[SIDE_CAUSES], hours_behind, hours_starved; } SideReport;
 void core_side_report(SideReport *out);
 void core_side_gives_way(void);
@@ -173,6 +187,7 @@ void core_waits_idle(_Atomic(u32) *at, u32 seen, DWORD patience);
 u32 core_heap_enters(void);
 void core_heap_leaves(u32 own);
 void core_heap_hour(void);
+void core_heap_pressure(HANDLE low_memory);
 u64 core_hours_queued(void);
 
 #define CORE_NOBODY 0xffffffffu
@@ -254,9 +269,9 @@ void core_stands_halfway(void);
 void core_stood(void);
 void core_tell_what_stood(void);
 #else
-static inline __attribute__((always_inline)) void core_stands_halfway(void) {}
-static inline __attribute__((always_inline)) void core_stood(void) {}
-static inline __attribute__((always_inline)) void core_tell_what_stood(void) {}
+COLLECTOR_INLINE void core_stands_halfway(void) {}
+COLLECTOR_INLINE void core_stood(void) {}
+COLLECTOR_INLINE void core_tell_what_stood(void) {}
 #endif
 int core_outlives_trap(const char *what, u32 (*is_whole)(void *));
 void core_join(char *out, size_t room, const char *a, const char *b, const char *c);
@@ -274,9 +289,17 @@ u32 core_is_called_off(void);
 enum { STATUS_FILE, NOT_CONTINUED_FILE, CONTENT_FILE, DETACHED_FILE };
 u32 core_file_write(u32 file, const uint8_t *text, size_t length);
 void core_step(const char *step, const char *more, i64 count);
+void core_reading_refused(u64 bytes);
 enum { P_BOOTSTRAP = 1, P_CALLBACK = 2, P_ACQUISITION = 3, P_SPOOL = 7, P_STATUS = 10, P_TEARDOWN = 11 };
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_PTR(u32, core_phase)
+#define core_phase (*win_tls_at_core_phase())
+WIN_TLS_PTR(i64, core_attempted_hour)
+#define core_attempted_hour (*win_tls_at_core_attempted_hour())
+#else
 extern __declspec(thread) u32 core_phase;
 extern __declspec(thread) i64 core_attempted_hour;
+#endif
 void core_witness_begins(void);
 void core_witness_failure(const char *what);
 void core_witness_ends(void);
@@ -291,15 +314,20 @@ enum { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK,
 u32 core_reach(u32 place);
 void core_asking(const char *what);
 #else
-static inline __attribute__((always_inline)) u32 core_reach(u32 place) { (void)place; return 0; }
-static inline __attribute__((always_inline)) void core_asking(const char *what) { (void)what; }
+COLLECTOR_INLINE u32 core_reach(u32 place) { (void)place; return 0; }
+COLLECTOR_INLINE void core_asking(const char *what) { (void)what; }
 #endif
 
+#if defined(_WIN32) && !defined(__clang__)
+WIN_TLS_PTR(u64, core_anchor)
+#define core_anchor (*win_tls_at_core_anchor())
+#else
 extern __declspec(thread) u64 core_anchor;
+#endif
 extern _Atomic(u32) core_gone;
 void core_fall_on(void);
 void core_turn_away(void);
-static inline __attribute__((always_inline)) void core_take(SRWLOCK *lock) {
+COLLECTOR_INLINE void core_take(SRWLOCK *lock) {
     if (stack_is_short(STACK_FOR_A_LOCK) && core_anchor) stack_touch(STACK_FOR_A_LOCK);
 #ifdef _WIN32
     for (u32 looks = 0; looks < SIDE_LOOKS; looks++) {
@@ -314,20 +342,20 @@ static inline __attribute__((always_inline)) void core_take(SRWLOCK *lock) {
 u32 core_ask(void *function, void *argument, u64 *anchor);
 int blood_cdylib_last_trap(void);
 const char *blood_last_trap_msg(void);
-static inline __attribute__((always_inline)) int core_is_gone(void) { return atomic_load_explicit(&core_gone, memory_order_relaxed) != 0; }
-static inline __attribute__((always_inline)) u32 core_try(void *function, void *argument, const char *what) {
+COLLECTOR_INLINE int core_is_gone(void) { return atomic_load_explicit(&core_gone, memory_order_relaxed) != 0; }
+COLLECTOR_INLINE u32 core_try(void *function, void *argument, const char *what) {
     if (core_is_gone()) return 0;
     core_refused_bytes = 0;
     core_asking(what);
     return core_ask(function, argument, &core_anchor);
 }
-static inline __attribute__((always_inline)) u32 core_answer(void *function, void *argument, const char *what) {
+COLLECTOR_INLINE u32 core_answer(void *function, void *argument, const char *what) {
     u32 answer = core_try(function, argument, what);
     if (!answer && !core_is_gone()) core_trapped(what);
     return answer;
 }
 
-static inline __attribute__((always_inline)) u64 bump(_Atomic(u64) *count) {
+COLLECTOR_INLINE u64 bump(_Atomic(u64) *count) {
     u64 earlier = atomic_load_explicit(count, memory_order_relaxed);
     atomic_store_explicit(count, earlier + 1, memory_order_release);
     return earlier;

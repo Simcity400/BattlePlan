@@ -25,7 +25,18 @@ fn inconsistent(why: str) -> record.file.Refused { .Inconsistent { why: why.clon
 pub fn read_records(container: record.file.Container, mut unpacker: record.file.Unpacker) -> (record.records.CampaignRecords, Vec<RunStarted>) needs { record.file.Reading } fails { record.file.Refused } {
     let (records, runs) = records_in(container.record_links(mut unpacker)?)?
     add_doubts(mut records, container, mut unpacker)?
+    let held: Vec<(u64, i32, i32)> = []
+    if !records.gaps.is_empty() { for run in container.runs { for begun in runs { if begun.run == run.run { held.push((begun.branch, run.first, run.through)) } } } }
+    leave_out_held(mut records, held)
     (records, runs)
+}
+
+/// Hours that came in behind a gap which named them aren't missing any more.
+priv fn leave_out_held(mut records: record.records.CampaignRecords, held: [(u64, i32, i32)]) {
+    if !records.gaps.any({ gap => held.any({ span => span.0 == gap.branch && span.1 <= gap.last_hour && gap.first_hour <= span.2 }) }) { return }
+    let gaps: Vec<record.records.Gap> = []
+    for gap in records.gaps { for left in gap.outside(held) { if !gaps.contains(left) { gaps.push(left.clone()) } } }
+    records.gaps = move gaps
 }
 
 /// Adds the doubtful hours: those of their section, and those that stand among the controls of a recording which a build of ours has made before there was one.
@@ -89,6 +100,8 @@ pub fn RecordedCampaign.from_links(recording: record.file.Recording, links: [Vec
         }
         held.spans.push(Span { branch: begun.branch, run: number, why: begun.why, first_hour: first, last_hour: last })
     }
+    let hours: Vec<(u64, i32, i32)> = [(span.branch, span.first_hour, span.last_hour) for span in held.spans]
+    leave_out_held(mut held.records, hours)
     held
 }
 
