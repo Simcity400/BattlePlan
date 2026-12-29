@@ -376,8 +376,8 @@ pub fn raid_log_descriptor() -> facts.all.Descriptor {
             facts.all.Column { key: "status", label: "Status", kind: .Text, meaning: "Assembling, Preparing, Ready To Launch, In Progress, Succeeded, Critical Success, Limited Success, Failed, Cancelled, or not recorded naming why" }
             facts.all.Column { key: "country", label: "country", kind: .Figure, is_indexed: true, meaning: "The raider and target country holder slots known when the raid was born: the indexed column a view filters on" }
             facts.all.Column { key: "risk", label: "Risk", kind: .Figure, meaning: "The risk setting chosen on the raid, missing if the recording lacks the choice" }
-            facts.all.Column { key: "auto-launch", label: "Automatic launch", kind: .Figure, meaning: "Whether to launch automatically, 0 for off and 1 for on, missing if the recording lacks the choice" }
-            facts.all.Column { key: "launch-threshold", label: "Launch threshold", kind: .Figure, meaning: "Success threshold selected for automatic launch, missing if the recording lacks the choice" }
+            facts.all.Column { key: "auto-launch", label: "Automatic Launch", kind: .Figure, meaning: "Whether to launch automatically, 0 for off and 1 for on, missing if the recording lacks the choice" }
+            facts.all.Column { key: "launch-threshold", label: "Launch Threshold", kind: .Figure, meaning: "Success threshold selected for automatic launch, missing if the recording lacks the choice" }
         ]
     }
 }

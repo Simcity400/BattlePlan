@@ -724,7 +724,7 @@ reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_comman
 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | waits for ours
 the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | waits for ours
 
-[# asked by no Rust test] 139
+[# asked by no Rust test] 141
 map-modes/chosen-again | map-modes | script | map-modes/chosen-again | waits for ours
 naval-simulator/four-commands | naval-simulator | script | naval-simulator/four-commands | passes Rust
 naval-simulator/page-stop-search | naval-simulator | script | naval-simulator/page-stop-search | passes Rust
@@ -848,12 +848,14 @@ widgets-menus/second-picture | widgets-menus | script | widgets-menus/second-pic
 widgets-menus/use-default | widgets-menus | script | widgets-menus/use-default | passes Rust
 widgets-shares/ring-by-hand | widgets-shares | script | widgets-shares/ring-by-hand | passes Rust
 widgets-shares/three-forms | widgets-shares | script | widgets-shares/three-forms | waits for ours
+widgets-tables/civilian-use-on-open | widgets-tables | script | widgets-tables/civilian-use-on-open | passes ours
 widgets-tables/compared-templates | widgets-tables | script | widgets-tables/compared-templates | passes Rust
 widgets-tables/every-view-of-a-war | widgets-tables | script | widgets-tables/every-view-of-a-war | passes Rust
 widgets-tables/fewer-columns | widgets-tables | script | widgets-tables/fewer-columns | passes Rust
 widgets-tables/first-expansion | widgets-tables | script | widgets-tables/first-expansion | waits for ours
 widgets-tables/figures-germany | widgets-tables | script | widgets-tables/figures-germany | passes Rust
 widgets-tables/figures-ireland | widgets-tables | script | widgets-tables/figures-ireland | passes both
+widgets-tables/flags-on-return | widgets-tables | script | widgets-tables/flags-on-return | passes ours
 widgets-tables/logs-in-order | widgets-tables | script | widgets-tables/logs-in-order | passes Rust
 widgets-tables/losses-in-full | widgets-tables | script | widgets-tables/losses-in-full | passes ours
 widgets-tables/manpower-pool | widgets-tables | script | widgets-tables/manpower-pool | passes both
