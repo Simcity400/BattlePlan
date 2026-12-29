@@ -167,12 +167,15 @@ def main():
     parser.add_argument("--kit", type=Path)
     parser.add_argument("--target", default=os.environ.get("BATTLEPLAN_TARGET") or "linux")
     parser.add_argument("--stage", type=Path)
+    parser.add_argument("--against", help="compare the workspace lint warning list with this commit")
     parser.add_argument("-k")
     parser.add_argument("-o", "--output", dest="o", type=Path)
     parser.add_argument("--dev", action="store_true")
     parser.add_argument("--opt", type=int, choices=(0, 2))
     parser.add_argument("--emit", choices=("cdylib",))
     args = parser.parse_intermixed_args()
+    if args.against and (args.command != "lint" or args.paths):
+        parser.error("--against requires lint on the complete workspace")
     if args.command == "run-tests":
         if not args.stage:
             parser.error("run-tests requires --stage DIR")
@@ -187,7 +190,12 @@ def main():
     if args.command == "check":
         return check(root, kit, target, args.paths)
     if args.command == "lint":
-        return subprocess.run([kit / "lint", "--target", target, *args.paths]).returncode
+        command = [kit / "lint", "--target", target, *args.paths]
+        if args.against:
+            import lint_warnings
+
+            return lint_warnings.check(command, args.against)
+        return subprocess.run(command).returncode
     sys.path.insert(0, str(kit))
     if args.command == "check-derives":
         return check_derives(root, kit, target, args.paths)

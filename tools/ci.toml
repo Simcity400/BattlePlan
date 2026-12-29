@@ -178,22 +178,20 @@ command = ["{python}", "tools/check-label-case.py"]
 name = "lint"
 group = "blood-linux"
 tier = "check"
-kind = "packages"
-reach = "changed"
 toolchain = "blood"
-command = ["{python}", "tools/blood.py", "lint", "{packages}"]
-shards = 2
+base = true
+inputs = ["pkg/**", "apps/**"]
+command = ["{python}", "tools/blood.py", "lint", "--against", "{base}"]
 ci-only = true
 
 [[job]]
 name = "lint-windows"
 group = "blood-windows"
 tier = "check"
-kind = "packages"
-reach = "changed"
 toolchain = "blood"
-command = ["{python}", "tools/blood.py", "lint", "{packages}"]
-shards = 2
+base = true
+inputs = ["pkg/**", "apps/**"]
+command = ["{python}", "tools/blood.py", "lint", "--against", "{base}"]
 ci-only = true
 
 [[job]]

@@ -256,6 +256,20 @@ class Repository(unittest.TestCase):
             env = {**candidate["env"], **candidate["jobs"][system]["env"]}
             self.assertEqual(env["PROFILE"], "release", system)
 
+    def test_lint_compares_each_complete_target_and_prints_warnings_even_on_success(self):
+        pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
+        jobs = {job.name: job for job in pipeline.jobs}
+        with tempfile.TemporaryDirectory() as place:
+            log = Path(place) / "lint.log"
+            log.write_text("remaining warning", encoding="utf-8")
+            for name in ("lint", "lint-windows"):
+                job = jobs[name]
+                self.assertTrue(job.base)
+                self.assertEqual(job.command[-3:], ("lint", "--against", "{base}"))
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(ci.report([ci.Outcome(name, "pass", log=str(log))], name), 0)
+                self.assertIn("remaining warning", output.getvalue())
+
     def test_windows_checks_lint_and_exercises_the_built_program_with_both_tables(self):
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
         jobs = {job.name: job for job in pipeline.jobs if job.group == "blood-windows"}

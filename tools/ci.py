@@ -348,10 +348,10 @@ def run_all(runner, decisions):
 
 
 def report(outcomes, title):
-    """Prints each failed job's log and one line for every job, and answers the verdict's exit code."""
+    """Show failures and remaining lint warnings, then summarize the jobs and return the verdict."""
     ordered = sorted(outcomes, key=lambda outcome: (ORDER.index(outcome.state), outcome.name))
     for outcome in ordered:
-        if outcome.state in ("fail", "not run") and outcome.log:
+        if outcome.log and (outcome.state in ("fail", "not run") or outcome.name in ("lint", "lint-windows")):
             log = Path(outcome.log).read_text(encoding="utf-8", errors="replace")
             print(f"\n== {outcome.name} ({outcome.log})\n{log}", flush=True)
     print("")

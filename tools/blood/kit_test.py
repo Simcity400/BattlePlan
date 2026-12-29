@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import kit
+import lint_warnings
 
 
 class TestProgram(unittest.TestCase):
@@ -72,6 +73,37 @@ class TestProgram(unittest.TestCase):
     def test_a_filter_uses_the_case_in_the_source_for_the_native_program(self):
         report = f"ok\t{self.file}:2:1 Always\ntests to 2: passed 1, failed 0, trapped 0, crashed 0\n"
         self.assertEqual(self.run_plan(report, key="always"), (0, ["0/1", "Always"]))
+
+    def test_lint_counts_can_only_shrink_for_the_same_file_and_rule(self):
+        counts = lint_warnings.counts
+
+        one = counts("pkg/a.blood silent_catch 1")
+        two = counts("pkg/a.blood silent_catch 2")
+        self.assertEqual(lint_warnings.compare(one, one, two), 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            for found, listed, prior in ((two, one, one), (one, two, two), (two, two, one),
+                                         (one, one, counts("pkg/b.blood silent_catch 1")),
+                                         (one, one, counts("pkg/a.blood unused_local 1"))):
+                self.assertEqual(lint_warnings.compare(found, listed, prior), 1)
+        for broken in ("x y 0", "x y -1", "x y 1\nx y 1"):
+            with self.assertRaises(ValueError):
+                counts(broken)
+
+    def test_known_warnings_stay_visible_and_cannot_hide_incomplete_lint(self):
+        item = dict(file=self.file, line=15, column=8, severity="warning", rule="unused_local", message="unused", suggestion="")
+        report = dict(findings=[item], refused=[], unseen=[])
+        listing = self.root / "warnings.txt"
+        listing.write_text(f"{self.file} unused_local 1\n", encoding="utf-8")
+        with patch.object(lint_warnings, "LIST", listing), patch.object(subprocess, "run") as run, \
+                patch.object(subprocess, "check_output", return_value=b""), contextlib.redirect_stdout(io.StringIO()) as output:
+            run.return_value = subprocess.CompletedProcess([], 1, json.dumps(report))
+            self.assertEqual(lint_warnings.check(["lint"], "base"), 0)
+            self.assertIn(f"{self.file}:15:8: warning unused_local: unused", output.getvalue())
+            for issue in ("refused", "unseen"):
+                run.return_value = subprocess.CompletedProcess([], 1, json.dumps({**report, issue: ["fault"]}))
+                self.assertEqual(lint_warnings.check(["lint"], "base"), 1)
+            run.return_value = subprocess.CompletedProcess([], 76, "")
+            self.assertEqual(lint_warnings.check(["lint"], "base"), 76)
 
 
 if __name__ == "__main__":
