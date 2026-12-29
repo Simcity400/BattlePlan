@@ -2,12 +2,14 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import kit
 import lint_warnings
@@ -37,14 +39,34 @@ class TestProgram(unittest.TestCase):
             kit.selected_paths(self.root, ["pkg/example", "pkg/missing"])
         self.assertEqual(kit.selected_paths(self.root / "pkg" / "..", ["./pkg/example/"]), ["pkg/example"])
 
-    def test_check_passes_the_target_and_keeps_the_complete_verdict(self):
+    def test_check_shows_every_held_back_location_and_preserves_each_verdict(self):
         compiler = self.root / "compiler"
-        for code in (0, 1, 4, 76):
-            with self.subTest(code=code), patch.object(kit.subprocess, "run") as run:
-                run.return_value.returncode = code
+        first = Mock()
+        held = "HELD BACK unsure: pkg/example/inline.blood:2:1\nHELD BACK mode_mix: pkg/example/inline.blood:3:1"
+        refused = "FIRST ANSWER syntax: pkg/example/inline.blood:4:2: missing name\n    test"
+        clean = "first answer: finds nothing, 0.2 s (1 files, silent on 0)"
+        for code, report in ((0, clean), (4, clean.replace("on 0", "on 2") + "\n" + held),
+                             (1, "first answer: 1 refusals\n" + refused + "\n" + held),
+                             (76, "first answer: none, not finished"), (76, ""), (76, clean.replace("1 files", "0 files")),
+                             (76, clean.replace("on 0", "on 2")), (76, clean + "\n" + held)):
+            with self.subTest(report=report), patch.dict(sys.modules, first=first, build=Mock(lay=shutil.copytree)), \
+                    patch.dict(os.environ), contextlib.redirect_stdout(io.StringIO()) as output, \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                first.answer.side_effect = lambda *args: print(report, file=sys.stderr)
+                first.answer.reset_mock()
                 self.assertEqual(kit.check(self.root, compiler, "windows", ["pkg/example"]), code)
-                run.assert_called_once_with([sys.executable, "-B", compiler / "check.py", "--target", "windows",
-                                             "--workspace", self.root, "pkg/example"])
+                first.answer.assert_called_once()
+                _, files, paths, front, packages, rules = first.answer.call_args.args
+                self.assertIn(self.file, files)
+                self.assertEqual(paths, ["pkg/example"])
+                self.assertEqual(front, str(compiler / "front"))
+                self.assertEqual(packages, str(compiler / "pkgs"))
+                self.assertEqual(rules, ["all", "-quote_or_hole", "-not_exhaustive_perhaps"])
+                self.assertEqual(os.environ["FIRST_TARGET"], "windows")
+                if held in report:
+                    self.assertIn(held, errors.getvalue())
+                if code == 1:
+                    self.assertEqual(output.getvalue(), "syntax\tpkg/example/inline.blood:4:2\tmissing name\n")
 
     def test_default_check_uses_all_workspace_members_and_not_the_compiler_examples(self):
         (self.root / "workspace.blood").write_text('Workspace { members: ["pkg/*", "apps/parity/*"] }')
@@ -53,19 +75,19 @@ class TestProgram(unittest.TestCase):
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "package.blood").write_text(f'Package {{ name: "{folder.name}" }}')
             (folder / "main.blood").write_text(f"namespace {folder.name}\n")
-        with patch.object(kit.subprocess, "run") as run:
+        with patch("check.ask", return_value=0) as run:
             kit.check(self.root, self.root / "compiler", "linux", [])
-            self.assertEqual(run.call_args.args[0][-2:], ["apps/parity/another", "pkg/example"])
+            self.assertEqual(run.call_args.args[-1], ["apps/parity/another", "pkg/example"])
 
     def test_a_workspace_without_members_cannot_fall_back_to_a_directory_scan(self):
         (self.root / "workspace.blood").write_text('Workspace { members: ["apps/*"] }')
-        with patch.object(kit.subprocess, "run") as run, self.assertRaises(SystemExit):
+        with patch("check.ask") as run, self.assertRaises(SystemExit):
             kit.check(self.root, self.root / "compiler", "linux", [])
         run.assert_not_called()
 
     def test_an_empty_source_selection_is_rejected_before_checking(self):
         (self.root / "pkg/empty").mkdir()
-        with patch.object(kit.subprocess, "run") as run, self.assertRaises(SystemExit):
+        with patch("check.ask") as run, self.assertRaises(SystemExit):
             kit.check(self.root, self.root / "compiler", "linux", ["pkg/empty"])
         run.assert_not_called()
 

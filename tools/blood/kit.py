@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-import graph
+from check import check
 import libraries
 
 
@@ -38,21 +38,6 @@ def sources(root):
             yield "blood/" + path.relative_to(root).as_posix()
     if (root / "package.lock").is_file():
         yield "blood/package.lock"
-
-
-def check(root, kit, target, paths):
-    if not paths:
-        paths = [manifest.parent.relative_to(root).as_posix() for manifest in graph.manifests(root)]
-        if not paths:
-            raise SystemExit(f"No workspace packages in {root}")
-    for name in paths:
-        path = root / name
-        candidates = path.rglob("*.blood") if path.is_dir() else [path]
-        if not any(source.suffix == ".blood" and source.name not in ("package.blood", "workspace.blood")
-                   and source.is_file() for source in candidates):
-            raise SystemExit(f"No sources matched {name}")
-    command = [sys.executable, "-B", kit / "check.py", "--target", target, "--workspace", root, *paths]
-    return subprocess.run(command).returncode
 
 
 def check_derives(root, kit, target, paths):
@@ -193,6 +178,7 @@ def main():
     if args.command != "build":
         args.paths = selected_paths(root, args.paths)
     if args.command == "check":
+        sys.path[:0] = [str(kit / "front"), str(kit)]
         return check(root, kit, target, args.paths)
     if args.command == "lint":
         command = [kit / "lint", "--target", target, *args.paths]
