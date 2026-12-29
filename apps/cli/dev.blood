@@ -91,7 +91,7 @@ priv fn recording_now() -> Option<str> needs { Developing } {
     let stopper = (try agent.channel.Stopper.new()).ok()?
     let ending = stopper.share()
     let answer = std.sync.Channel.unbounded<Option<std.json.Value>>()
-    let result = scope {
+    let result = provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
         let asking = fork {
             let reply: Option<std.json.Value> = try agent.channel.ask(name, status.wire(), 30_000_000_000, .Some(stopper))
             let _ = answer.send(reply)
@@ -100,7 +100,7 @@ priv fn recording_now() -> Option<str> needs { Developing } {
         ending.stop()
         std.tasks.Task.join_ok(move asking)
         heard
-    }
+    } }
     stopper.close()
     answer.release()
     let reply = result.ok()?
