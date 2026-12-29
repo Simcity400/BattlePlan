@@ -17,6 +17,7 @@ Package {
             c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
         }
         linux: Link {
+            include_dirs: ["native/glibc"]
             c_sources: ["native/stopped.c"]
             c_flags: ["-std=gnu17", "-Wall", "-Wextra", "-Werror"]
         }

@@ -1,5 +1,6 @@
 """Tests for tools/blood/glibc.py: python tools/test-python.py tools/blood/glibc_test.py"""
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
@@ -10,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cargo_lib
 import glibc
+import graph
 import join
 from tickets import Refused
 
@@ -489,9 +491,11 @@ class GlibcCheck(unittest.TestCase):
         for function in ("STRLCAT", "STRLCPY", "WCSLCAT", "WCSLCPY"):
             self.assertIn(f"-DLIBC_HAS_{function}=0", sdl)
 
-        for pkg in ("glyph", "sys", "lua", "collector", "engine", "pace", "window", "publish", "recorder", "wgpu", "gate"):
-            manifest = (tree / "pkg" / pkg / "package.blood").read_text(encoding="utf-8")
-            self.assertIn('"native/glibc"', manifest, pkg)
+        for path in sorted((tree / "pkg").glob("*/package.blood")) + [tree / "apps/collector_linux/package.blood"]:
+            manifest = graph.without_comments(path.read_text(encoding="utf-8"))
+            links = re.findall(r"(?:common|linux)\s*:\s*Link\s*\{([^}]*)\}", manifest)
+            if any("c_sources:" in link for link in links):
+                self.assertIn('"native/glibc"', " ".join(links), path)
 
         fake_tree = self.root / "blood"
         (fake_tree / "libs" / "glibc").mkdir(parents=True)

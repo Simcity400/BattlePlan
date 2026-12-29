@@ -299,7 +299,7 @@ class Runs(unittest.TestCase):
                 with self.assertRaises(asks.Cut), table.limited(1):
                     pass
             table.within = 1
-            table.call = lambda words: (0, asks.fields({"ok": True, "result": {"n": 1}}), "{}", "")
+            table.call = lambda words, checks: (0, asks.fields({"ok": True, "result": {"n": 1}}), "{}", "")
             with unittest.mock.patch.object(asks.time, "monotonic", side_effect=[10, 12]), self.assertRaises(asks.Wrong):
                 table.do_until({"until": ["app", "ui"], "so": ["it.n == 1"]})
             table.end()
@@ -369,7 +369,7 @@ class Runs(unittest.TestCase):
             table = self.table(folder)
             table.within = 1
             calls = []
-            table.call = lambda words: (calls.append(words), ok)[1]
+            table.call = lambda words, checks: (calls.append(words), ok)[1]
             with unittest.mock.patch.object(asks.time, "monotonic", side_effect=[100.0, 100.5, 101.5]):
                 with self.assertRaises(asks.Wrong):
                     table.do_until({"until": ["app", "click", "x"], "so": ["False"]})
@@ -387,7 +387,7 @@ class Runs(unittest.TestCase):
             refused = (2, asks.fields({"ok": False, "command": "app click", "error": {"code": "ui.notFound", "class": "usage"}}), "{}", "")
             ok = (0, asks.fields({"ok": True, "result": {"nodes": []}}), "{}", "")
             calls = []
-            table.call = lambda words: (calls.append(words), refused if words[1] == "click" else ok)[1]
+            table.call = lambda words, checks: (calls.append(words), refused if words[1] == "click" else ok)[1]
             with self.assertRaisesRegex(asks.Wrong, "click y.*ui.notFound"):
                 table.do_until({"until": ["app", "ui"], "between": ["app", "click", "y"], "so": ["False"]})
             self.assertEqual(len(calls), 2)

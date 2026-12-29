@@ -1533,15 +1533,15 @@ class Table:
         self.true(step["so"], "console", it=fields(standin.in_a_console(commands, self.environment, self.folder)))
 
     def card_at(self, ask, place, required=False):
-        """The card at a place, or None, once two looks in a row say the same: a card arrives some frames after the pointer, on a full
-        computer later than that, and until then there is none or the one of the place before. So these two are looked at with some time of
-        the wall between them, and any other card, which can only be the one of this place, right away."""
-        until, seen = time.monotonic() + self.within, [ask("app_hover", target=place).tooltip]
+        """Move the pointer, then require two matching observations after the move."""
+        until = time.monotonic() + self.within
+        ask("app_hover", target=place)
+        seen = []
         while len(seen) < 2 or seen[-1] != seen[-2] or required and seen[-1] is None:
             if time.monotonic() > until:
                 raise Wrong(f"sweep: the card at {place} does not come to rest: {json.dumps(seen[-2:], ensure_ascii=False)[:1000]}")
             ask("app_wait", seconds=1)
-            if seen[-1] in (None, self.last_card):
+            if seen and seen[-1] in (None, self.last_card):
                 time.sleep(LOOKS_APART)
             seen.append(ask("app_hover", target=place).tooltip)
         if time.monotonic() > until:
