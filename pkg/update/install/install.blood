@@ -74,15 +74,18 @@ priv fn is_plain(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '.
 pub struct Launch { pub target: Target, pub role: update.Role, pub version: str, pub package: update.download.Fetched }
 
 /// What setup is told: to update without questions, and which app to open again.
-pub fn setup_words(role: update.Role) -> str { if role == .Dashboard { "/P /R" } else { "/P /BATTLEPLANRECORDER" } }
+pub fn setup_words(role: update.Role, with_data: bool) -> str {
+    if role == .Recorder { return "/P /BATTLEPLANRECORDER" }
+    if with_data { "/P /R /BATTLEPLANPROFILE" } else { "/P /R" }
+}
 
 /// Starts setup, or puts the new file in place. Then the app leaves; with `.Some(path)` it starts that program last of all.
-pub fn Launch.run(launch: Launch) -> Option<str> needs { Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
+pub fn Launch.run(launch: Launch, with_data: bool) -> Option<str> needs { Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
     match launch.target {
         .Windows { folder } => {
             let laid: Result<Staged, update.Refused> = launch.package.with({ package => try Staged.new(folder, launch.version, package) })
             let staged = move laid?
-            let started = try start(staged.path, setup_words(launch.role))
+            let started = try start(staged.path, setup_words(launch.role, with_data))
             // Setup has been read by now, so the next update may clear the folder.
             if started.is_ok() { staged.leave() } else { staged.remove() }
             started?

@@ -1,5 +1,6 @@
 """python parity/Z4/unwound.py FILE
-Does Windows walk through every instruction of it? Each function's row in .pdata against its own code: what the beginning pushes, takes and keeps is what the row says, at the right byte;
+Does Windows walk through every instruction of it? Each function's row in .pdata against its own code: what the beginning pushes and takes is what the row says, at the right byte;
+each register that the row calls kept lies where Windows looks for it, counted from the frame's own register if there is one, and nobody changes rbx, rbp or r12 to r15 without having kept them, nor who is offered to C rsi, rdi and xmm6 to 15 (among themselves Blood's functions may);
 behind it rsp moves only on a way out that Windows knows by itself (add rsp or lea rsp, pops, ret or a jump out of the function), and nothing but a leaf stands without a row."""
 import bisect, re, struct, sys
 from collections import Counter
@@ -39,6 +40,38 @@ def codes(x):
         elif op == 9: out.append((o, "keep", (f"xmm{info}", w(1) | w(2) << 16))); i += 3
         else: out.append((o, "op", op)); i += 1
     return pro, ver >> 3, out
+OF = {part: whole for whole, parts in {"rbx": "ebx bx bl bh", "rbp": "ebp bp bpl", "rsi": "esi si sil", "rdi": "edi di dil", **{f"r{n}": f"r{n}d r{n}w r{n}b" for n in range(12, 16)}, **{f"xmm{n}": f"ymm{n} zmm{n}" for n in range(6, 16)}}.items() for part in [whole, *parts.split()]}
+ONLY_LOOKS = re.compile(r"(cmp|test|push|bt|jmp|call|nop|prefetch\w*|v?u?comis[sd]|v?p?testp?[sd]?|v?ptest|mul|imul|div|idiv)$")
+def offered():
+    at, size = dirof(0)
+    if not size: return set()
+    _, functions, _, table = struct.unpack_from("<IIII", b, off(at) + 16)
+    return set(struct.unpack_from(f"<{functions}I", b, off(table)))
+OFFERED, EVERYONE = offered(), {"rbx", "rbp", "r12", "r13", "r14", "r15"}
+def changes(t, f):
+    return {r for r in changed(t) if r in EVERYONE or f in OFFERED}
+def changed(t):
+    op, _, rest = t.partition(" "); parts = rest.split(", ")
+    if "ret" in t: return set()
+    if (op.startswith("rep") or re.match(r"(movs|stos|cmps|scas|lods)[bwdq]$", op)) and "xmm" not in t: return {"rdi", "rsi"} if "movs" in t or "cmps" in t else {"rsi"} if "lods" in t else {"rdi"}
+    if op == "cpuid": return {"rbx"}
+    if op == "lock": op, _, rest = rest.partition(" "); parts = rest.split(", ")
+    if ONLY_LOOKS.match(op) and not (op == "imul" and len(parts) > 1): return set()
+    return {OF[q] for q in (parts if op in ("xchg", "xadd") else parts[:1]) if q in OF}
+STORE = re.compile(r"v?mov(?:|[au]p[sd]|dq[au]) (?:xmmword|qword) ptr \[(r\w+)(?: ([+-]) (0x[0-9a-f]+|[0-9]+))?\], (\w+)$")
+def lies(ins, ends, begin, pro, told):
+    d, at, put, subs = 0, {}, {}, [v for _, k, v in told if k == "sub"]
+    for (_, t), end in zip(ins, ends):
+        if end - begin > pro: break
+        op, _, rest = t.partition(" ")
+        if s := STORE.match(t):
+            if s[1] == "rsp" or s[1] in at: put.setdefault(s[4], (end - begin, (d if s[1] == "rsp" else at[s[1]]) - (num(s[3] or "0") if s[2] != "-" else -num(s[3]))))
+        elif op == "push": d += 8
+        elif op in ("sub", "add", "lea") and rest.startswith("rsp, ") and subs: d += subs.pop(0)
+        elif (s := re.match(r"mov (r\w+), rsp$", t)): at[s[1]] = d
+        elif (s := re.match(r"lea (r\w+), \[(r\w+)(?: ([+-]) (0x[0-9a-f]+|[0-9]+))?\]$", t)) and (s[2] == "rsp" or s[2] in at): at[s[1]] = (d if s[2] == "rsp" else at[s[2]]) - (num(s[4] or "0") if s[3] != "-" else -num(s[4]))
+        elif rest.split(", ")[0] in at and op not in ("cmp", "test"): del at[rest.split(", ")[0]]
+    return at, put
 starts = [r[0] for r in rows]; bad = Counter(); shown = Counter(); kinds = Counter()
 def wrong(kind, f, text):
     bad[kind] += 1
@@ -62,6 +95,15 @@ def judge(f, ins):
     kinds["functions"] += 1
     told = sorted(((o, k, v) for o, k, v in cs), key=lambda c: c[0]); real = []; frame = next((v for _, k, v in cs if k == "frame"), None); done = False; low = None; i = 0
     ends = [at for at, _ in ins[1:]] + [end]
+    keeps = {v[0]: (o, v[1]) for o, k, v in told if k == "keep"}; safe = set(keeps) | {v for _, k, v in told if k == "push"}
+    leaves = any(t == "mov rsp, qword ptr [rcx + 0x10]" for _, t in ins)
+    if not leaves and (lost := next(((at, t) for at, t in ins if not changes(t, begin) <= safe), None)): wrong("it changes a register that it hasn't kept", begin, f"+{lost[0] - begin:x} {lost[1]}")
+    if keeps and any(o for o, _ in keeps.values()):
+        at, put = lies(ins, ends, begin, pro, told); base = at.get(frame[0], 0) + frame[1] if frame else sum(8 if k == "push" else v for _, k, v in told if k in ("push", "sub"))
+        for who, (o, place) in keeps.items():
+            kinds["kept"] += 1
+            if who not in put or put[who][0] > o: wrong("a register is told as kept before it is", begin, f"{who} at +{o:x}")
+            elif put[who][1] != base - place: wrong("Windows looks for a kept register in another place", begin, f"{who}: {place - base + put[who][1]:+#x} from where it lies")
     while i < len(ins):
         at, t = ins[i]; behind = ends[i] - begin; inside = behind <= pro; op, _, rest = t.partition(" "); rest = rest.strip()
         moves = op in ("push", "pop", "pushf", "popf", "enter", "leave", "pushfq", "popfq") or re.match(r"(rsp|esp|sp)\b", rest) and op not in ("cmp", "test", "or", "bt") and not op.startswith("j") and op != "call"
@@ -104,5 +146,6 @@ for at in sorted(calls):
     kinds["leaves"] += 1
     for a, t in lines(at, at + 4096):
         if t.startswith(("push", "pop", "call")) or re.match(r"(sub|add|lea|mov) rsp,", t): wrong("no row, and no leaf", at, f"+{a - at:x} {t}"); break
+        if changes(t, at): wrong("it changes a register that it hasn't kept", at, f"+{a - at:x} {t}"); break
         if t.startswith(("ret", "jmp")): break
 print(dict(kinds)); print("FAIL" if bad else "PASS", dict(bad)); sys.exit(bool(bad))

@@ -251,7 +251,6 @@ priv fn hours_act(op: u8, mut script: Script, asked: Asked, mut writer: record.w
             let caller = state_of(writer, saves, script.blob())
             writer.finish_run(caller)?
             out.push_str("length ${writer.file.len()}\n")
-            stage.beside.end(mut writer)?
             stage.begun = .None
             out.push_str(saved_text(writer))
             tell(mut stage.beside, mut out)

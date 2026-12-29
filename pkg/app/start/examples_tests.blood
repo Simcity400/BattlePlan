@@ -15,7 +15,7 @@ priv fn before_the_tasks(words: [str], made: update.Made, desk: app.agent.Desk, 
     look_at(prepared is .Known { .. } && recalled_pipelines(places.data).is_empty() && take_reopening(places.lasting, made.version) is .None)
     look_at(own.launch()? is .None && resolved("a.battleplan")? == "")
     let size = window.Size { width: 1500, height: 950 }
-    let running = Running.new(places, sound_of(true))
+    let running = Running.new(places, sound_of(true), own.data)
     run_hidden(running, Begins { args: own.to_owned(), aside, size, scale: 1.0, made: made.clone(), prepared: prepared.clone() }, desk, door, std.sync.Atomic.new(true))
     let wrong = (try running.saved.recv()).ok() ?? []
     running.close()

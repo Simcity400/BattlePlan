@@ -77,5 +77,7 @@ test "a package is checked once more before setup gets it" {
 }
 
 test "setup is told which app to open again" {
-    assert update.install.setup_words(.Dashboard) == "/P /R" && update.install.setup_words(.Recorder) == "/P /BATTLEPLANRECORDER"
+    assert update.install.setup_words(.Dashboard, false) == "/P /R"
+    assert update.install.setup_words(.Dashboard, true) == "/P /R /BATTLEPLANPROFILE"
+    assert update.install.setup_words(.Recorder, false) == "/P /BATTLEPLANRECORDER"
 }

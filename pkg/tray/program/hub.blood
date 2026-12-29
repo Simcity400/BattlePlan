@@ -204,7 +204,7 @@ priv fn Held.install(held: Held, launch: update.install.Launch) needs { std.sys.
     // From here on no recording begins, so what is asked next stays so.
     let receipt = held.exit.admit(.Install) catch { refused => fail update.Refused { why: if refused.kind is .Closed { QUITTING } else { SAVING_FOR_UPDATE } } }
     let why = held.known.with { mut known => held.in_the_way(known) }
-    let done: Result<Option<str>, update.Refused> = if why is .Some(own) { .Err(update.Refused { why: own }) } else { try launch.run() }
+    let done: Result<Option<str>, update.Refused> = if why is .Some(own) { .Err(update.Refused { why: own }) } else { try launch.run(false) }
     if done.is_ok() { held.known.with { mut known => known.course.leaves(); held.settle(mut known) } }
     held.gives_back(move receipt)
     held.wake.release(1)

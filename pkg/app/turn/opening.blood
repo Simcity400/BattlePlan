@@ -606,7 +606,7 @@ priv fn keep_with(
         }
         let since = keeping.heard
         let given = LaneGiven { since, ask, on, files: held[0].files, telling: held[0].telling, lists, orders, stops, shades, host: simulator_host, inbox }
-        let done = try keep_beside(given, records, mut held[0].own, mut line, mut keeping, work, { go => compare_beside(given, .Some(go)) }, { => do_lane(.Texts, given) }, { => do_lane(.Pictures, given) }, { => do_lane(.Feeds, given) }, { => do_lane(.Windows, given) })
+        let done = try keep_beside(given, records, mut held[0].own, mut line, mut keeping, work, { folder, reported => report_mods(given, folder, reported) }, { go => compare_beside(given, .Some(go)) }, { => do_lane(.Texts, given) }, { => do_lane(.Pictures, given) }, { => do_lane(.Feeds, given) }, { => do_lane(.Windows, given) })
         lists.settle(shades)
         held[0].files.teach(mut keeping.memory)
         let than_recorded = held[0].files.have_turned_out_other() || held[0].files.have_changed()
@@ -661,9 +661,9 @@ fn pause(stops: Stops, rests: () -> bool) needs { std.tasks.Tasks } { for _ in 0
 fn is_unread(failure: content.Failure) -> bool { failure.cause is .Unread }
 priv const NO_RECORDS: str = "The recording was opened for questions alone, so names and definitions are not read from it"
 priv fn watch_mods(
-    given: LaneGiven, folder: (str, bool), over: Mutex<sys.threads.Stop>, starting: std.sync.Atomic<u64>, pending: std.sync.Atomic<bool>, orders: std.sync.Channel<KeeperWork>, reported: Mutex<Set<str>>
+    checks: ((str, bool), Mutex<Set<str>>) -> (), folder: (str, bool), over: Mutex<sys.threads.Stop>, starting: std.sync.Atomic<u64>, pending: std.sync.Atomic<bool>, orders: std.sync.Channel<KeeperWork>, reported: Mutex<Set<str>>
 ) needs { Outside, window.changes.Callbacks } {
-    watch_layer(folder, over, starting, pending, orders) { => report_mods(given, folder, reported) }
+    watch_layer(folder, over, starting, pending, orders) { => checks(folder, reported) }
 }
 priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<Set<str>>) needs { Outside, window.changes.Callbacks } {
     let .Ok(mount) = try given.files.mount() else { return }
@@ -676,7 +676,7 @@ priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<Set<s
 /// The keeper of these files and beside him his lanes, which end with him. A task is lent nothing that has to be closed, so each lane is a callback.
 priv fn keep_beside(
     given: LaneGiven, records: record.session.RecordedCampaign, mut own: campaign.content.Content, mut line: Option<record.hour.Line>, mut keeping: Keeping, work: std.sync.Channel<campaign.making.Work>,
-    compare: (std.sync.Channel<bool>) -> (), texts: () -> (), pictures: () -> (), feeds: () -> (), windows: () -> (),
+    checks: ((str, bool), Mutex<Set<str>>) -> (), compare: (std.sync.Channel<bool>) -> (), texts: () -> (), pictures: () -> (), feeds: () -> (), windows: () -> (),
 ) -> Round needs { Outside, window.changes.Callbacks } fails { content.Failure } {
     let done: Result<Round, content.Failure> = .Ok(.Over)
     let compares = !given.files.is_compared()
@@ -694,7 +694,7 @@ priv fn keep_beside(
         let opening = fork { windows() }
         let watching = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for at in 0..folders.len() {
-            watching.push_linear(fork { watch_mods(given, folders[at], over, starting, pending, orders, reported) })
+            watching.push_linear(fork { watch_mods(checks, folders[at], over, starting, pending, orders, reported) })
         }
         let comparing = fork { if compares { compare(compare_go) } }
         done = try keep_round(given, records, mut own, mut line, mut keeping, work, pending, compares, .Some(compare_go))

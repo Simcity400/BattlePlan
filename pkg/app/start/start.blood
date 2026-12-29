@@ -257,7 +257,7 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
     let prepared = prepare_driver(places.data)
     app.base.reached("driver chosen")
     let size = window_size(args.size ?? USUAL_SIZE)
-    let running = Running.new(places, sound_of(false))
+    let running = Running.new(places, sound_of(false), args.data)
     let begins = Begins { args: args.clone(), aside, size, scale: 1.0, made: made.clone(), prepared: prepared.clone() }
     let (asks, bells) = (std.sync.Channel.unbounded<window.Ask>(), std.sync.Channel.unbounded<window.Bell>())
     let desk = app.agent.Desk.new(app.agent.Place { kind: .Window, session: agent.sessions.WINDOW, out: game.text.join_path(places.data, "agent"), data: args.data.clone(), is_own_data: places.is_own_data })
@@ -302,7 +302,7 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
     running.close()
     match ended {
         .Ok(wrong) => {
-            restart(next)
+            restart(next, args.data)
             if !wrong.is_empty() { fail app.base.NotBegun { why: std.text.join(wrong, "; "), silent: is_awaited } }
         }
         .Err(why) => fail app.base.NotBegun { why: why.clone() }
@@ -320,7 +320,7 @@ priv fn run_beside(running: Running, folders: sys.process.Folders, places: app.b
     let script_wrong = std.sync.Channel.unbounded<str>()
     // The desktop's thread owns the window, so it hears of the end of the session while it runs.
     let listener = listen_to_windows(running.closing, session, update.app_name(made))
-    let data: Option<str> = if places.is_own_data { game.text.parent_path(places.lasting) } else { .None }
+    let data = running.restart_data.clone()
     let all_wrong = provide { Updating(running.closing.link(), data, std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(made, places)) } { scope {
         let tasks: view Awaited = running.tasks
         let follows = tasks.one(fork { running.closing.follow_session(session, running.inbox); tasks.ended() })
@@ -432,13 +432,13 @@ fn end_here(own: Running, wrong: Vec<str>, is_headless: bool) needs { Ending } {
     // Two tasks can come to this, and the second one would end the process under the first one's box.
     while own.is_cut_off.swap(true, std.sync.Ordering.AcqRel) { let _ = try std.tasks.sleep(std.time.millis(1000)) }
     let exit: u8 = if wrong.is_empty() { 0 } else { tell(std.text.join(wrong, "; "), is_headless || own.closing.is_awaited(), 1) }
-    restart(own.closing.next_program())
+    restart(own.closing.next_program(), own.restart_data)
     app.agent.end_at_once(exit)
 }
 /// Starts the version that an update has put in the place of this one. On Windows the installer does that itself.
-priv fn restart(next: Option<str>) needs { std.sys.Env, std.sys.Process, std.os.Libc, sys.errors.Native, std.sys.Stdio } {
+priv fn restart(next: Option<str>, data: Option<str>) needs { std.sys.Env, std.sys.Process, std.os.Libc, sys.errors.Native, std.sys.Stdio } {
     let .Some(path) = next else { return }
-    if (try update.install.restart_into_update(path)) is .Err(refused) { std.sys.Stdio.eprintln("battleplan: ${refused.why}") }
+    if (try update.install.restart_into_update(path, data)) is .Err(refused) { std.sys.Stdio.eprintln("battleplan: ${refused.why}") }
 }
 /// What the updater begins with. A build without a feed looks for nothing.
 priv fn setup_of(made: update.Made, places: app.base.Places) -> update.Setup needs { update.install.Shell, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, sys.errors.Native, window.win32.Win32 } {
@@ -501,7 +501,7 @@ priv fn begun_for(args: Args, folders: sys.process.Folders) -> Grounds needs { P
 priv fn without_window(args: Args, grounds: Grounds, move card: Option<wgpu.Card>, made: update.Made, desk: app.agent.Desk, driver: Driver) -> Vec<str> needs { Program } {
     let (places, aside, prepared) = (grounds.places.clone(), grounds.aside.clone(), grounds.prepared.clone())
     let size = window_size(args.size ?? USUAL_SIZE)
-    let running = Running.new(places, sound_of(true))
+    let running = Running.new(places, sound_of(true), args.data)
     let door = app.agent.instance.Door.new(running.bell.sink())
     desk.wake_with(running.bell.sink())
     let is_done = std.sync.Atomic.new(false)
@@ -619,7 +619,7 @@ pub layer Updating(link: app.turn.Link, data: Option<str>, variables: std.sys.En
         let blocked = provide { std.sys.Env.Fixed(variables.clone()) } { tray.linux.update_blocked(data) }
         if blocked is .Some(why) { fail update.Refused { why: why.clone() } }
         if link.begin(guard) is .Some(why) { fail update.Refused { why } }
-        let started = provide { std.sys.Env.Fixed(variables.clone()) } { try launch.run() }
+        let started = provide { std.sys.Env.Fixed(variables.clone()) } { try launch.run(data.is_some()) }
         match started {
             .Ok(next) => link.begun(guard, true, next)
             .Err(refused) => {

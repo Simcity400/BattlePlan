@@ -139,17 +139,21 @@ test "the new AppImage is started without what the old one's starter left behind
     provide { std.sys.Host, std.os.Libc, sys.errors.Native, sys.blocks.Native } {
         let folder = std.r#test.TempDir.with_prefix("restart")?.keep()
         let (path, out) = ("$folder/New.AppImage", "$folder/said")
-        lay(path, std.bytes.of_str("#!/bin/sh\necho began $$APPIMAGE. >'$out'\n"), 0o755)?
+        lay(path, std.bytes.of_str("#!/bin/sh\nprintf 'began %s. %s <%s> <%s>\\n' \"$$APPIMAGE\" \"$$#\" \"$$1\" \"$$2\" >'$out'\n"), 0o755)?
         // A named pipe: reading it waits for whoever writes into it, which is the new program.
         let made = std.sys.command("mkfifo")
         made.args = [out.clone()]
         let _ = std.sys.run_bytes(made, 1000)?
-        let started = try restart_into_update(path)
+        let started = try restart_into_update(path, .None)
         let said = if started.is_ok() { std.sys.Fs.read_text(out) ?? "" } else { "" }
-        let missing = try restart_into_update("$folder/none")
+        let chosen = try restart_into_update(path, .Some("$folder/Profile with spaces"))
+        let again = if chosen.is_ok() { std.sys.Fs.read_text(out) ?? "" } else { "" }
+        let missing = try restart_into_update("$folder/none", .None)
         std.sys.Fs.remove_tree(folder)?
         assert started.is_ok()
-        assert said == "began .\n"
+        assert said == "began . 0 <> <>\n"
+        assert chosen.is_ok()
+        assert again == "began . 2 <--data> <$folder/Profile with spaces>\n"
         assert (if missing is .Err(update.Refused { why }) { why.clone() } else { "" }) == "BattlePlan was updated at $folder/none, but it couldn’t be restarted: No such file or directory (os error 2)"
     }
 }

@@ -282,9 +282,15 @@ Function ${un}BpLaunchExe
   Exch
   Exch $1
   Push $2
+  Push $3
   ${If} ${FileExists} "$0"
-    System::Call 'shell32::ShellExecuteW(p 0, w "open", w r0, w "", w r1, i 1) p .r2'
+    StrCpy $3 ""
+    ${If} $0 == "$INSTDIR\${BP_APP_EXE}"
+      StrCpy $3 $BpReplayArguments
+    ${EndIf}
+    System::Call 'shell32::ShellExecuteW(p 0, w "open", w r0, w r3, w r1, i 1) p .r2'
   ${EndIf}
+  Pop $3
   Pop $2
   Pop $1
   Pop $0

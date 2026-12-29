@@ -278,12 +278,16 @@ test "a job that a thread waits for has the level of that thread, and the thread
         let mine = standing()
         let before = enter(.High)?
         let own = standing()
+        let begun = std.sync.Latch.new(1)
         let (during, after) = scope {
             let job = fork {
+                begun.count_down()
                 let had = standing()
                 let there = own.lend({ => standing() })
                 (there == own && had != own, standing() == had)
             }
+            // Until it has begun the thread that waits for it could do it itself.
+            begun.wait()
             job.join_ok()
         }
         let same = own.lend({ => standing() }) == own

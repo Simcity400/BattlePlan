@@ -89,11 +89,12 @@ static void kinds_throw(FortWork how, const char *name) {
     check(r.attach(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
     int64_t before = game_world.forts[3].level;
-    bool caught = false;
+    Caught caught;
     size_t works = truth.works.size();
-    Commands commands{[&] { try { fort_mood = THROW; build(how, 3, 5); } catch (const Refused &) { caught = true; } }, 1};
+    Commands commands{[&] { catching(caught, [&] { fort_mood = THROW; build(how, 3, 5); }); }, 1};
     play_batch(&commands);
-    check(caught && game_world.forts[3].level == before + (how == DRILLED ? 5 : 10) && truth.works.size() == works, "the game catches its own exception, after the change");
+    check(caught.lost == 0, "behind the catch the game's registers hold what they held before it (%d of 28 words lost)", caught.lost);
+    check(caught.refused == 1 && game_world.forts[3].level == before + (how == DRILLED ? 5 : 10) && truth.works.size() == works, "the game catches its own exception, after the change");
     check(r.look().inside == 0, "the thread is in no hook any more");
     for (int i = 0; i < 5; i++) play_hour();
     check(r.wait_done(), "the collector finishes the recording by itself");

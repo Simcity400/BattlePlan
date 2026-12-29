@@ -299,7 +299,7 @@ static inline __attribute__((always_inline)) void arrives(Call *call, u64 *answe
 static inline __attribute__((always_inline)) void comes_back(Call *call, u64 *answer) { (void)call; (void)answer; }
 #ifndef __clang__
 #define COLLECTOR_RETURN_ADDR() __builtin_return_address(0)
-#define COLLECTOR_RETURN_SLOT() ((void *)((uint64_t *)__builtin_frame_address(0) + 1))
+#define COLLECTOR_RETURN_SLOT() ((void *)((uint64_t *)__builtin_dwarf_cfa() - 1))
 #define FIELDS_1(a) a p0;
 #define FIELDS_2(a, b) FIELDS_1(a) b p1;
 #define FIELDS_3(a, b, c) FIELDS_2(a, b) c p2;

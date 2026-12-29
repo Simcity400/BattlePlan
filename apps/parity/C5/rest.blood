@@ -67,7 +67,7 @@ fn findings(mut out: std.bytes.Bytes) {
     for own in all { out.push_str("finding | ${show_finding(own)}\n") }
 }
 fn revision_of(path: str) -> str needs { content.Files } { content.settings.protocol.replay_revision(path) catch { failure => return refused(failure.why) } }
-fn installed(mut out: std.bytes.Bytes, work: str, game_dir: str) needs { content.Files, std.tasks.Tasks } {
+fn installed(mut out: std.bytes.Bytes, work: str, game_dir: str) needs { content.Files, std.tasks.Tasks, codec.zstd.Library } {
     let games: Vec<Option<str>> = [.None, .Some(game_dir.clone())]
     for name in ["0", "1", "2", "3", "no such game"] { games.push(.Some(if name.len() == 1 { "$work\\odd-game\\$name" } else { "$work\\odd-game/$name" })) }
     for at in 0u64..5 {
@@ -82,7 +82,7 @@ fn installed(mut out: std.bytes.Bytes, work: str, game_dir: str) needs { content
         out.push_str("odd keys ${at - 2} | ${match binds { .Ok(binds) => show_binds(binds), .Err(refusal) => refused(refusal.why) }}\n")
     }
 }
-fn small_cases(mut out: std.bytes.Bytes, work: str, game_dir: str) needs { content.Files, std.tasks.Tasks } fails { std.sys.IoError } {
+fn small_cases(mut out: std.bytes.Bytes, work: str, game_dir: str) needs { content.Files, std.tasks.Tasks, codec.zstd.Library } fails { std.sys.IoError } {
     configs(mut out, work)
     findings(mut out)
     for name in ["common/defines/00_defines.lua", "hoi4.exe", "common", "no such file", "no folder/no file", "history/states/1-Corsica.txt"] { out.push_str("revision $name | ${revision_of("$game_dir/$name")}\n") }

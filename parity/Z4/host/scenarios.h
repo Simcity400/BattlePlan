@@ -64,3 +64,24 @@ int32_t hold_an_hour_up(Recorder &r);
 int burn(DWORD parent, DWORD times);
 void left();
 void bare();
+
+struct Caught { int refused = 0, raised = 0, lost = 0; };
+template <class F> static void catch_refused(Caught &caught, F &call) { try { call(); } catch (const Refused &) { caught.refused++; } }
+template <class F> static __declspec(noinline) void catch_any(Caught &caught, F &call) {
+    __try { catch_refused(caught, call); }
+    __except (GetExceptionCode() == RAISED ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { caught.raised++; }
+}
+struct Held { uint64_t given[28], found[28]; };
+extern "C" void game_holds(void (*call)(void *), void *of, Held *held);
+template <class F> static void catching(Caught &caught, F call) {
+    static const char *const names[] = {"rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15"};
+    struct Of { Caught &caught; F &call; } of{caught, call};
+    alignas(16) Held held{};
+    for (uint64_t i = 0; i < 28; i++) held.given[i] = 0x4009'0000'0000'0000 + i * 0x0101'0101'0101;
+    game_holds([](void *at) { Of &of = *(Of *)at; catch_any(of.caught, of.call); }, &of, &held);
+    for (int i = 0; i < 28; i++) if (held.given[i] != held.found[i]) {
+        caught.lost++;
+        if (i < 8) printf("INFO %s held %llx, holds %llx\n", names[i], held.given[i], held.found[i]);
+        else printf("INFO xmm%d.%d held %llx, holds %llx\n", 6 + (i - 8) / 2, i & 1, held.given[i], held.found[i]);
+    }
+}

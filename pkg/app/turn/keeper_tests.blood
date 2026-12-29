@@ -184,7 +184,7 @@ fn told_on_map(mount: content.layers.Mount) -> (bool, bool) {
 priv fn keep_behind_map(given: LaneGiven, records: record.session.RecordedCampaign, work: std.sync.Channel<campaign.making.Work>) needs { Outside, window.changes.Callbacks } {
     let (own, line): (campaign.content.Content, Option<record.hour.Line>) = (campaign.content.Content.nothing(given.files), .None)
     let keeping = Keeping { memory: content.layers.Memory.new(), places: given.ask.places.clone(), waiting: [], next: [], gives_way: true }
-    let finished = try keep_beside(given, records, mut own, mut line, mut keeping, work, { go => compare_beside(given, .Some(go)) }, { => () }, { => () }, { => () }, { => () })
+    let finished = try keep_beside(given, records, mut own, mut line, mut keeping, work, { folder, reported => report_mods(given, folder, reported) }, { go => compare_beside(given, .Some(go)) }, { => () }, { => () }, { => () }, { => () })
     let read = own.held()
     own.close()
     assert finished is .Ok(.Compared) && read == [facts.kit.ContentPart.Texts]

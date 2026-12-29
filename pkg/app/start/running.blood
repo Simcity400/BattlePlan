@@ -29,12 +29,14 @@ struct Running {
     /// Somebody ends the process without its tasks (`end_here`).
     is_cut_off: std.sync.Atomic<bool>
     places: app.base.Places
+    /// The original --data, including when it lies under the user’s usual folders.
+    restart_data: Option<str>
     design: draw.style.Design
     lines: std.sync.Channel<media.sound.Line>
     players: std.sync.Channel<media.sound.Player>
 }
 
-fn Running.new(places: app.base.Places, sound: media.sound.How) -> Running needs { sys.maths.C64, std.sys.Env } {
+fn Running.new(places: app.base.Places, sound: media.sound.How, restart_data: Option<str>) -> Running needs { sys.maths.C64, std.sys.Env } {
     let (lines, players) = (std.sync.Channel.unbounded<media.sound.Line>(), std.sync.Channel.unbounded<media.sound.Player>())
     let (line, player) = media.sound.open(sound)
     match move lines.send(move line) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
@@ -42,7 +44,7 @@ fn Running.new(places: app.base.Places, sound: media.sound.How) -> Running needs
     Running {
         inbox: app.turn.Inbox.marked(std.sys.Env.var(sys.marks.MARKS) is .Some(_)), beside: app.turn.Beside.new(), simulator: app.simulator.host.Host.new(), closing: app.turn.Closing.new(), installed: std.sync.Channel.unbounded<app.turn.InstalledWork>(), cards: std.sync.Channel.unbounded<app.turn.CardOrder>()
         folders: std.sync.Channel.unbounded<app.turn.WatchOrder>(), bell: std.sync.Channel.unbounded<bool>(), ends: content.layers.Stop.new(), faults: app.agent.script.Faults.none(), tasks: Awaited.new()
-        store: shade.Store.open(.Some(game.text.join_path(places.data, "shaders"))), artwork: shade.Artwork.open(.None), leaves: std.sync.Channel.unbounded<bool>(), vanished: std.sync.Channel.unbounded<bool>(), saved: std.sync.Channel.unbounded<Vec<str>>(), is_drawn_out: std.sync.Atomic.new(false), is_cut_off: std.sync.Atomic.new(false), places: places.clone(), design: draw.style.Design.built_in()
+        store: shade.Store.open(.Some(game.text.join_path(places.data, "shaders"))), artwork: shade.Artwork.open(.None), leaves: std.sync.Channel.unbounded<bool>(), vanished: std.sync.Channel.unbounded<bool>(), saved: std.sync.Channel.unbounded<Vec<str>>(), is_drawn_out: std.sync.Atomic.new(false), is_cut_off: std.sync.Atomic.new(false), places: places.clone(), restart_data: restart_data.clone(), design: draw.style.Design.built_in()
         lines, players,
     }
 }

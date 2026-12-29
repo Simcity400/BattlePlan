@@ -354,12 +354,6 @@ static void trap_for_good() {
     check_game();
 }
 
-struct Caught { int refused = 0, raised = 0; };
-template <class F> static void catch_refused(Caught &caught, F &call) { try { call(); } catch (const Refused &) { caught.refused++; } }
-template <class F> static void catching(Caught &caught, F call) {
-    __try { catch_refused(caught, call); }
-    __except (GetExceptionCode() == RAISED ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { caught.raised++; }
-}
 static void escape(Mood mood, int depth, bool trapping) {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -374,6 +368,7 @@ static void escape(Mood mood, int depth, bool trapping) {
     Commands commands{[&] { if (depth == 2) catching(caught, hour); else hour(); }, 1};
     catching(caught, [&] { play_batch(&commands); });
     check(caught.refused == (mood == THROW) && caught.raised == (mood == RAISE), "the game caught its own exception, once, %d hooks further up", depth);
+    check(caught.lost == 0, "behind the catch the game's registers hold what they held before it, rbx to r15 and xmm6 to 15 (%d of 28 words lost)", caught.lost);
     check(game_world.countries[5].stock == written + 1000, "the value had changed before the throw");
     Look after = r.look();
     check(before.inside == 0 && after.inside == 0, "the thread is in no hook any more, so its next batch counts as the outermost");
