@@ -229,19 +229,26 @@ pub fn Basis.drawing_rules(basis: Basis) -> view content.defines_values.Defines 
 
 /// Combat counters and windows use the same province assignments, widths and checks.
 pub fn Basis.combat_terrain(basis: Basis) -> map.base.TerrainContent needs { content.Reading } fails { content.Failure } {
-    let bytes = basis.layers().read(basis.files.file("definitions")?)?
-    let names = content.map.province_terrains(bytes)?
+    let file = basis.files.file("definitions")?
+    let combat_terrain = basis.layers().kept("province-terrains", "1 $file", { stack => try read_province_terrains(stack, file) })?
     let terrain = map.base.TerrainContent.default()
     terrain.rules = basis.terrain_rules.clone()
     terrain.provinces = basis.province_rules.clone()
+    terrain.combat_terrain = combat_terrain
+    for kind in basis.terrain.categories { terrain.terrain_widths.push((kind.name.clone(), [kind.combat_width, kind.combat_support_width])) }
+    terrain
+}
+priv fn read_province_terrains(layers: content.layers.Layers, file: str) -> std.BTreeMap<u32, str> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(file)?
+    let names = content.map.province_terrains(bytes)?
+    let out: std.BTreeMap<u32, str> = std.BTreeMap.new()
     let wrong: Option<u32> = .None
     names.for_each { province, name =>
         let read = try std.bytes.to_str(name)
-        if read is .Ok(text) { terrain.combat_terrain.insert(province, text.clone()) } else if wrong is .None { wrong = .Some(province) }
+        if read is .Ok(text) { out.insert(province, text.clone()) } else if wrong is .None { wrong = .Some(province) }
     }
     if wrong is .Some(province) { fail content.Failure.invalid("province $province's terrain name is not UTF-8") }
-    for kind in basis.terrain.categories { terrain.terrain_widths.push((kind.name.clone(), [kind.combat_width, kind.combat_support_width])) }
-    terrain
+    out
 }
 
 /// The shader files that the map always draws with. Those of the arrows, the interface and particles are named by other files of the game:

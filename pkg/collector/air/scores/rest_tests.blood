@@ -65,6 +65,7 @@ test "what the score counts is recorded as if it were read in every hour" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.core.Core } {
         let watch = collector.observe.changes.raids.AIR_SITES
         assert collector.timing.Marking.open(watch.number(), 64) != 0
+        defer collector.timing.Marking.close(watch.number())
         let made = collector.sorties.Made.new()
         made.countries(6, 0x1500)
         made.u64(collector.sorties.GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, KEEPER)

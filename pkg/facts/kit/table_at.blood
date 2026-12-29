@@ -455,16 +455,33 @@ fn TableAt.with(wanted: Wanted, stand: Stand, move keys: Vec<record.file.Key>, m
     TableAt { stand, whole: stand, table: wanted.table, keys: move keys, by_key: move by_key, is_in_order, alive: move alive, fields: wanted.fields.clone(), planes: move planes, places: move places, stood: record.hour.Held.EVER, has_rows: true, marks: record.file.Plane.unrecorded(.Number, 0), is_current: true }
 }
 /// The rows by key, and whether the table numbers them so already, as most do.
-priv fn order_of(keys: [record.file.Key]) -> (Vec<u32>, bool) {
-    let rows: Vec<u32> = Vec.with_capacity(keys.len())
+fn order_of(keys: [record.file.Key]) -> (Vec<u32>, bool) {
     let sorted = true
-    for row in 0..keys.len() {
-        if row > 0 && keys[row] < keys[row - 1] { sorted = false }
-        rows.push(row.to_u32())
-    }
-    if !sorted { rows.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) } }
-    (rows, sorted)
+    for row in 1..keys.len() { if keys[row] < keys[row - 1] { sorted = false; break } }
+    if sorted { return ([row.to_u32() for row in 0..keys.len()], true) }
+    if packed_order(keys) is .Some(rows) { return (move rows, false) }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..keys.len()]
+    rows.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) }
+    (rows, false)
 }
+/// The same as numbers, which are put in order without comparing two of them: what the keys differ in and behind it the row, where both fit into 64 bits, as they do in nearly every table. Rows with one key stay in their order.
+fn packed_order(keys: [record.file.Key]) -> Option<Vec<u32>> {
+    let (least, most) = (keys[0], keys[0])
+    for key in keys {
+        least = record.file.Key { high: std.num.min(least.high, key.high), low: std.num.min(least.low, key.low) }
+        most = record.file.Key { high: std.num.max(most.high, key.high), low: std.num.max(most.low, key.low) }
+    }
+    let (of_low, of_row) = (bits_of(most.low - least.low), bits_of(keys.len()))
+    if bits_of(most.high - least.high) + of_low + of_row > 64 { return .None }
+    let packed: Vec<u64> = Vec.with_capacity(keys.len())
+    for row in 0..keys.len() { packed.push(shifted(shifted(keys[row].high - least.high, of_low) | (keys[row].low - least.low), of_row) | row) }
+    packed.sort_u64()
+    let mask = shifted(1, of_row) - 1
+    .Some([(own & mask).to_u32() for own in packed])
+}
+priv fn bits_of(number: u64) -> u64 { 64 - number.leading_zeros() }
+/// By 64 places too, which leaves nothing.
+priv fn shifted(number: u64, by: u64) -> u64 { if by >= 64 { 0 } else { number << by } }
 
 /// A value of several parts out of its cell.
 pub fn decoded<T: record.rows.Value>(table: TableAt, field: Field, row: u32) -> Option<T> from {} {

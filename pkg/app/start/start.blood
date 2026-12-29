@@ -274,12 +274,26 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
     app.turn.ask_for_window(asks, size)
     app.base.reached("what is shared")
     go_first()
-    let ended: Result<Vec<str>, str> = scope {
+    // Only the released desktop, while it owns instance.lock, may clear the Rust caches.
+    let cleanup: Option<view sys.process.Folders> = if made.releases is .Some(_) { .Some(folders) } else { .None }
+    let data = running.restart_data.clone()
+    let preopen = std.sync.Channel.unbounded<app.turn.PreopenedCard>()
+    let ended: Result<Vec<str>, str> = provide { Updating(running.closing.link(), data, std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(made, places)) } { scope {
+        let tasks: view Awaited = running.tasks
+        let marks = tasks.one(fork { running.inbox.marks.follow(); tasks.ended() })
+        let hands_out = tasks.one(fork { running.beside.run(running.inbox, running.given(cleanup)); tasks.ended() })
+        let played = tasks.one(fork { app.turn.keep_installed(running.installed, running.inbox, app.base.Installed.new(places, made.version), running.shades(), running.simulator, running.ends); tasks.ended() })
+        let preopening = fork { app.turn.preopen_card(card_ask(), places.data, preopen, running.inbox.marks) }
         let draws = fork { run_window(running, begins, asks, bells, door, desk, sdesk_view) }
         match move (try window.Desk.open(window.About { name: update.app_name(made), identifier: IDENTIFIER }, asks, running.inbox.told())) {
             .Err(refused) => {
                 bells.close()
                 let _ = draws.join_ok()
+                running.stop()
+                preopening.join_ok()
+                hands_out.join_ok()
+                played.join_ok()
+                marks.join_ok()
                 .Err("${app.base.NOT_DRAWN}: ${refused.why}")
             }
             .Ok(desktop) => {
@@ -287,12 +301,14 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
                 desktop.count_closings(app.turn.MAIN, desk.closings())
                 desktop.stop_when_gone(app.turn.MAIN, running.vanished.sink())
                 let _ = bells.send(desktop.bell)
-                let wrong = run_beside(running, folders, places, made, owner, door, desk, desktop, script_view, wanted, sdesk_view, move draws)
+                let wrong = run_beside(running, made, owner, door, desk, desktop, script_view, wanted, sdesk_view, preopen, move draws, move hands_out, move played, move marks)
+                preopening.join_ok()
                 desktop.close()
                 .Ok(wrong)
             }
         }
-    }
+    } } }
+    preopen.close_drain { move one => one.close() }
     let (next, is_awaited) = (running.closing.next_program(), running.closing.is_awaited())
     door.close()
     for one in move script_desk { one.close() }
@@ -313,27 +329,21 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
 /// one in sixty at `.High` and none at `.Highest` (27 December, six seconds each). For the thread that calls it. Refused, everything goes on as before, only less smoothly beside a full computer.
 fn go_first() needs { sys.process.Native } { let _ = try sys.process.set_level(.Highest) }
 /// The desktop's own loop on this thread and every task beside the one that draws, until all have ended. What went wrong, a sentence each.
-priv fn run_beside(running: Running, folders: sys.process.Folders, places: app.base.Places, made: update.Made, owner: app.agent.instance.Owner, door: app.agent.instance.Door, desk: app.agent.Desk, desktop: window.Desk, script: Option<view app.agent.script.Script>, wanted: app.agent.script.Wanted, script_desk: Option<view app.agent.Desk>, move draws: std.tasks.Task<Vec<str>, std.tasks.NoError>) -> Vec<str> needs { Program } {
-    // Only the released desktop, while it owns instance.lock, may clear the Rust caches.
-    let cleanup: Option<view sys.process.Folders> = if made.releases is .Some(_) { .Some(folders) } else { .None }
+priv fn run_beside(running: Running, made: update.Made, owner: app.agent.instance.Owner, door: app.agent.instance.Door, desk: app.agent.Desk, desktop: window.Desk, script: Option<view app.agent.script.Script>, wanted: app.agent.script.Wanted, script_desk: Option<view app.agent.Desk>, preopen: std.sync.Channel<app.turn.PreopenedCard>, move draws: std.tasks.Task<Vec<str>, std.tasks.NoError>, move hands_out: std.tasks.Task<(), std.tasks.NoError>, move played: std.tasks.Task<(), std.tasks.NoError>, move marks: std.tasks.Task<(), std.tasks.NoError>) -> Vec<str> needs { Program, update.Host, update.Updates } {
     let session = std.sync.Channel.unbounded<update.session.Told>()
     let script_wrong = std.sync.Channel.unbounded<str>()
     // The desktop's thread owns the window, so it hears of the end of the session while it runs.
     let listener = listen_to_windows(running.closing, session, update.app_name(made))
-    let data = running.restart_data.clone()
-    let all_wrong = provide { Updating(running.closing.link(), data, std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(made, places)) } { scope {
+    let all_wrong = scope {
         let tasks: view Awaited = running.tasks
         let follows = tasks.one(fork { running.closing.follow_session(session, running.inbox); tasks.ended() })
         let saves = tasks.one(fork { show_saving(running, update.app_name(made)); tasks.ended() })
         let vanishes = tasks.one(fork { follow_vanish(running); tasks.ended() })
-        let cards = tasks.one(fork { app.turn.keep_cards(card_ask(), recalled_pipelines(places.data), running.artwork, running.cards, running.inbox); tasks.ended() })
-        let hands_out = tasks.one(fork { running.beside.run(running.inbox, running.given(cleanup)); tasks.ended() })
-        let played = tasks.one(fork { app.turn.keep_installed(running.installed, running.inbox, app.base.Installed.new(places, made.version), running.shades(), running.simulator, running.ends); tasks.ended() })
+        let cards = tasks.one(fork { app.turn.keep_cards_with(card_ask(), preopen, running.artwork, running.cards, running.inbox); tasks.ended() })
         let watch = tasks.one(fork { app.turn.keep_watch(running.folders, running.inbox); tasks.ended() })
         let sounds = tasks.one(fork { play_sound(running); tasks.ended() })
         let closer = tasks.one(fork { running.closing.serve(running.inbox); tasks.ended() })
         let rings = tasks.one(fork { running.inbox.pass_on(running.bell); tasks.ended() })
-        let marks = tasks.one(fork { running.inbox.marks.follow(); tasks.ended() })
         let works = tasks.one(fork { app.agent.work(desk, made.version); tasks.ended() })
         let serves = tasks.one(fork { owner.serve(door, desk); tasks.ended() })
         let scripts = tasks.one(fork {
@@ -385,7 +395,7 @@ priv fn run_beside(running: Running, folders: sys.process.Folders, places: app.b
         watch.join_ok()
         sounds.join_ok()
         wrong
-    } } }
+    }
     script_wrong.release()
     session.release()
     all_wrong

@@ -104,6 +104,32 @@ priv const MOST_PROVINCES: u64 = 65_536
 /// Notes the provinces that have neither a place for standing stacks nor pixels, and the regions without a middle, in the app's words.
 pub fn Counters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Counters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { Counters.read(given.basis, mut notes)? }
 
+/// Building sites, ports and strategic region centres worked out from map files, kept across openings.
+@derive(Eq, content.kept.Keep)
+struct CountersPlaces {
+    sites: map.base.SiteSlots
+    ports: Vec<Option<[f32; 3]>>
+    middles: Vec<Option<[f32; 3]>>
+    unplaced: Vec<u32>
+}
+
+priv fn read_counters_places(basis: map.world.Basis, layers: content.layers.Layers, areas: Areas, count: u64) -> CountersPlaces needs { map.world.Loading } fails { content.Failure } {
+    let buildings = if basis.names.buildings is .Some(own) { own.clone() } else { content.names.buildings.Buildings.default() }
+    let positions = content.map.positions.read_buildings(layers)?
+    let pixels = map.base.ProvinceMap.of(basis.provinces)
+    let models = basis.models()?
+    let sites = map.base.SiteSlots.of(positions, buildings, { x, z => pixels.at(x, z) }, { spawn, position, province => map.base.admit_slot(spawn, position, province, basis.provinces, basis.states, { name => models.roster.has_entity(name) }) == .Admitted })
+    let ports = ports_of(positions, buildings, pixels, count)
+    for province in 0..ports.len() { if ports[province] is .None { ports[province] = basis.stacks.at(province.to_u32(), map.base.SHIP_IN_PORT) } }
+    let (middles, unplaced): (Vec<Option<[f32; 3]>>, Vec<u32>) = ([], [])
+    for at in 0..areas.numbers.len() {
+        let middle = region_middle(areas.provinces_at(at), basis.provinces.width.to_i32(), { province => basis.geometry.map_position(province) }, { x, z => basis.heights().native_height(x, z) })
+        if middle is .None { unplaced.push(areas.numbers[at]) }
+        middles.push(middle)
+    }
+    CountersPlaces { sites, ports, middles, unplaced }
+}
+
 /// The same for whoever has no card.
 pub fn Counters.read(basis: map.world.Basis, mut notes: Vec<str>) -> Counters needs { map.world.Loading } fails { content.Failure } {
     let layers = basis.layers()
@@ -113,27 +139,13 @@ pub fn Counters.read(basis: map.world.Basis, mut notes: Vec<str>) -> Counters ne
     let moving = try basis.movement()
     if moving is .Ok(own) { for province in 0..land.len() { if own.map.terrain(province.to_u32()) is .Some(ground) { land[province] = ground.flags & 1 != 0 } } }
     let standing: Vec<Option<[f32; 3]>> = Vec.from_fn(kinds.len()) { at => basis.stacks.at(at.to_u32(), map.base.STANDSTILL) }
-
-    let buildings = if basis.names.buildings is .Some(own) { own.clone() } else { content.names.buildings.Buildings.default() }
-    let positions = content.map.positions.read_buildings(layers)?
-    let pixels = map.base.ProvinceMap.of(basis.provinces)
-    let models = basis.models()?
-    let sites = map.base.SiteSlots.of(positions, buildings, { x, z => pixels.at(x, z) }, { spawn, position, province => map.base.admit_slot(spawn, position, province, basis.provinces, basis.states, { name => models.roster.has_entity(name) }) == .Admitted })
-    let ports = ports_of(positions, buildings, pixels, kinds.len())
-    for province in 0..ports.len() { if ports[province] is .None { ports[province] = basis.stacks.at(province.to_u32(), map.base.SHIP_IN_PORT) } }
-
     let areas = Areas.of(basis.regions, kinds)
-    let (middles, unplaced): (Vec<Option<[f32; 3]>>, Vec<u32>) = ([], [])
-    for at in 0..areas.numbers.len() {
-        let middle = region_middle(areas.provinces_at(at), basis.provinces.width.to_i32(), { province => basis.geometry.map_position(province) }, { x, z => basis.heights().native_height(x, z) })
-        if middle is .None { unplaced.push(areas.numbers[at]) }
-        middles.push(middle)
-    }
+    let CountersPlaces { sites, ports, middles, unplaced } = layers.kept_after("counters-places", "1", ["provinces", "land", "regions", "states", "names", "models", "stacks"], { stack => try read_counters_places(basis, stack, areas, kinds.len()) })?
     if !basis.stacks.lacking.is_empty() { notes.push("${basis.stacks.lacking.len()} provinces have neither a Standstill unit stack in map/unitstacks.txt nor pixels for the engine's centroid default; a unit counter in one of them is not drawn.") }
     if !unplaced.is_empty() { notes.push("${unplaced.len()} strategic regions have no provinces or a province without pixels, so they have no icon position and a faction-theatre pin averaging one is not drawn; the first is ${unplaced[0]}.") }
 
     let (ideologies, _) = content.names.ideologies.read(layers)?
-    let keys = try script.texts.sub_units.unit_keys(layers)
+    let keys = try layers.kept("unit-keys", "1", { stack => try script.texts.sub_units.unit_keys(stack) })
     Counters {
         kinds, land, ports, standing, areas, middles, sites, terrain: basis.combat_terrain()?, land_battle: LandBattleRules.read(basis.drawing_rules())?
         attrition: told(try map.reads.counters.AttritionContent.read(rules, basis.terrain)), ground_crews: told(try ground_crew_rules(rules)), air_log_timeout: told(try rules.int32("NGame", "AIR_LOG_TIMEOUT_HOURS"))

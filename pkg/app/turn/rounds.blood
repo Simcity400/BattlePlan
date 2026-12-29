@@ -13,8 +13,8 @@
 /// their own (`read_newer`), and between two rounds hand, line and hours go on together (`App.take_newer`). Until then the map stays with the hour of its last picture (`App.map_time`); camera,
 /// windows and what is chosen know nothing of it.
 ///
-/// To end a round the queue is closed, the lanes and the step of the hours that is read are asked to stop, and the turns go on until these are idle. The next hour of a play is worked out until then, and at the begin of a round nobody
-/// works before those who do that stand ready (`map.input.MapQueue.wait_for_hours`): a playing map waits for no other work. Before the first picture of the map nobody reads a step.
+/// To end a round the queue is closed, the lanes and the step of the hours that is read are asked to stop, and the turns go on until these are idle. The next hour of a play is worked out until then,
+/// by two threads that nobody else gets (`map.input.beside_hours`): a playing map waits for no other work. Before the first picture of the map nobody reads a step.
 ///
 /// **What somebody has asked for waits for no round.** A turn hands on what it lacks before it draws (`App.map_first`): the jobs of a click, and what the hours before tell of an hour that was jumped to
 /// (`App.begin_hours_step`). What these find of the shown hour is in the next picture, whatever the round still does (`App.turns_with_found`). While something is missing that was clicked no work begins that is of other hours, and what runs of it ends as soon as it can, with what it has (`App.follow_click`).
@@ -233,10 +233,10 @@ priv fn App.show_loaded(mut a: App, around: Around, shades: Shades, mut still: S
     let hands = std.sync.Channel.unbounded<wgpu.Card>()
     // The pictures of the ground are read only with a basis of its own, and nobody knows before the load whether it makes one: other mods or another fineness, and the map before serves no more.
     a.own.maps.hands.push_linear(signs.ahead.hands.sink())
-    a.own.maps.hands.push_linear(signs.ahead.makers.sink())
+    a.own.maps.maker_hands.push_linear(signs.ahead.makers.sink())
     // The programs of the ground stay from map to map.
     if still.parts.fills.is_empty() { a.own.maps.hands.push_linear(hands.sink()) } else { hands.close() }
-    if a.own.screen.is_empty() { a.own.maps.lend_early() } else { a.own.maps.lend_card(a.own.screen[0].card) }
+    if a.own.screen.is_empty() { a.own.maps.lend_early() } else { a.own.maps.lend_card(a.own.screen[0].card, .Some(a.own.screen[0].format)) }
     // As the live map will be opened (`App.rounds`). `CardSoon` brings the surface format before the window's own shaders finish.
     let quality = quality_of(a.own.maps.shown.graphics)
     let format: Option<wgpu.TextureFormat> = if !a.own.screen.is_empty() { .Some(a.own.screen[0].format) } else { a.own.maps.early_format() }
@@ -570,7 +570,7 @@ priv fn with_scripts(
     signs.is_reading_hours.store(step is .Some(_) || opening is .Some(_), std.sync.Ordering.Release)
     if move step is .Some(due) { let _ = steps.send(move due) }
     a.turns_beside(
-        around, MapStill { queue: .Some(queue), stop: .Some(stop), files: .Some(files), ..still }, { => { queue.wait_for_hours(); read_steps(steps, opening, with_.load.card, given, source, signs, found, around.inbox) } }, { => work_lane(queue, .Telling, telling, given, files, raw, around.inbox) }
+        around, MapStill { queue: .Some(queue), stop: .Some(stop), files: .Some(files), ..still }, { => read_steps(steps, opening, with_.load.card, given, source, signs, found, around.inbox) }, { => work_lane(queue, .Telling, telling, given, files, raw, around.inbox) }
         { => work_lane(queue, .Cards, telling_cards, given, files, raw, around.inbox) }, { => work_lane(queue, .Scripts, telling_scripts, given, files, raw, around.inbox) }
         { => work_lane(queue, .Making, making, given, files, raw, around.inbox) }, { => work_lane(queue, .Hours, coming, given, files, raw, around.inbox) }, { => work_lane(queue, .Hours, coming_too, given, files, raw, around.inbox) },
     )
@@ -589,10 +589,7 @@ priv fn work_lane(queue: map.input.MapQueue, which: map.input.MapLane, room: std
 }
 /// The turns of a round, beside them the steps of the hours and the five lanes. Behind the turns the queue is closed, so all of them end.
 priv fn App.turns_beside(mut a: App, around: Around, still: MapStill, read: () -> (), tell: () -> (), tell_cards: () -> (), work_scripts: () -> (), make: () -> (), work_out_next: () -> (), work_out_more: () -> ()) needs { Drawing } {
-    scope {
-        // All others wait for these two (`MapQueue.wait_for_hours`).
-        let coming = fork { work_out_next() }
-        let more = fork { work_out_more() }
+    map.input.beside_hours(work_out_next, work_out_more) { => scope {
         let reading = fork { read() }
         let telling = fork { tell() }
         let carding = fork { tell_cards() }
@@ -607,10 +604,8 @@ priv fn App.turns_beside(mut a: App, around: Around, still: MapStill, read: () -
         carding.join_ok()
         working.join_ok()
         making.join_ok()
-        coming.join_ok()
-        more.join_ok()
         around.inbox.marks.end(from, { => "round: its lanes have left" })
-    }
+    } }
 }
 /// The hours themselves change only between two rounds, and a round lasts as long as the longest thing in it. So what was found of the shown hour is lent to the turns beside them, and they go on with it until the round is over.
 priv fn App.turns_with_found(mut a: App, around: Around, still: MapStill) needs { Drawing } {
@@ -797,8 +792,9 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
         .Step(own) => { let _ = steps.send(HoursStep.Hold(own)) }
     }
 }
+fn App.awaits_map_click(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && a.own.maps.live[0].awaits_click() }
 /// Whether somebody waits for something that he has clicked: on the map, or for the window of a battle.
-fn App.awaits_click(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && a.own.maps.live[0].awaits_click() || !a.is_hour_moving() && !a.own.windows.is_playing() && !a.own.windows.waiting_for(false).is_empty() }
+fn App.awaits_click(a: App) -> bool { a.awaits_map_click() || !a.is_hour_moving() && !a.own.windows.is_playing() && !a.own.windows.waiting_for(false).is_empty() }
 /// What somebody clicks ends the work for other hours. Nothing of it is lost: a step gives what it has.
 priv fn App.follow_click(mut a: App, still: MapStill) {
     let is_awaited = a.awaits_click()

@@ -35,7 +35,7 @@ priv const WANTINGS: u64 = 6
 /// The sprites, fonts and pictures that the first picture may show: those of the map's windows, and what each unit's folder draws by name
 /// (one line for each, `want_sprites` of its folder). `layers` are the basis' own, as they are shown. The part of the icons is the one that the first picture waits for longest, and on one thread this
 /// was a third of it: they are asked side by side.
-priv fn wanted_at_first(basis: map.world.Basis, layers: content.layers.Layers, declared: DeclaredFonts) -> Wanted needs { content.Reading } fails { content.Failure } {
+priv fn wanted_items(basis: map.world.Basis, layers: content.layers.Layers) -> Wanted needs { content.Reading } fails { content.Failure } {
     layers.check_stop()?
     let jobs = [at for at in 0..WANTINGS + map.gui.files.MAP_WINDOWS.len()]
     let found = std.tasks.par_map_dynamic(jobs, 1) { at => try wanted_at(basis, layers, at) }
@@ -46,14 +46,19 @@ priv fn wanted_at_first(basis: map.world.Basis, layers: content.layers.Layers, d
             .Err(failure) => fail failure
         }
     }
-    declared.want(basis.interface.registry, mut out)
     out
 }
 /// The same for whoever compares it.
 pub fn icons_at_first(basis: map.world.Basis) -> Wanted needs { content.Reading } fails { content.Failure } { asked_at_first(basis, basis.interface.stack(basis.layers()))?.1 }
 priv fn asked_at_first(basis: map.world.Basis, layers: content.layers.Layers) -> (DeclaredFonts, Wanted) needs { content.Reading } fails { content.Failure } {
-    let declared = DeclaredFonts.of(basis.interface, layers)?
-    let wanted = wanted_at_first(basis, layers, declared)?
+    let (declared_read, wanted_read) = scope {
+        let fonts = fork { try DeclaredFonts.of(basis.interface, layers) }
+        let items = try wanted_items(basis, layers)
+        (fonts.join_ok(), move items)
+    }
+    let declared = (move declared_read)?
+    let wanted = (move wanted_read)?
+    declared.want(basis.interface.registry, mut wanted)
     (declared, wanted)
 }
 /// The folders come first, then the windows.
@@ -161,20 +166,41 @@ priv fn gather(given: map.world.LoadGiven, layers: content.layers.Layers, limit:
 
 /// The flags of the three sizes as the files have them, with the pictures of some that the first picture shows. Nothing of it lies on the card yet.
 pub struct FlagsRead { small: Flags, medium: Flags, large: Flags, overlay: Option<Vec<u8>>, first_small: FlagDelivery, first_medium: FlagDelivery }
+priv enum FlagReadPart { Small(Result<Flags, content.Failure>), Medium(Result<Flags, content.Failure>), Large(Result<Flags, content.Failure>), Overlay(Option<Vec<u8>>) }
 /// `countries`: by country the names of its flag (`map.view.FirstHour.flags`), of which the best that there is gets read, for small counters and for those from afar. Each is a file of its own.
 fn FlagsRead.of(basis: map.world.Basis, layers: content.layers.Layers, limit: u32, countries: [Vec<str>]) -> FlagsRead needs { content.Reading } fails { content.Failure } {
     let rules = basis.rules_for(layers)
+    let cells = [content.gui.flags.FlagSet.Small.cell(rules)?, content.gui.flags.FlagSet.Medium.cell(rules)?, content.gui.flags.FlagSet.Normal.cell(rules)?]
     let paths = FlagPaths.of(layers)
-    let small = Flags.find(paths, .Small, content.gui.flags.FlagSet.Small.cell(rules)?, limit)?
-    let medium = Flags.find(paths, .Medium, content.gui.flags.FlagSet.Medium.cell(rules)?, limit)?
-    let large = Flags.find(paths, .Normal, content.gui.flags.FlagSet.Normal.cell(rules)?, limit)?
-    let overlay = overlay_of(layers, medium.cell_size())
+    let parts: Vec<FlagReadPart> = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1) { at =>
+        match at {
+            0 => .Small(try Flags.find(paths, .Small, cells[0], limit))
+            1 => .Medium(try Flags.find(paths, .Medium, cells[1], limit))
+            2 => .Large(try Flags.find(paths, .Normal, cells[2], limit))
+            _ => .Overlay(overlay_of(layers, cells[1]))
+        }
+    }
+    let (smalls, mediums, larges, overlay): (Vec<Result<Flags, content.Failure>>, Vec<Result<Flags, content.Failure>>, Vec<Result<Flags, content.Failure>>, Option<Vec<u8>>) = ([], [], [], .None)
+    for one in move parts {
+        match move one {
+            .Small(own) => smalls.push(move own)
+            .Medium(own) => mediums.push(move own)
+            .Large(own) => larges.push(move own)
+            .Overlay(own) => overlay = own
+        }
+    }
+    let small = (smalls.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("small flags were not read") })?
+    let medium = (mediums.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("medium flags were not read") })?
+    let large = (larges.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("large flags were not read") })?
     for keys in countries {
         let _ = small.resolve(keys)
         let _ = medium.resolve(keys)
     }
-    let first_small = small.read(layers, { mut _ => () })
-    let first_medium = medium.read(layers, { mut pixels => if overlay is .Some(own) { lay_over(mut pixels, own) } })
+    let deliveries: Vec<FlagDelivery> = std.tasks.par_map_dynamic([false, true], 1) { is_medium =>
+        if is_medium { medium.read(layers, { mut pixels => if overlay is .Some(own) { lay_over(mut pixels, own) } }) } else { small.read(layers, { mut _ => () }) }
+    }
+    let first_medium = deliveries.pop() catch { std.NotFound {} => FlagDelivery { places: [] } }
+    let first_small = deliveries.pop() catch { std.NotFound {} => FlagDelivery { places: [] } }
     FlagsRead { small, medium, large, overlay, first_small, first_medium }
 }
 /// Beside the other parts, from the moment on when the first hour is known: each flag is a file of its own, and read behind the first picture they came half a second to two seconds after it.

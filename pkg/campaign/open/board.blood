@@ -32,6 +32,8 @@ pub struct Board {
     asked: facts.all.Questions
     /// All that its widgets ask, ready or not, in the order of the slots.
     wanted: facts.all.Questions = facts.all.Questions {}
+    /// How often that was settled.
+    plans: u64 = 0
     rows: Vec<Slot>
     lines: Vec<Slot>
     pages: Vec<Slot>
@@ -487,6 +489,7 @@ priv fn Board.plan(mut board: Board, campaign: Campaign, line: u64, hour: i32) n
         board.widgets[at].slots = slots[at].clone()
     }
     board.wanted = all
+    board.plans += 1
 }
 priv fn plan_list<T: Eq + Clone>(all: [T], before: [T], ready: [Readiness], hours: Vec<Option<i32>>) -> (Vec<T>, Vec<Slot>) {
     let live: Vec<T> = [all[at].clone() for at in 0..all.len() if ready[at] == .Ready]
@@ -907,6 +910,9 @@ pub fn Board.without(board: Board, key: u64, list: Asked, at: u64) -> Option<vie
 
 /// The datasets that its widgets wait for and that nobody makes, because the campaign was not told of them.
 pub fn Board.unannounced(board: Board, campaign: Campaign) -> Vec<facts.all.Dataset> { if board.untold.is_empty() { [] } else { campaign.unwanted(board.untold) } }
+/// All that its widgets ask, for `Campaign.want_seen`, and a number that is another one whenever it may be something else.
+pub fn Board.datasets(board: Board) -> Vec<facts.all.Dataset> { board.wanted.datasets() }
+pub fn Board.plans(board: Board) -> u64 { board.plans }
 /// What its widgets ask that a part of a finding can tell first, for `Campaign.want_parts`.
 pub fn Board.parts_asked(board: Board) -> [PartAsk] from { board } { board.parts.view_of() }
 /// The first pages of logs that its widgets ask, for `Campaign.want_newest`.
@@ -917,8 +923,8 @@ priv fn Campaign.unwanted(campaign: Campaign, datasets: [facts.all.Dataset]) -> 
     [dataset for dataset in datasets if (!campaign.is_made(dataset) || !campaign.has_findings(dataset)) && !campaign.wants.shown.contains(dataset) && !campaign.wants.others.contains(dataset)]
 }
 
-/// How often a widget's questions had to be worked out since it came onto the board; 0 for one that is not on it.
-pub fn Board.asked(board: Board, key: u64) -> u64 { if board.find(key) is .Some(at) { board.widgets[at].asked } else { 0 } }
+/// How often this board worked out the widget's questions. Until it has the widget, use the count that came with its picture.
+pub fn Board.asked(board: Board, key: u64, previous: u64 = 0) -> u64 { if board.find(key) is .Some(at) { board.widgets[at].asked } else { previous } }
 /// What the last turn did.
 pub fn Board.did(board: Board) -> Did { board.did }
 /// The hours in which nothing on the board changes, that of the last turn among them.

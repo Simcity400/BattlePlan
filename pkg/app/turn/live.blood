@@ -65,6 +65,8 @@ linear struct Maps {
     has_finding: bool = false
     /// A load that began before there was a card gets a hand of it here as soon as it comes; one or none.
     hands: Vec<std.sync.Sink<wgpu.Card>>
+    /// The same for early pipeline makers, carrying the surface format once known.
+    maker_hands: Vec<std.sync.Sink<map.world.CardFormat>>
     /// A hand of the card that the driver has opened, with the surface format, until its task has made the programs of the window as well (`Made.CardSoon`), for a load that begins in between; one or none.
     early: Vec<EarlyCard>
     /// The load that began because files changed under the one before it, and how many in a row did so.
@@ -114,16 +116,17 @@ linear struct Maps {
 }
 fn Maps.new() -> Maps {
     Maps {
-        live: Vec.new_linear(), over: Vec.new_linear(), battles: Vec.new_linear(), hands: Vec.new_linear(), early: Vec.new_linear(), options: settings.map.ViewerOptions.new()
+        live: Vec.new_linear(), over: Vec.new_linear(), battles: Vec.new_linear(), hands: Vec.new_linear(), maker_hands: Vec.new_linear(), early: Vec.new_linear(), options: settings.map.ViewerOptions.new()
         shown: app.base.map_settings(content.settings.map_settings.Game.constructed(), settings.choices.MapChoices.new()), requested_parts: Vec.filled(map.world.STEPS, false)
     }
 }
 /// Behind `App.close_live`.
 fn Maps.close(move maps: Maps) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     maps.forget_early()
-    let Maps { live, over, battles, hands, early, .. } = move maps
+    let Maps { live, over, battles, hands, maker_hands, early, .. } = move maps
     for one in move early { one.close() }
     for one in move hands { one.release() }
+    for one in move maker_hands { one.release() }
     for one in move over { one.close() }
     let ring = wgpu.Ring.new()
     for one in move live { one.close(mut ring) }
@@ -134,11 +137,17 @@ fn Maps.close(move maps: Maps) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     }
 }
 /// A card has come.
-fn Maps.lend_card(mut maps: Maps, card: wgpu.Card) needs { wgpu.Gpu } {
+fn Maps.lend_card(mut maps: Maps, card: wgpu.Card, format: Option<wgpu.TextureFormat>) needs { wgpu.Gpu } {
     let waiting = std.mem.replace(mut maps.hands, Vec.new_linear())
     for one in move waiting {
         match move one.send(card.again()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
         // Whoever asks a second time doesn't wait.
+        one.close()
+        one.release()
+    }
+    let makers = std.mem.replace(mut maps.maker_hands, Vec.new_linear())
+    for one in move makers {
+        match move one.send(map.world.CardFormat { card: card.again(), format }) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
         one.close()
         one.release()
     }
@@ -153,7 +162,7 @@ fn Maps.early_format(maps: Maps) -> Option<wgpu.TextureFormat> { if maps.early.i
 fn Maps.lend_early(mut maps: Maps) needs { wgpu.Gpu } {
     let held = std.mem.replace(mut maps.early, Vec.new_linear())
     for one in move held {
-        maps.lend_card(one.card)
+        maps.lend_card(one.card, .Some(one.format))
         maps.early.push_linear(move one)
     }
 }
@@ -166,6 +175,11 @@ fn Maps.forget_early(mut maps: Maps) needs { wgpu.Gpu } {
 fn Maps.wait_for_no_card(mut maps: Maps) {
     let waiting = std.mem.replace(mut maps.hands, Vec.new_linear())
     for one in move waiting {
+        one.close()
+        one.release()
+    }
+    let makers = std.mem.replace(mut maps.maker_hands, Vec.new_linear())
+    for one in move makers {
         one.close()
         one.release()
     }

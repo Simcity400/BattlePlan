@@ -66,9 +66,9 @@ linear enum LaneWork { Order(Ordered), Parts(campaign.content.Content), Names { 
 fn LaneWork.discard(move work: LaneWork) { match move work { .Parts(own) => own.close(), .Order(_) | .Names { .. } | .Begin | .Release(_) | .End => {} } }
 fn tell(lane: std.sync.Channel<LaneWork>, move work: LaneWork) { match move lane.send(move work) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() } }
 
-/// What a lane has for the keeper. `Parts`: it has read more of the files; `is_answer`: with what somebody had asked for in vain. `Weighed`: the installed files are compared, or are for him to compare (`compare_beside`). `Failed`: the
+/// What a lane has for the keeper. `Parts`: it has read more of the files; `answer`: what it read for a question. `Weighed`: the installed files are compared, or are for him to compare (`compare_beside`). `Failed`: the
 /// files changed, or somebody wants the end.
-linear enum LaneNews { Parts { own: campaign.content.Content, is_answer: bool }, Weighed(bool), Failed(content.Failure) }
+linear enum LaneNews { Parts { own: campaign.content.Content, answer: Option<campaign.content.Lacked> }, Weighed(bool), Failed(content.Failure) }
 fn LaneNews.discard(move news: LaneNews) { match move news { .Parts { own, .. } => own.close(), .Weighed(_) | .Failed(_) => {} } }
 
 /// The lists of the lanes, one for each, and the pictures, which wait here between two rounds. `reading`: the parts that the keeper reads now. `is_over`: these files are read no more. Lent to all tasks of an open campaign, closed by the one that made it.
@@ -203,7 +203,7 @@ priv fn read_surprises(given: LaneGiven, mut lane: LaneOwn, mut own: campaign.co
         let _ = given.orders.send(.Lacked(lacked))
         fail why.clone()
     }
-    given.tell(.Parts { own: own.share(), is_answer: true })
+    given.tell(.Parts { own: own.share(), answer: .Some(lacked) })
     true
 }
 
@@ -394,7 +394,7 @@ priv fn do_order(
                 files.check_reads()?
                 fail unread()
             }
-            if prepares { given.tell(.Parts { own: own.share(), is_answer: false }) }
+            if prepares { given.tell(.Parts { own: own.share(), answer: .None }) }
         }
         .BattleWindow(ticket) => if (try host.do_window(ticket, files, shades, stops.files, inbox)) is .Err(why) {
             lane.waiting.push(Ordered { since, work: .BattleWindow(ticket) })

@@ -68,7 +68,7 @@ fn Campaign.orders_due(campaign: Campaign, datasets: [facts.all.Dataset]) -> Vec
 }
 /// Orders due for the shown page first, then any additional ones due only for other pages.
 fn Campaign.orders_due_all(campaign: Campaign) -> (Vec<OrdersDue>, Vec<OrdersDue>) {
-    let shown = campaign.orders_due(campaign.wants.shown)
+    let shown = campaign.orders_due(campaign.wanted_in_sight())
     let others = campaign.orders_due(campaign.wants.others)
     others.retain({ want => !shown.any({ own => want.covered_by(own) }) })
     (shown, others)

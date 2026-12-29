@@ -4,8 +4,7 @@
 /// drawn. For every layer that is shown: how many hours its result is behind the playhead at the moment when the picture is begun, and for every picture how many hours lie between its layers.
 ///
 /// The hour of the next picture is worked out on a task of its own, as the app does it (`map.view.NextHour`). With `dealt` behind the seconds nobody does, and the layers are dealt out over the pictures as they were until
-/// 27 December 2026: what the comparison has to refuse. With `click` somebody marks a division when a third of the play is over, whose columns nobody has read, and the ground in view moves on. With `rounds` it plays nothing and measures the begin of a round by itself (`all_begins`). With `unready` the step of a round begins
-/// before those who work out the next hour, as in the app until 28 December: on four threads (`BLOOD_THREADS=4`) the map then stands for whole pieces of the step. It refuses whatever is more than one picture's hours behind in more than one picture of a hundred, and any picture whose layers are of two hours.
+/// 27 December 2026: what the comparison has to refuse. With `click` somebody marks a division when a third of the play is over, whose columns nobody has read, and the ground in view moves on. It refuses whatever is more than one picture's hours behind in more than one picture of a hundred, and any picture whose layers are of two hours.
 ///
 /// With `held-up` one who works out an hour is held up for 300 ms a third of a second into the play, with `held-often` ten times at places that hang on the hour alone: behind each the map has to be with the hand again within a second. In every play what the
 /// passed hours write over the map is told as the pictures come, from a camera that pans with every one of them: up to the hour on which the play ends the same as when each hour is looked at by itself from where the first picture stood that came to it, each
@@ -109,44 +108,16 @@ fn beside_two(read: () -> (), work: () -> (), turns: () -> ()) needs { std.tasks
         more.join_ok()
     }
 }
-/// Eight tasks beside the pictures, in the order in which a round of the app began them until 28 December: `work` is done by the last two.
-/// `is_ready`: `read` begins when these two stand ready, as `map.input.MapQueue.wait_for_hours` has it.
-fn beside_all(is_ready: bool, read: () -> (), work: () -> (), turns: () -> ()) needs { std.tasks.Tasks } {
-    let to_come = std.sync.Latch.new(if is_ready { 2 } else { 0 })
+/// Eight tasks beside the pictures, as in a round of the app: `work` is done by two that have threads of their own (`map.input.beside_hours`).
+fn beside_all(read: () -> (), work: () -> (), turns: () -> ()) needs { std.tasks.Tasks } {
     let over = std.sync.Channel.unbounded<bool>()
-    scope {
-        let reading = fork {
-            to_come.wait()
-            read()
-        }
-        let cards = fork {
-            to_come.wait()
-            stand_by(true, over)
-        }
-        let telling = fork {
-            to_come.wait()
-            stand_by(false, over)
-        }
-        let scripts = fork {
-            to_come.wait()
-            stand_by(false, over)
-        }
-        let making = fork {
-            to_come.wait()
-            stand_by(false, over)
-        }
-        let ahead = fork {
-            to_come.wait()
-            stand_by(false, over)
-        }
-        let working = fork {
-            to_come.count_down()
-            work()
-        }
-        let more = fork {
-            to_come.count_down()
-            work()
-        }
+    map.input.beside_hours(work, work) { => scope {
+        let reading = fork { read() }
+        let cards = fork { stand_by(true, over) }
+        let telling = fork { stand_by(false, over) }
+        let scripts = fork { stand_by(false, over) }
+        let making = fork { stand_by(false, over) }
+        let ahead = fork { stand_by(false, over) }
         turns()
         over.close()
         reading.join_ok()
@@ -155,44 +126,8 @@ fn beside_all(is_ready: bool, read: () -> (), work: () -> (), turns: () -> ()) n
         scripts.join_ok()
         making.join_ok()
         ahead.join_ok()
-        working.join_ok()
-        more.join_ok()
-    }
+    } }
     over.release()
-}
-/// The begin of a round by itself: a step that takes 150 ms in three parts, the raids on half of the threads (`Held.read_past`), a card that is written at once, and a turn that draws. How many ms pass until the first next hour is begun.
-priv fn round_begins(is_ready: bool) -> i64 needs { std.tasks.Tasks } {
-    let (asks, begun, is_over) = (std.sync.Channel.unbounded<u64>(), std.sync.Channel.unbounded<u64>(), std.sync.Atomic.new(false))
-    let from_ = std.perf.now_ns()
-    let _ = asks.send(1)
-    beside_all(is_ready, { =>
-        std.tasks.parallel_for(3) { part => if part == 0 { std.tasks.parallel_for(std.num.max(std.tasks.Tasks.width() / 2, 1)) { _ => keep_busy(150_000_000) } } else { keep_busy(150_000_000) } }
-        is_over.store(true, .Release)
-    }, { => while (try asks.recv()) is .Ok(_) { let _ = begun.send(std.perf.now_ns() - from_) } }, { =>
-        while !is_over.load(.Acquire) {
-            keep_busy(A_PICTURE_NS)
-            let _ = try std.tasks.sleep(std.time.Duration { ns: 4_000_000 })
-        }
-        asks.close()
-    })
-    let ms: i64 = if begun.try_recv() is .Ok(ns) { ns.to_i64() / 1_000_000 } else { 150 }
-    asks.release()
-    begun.release()
-    ms
-}
-/// `rounds`: a hundred such rounds in either order, by turns.
-priv fn all_begins() needs { std.tasks.Tasks, std.sys.Stdio } fails { Broken } {
-    let (before, now): (Vec<i64>, Vec<i64>) = ([], [])
-    for _ in 0..100u64 {
-        before.push(round_begins(false))
-        now.push(round_begins(true))
-    }
-    for (name, all) in [("as until 28 December", before), ("behind those who work out the next hour", now)] {
-        let late: u64 = 0
-        for own in all { if own > 40 { late += 1 } }
-        std.sys.Stdio.eprintln("ROUNDS\t$name\tms until the next hour is begun, more than 40: $late\t${spread(all)}\t${all.len()}\ton ${std.tasks.Tasks.width()} threads")
-        if name == "behind those who work out the next hour" && late > 2 { fail Broken { why: "VERDICT REFUSED: in $late of ${all.len()} rounds the next hour waits for other work" } }
-    }
 }
 
 /// Where the camera of the play stands in its Nth picture: it goes to and fro.
@@ -210,7 +145,7 @@ priv fn Lateness.tell(mut own: Lateness, mut lane: map.view.NextLane, slot: map.
 }
 
 /// The lane of a view, and whether somebody works for it.
-priv struct Ahead { lane: map.view.NextLane, is_dealt: bool, is_ready: bool }
+priv struct Ahead { lane: map.view.NextLane, is_dealt: bool }
 /// What the view reads for itself from a moment on: a division is marked.
 priv struct Marking { at: u64, own: map.view.OwnReads }
 
@@ -225,7 +160,7 @@ priv fn round_behind(of: WholeHour, countries: [u32], mut held: map.view.Held, h
     let given = map.view.MapGiven { world: of.world, passes, shaders: of.bench.shaders, facts: .Some(of.asked.facts) }
     let refused: Option<str> = .None
     let (from_, begun) = (std.perf.now_ns(), std.sync.Channel.unbounded<u64>())
-    beside_all(ahead.is_ready, { =>
+    beside_all({ =>
         match due {
             .Some(.Step(step)) => { let _ = news.send(held.read(of.on, step)) }
             .Some(.Past(_)) => { let _ = news.send(held.read_past(of.on, past, std.perf.now_ns() + PAST_NS)) }
@@ -315,7 +250,6 @@ fn behind(of: WholeHour, mut out: Out) needs { All, std.sys.Clock, std.sys.Stdio
 priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
     let bench = of.bench
     if bench.args.len() < 10 { fail Broken { why: "`behind` needs places, speeds and seconds" } }
-    if bench.args.len() > 10 && bench.args[10] == "rounds" { return all_begins()? }
     if bench.args.len() > 10 && bench.args[10] == "drag-profile" { return drag_profile(of, passes, mut out)? }
     let seconds = (content.parser.scan_f32(std.bytes.of_str(bench.args[9])) ?? 6.0f32).to_u64()
     let stretch = of.line.stretches[0]
@@ -336,7 +270,7 @@ priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { A
         for _ in 0..200 { slot.turn(map.view.Source { on: of.on, held, line: of.line }, of.moment.at.hour, ask, .Every) catch { refused => fail Broken { why: refused.text() } } }
         // Once, as the app does it at rest.
         let word_of = if bench.args.len() > 10 { bench.args[10] } else { "" }
-        let ahead = Ahead { lane: map.view.NextLane.new(), is_dealt: word_of.contains("dealt"), is_ready: !word_of.contains("unready") }
+        let ahead = Ahead { lane: map.view.NextLane.new(), is_dealt: word_of.contains("dealt") }
         let marked = map.view.OwnReads.of(of.options, map.view.Marked { units: [map.base.Unit.Division(7)], ..of.marked }, 2)
         let source_ = map.view.Source { on: of.on, held, line: of.line }
         let given = map.view.MapGiven { world: of.world, passes, shaders: bench.shaders, facts: .Some(of.asked.facts) }
@@ -440,13 +374,16 @@ priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { A
     if !wrong.is_empty() { fail Broken { why: verdict } }
 }
 
+/// `CASE,..` behind `drag-profile`: only these. A word behind them: no hour keeps what it unpacked for the next one, as until 30 December 2026.
+priv fn wants_case(of: WholeHour, name: str) -> bool { of.bench.args.len() <= 11 || of.bench.args[11].split(",").any({ own => own == name }) }
 priv fn drag_profile_case(of: WholeHour, passes: shade.Passes, name: str, place: str, heights: map.layers.run.Heights, ground: map.layers.run.Ground, own: map.view.OwnReads, mut held: map.view.Held, hours: [i32], use_ahead: bool) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
-    if of.bench.args.len() > 11 && !of.bench.args[11].split(",").any({ own => own == name }) { return }
+    if !wants_case(of, name) { return }
     let set = map.layers.run.LayerSet.of(of.options, heights, of.bench.basis.limits)
     let wanted = set.wanted(.Every)
     wanted.add_all(own.front)
     wanted.add_all(own.beside)
     let slot = map.view.HourSlot.new(held.history)
+    if of.bench.args.len() <= 12 { slot.pair.keep_sections() }
     let ask = map.view.HourAsk { options: of.options, camera: heights, ground, world: of.world, own: .Some(own), later: true, jumps: true, is_served: true }
     let source = map.view.Source { on: of.on, held, line: of.line }
     let given = map.view.MapGiven { world: of.world, passes, shaders: of.bench.shaders, facts: .Some(of.asked.facts) }
@@ -468,7 +405,7 @@ priv fn drag_profile_case(of: WholeHour, passes: shade.Passes, name: str, place:
     let (open_n, goto_n, missing_sample): (u64, u64, str) = (0, 0, "")
     for idx in 1..hours.len() {
         let h = hours[idx]
-        let moment = map.hour.Moment.of(of.line, h) catch { _ => continue }
+        let .Ok(moment) = try map.hour.Moment.of(of.line, h) else { continue }
         if held.history.lies_open(moment.at) { open_n += 1 }
         if use_ahead {
             let ask_s = map.view.HourAsk { plays: .Some(map.view.Plays { speed: 0.0, position: h.to_f64(), is_sought: true }), ..ask }
@@ -539,11 +476,15 @@ priv fn drag_profile(of: WholeHour, passes: shade.Passes, mut out: Out) needs { 
         let start_m = map.hour.Moment.of(of.line, h70) catch { refused => fail Broken { why: refused.text() } }
         let (held, _) = map.view.Held.at_first_with(of.on, of.options, heights, bench.basis.limits, own, start_m)
         held.hold_near()
-        while held.next() is .Some(step) { let _ = held.take(held.read(of.on, step)) }
+        // Right behind the start, and in the first pull: nothing of the campaign was taken in yet.
+        drag_profile_case(of, passes, "back_unread", place, heights, ground, own, mut held, back_hours, false)?
+        let needs_near = ["back_nearwin", "fwd_nearwin", "back_ahead", "far_nearwin"].any({ name => wants_case(of, name) })
+        while needs_near && held.next() is .Some(step) { let _ = held.take(held.read(of.on, step)) }
         drag_profile_case(of, passes, "back_nearwin", place, heights, ground, own, mut held, back_hours, false)?
         drag_profile_case(of, passes, "fwd_nearwin", place, heights, ground, own, mut held, fwd_hours, false)?
         drag_profile_case(of, passes, "back_ahead", place, heights, ground, own, mut held, back_hours, true)?
         drag_profile_case(of, passes, "far_nearwin", place, heights, ground, own, mut held, far_hours, false)?
+        if !["ahead_allopen", "back_allopen", "fwd_allopen"].any({ name => wants_case(of, name) }) { continue }
         let (held_open, _) = map.view.Held.at_first_with(of.on, of.options, heights, bench.basis.limits, own, start_m)
         held_open.history.packs_from = std.u64.MAX
         while held_open.next() is .Some(step) { let _ = held_open.take(held_open.read(of.on, step)) }

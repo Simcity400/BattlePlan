@@ -139,27 +139,34 @@ fn run_window(own: Running, begins: Begins, asks: std.sync.Channel<window.Ask>, 
     go_first()
     let read = try prepare(begins.args, own.places.clone(), begins.aside, own.closing.exit(), begins.size, begins.scale, begins.made, begins.prepared)
     app.base.reached("documents read")
-    let came: Option<window.Bell> = (try bell.recv()).ok()
-    let .Some(rings) = came else {
-        if move read is .Ok(ready) { ready.close() }
-        own.saved.close()
-        return []
+    match move read {
+        .Ok(ready) => turn_until_left(move ready, own, asks, bell, door, desk, script_desk)
+        .Err(refused) => {
+            let came: Option<window.Bell> = (try bell.recv()).ok()
+            own.is_drawn_out.store(true, std.sync.Ordering.Release)
+            own.saved.close()
+            if came is .Some(rings) { rings.ask(asks, .Leave) }
+            [refused.why.clone()]
+        }
     }
-    let wrong: Vec<str> = match move read {
-        .Ok(ready) => turn_until_left(move ready, own, asks, rings, door, desk, script_desk)
-        .Err(refused) => [refused.why.clone()]
-    }
-    own.is_drawn_out.store(true, std.sync.Ordering.Release)
-    own.saved.close()
-    rings.ask(asks, .Leave)
-    wrong
 }
 /// All turns of the window, from the first to the end of the app.
-priv fn turn_until_left(move ready: app.turn.Ready, own: Running, asks: std.sync.Channel<window.Ask>, rings: window.Bell, door: app.agent.instance.Door, desk: app.agent.Desk, script_desk: Option<view app.agent.Desk>) -> Vec<str> needs { Program } {
-    provide { app.turn.InWindow(own.beside, own.installed, own.closing, own.cards, own.folders, asks, rings), app.simulator.host.Through(own.simulator) } {
-        // Made while the window opens. Then the card is ordered for it, which nobody waits for: until it comes the processor paints.
+priv fn turn_until_left(move ready: app.turn.Ready, own: Running, asks: std.sync.Channel<window.Ask>, bell: std.sync.Channel<window.Bell>, door: app.agent.instance.Door, desk: app.agent.Desk, script_desk: Option<view app.agent.Desk>) -> Vec<str> needs { Program } {
+    provide { app.turn.InWindow(own.beside, own.installed, own.closing, own.cards, own.folders, asks, .None), app.simulator.host.Through(own.simulator) } {
         let app_own = app.turn.App.open(move ready, true)
         app.base.reached("app")
+        match (try bell.recv()).ok() {
+            .None => {
+                app_own.close()
+                own.saved.close()
+                []
+            }
+            .Some(rings) => run_opened(move app_own, own, asks, rings, door, desk, script_desk)
+        }
+    }
+}
+priv fn run_opened(move app_own: app.turn.App, own: Running, asks: std.sync.Channel<window.Ask>, rings: window.Bell, door: app.agent.instance.Door, desk: app.agent.Desk, script_desk: Option<view app.agent.Desk>) -> Vec<str> needs { Program } {
+    let wrong: Vec<str> = provide { app.turn.InWindow(own.beside, own.installed, own.closing, own.cards, own.folders, asks, .Some(rings)), app.simulator.host.Through(own.simulator) } {
         let early = app.turn.first_window(own.inbox, own.cards)
         app.base.reached("window")
         give_sound(mut app_own, own)
@@ -172,6 +179,10 @@ priv fn turn_until_left(move ready: app.turn.Ready, own: Running, asks: std.sync
         app_own.close()
         wrong
     }
+    own.is_drawn_out.store(true, std.sync.Ordering.Release)
+    own.saved.close()
+    rings.ask(asks, .Leave)
+    wrong
 }
 /// Whether one of its tasks is left when `patience` is over.
 fn Running.hangs(own: Running, patience: Patience) -> bool needs { std.sys.Clock, std.tasks.Tasks } { own.tasks.hang(patience, { => own.is_saving() }) }

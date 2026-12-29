@@ -236,7 +236,9 @@ test "shutdown lets a reply that fills the pipe finish before stopping its liste
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, sys.errors.Native, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks } {
         // Far more than a pipe holds, so that it can't be written before somebody reads it.
         provide { Told(tray.state.Snapshot {}, 40_000, .None), NotStanding } {
-            let name = agent.channel.endpoint("proof", [agent.channel.part("attendance ${std.sys.Clock.now()}")])?
+            let name = provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+                agent.channel.endpoint("proof", [agent.channel.part("attendance ${std.sys.Clock.now()}")])?
+            }
             let listener = agent.channel.Listener.bind(name)?
             let stopper = listener.stopper()
             let attendance = Attendance.new(0)
@@ -273,8 +275,10 @@ test "it is quiet since the last answer, and not while somebody waits for one" {
     assert attendance.quiet_for(360) == 60 && attendance.quiet_for(250) == 0
 }
 
-priv fn test_endpoint(what: str) -> str needs { agent.channel.System, std.sys.Env, std.sys.Fs } fails { agent.channel.Broken } {
-    agent.channel.endpoint("test", [agent.channel.part("tray-$what"), agent.channel.part("${std.os.current_pid()}")])?
+priv fn test_endpoint(what: str) -> str needs { agent.channel.System, std.sys.Fs } fails { agent.channel.Broken } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        agent.channel.endpoint("test", [agent.channel.part("tray-$what"), agent.channel.part("${std.os.current_pid()}")])?
+    }
 }
 
 priv fn serve_recorded(listeners: std.sync.Channel<agent.channel.Listener>, attendance: Attendance, limits: agent.channel.Limits) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {

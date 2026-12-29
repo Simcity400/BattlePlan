@@ -176,6 +176,7 @@ pub fn Campaign.want(mut campaign: Campaign, shown: [facts.all.Dataset], others:
         campaign.wants.whole = []
         campaign.wants.parts = []
         campaign.wants.is_asked = false
+        campaign.wants.seen = .None
     }
     campaign.wants.others = [dataset for dataset in distinct(others) if !now.contains(dataset)]
     campaign.wants.again = campaign.unsure.clone()
@@ -183,6 +184,29 @@ pub fn Campaign.want(mut campaign: Campaign, shown: [facts.all.Dataset], others:
     campaign.let_go_of_unwanted()
     if page_changed && campaign.unshown != .Held { campaign.let_go_of_unwanted_findings() }
     campaign.count_anew()
+}
+/// Of all that the shown page wants only these are made: what the widgets in sight rest on. The rest is made when somebody scrolls to it. True when somebody has to be told, because the list of what is missing is another one.
+///
+/// In a frame: some microseconds, when other widgets are in sight or ask something else.
+pub fn Campaign.want_seen(mut campaign: Campaign, seen: [facts.all.Dataset]) -> bool {
+    let (before, now) = (campaign.wanted_in_sight(), distinct(seen))
+    campaign.wants.seen = .Some(now)
+    campaign.count_anew()
+    let after = campaign.wanted_in_sight()
+    before.any({ own => !after.contains(own) && campaign.has_to_make(own) }) || after.any({ own => !before.contains(own) && campaign.has_to_make(own) })
+}
+/// Nobody says any more what is in sight, so all that is wanted is made. As `want_seen`.
+pub fn Campaign.want_unseen(mut campaign: Campaign) -> bool {
+    if campaign.wants.seen is .None { return false }
+    let before = campaign.wanted_in_sight()
+    campaign.wants.seen = .None
+    campaign.count_anew()
+    campaign.wants.shown.any({ own => !before.contains(own) && campaign.has_to_make(own) })
+}
+/// What is wanted of the shown page now, in the order of the page.
+fn Campaign.wanted_in_sight(campaign: Campaign) -> Vec<facts.all.Dataset> {
+    let .Some(seen) = campaign.wants.seen else { return campaign.wants.shown.clone() }
+    [own for own in campaign.wants.shown if seen.contains(own)]
 }
 /// Whether what other pages than the shown one rest on is held as well, and read for them ahead: right as long as there is memory for it, for those pages are one click away. No lets go of it at once, and of what is still
 /// on its way as it comes. Whether that is another answer than before: then what is missing is another list as well (`Campaign.missing`), and whoever works on the old one has to hear it.
@@ -213,9 +237,9 @@ pub fn Campaign.wants_these(campaign: Campaign, shown: [facts.all.Dataset], othe
     let now = distinct(shown)
     now == campaign.wants.shown && [dataset for dataset in distinct(others) if !now.contains(dataset)] == campaign.wants.others
 }
-/// Everything that is wanted, for whoever says what of it waits for the game's files (`lacks_content`). Nobody keeps a list of his own beside this one: what the campaign was opened with is wanted before anybody has said more.
+/// Everything that is wanted now, for whoever says what of it waits for the game's files (`lacks_content`). Nobody keeps a list of his own beside this one: what the campaign was opened with is wanted before anybody has said more.
 pub fn Campaign.wanted(campaign: Campaign) -> Vec<facts.all.Dataset> {
-    let all = campaign.wants.shown.clone()
+    let all = campaign.wanted_in_sight()
     all.append_copy(campaign.wants.others)
     all
 }
@@ -312,7 +336,7 @@ pub fn Campaign.progress(campaign: Campaign) -> Progress {
 /// How many pieces are left, as far as it can be told without looking into the file.
 fn Campaign.count_left(campaign: Campaign) -> u32 {
     let left: u32 = 0
-    if campaign.lacks_tenures() || !campaign.due(campaign.wants.shown).is_empty() { left += 1 }
+    if campaign.lacks_tenures() || !campaign.due(campaign.wanted_in_sight()).is_empty() { left += 1 }
     let (shown_orders, _) = campaign.orders_due_all()
     left += shown_orders.len().to_u32()
     if campaign.wants.holds_playback && campaign.wants.around is .Some(_) {

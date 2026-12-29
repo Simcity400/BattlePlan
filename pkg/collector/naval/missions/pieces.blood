@@ -73,8 +73,8 @@ struct MissionPieces {
 fn MissionPieces.new() -> MissionPieces {
     MissionPieces {
         picture: collector.raw.Picture.new("NavalMissionTaskForces")
-        weather: collector.raw.Picture.new("NavalMissionWeather")
-        extra: collector.raw.Picture.new("NavalMissionRanges, NavalPatrolMissionInputs")
+        weather: collector.raw.Picture.new("NavalMissionTaskForces")
+        extra: collector.raw.Picture.new("NavalDominanceTaskForceRanges, NavalPatrolMissionInputs")
         use_picture: false, navies: collector.world.map.Navies.new(), last_game: 0, last_countries: []
         kept_fleets: Map.new(), kept_tasks: Map.new(), kept_weather: Map.new(), kept_companions: Map.new(), kept_patrols: Map.new()
         changed_structure: true, changed_tasks: Set.new(), changed_weather: Set.new(), changed_companions: Set.new(), changed_patrols: Set.new()

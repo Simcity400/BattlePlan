@@ -61,15 +61,27 @@ pub fn Borders.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     let basis: view map.world.Basis = given.basis
     let effect = given.effect(map.world.ProgramAsk { file: BORDER_FILE, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader borders: 1 refused pass: $why" } }
     let strait_effect = given.effect(map.world.ProgramAsk { file: STRAIT_FILE, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader straits: 1 refused pass: $why" } }
-    let read = basis.layers().artwork("borders") { stack => try read_border_files(basis, stack) }
+    let ((read, ground), opened) = map.world.beside(
+        { => map.world.beside({ => basis.layers().artwork("borders") { stack => try read_border_files(basis, stack) } }, { => try BorderGround.held(basis) }) }
+        { => try open_strip_program(given.card) }
+    )
     let files: BorderFiles = match move read {
         .Ok(own) => own
-        .Err(failure) => fail failure
+        .Err(failure) => {
+            if move opened is .Ok(prog) { prog.release() }
+            fail failure
+        }
     }
     if files.colors.theatre is .Err(why) { notes.push("Faction-theatre hover outline is unavailable: $why") }
-    let BorderGround { laid, are_dry, one_pixel_provinces, strait_vertices, strait_indices } = BorderGround.held(basis)?
+    let BorderGround { laid, are_dry, one_pixel_provinces, strait_vertices, strait_indices } = match move ground {
+        .Ok(own) => own
+        .Err(failure) => {
+            if move opened is .Ok(prog) { prog.release() }
+            fail failure
+        }
+    }
     if !one_pixel_provinces.is_empty() { notes.push("${one_pixel_provinces.len()} provinces cover a single pixel of map/provinces.bmp; the game reports these too and no border is traced through them.") }
-    let program = open_strip_program(given.card)?
+    let program = (move opened)?
     let on_land = Vec.from_fn(laid.on_land) { at => BorderStrip { provinces: laid.provinces[at], is_impassable: at >= laid.open } }
     let largest: u32 = 0
     for pair in laid.provinces { largest = std.num.max(largest, pair[1]) }

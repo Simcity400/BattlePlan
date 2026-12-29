@@ -18,6 +18,8 @@ pub struct HourColumns {
     made_for: u64
     lanes: u64
     shown: Shown
+    /// The unpacked sections of the hour that was read from the file last, for whoever follows a hand from hour to hour (`Pair.keep_sections`).
+    lately: Option<record.file.Shelf> = .None
     /// How often eras of the history had been closed when the columns were read last (`History.closings`).
     closings: u64 = 0
     tables: Vec<TableHour>
@@ -194,8 +196,9 @@ priv fn layout_of(wanted: Wanted) -> u64 {
 /// whoever has chosen some chooses again.
 pub fn HourColumns.grow(mut columns: HourColumns, history: History, wanted: Wanted) {
     let made = HourColumns.laid(wanted)
-    let HourColumns { made_for, lanes, closings, shown, tables, columns: held, own, .. } = std.mem.replace(mut columns, HourColumns.nothing())
+    let HourColumns { made_for, lanes, closings, shown, tables, columns: held, own, lately, .. } = std.mem.replace(mut columns, HourColumns.nothing())
     made.made_for = made_for
+    made.lately = move lately
     made.lanes = lanes
     made.closings = closings
     made.shown = shown

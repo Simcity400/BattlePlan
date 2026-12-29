@@ -105,11 +105,11 @@ struct Shelf { rows: Vec<record.hour.ColumnHours> }
 /// `around`: a history by its id and an hour of it, near which columns are held (`Campaign.look_at`); nothing where all hours of all runs are wanted.
 /// `parts`: what widgets of the shown page ask that a part of a finding can tell first, `partless`: those that only the whole one can. `in_part`: of which
 /// the page asks no more than such parts. `whole`: of which somebody beside the page asks everything (`want_more`).
-/// `is_asked`: whether the page has said which first pages of logs it asks since it was shown.
+/// `is_asked`: whether the page has said which first pages of logs it asks since it was shown. `seen`: those that the widgets in sight rest on (`Campaign.want_seen`); nothing where nobody says it, and then all of them count.
 /// Direction of column holding along the timeline while playing, dragging or exporting video: `Forward` holds `[hour ..= hour + HELD_AROUND]`, `Backward` holds `[hour - HELD_AROUND ..= hour]`.
 @derive(Copy, Eq)
 enum Way { Forward, Backward }
-struct Wants { newest: Vec<NewestAsk> = [], is_asked: bool = false, parts: Vec<PartAsk> = [], in_part: Vec<facts.all.Dataset> = [], whole: Vec<facts.all.Dataset> = [], partless: Vec<PartAsk> = [], around: Option<(u64, i32)> = .None, last_looked: Option<(u64, i32)> = .None, way: Way = .Forward, play_end: Option<i32> = .None, holds_playback: bool = false, tried: Vec<facts.all.Dataset> = [], at: Option<(u64, i32)> = .None, texts: script.triggers.TableSet, line: Option<u64>, shown: Vec<facts.all.Dataset>, before: Vec<facts.all.Dataset>, others: Vec<facts.all.Dataset>, lacking: Vec<facts.all.Dataset>, again: Vec<facts.all.Dataset>, trouble: Option<str>, made: u32, left: u32 }
+struct Wants { newest: Vec<NewestAsk> = [], is_asked: bool = false, seen: Option<Vec<facts.all.Dataset>> = .None, parts: Vec<PartAsk> = [], in_part: Vec<facts.all.Dataset> = [], whole: Vec<facts.all.Dataset> = [], partless: Vec<PartAsk> = [], around: Option<(u64, i32)> = .None, last_looked: Option<(u64, i32)> = .None, way: Way = .Forward, play_end: Option<i32> = .None, holds_playback: bool = false, tried: Vec<facts.all.Dataset> = [], at: Option<(u64, i32)> = .None, texts: script.triggers.TableSet, line: Option<u64>, shown: Vec<facts.all.Dataset>, before: Vec<facts.all.Dataset>, others: Vec<facts.all.Dataset>, lacking: Vec<facts.all.Dataset>, again: Vec<facts.all.Dataset>, trouble: Option<str>, made: u32, left: u32 }
 fn Wants.nothing() -> Wants { Wants { texts: script.triggers.TableSet {}, line: .None, shown: [], before: [], others: [], lacking: [], again: [], trouble: .None, made: 0, left: 0 } }
 
 /// Why a recording does not open, or a dataset cannot be made ready. `Run`: what a run holds was needed and could not be read.

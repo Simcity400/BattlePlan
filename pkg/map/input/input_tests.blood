@@ -1125,14 +1125,11 @@ test "while a round ends for one long job the next hours of a play are worked ou
         queue.put(MapJob { lane: .Making, ticket: 1, what: .Cursors })
         // Flags and sprites once took 4.6 s here, and the map stood 3.8 s while time played on.
         let came: Vec<Option<u64>> = []
-        scope {
-            let coming = fork { queue.serve(.Hours, { move job => { let _ = hours.send(job.ticket) } }) }
-            let more = fork { queue.serve(.Hours, { move job => { let _ = hours.send(job.ticket) } }) }
+        beside_hours({ => queue.serve(.Hours, { move job => { let _ = hours.send(job.ticket) } }) }, { => queue.serve(.Hours, { move job => { let _ = hours.send(job.ticket) } }) }) { => scope {
             let making = fork { queue.serve(.Making, { move job =>
                 let _ = begun.send(job.ticket)
                 let _ = may_go.recv_timeout(5_000_000_000)
             }) }
-            queue.wait_for_hours()
             let _ = begun.recv_timeout(5_000_000_000)
             queue.end_others()
             for ticket in [2u64, 3, 4] {
@@ -1147,9 +1144,7 @@ test "while a round ends for one long job the next hours of a play are worked ou
             came.push(if queue.are_others_idle() && !queue.is_idle() { .Some(1) } else { .None })
             queue.end()
             queue.put(MapJob { lane: .Hours, ticket: 6, what: .Cursors })
-            coming.join_ok()
-            more.join_ok()
-        }
+        } }
         assert came == [.Some(2u64), .Some(3), .Some(4), .None, .Some(1)] && queue.is_idle() && hours.len() == 0
         begun.release()
         may_go.release()
@@ -1159,42 +1154,43 @@ test "while a round ends for one long job the next hours of a play are worked ou
     }
 }
 
-/// The next hour is worked out.
-priv fn note_there(ticket: u64, hours: std.sync.Channel<u64>, is_there: std.sync.Latch) {
-    let _ = hours.send(ticket)
-    is_there.count_down()
+/// Works out hours of four layers each, as `Layers.build` does.
+priv fn serve_layers(queue: MapQueue, hours: std.sync.Channel<u64>, is_there: std.sync.Latch) needs { std.tasks.Tasks } {
+    queue.serve(.Hours, { move job =>
+        let all = 0u64
+        let layers = std.tasks.par_map_dynamic([1u64, 2, 3, 4], 1) { own => own * job.ticket }
+        for own in layers { all += own }
+        let _ = hours.send(all)
+        is_there.count_down()
+    })
 }
-test "a step of the hours that takes every place of the pool begins behind the tasks of the next hour, so that a playing map does not stand for it" {
+test "the hour that a picture waits for is worked out while other work holds every place of the pool, and spreads over it" {
     provide { sys.process.Native, std.tasks.PoolTasks } {
         let queue = MapQueue.new()
         let (holding, is_there, hours) = (std.sync.Channel.unbounded<u64>(), std.sync.Latch.new(1), std.sync.Channel.unbounded<u64>())
-        queue.put(MapJob { lane: .Hours, ticket: 1, what: .Cursors })
         let places = std.tasks.Tasks.width()
+        let took = 0u64
         scope {
-            // As `with_scripts` of the app begins a round: the step is `what the hours before tell`, on as many threads as there are.
+            // Reads that wait for a file, or a step of the hours.
             let reading = fork {
-                queue.wait_for_hours()
                 std.tasks.parallel_for(places * 2) { _ =>
                     let _ = holding.send(1)
-                    let until = std.perf.now_ns() + 2_000_000_000
+                    let until = std.perf.now_ns() + 3_000_000_000
                     while !is_there.try_wait() && std.perf.now_ns() < until {}
                 }
             }
-            // The step has every chance to be first. Behind `wait_for_hours` it can't be.
-            let until = std.perf.now_ns() + 200_000_000
-            while holding.len() < places && std.perf.now_ns() < until { let _ = try std.tasks.sleep(std.time.Duration { ns: 1_000_000 }) }
+            let until = std.perf.now_ns() + 1_000_000_000
+            for _ in 0..places { let _ = holding.recv_timeout(until.saturating_sub(std.perf.now_ns())) }
             let begun = std.perf.now_ns()
-            let coming = fork { queue.serve(.Hours, { move job => note_there(job.ticket, hours, is_there) }) }
-            let more = fork { queue.serve(.Hours, { move job => note_there(job.ticket, hours, is_there) }) }
-            is_there.wait()
-            let took = std.perf.now_ns() - begun
-            queue.end()
+            beside_hours({ => serve_layers(queue, hours, is_there) }, { => serve_layers(queue, hours, is_there) }) { =>
+                queue.put(MapJob { lane: .Hours, ticket: 1, what: .Cursors })
+                is_there.wait()
+                took = std.perf.now_ns() - begun
+                queue.end()
+            }
             reading.join_ok()
-            coming.join_ok()
-            more.join_ok()
-            assert took < 1_000_000_000
         }
-        assert hours.len() == 1
+        assert took < 1_000_000_000 && hours.try_recv() == .Ok(10u64) && hours.len() == 0
         holding.release()
         hours.release()
         assert queue.close().is_empty()

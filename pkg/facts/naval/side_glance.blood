@@ -15,6 +15,7 @@ impl<T: record.rows.Value> record.rows.Value for Passed<T> {
     fn take(bytes: [u8], mut at: u64) -> Passed<T> fails { record.Invalid } {
         let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
         if !record.codec.fits(count, record.rows.Value.least<T>(), bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+        if record.rows.Value.is_byte<T>() { at += count; return Passed { count } }
         for _ in 0..count { let _: T = record.rows.Value.take(bytes, mut at)? }
         Passed { count }
     }
@@ -113,6 +114,76 @@ struct SummaryGlance {
     feature_flags: u32
     eligibility_callback: u8
 }
+/// The parts of a commander that hold texts, without them. All but the last are laid out by hand where they are recorded, and so they are here.
+struct TraitGlance {}
+struct LearningTraitGlance {}
+struct PortraitGlance {}
+struct PresentationGlance {}
+@derive(record.rows.Value)
+struct TooltipGlance {
+    source: u8
+    bucket: u32
+    key: u32
+    text: Passed<u8>
+}
+priv const COMMANDER_EMPTY: str = "noncanonical empty part of a commander"
+priv const COMMANDER_ONLY_READ: str = "a commander who was only looked at cannot be written"
+impl record.rows.Value for TraitGlance {
+    fn zero() -> TraitGlance { TraitGlance {} }
+    fn least() -> u64 { 3 }
+    fn put(_x: TraitGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: COMMANDER_ONLY_READ } }
+    fn take(bytes: [u8], mut at: u64) -> TraitGlance fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 4 != 0 || flags & 3 == 3 { fail record.Invalid { why: "invalid commander trait flags" } }
+        for _ in 0..2u64 { let _: i32 = record.rows.Value.take(bytes, mut at)? }
+        let _: u32 = record.rows.take_held(flags, 2, bytes, mut at, COMMANDER_EMPTY)?
+        let _ = record.rows.take_two(flags, 0, bytes, mut at, COMMANDER_EMPTY)?
+        let _: Passed<u8> = record.rows.take_held(flags, 3, bytes, mut at, COMMANDER_EMPTY)?
+        TraitGlance {}
+    }
+}
+impl record.rows.Value for LearningTraitGlance {
+    fn zero() -> LearningTraitGlance { LearningTraitGlance {} }
+    fn least() -> u64 { 5 }
+    fn put(_x: LearningTraitGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: COMMANDER_ONLY_READ } }
+    fn take(bytes: [u8], mut at: u64) -> LearningTraitGlance fails { record.Invalid } {
+        for _ in 0..3u64 { let _: i32 = record.rows.Value.take(bytes, mut at)? }
+        let _: i64 = record.rows.Value.take(bytes, mut at)?
+        let _: Passed<u8> = record.rows.Value.take(bytes, mut at)?
+        LearningTraitGlance {}
+    }
+}
+impl record.rows.Value for PortraitGlance {
+    fn zero() -> PortraitGlance { PortraitGlance {} }
+    fn least() -> u64 { 1 }
+    fn put(_x: PortraitGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: COMMANDER_ONLY_READ } }
+    fn take(bytes: [u8], mut at: u64) -> PortraitGlance fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 6 != 0 || flags & 3 == 3 { fail record.Invalid { why: "invalid commander portrait entry flags" } }
+        let _ = record.rows.take_two(flags, 0, bytes, mut at, COMMANDER_EMPTY)?
+        for bit in 2..5u64 { let _: u32 = record.rows.take_held(flags, bit, bytes, mut at, COMMANDER_EMPTY)? }
+        let _: Passed<u8> = record.rows.take_held(flags, 5, bytes, mut at, COMMANDER_EMPTY)?
+        PortraitGlance {}
+    }
+}
+impl record.rows.Value for PresentationGlance {
+    fn zero() -> PresentationGlance { PresentationGlance {} }
+    fn least() -> u64 { 1 }
+    fn put(_x: PresentationGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: COMMANDER_ONLY_READ } }
+    fn take(bytes: [u8], mut at: u64) -> PresentationGlance fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 12 != 0 { fail record.Invalid { why: "invalid commander presentation flags" } }
+        let _: u64 = record.rows.take_held(flags, 0, bytes, mut at, COMMANDER_EMPTY)?
+        let _: u8 = record.rows.take_held(flags, 1, bytes, mut at, COMMANDER_EMPTY)?
+        for bit in 2..4u64 { let _: u32 = record.rows.take_held(flags, bit, bytes, mut at, COMMANDER_EMPTY)? }
+        for bit in 4..6u64 { let _: u64 = record.rows.take_held(flags, bit, bytes, mut at, COMMANDER_EMPTY)? }
+        let _: u8 = record.rows.take_held(flags, 6, bytes, mut at, COMMANDER_EMPTY)?
+        for bit in 7..10u64 { let _: Passed<u8> = record.rows.take_held(flags, bit, bytes, mut at, COMMANDER_EMPTY)? }
+        let _: Passed<PortraitGlance> = record.rows.take_held(flags, 10, bytes, mut at, COMMANDER_EMPTY)?
+        let _: Passed<TraitGlance> = record.rows.take_held(flags, 11, bytes, mut at, COMMANDER_EMPTY)?
+        PresentationGlance {}
+    }
+}
 @derive(record.rows.Value)
 struct CommanderGlance {
     commander: u64
@@ -124,14 +195,14 @@ struct CommanderGlance {
     next_skill: record.tables.domains.land.CombatCommanderSkillDefinition
     name: Passed<u8>
     description: Passed<u8>
-    presentation: record.tables.domains.land.CombatCommanderPresentation
-    traits: Passed<record.tables.domains.land.LandCombatCommanderTrait>
-    learning_traits: Passed<record.tables.domains.land.LandCombatCommanderLearningTrait>
+    presentation: PresentationGlance
+    traits: Passed<TraitGlance>
+    learning_traits: Passed<LearningTraitGlance>
     learning_threshold: i64
     modifiers: Passed<record.tables.domains.land.LandCombatCommanderPortraitModifier>
     modifier_feature_flags: u32
     modifier_callback_kind: u8
-    tooltips: Passed<record.tables.domains.land.LandCombatCommanderPortraitTooltip>
+    tooltips: Passed<TooltipGlance>
     timed_traits: record.rows.Recorded<Passed<record.tables.domains.land.LandCombatCommanderTimedTrait>>
 }
 @derive(record.rows.Value)
@@ -151,4 +222,113 @@ struct SideGlance {
     summary: SummaryGlance
     commander_inputs: Option<CommanderGlance>
     units: Vec<u64>
+}
+
+/// The ships of one side of a stored result, counted: a loss is one with a name in the field that says who sank it. `ic`: what the lost warships had cost, or nothing where that is too large for 64 bits.
+@derive(Copy, Eq)
+struct ShipTally { count: u64, ships: u32, convoys: u32, sunk: u32, convoys_sunk: u32, ic: Option<i64> }
+impl record.rows.Value for ShipTally {
+    fn zero() -> ShipTally { ShipTally { count: 0, ships: 0, convoys: 0, sunk: 0, convoys_sunk: 0, ic: .Some(0) } }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: ShipTally) -> bool { x.count == 0 }
+    fn put(_x: ShipTally, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: "ships that were only counted cannot be written" } }
+    fn take(bytes: [u8], mut at: u64) -> ShipTally fails { record.Invalid } {
+        let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if !record.codec.fits(count, record.rows.Value.least<ShipGlance>(), bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+        let told: ShipTally = record.rows.Value.zero()
+        told.count = count
+        for _ in 0..count {
+            let ship: ShipGlance = record.rows.Value.take(bytes, mut at)?
+            if ship.is_convoy {
+                told.convoys += 1
+                if ship.is_sunk { told.convoys_sunk += 1 }
+            } else {
+                told.ships += 1
+                if !ship.is_sunk { continue }
+                told.sunk += 1
+                if told.ic is .Some(sum) { told.ic = (try sum.checked_add(ship.build_cost_ic)).ok() }
+            }
+        }
+        told
+    }
+}
+/// `NavalResultShip`, `NavalResultPlane`, `NavalShipModifierSource` and `NavalResultSideDetails` with what a result is counted by. They are laid out by hand there, and so they are here.
+struct ShipGlance { build_cost_ic: i64, is_convoy: bool, is_sunk: bool }
+struct ResultPlaneGlance {}
+struct ModifierGlance {}
+struct ResultSideGlance { ships: ShipTally }
+priv const RESULT_EMPTY: str = "noncanonical empty part of a naval result"
+priv const RESULT_ONLY_READ: str = "a result that was only looked at cannot be written"
+impl record.rows.Value for ShipGlance {
+    fn zero() -> ShipGlance { ShipGlance { build_cost_ic: 0, is_convoy: false, is_sunk: false } }
+    fn least() -> u64 { 1 }
+    fn put(_x: ShipGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: RESULT_ONLY_READ } }
+    fn take(bytes: [u8], mut at: u64) -> ShipGlance fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 18 != 0 { fail record.Invalid { why: "invalid naval result ship flags" } }
+        let _: u64 = record.rows.take_held(flags, 0, bytes, mut at, RESULT_EMPTY)?
+        let _: u32 = record.rows.take_held(flags, 1, bytes, mut at, RESULT_EMPTY)?
+        let _: i32 = record.rows.take_held(flags, 2, bytes, mut at, RESULT_EMPTY)?
+        let _: i32 = record.rows.take_held(flags, 3, bytes, mut at, RESULT_EMPTY)?
+        let build_cost_ic: i64 = record.rows.take_held(flags, 4, bytes, mut at, RESULT_EMPTY)?
+        let _: i64 = record.rows.take_held(flags, 5, bytes, mut at, RESULT_EMPTY)?
+        let _: u8 = record.rows.take_held(flags, 6, bytes, mut at, RESULT_EMPTY)?
+        let is_convoy: u8 = record.rows.take_held(flags, 7, bytes, mut at, RESULT_EMPTY)?
+        for bit in 8..11u64 { let _: Passed<u8> = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
+        let sunk_by: Passed<u8> = record.rows.take_held(flags, 11, bytes, mut at, RESULT_EMPTY)?
+        let _: u64 = record.rows.take_held(flags, 12, bytes, mut at, RESULT_EMPTY)?
+        let _: u64 = record.rows.take_held(flags, 13, bytes, mut at, RESULT_EMPTY)?
+        let _: i32 = record.rows.take_held(flags, 14, bytes, mut at, RESULT_EMPTY)?
+        let _: Passed<HitGlance> = record.rows.take_held(flags, 15, bytes, mut at, RESULT_EMPTY)?
+        for bit in 16..18u64 { let _: Passed<record.tables.domains.land.NavalCombatAirHit> = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
+        ShipGlance { build_cost_ic, is_convoy: is_convoy != 0, is_sunk: sunk_by.count > 0 }
+    }
+}
+impl record.rows.Value for ResultPlaneGlance {
+    fn zero() -> ResultPlaneGlance { ResultPlaneGlance {} }
+    fn least() -> u64 { 1 }
+    fn put(_x: ResultPlaneGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: RESULT_ONLY_READ } }
+    fn take(bytes: [u8], mut at: u64) -> ResultPlaneGlance fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 11 != 0 { fail record.Invalid { why: "invalid naval result plane flags" } }
+        let _: u64 = record.rows.take_held(flags, 0, bytes, mut at, RESULT_EMPTY)?
+        for bit in 1..3u64 { let _: i64 = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
+        for bit in 3..6u64 { let _: i32 = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
+        let _: u32 = record.rows.take_held(flags, 6, bytes, mut at, RESULT_EMPTY)?
+        let _: Passed<u8> = record.rows.take_held(flags, 7, bytes, mut at, RESULT_EMPTY)?
+        let _: Passed<HitGlance> = record.rows.take_held(flags, 8, bytes, mut at, RESULT_EMPTY)?
+        for bit in 9..11u64 { let _: Passed<record.tables.domains.land.NavalCombatAirHit> = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
+        ResultPlaneGlance {}
+    }
+}
+impl record.rows.Value for ModifierGlance {
+    fn zero() -> ModifierGlance { ModifierGlance {} }
+    fn least() -> u64 { 1 }
+    fn put(_x: ModifierGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: RESULT_ONLY_READ } }
+    fn take(bytes: [u8], mut at: u64) -> ModifierGlance fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 10 != 0 { fail record.Invalid { why: "invalid naval modifier source flags" } }
+        let _: u8 = record.rows.take_held(flags, 0, bytes, mut at, RESULT_EMPTY)?
+        for bit in 1..3u64 { let _: u32 = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
+        let _: u64 = record.rows.take_held(flags, 3, bytes, mut at, RESULT_EMPTY)?
+        for bit in 4..7u64 { let _: i64 = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
+        for bit in 7..9u64 { let _: u32 = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
+        let _: Passed<record.tables.domains.land.NavalShipModifierTerm> = record.rows.take_held(flags, 9, bytes, mut at, RESULT_EMPTY)?
+        ModifierGlance {}
+    }
+}
+impl record.rows.Value for ResultSideGlance {
+    fn zero() -> ResultSideGlance { ResultSideGlance { ships: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(_x: ResultSideGlance, mut _out: std.bytes.Bytes) fails { record.Invalid } { fail record.Invalid { why: RESULT_ONLY_READ } }
+    fn take(bytes: [u8], mut at: u64) -> ResultSideGlance fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        for bit in 0..2u64 { let _: u64 = record.rows.take_held(flags, bit, bytes, mut at, RESULT_EMPTY)? }
+        if (flags >> 2) & 1 != 0 && record.codec.take_handles(bytes, mut at)?.is_empty() { fail record.Invalid { why: RESULT_EMPTY } }
+        let ships: ShipTally = record.rows.take_held(flags, 3, bytes, mut at, RESULT_EMPTY)?
+        let _: Passed<ResultPlaneGlance> = record.rows.take_held(flags, 4, bytes, mut at, RESULT_EMPTY)?
+        let _: Passed<ModifierGlance> = record.rows.take_held(flags, 5, bytes, mut at, RESULT_EMPTY)?
+        for bit in 6..8u64 { let _: Option<CommanderGlance> = record.rows.take_maybe(flags, bit, bytes, mut at)? }
+        ResultSideGlance { ships }
+    }
 }

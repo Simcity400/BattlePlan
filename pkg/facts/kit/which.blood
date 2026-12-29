@@ -10,13 +10,18 @@ pub enum Which {
     Of(Vec<u32>)
     /// These rows, in rising order.
     Keys(Vec<RowKey>)
+    /// All rows, for whoever looks up what the rows of these countries name by a number, and needs no others: a part that is made for these countries has them. For a dataset whose rows belong to no country.
+    Named(Vec<u32>)
 }
 /// The rows of some countries, in any order.
-pub fn Which.countries(slots: [u32]) -> Which {
+pub fn Which.countries(slots: [u32]) -> Which { .Of(in_order(slots)) }
+/// What these countries' rows name, or everything while nobody knows the countries.
+pub fn Which.named_by(slots: [u32]) -> Which { if slots.is_empty() { .All } else { .Named(in_order(slots)) } }
+priv fn in_order(slots: [u32]) -> Vec<u32> {
     let own = slots.to_vec()
     own.sort()
     own.dedup()
-    .Of(own)
+    own
 }
 pub fn Which.is_all(which: Which) -> bool { which is .All }
 /// Whether a country's rows are among them. For single rows it is only known row by row, so the answer is yes.
@@ -29,7 +34,7 @@ pub fn Which.takes_country(which: Which, slot: u32) -> bool {
 /// Whether a row is among them. `slot`: whose it is, if it is a country's.
 pub fn Which.takes(which: Which, slot: Option<u32>, key: RowKey) -> bool {
     match which {
-        .All => true
+        .All | .Named(_) => true
         .Of(_) => if slot is .Some(own) { which.takes_country(own) } else { false }
         .Keys(keys) => { let at = keys.view_of().partition_point({ held => held < key }); at < keys.len() && keys[at] == key }
     }

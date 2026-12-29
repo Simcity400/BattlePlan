@@ -23,7 +23,7 @@ fn App.take_card(mut a: App, move opened: Result<OpenedCard, str>) needs { Drawi
             match move open_screen(move both, a.shell.shape.size) {
                 .Ok(screen) => {
                     screen.is_unpaced = is_unpaced()
-                    a.own.maps.lend_card(screen.card)
+                    a.own.maps.lend_card(screen.card, .Some(screen.format))
                     a.own.is_card_lent = false
                     a.own.maps.forget_early()
                     a.asked.samples = [screen.card.sample_counts([screen.format])]
@@ -376,8 +376,8 @@ priv fn App.draw_on_paper(mut a: App) -> Drew needs { Drawing } {
     // The card says it better, and it is on its way.
     let changed = match sent { .Ok(own) => own, .Err(_) => return .NoCard }
     for why in refused { a.post(.Fact(app.bars.ABOUT_FRAME), why, .ByUser) }
-    if !changed { return .Same }
     a.paper.at = a.clock.now
+    if !changed { return .Same }
     a.paper.is_laying = true
     let shows = !a.has_begun
     Errands.ask(.Lay { window: MAIN, picture: window.Picture { whole: size, part: window.Area { x: 0, y: 0, width: size.width.to_i32(), height: size.height.to_i32() }, bytes: a.own.paper[0].picture.rows() }, shows })

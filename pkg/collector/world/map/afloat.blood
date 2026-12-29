@@ -49,7 +49,7 @@ struct Afloat {
 }
 fn Afloat.new() -> Afloat {
     Afloat {
-        picture: collector.raw.Picture.new("Fleets, TaskForces, Ships"), running: collector.raw.Picture.new("Ships running"), navies: Navies.new(), fleets: Map.new(), tasks: Map.new()
+        picture: collector.raw.Picture.new("Fleets, TaskForces, Ships"), running: collector.raw.Picture.new("Ships"), navies: Navies.new(), fleets: Map.new(), tasks: Map.new()
         shelf: [], places: Map.new(), free: [], order: [], group_starts: [], stale_tasks: [], stale_ships: [], steps: [], listed_at: Map.new(), flat_rows: [], flat_ships: [], ship_at: Map.new()
         has_duplicate_ships: false, changed_flat: [], reread_groups: [], told_ships: [], matches_told: false
     }

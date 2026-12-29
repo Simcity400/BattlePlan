@@ -165,10 +165,7 @@ fn App.has_played(mut a: App, move done: PlayDone, mut queue: Vec<settings.app.A
     a.own.held[at].is_awaited = false
     let moment = if a.state.sample() is .Some(sample) { a.moment_of(sample) } else { dash.page.Moment.resting(0) }
     if a.page.played(move job, a.own.held[at].campaign, moment) is .Rewritten { a.is_rewritten(at) }
-    if !lacked.is_empty() {
-        a.own.held[at].is_named_in_part = true
-        a.own.held[at].ask(.Lacked(lacked))
-    }
+    a.own.held[at].ask_for_names(lacked)
     if a.state.campaigns().shown_role() == .Some(role) { a.join_unheld(at, unheld) }
     if a.own.held[at].is_list_due { a.own.held[at].make_missing() }
     for piece in move std.mem.replace(mut a.own.awaiting, Vec.new_linear()) { a.take_piece(move piece, mut queue) }

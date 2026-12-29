@@ -336,7 +336,7 @@ impl facts.sweep.Sweep for SpendingSweep {
     fn wake(sweep: SpendingSweep) -> i32 { sweep.wake }
     fn remembers(sweep: SpendingSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
     fn goes_back(_sweep: SpendingSweep) -> bool { false }
-    fn looks_for(_sweep: SpendingSweep) -> Option<facts.sweep.Having> { .Some(facts.sweep.Having { field: CHANGE_CAUSE, numbers: [FOCUS_REFUND] }) }
+    fn looks_for(sweep: SpendingSweep) -> Option<facts.sweep.Having> { .Some(facts.sweep.Having { field: CHANGE_CAUSE, numbers: [FOCUS_REFUND], among: if sweep.asked is .Some(own) { own.rows_high(facts.kit.COUNTRY_POWER_CHANGES, 0) } else { [] } }) }
     fn end(mut sweep: SpendingSweep, through: i32) {
         let count = sweep.found.dark.len()
         if count > 0 && sweep.found.dark[count - 1].last == std.i32.MAX { sweep.found.dark[count - 1].last = through }

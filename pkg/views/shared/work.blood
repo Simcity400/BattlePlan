@@ -330,6 +330,7 @@ priv fn Work.asked(work: Work) -> draw.marks.Stamp {
         match work.answers.of[place].which {
             .All => into.u8(0)
             .Of(slots) => { into.u8(1); draw.marks.Keyed.feed(slots, mut into) }
+            .Named(slots) => { into.u8(3); draw.marks.Keyed.feed(slots, mut into) }
             .Keys(keys) => { into.u8(2); for key in keys { into.u64(key.high); into.u64(key.low) } }
         }
     }

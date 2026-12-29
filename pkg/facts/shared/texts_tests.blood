@@ -12,6 +12,16 @@ layer MissingLabels: facts.kit.Content {
     fn elided_filled(key: str, _fills: [facts.rules.Fill]) -> Option<str> { if key == "partial" { .Some("Army") } else { .None } }
 }
 
+test "a province can use the name of its state but never the number of the state instead of its own" {
+    provide { MissingLabels } {
+        let place = PlaceQuery { province: 37, state: .Some(12) }
+        assert province_name(place) is .Known(province) && province.text() == "Province 37"
+        assert state_name(12, .None, .None) is .Known(state) && state.text() == "State 12"
+        let named = PlaceQuery { state_custom: .Some(std.bytes.of_str("Coast")), ..place }
+        assert province_name(named) is .Known(coast) && coast.text() == "Coast"
+    }
+}
+
 test "labels and names with arguments have the same gaps as plain names" {
     provide { MissingLabels } {
         let args: Vec<facts.rules.Fill> = [facts.rules.Fill { name: "ARG", with: .Number(2) }]

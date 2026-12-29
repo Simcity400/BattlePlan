@@ -5,13 +5,14 @@
 namespace app.turn
 
 /// What these widgets of one page rest on for one campaign. `on_page`: the campaign that is shown there.
-priv struct PageWants { placements: Vec<settings.pages.Placement>, on_page: settings.campaigns.Role, role: settings.campaigns.Role, datasets: Vec<facts.all.Dataset> }
+struct PageWants { placements: Vec<settings.pages.Placement>, on_page: settings.campaigns.Role, role: settings.campaigns.Role, datasets: Vec<facts.all.Dataset> }
 /// `widgets`, `presets`: what else decides which options a widget has. `made`: how many pages were worked out, for tests.
 /// `parts`: the parts of the game's files that the names of a dataset come of, which follow from the dataset alone.
 struct WantsKept { widgets: Option<settings.widgets.WidgetDefaults>, presets: Vec<settings.pages.PresetEntry>, pages: Vec<PageWants>, parts: Map<facts.all.Dataset, Vec<facts.kit.ContentPart>>, made: u64 }
 fn WantsKept.nothing() -> WantsKept { WantsKept { widgets: .None, presets: [], pages: [], parts: Map.new(), made: 0 } }
 
-priv fn WantsKept.of(mut kept: WantsKept, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], on_page: settings.campaigns.Role, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
+/// Those of some widgets, in the order in which these stand.
+fn WantsKept.of(mut kept: WantsKept, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], on_page: settings.campaigns.Role, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
     if kept.widgets != .Some(catalogue.widgets) || kept.presets != catalogue.presets {
         kept.pages = []
         kept.widgets = .Some(catalogue.widgets)

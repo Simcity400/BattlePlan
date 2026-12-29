@@ -43,7 +43,7 @@ test "operatives are counted by the country they work in, and by none where nobo
         assert said(answer, PAIR_OPERATIVES, 0) == "1" && said(answer, PAIR_OPERATIVES, 1) == "1"
         let names = operative_pair_names(desk, answer, [0, 1])
         assert [told(names.texts[text][0]) for text in [PAIR_NAME, PAIR_SHORT, PAIR_LISTED]] == ["The GER \u{2192} The FRA", "GER \u{2192} FRA", "The John"]
-        assert told(names.texts[PAIR_NAME][1]) == "~The GER \u{2192} Target not known" && told(names.texts[PAIR_SHORT][1]) == "GER \u{2192} ?" && names.held == record.hour.Held.EVER
+        assert told(names.texts[PAIR_NAME][1]) == "The GER \u{2192} Target not known" && told(names.texts[PAIR_SHORT][1]) == "GER \u{2192} ?" && names.held == record.hour.Held.EVER
     }
 }
 

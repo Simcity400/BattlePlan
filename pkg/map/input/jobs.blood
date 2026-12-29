@@ -34,7 +34,7 @@ namespace map.input
 /// gives its thread to whoever else has work.
 ///
 /// `Telling`: windows, names, clicks: what somebody has asked for by a click, so it never stands behind a card. `Cards`: cards and what the pointer is, 1 to 30 ms each. `Scripts`: 10 to 50 ms, with offers of raids up to seconds, unless `MapFiles.stop` is asked. `Making`: what
-/// needs files of the game or makes things on the card, 1 to 50 ms, a set of pipelines up to 300. `Hours`: while time plays, the hour of the next picture, one behind each picture. Two tasks serve it, for the picture after that may be begun before. It goes before all others: they begin nothing until both stand ready, and a round that ends goes on with it until nobody else is at work.
+/// needs files of the game or makes things on the card, 1 to 50 ms, a set of pipelines up to 300. `Hours`: while time plays, the hour of the next picture, one behind each picture. Two tasks serve it, for the picture after that may be begun before. Both run on threads of their own (`beside_hours`), and a round that ends goes on with it until nobody else is at work.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum MapLane { Telling, Cards, Scripts, Making, Hours }
 
@@ -724,8 +724,6 @@ pub struct MapQueue {
     /// How many lanes are at work (`MapQueue.work`), and how many tasks serve `Hours`.
     open: std.sync.Atomic<u64>
     open_hours: std.sync.Atomic<u64>
-    /// Which of these tasks have not begun yet (`MapQueue.wait_for_hours`).
-    hours_to_come: std.sync.Latch
     /// At which hour the map is that all this is for (`map.raids.OfferStop`).
     hour: map.base.HourNow
     /// A word from each lane that has left, for whoever waits for the last one.
@@ -737,7 +735,7 @@ pub fn MapQueue.go_to(queue: MapQueue, hour: Option<i32>) { queue.hour.go_to(hou
 pub fn MapQueue.new() -> MapQueue {
     MapQueue {
         telling: std.sync.Channel.unbounded<MapJob>(), cards: std.sync.Channel.unbounded<MapJob>(), scripts: std.sync.Channel.unbounded<MapJob>(), making: std.sync.Channel.unbounded<MapJob>(), hours: std.sync.Channel.unbounded<MapJob>(), left: std.sync.Channel.unbounded<MapJob>()
-        is_ended: std.sync.Atomic.new(false), are_hours_ended: std.sync.Atomic.new(false), open: std.sync.Atomic.new(0u64), open_hours: std.sync.Atomic.new(0u64), hours_to_come: std.sync.Latch.new(map.view.ABREAST), gone: std.sync.Channel.unbounded<bool>(), hour: map.base.HourNow.new()
+        is_ended: std.sync.Atomic.new(false), are_hours_ended: std.sync.Atomic.new(false), open: std.sync.Atomic.new(0u64), open_hours: std.sync.Atomic.new(0u64), gone: std.sync.Channel.unbounded<bool>(), hour: map.base.HourNow.new()
     }
 }
 /// Never waits: 0.3 us. Behind `end` it is kept for the next round.
@@ -771,9 +769,6 @@ pub fn MapQueue.end(queue: MapQueue) {
 pub fn MapQueue.is_idle(queue: MapQueue) -> bool { queue.are_others_idle() && queue.open_hours.load(.Acquire) == 0 }
 /// Whether nobody is at work but for the next hour of a play: behind `end_others` it is time for `end`.
 pub fn MapQueue.are_others_idle(queue: MapQueue) -> bool { queue.open.load(.Acquire) == 0 }
-/// Waits until both tasks of `Hours` stand ready. A task that has begun gets its place in the pool back as soon as something wakes it, and one that has not waits until somebody gives a place away: a step of the hours takes as
-/// many as there are on a computer with four, for a quarter of a second, and until 28 December the next hour of a play waited behind it whenever the two began together. So whoever works in a round begins behind this.
-pub fn MapQueue.wait_for_hours(queue: MapQueue) { queue.hours_to_come.wait() }
 /// The same, waited for behind `end`, so many nanoseconds at most: lanes that have nothing to do leave within some microseconds.
 pub fn MapQueue.wait_idle(queue: MapQueue, left: u64) -> bool {
     let end = std.perf.now_ns() + left
@@ -810,7 +805,6 @@ pub fn MapQueue.close(move queue: MapQueue) -> Vec<MapJob> {
 /// lane's own, from round to round. Six tasks, two for Hours, run beside whoever takes the turns; see the head of this file.
 pub fn MapQueue.work(queue: MapQueue, which: MapLane, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, done: std.sync.Channel<MapDone>) needs { MapWorking } {
     // What a job has made goes to the card from here, so that no picture waits for it.
-    if which != .Hours { queue.wait_for_hours() }
     let hand = files.load.card.again()
     let marks = files.marks
     queue.serve(which, { move job =>
@@ -822,13 +816,24 @@ pub fn MapQueue.work(queue: MapQueue, which: MapLane, mut bench: MapBench, given
     })
     hand.close()
 }
+/// The two tasks of `Hours` beside `turns`, each on a thread of its own and none of the pool. The pool has a place for each processor, and whoever waits for a file keeps his: with four of those on four threads the hour that a
+/// picture waits for lay in the queue though the processors had nothing to do, and a step of the hours over all threads held it up as long. What an hour spreads over threads goes to the pool, and its own thread works
+/// on it whether or not anybody helps.
+pub fn beside_hours(coming: () -> (), more: () -> (), turns: () -> ()) {
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } {
+        scope {
+            let one = fork { coming() }
+            let other = fork { more() }
+            turns()
+            one.join_ok()
+            other.join_ok()
+        }
+    }
+}
 /// Hands the jobs of a lane on, one after the other, until the round ends; those that were not begun stay for the next one.
 fn MapQueue.serve(queue: MapQueue, which: MapLane, work: (move MapJob) -> ()) {
     // Counted before it takes a job: whoever has ended the round and finds nobody at work knows that no job was begun.
-    if which == .Hours {
-        let _ = queue.open_hours.fetch_add(1, .AcqRel)
-        queue.hours_to_come.count_down()
-    } else { let _ = queue.open.fetch_add(1, .AcqRel) }
+    if which == .Hours { let _ = queue.open_hours.fetch_add(1, .AcqRel) } else { let _ = queue.open.fetch_add(1, .AcqRel) }
     loop {
         if !queue.serve_one(which, work) { break }
     }

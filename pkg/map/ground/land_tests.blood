@@ -335,3 +335,15 @@ priv fn sorted_triangles(corners: [u16]) -> Vec<u64> {
     out.sort()
     out
 }
+
+test "snow cells built in parallel bands match sequential construction" {
+    provide { std.tasks.PoolTasks } {
+        let (width, height): (u32, u32) = (32, 48)
+        let ids: Vec<u32> = Vec.from_fn(width.to_u64() * height.to_u64()) { at => ((at % 32) / 5 + (at / 32) / 7 * 9 + if at % 13 == 0 { 100 } else { 1 }).to_u32() }
+        let permanent = map.base.BitMask.of(ids.len())
+        for at in 0..ids.len() { if at % 11 == 0 { permanent.set(at, true) } }
+        let data = content.map.MapData { width, height, definitions: std.BTreeMap.new(), picture: content.map.raster.ProvincePicture.of(width, height, ids), country_colors: content.map.CountryColors.default() }
+        let whole = SnowCells.of(data, permanent)?
+        for band in [1u64, 3, 7, 32] { assert SnowCells.of_by(data, permanent, band)? == whole }
+    }
+}

@@ -167,6 +167,7 @@ pub const ABREAST: u64 = 2
 /// Time does not play.
 fn NextLane.rest(mut lane: NextLane) {
     lane.lay_back()
+    for own in mut lane.idle { own.slot.pair.let_go() }
     lane.position = .None
     lane.read_took = 0.0
     lane.empty_with = .None
@@ -193,6 +194,7 @@ pub fn NextHour.work(mut next: NextHour, source: Source, given: MapGiven) needs 
     next.made_ns = std.perf.now_ns()
 }
 fn NextHour.make_room(mut next: NextHour, source: Source) {
+    defer next.slot.pair.keep_sections()
     if !next.is_bare { return }
     next.slot.pair = map.hour.Pair.of(source.held.history, next.slot.room)
     next.is_bare = false
@@ -225,7 +227,7 @@ fn HourSlot.go_ahead(mut slot: HourSlot, source: Source, at: map.hour.Moment, as
         if !fill_ahead(mut slot.pair, source, at, ask, slot.every) { return false }
         slot.was_read = true
     }
-    if (!awaits || ask.jumps) && (!is_held || !slot.pair.shown.has(slot.every)) { go_to(mut slot.pair, source, at.at.hour, .Ok(at), slot.every) catch { _ => return false } }
+    if (!awaits || ask.jumps) && (!is_held || !slot.pair.shown.has(slot.every)) { if !comes_to(mut slot.pair, source, at, slot.every) { return false } }
     // A layer without its columns is not built, and none that needs it.
     slot.layers.note_lacks(if awaits && !ask.jumps { .Some(slot.pair.shown) } else { .None })
     true
@@ -233,10 +235,10 @@ fn HourSlot.go_ahead(mut slot: HourSlot, source: Source, at: map.hour.Moment, as
 /// An hour of a play that the memory lacks is read from the file, as behind a jump: the map would stand until whoever fills the memory has come by, seconds behind a jump into hours that nobody was near. Also where that has not begun:
 /// nobody fills it while time stands, so the first play of all finds nothing.
 priv fn fill_ahead(mut pair: map.hour.Pair, source: Source, at: map.hour.Moment, ask: HourAsk, chosen: map.hour.Chosen) -> bool needs { record.file.Reading, std.tasks.Tasks } {
-    if !ask.fills { return false }
-    go_to(mut pair, source, at.at.hour, .Ok(at), chosen) catch { _ => return false }
-    true
+    ask.fills && comes_to(mut pair, source, at, chosen)
 }
+/// Reads the hour. False where the line has none there: the picture stays with the hour before.
+priv fn comes_to(mut pair: map.hour.Pair, source: Source, at: map.hour.Moment, chosen: map.hour.Chosen) -> bool needs { record.file.Reading, std.tasks.Tasks } { (try go_to(mut pair, source, at.at.hour, .Ok(at), chosen)) is .Ok(_) }
 /// All layers of the hour, whole.
 priv fn HourSlot.build_ahead(mut slot: HourSlot, source: Source, ask: HourAsk, is_awaited: bool) needs { SlotWork } {
     slot.layers.build(scene_beside(slot.pair, source, ask, is_awaited), .Every)

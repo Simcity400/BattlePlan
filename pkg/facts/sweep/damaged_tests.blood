@@ -290,10 +290,10 @@ priv fn dark(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> b
 
 test "a column that contradicts itself in one year is not there from that year on, though the last epoch before reaches into it" {
     let walk = Walk.new(0, 0, .Value(0), .Number)
-    walk.take_stretch(.Ok(Heard { changes: Changes.none(.Number), held: [], spans: [(0, 5_000), (5_001, 8_800)], is_whole: true }), 0)?
-    walk.take_stretch(.Err(record.file.damaged("a table", "changes a row that has no key")), 8_760)?
+    walk.take_stretch(.Ok(Heard { changes: Changes.none(.Number), held: [], spans: [(0, 5_000), (5_001, 8_800)], is_whole: true }), 0, [])?
+    walk.take_stretch(.Err(record.file.damaged("a table", "changes a row that has no key")), 8_760, [])?
     assert walk.readable.stretches == [(0, 8_759)]
-    assert (try walk.take_stretch(.Err(record.file.Refused.CutShort), 8_760)) is .Err(record.file.Refused.CutShort)
+    assert (try walk.take_stretch(.Err(record.file.Refused.CutShort), 8_760, [])) is .Err(record.file.Refused.CutShort)
 }
 
 test "a sweep in many short stretches tells what one a year at a time tells, also where something is damaged" {

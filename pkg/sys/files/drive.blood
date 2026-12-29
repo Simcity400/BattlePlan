@@ -60,8 +60,7 @@ pub fn Turn.end(move turn: Turn, is_told: bool) needs { Native } {
         was == .GivenUp
     }
     Shared.release_mutex(move stage)
-    if is_late { let _ = Native.hanging(drive, -1) }
-    if is_told { Native.answers(drive) }
+    if is_late { let _ = Native.hanging(drive, if is_told { -2 } else { -1 }) } else if is_told { Native.answers(drive) }
 }
 /// Whether a call got an answer from the drive, and no fault of the way there.
 pub fn is_told<T: ?Discard>(got: Result<T, std.sys.IoError>) -> bool { match got { .Ok(_) => true, .Err(why) => why.kind is .NotFound | .Denied | .NotDir | .IsDir } }

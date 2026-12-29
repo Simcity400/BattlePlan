@@ -234,9 +234,10 @@ test "a page that is turned to behind the map has the parts of the game's files 
                 let has_content = own.with_content(token) && own.state.page() is .Map
                 let on_map = asked_parts(orders)
                 let _ = own.act(.Go(.Analytics))
-                own.follow_campaigns()
+                // Its widgets have to stand in their places: those in sight say what is needed.
+                let _ = own.turn(Turn { seconds: 0.01 }, MapStill.none())
                 let on_page = asked_parts(orders)
-                let needed = campaign.content.parts_to_begin_with(own.own.held[0].campaign.wants_shown())
+                let needed = campaign.content.parts_to_begin_with(own.own.held[0].campaign.wanted())
                 // The next share comes without them, and nobody is asked twice.
                 let _ = own.with_content(token)
                 own.follow_campaigns()
@@ -702,7 +703,7 @@ test "same hour in another history: late countries and factions never reach the 
                 widgets[0].role = .Some(ROLE)
                 own.hand(token, .Listed { line, countries: lists[next].clone() })
                 assert !own.own.held[0].waits_for_comparison(widgets)
-                own.own.held[0].is_named_in_part = true
+                own.own.held[0].named_in_part = [campaign.content.Lacked { events: ["a.1"] }]
                 assert !own.has_all()
                 own.names(token, previous)
                 own.clock.is_due = false
@@ -762,9 +763,9 @@ test "another setting for hidden content asks anew for everything that names som
             own.hand(token, .Settled)
             let is_early = own.own.held[0].is_settled
             // Nor while a name on the screen waits: a picture for an agent would show its place empty.
-            own.own.held[0].is_named_in_part = false
+            own.own.held[0].named_in_part = []
             let has_names = !own.own.held[0].is_naming()
-            own.own.held[0].is_named_in_part = true
+            own.own.held[0].named_in_part = [campaign.content.Lacked { events: ["a.1"] }]
             let names_wait = own.own.held[0].is_naming() && !own.has_all()
             let had_speeds = own.own.held[0].told.levels is .Unread
             own.hand(token, .NoContent("no game"))
@@ -894,7 +895,7 @@ test "in the turn of the click, and until the page has said whose rows it shows,
         let beside = two_histories()?
         let host = app.simulator.host.Host.new()
         let (works, orders, making, plays) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>(), std.sync.Channel.unbounded<PlayTask>())
-        let (told, early, late, was_away): (u64, Vec<str>, u64, u64) = (0, [], 0, 0)
+        let (told, early, late, was_away, cut): (u64, Vec<str>, u64, u64, u64) = (0, [], 0, 0, 0)
         provide { Playing(works, plays), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let (own, inbox) = (an_app_with_pages(), Inbox.new())
             own.is_windowed = true
@@ -914,6 +915,11 @@ test "in the turn of the click, and until the page has said whose rows it shows,
                 let _ = own.turn(Turn { seconds: 0.02, events: [.Pages(.Show(pages[at].clone()))] }, MapStill.none())
                 if own.own.held[0].is_away() { was_away += 1 }
                 if begun_for_all(making, beside.recording) is .Some(names) { told += 1; for name in names { early.push("page $at: $name") } }
+                // What lies further down is not made before somebody scrolls to it.
+                let seen = dash.page.datasets_of(own.kinds, own.state.pages().catalogue(), own.page.in_sight(), ROLE, ROLE)
+                let whole = dash.page.datasets_of(own.kinds, own.state.pages().catalogue(), own.state.pages().placements(), ROLE, ROLE)
+                for dataset in own.own.held[0].campaign.wanted() { if !seen.contains(dataset) { early.push("page $at: ${dataset.descriptor().name} out of sight") } }
+                if seen.len() < whole.len() { cut += 1 }
                 // It has thought, and says what it asks. Whoever asks for everybody then gets that.
                 for _ in 0..3 { let _ = own.gets_played(plays, inbox); let _ = own.turn(Turn { seconds: 0.02, is_asked: true }, MapStill.none()) }
                 if begun_for_all(making, beside.recording) is .Some(_) { late += 1 }
@@ -929,7 +935,60 @@ test "in the turn of the click, and until the page has said whose rows it shows,
         making.close_drain { move left => left.discard() }
         assert told > 0 && was_away > 0
         assert std.text.join(early, ", ") == ""
-        assert late > 0
+        assert late > 0 && cut > 0
+    }
+}
+
+/// Some turns, in which what was sent out comes back.
+priv fn App.settles(mut own: App, plays: std.sync.Channel<PlayTask>, inbox: Inbox) needs { Drawing } { for _ in 0..4 { let _ = own.turn(Turn { seconds: 0.02, is_asked: true }, MapStill.none()); let _ = own.gets_played(plays, inbox) } }
+priv fn App.wants_all(own: App, asked: [facts.all.Dataset]) -> bool { let wanted = own.own.held[0].campaign.wanted(); asked.all({ dataset => wanted.contains(dataset) }) }
+test "a window has made what it asks for, although the page brings all of it further down and nobody has scrolled there" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file)?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making, plays) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>(), std.sync.Channel.unbounded<PlayTask>())
+        let held: Vec<bool> = []
+        provide { Playing(works, plays), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let (own, inbox) = (an_app_with_pages(), Inbox.new())
+            own.is_windowed = true
+            own.has_begun = true
+            let (token, place, _) = opened(mut own, works, orders, making, false, .None)
+            assert own.with_content(token)
+            own.names(token, own.own.held[0].campaign.lines[place].id)
+            let _ = own.act(.Go(.Analytics))
+            for _ in 0..6 { let _ = own.turn(Turn { seconds: 0.02, is_asked: true }, MapStill.none()); own.gets_hands(works); let _ = own.gets_played(plays, inbox) }
+            let asked: Vec<facts.all.Dataset> = if app.details.Kind.named("leaders:dossier") is .Some(kind) { kind.datasets("x") } else { [] }
+            // As if a widget below the edge of the page rested on the same.
+            for page in mut own.said.wants.pages { if page.placements.len() == own.state.pages().placements().len() { for dataset in asked { if !page.datasets.contains(dataset) { page.datasets.push(dataset) } } } }
+            own.own.held[0].wants_at = .None
+            own.settles(plays, inbox)
+            held.push(!asked.is_empty() && asked.all({ dataset => own.own.held[0].campaign.wants_shown().any({ held => held == dataset }) }) && !own.wants_all(asked))
+            let shown = settings.details.Shown { recording: settings.campaigns.RecordingId { text: "" }, revision: "", branch: 0 }
+            if own.state.campaigns().shown_in(ROLE) is .Some(now) { shown = settings.details.Shown.of(now) }
+            let _ = own.act(.Details(.Viewport(settings.details.Area { x: 0.0, y: 0.0, w: 1280.0, h: 800.0 })))
+            let _ = own.act(.Details(.Open(settings.details.Opening {
+                endpoint: "leaders:dossier", subject: "x", title: "x", from: .Chrome, source: .None, size: (400.0, 300.0), fit: .Centred, shown, hour: 100, stamp: 0, parent: .None, pauses: false, clock: .Fixed
+            })))
+            own.settles(plays, inbox)
+            held.push(own.wants_all(asked))
+            // Over the map the window asks alone.
+            let _ = own.act(.Go(.Map))
+            own.settles(plays, inbox)
+            held.push(own.wants_all(asked))
+            let _ = own.act(.Go(.Analytics))
+            for id in [open.id for open in own.state.details().windows()] { let _ = own.act(.Details(.Close(id))) }
+            own.settles(plays, inbox)
+            held.push(!own.wants_all(asked))
+            inbox.close()
+            own.close()
+        } }
+        host.close()
+        works.release()
+        orders.release()
+        plays.close_drain { move left => left.close() }
+        making.close_drain { move left => left.discard() }
+        assert held == [true, true, true, true]
     }
 }
 
@@ -1112,7 +1171,7 @@ priv fn App.check_late_save(mut a: App, token: settings.machine.Token, previous:
     stale.push_linear(.Listed { line, countries: list_for("First", "AAA") })
     if a.groups_for() is .Some(groups) { stale.push_linear(.Groups { line, groups }) }
     for what in move stale { a.take_piece(Piece { of: ROLE, token, reading: .Some(previous), what }, mut queue) }
-    assert previous != current && !a.own.held[0].is_settled && !a.own.held[0].is_made_in_part
+    assert previous != current && !a.own.held[0].is_settled && a.own.held[0].lacked_in_part.is_empty()
     assert a.own.held[0].no_content.is_none() && a.own.held[0].groups.is_empty()
     assert a.shown_names().is_empty() && a.named().0.is_none()
     a.take_piece(Piece { of: ROLE, token, reading: .Some(current), what: .NoContent("current") }, mut queue)
@@ -1256,7 +1315,7 @@ priv fn App.with_content(mut a: App, token: settings.machine.Token) -> bool need
     let .Some(files) = move a.files_for_names() else { return false }
     let own = campaign.content.Content.nothing(files)
     files.close()
-    a.hand(token, .Content { own: move own, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, is_answer: false })
+    a.hand(token, .Content { own: move own, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, answer: .None })
     true
 }
 
@@ -1341,11 +1400,11 @@ test "live recording: a header keeps its countries when the files turn out to be
             provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
                 let own = an_app("C:/nowhere")
                 let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
-                own.hand(token, .Content { own: move before, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, is_answer: false })
+                own.hand(token, .Content { own: move before, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, answer: .None })
                 own.names(token, lines[0])
                 own.hand(token, .Listed { line: lines[0], countries: list_through("First", "AAA", own.own.held[0].campaign.lines[0].through()) })
                 let (shown, source, naming, era) = (own.shown_names(), own.own.art.source, own.own.held[0].naming, own.own.held[0].files_era)
-                own.hand(token, .Content { own: move after, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, is_answer: false })
+                own.hand(token, .Content { own: move after, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, answer: .None })
                 // Neither the header nor a picture goes for it, and there is something to draw a map by all the while.
                 let stays = own.shown_names() == shown && own.own.art.source == source && !own.own.held[0].own.is_empty() && own.own.held[0].names_of == .Some(lines[0])
                 let is_asked = own.own.held[0].naming != naming && own.own.held[0].files_era != era && !own.own.held[0].own[0].is_held_back()

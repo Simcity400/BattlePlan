@@ -157,6 +157,48 @@ pub fn ProvincePicture.pixels(picture: ProvincePicture, from_: u64, to: u64, mut
     }
 }
 
+/// Appends the words `from_..to` in which two provinces share a 32-bit word, the western one in its lower half, directly from runs.
+pub fn ProvincePicture.packed_pairs(picture: ProvincePicture, from_: u64, to: u64, mut out: Vec<u32>) {
+    let total = to - from_
+    if total == 0 { return }
+    let base = out.len()
+    if base == 0 { out = Vec.filled(total, 0u32) } else { for _ in 0..total { out.push(0u32) } }
+    let (width, limit) = (picture.width.to_u64(), std.num.min(to * 2, picture.count()))
+    let (at, pos, has_low, low): (u64, u64, bool, u32) = (from_ * 2, base, false, 0)
+    while at < limit {
+        let (row, x) = (at / width, at % width)
+        let (place, last, end) = (picture.place(row, x), picture.rows[row + 1].to_u64(), std.num.min(width, x + limit - at))
+        let done = x
+        while done < end {
+            let own = picture.nth(place, last)
+            let stop = std.num.min(own.end, end)
+            let id = own.id
+            if done < stop {
+                if has_low {
+                    out[pos] = low | id << 16
+                    pos += 1
+                    has_low = false
+                    done += 1
+                }
+                let pairs = (stop - done) / 2
+                if pairs > 0 {
+                    std.slice.fill(mut out.slice_mut(pos, pos + pairs), id | id << 16)
+                    pos += pairs
+                    done += pairs * 2
+                }
+                if done < stop {
+                    low = id
+                    has_low = true
+                    done = stop
+                }
+            }
+            place += 1
+        }
+        at += end - x
+    }
+    if has_low { out[pos] = low }
+}
+
 /// All of it, for a comparison.
 pub fn ProvincePicture.all(picture: ProvincePicture) -> Vec<u32> {
     let out: Vec<u32> = []

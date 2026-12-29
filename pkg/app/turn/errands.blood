@@ -52,7 +52,7 @@ pub layer Hidden(beside: view Beside, installed: view std.sync.Channel<Installed
     fn say_saving(is_saving: bool) { closing.say_saving(is_saving) }
 }
 /// Of a window, whose desktop runs on the main thread.
-pub layer InWindow(beside: view Beside, installed: view std.sync.Channel<InstalledWork>, closing: view Closing, cards: view std.sync.Channel<CardOrder>, folders: view std.sync.Channel<WatchOrder>, asks: view std.sync.Channel<window.Ask>, bell: window.Bell): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz, window.System, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+pub layer InWindow(beside: view Beside, installed: view std.sync.Channel<InstalledWork>, closing: view Closing, cards: view std.sync.Channel<CardOrder>, folders: view std.sync.Channel<WatchOrder>, asks: view std.sync.Channel<window.Ask>, bell: Option<window.Bell>): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz, window.System, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
     fn send(move work: Work) { beside.send(move work) }
     fn order(move work: InstalledWork) { let _ = installed.send(move work) }
     fn film(move job: FilmJob) { beside.film(move job) }
@@ -64,7 +64,7 @@ pub layer InWindow(beside: view Beside, installed: view std.sync.Channel<Install
         if ask is .Lay { shows, .. } && shows { app.base.reached("first picture painted") }
         if ask is .Show(whose) && whose == MAIN { app.base.reached("first picture sent") }
         if ask is .Hide(whose) && whose == MAIN { app.base.reached("hidden") }
-        bell.ask(asks, move ask)
+        if bell is .Some(rings) { rings.ask(asks, move ask) } else { let _ = asks.send(move ask) }
     }
     fn open_card(window: Option<wgpu.Window>) { let _ = cards.send(.Open(window)) }
     fn watch(folder: Option<str>, ticket: u64) { let _ = folders.send(.Folder(folder.clone(), ticket)) }

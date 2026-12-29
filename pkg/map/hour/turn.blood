@@ -53,6 +53,15 @@ pub struct Pair {
 
 pub fn Pair.of(history: History, wanted: Wanted) -> Pair { Pair { shown: HourColumns.of(history, wanted), spare: HourColumns.of(history, wanted) } }
 
+/// From now on what an hour out of the file has unpacked is kept for the next one, which nearly always lies in the same epochs. `let_go` gives it back.
+pub fn Pair.keep_sections(mut pair: Pair) { if pair.shown.lately is .None && pair.spare.lately is .None { pair.spare.lately = .Some(record.file.Shelf.empty()) } }
+/// The bytes of those that it keeps.
+pub fn HourColumns.lately_bytes(out: HourColumns) -> u64 { if out.lately is .Some(shelf) { shelf.raw_bytes() } else { 0 } }
+pub fn Pair.let_go(mut pair: Pair) {
+    pair.shown.lately = .None
+    pair.spare.lately = .None
+}
+
 /// Room for more columns in both hours, which stay as they were read (`HourColumns.grow`).
 pub fn Pair.grow(mut pair: Pair, history: History, wanted: Wanted) {
     pair.shown.grow(history, wanted)
@@ -71,6 +80,7 @@ pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near
         fail refused
     } }
     pair.spare.learn(pair.shown, moment.at.run)
+    if pair.spare.lately is .None { pair.spare.lately = std.mem.replace(mut pair.shown.lately, .None) }
     show(on, history, near, moment, chosen, mut pair.spare)
     pair.swap()
 }
@@ -107,8 +117,11 @@ pub fn Pair.differ(pair: Pair, history: History, chosen: Chosen, mut differs: Ve
 /// Goes to the hour that somebody has read into another pair beside this one: with the same room, and out of the same recording. That one gets the room which is free here.
 pub fn Pair.take_ahead(mut pair: Pair, mut other: Pair) {
     let came = std.mem.replace(mut other.shown, HourColumns.nothing())
+    // What was unpacked stays with whoever reads the next one.
+    let lately = std.mem.replace(mut came.lately, .None)
     let before = std.mem.replace(mut pair.shown, came)
     other.shown = std.mem.replace(mut pair.spare, before)
+    if other.spare.lately is .None { other.spare.lately = move lately }
 }
 
 priv fn Pair.swap(mut pair: Pair) {

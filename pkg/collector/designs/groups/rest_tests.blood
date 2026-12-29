@@ -151,6 +151,7 @@ priv fn play_beside(omits: Omits) -> (u64, u64, Vec<u64>) needs { collector.slot
 test "armies that rest are recorded as those that are read in every hour, and whatever they go by is needed" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(collector.designs.templates.HEADQUARTERS.number(), 64) != 0
+        defer collector.timing.Marking.close(collector.designs.templates.HEADQUARTERS.number())
         let (wrong, slept, woken) = play_beside(.Nothing)
         assert wrong == 0 && slept > 200 && woken.all({ count => count > 0 })
         for omits in [Omits.Watch, .Picture, .Armies, .Days, .Refusal, .Hours] {

@@ -263,3 +263,11 @@ test "of two pins under the pointer the one that lies above counts" {
     assert hover_within([2.0f32, 3.0f32, 20.0f32, 20.0f32], .Some([0, 5, 12, 40]), [100, 200]) == .Some([102.0f32, 205.0f32, 10.0f32, 18.0f32])
     assert hover_within([2.0f32, 3.0f32, 20.0f32, 20.0f32], .Some([0, 30, 12, 40]), [0, 0]) is .None && hover_within([1.0f32, 1.0f32, 2.0f32, 2.0f32], .None, [0, 0]) == .Some([1.0f32, 1.0f32, 2.0f32, 2.0f32])
 }
+
+test "kept counter places round-trip identically" {
+    let sites = map.base.SiteSlots.of([], content.names.buildings.Buildings.default(), { _, _ => .None }, { _, _, _ => false })
+    let places = CountersPlaces { sites, ports: [.None, .Some([1.0f32, 2.0f32, 3.0f32])], middles: [.Some([4.0f32, 5.0f32, 6.0f32]), .None], unplaced: [7u32] }
+    let bytes = content.kept.kept_bytes(places)
+    let back: CountersPlaces = content.kept.kept_value(bytes)?
+    assert back == places
+}

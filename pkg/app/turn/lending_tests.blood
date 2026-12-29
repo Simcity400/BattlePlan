@@ -71,11 +71,12 @@ priv fn lend_content(mut own: App, role: settings.campaigns.Role, token: setting
     let places = content.layers.ResolveOptions { game_dir: "C:/no/game", user_dir: "C:/no/user", cache_dir: "C:/nowhere" }
     let files = campaign.content.Files.open(own.own.held[at].campaign.recording, records, places, content.layers.Stop.new(), mut memory, mut unpacker)
     let content_own = campaign.content.Content.nothing(files)
-    if read_sea { let _ = try content_own.read_lacked(files, campaign.navies.missing(content_own), content.layers.Stop.new()) }
+    let answer: Option<campaign.content.Lacked> = if read_sea { .Some(campaign.navies.missing(content_own)) } else { .None }
+    if answer is .Some(lacked) { let _ = try content_own.read_lacked(files, lacked, content.layers.Stop.new()) }
     files.close()
     unpacker.close()
     let queue: Vec<settings.app.AppEvent> = []
-    own.take_piece(Piece { of: role, token, what: .Content { own: move content_own, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, is_answer: read_sea } }, mut queue)
+    own.take_piece(Piece { of: role, token, what: .Content { own: move content_own, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, answer } }, mut queue)
     if !queue.is_empty() { own.drain(move queue) }
     true
 }

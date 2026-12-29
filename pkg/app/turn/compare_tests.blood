@@ -397,24 +397,31 @@ test "a compared campaign waits for missing building definitions and refreshes w
             }
             let line1 = own.own.held[at1].campaign.lines[0].id
             let q: Vec<settings.app.AppEvent> = []
-            // Case 1: Names arrive before Content, then Content arrives with is_answer = false.
+            // Case 1: Names arrive before Content, then Content arrives without a matching request.
             own.take_piece(Piece { of: role1, token: token1, what: .Names { line: line1, countries: campaign.content.Countries.unknown("r1") } }, mut q)
             own.follow_campaigns()
             let naming_before_content = own.own.held[at1].naming
-            own.take_piece(Piece { of: role1, token: token1, what: .Content { own: move partial, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, is_answer: false } }, mut q)
+            own.take_piece(Piece { of: role1, token: token1, what: .Content { own: move partial, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, answer: .None } }, mut q)
             own.follow_campaigns()
             refreshed_when_named = own.own.held[at1].naming > naming_before_content
-            // Case 2: Building definitions (.Keys) are lacking while the compared widget is visible, then arrive with is_answer = false.
+            // Case 2: Building definitions (.Keys) are lacking while the compared widget is visible, then arrive without a matching request.
             let empty_spans: Vec<campaign.content.LookSpan> = []
             own.take_piece(Piece { of: role1, token: token1, what: .Listed { line: line1, countries: dash.countries.Countries.of(move empty_spans, std.BTreeMap.new<u32, Vec<(i32, i32)>>()) } }, mut q)
             own.take_piece(Piece { of: role1, token: token1, what: .Groups { line: line1, groups: campaign.content.Memberships.none(.None) } }, mut q)
-            own.own.held[at1].is_named_in_part = true
+            own.own.held[at1].named_in_part = [campaign.content.Lacked { parts: [.Keys] }]
             let widget1 = dash.page.WidgetAt { placement: settings.pages.PlacementId { number: 2 }, title: "", name: "", rect: draw.marks.Rect {}, role: .Some(role1) }
             waits_in_part = own.own.held[at1].waits_for_comparison([widget1])
             let naming_before_keys = own.own.held[at1].naming
-            own.take_piece(Piece { of: role1, token: token1, what: .Content { own: move with_keys, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, is_answer: false } }, mut q)
+            let waiting = campaign.content.Lacked { parts: [.Keys] }
+            own.take_piece(Piece { of: role1, token: token1, what: .MadeInPart(waiting.clone()) }, mut q)
+            let other = own.own.held[at1].own[0].share()
+            own.take_piece(Piece { of: role1, token: token1, what: .Content { own: move other, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, answer: .Some(campaign.content.Lacked { events: ["other.1"] }) } }, mut q)
+            assert own.own.held[at1].named_in_part.contains(waiting) && own.own.held[at1].lacked_in_part.contains(waiting)
+            assert own.own.held[at1].naming == naming_before_keys
+            own.take_piece(Piece { of: role1, token: token1, what: .Content { own: move with_keys, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, answer: .None } }, mut q)
             own.follow_campaigns()
-            refreshed_on_keys = own.own.held[at1].naming > naming_before_keys && !own.own.held[at1].is_named_in_part
+            assert own.own.held[at1].lacked_in_part.is_empty()
+            refreshed_on_keys = own.own.held[at1].naming > naming_before_keys && own.own.held[at1].named_in_part.is_empty()
         } }
         assert refreshed_when_named && waits_in_part && refreshed_on_keys
     }

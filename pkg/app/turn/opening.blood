@@ -127,8 +127,8 @@ pub linear enum PieceOf {
     Made(campaign.open.Made)
     CouldNot(campaign.open.NotMade)
     CheckedParts { revision: record.file.RevisionPlace, result: campaign.open.Checked }
-    /// `is_answer`: with what somebody has asked for in vain (`KeeperWork.Lacked`).
-    Content { own: campaign.content.Content, telling: Vec<campaign.content.Telling>, told: campaign.open.ToldByContent, is_answer: bool }
+    /// `answer`: what this delivery was asked for (`KeeperWork.Lacked`).
+    Content { own: campaign.content.Content, telling: Vec<campaign.content.Telling>, told: campaign.open.ToldByContent, answer: Option<campaign.content.Lacked> }
     /// All that was missing is made, but something of the game's files was asked for in vain: once that is read it is made again.
     MadeInPart(campaign.content.Lacked)
     Texts(campaign.content.TextsTold)
@@ -747,9 +747,9 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
     let began = inbox.marks.begin()
     own.read(files, if first.is_empty() { [facts.kit.ContentPart.Texts].to_vec() } else { first }, stops.files)?
     inbox.marks.end(began, { => "keep the first ${first.len()} parts of the content" })
-    hand_on(given, records, own, false, work)
+    hand_on(given, records, own, .None, work)
     if line is .Some(shown) { name_line(given, mut own, mut book, shown, work)? }
-    hand_on(given, records, own, false, work)
+    hand_on(given, records, own, .None, work)
     given.lists.begin()
     // For whoever measures: how long the comparison took, with whatever went between its pieces.
     let compared_from: Option<sys.marks.From> = if compares && keeping.needs_compare { .Some(began) } else { .None }
@@ -770,9 +770,9 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
         if pending.swap(false, .AcqRel) { files.check_folders()? }
         while move given.lists.news.try_recv() is .Ok(news) {
             match move news {
-                .Parts { own: more, is_answer } => {
+                .Parts { own: more, answer } => {
                     own.take(move more)
-                    hand_on(given, records, own, is_answer, work)
+                    hand_on(given, records, own, move answer, work)
                 }
                 .Weighed(is_done) => {
                     is_weighing = false
@@ -796,7 +796,7 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
                 own.read(files, next, stops.files)?
                 has_read_scripts = true
                 inbox.marks.end(from, { => "keep parts of the content: ${campaign.content.told_parts(next)}" })
-                hand_on(given, records, own, false, work)
+                hand_on(given, records, own, .None, work)
                 given.lists.reads([])
                 continue
             }
@@ -838,14 +838,14 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
                     pause(stops, { => orders.len() == 0 })
                     continue
                 }
-                hand_on(given, records, own, false, work)
+                hand_on(given, records, own, .None, work)
             }
             .Lacked(lacked) => {
                 if (try own.read_lacked(files, lacked, stops.files)) is .Err(failure) {
                     keeping.waiting.push(.Lacked(lacked))
                     fail failure.clone()
                 }
-                hand_on(given, records, own, true, work)
+                hand_on(given, records, own, .Some(lacked), work)
             }
             .Groups { line: of, tenures, film } => {
                 let told = try tell_groups(given, mut own, mut book, of, tenures, film)
@@ -874,12 +874,12 @@ priv fn tell_finding(given: LaneGiven) -> bool {
 fn goes_on_reading(gives_way: bool, needs_scripts: bool) -> bool { !gives_way || needs_scripts }
 /// Gives what is read so far to the lanes and the maker, and only then to the app: as soon as the app has it, it asks the maker for the findings that waited for it (`App.follow_lacking`), and one that is
 /// made without the game's files keeps saying that they could not be read.
-priv fn hand_on(given: LaneGiven, records: record.session.RecordedCampaign, own: campaign.content.Content, is_answer: bool, work: std.sync.Channel<campaign.making.Work>) needs { Outside } {
+priv fn hand_on(given: LaneGiven, records: record.session.RecordedCampaign, own: campaign.content.Content, move answer: Option<campaign.content.Lacked>, work: std.sync.Channel<campaign.making.Work>) needs { Outside } {
     given.lists.tell_parts(own)
     campaign.making.send(work, campaign.making.Work.parts(own.share()))
     let telling = Vec.new_linear<campaign.content.Telling>()
     telling.push_linear(given.telling.share(true))
-    given.ask.say(.Content { own: own.share(), telling: move telling, told: campaign.content.told_by(given.files, own, records), is_answer }, given.inbox)
+    given.ask.say(.Content { own: own.share(), telling: move telling, told: campaign.content.told_by(given.files, own, records), answer: move answer }, given.inbox)
 }
 /// The countries of a history for the header and the pickers, and their groups.
 fn tell_groups(given: LaneGiven, mut own: campaign.content.Content, mut book: campaign.content.NameBook, of: record.hour.Line, tenures: facts.shared.Tenures, film: Option<u64>) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } fails { content.Failure } {
@@ -983,16 +983,15 @@ pub linear struct Held {
     known_groups: Vec<dash.groups.Known>
     /// The edition whose presets the list of widgets has.
     presets_of: Option<u64>
-    /// Another number whenever names, flags or anything else of the game's files is there that was not, or is another (`dash.page.Track.naming`). `is_named_in_part`: a question has asked for
-    /// something of the files in vain since then, `is_made_in_part`: a finding has. `has_other_files`: what comes next is of other files than what is held.
+    /// Another number whenever names, flags or anything else of the game's files is there that was not, or is another (`dash.page.Track.naming`). `named_in_part`: a question has asked for
+    /// something of the files in vain since then, `lacked_in_part`: a finding has. `has_other_files`: what comes next is of other files than what is held.
     naming: u64
-    is_named_in_part: bool
+    named_in_part: Vec<campaign.content.Lacked> = []
     next_search: u64 = 1
     next_lines: u64 = 1
     next_play: u64 = 1
     /// What its keeper was told last (`KeeperWork.GiveWay`).
     gives_way: Option<bool> = .None
-    is_made_in_part: bool
     /// What was asked in vain by those findings, until it has come.
     lacked_in_part: Vec<campaign.content.Lacked> = []
     /// The parts of the game's files that were asked for by name since its files were opened (`ask_parts`).
@@ -1025,6 +1024,8 @@ pub linear struct Held {
     no_content: Option<str>
     // For which pages it was said what they want of it. What that is, and what of it waits for a part of the game's files, the campaign knows (`Campaign.wanted`).
     wants_at: Option<u64>
+    /// For which widgets in sight it was said which of that is made (`Campaign.want_seen`).
+    seen_at: Option<dash.page.Sight> = .None
     is_settled: bool
     is_looked_at: bool
     looked_at: f64
@@ -1062,7 +1063,7 @@ fn Held.of(role: settings.campaigns.Role, token: settings.machine.Token, move ow
     Held {
         was_live, files_era: era,
         role, campaign: move own, own: Vec.new_linear(), names: [], groups: [], telling: Vec.new_linear(), travellers: Vec.new_linear(), traveller_telling: Vec.new_linear(), reached: move reached, listed: [], era, edition: 0, token, line: .None, names_of: .None, named_line: .None, listed_of: .None, groups_of: .None, asked_groups: .None
-        known_groups: [], presets_of: .None, naming: 0, is_named_in_part: false, is_made_in_part: false, has_other_files: false, shows_hidden: false, unheld: game.values.unheld.Unheld.new(), follow: .Player, told: campaign.open.ToldByContent {}, no_content: .None, wants_at: .None, is_settled: false, is_looked_at: false, looked_at: -1000.0, is_superseded: false,
+        known_groups: [], presets_of: .None, naming: 0, has_other_files: false, shows_hidden: false, unheld: game.values.unheld.Unheld.new(), follow: .Player, told: campaign.open.ToldByContent {}, no_content: .None, wants_at: .None, is_settled: false, is_looked_at: false, looked_at: -1000.0, is_superseded: false,
     }
 }
 /// Opens a recording without an app, window or picture: for `render` and `export` (G3) and for commands that read. The same steps in the same order, in one go; `shown` decides what is ready

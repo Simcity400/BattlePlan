@@ -69,6 +69,7 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
         if !(a.clock.drawn_for is .Motion) || asking.has_page && a.page.is_waiting() { a.own.held[at].is_awaited = true }
         return
     }
+    let has_news = asking.has_page && a.follow_sight(at)
     let track = track_of(a.state, a.kinds, a.own.held[at], asking, shown, lanes)
     // While the hour is pulled every picture is of another one, and what a turn has no time for waits its turn (`Board.is_behind`).
     let is_beside = has_hand && (moment.is_playing || !a.is_hour_moving() && a.page.lacks_thought(track, a.own.held[at].campaign, moment))
@@ -80,10 +81,11 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
         is_rewritten = read_held(a.own.held[at], mut a.page, mut a.own.windows, track, given, Asking { line: asking.line, has_page: asking.has_page && !is_beside, other: asking.other }, moment, shows_hidden)
     } }
     if is_rewritten { return a.is_rewritten(at) }
+    if asking.has_page && a.follow_sight(at) { has_news = true }
     // Behind the answers: what is let go of here has been read for the last time. Only while time plays are the hours in front of it held as columns, a page that stands reads its own hour and no other.
     if asking.has_page && asking.offset is .Some(by) {
         let is_far = a.own.held[at].campaign.look_at(asking.line, moment.hour().saturating_add(by))
-        if a.own.held[at].campaign.hold_playback(moment.is_playing) || is_far { a.own.held[at].make_missing() }
+        if a.own.held[at].campaign.hold_playback(moment.is_playing) || is_far { has_news = true }
     }
     if asking.has_page {
         let more = a.page.unannounced(role, a.own.held[at].campaign)
@@ -91,9 +93,10 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
         // A page that has asked nothing yet doesn't ask for everybody: whoever makes its findings waits for this word, and would go through the whole campaign for all countries in front of the one that is shown.
         if a.page.has_asked(role) {
             let parts = a.page.parts_asked(role)
-            let has_news = a.own.held[at].campaign.want_newest(a.page.newest_asked(role))
-            if a.own.held[at].campaign.want_parts(parts) || has_news { a.own.held[at].make_missing() }
+            if a.own.held[at].campaign.want_newest(a.page.newest_asked(role)) { has_news = true }
+            if a.own.held[at].campaign.want_parts(parts) { has_news = true }
         }
+        if has_news { a.own.held[at].make_missing() }
         a.page.want_feed_counts(role, a.wants_feed_counts(role))
     }
     // Windows over the map take everybody's rows: nobody is still to say whose.

@@ -60,14 +60,59 @@ pub fn SurfaceHealth.refused(mut health: SurfaceHealth, why: str, now: f64) -> R
 /// It was set up, or its window is hidden: what was before counts no more.
 pub fn SurfaceHealth.is_well(mut health: SurfaceHealth) { health.refused_since = .None }
 
+/// A card opened ahead of the window, together with the pipeline cache bytes read beside it.
+pub linear struct PreopenedCard { pub opened: Result<wgpu.Card, str>, pub recalled: Vec<u8>, pub was_recalled: bool }
+pub fn PreopenedCard.close(move own: PreopenedCard) needs { wgpu.Gpu } {
+    let PreopenedCard { opened, .. } = move own
+    if move opened is .Ok(card) { card.close() }
+}
+/// Opens the adapter and device while the desktop opens its window, and reads the saved pipelines beside it.
+pub fn preopen_card(ask: wgpu.CardAsk, data: str, to: std.sync.Channel<PreopenedCard>, marks: sys.marks.Marks) needs { wgpu.Gpu, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sys.process.Native } {
+    let from = marks.begin()
+    let (opened, recalled): (Result<wgpu.Card, str>, Vec<u8>) = scope {
+        let reading = fork { app.start.recalled_pipelines(data) }
+        let card: Result<wgpu.Card, str> = match move (try wgpu.Card.open(ask)) {
+            .Ok(own) => .Ok(move own)
+            .Err(fault) => .Err(fault.told())
+        }
+        let recalled = reading.join_ok()
+        (move card, recalled)
+    }
+    let was_recalled = false
+    let opened: Result<wgpu.Card, str> = match move opened {
+        .Ok(card) => {
+            recall(mut card, recalled)
+            was_recalled = true
+            .Ok(move card)
+        }
+        .Err(why) => .Err(why)
+    }
+    marks.end(from, { => "card: opened ahead of the window" })
+    match move to.send(PreopenedCard { opened: move opened, recalled, was_recalled }) {
+        .Ok(_) => {}
+        .Err(.Full { item }) | .Err(.Closed { item }) => item.close()
+    }
+}
+
 /// Opens a card, for the start as well as after a lost one: a task of its own, because the driver takes 0.34 s, and `Made.Card` when it is there or can't be had. Without a card the app
 /// takes its turns all the same and answers `Drew.NoCard`; when none can be had any more it ends with that sentence. `window`: none in a hidden session.
 ///
 /// `size`: that of the window, for its first picture (`OpenedCard.equipped`). `recalled`: what `app.start.recalled_pipelines` has read. `artwork` gets a hand of its own on the card, because the tasks that load pictures draw with it.
 pub fn open_card(ask: wgpu.CardAsk, window: Option<wgpu.Window>, size: Option<window.Size>, recalled: Vec<u8>, artwork: shade.Artwork, inbox: Inbox) needs { wgpu.Gpu, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, sys.process.Native } {
+    open_card_with(ask, window, size, .None, recalled, false, artwork, inbox)
+}
+priv fn open_card_with(ask: wgpu.CardAsk, window: Option<wgpu.Window>, size: Option<window.Size>, move preopened: Option<Result<wgpu.Card, str>>, recalled: [u8], was_recalled: bool, artwork: shade.Artwork, inbox: Inbox) needs { wgpu.Gpu, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, sys.process.Native } {
     app.base.reached("card asked")
     let from = inbox.marks.begin()
-    let opened = opened_card(ask, window, recalled)
+    let offered: Option<wgpu.TextureFormat> = .None
+    let opened = match move preopened {
+        .Some(early) => {
+            let (own, fmt) = move attach_or_reopen(ask, window, move early, recalled, was_recalled)
+            offered = fmt
+            move own
+        }
+        .None => opened_card(ask, window, recalled)
+    }
     app.base.reached("card opened")
     inbox.marks.end(from, { => "card: opened by the driver" })
     if opened is .Ok(both) {
@@ -75,8 +120,8 @@ pub fn open_card(ask: wgpu.CardAsk, window: Option<wgpu.Window>, size: Option<wi
         // For whoever measures: a flight is of this card and of no other.
         inbox.marks.tell(now, now, 0, { => "drawn by: ${about.name} (${about.backend.word()}, ${about.kind.word()})" })
         artwork.take_card(.Some(both.card.again()))
-        let early_format: wgpu.TextureFormat = .Rgba8Unorm
-        if both.surface is .Some(own) {
+        let early_format: wgpu.TextureFormat = offered ?? .Rgba8Unorm
+        if offered is .None && both.surface is .Some(own) {
             if (try own.offer(both.card)) is .Ok(offer) && offer.format() is .Some(fmt) { early_format = fmt }
         }
         inbox.put_now(.CardSoon { card: both.card.again(), format: early_format })
@@ -85,6 +130,23 @@ pub fn open_card(ask: wgpu.CardAsk, window: Option<wgpu.Window>, size: Option<wi
     let ready: Result<OpenedCard, str> = match move opened { .Ok(both) => both.equipped(size, Shows.wanted(true, is_unpaced())), .Err(why) => .Err(why) }
     inbox.marks.end(from, { => "card: programs of the window" })
     inbox.put_now(.Card(move ready))
+}
+/// Attaches a pre-opened card to the window, falling back to `Card.open_for` if that adapter cannot present to it.
+priv fn attach_or_reopen(ask: wgpu.CardAsk, window: Option<wgpu.Window>, move preopened: Result<wgpu.Card, str>, recalled: [u8], was_recalled: bool) -> (Result<OpenedCard, str>, Option<wgpu.TextureFormat>) needs { wgpu.Gpu } {
+    let .Ok(early) = move preopened else { return (opened_card(ask, window, recalled), .None) }
+    let .Some(shown) = window else {
+        if !was_recalled { recall(mut early, recalled) }
+        return (.Ok(OpenedCard.alone(move early)), .None)
+    }
+    if move (try early.new_surface(shown)) is .Ok(surface) {
+        if (try surface.offer(early)) is .Ok(offer) && offer.format() is .Some(fmt) {
+            if !was_recalled { recall(mut early, recalled) }
+            return (.Ok(OpenedCard { card: move early, surface: .Some(move surface), kit: .None }), .Some(fmt))
+        }
+        surface.close()
+    }
+    early.close()
+    (opened_card(ask, .Some(shown), recalled), .None)
 }
 priv fn opened_card(ask: wgpu.CardAsk, window: Option<wgpu.Window>, recalled: [u8]) -> Result<OpenedCard, str> needs { wgpu.Gpu } {
     let .Some(shown) = window else {
@@ -132,6 +194,34 @@ pub fn keep_cards(ask: wgpu.CardAsk, recalled: Vec<u8>, artwork: shade.Artwork, 
         artwork.take_card(.None)
         let (window, size): (Option<wgpu.Window>, Option<window.Size>) = match order { .First(own, size) => (.Some(own), .Some(size)), .Open(own) => (own, .None), .Over => return }
         open_card(ask, window, size, recalled, artwork, inbox)
+    }
+}
+/// The same, taking the first card and saved pipelines from `preopen_card` once the window exists.
+pub fn keep_cards_with(ask: wgpu.CardAsk, early: std.sync.Channel<PreopenedCard>, artwork: shade.Artwork, orders: std.sync.Channel<CardOrder>, inbox: Inbox) needs { wgpu.Gpu, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, sys.process.Native } {
+    let first = true
+    let recalled: Vec<u8> = []
+    loop {
+        let order = (try orders.recv()).ok() ?? .Over
+        artwork.take_card(.None)
+        let (window, size): (Option<wgpu.Window>, Option<window.Size>) = match order {
+            .First(own, size) => (.Some(own), .Some(size))
+            .Open(own) => (own, .None)
+            .Over => {
+                if first && move (try early.recv()) is .Ok(unused) { unused.close() }
+                return
+            }
+        }
+        let was_recalled = false
+        let preopened: Option<Result<wgpu.Card, str>> = if first {
+            first = false
+            if move (try early.recv()) is .Ok(own) {
+                let PreopenedCard { opened, recalled: saved, was_recalled: done } = move own
+                recalled = saved
+                was_recalled = done
+                .Some(move opened)
+            } else { .None }
+        } else { .None }
+        open_card_with(ask, window, size, move preopened, recalled, was_recalled, artwork, inbox)
     }
 }
 /// As if the driver had said it, for scripts (`Act.LoseCard`).

@@ -265,6 +265,9 @@ priv fn Page.carry(mut page: Page, previous: u64, shown: Shown) {
             && held.role == tile.role && held.lone is .None && held.absent is .None })
         if at is .Some(i) && old.try_remove(i) is .Some(held) {
             if tile.sheet is .Some(id) { page.gone.push(id) }
+            for field in page.leaves[previous].fields {
+                if held.role == .Some(field.role) { held.last_requests = field.board.asked(held.key(), held.last_requests) }
+            }
             held.place_as(tile.saved, by)
             held.is_head_due = true
             tile = move held

@@ -174,7 +174,7 @@ priv const PAINTING_FROM: u64 = 5
 pub fn Kernel.prepare(card: wgpu.Card, kernels: std.sync.Channel<Kernel>) needs { wgpu.Gpu, std.tasks.Tasks } { if move (try Kernel.open(card)) is .Ok(kernel) && kernels.send(kernel).is_err() { kernel.release() } }
 
 priv fn Kernel.open(card: wgpu.Card) -> Kernel needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } {
-    let module = card.new_wgsl("political compute", FILL_WGSL)?
+    let module = if card.has(wgpu.Feature.OWN_SPIRV) { card.new_spirv("political compute", FILL_SPV)? } else { card.new_wgsl("political compute", FILL_WGSL)? }
     defer module.release()
     let buffers = card.new_group_layout([
         map.base.compute_slot(0, .Uniform { size: 64, moves: false }), map.base.compute_slot(1, READ_WORDS), map.base.compute_slot(2, READ_WORDS)
@@ -188,13 +188,18 @@ priv fn Kernel.open(card: wgpu.Card) -> Kernel needs { wgpu.Gpu, std.tasks.Tasks
     errdefer plain.release()
     let painting = card.new_layout([buffers, pictures])?
     errdefer painting.release()
-    let read = std.tasks.par_map_dynamic([at for at in 0..ENTRIES.len()], 1) { at =>
-        let is_painting = at >= PAINTING_FROM
-        try card.new_compute_pipeline(if is_painting { "political texture fill" } else { "political compute" }, if is_painting { painting } else { plain }, wgpu.Stage { module, entry: ENTRIES[at].clone() })
+    let groups: Vec<Vec<u64>> = if std.tasks.Tasks.width() >= 8 { [[0, 1, 2, 3], [4, 5, 6]] } else { [[0, 1, 2, 3, 4, 5, 6]] }
+    let batches = std.tasks.par_map_dynamic(groups, 1) { group =>
+        let out: Vec<Result<wgpu.ComputePipeline, wgpu.CardFault>> = []
+        for at in group {
+            let is_painting = at >= PAINTING_FROM
+            out.push(try card.new_compute_pipeline(if is_painting { "political texture fill" } else { "political compute" }, if is_painting { painting } else { plain }, wgpu.Stage { module, entry: ENTRIES[at].clone() }))
+        }
+        out
     }
     let made: Vec<wgpu.ComputePipeline> = []
     let fault: Option<wgpu.CardFault> = .None
-    for one in read { match one { .Ok(pipeline) => made.push(pipeline), .Err(why) => { fault = .Some(why.clone()) } } }
+    for batch in batches { for one in batch { match one { .Ok(pipeline) => made.push(pipeline), .Err(why) => { fault = .Some(why.clone()) } } } }
     if fault is .Some(why) {
         release_pipelines(made)
         fail why.clone()
@@ -258,24 +263,49 @@ pub fn Fills.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut
     if land.width % 2 != 0 || land.height % 2 != 0 || land.width / 2 > side || land.height.to_u64() + 2 > side.to_u64() || land.width > 65_535 || land.height > 65_535 || land.width == 0 || land.height == 0 {
         fail wgpu.CardFault { why: "map dimensions ${land.width}x${land.height} exceed the texture/coordinate range or are not divisible by 2", lost: false }
     }
-    let modes = Modes.read(basis, mut notes)?
-    let seas = SeaRules.of(basis)
-    let grid = Grid.of(land.picture)
-    if grid.pixels.len() > modes.areas.sea_of.len() { fail wgpu.CardFault { why: "province ID is outside the region table", lost: false } }
+    let ((modes_read, mode_notes), (seas, (grid, stripes_read))) = map.world.beside(
+        { =>
+            let local_notes: Vec<str> = []
+            let read = try Modes.read(basis, mut local_notes)
+            (move read, local_notes)
+        }
+        { => map.world.beside(
+            { => SeaRules.of(basis) }
+            { => map.world.beside(
+                { => Grid.of(land.picture) }
+                { => try map.base.Program.open_spirv(given.card, "province stripe pixels", STRIPES_SPV, STRIPES_WGSL, "main", [
+                    map.base.compute_slot(0, .Uniform { size: 32, moves: false }), map.base.compute_slot(1, READ_WORDS), map.base.compute_slot(2, READ_WORDS)
+                    map.base.compute_slot(3, .Storage { size: 8, moves: false }), map.base.compute_slot(4, map.base.STORED_TEXELS)
+                ]) }
+            ) }
+        ) }
+    )
+    for line in mode_notes { notes.push(line.clone()) }
+    let modes = match move modes_read {
+        .Ok(own) => own
+        .Err(failure) => {
+            if move stripes_read is .Ok(prog) { prog.release() }
+            fail failure
+        }
+    }
+    if grid.pixels.len() > modes.areas.sea_of.len() {
+        if move stripes_read is .Ok(prog) { prog.release() }
+        fail wgpu.CardFault { why: "province ID is outside the region table", lost: false }
+    }
     let is_packed = grid.pixels.len() <= 65_536
     let pixels = land.picture.count()
     let count = if is_packed { (pixels + 1) / 2 } else { pixels }
-    check_room(given.card, "political province IDs", count * 4)?
+    if (try check_room(given.card, "political province IDs", count * 4)) is .Err(fault) {
+        if move stripes_read is .Ok(prog) { prog.release() }
+        fail fault
+    }
+    let stripes = (move stripes_read)?
+    errdefer stripes.release()
     let buffer = uploads.words(given.card, "political province IDs", count, wgpu.BufferUsage.STORAGE, { from_, to, mut words => if is_packed { packed_pairs(land.picture, from_, to, mut words) } else { land.picture.pixels(from_, to, mut words) } })?
     errdefer buffer.release()
     let prepared: Option<Kernel> = if given.kernels is .Some(kernels) { (try kernels.recv()).ok() } else { .None }
     let kernel = prepared ?? Kernel.open(given.card)?
     errdefer kernel.release()
-    let stripes = map.base.Program.open(given.card, "province stripe pixels", STRIPES_WGSL, "main", [
-        map.base.compute_slot(0, .Uniform { size: 32, moves: false }), map.base.compute_slot(1, READ_WORDS), map.base.compute_slot(2, READ_WORDS)
-        map.base.compute_slot(3, .Storage { size: 8, moves: false }), map.base.compute_slot(4, map.base.STORED_TEXELS)
-    ])?
-    errdefer stripes.release()
     let distances = blank_buffer(given.card, "political cell distances", grid.cells() * 4, wgpu.BufferUsage.STORAGE)?
     errdefer distances.release()
     let seed = blank_buffer(given.card, "political output bytes", ((grid.width / 2 + 3) / 4).to_u64() * (grid.height / 2).to_u64() * 4, wgpu.BufferUsage.STORAGE)?
@@ -288,11 +318,7 @@ pub fn Fills.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut
 }
 
 /// The words `from_..to` in which two provinces share one, the western one in its lower half.
-fn packed_pairs(picture: content.map.raster.ProvincePicture, from_: u64, to: u64, mut words: Vec<u32>) {
-    let pixels: Vec<u32> = []
-    picture.pixels(from_ * 2, std.num.min(to * 2, picture.count()), mut pixels)
-    for at in 0..to - from_ { words.push(pixels[2 * at] | if 2 * at + 1 < pixels.len() { pixels[2 * at + 1] << 16 } else { 0 }) }
-}
+fn packed_pairs(picture: content.map.raster.ProvincePicture, from_: u64, to: u64, mut words: Vec<u32>) { picture.packed_pairs(from_, to, mut words) }
 
 /// Has the card work out once how strong the bands of all seas are.
 priv fn Fills.work_out_seas(fills: Fills, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { wgpu.CardFault } {

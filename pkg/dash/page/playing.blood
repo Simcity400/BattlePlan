@@ -456,6 +456,7 @@ priv fn Page.set_out(mut page: Page, at: u64, track: Track, moment: Moment, tick
     let before = std.mem.replace(mut field.minds, [])
     for tile in mut page.leaves[own].tiles {
         if tile.role != .Some(track.role) || tile.is_hidden { continue }
+        tile.last_requests = field.board.asked(tile.key(), tile.last_requests)
         let known: Option<Tile> = .None
         let held = before.find_index({ mind => mind.id == tile.id })
         // Also one that is thrown away goes out of the list here: what is left there has gone out of sight, and a widget that was taken for one of those would be thought about anew for ever, and never get a picture.

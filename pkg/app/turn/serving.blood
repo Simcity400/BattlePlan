@@ -220,6 +220,7 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
     if ask.is_card_wanted { provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } { card = a.card_seen() } } } }
     if ask.is_card_wanted && card.is_empty() { card = a.map_card_seen() }
     let windows = a.own.windows.waiting_for(false)
+    if a.awaits_map_click() { windows.push("the map is reading the window that was clicked") }
     let file = a.file_use()
     let (running, _) = Errands.running()
     let countries: Option<view dash.countries.Countries> = .None

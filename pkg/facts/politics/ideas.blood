@@ -48,8 +48,8 @@ fn idea_rows(tables: facts.kit.Tables, country: u32) -> Vec<HeldIdea> {
     held
 }
 /// The ideas of a country by their words, each once: an advisor stands for his idea, and of several the last.
-fn ideas_of_country(tables: facts.kit.Tables, country: u32) -> Vec<HeldIdea> {
-    let rows = idea_rows(tables, country)
+fn ideas_of_country(tables: facts.kit.Tables, country: u32) -> Vec<HeldIdea> { each_once(idea_rows(tables, country)) }
+fn each_once(rows: [HeldIdea]) -> Vec<HeldIdea> {
     let order: Vec<u32> = [at.to_u32() for at in 0..rows.len()]
     order.sort_by { a, b => rows[a.to_u64()].token.cmp(rows[b.to_u64()].token).then(a.cmp(b)) }
     let held: Vec<HeldIdea> = []

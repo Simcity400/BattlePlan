@@ -1264,6 +1264,38 @@ test "persistent crew go_on_from restores packed swept finding without re-sweepi
     }
 }
 
+test "of a page only what its widgets in sight rest on is made, and the rest when they are scrolled to" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        let page: [facts.all.Dataset; 3] = [.ProductionLines, .Feed, .TradeTotals]
+        opened.want(page, [])
+        let _ = opened.want_newest([])
+        assert opened.missing().shown == page.to_vec()
+        // Nobody knows yet what is in sight.
+        assert opened.want_seen([]) && opened.missing().shown.is_empty() && opened.wanted().is_empty()
+        assert opened.want_seen([.TradeTotals, .Scoreboard]) && !opened.want_seen([.TradeTotals])
+        let (due, never) = (opened.missing(), record.write.Stop.new())
+        assert due.shown == [facts.all.Dataset.TradeTotals]
+        while move make(opened.recording, mut due, never)? is .Some(made) { assert opened.take(move made) }
+        assert opened.is_made(.TradeTotals) && !opened.is_made(.Feed) && !opened.found.any({ own => own.has(.Feed) })
+        // Scrolled on: what stands is not made again, and what comes into sight is made now. Back again asks for nothing.
+        assert opened.want_seen([.TradeTotals, .Feed]) && opened.missing().shown == [facts.all.Dataset.Feed]
+        assert opened.want_seen([.TradeTotals]) && opened.missing().shown.is_empty() && !opened.want_seen([])
+        // Without a page there is no edge of one.
+        assert opened.want_unseen() && !opened.want_unseen() && opened.missing().shown == [facts.all.Dataset.ProductionLines, .Feed]
+        let _ = opened.want_seen([.TradeTotals])
+        // Another page begins with all that it wants.
+        opened.want([.Feed], [])
+        assert opened.missing().shown == [facts.all.Dataset.Feed]
+    }
+}
+
 test "unshown pages are not ordered ahead, while an explicit read-others request drops large findings when memory is short" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {

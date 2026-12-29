@@ -168,8 +168,7 @@ priv fn Missing.has_page(missing: Missing) -> bool { !missing.shown.is_empty() |
 pub fn Campaign.missing(campaign: Campaign, read_others: bool = false) -> Missing {
     let (shown_orders, others_orders) = campaign.orders_due_all()
     // What the page shows of these is told by parts of their findings alone; the whole is read only when somebody asks for everybody.
-    let behind: Vec<facts.all.Dataset> = [own for own in campaign.wants.shown if campaign.is_shown_in_part(own)]
-    let shown: Vec<facts.all.Dataset> = [own for own in campaign.wants.shown if !behind.contains(own)]
+    let shown: Vec<facts.all.Dataset> = [own for own in campaign.wanted_in_sight() if !campaign.is_shown_in_part(own)]
     let missing = campaign.missing_of(campaign.due(shown), shown_orders)
     if !campaign.lines.is_empty() { missing.line = campaign.lines[campaign.first_line()].id }
     missing.awaiting = campaign.awaiting(shown)
@@ -208,7 +207,7 @@ priv fn Campaign.histories_due(campaign: Campaign) -> Vec<HistoryDue> {
     let due: Vec<HistoryDue> = []
     if campaign.lines.is_empty() { return due }
     let line: view record.hour.Line = campaign.lines[campaign.first_line()]
-    for dataset in campaign.wants.shown {
+    for dataset in campaign.wanted_in_sight() {
         if !dataset.is_history() || !campaign.is_made(dataset) || !campaign.has_findings(dataset) || campaign.histories_over.any({ own => own.dataset == dataset && own.line == line.id }) { continue }
         let findings = dataset.findings()
         due.push(HistoryDue { dataset, line: line.to_owned(), found: [own.only(findings) for own in campaign.found], entries: campaign.brought_along(line, dataset) })
@@ -531,15 +530,17 @@ fn Missing.next_here(mut missing: Missing, on: record.file.Recording, stop: reco
 /// Whether a dataset has no findings, carries nothing across runs, and needs no log join or history.
 fn is_trivial_dataset(dataset: facts.all.Dataset) -> bool { dataset.findings().is_empty() && dataset.carry() == .Nothing && !dataset.is_joined() && !dataset.is_history() }
 /// Marks trivial datasets ready immediately without spawning a worker job.
-priv fn Missing.next_trivial(mut missing: Missing, is_others: bool) -> Option<Made> {
+priv fn Missing.next_trivial(mut missing: Missing, is_others: bool) -> Option<Made> needs { facts.kit.Content } {
     let trivial: Vec<facts.all.Dataset> = [dataset for dataset in (if is_others { missing.others.view_of() } else { missing.shown.view_of() }) if is_trivial_dataset(dataset) && !missing.is_told_now(dataset)]
     if trivial.is_empty() { return .None }
     let entries = Entries.nothing()
     for line in missing.lines {
         for stretch in 0..line.stretches.len() {
+            let here: view record.hour.Stretch = line.stretches[stretch]
             for dataset in trivial {
                 let place = entries.of.len()
-                entries.of.push(facts.all.Entry { brought: .Nothing, lost: false })
+                // Even when nothing is carried over, a dataset can need its own first hour.
+                entries.of.push(dataset.begins(here.run, here.first, false, missing.found.view_of()))
                 entries.places.insert(EntryKey { line: line.id, stretch, dataset }, place)
             }
         }
@@ -672,14 +673,13 @@ priv fn Missing.to_fly_for(mut missing: Missing, on: record.file.Recording, has_
         let PartJoinDue { due, parts, beside } = move own
         aims.push(.PartJoin(PartJoinDue { due: PartDue { beside: together.clone(), ..due }, parts: move parts, beside: move beside }))
     }
-    for own in move parts_due { aims.push(.Part(move own)) }
     // Collect held reads and sweeps before `joins_due` moves ready findings out of `missing.found`.
     let held_page = missing.held_due(on, missing.shown, missing.page(), missing.tenures, has_said)
     let of_page = missing.page_sweeps(on, has_said, fits)
     for own in move missing.joins_due(missing.shown, missing.tenures) { aims.push(.Join(JoinDue { beside: together.clone(), ..move own })) }
     for own in move missing.histories_to_fly() { aims.push(.History(move own)) }
     for own in move held_page { aims.push(.Held(HeldDue { beside: together.clone(), ..move own })) }
-    for own in of_page { aims.push(.Sweep(own.clone())) }
+    for own in move longest_first(on, move parts_due, move of_page) { aims.push(move own) }
     // A pass or join that nobody waits for is held meanwhile (`Missing.ahead`).
     if missing.is_playback_ready(!aims.is_empty()) {
         if !missing.columns.is_empty() && !missing.flying.any({ own => own.what is .Columns(_) }) { aims.push(.Columns(missing.columns.clone())) }
@@ -697,6 +697,48 @@ priv fn Missing.to_fly_for(mut missing: Missing, on: record.file.Recording, has_
         }
     }
     missing.give_out(move aims, awaited)
+}
+/// The passes that somebody waits for, those that read most in front: the page stands when the last of them is over, and with few threads a long one that begins behind the short ones is over by so much later.
+priv fn longest_first(on: record.file.Recording, move parts: Vec<PartDue>, move sweeps: Vec<RunSweep>) -> Vec<Aim> {
+    if parts.len() + sweeps.len() < 2 {
+        let few: Vec<Aim> = []
+        for own in move parts { few.push(.Part(move own)) }
+        for own in move sweeps { few.push(.Sweep(move own)) }
+        return few
+    }
+    let all: Vec<(u64, Aim)> = []
+    for own in move parts {
+        let bytes: u64 = 0
+        for stretch in own.line.stretches { if on.run(stretch.run) is .Some(run) { bytes += bytes_read(on, run, own.findings) } }
+        all.push((bytes, .Part(move own)))
+    }
+    for own in move sweeps {
+        let bytes = if own.place < on.runs.len() { bytes_read(on, on.runs[own.place], own.findings) } else { 0 }
+        all.push((bytes, .Sweep(move own)))
+    }
+    all.sort_by { a, b => b.0.cmp(a.0) }
+    let aims: Vec<Aim> = []
+    for own in move all { aims.push(own.1) }
+    aims
+}
+/// A part of an epoch takes 64 bytes in the page of its year and some 16,000 by itself.
+priv const BYTES_FOR_ONE_OF_ITS_PAGE: u64 = 256
+/// About so many bytes, unpacked, a run has of what some findings read. The pages that say it exactly are not read for that: how large they are says how many epochs a column has.
+fn bytes_read(on: record.file.Recording, run: record.file.Run, findings: [facts.all.Finding]) -> u64 {
+    let fields: Vec<facts.kit.Field> = []
+    for finding in findings { for field in facts.all.reads_of(finding) { fields.push(field) } }
+    let (extents, logs): (Vec<record.file.Extent>, u64) = ([], 0)
+    for wanted in facts.kit.wanted(fields) {
+        let .Some(table) = run.directory.table(.Recorded(wanted.table)) else { continue }
+        if table.shape == .Log { for block in table.log_blocks { logs += block.section.extent.raw.to_u64() }; continue }
+        for column in table.columns {
+            let is_read = match column.field { .Alive => true, .Value(number) => wanted.fields.any({ field => field.column == number }), _ => false }
+            if !is_read { continue }
+            on.container.sections_of(column, mut extents)
+            if !on.is_holding_epochs() { for year in column.years { if year is .Some(page) { logs += page.raw.to_u64() * BYTES_FOR_ONE_OF_ITS_PAGE } } }
+        }
+    }
+    logs + record.file.raw_bytes_of(move extents)
 }
 priv fn Aim.brief(what: Aim) -> Aim {
     match what {

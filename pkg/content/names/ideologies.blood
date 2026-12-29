@@ -1,14 +1,14 @@
 /// Ideologies, their colours and the kinds of each.
 namespace content.names.ideologies
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Ideology { pub token: str, pub color: Result<[f32; 4], str>, pub types: Vec<str> }
 
 /// The place of a group in its file, by which the game picks its picture.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 priv struct Frame { token: str, place: u32, file: Vec<u8> }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Ideologies {
     priv groups: Vec<Ideology>
     priv frames: Vec<Frame>
@@ -172,6 +172,9 @@ priv fn Ideologies.take_block(mut ideologies: Ideologies, path: Vec<u8>, block: 
 }
 
 pub fn read(layers: content.layers.Layers) -> (Ideologies, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    layers.kept("ideologies", "1", { stack => try read_uncached(stack) })?
+}
+priv fn read_uncached(layers: content.layers.Layers) -> (Ideologies, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
     let warnings: Vec<content.parser.Diagnostic> = []
     let result = Ideologies.default()
     for path in content.layers.script_files(layers, "common/ideologies/", "")? {

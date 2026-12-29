@@ -235,6 +235,18 @@ pub fn Uploads.slopes(mut uploads: Uploads, card: wgpu.Card, label: str, move sl
     own
 }
 
+pub fn Uploads.slope_levels(mut uploads: Uploads, card: wgpu.Card, label: str, move slopes: SlopeLevels) -> CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let SlopeLevels { levels } = move slopes
+    let mips = levels.len().to_u32()
+    let own = uploads.bare_picture(card, label, levels[0].size, .Rgba8Unorm, 0, mips)?
+    errdefer own.release()
+    for mip in 0..levels.len() {
+        let level: view LevelTexels = levels[mip]
+        uploads.level(card, wgpu.Texels { texture: own.texture, mip: mip.to_u32() }, level.texels, .Rgba8Unorm, level.size[0], level.size[1])?
+    }
+    own
+}
+
 /// A picture without texels yet.
 priv fn Uploads.bare_picture(uploads: Uploads, card: wgpu.Card, label: str, size: [u32; 2], format: wgpu.TextureFormat, usage: u64, mips: u32) -> CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let extent = wgpu.Extent { width: size[0], height: size[1] }
@@ -320,7 +332,15 @@ pub struct Program {
 }
 
 pub fn Program.open(card: wgpu.Card, label: str, code: str, entry: str, slots: [wgpu.Slot]) -> Program needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let module = card.new_wgsl(label, code)?
+    Program.from_module(card, label, card.new_wgsl(label, code)?, entry, slots)?
+}
+
+pub fn Program.open_spirv(card: wgpu.Card, label: str, spv: [u8], code: str, entry: str, slots: [wgpu.Slot]) -> Program needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let module = if card.has(wgpu.Feature.OWN_SPIRV) { card.new_spirv(label, spv)? } else { card.new_wgsl(label, code)? }
+    Program.from_module(card, label, module, entry, slots)?
+}
+
+priv fn Program.from_module(card: wgpu.Card, label: str, module: wgpu.ShaderModule, entry: str, slots: [wgpu.Slot]) -> Program needs { wgpu.Gpu } fails { wgpu.CardFault } {
     defer module.release()
     let group = card.new_group_layout(slots)?
     errdefer group.release()

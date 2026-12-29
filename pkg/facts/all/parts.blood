@@ -142,7 +142,7 @@ pub fn Found.forget_early(mut found: Found, datasets: [Dataset]) {
 /// Whom the rows are about that a question asks for, where it says so. Whether a part can tell them is another question (`Dataset.part_findings`).
 pub fn Question.focus(question: Question) -> Option<Focus> { focus_of(question.which) }
 pub fn SpansQuestion.focus(question: SpansQuestion) -> Option<Focus> { focus_of(question.which) }
-priv fn focus_of(which: facts.kit.Which) -> Option<Focus> { if which is .Of(slots) && !slots.is_empty() { .Some(.Slots(slots.clone())) } else { .None } }
+priv fn focus_of(which: facts.kit.Which) -> Option<Focus> { match which { .Of(slots) | .Named(slots) => if slots.is_empty() { .None } else { .Some(.Slots(slots.clone())) }, .All | .Keys(_) => .None } }
 /// The same for a page. Of the battles for whoever takes all of a country's, to count its opponents: a table shows its newest rows (`NewestLog`).
 pub fn PageQuestion.focus(question: PageQuestion) -> Option<Focus> {
     let .Some(filter) = question.ask.filter else { return .None }

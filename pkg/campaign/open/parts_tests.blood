@@ -346,3 +346,64 @@ test "the same for a dataset that rests on findings of everybody beside its part
         assert count == 484
     }
 }
+
+/// A country can be ready before the installed game has been compared. Its result is kept in the part, outside the entries for everybody.
+test "when the files answer again no country keeps a price from before the comparison" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        write_losses("losses")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("losses", .Today, mut unpacker)?
+        let own = Campaign.of(move recording, mut unpacker)?
+        defer own.close()
+        own.show_line(0)
+        own.want([.CivilianUse], [])
+        let _ = own.want_newest([])
+        let questions = facts.all.Questions { rows: [facts.all.Question { dataset: .CivilianUse, which: .Of([5]) }] }
+        let asked = own.parts_of(0, questions)
+        assert asked.len() == 1 && own.want_parts(asked)
+        let _ = all_made(mut own)
+        assert own.is_told_in_part(asked[0])
+        for compared in [true, false] {
+            if compared { own.renew() } else { own.renew_for(campaign.content.Lacked { parts: [.Defines] }) }
+            assert !own.is_told_in_part(asked[0])
+            let _ = own.want_parts(asked)
+            let _ = all_made(mut own)
+            assert own.is_told_in_part(asked[0])
+        }
+    }
+}
+
+/// Even a dataset which no built-in widget shows can be asked for by itself.
+test "each dataset waiting for its input gives the same rows afterwards as one that had it from the start" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let own = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer own.close()
+        for run in mut own.recording.runs { run.directory.finished = true }
+        let all = facts.all.every_dataset()
+        own.show_line(0)
+        own.want(all, [])
+        own.prepare(all)?
+        let now = PageHour { hour: 5_000 }
+        for dataset in all {
+            let asks = [WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions.of([dataset]) }]
+            let (early, fresh) = (Board.nothing(), Board.nothing())
+            early.ask(asks)
+            fresh.ask(asks)
+            own.lacks_content([dataset])
+            assert own.turn(0, now, mut early) == .Answered
+            assert early.waiting() == [1u64]
+            own.lacks_content([])
+            assert own.turn(0, now, mut early) == .Answered
+            assert own.turn(0, now, mut fresh) == .Answered
+            assert early.waiting().is_empty() && fresh.waiting().is_empty()
+            assert early.shown(1).body == fresh.shown(1).body
+            assert early.given.of.len() == 1 && fresh.given.of.len() == 1
+            assert same_rows(early.given.of[0].answer, fresh.given.of[0].answer)
+        }
+    }
+}

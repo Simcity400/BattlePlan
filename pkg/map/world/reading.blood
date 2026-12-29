@@ -86,8 +86,6 @@ enum Reader {
     Paints
 }
 const READERS: u64 = 13
-/// Whether something of `Behind` is made of what this one reads. The others go on beside that.
-priv fn Reader.is_built_on(reader: Reader) -> bool { reader is .Provinces | .Land | .Rules | .StackRows }
 priv fn Reader.name(reader: Reader) -> str { match reader { .Words => "words of the installed program", .Provinces => "provinces", .Regions => "regions", .Land => "land", .Rules => "rules and names", .Texts => "texts", .Interface => "interface", .Adjacencies => "adjacencies", .Models => "models", .Paths => "ways between provinces", .StackRows => "file of stacks", .Shaders => "shaders of the first picture", .Paints => "files of the ground's pictures" } }
 
 /// Reads what needs nothing else, and what only that reader's own answer is needed for.
@@ -118,9 +116,8 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             out.regions.push(regions)
         }
         .Land => {
-            let land = read_land(layers, mut out.warnings)?
-            // At a first opening that is the longest of all, and it needs nothing but the land.
-            out.ways.push(try facts.kept_after("movement", "3", ["land"], { stack => try content.map.movement.MovementGround.read(stack, land.terrain) }))
+            let (land, ways) = read_land_and_ways(layers, facts, mut out.warnings)?
+            out.ways.push(move ways)
             out.land.push(land)
         }
         .Rules => {
@@ -180,21 +177,28 @@ priv fn read_ground(layers: content.layers.Layers) -> (Provinces, map.base.Provi
     (ground, geometry)
 }
 
-priv fn read_land(layers: content.layers.Layers, mut warnings: Vec<str>) -> Land needs { content.Reading } fails { content.Failure } {
+priv fn read_land_and_ways(layers: content.layers.Layers, facts: content.layers.Layers, mut warnings: Vec<str>) -> (Land, Result<content.map.movement.MovementGround, content.Failure>) needs { Loading } fails { content.Failure } {
     let (terrain, files, pictures) = layers.followed("land", { stack => try read_pictures(stack) })?
     for reason in terrain.skipped { warnings.push("Terrain content the game logs and reads past: $reason.") }
-    let LandMarks { atlas, permanent_snow, spawn_city, notes } = layers.recorded_only().kept_after("terrain-marks", "1", ["land"], { _ => .Ok(LandMarks.of(terrain, pictures[0])) })?
+    let (ways, (marks_read, (terrain_runs, river_runs))) = beside(
+        { => try facts.kept_after("movement", "3", ["land"], { stack => try content.map.movement.MovementGround.read(stack, terrain) }) }
+        { => beside(
+            { => try facts.kept_after("terrain-marks", "1", ["land"], { _ => .Ok(LandMarks.of(terrain, pictures[0])) }) }
+            { => beside({ => map.base.RunPicture.of_parallel(pictures[0]) }, { => map.base.RunPicture.of_parallel(pictures[2]) }) }
+        ) }
+    )
+    let LandMarks { atlas, permanent_snow, spawn_city, notes } = (move marks_read)?
     for note in move notes { warnings.push(note) }
     let atlas_of_palette: [u8; 256] = [0u8; 256]
     for at in 0..std.num.min(atlas.len(), 256u64) { atlas_of_palette[at] = atlas[at] }
     let (no_heights, no_trees) = (empty_picture(), empty_picture())
     let bitmaps = Bitmaps {
-        terrain: map.base.RunPicture.of(pictures[0]), heights: std.mem.replace(mut pictures[1], no_heights)
-        rivers: map.base.RunPicture.of(pictures[2]), trees: std.mem.replace(mut pictures[3], no_trees), atlas_of_palette, permanent_snow, spawn_city
+        terrain: terrain_runs, heights: std.mem.replace(mut pictures[1], no_heights)
+        rivers: river_runs, trees: std.mem.replace(mut pictures[3], no_trees), atlas_of_palette, permanent_snow, spawn_city
     }
     let terrain_rules = layers.unsure(["common/terrain"])
     let province_rules = layers.unsure([std.text.ascii_lower_str(files.file("definitions")?)])
-    Land { terrain, files, bitmaps, terrain_rules, province_rules }
+    (Land { terrain, files, bitmaps, terrain_rules, province_rules }, move ways)
 }
 
 /// The kinds of land, the names of the map's files, and the pictures of the terrain, the heights, the rivers and the trees.
@@ -215,10 +219,10 @@ priv fn read_pictures(layers: content.layers.Layers) -> (content.script.terrain.
 /// What the picture of the terrain says of each pixel, which takes three walks through all of them.
 @derive(content.kept.Keep)
 priv struct LandMarks { atlas: Vec<u8>, permanent_snow: map.base.BitMask, spawn_city: map.base.BitMask, notes: Vec<str> }
-priv fn LandMarks.of(terrain: content.script.terrain.TerrainDefinitions, picture: content.image.Indexed) -> LandMarks {
+priv fn LandMarks.of(terrain: content.script.terrain.TerrainDefinitions, picture: content.image.Indexed) -> LandMarks needs { std.tasks.Tasks } {
     let notes: Vec<str> = []
-    let atlas = map.base.atlas_lookup(terrain, picture, mut notes)
-    LandMarks { atlas: atlas.to_vec(), permanent_snow: map.base.terrain_mask(terrain, picture, { kind => kind.perm_snow }), spawn_city: map.base.terrain_mask(terrain, picture, { kind => kind.spawn_city }), notes }
+    let (atlas, permanent_snow, spawn_city) = map.base.terrain_marks(terrain, picture, mut notes)
+    LandMarks { atlas: atlas.to_vec(), permanent_snow, spawn_city, notes }
 }
 priv fn empty_picture() -> content.image.Indexed { content.image.Indexed { width: 0, height: 0, indices: [], palette: [] } }
 
@@ -628,9 +632,8 @@ fn read_contents(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store,
     let keys = content.settings.read_keys(keywords, ask.user_dir)?
     let decode = keys.texture_decode()
     let given = BasisGiven { layers, ask, decode, ahead, tilt: (try number(keys, "camera_tilt", content.settings.constructed.CAMERA_TILT)).ok().map({ move own => map.base.stored_tilt(own) }) }
-    let readers = [std.arena.Ordinal.of<Reader>(at) for at in 0..READERS]
-    let built_on = [reader for reader in readers if reader.is_built_on()]
-    let apart = [reader for reader in readers if !reader.is_built_on()]
+    let built_on: Vec<Reader> = [Reader.Rules, .Land, .Provinces, .StackRows]
+    let apart: Vec<Reader> = [Reader.Shaders, .Paints, .Models, .Interface, .Paths, .Texts, .Regions, .Adjacencies, .Words]
     let (others, built) = beside({ => std.tasks.par_map_dynamic(apart, 1) { reader => read_first(given, shaders, reader) } }, { => read_built(given, shaders, built_on) })
     let Built { found, refusals, behind } = move built
     let at: u64 = 0

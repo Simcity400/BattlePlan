@@ -334,3 +334,13 @@ test "lists that two threads begin at the same tick of the clock are two lists" 
     for clock in 519_787_444_059_500u64..519_787_444_059_600 { for thread in [0u64, 1, 2, 1600717026080, 1600843343056] { seen.insert(list_number(clock, thread), true) } }
     assert seen.len() == 500
 }
+
+test "a kept province neighbour table and shapes round-trip identically" {
+    provide { std.tasks.PoolTasks } {
+        let strait = content.map.adjacencies.Adjacency { r#from: 1, to: 4, kind: 0, through: 5, start: (-1, -1), stop: (-1, -1), rule: .None }
+        let near = near_of(FIVE, 6, 7, [strait])?
+        let bytes = content.kept.kept_bytes(near)
+        let back: Near = content.kept.kept_value(bytes)?
+        assert back == near
+    }
+}

@@ -139,6 +139,12 @@ priv fn Shelf.push(mut shelf: Shelf, extent: Extent, move section: Section) {
     shelf.held.push(section)
 }
 
+fn Shelf.take(mut shelf: Shelf, extent: Extent, move raw: Vec<u8>) {
+    let more = Shelf.empty()
+    more.push(extent, .Raw(move raw))
+    shelf.join(move more)
+}
+
 /// Takes in the sections of another one. Nothing is read or copied.
 pub fn Shelf.join(mut shelf: Shelf, move other: Shelf) {
     let wanted = shelf.extents.clone()
@@ -149,6 +155,26 @@ pub fn Shelf.join(mut shelf: Shelf, move other: Shelf) {
     }
     shelf = joined
 }
+
+/// What a read has asked for: which sections, and those that it had to unpack itself. For whoever reads the next hour, which nearly always lies in the same epochs: unpacking them is more than half of what an hour takes.
+pub struct Unpacked { pub used: Vec<Extent>, pub read: Shelf }
+pub fn Unpacked.nothing() -> Unpacked { Unpacked { used: [], read: Shelf.empty() } }
+pub fn Unpacked.join(mut own: Unpacked, move other: Unpacked) {
+    let Unpacked { used, read } = move other
+    own.used.append_copy(used)
+    own.read.join(move read)
+}
+/// The sections of this read and no others.
+pub fn Shelf.follow(mut shelf: Shelf, move own: Unpacked) {
+    let Unpacked { used, read } = move own
+    shelf.join(move read)
+    shelf.keep(move used)
+}
+/// The bytes of the section, if it is held.
+pub fn Shelf.bytes_of(shelf: Shelf, extent: Extent) -> Option<[u8]> { if shelf.find(extent) is .Some(at) && shelf.held[at] is .Raw(raw) { .Some(raw) } else { .None } }
+
+/// The sections that were read for it, without those that are kept.
+pub fn Sections.into_read(move sections: Sections) -> Shelf { let Sections { read, .. } = move sections; read }
 
 /// Lets go of every section but these.
 pub fn Shelf.keep(mut shelf: Shelf, move wanted: Vec<Extent>) {

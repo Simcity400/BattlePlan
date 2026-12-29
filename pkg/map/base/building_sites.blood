@@ -3,7 +3,7 @@
 /// which of the two it takes: then we say so.
 namespace map.base
 
-@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal, content.kept.Keep)
 pub enum SiteKind { AirBase, RocketSite, GunEmplacement, Radar }
 pub const SITE_KINDS: [SiteKind; 4] = [.AirBase, .RocketSite, .GunEmplacement, .Radar]
 fn SiteKind.index(kind: SiteKind) -> u64 { std.arena.Ordinal.index(kind) }
@@ -38,15 +38,16 @@ struct Spelling {
 }
 
 /// Where the icon of a site stands: at a place of the list, or in the middle of its province.
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum IconAnchor { Record([f32; 3]), Province }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct SiteIcon {
     pub state: u32
     pub anchor: Result<IconAnchor, str>
 }
 
+@derive(Eq, content.kept.Keep)
 pub struct SiteSlots {
     /// None for a site that nobody can tell.
     bases: std.BTreeMap<(u32, SiteKind), Option<[f32; 3]>>

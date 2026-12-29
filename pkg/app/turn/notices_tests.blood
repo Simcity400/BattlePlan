@@ -85,7 +85,7 @@ priv fn deliver_build_content(mut a: App, role: settings.campaigns.Role, token: 
     files.close()
     unpacker.close()
     let queue: Vec<settings.app.AppEvent> = []
-    a.take_piece(Piece { of: role, token, what: .Content { own: move own, telling: Vec.new_linear(), told, is_answer: false } }, mut queue)
+    a.take_piece(Piece { of: role, token, what: .Content { own: move own, telling: Vec.new_linear(), told, answer: .None } }, mut queue)
     a.drain(move queue)
 }
 priv fn open_build_fixture(mut own: App, role: settings.campaigns.Role, rec_path: str, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> settings.machine.Token needs { Drawing, record.file.Reading, std.tasks.Tasks } fails { campaign.open.NotStarted } {
@@ -192,7 +192,7 @@ test "an open Details menu hears a missing game rule first used after the keeper
             let news = campaign.content.Content.nothing(files)
             let told = campaign.content.told_by(files, news, records)
             let queue: Vec<settings.app.AppEvent> = []
-            own.take_piece(Piece { of: role, token, what: .Content { own: move news, telling: Vec.new_linear(), told, is_answer: false } }, mut queue)
+            own.take_piece(Piece { of: role, token, what: .Content { own: move news, telling: Vec.new_linear(), told, answer: .None } }, mut queue)
             own.drain(move queue)
             own.follow_head()
             let key = "NDefines.NGame.MAX_SCRIPTED_LOC_RECURSION"

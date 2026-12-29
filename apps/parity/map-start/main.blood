@@ -153,7 +153,7 @@ priv fn early(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders:
     let graphics = ask.opening.options.graphics
     let quality = map.ground.Quality { samples: graphics.samples, high_shaders: graphics.high_gfx_shaders, reflections: graphics.water_reflections }
     let format: wgpu.TextureFormat = .Bgra8Unorm
-    match move ahead.makers.send(card.again()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    match move ahead.makers.send(map.world.CardFormat { card: card.again(), format: .Some(format) }) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
     let read: std.sync.Channel<map.world.Basis> = std.sync.Channel.unbounded<map.world.Basis>()
     let refused = load_beside(move mount, ask, shaders, stop, ahead, read, { => ahead.make(passes, shaders, quality, .Some(format), .None) })
     let came = read.try_recv()

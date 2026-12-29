@@ -34,7 +34,7 @@ fn tables_with(hour: i32, reads: [Vec<facts.kit.Field>], move made: Vec<facts.ki
     for list in reads { for field in list { fields.push(field) } }
     facts.kit.standing(hour, fields, move made)
 }
-/// What a figure says: the number, `~12` for one that is known in part, or why there is none.
+/// What a figure says: the number, or why there is none.
 fn said(answer: facts.kit.Answer, column: u64, row: u64) -> str {
     if answer.is_nothing(column, row) { return "" }
     match answer.figure(column, row) {

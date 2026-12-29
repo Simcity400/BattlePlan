@@ -99,11 +99,15 @@ test "a page whose pictures are made beside the frames shows what one shows that
         turned.show(shown, kit.cx())
         played.show(shown, kit.cx())
         let _ = played.read(track, opened, Moment.resting(5_000))
+        let _ = played.build(Moment.resting(5_000), draw.marks.Fades.NONE, kit.cx(), kit.design)
+        assert [played.read_counts(at).asked for at in 0..placements.len()].any({ count => (count ?? 0) > 0 })
         let ticket: u64 = 0
         for step in 0..8 {
             let moment = Moment { position: 5_000.0 + step.to_f64() * 30.5, hours_per_second: 720.0, is_playing: true }
             ticket += 1
+            let counts = [played.read_counts(at).asked for at in 0..placements.len()]
             let .Some(sent) = move played.play(track, moment, ticket) else { assert false; return }
+            assert [played.read_counts(at).asked for at in 0..placements.len()] == counts
             // Nobody asks twice, and a turn that wants to read for itself has to wait.
             assert played.play(track, moment, ticket + 1) is .None && played.read(track, opened, moment) == .Rested && played.is_played_beside(role)
             // Somebody steps into a widget, or chooses something else in it.
@@ -133,9 +137,12 @@ test "a page whose pictures are made beside the frames shows what one shows that
         // The page is left while its job is away: what comes back is put by, and whoever returns to it reads it as it is then.
         if move played.play(track, Moment { position: 5_810.0, ..late }, 91) is .Some(own) {
             let job = own
+            let requests = [played.read_counts(at).asked for at in 0..placements.len()]
             played.show(other, kit.cx())
             // The campaign is still away for the page before: this one gets no job, and doesn't wait for one either.
             played.show_played(track, Moment { position: 5_811.0, ..late })
+            let _ = played.build(Moment { position: 5_811.0, ..late }, draw.marks.Fades.NONE, kit.cx(), kit.design)
+            assert [played.read_counts(at).asked for at in 0..placements.len()] == requests
             assert !played.is_played_beside(role)
             job.run(kinds, opened)
             let _ = played.played(move job, opened, late)

@@ -131,10 +131,12 @@ priv fn arrow_picture(layers: content.layers.Layers, path: str, decode: content.
     picture
 }
 
-/// Reads a sign. `shown` are the layers that say which rules count, `stack` those that its files come from.
-priv fn read_sign(basis: map.world.Basis, shown: content.layers.Layers, stack: content.layers.Layers, ask: SignAsk) -> ReadSign needs { content.Reading } fails { content.Failure } {
-    let document = content.parser.parse(stack.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?)?
-    let kind = sign_type(document, ask.symbol)?
+/// Reads a sign. `shown` are the layers that say which rules count, `stack` those that its files come from, and `parsed` the already-parsed `maparrows.txt` when reading from `shown`.
+priv fn read_sign(basis: map.world.Basis, shown: content.layers.Layers, stack: content.layers.Layers, parsed: Option<view content.parser.Document>, ask: SignAsk) -> ReadSign needs { content.Reading } fails { content.Failure } {
+    let kind = if parsed is .Some(document) { sign_type(document, ask.symbol)? } else {
+        let document = content.parser.parse(stack.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?)?
+        sign_type(document, ask.symbol)?
+    }
     let picture = arrow_picture(stack, kind.texture, basis.decode)?
     let (colors, step) = match move stack.graphics_define("radar symbols", art_rules_of(basis, shown), basis.drawing_rules(), { rules => try sign_rules(rules, ask) }) {
         .Ok(own) => own
@@ -186,7 +188,10 @@ priv const UNHASHED: str = "Battle-plan arrows and their textures are read from 
 
 /// Reads with the files of the visual mods or, where that is asked, only with the recording's.
 priv fn read_arrows(basis: map.world.Basis, layers: content.layers.Layers) -> ReadArrows needs { map.world.Loading } fails { content.Failure } {
-    let types = map.view.ribbons.ArrowTypes.parse(layers.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?)?
+    let raw = layers.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?
+    let types = map.view.ribbons.ArrowTypes.parse(raw)?
+    let parsed: Vec<content.parser.Document> = []
+    if (try content.parser.parse(raw)) is .Ok(doc) { parsed.push(doc) }
     let orders = match move layers.graphics_define("battle-plan arrows", art_rules_of(basis, layers), basis.drawing_rules(), { rules => try map.view.ribbons.OrderDefines.read(rules) }) {
         .Ok(own) => own
         .Err(failure) => fail failure
@@ -207,8 +212,11 @@ priv fn read_arrows(basis: map.world.Basis, layers: content.layers.Layers) -> Re
     }
     let names: Vec<str> = []
     wanted.for_each { name => names.push(name.clone()) }
-    let pictures = std.tasks.par_map(names) { name => try arrow_picture(layers, name, basis.decode) }
-    let signs = read_signs(basis, layers)
+    let doc: Option<view content.parser.Document> = if parsed.is_empty() { .None } else { .Some(parsed[0]) }
+    let (pictures, signs) = map.world.beside(
+        { => std.tasks.par_map(names) { name => try arrow_picture(layers, name, basis.decode) } }
+        { => read_signs(basis, layers, doc) }
+    )
     let raids: Result<content.raids.RaidGraphicsDefines, str> = match move layers.graphics_define("raid arrows", art_rules_of(basis, layers), basis.drawing_rules(), { rules => try content.raids.RaidGraphicsDefines.read(rules) }) {
         .Ok(own) => .Ok(own)
         .Err(failure) => .Err(failure.why.clone())
@@ -272,10 +280,10 @@ priv fn both_pictures(layers: content.layers.Layers, mask: str, pattern: str, de
 priv fn ReadArrows.place_of(read: ReadArrows, name: str) -> u64 { std.slice.partition_point(read.names, { own => own < name }) }
 
 /// The map symbols read side by side.
-priv fn read_signs(basis: map.world.Basis, layers: content.layers.Layers) -> Vec<Result<ReadSign, str>> needs { map.world.Loading } {
+priv fn read_signs(basis: map.world.Basis, layers: content.layers.Layers, parsed: Option<view content.parser.Document>) -> Vec<Result<ReadSign, str>> needs { map.world.Loading } {
     let below = layers.without_overlays()
     std.tasks.par_map(SIGNS) { ask =>
-        let read = layers.artwork_item(ask.item, below is .Some(_)) { from_recording => if from_recording && below is .Some(stack) { try read_sign(basis, layers, stack, ask) } else { try read_sign(basis, layers, layers, ask) } }
+        let read = layers.artwork_item(ask.item, below is .Some(_)) { from_recording => if from_recording && below is .Some(stack) { try read_sign(basis, layers, stack, .None, ask) } else { try read_sign(basis, layers, layers, parsed, ask) } }
         let told: Result<ReadSign, str> = match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
         told
     }
@@ -285,8 +293,9 @@ priv fn read_signs(basis: map.world.Basis, layers: content.layers.Layers) -> Vec
 priv const ARROW_PASSES: [str; 2] = ["map arrows", "order labels"]
 
 /// Their files, in that order.
-fn arrow_files(layers: content.layers.Layers) -> [str; 2] needs { content.Reading } fails { content.Failure } {
-    let passes = map.base.shader_passes(layers)?
+fn arrow_files(layers: content.layers.Layers) -> [str; 2] needs { content.Reading } fails { content.Failure } { arrow_files_in(map.base.shader_passes(layers)?)? }
+fn arrow_files_of(document: content.parser.Document) -> [str; 2] fails { content.Failure } { arrow_files_in(map.base.shader_passes_of(document)?)? }
+priv fn arrow_files_in(passes: Vec<(str, str)>) -> [str; 2] fails { content.Failure } {
     let files = ["", ""]
     for at in 0..2u64 {
         let .Some(found) = passes.find_index({ pass => pass.0 == ARROW_PASSES[at] }) else { fail content.Failure.invalid("Map shader ${ARROW_PASSES[at]}: 1 refused pass: maparrows.txt has no ${ARROW_PASSES[at]} effect") }

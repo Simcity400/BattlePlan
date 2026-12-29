@@ -316,3 +316,35 @@ test "a kept counter type atlas round-trips identically" {
     assert back == read
     assert back.atlas.len() == 2 && back.atlas.uv(1) == [0.5f32, 0.0, 1.0, 1.0]
 }
+
+test "parallel RunPicture and terrain_marks match serial results across chunk boundaries" {
+    provide { std.tasks.PoolTasks } {
+        let total: u64 = 200_003
+        let indices: Vec<u8> = Vec.with_capacity(total)
+        for at in 0..total {
+            // Mix long runs crossing chunk boundaries with rapid transitions and an unmapped index.
+            if at >= 65_500 && at < 65_600 { indices.push(2u8) } else if at % 97 == 0 { indices.push(7u8) } else { indices.push((at / 13 % 3).to_u8()) }
+        }
+        let picture = content.image.Indexed { width: 200_003, height: 1, indices, palette: [[1, 2, 3, 4]] }
+        let serial = RunPicture.of(picture)
+        let parallel = RunPicture.of_parallel(picture)
+        assert parallel.ends == serial.ends && parallel.values == serial.values && parallel.laid_out() == picture
+        let uniform = content.image.Indexed { width: 140_000, height: 1, indices: Vec.filled(140_000, 5u8), palette: [] }
+        let u_runs = RunPicture.of_parallel(uniform)
+        assert u_runs.ends == [140_000u32] && u_runs.values == [5u8]
+        let palette: std.BTreeMap<u8, content.script.terrain.TerrainType> = std.BTreeMap.new()
+        palette.insert(0u8, content.script.terrain.TerrainType { name: "plains", category: .None, atlas_index: 3, perm_snow: false, spawn_city: true })
+        palette.insert(1u8, content.script.terrain.TerrainType { name: "snow", category: .None, atlas_index: 5, perm_snow: true, spawn_city: false })
+        palette.insert(2u8, content.script.terrain.TerrainType { name: "both", category: .None, atlas_index: 9, perm_snow: true, spawn_city: true })
+        let defs = content.script.terrain.TerrainDefinitions { categories: [], palette, skipped: [] }
+        let w_serial: Vec<str> = []
+        let w_fused: Vec<str> = []
+        let a_serial = atlas_lookup(defs, picture, mut w_serial)
+        let s_serial = terrain_mask(defs, picture, { kind => kind.perm_snow })
+        let c_serial = terrain_mask(defs, picture, { kind => kind.spawn_city })
+        let (a_fused, s_fused, c_fused) = terrain_marks(defs, picture, mut w_fused)
+        assert a_fused == a_serial && s_fused == s_serial && c_fused == c_serial && w_fused == w_serial && w_fused.len() == 1
+        let slopes = SlopeLevels.of(content.image.Rgba { width: 4, height: 2, pixels: [128, 128, 255, 9, 128, 128, 255, 9, 255, 128, 128, 0, 255, 128, 128, 0, 128, 128, 255, 9, 128, 128, 255, 9, 255, 128, 128, 0, 255, 128, 128, 3] })
+        assert slopes.levels.len() == 3 && slopes.levels[1].size == [2u32, 1u32] && slopes.levels[2].size == [1u32, 1u32]
+    }
+}

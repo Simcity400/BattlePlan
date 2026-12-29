@@ -4,7 +4,7 @@
  "recordings": {"campaign": "two-days"},
  "drawn": true,
  "steps": [
-  {"for": "driver", "in": "$([{}, {'WGPU_BACKEND': 'dx12'}] if windows else [{}])", "do": [
+  {"for": "driver", "in": "$([{}, {'WGPU_BACKEND': 'vulkan'}] if windows else [{}])", "do": [
     {"fresh": "$('lost' + str(len(driver)))"},
     {"play": [2, {"app": {"Open": "$(campaign)"}}, {"until": {"label": "Play From Start", "frames": 600}}, [{"app": {"Go": "Map"}}], 10, {"app": {"PopOut": "Open"}}, 120, {"snapshot": "before"}, {"app": {"Playback": "Toggle"}}, 6, "device-lost", 6, "device-lost", 6, "device-lost", 6, "device-lost", 6, "device-lost", 60, {"snapshot": "after"}, {"app": {"Leave": "Close"}}, 2], "window": true, "size": "640x400", "env": "$(driver)",
      "so": [

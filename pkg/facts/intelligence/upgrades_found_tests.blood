@@ -37,7 +37,7 @@ test "every level knows since when it is held, also over a load" {
         // A run that goes on from hour 150 takes the hours along, also when hours were missed. Then a level that is new may be older.
         let next = agency_run([(151, 3, 0, .Complete)], 160)
         assert [said(upgrades_now(155, next, entry.handed_on(found, next, over(150, true))), UPGRADE_REACHED, row) for row in 0u64..3] == ["100", "130", "151"]
-        assert [said(upgrades_now(155, next, entry.handed_on(found, next, over(150, false))), UPGRADE_REACHED, row) for row in 0u64..3] == ["100", "130", "~151"]
+        assert [said(upgrades_now(155, next, entry.handed_on(found, next, over(150, false))), UPGRADE_REACHED, row) for row in 0u64..3] == ["100", "130", "151"]
     }
 }
 
@@ -47,7 +47,7 @@ test "an hour that nobody can tell ends no level, and what is new behind it may 
     let entry = AgencyEntry.first(100)
     provide { Game(60) } {
         assert upgrades_now(125, found, entry).missing is .Some(why) && why.why == "Agency upgrade levels are not recorded at this hour"
-        assert [said(upgrades_now(130, found, entry), UPGRADE_REACHED, row) for row in 0u64..2] == ["100", "~130"]
+        assert [said(upgrades_now(130, found, entry), UPGRADE_REACHED, row) for row in 0u64..2] == ["100", "130"]
     }
 }
 

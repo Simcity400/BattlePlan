@@ -79,7 +79,10 @@ pub fn text_technique_in(document: content.parser.Document) -> str {
 
 /// Refuses a file without any arrow.
 pub fn ArrowTypes.parse(bytes: [u8]) -> ArrowTypes fails { content.Failure } {
-    let document = content.parser.parse(bytes)?
+    ArrowTypes.parse_document(content.parser.parse(bytes)?)?
+}
+/// Parses arrow types from an already-parsed `maparrows.txt` document.
+pub fn ArrowTypes.parse_document(document: content.parser.Document) -> ArrowTypes fails { content.Failure } {
     let out = ArrowTypes { rows: [], leader_colors: [], text_font: font_in(document), text_technique: text_technique_in(document) }
     for block in document.get_all(b"colors") {
         let .Some(entries) = block.items() else { continue }

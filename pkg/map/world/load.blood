@@ -310,15 +310,16 @@ priv const OPEN_WEIGHT: u64 = 150000
 /// What a part took when it was measured last. It orders the work and nothing else, so an old number costs time and no more.
 fn Step.weight(step: Step) -> u64 {
     match step {
-        .Relief => 250000
-        .Borders => 220000
-        .LandCounters => 210000
-        .Sprites => 190000
+        .Sprites => 250000
+        .Relief => 240000
+        .Arrows => 180000
+        .LandCounters => 170000
         .Counters | .Figures | .Aircraft => 160000
-        .Snow => 130000
-        .UnitRules | .Fills => 120000
+        .UnitRules => 150000
+        .Fills => 140000
+        .Borders | .Snow => 130000
         .Rivers => 110000
-        .Table | .Arrows => 100000
+        .Table => 100000
         .Intel | .Raids => 80000
         .Trees | .Buildings | .Rails | .Finish => 60000
         .Letters | .Ground => 50000

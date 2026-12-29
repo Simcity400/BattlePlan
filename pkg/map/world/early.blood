@@ -7,9 +7,16 @@ namespace map.world
 /// as they were read, for `Ahead.paint`. The basis waits for neither of the two, only the part that draws with an answer does. `round`: how often the load began anew because a file had changed: what an
 /// earlier round has read counts no more. `is_over`: nobody wants the load any more. `makers`: as `hands`, for `Ahead.make`. `programs`: the shader files whose pipelines that makes. `sights`: for whoever reads
 /// the first hour beside the basis (`Ahead.sight`).
-pub struct Ahead { pub hands: std.sync.Channel<wgpu.Card>, pub makers: std.sync.Channel<wgpu.Card>, programs: std.sync.Channel<map.view.EarlyPrograms>, paints: std.sync.Channel<Paints>, texts: std.sync.Channel<Vec<shade.Missing>>, read: std.sync.Channel<PaintRead>, sights: std.sync.Channel<EarlySight>, round: std.sync.Atomic<u64>, is_over: std.sync.Atomic<bool> }
+/// A hand on the card together with the window's surface format when known.
+pub linear struct CardFormat { pub card: wgpu.Card, pub format: Option<wgpu.TextureFormat> }
+pub fn CardFormat.close(move own: CardFormat) needs { wgpu.Gpu } {
+    let CardFormat { card, .. } = move own
+    card.close()
+}
+
+pub struct Ahead { pub hands: std.sync.Channel<wgpu.Card>, pub makers: std.sync.Channel<CardFormat>, programs: std.sync.Channel<map.view.EarlyPrograms>, paints: std.sync.Channel<Paints>, texts: std.sync.Channel<Vec<shade.Missing>>, read: std.sync.Channel<PaintRead>, sights: std.sync.Channel<EarlySight>, round: std.sync.Atomic<u64>, is_over: std.sync.Atomic<bool> }
 pub fn Ahead.new() -> Ahead {
-    Ahead { hands: std.sync.Channel.unbounded<wgpu.Card>(), makers: std.sync.Channel.unbounded<wgpu.Card>(), programs: std.sync.Channel.unbounded<map.view.EarlyPrograms>(), paints: std.sync.Channel.unbounded<Paints>(), texts: std.sync.Channel.unbounded<Vec<shade.Missing>>(), read: std.sync.Channel.unbounded<PaintRead>(), sights: std.sync.Channel.unbounded<EarlySight>(), round: std.sync.Atomic.new(0u64), is_over: std.sync.Atomic.new(false) }
+    Ahead { hands: std.sync.Channel.unbounded<wgpu.Card>(), makers: std.sync.Channel.unbounded<CardFormat>(), programs: std.sync.Channel.unbounded<map.view.EarlyPrograms>(), paints: std.sync.Channel.unbounded<Paints>(), texts: std.sync.Channel.unbounded<Vec<shade.Missing>>(), read: std.sync.Channel.unbounded<PaintRead>(), sights: std.sync.Channel.unbounded<EarlySight>(), round: std.sync.Atomic.new(0u64), is_over: std.sync.Atomic.new(false) }
 }
 /// Has the compiler answer them, side by side, the longest first; the answers lie in the store. A task of its own beside `Basis.load_ahead`; it returns behind `is_read`.
 pub fn Ahead.compile(ahead: Ahead, shaders: shade.Store) needs { Loading } {
@@ -22,11 +29,12 @@ pub fn Ahead.compile(ahead: Ahead, shaders: shade.Store) needs { Loading } {
 /// Has the driver make the pipelines that need nothing of the basis, for a view of this quality; they lie in `passes` then. `format`: of the picture that is seen, where that is known. A task of its own
 /// beside the two others; it returns behind `is_read`, or when no card will come. It asks the store for the same texts as `compile`, and of two who want one text the second waits for the first.
 pub fn Ahead.make(ahead: Ahead, passes: shade.Passes, shaders: shade.Store, quality: map.ground.Quality, format: Option<wgpu.TextureFormat>, marks: Option<view sys.marks.Marks>) needs { Loading } {
-    let .Ok(hand) = move (try ahead.makers.recv()) else { return }
+    let .Ok(CardFormat { card: hand, format: arrived }) = move (try ahead.makers.recv()) else { return }
+    let chosen: Option<wgpu.TextureFormat> = if arrived is .Some(_) { arrived } else { format }
     loop {
         let .Ok(programs) = move (try ahead.programs.recv()) else { break }
         let from: Option<sys.marks.From> = if marks is .Some(own) { .Some(own.begin()) } else { .None }
-        let count = map.view.make_early(map.ground.Making { card: hand, passes, shaders, quality }, format, programs, ahead)
+        let count = map.view.make_early(map.ground.Making { card: hand, passes, shaders, quality }, chosen, programs, ahead)
         if marks is .Some(own) && from is .Some(begun) { own.end(begun, { => "pipelines beside the basis: $count" }) }
     }
     hand.close()
@@ -155,7 +163,7 @@ struct PaintRead { round: u64, paint: Paint, file: Result<PaintFile, content.Fai
 /// Reads their files, each for `Ahead.paint` as soon as it is there. It is one of the readers of the basis, so it can't have a card: it needs none, and a driver that takes its time holds up no reader.
 fn early_paints(given: BasisGiven, ahead: Ahead) needs { content.Reading } {
     let round = ahead.round.load(std.sync.Ordering.Acquire)
-    let paints = [std.arena.Ordinal.of<Paint>(at) for at in 0..PAINT_FILES]
+    let paints = [std.arena.Ordinal.of<Paint>(PAINT_FILES - 1 - at) for at in 0..PAINT_FILES]
     let _ = std.tasks.par_map_dynamic(paints, 1) { paint => !ahead.read.is_closed() && ahead.read.send(PaintRead { round, paint, file: try read_paint(given.layers, given.decode, given.ask.texture_quality, paint) }).is_ok() }
 }
 /// Puts them on the card, as soon as there is one and each as it comes. A task of its own beside `Basis.load_ahead` and `Ahead.compile`; it returns behind `is_read`, or when no card will come. `marks`: where
@@ -176,20 +184,24 @@ priv fn Ahead.paint_with(ahead: Ahead, card: wgpu.Card, marks: Option<view sys.m
     loop {
         let .Ok(first) = move (try ahead.read.recv()) else { break }
         let from: Option<sys.marks.From> = if marks is .Some(own) { .Some(own.begin()) } else { .None }
-        // A callback takes nothing out of what it is lent, so what has come lies in a channel.
-        let (waiting, painted) = (std.sync.Channel.unbounded<PaintRead>(), std.sync.Channel.unbounded<(u64, Paint, Painted)>())
-        let _ = waiting.send(first)
-        while move ahead.read.try_recv() is .Ok(more) { let _ = waiting.send(more) }
-        let count = waiting.len()
-        std.tasks.parallel_for(count) { _ =>
-            if move waiting.try_recv() is .Ok(one) {
-                let PaintRead { round, paint, file } = move one
-                let _ = painted.send((round, paint, if ahead.is_ended() { .Unread(content.Failure.invalid("nobody wants the map any more")) } else { placed_or_why(card, 0, paint, move file) }))
+        let batch: Vec<PaintRead> = [move first]
+        while move ahead.read.try_recv() is .Ok(one) { batch.push(move one) }
+        let count = batch.len()
+        let max_round = lot.round
+        for one in batch { if one.round > max_round { max_round = one.round } }
+        let pending: Vec<(u64, Paint, Result<PaintFile, content.Failure>)> = []
+        for one in move batch {
+            let PaintRead { round, paint, file } = move one
+            if round < max_round { continue }
+            if ahead.is_ended() {
+                lot.take(round, paint, Painted.Unread(content.Failure.invalid("nobody wants the map any more")))
+            } else {
+                pending.push((round, paint, move file))
             }
         }
-        while move painted.try_recv() is .Ok((round, paint, own)) { lot.take(round, paint, move own) }
-        waiting.release()
-        painted.release()
+        if !pending.is_empty() {
+            for (round, paint, painted) in move placed_batch(card, 0, move pending) { lot.take(round, paint, move painted) }
+        }
         if marks is .Some(own) && from is .Some(begun) { own.end(begun, { => "pictures of the ground on the card: $count" }) }
         if lot.is_whole() { match move ahead.paints.send(lot.taken()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() } }
     }

@@ -134,6 +134,7 @@ struct Tile {
     on_card: SheetSays = SheetSays {}
     /// How often its sheet became another one.
     changed: u64 = 0
+    last_requests: u64 = 0
     fault: Option<str> = .None
     /// The user wants it tried again; the page does so after the input.
     wants_retry: bool = false

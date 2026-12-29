@@ -517,6 +517,8 @@ test "a board upgrades from clock-only orders to full orders without keeping emp
         }
         assert opened.has_orders(0, true)
         let _ = opened.turn(0, PageHour { hour: last }, mut board)
+        assert board.place(3) is .Some(player) && board.given.of[player.rows[0]].answer.keys.len() == 1
+        assert count_points(board.given.charts[0].lines, 5).0 > 0
         let fresh = Board.nothing()
         fresh.ask(asks)
         assert opened.turn(0, PageHour { hour: last }, mut fresh) == .Answered

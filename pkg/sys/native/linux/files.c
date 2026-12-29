@@ -318,7 +318,17 @@ uint32_t sys_drive_hanging(const uint8_t *name, size_t length, int32_t change) {
         }
     }
     uint32_t told = 0;
-    if (*place) told = ((*place)->calls += (uint32_t)change) * 2 + 1;
+    if (*place) {
+        int32_t delta = change < -1 ? -1 : change;
+        (*place)->calls += (uint32_t)delta;
+        if (change < -1 && !(*place)->calls) {
+            struct hanging *own = *place;
+            *place = own->next;
+            free(own);
+        } else {
+            told = (*place)->calls * 2 + 1;
+        }
+    }
     pthread_mutex_unlock(&hanging_lock);
     return told;
 }

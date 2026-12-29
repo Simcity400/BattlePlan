@@ -137,7 +137,7 @@ priv fn not_read() -> engine.memory.Outcome { .Unavailable(NO_HOUR.clone()) }
 
 pub fn Battles.new() -> Battles {
     Battles {
-        withheld: collector.memory.Withheld.nothing(), picture: collector.raw.Picture.new("NavalCombatDetails, NavalCombatShips"), commanders: collector.raw.Picture.new("NavalCombatCommanders"), use_picture: false, last_game: 0, is_kept: false
+        withheld: collector.memory.Withheld.nothing(), picture: collector.raw.Picture.new("NavalCombatDetails, NavalCombatShips"), commanders: collector.raw.Picture.new("NavalCombatDetails"), use_picture: false, last_game: 0, is_kept: false
         kept_combats: [], kept_sea: Map.new(), kept_commanders: Map.new(), kept_planes: Map.new(), kept_members: Map.new(), kept_contexts: Map.new(), next_gen: 1, active: [], told_members: []
         fought: [], ships: [], buffers: engine.ship.DetailBuffers.new(), went: engine.ship.NavalCombatCapture { combats: not_read(), participants: not_read() }, bases: [], base_wings: []
         bases_went: not_read(), trees: Trees.new(), places: Places { rows: [], combats: [], kinds: [], went: not_read(), known: [], header: .None, world: 0, looked: 0 }, caught: engine.naval.NavalCombatTransfersBuffers {}

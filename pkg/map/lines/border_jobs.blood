@@ -44,7 +44,7 @@ fn lay(@builtin(workgroup_id) row: vec3<u32>, @builtin(local_invocation_index) t
 
 /// One program for all views, made with the borders.
 fn open_strip_program(card: wgpu.Card) -> map.base.Program needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    map.base.Program.open(card, "border lists", LAY_STRIPS, "lay", [map.base.compute_slot(0, .Storage { size: 4, moves: false }), map.base.compute_slot(1, .Written { size: 4, moves: false })])?
+    map.base.Program.open_spirv(card, "border lists", LAY_STRIPS_SPV, LAY_STRIPS, "lay", [map.base.compute_slot(0, .Storage { size: 4, moves: false }), map.base.compute_slot(1, .Written { size: 4, moves: false })])?
 }
 
 /// What the card is to lay into one list before the next picture is drawn.

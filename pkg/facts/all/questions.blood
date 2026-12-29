@@ -83,6 +83,7 @@ priv fn push_which(which: facts.kit.Which, mut more: Vec<str>) {
     match which {
         .All => ()
         .Of(slots) => more.push("slots=${std.text.join(["$slot" for slot in slots], ",")}")
+        .Named(slots) => more.push("named-by=${std.text.join(["$slot" for slot in slots], ",")}")
         .Keys(keys) => more.push("rows=${std.text.join(["${key.high}:${key.low}" for key in keys], ",")}")
     }
 }

@@ -23,9 +23,9 @@ struct PanelRow {
 }
 priv fn PanelRow.new() -> PanelRow { PanelRow { revision: 0, control: .None, read: engine.world.StatePanel { limits: .None, provinces: .None, queues: .None, nations: [] } } }
 
-priv const SHARED: str = "State window: countries"
+priv const SHARED: str = "States"
 priv const MISSING_SHARE: u32 = 1
-fn Panel.new() -> Panel { Panel { picture: collector.raw.Picture.new("State window"), shared: collector.raw.Picture.new(SHARED), rows: [], shares: engine.world.BuildingShares.new(), sources: [], plans: .None, game: 0, revision: 0 } }
+fn Panel.new() -> Panel { Panel { picture: collector.raw.Picture.new("States"), shared: collector.raw.Picture.new(SHARED), rows: [], shares: engine.world.BuildingShares.new(), sources: [], plans: .None, game: 0, revision: 0 } }
 fn Panel.each_picture(mut panel: Panel, visit: (mut collector.raw.Picture) -> ()) { visit(mut panel.shared); visit(mut panel.picture) }
 /// Another world, or a lost frame. The pictures stay in their hour.
 fn Panel.forget(mut panel: Panel) {

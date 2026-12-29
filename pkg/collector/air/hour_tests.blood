@@ -73,10 +73,12 @@ test "what a recording of the map leaves out is neither read nor told" {
     }
 }
 test "without the places of the game every job fails, and the hour is given up" {
-    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
-        let times = collector.timing.TableTimes.new()
-        let air = Air.new(.Full, true)
-        assert !air.read(first_hour(), HOOKS, collector.capture.sampling.Rests.nobody(), mut times)
-        air.forget()
+    provide { std.os.Libc, std.test.TrapChild, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        std.test.expect_trap_msg("assert") {
+            let times = collector.timing.TableTimes.new()
+            let air = Air.new(.Full, true)
+            let _ = air.read(first_hour(), HOOKS, collector.capture.sampling.Rests.nobody(), mut times)
+            air.forget()
+        }
     }
 }

@@ -12,14 +12,18 @@ const STATE_OWNER: facts.kit.Field = facts.kit.STATES.field("owner_name")
 ///
 ///     facts.shared.state_name(64, states.bytes(CUSTOM_NAME, row), states.bytes(OWNER_NAME, row))      // "Brandenburg", or in part "State 64"
 pub fn state_name(state: u32, custom: Option<[u8]>, owner: Option<[u8]>) -> value.Value<value.Text> needs { facts.kit.Content } {
-    let own = custom ?? []
-    let given = if own.is_empty() { owner ?? [] } else { own }
-    if given.is_empty() { return state_template_name(state) }
-    if (try std.text.from_utf8_slice(given)) is .Ok(text) { if known_text(text) is .Some(name) { return name } }
-    partial_text("State $state", "The state's recorded name is not text")
+    state_label(state, custom, owner, "State $state")
 }
 /// The game's name of a state, whatever anybody calls it.
-pub fn state_template_name(state: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+pub fn state_template_name(state: u32) -> value.Value<value.Text> needs { facts.kit.Content } { state_name(state, .None, .None) }
+
+priv fn state_label(state: u32, custom: Option<[u8]>, owner: Option<[u8]>, fallback: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let own = custom ?? []
+    let given = if own.is_empty() { owner ?? [] } else { own }
+    if !given.is_empty() {
+        if (try std.text.from_utf8_slice(given)) is .Ok(text) { if known_text(text) is .Some(name) { return name } }
+        return partial_text(fallback, "The state's recorded name is not text")
+    }
     let why = match facts.kit.Content.state(state) {
         .Ok(.Some(.Ok(key))) => {
             let name = facts.kit.text_of(key)
@@ -30,7 +34,7 @@ pub fn state_template_name(state: u32) -> value.Value<value.Text> needs { facts.
         .Ok(.None) => "This state is not in the recording's game content"
         .Err(why) => why
     }
-    partial_text("State $state", why)
+    partial_text(fallback, why)
 }
 
 /// Everything by which a province gets its name: a new name that somebody gave it, the victory point in it as the country in `tag` calls
@@ -113,7 +117,7 @@ pub fn province_name(query: PlaceQuery) -> value.Value<value.Text> needs { facts
     if state != 0 {
         let custom: Vec<u8> = if query.state_custom is .Some(own) { own.clone() } else { [] }
         let owner: Vec<u8> = if query.state_owner is .Some(own) { own.clone() } else { [] }
-        let name = state_name(state, .Some(custom.view_of()), .Some(owner.view_of()))
+        let name = state_label(state, .Some(custom.view_of()), .Some(owner.view_of()), words)
         let .Known(text) = name else { return partial_text(words, text_reason(name)) }
         return if point_refused is .Some(why) { partial_text(text.text(), why) } else { name }
     }

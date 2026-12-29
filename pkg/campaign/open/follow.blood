@@ -171,6 +171,7 @@ pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign n
     campaign.wants.around = known.wants.around
     campaign.wants.holds_playback = known.wants.holds_playback
     campaign.wants.shown = known.wants.shown.clone()
+    campaign.wants.seen = known.wants.seen.clone()
     campaign.wants.texts = known.wants.texts
     campaign.wants.before = known.wants.before.clone()
     campaign.wants.others = known.wants.others.clone()
@@ -226,6 +227,7 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
     campaign.wants.around = old.wants.around
     campaign.wants.holds_playback = old.wants.holds_playback
     campaign.wants.shown = old.wants.shown.clone()
+    campaign.wants.seen = old.wants.seen.clone()
     campaign.wants.texts = old.wants.texts
     campaign.wants.before = old.wants.before.clone()
     campaign.wants.others = old.wants.others.clone()

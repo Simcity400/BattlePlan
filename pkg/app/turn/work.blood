@@ -143,21 +143,8 @@ priv fn Work.label(work: Work) -> str {
         _ => "other"
     }
 }
-/// Independent operations that closing waits for. A theme export and an image copy share FileJobs.
-@derive(Copy, Eq)
-enum Writing { Document, File, Forget, Edit, Folders, Film }
-fn Work.writing(work: Work) -> Option<Writing> {
-    match work {
-        .Save { .. } => .Some(.Document)
-        .Export { .. } | .Store { .. } => .Some(.File)
-        .Forget { .. } => .Some(.Forget)
-        .Edit { .. } => .Some(.Edit)
-        .CheckFolders { .. } => .Some(.Folders)
-        .FilmJob => .Some(.Film)
-        _ => .None
-    }
-}
-fn Work.is_saved(work: Work) -> bool { work.writing().is_some() }
+/// Whether closing waits for it.
+fn Work.is_saved(work: Work) -> bool { work is .Save { .. } | .Export { .. } | .Store { .. } | .Forget { .. } | .Edit { .. } | .CheckFolders { .. } | .FilmJob }
 /// Whether it is one of the jobs that a script lets fail (`fail-jobs`). As in the Rust app none that saves something, and none that comes by itself or belongs to the library: those would use up the count that was
 /// meant for another one.
 fn Work.counts_for_scripts(work: Work) -> bool {
@@ -838,59 +825,17 @@ pub fn Beside.throw_away(beside: Beside, move old: Old) needs { std.sys.Fs, wgpu
 ///
 ///     fork { beside.run(inbox, given) }
 ///
-/// Each kind of write has a task ready from the start. One that is only forked then waits in the pool's line behind whatever is being read: thousands of files of the game after
-/// an opening, on a computer at work for more than ten seconds, so that closing gave up on the user's settings. A task that sleeps on a list keeps a thread of its own and is awake at once.
+/// Each job has a thread of its own and none of the pool's places (`Beside.hand_out`): most of them wait, for a drive, a pipe, another program or the net, and the pool has only so many places. A job in its line stood behind
+/// thousands of files of the game after an opening, so that closing gave up on the user's settings, and with 16 processors the question for an update was never asked (30 December 2026).
+/// What a job computes on many threads goes to the pool.
 ///
 /// A job that hangs keeps this from returning. So the program doesn't wait for it: once `App.finish` has said that all is saved, `app.start.run` ends the process.
 pub fn Beside.run(beside: Beside, inbox: Inbox, given: WorkGiven) needs { Working } {
-    let (handing, writes, there) = (app.base.Handing.new<Work>(), std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<bool>())
-    let others: Vec<Writing> = [.File, .Forget, .Edit, .Folders, .Film]
-    let count = DOCUMENTS + others.len()
-    let free = Mutex.new<Vec<Writing>>(move others)
+    let handing = app.base.Handing.new<Work>()
     scope {
         let clearing = fork { beside.clear() }
         let playing = fork { make_pages(beside.plays, beside.lays, inbox) }
-        let writers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0u64..count { writers.push_linear(fork { beside.write_jobs(writes, free, there, inbox, given) }) }
-        // Before the first job is handed out, or they would stand in the same line themselves.
-        for _ in 0u64..count { let _ = try there.recv() }
-        let crew = app.base.Crew.new()
-        let waiting: Vec<Work> = []
-        loop {
-            let said = (try beside.jobs.recv()).ok() ?? .None
-            if move said is .Some(work) { waiting.push(move work) }
-            let is_over = beside.is_shut.load(std.sync.Ordering.Acquire)
-            let holds = beside.holds.with { mut held => held }
-            let all = std.mem.replace(mut waiting, [])
-            for work in move all {
-                let (is_saved, counts) = (work.is_saved(), work.counts())
-                if is_over && !is_saved {
-                    beside.has_ended(counts)
-                    continue
-                }
-                if !is_over && (if is_saved { holds.saves } else { holds.others || holds.vanished || beside.stop.is_asked() }) {
-                    waiting.push(move work)
-                    continue
-                }
-                if work.for_writer(free) {
-                    if writes.send(move work).is_err() { beside.has_ended(counts) }
-                    continue
-                }
-                if !handing.put(move work) {
-                    beside.has_ended(counts)
-                    continue
-                }
-                let number = crew.next()
-                crew.add(number, fork { handing.take(number, { move own => beside.do_one(move own, inbox, given) }) })
-            }
-            // Waits for no job: here everybody would wait with it.
-            crew = crew.let_go(handing)
-            if is_over && beside.jobs.len() == 0 { break }
-        }
-        // What lies there already is written first.
-        writes.close()
-        for one in move writers { std.tasks.Task.join_ok(move one) }
-        crew.join()
+        beside.hand_out(handing) { number => handing.take(number, { move own => beside.do_one(move own, inbox, given) }) }
         beside.plays.close()
         beside.lays.close()
         std.tasks.Task.join_ok(move playing)
@@ -898,33 +843,42 @@ pub fn Beside.run(beside: Beside, inbox: Inbox, given: WorkGiven) needs { Workin
         std.tasks.Task.join_ok(move clearing)
     }
     handing.close()
-    let _ = Mutex.into_inner(move free)
-    writes.release()
-    there.release()
 }
-/// As many as there are documents, for each has at most one write under way (`app.base.Lane`): so none waits for another one whose file somebody holds.
-priv const DOCUMENTS: u64 = 4
-/// A second operation of the same kind (e.g. a second unused image) can still run in the crew.
-/// It must never take the place of an unrelated write or of one of the four documents.
-fn Work.for_writer(work: Work, free: Mutex<Vec<Writing>>) -> bool {
-    let .Some(kind) = work.writing() else { return false }
-    if kind == .Document { return true }
-    let taken = free.with { mut slots => take_writer(mut slots, kind) }
-    taken
-}
-fn take_writer(mut slots: Vec<Writing>, kind: Writing) -> bool {
-    let at = slots.find_index({ own => own == kind })
-    if at is .Some(index) { let _ = try slots.swap_remove(index) }
-    at is .Some(_)
-}
-/// One of those tasks, until the list is closed.
-priv fn Beside.write_jobs(beside: Beside, writes: std.sync.Channel<Work>, free: Mutex<Vec<Writing>>, there: std.sync.Channel<bool>, inbox: Inbox, given: WorkGiven) needs { Working } {
-    let _ = there.send(true)
-    loop {
-        let .Some(one) = move (try writes.recv()).ok() else { return }
-        let writing = one.writing()
-        beside.do_one(move one, inbox, given)
-        if writing is .Some(kind) && kind != .Document { free.with { mut slots => slots.push(kind) } }
+/// Until it was shut and all jobs have ended. `take`: what the thread with this number does.
+fn Beside.hand_out(beside: Beside, handing: app.base.Handing<Work>, take: u64 -> ()) {
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } {
+        scope {
+            let crew = app.base.Crew.new()
+            let waiting: Vec<Work> = []
+            loop {
+                let said = (try beside.jobs.recv()).ok() ?? .None
+                if move said is .Some(work) { waiting.push(move work) }
+                let is_over = beside.is_shut.load(std.sync.Ordering.Acquire)
+                let holds = beside.holds.with { mut held => held }
+                let all = std.mem.replace(mut waiting, [])
+                for work in move all {
+                    let (is_saved, counts) = (work.is_saved(), work.counts())
+                    if is_over && !is_saved {
+                        beside.has_ended(counts)
+                        continue
+                    }
+                    if !is_over && (if is_saved { holds.saves } else { holds.others || holds.vanished || beside.stop.is_asked() }) {
+                        waiting.push(move work)
+                        continue
+                    }
+                    if !handing.put(move work) {
+                        beside.has_ended(counts)
+                        continue
+                    }
+                    let number = crew.next()
+                    crew.add(number, fork { take(number) })
+                }
+                // Waits for no job: here everybody would wait with it.
+                crew = crew.let_go(handing)
+                if is_over && beside.jobs.len() == 0 { break }
+            }
+            crew.join()
+        }
     }
 }
 fn Beside.begin_campaign(beside: Beside) -> (u64, std.sync.Shared<Stops>) {

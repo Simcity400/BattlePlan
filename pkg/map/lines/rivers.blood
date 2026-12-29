@@ -21,13 +21,16 @@ fn river_technique(high: bool) -> str { if high { "river" } else { "river_low_gf
 pub fn Rivers.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Rivers needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view map.world.Basis = given.basis
     let effect = given.effect(map.world.ProgramAsk { file: RIVER_FILE, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader rivers: 1 refused pass: $why" } }
-    let read = basis.layers().artwork("rivers") { stack => try read_river_pictures(basis, stack) }
+    let rules = river_rules(basis)
+    let (read, ground) = map.world.beside(
+        { => basis.layers().artwork("rivers") { stack => try read_river_pictures(basis, stack) } }
+        { => try RiverGround.held(basis, rules.clone()) }
+    )
     let images: Vec<content.image.Texture> = match move read {
         .Ok(own) => own
         .Err(failure) => fail failure
     }
-    let rules = river_rules(basis)
-    let RiverGround { traced, ribbons, vertices, triangles, runs } = RiverGround.held(basis, rules)?
+    let RiverGround { traced, ribbons, vertices, triangles, runs } = (move ground)?
     if rules is .Err(failure) { notes.push("Rivers are withheld and draw nothing: ${failure.why}") }
     if traced.unreachable > 0 { notes.push("${traced.unreachable} river pixels of map/rivers.bmp are not reachable from any source or junction marker and are not drawn; the game does not draw them either.") }
     if traced.too_small > 0 { notes.push("${traced.too_small} rivers of map/rivers.bmp are shorter than $LEAST_RIVER_POINTS pixels; the game also rejects these short rivers and draws none of them.") }

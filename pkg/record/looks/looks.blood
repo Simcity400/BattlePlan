@@ -239,7 +239,8 @@ pub fn work_out_from(on: record.file.Recording, run: u64, first: i32, rules: Rul
 pub fn over(on: record.file.Recording, run: u64, first: i32, through: i32, rules: Rules, stop: record.write.Stop, kept: Option<view record.hour.Kept> = .None) -> Looks needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let looks = Looks { run: on.runs[run].directory.run, first, through, traces: [], unread: [] }
     let place: u64 = 0
-    for own in move rows_over(on, run, first, through, LOOKS, rules, stop, kept)? {
+    let alone = record.file.Unpacked.nothing()
+    for own in move rows_over(on, run, first, through, LOOKS, rules, stop, kept, .None, mut alone)? {
         let LookRows { rows, unread: hours } = move own
         let Told { trace, unread } = told(rows, LOOKS[place].kind(), first, through, move hours)
         looks.traces.push(trace)
@@ -284,6 +285,11 @@ pub fn reach(on: record.file.Recording, run: u64, first: i32, through: i32) -> (
 /// These looks at one hour of a run, each with the rows of its table in the run, or why it cannot be told: out of the recording, or worked out of the
 /// epochs that hold the hour. For whoever has not got the looks of the whole run yet; that costs more than an hour of recorded columns does.
 pub fn at_hour(on: record.file.Recording, run: u64, hour: i32, looks: [Look], rules: Rules) -> Vec<Result<record.file.Plane, str>> needs { record.file.Reading, std.tasks.Tasks } {
+    let alone = record.file.Unpacked.nothing()
+    at_hour_near(on, run, hour, looks, rules, .None, mut alone)
+}
+/// The same for whoever goes from one hour to the next (`record.hour.read_near`).
+pub fn at_hour_near(on: record.file.Recording, run: u64, hour: i32, looks: [Look], rules: Rules, lately: Option<view record.file.Shelf>, mut unpacked: record.file.Unpacked) -> Vec<Result<record.file.Plane, str>> needs { record.file.Reading, std.tasks.Tasks } {
     let unpacker = on.container.unpacker()
     defer unpacker.close()
     if move held_at_hour(on, run, hour, looks, rules, mut unpacker) is .Some(planes) {
@@ -296,7 +302,7 @@ pub fn at_hour(on: record.file.Recording, run: u64, hour: i32, looks: [Look], ru
     let rows = rows_of_looks(on.runs[run].directory)
     for part in move parts_of(on, run, rules, hour, hour) { if part.first <= hour && hour <= part.through { held = (try joined([part], rows)).ok() } }
     if held is .Some(whole) { return [(try plane_at(whole.trace(look), look, hour)).map_err({ move refused => refused.text() }) for look in looks] }
-    let made = try rows_over(on, run, hour, hour, looks, rules, stop, .None)
+    let made = try rows_over(on, run, hour, hour, looks, rules, stop, .None, lately, mut unpacked)
     let all = match move made {
         .Ok(all) => all
         .Err(why) => return [.Err(why.text()) for _ in looks]

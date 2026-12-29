@@ -293,7 +293,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
                 }
             }
         }
-        .Content { own, telling, told, is_answer } => a.take_content(at, move own, move telling, told, is_answer, mut queue)
+        .Content { own, telling, told, answer } => a.take_content(at, move own, move telling, told, answer, mut queue)
         .Texts(told) => {
             if a.own.held[at].telling.is_empty() { return }
             let .Some(changed) = a.own.held[at].telling[0].take(told) else { return }
@@ -329,7 +329,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
         }
         .SearchedInPart { ticket, found } => a.page.searched_in_part(role, ticket, a.own.held[at].campaign, move found)
         .MadeInPart(lacked) => {
-            a.own.held[at].is_made_in_part = true
+            if a.own.held[at].lacked_in_part.contains(lacked) { return }
             a.own.held[at].lacked_in_part.push(lacked.clone())
             a.own.held[at].is_settled = false
             a.own.held[at].ask(.Lacked(lacked))
@@ -367,7 +367,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
         .NoContent(why) => {
             a.own.held[at].no_content = .Some(why.clone())
             a.films_go_without(role)
-            a.own.held[at].is_made_in_part = false
+            a.own.held[at].named_in_part = []
             a.own.held[at].lacked_in_part = []
             a.said.at = .None
             // Nothing is waited for any more: names say why they are none, and figures need none.
@@ -432,16 +432,15 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
         }
         .Window(done) => a.own.windows_done.push_linear(move done)
         // What was made in part is made once more as soon as its keeper has answered.
-        .Settled => a.own.held[at].is_settled = !a.own.held[at].campaign.awaits_content() && !a.own.held[at].is_made_in_part
+        .Settled => a.own.held[at].is_settled = !a.own.held[at].campaign.awaits_content() && a.own.held[at].lacked_in_part.is_empty()
     }
 }
 /// Another share of the game's files is there. What it says of the recording goes into the state, and findings that waited for one of its parts can be made.
-priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Content, move telling: Vec<campaign.content.Telling>, told: campaign.open.ToldByContent, is_answer: bool, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Content, move telling: Vec<campaign.content.Telling>, told: campaign.open.ToldByContent, answer: Option<campaign.content.Lacked>, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
     let role = a.own.held[at].role
     let has_other_files = a.own.held[at].has_other_files
     let was_without = a.own.held[at].no_content is .Some(_)
     let was_named = a.is_named(at)
-    let had_parts = if a.own.held[at].own.is_empty() { 0u64 } else { a.own.held[at].own[0].held().len() }
     if was_without { a.has_content_again(at) }
     a.own.held[at].has_other_files = false
     // What the definitions say was refused until now, and the files are the ones that were shown: nothing that stands is taken away for it.
@@ -460,19 +459,14 @@ priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Conten
     for left in move telling { left.close() }
     if !a.own.films.runs.is_empty() { a.films_take_content(at) }
     a.own.held[at].edition += 1
-    let has_more_parts = had_parts > 0 && a.own.held[at].own[0].held().len() > had_parts
-    if (is_answer || has_other_files) && a.state.campaigns().shown_role() == .Some(role) { a.own.maps.waits_for_designs = false }
+    if (answer.is_some() || has_other_files) && a.state.campaigns().shown_role() == .Some(role) { a.own.maps.waits_for_designs = false }
     // What was named while the files could not be told may say so.
     if !was_named && a.is_named(at) {
         if !is_vouched { a.is_named_anew(at) }
-    } else if (is_answer || has_more_parts) && a.own.held[at].is_named_in_part {
+    } else if a.own.held[at].has_names_for(answer) {
         if was_without || has_other_files { a.is_named_anew(at) } else { a.has_more_names(at) }
     }
-    let is_made_again = (is_answer || has_more_parts) && a.own.held[at].is_made_in_part
-    if is_made_again {
-        a.own.held[at].is_made_in_part = false
-        for lacked in std.mem.replace(mut a.own.held[at].lacked_in_part, []) { a.own.held[at].campaign.renew_for(lacked) }
-    }
+    let is_made_again = a.own.held[at].renew_findings(answer)
     a.follow_lacking(at)
     if has_other_files || is_made_again || is_vouched { a.own.held[at].make_missing() }
     if has_other_files || is_vouched {
@@ -481,12 +475,34 @@ priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Conten
     }
     a.has_been_told(at, role, told, mut queue)
 }
+/// An unrelated delivery must not clear a request for a name or a finding. A whole
+/// part can arrive with any delivery. For an entry within one we wait for its answer.
+priv fn answered(own: campaign.content.Content, lacked: campaign.content.Lacked, answer: Option<campaign.content.Lacked>) -> bool {
+    if answer is .Some(given) && given == lacked { return true }
+    !lacked.parts.is_empty() && !own.awaits_parts(lacked.parts) && (campaign.content.Lacked { parts: [], ..lacked.clone() }).is_empty()
+}
+priv fn Held.has_names_for(mut held: Held, answer: Option<campaign.content.Lacked>) -> bool {
+    let before = held.named_in_part.len()
+    if before == 0 { return false }
+    let own: view campaign.content.Content = held.own[0]
+    held.named_in_part.retain { lacked => !answered(own, lacked, answer) }
+    held.named_in_part.len() != before
+}
+priv fn Held.renew_findings(mut held: Held, answer: Option<campaign.content.Lacked>) -> bool {
+    let again = false
+    for lacked in move std.mem.replace(mut held.lacked_in_part, []) {
+        if answered(held.own[0], lacked, answer) {
+            held.campaign.renew_for(lacked)
+            again = true
+        } else { held.lacked_in_part.push(lacked) }
+    }
+    again
+}
 /// The files are compared and are the campaign's: whatever was refused or made without the definitions is asked and made once more. Names, flags and the picker stay as they are.
 priv fn App.is_vouched_for(mut a: App, at: u64) {
     a.eras += 1
     a.own.held[at].files_era = a.eras
     for one in move std.mem.replace(mut a.own.held[at].telling, Vec.new_linear()) { one.close() }
-    a.own.held[at].is_made_in_part = false
     a.own.held[at].lacked_in_part = []
     a.own.held[at].asked_groups = .None
     a.own.held[at].campaign.renew()
@@ -512,7 +528,7 @@ priv fn Held.let_files_go(mut held: Held) {
     held.campaign.renew()
 }
 priv fn Held.forget_names(mut held: Held) {
-    held.is_made_in_part = false
+    held.named_in_part = []
     held.lacked_in_part = []
     held.names = []
     held.names_of = .None
@@ -538,6 +554,7 @@ priv fn Held.forget_groups(mut held: Held) {
 priv fn Held.wants_names(held: Held, line: u64) -> bool { !held.has_other_files && held.named_line == .Some(line) }
 /// Something is called or looks otherwise than the last pictures have it, or for the first time.
 priv fn App.is_named_anew(mut a: App, at: u64) {
+    a.own.held[at].named_in_part = []
     a.own.held[at].campaign.name_anew()
     a.files_name_anew(at)
 }
@@ -548,7 +565,6 @@ priv fn App.has_more_names(mut a: App, at: u64) {
 }
 priv fn App.files_name_anew(mut a: App, at: u64) {
     a.own.held[at].naming += 1
-    a.own.held[at].is_named_in_part = false
     a.own.windows.renew_for(a.windows_of(at))
 }
 /// Some texts are told, and nothing else of the game's files has come. Those that were given whole stay.
@@ -573,7 +589,7 @@ fn Held.waits_for_names(held: Held) -> bool {
     !held.is_named(line) || held.asked_groups == .Some(line) && (held.listed_of != .Some(line) || held.groups_of != .Some(line))
 }
 /// Whether names on the screen still wait for scripts, for the world of their hour or for a part of the game's files. Where there are no files nobody brings them.
-fn Held.is_naming(held: Held) -> bool { held.no_content is .None && (held.is_named_in_part || (!held.telling.is_empty() && held.telling[0].awaits())) }
+fn Held.is_naming(held: Held) -> bool { held.no_content is .None && (!held.named_in_part.is_empty() || (!held.telling.is_empty() && held.telling[0].awaits())) }
 /// Which datasets still wait for a part of the game's files: all that need one until the countries have their names, for the maker has none before that either. Lets the maker go on with those
 /// that wait no more.
 priv fn App.follow_lacking(mut a: App, at: u64) {
@@ -742,12 +758,33 @@ priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
     let shown = a.datasets(a.own.held[at].role)
     a.follow_scripts(at, shown)
     a.follow_compare(at, shown)
-    if a.own.held[at].campaign.wants_these(shown, []) { return }
+    // What of a page is made its widgets in sight say, once they stand in their places (`follow_sight`), and the windows over it: one may ask what the page rests on further down, and then the page wants what it wanted before.
+    a.own.held[at].seen_at = .None
+    let has_page = a.is_page_shown()
+    let is_unseen = !has_page && a.own.held[at].campaign.want_unseen()
+    if a.own.held[at].campaign.wants_these(shown, []) {
+        if is_unseen { a.follow_lacking(at); a.own.held[at].is_settled = false; a.own.held[at].make_missing() }
+        return
+    }
     a.own.held[at].campaign.want(shown, [])
+    if has_page { let _ = a.own.held[at].campaign.want_seen(a.window_datasets(a.own.held[at].role)) }
     throw_left(a.own.held[at].campaign.take_left())
     a.follow_lacking(at)
     a.own.held[at].is_settled = false
     a.own.held[at].make_missing()
+}
+/// Of all that the page rests on only that is made which its widgets in sight ask, and what lies further down when somebody scrolls to it. In the turn of a click it is what these widgets may ask, and as soon as they have asked it is just that. Whether
+/// the maker has to be told. In a frame a step for each widget.
+fn App.follow_sight(mut a: App, at: u64) -> bool {
+    let role = a.own.held[at].role
+    let sight = a.page.sight(role)
+    if sight is .Away || a.own.held[at].seen_at == .Some(sight) { return false }
+    a.own.held[at].seen_at = .Some(sight)
+    let seen: Vec<facts.all.Dataset> = if sight is .Asked(_) { a.page.datasets_asked(role) } else { a.said.wants.of(a.kinds, a.state.pages().catalogue(), a.page.in_sight(), a.state.campaigns().shown_role() ?? role, role) }
+    for dataset in a.window_datasets(role) { if !seen.contains(dataset) { seen.push(dataset) } }
+    let is_other = a.own.held[at].campaign.want_seen(seen)
+    a.follow_lacking(at)
+    is_other
 }
 /// A widget of the page asks what no page was known to need, for instance behind a step into it. It counts until the pages are others.
 fn App.want_more(mut a: App, at: u64, datasets: [facts.all.Dataset]) {
@@ -931,14 +968,17 @@ fn App.order_art(mut a: App) needs { Drawing } {
     }
     if a.state.campaigns().shown_role() is .Some(role) && a.place_of(role) is .Some(at) { a.own.held[at].ask(.Pictures { wants, data }) } else { Errands.order(.Pictures { wants, data }) }
 }
+fn Held.ask_for_names(mut held: Held, lacked: campaign.content.Lacked) {
+    if lacked.is_empty() || held.named_in_part.contains(lacked) { return }
+    held.named_in_part.push(lacked.clone())
+    held.ask(.Lacked(lacked.clone()))
+}
 /// Tells the keepers what questions have asked for in vain.
 fn App.order_content(mut a: App) {
     for at in 0..a.own.held.len() {
         if a.own.held[at].own.is_empty() { continue }
         if !a.own.held[at].telling.is_empty() && !a.own.held[at].reached.is_empty() { if a.own.held[at].telling[0].due() is .Some(due) { a.own.held[at].ask(.Texts(due)) } }
         let lacked = a.own.held[at].own[0].surprises()
-        if lacked.is_empty() { continue }
-        a.own.held[at].is_named_in_part = true
-        a.own.held[at].ask(.Lacked(lacked))
+        a.own.held[at].ask_for_names(lacked)
     }
 }

@@ -62,10 +62,35 @@ test "a sweep that looks for a number sees the rows that ever have it" {
         let most: u64 = 0
         for seen in few[0].seen { let parts: Vec<str> = std.text.split(seen, ";"); most = std.num.max(most, parts.len() - 1) }
         assert most > 0 && most <= rows.len() && none[0].seen.all({ seen => seen.is_empty() })
+        // Of those only the rows that are named besides.
+        let first: u32 = std.u32.MAX
+        for one in told { if one.1 == number { first = std.num.min(first, one.0) } }
+        let .Some(keys) = keys_in(on.container, run, facts.kit.Table { id: STOCK.table, name: "", columns: "" }, mut unpacker)? else { assert false; return }
+        let key = keys[first.to_u64()]
+        let one: Vec<Follower> = [Follower.of(STOCK, .Some(Having { field: STOCK, numbers: [number], among: [facts.kit.KeyRange { table: STOCK.table, first: key, last: key }] }))]
+        assert sweep(on, run, mut one, record.write.Stop.new(), mut unpacker)?
+        assert one[0].seen.any({ seen => !seen.is_empty() }) && one[0].seen.all({ seen => seen.is_empty() || seen.starts_with("${key.low}=") && std.text.split(seen, ";").len() == 2 })
         // Reading the full table beside both selections must not widen either selection.
         let mixed: Vec<Follower> = [Follower.of(STOCK, .None), Follower.of(STOCK, few[0].having), Follower.of(STOCK, none[0].having)]
         assert sweep(on, run, mut mixed, record.write.Stop.new(), mut unpacker)?
         assert mixed[1].hours == few[0].hours && mixed[1].seen == few[0].seen
         assert mixed[2].hours == none[0].hours && mixed[2].seen == none[0].seen
     }
+}
+
+test "an epoch in which nobody looks at a row is passed over, and its hours can be read" {
+    let hours = joined_hours([(500, 700), (40, 60), (701, 720), (90, std.i32.MAX), (61, 61)])
+    assert hours == [(40, 61), (90, std.i32.MAX)] && joined_hours([]).is_empty()
+    assert is_in_hours([(40, 61), (90, 120)], 0, 40) && is_in_hours([(40, 61), (90, 120)], 61, 80) && is_in_hours([(40, 61), (90, 120)], 100, 101)
+    assert !is_in_hours([(40, 61), (90, 120)], 0, 39) && !is_in_hours([(40, 61), (90, 120)], 62, 89) && !is_in_hours([(40, 61), (90, 120)], 121, 900) && !is_in_hours([], 0, 9)
+    let all = record.file.EpochList.new()
+    for first in [0i32, 50, 100, 150] { all.add(record.file.EpochEntry.new(first, first + 49, true, 1, 1), []) }
+    let walk = Walk.new(0, 0, .Value(0), .Number)
+    let left = walk.without_passed(all, [(60, 70), (150, 150)])
+    assert [entry.first for entry in left.entries] == [50, 150] && walk.passed == [(0, 49), (100, 149)]
+    // Each comes in the stretch in which it begins, up to the last hour that anybody looks at.
+    assert walk.passed_in(std.i32.MIN, 99, (0, 120)) == [(0, 49)] && walk.passed_in(100, std.i32.MAX, (0, 120)) == [(100, 120)]
+    walk.take_stretch(.Ok(Heard { changes: Changes.none(.Number), held: [], spans: [(50, 99)], is_whole: true }), 0, [(0, 49)])?
+    walk.take_stretch(.Ok(Heard { changes: Changes.none(.Number), held: [], spans: [(150, 199)], is_whole: true }), 100, [(100, 149)])?
+    assert walk.readable.is_whole() && walk.readable.stretches == [(0, 199)]
 }

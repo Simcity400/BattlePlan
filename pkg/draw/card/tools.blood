@@ -39,9 +39,20 @@ fn open_tools(card: wgpu.Card, format: wgpu.TextureFormat) -> Tools needs { wgpu
         return Tools { format, marks: none, generate: none, down: none, gauss: none, blit: none, sheets_group: group, band_group: group, ground_group: group, layouts: [], sampler: wgpu.Sampler.none(), blank: wgpu.TextureView.none(), bag: Bag {} }
     }
     let (vertex, fragment) = (wgpu.ShaderStage.VERTEX, wgpu.ShaderStage.FRAGMENT)
-    let marks_code = card.new_wgsl("marks", std.text.from_utf8_lossy(MARKS_WGSL))?
+    let shaders: Vec<Result<wgpu.ShaderModule, wgpu.CardFault>> = std.tasks.par_map_dynamic([0u64, 1], 1) { at =>
+        if at == 0 {
+            if card.has(wgpu.Feature.OWN_SPIRV) { try card.new_spirv("marks", MARKS_SPV) } else { try card.new_wgsl("marks", std.text.from_utf8_lossy(MARKS_WGSL)) }
+        } else {
+            if card.has(wgpu.Feature.OWN_SPIRV) { try card.new_spirv("backdrop", BACKDROP_SPV) } else { try card.new_wgsl("backdrop", std.text.from_utf8_lossy(BACKDROP_WGSL)) }
+        }
+    }
+    let codes: Vec<wgpu.ShaderModule> = [own for one in shaders if one is .Ok(own)]
+    for one in shaders { if one is .Err(fault) {
+        for own in codes { own.release() }
+        fail fault.clone()
+    } }
+    let (marks_code, ground_code) = (codes[0], codes[1])
     defer marks_code.release()
-    let ground_code = card.new_wgsl("backdrop", std.text.from_utf8_lossy(BACKDROP_WGSL))?
     defer ground_code.release()
     let sheets_group = card.new_group_layout([
         uniform(0, vertex | fragment), storage(1, vertex), storage(2, vertex), storage(3, vertex), storage(4, vertex), storage(5, vertex), storage(6, vertex), storage(7, vertex), storage(8, fragment)
