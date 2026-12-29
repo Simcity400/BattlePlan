@@ -90,28 +90,23 @@ test "a recorder check still answers while the worker pool is full" {
         defer std.r#test.TempDir.close_quiet(move root)
         let name = socket_in(root.path())
         let places = std.tasks.Tasks.width()
-        let held = std.sync.Channel.unbounded<bool>()
+        let held = std.sync.Latch.new(places)
         let release = std.sync.Latch.new(1)
-        let occupied = 0u64
-        let answer = scope {
+        let (occupied, answer) = scope {
             let busy = fork {
                 std.tasks.parallel_for(places * 2) { _ =>
-                    let _ = held.send(true)
+                    held.count_down()
                     let until = std.perf.now_ns() + 3 * SECOND
                     while !release.try_wait() && std.perf.now_ns() < until {}
                 }
             }
-            let until = std.sys.Clock.now() + SECOND
-            for _ in 0..places {
-                if held.recv_timeout(until.saturating_sub(std.sys.Clock.now())) is .Ok(_) { occupied += 1 }
-            }
+            let occupied = held.wait_timeout(std.time.millis(1000))
             let answer = try ask_within(name, request("record status", "/p", "/d", .None, []), SECOND, { => false })
             release.count_down()
             busy.join_ok()
-            answer
+            (occupied, answer)
         }
-        held.release()
-        assert occupied == places
+        assert occupied
         assert answer == .Err(.Absent)
     }
 }
