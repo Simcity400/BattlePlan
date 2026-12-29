@@ -9,6 +9,7 @@ import glibc
 from tickets import Refused
 
 
+ET_EXEC, ET_DYN = 2, 3
 DISPATCH = re.compile(
     rb"\x81\xf8(.{4})(?:\x77(.)|\x0f\x87(.{4}))\x48\x8d\x0d(.{4})"
     rb"(\x0f\xb7\x04\x41\x48\x29\xc1\xff\xe1|\x48\x63\x04\x81\x48\x01\xc8\xff\xe0)", re.S)
@@ -84,7 +85,7 @@ def instructions(program, hits):
     data = Path(program).read_bytes()
     if data.startswith(b"MZ"):
         code, frames = windows(data)
-    elif data.startswith(glibc.ELF_MAGIC):
+    elif data.startswith(glibc.ELF_MAGIC) and int.from_bytes(data[16:18], "little") in (ET_EXEC, ET_DYN):
         code, frames = linux(data, program)
     else:
         return hits
