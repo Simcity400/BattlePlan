@@ -357,7 +357,8 @@ def compiled_versions(root: Path, version: str, out: Path) -> dict[str, str]:
         line = result.stdout.strip()
         expected = f"{program} {version}"
         if program == "battleplan-cli":
-            expected += " (schema 3)"
+            schema = json.loads((ROOT / "pkg/agent/schema-v4.json").read_bytes())["schemaVersion"]
+            expected += f" (schema {schema})"
         if result.returncode or line != expected:
             raise SmokeError(f"{program} --version returned {line!r} (exit {result.returncode}), expected {expected!r}")
         answers[program] = line

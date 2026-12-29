@@ -49,7 +49,7 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
 
     def test_release_checks_the_compiled_versions_even_with_matching_resources(self):
         version = self.manifest["version"]
-        replies = {"battleplan-cli": f"battleplan-cli {version} (schema 3)",
+        replies = {"battleplan-cli": f"battleplan-cli {version} (schema 4)",
                    "battleplan": f"battleplan {version}", "battleplan-recorder": f"battleplan-recorder {version}"}
 
         def answer(command, **options):
@@ -68,6 +68,9 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
                         rsw.compiled_versions(self.stage, version, self.root)
                     finally:
                         replies[name] = reply
+            replies["battleplan-cli"] = f"battleplan-cli {version} (schema 3)"
+            with self.assertRaisesRegex(rsw.SmokeError, "battleplan-cli"):
+                rsw.compiled_versions(self.stage, version, self.root)
 
     def test_repacking_even_one_other_library_fails_against_the_tested_build(self):
         self.manifest["fixture_mode"] = False
