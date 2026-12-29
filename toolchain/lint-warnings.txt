@@ -131,7 +131,6 @@ pkg/campaign/open/line_facts_tests.blood unused_local 1
 pkg/campaign/open/making.blood silent_catch 1
 pkg/campaign/open/newest_first_tests.blood conditional_assert 3
 pkg/campaign/open/one_battle_tests.blood conditional_assert 2
-pkg/campaign/open/open.blood is_and_fallthrough 1
 pkg/campaign/open/opening.blood silent_catch 2
 pkg/campaign/open/opening_tests.blood redundant_self_copy 6
 pkg/campaign/open/remembered.blood silent_catch 1
@@ -166,7 +165,6 @@ pkg/dash/page/inspect.blood clone_in_loop 2
 pkg/dash/page/page_tests.blood conditional_assert 1
 pkg/dash/page/playing.blood redundant_self_copy 2
 pkg/dash/page/playing_tests.blood empty_catch_swallow 2
-pkg/dash/page/ready_tests.blood empty_catch_swallow 5
 pkg/engine/ship/ship_design_tests.blood clone_in_loop 1
 pkg/exe/linux/columns_tests.blood clone_in_loop 1
 pkg/exe/linux/dlc.blood is_and_fallthrough 1
@@ -227,7 +225,7 @@ pkg/map/input/clicks/ground.blood silent_catch 2
 pkg/map/input/eye.blood silent_catch 1
 pkg/map/input/input_tests.blood silent_catch 1
 pkg/map/input/input_tests.blood sleep_in_test 1
-pkg/map/input/jobs.blood silent_catch 2
+pkg/map/input/jobs.blood silent_catch 1
 pkg/map/input/overlay.blood silent_catch 3
 pkg/map/input/telling.blood silent_catch 7
 pkg/map/input/turning.blood silent_catch 6
@@ -263,7 +261,7 @@ pkg/map/windows/land_combat/host/bindings.blood clone_in_loop 1
 pkg/map/windows/land_combat/host/combat_window.blood is_and_fallthrough 1
 pkg/map/windows/land_combat/host/desk.blood redundant_self_copy 1
 pkg/map/windows/land_combat/host/host_tests.blood conditional_assert 1
-pkg/map/windows/land_combat/host/window_room.blood silent_catch 3
+pkg/map/windows/land_combat/host/window_room.blood silent_catch 1
 pkg/map/windows/organisation/organisation.blood silent_catch 1
 pkg/map/windows/regions/air_losses.blood clone_in_loop 1
 pkg/map/windows/regions/regions_tests.blood conditional_assert 1
