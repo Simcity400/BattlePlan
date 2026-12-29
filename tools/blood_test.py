@@ -286,10 +286,13 @@ class Tool(Shared):
 
     def test_offline_setup_checks_the_archive_and_every_installed_component(self):
         source = self.pin()
+        before = blood.fingerprint(source)
+        self.write(source / "front/blood-new", "checker").chmod(0o755)
+        pin = self.tree / "toolchain" / "pin.toml"
+        self.write(pin, pin.read_text(encoding="utf-8").replace(before, blood.fingerprint(source)))
         archive = self.folder / "kit.tar.gz"
         with tarfile.open(archive, "w:gz") as files:
             files.add(source, "kit")
-        pin = self.tree / "toolchain" / "pin.toml"
         with pin.open("a") as file:
             file.write(f'archive = "kit.tar.gz"\nsha256 = "{blood.sha256(archive)}"\n')
         data = archive.read_bytes()
@@ -300,6 +303,12 @@ class Tool(Shared):
             archive.write_bytes(data)
             installed = blood.install(self.folder, offline=True)
             self.assertEqual(installed, blood.toolchain())
+            checker = installed / "front/blood-new"
+            self.assertTrue(os.access(checker, os.X_OK))
+            checker.write_bytes(b"changed")
+            with self.assertRaisesRegex(blood.Refused, "toolchain"):
+                blood.install("", offline=True)
+            checker.write_bytes(b"checker")
             self.write(installed / "pkgs/ffi-symbols/generated", "summary")
             self.assertEqual(blood.install("", offline=True), installed)
             extra = self.write(installed / "pkgs/changed/source.blood")

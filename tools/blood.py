@@ -45,7 +45,7 @@ from tickets import Refused
 TREE = workspace(ROOT)
 EXE, LIBRARY = (".exe", ".dll") if os.name == "nt" else ("", ".so")
 PARTS = ("blood-new", "build.py", "first.py", "new_side.py", "packages.py", "std", "plain", "win")
-KIT = (*PARTS, "pkgs", "licences", "SHA256SUMS", "lint")
+KIT = (*PARTS, "pkgs", "licences", "SHA256SUMS", "front", "lint")
 ELSEWHERE = {"build", "check", "lint", "test"}
 PROGRAMS = {"battleplan": "battleplan", "cli": "battleplan-cli", "recorder": "battleplan-recorder", "collector": "collector"}
 OWN_TOOLS = {"inputshim": "inputshim", "inputshim-inject": "inputshim-inject"}
@@ -144,7 +144,7 @@ def environment(folder, compiles=True, **more):
 
 
 def driver(folder):
-    return [sys.executable, str(ROOT / "tools/blood/kit.py"), "--kit", str(folder)]
+    return [sys.executable, "-B", str(ROOT / "tools/blood/kit.py"), "--kit", str(folder)]
 
 
 def located(arguments, tree=None):
@@ -216,7 +216,7 @@ def unpack_kit(archive, out):
             (out / place).parent.mkdir(parents=True, exist_ok=True)
             with files.extractfile(member) as held, (out / place).open("wb") as file:
                 shutil.copyfileobj(held, file, 1 << 20)
-            (out / place).chmod(0o755 if len(place.parts) == 1 else 0o644)
+            (out / place).chmod(0o755 if len(place.parts) == 1 or member.mode & 0o111 else 0o644)
 
 
 def install(source, offline=False):
