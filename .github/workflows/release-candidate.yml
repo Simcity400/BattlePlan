@@ -155,6 +155,7 @@ jobs:
         with:
           path: .draft/signer
           key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-bin-signer
+          enableCrossOsArchive: true
 
       - name: Check that Windows can unwind the compiled programs and libraries
         if: matrix.system == 'windows'
@@ -421,7 +422,10 @@ jobs:
   candidate:
     name: Candidate
     needs: [version, windows, linux]
-    runs-on: ubuntu-24.04
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
       CHANNEL: ${{ inputs.channel || 'nightly' }}
@@ -485,7 +489,52 @@ jobs:
         with:
           path: .draft/signer
           key: rehearsal-e6022a3c90f4-${{ github.run_id }}-${{ github.run_attempt }}-bin-signer
+          enableCrossOsArchive: true
           fail-on-cache-miss: true
+
+      - name: Sign and verify the update feeds with a one-use test key
+        run: |
+          python -m pip install --only-binary=:all: -c tools/python-requirements.txt cryptography
+          python - <<'PY'
+          import datetime
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path[:0] = ["tools", "parity/setup-update"]
+          import prove_signer
+          import release
+
+          folder = Path("dist")
+          candidate = release.pr.read_candidate(folder)
+          index = release.pr.load_index()
+          version = candidate["version"]
+          signer = [Path(".draft/signer/battleplan-release-signer.exe").resolve()]
+          password = os.urandom(32).hex()
+          key, public, _ = prove_signer.make_minisign_keypair(password, key_id=os.urandom(8))
+          os.environ.update(TAURI_SIGNING_PRIVATE_KEY=key, TAURI_SIGNING_PRIVATE_KEY_PASSWORD=password)
+          packages = {}
+          history = {}
+          for platform, record in candidate["packages"].items():
+              path = folder / record["asset"]["name"]
+              signature = release.sign_for_updates(path, version, signer)
+              release.verify_signature(path, signature, version, public)
+              prove_signer.verify_minisign_python(path, signature, public, version)
+              url = candidate["feed"] + "/download/v" + version + "/" + release.published_name(path.name)
+              packages[platform] = path, signature, url
+              history[index["platforms"][platform]["feed"]] = []
+              print("Signed and verified", platform, version, release.sha256(path))
+          now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          feeds = release.write_feeds(index, version, packages, history, candidate["commit"], now, folder)
+          if set(feeds) != {"latest.json", "latest-linux.json"}:
+              raise SystemExit("Missing update feed")
+          (folder / "verification.pub").write_text(public, encoding="utf-8")
+          PY
+
+      - name: Check the trial signatures and manifests for leaks
+        env:
+          LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
+        run: python tools/leak-gate.py dist/*.sig dist/*.json dist/verification.pub
 
       - name: Encrypt the candidate for the private installation test
         run: |
@@ -516,7 +565,8 @@ jobs:
           k9rgEio=
           -----END CERTIFICATE-----
           CERT
-          tar -cf - -C dist . -C "$GITHUB_WORKSPACE/.draft/signer" battleplan-release-signer.exe | openssl cms -encrypt -binary -aes-256-gcm -stream -outform DER -out rehearsal.cms "$RUNNER_TEMP/recipient.crt"
+          cp .draft/signer/battleplan-release-signer.exe dist/
+          tar -cf - -C dist . | openssl cms -encrypt -binary -aes-256-gcm -stream -outform DER -out rehearsal.cms "$RUNNER_TEMP/recipient.crt"
           sha256sum rehearsal.cms
 
       - name: Keep only the encrypted candidate
