@@ -169,7 +169,7 @@ def ends(marks, since, until):
 
 
 KINDS = (
-    (r"what \d+ datasets hand on|what has landed|a history over", "what the runs hand on (leader)"),
+    (r"what \d+ datasets hand on|what has landed|a history (?:of|over) ", "what the runs hand on (leader)"),
     (r"a sweep of", "sweeps (crew)"),
     (r"the part of", "parts of findings"),
     (r"the newest rows of", "newest rows"),
