@@ -98,6 +98,14 @@ fn Inbox.hear_bell(inbox: Inbox) -> bool {
 /// `pace.wait` stands around it: it counts for no picture.
 pub fn Inbox.wait(inbox: Inbox, seconds: Option<f64>) -> bool {
     if inbox.has_news() { return true }
+    inbox.sleep(seconds)
+}
+/// The same for whoever takes only what the desktop says: what others have made and nobody takes yet doesn't keep him awake.
+pub fn Inbox.wait_told(inbox: Inbox, seconds: Option<f64>) -> bool {
+    if inbox.told.len() != 0 || inbox.held.len() != 0 { return true }
+    inbox.sleep(seconds)
+}
+priv fn Inbox.sleep(inbox: Inbox, seconds: Option<f64>) -> bool {
     let came: Option<window.Told> = match seconds {
         .None => try inbox.told.recv()
         .Some(limit) => inbox.told.recv_timeout(nanoseconds(limit)).ok()
@@ -107,13 +115,15 @@ pub fn Inbox.wait(inbox: Inbox, seconds: Option<f64>) -> bool {
     true
 }
 /// Sleeps for so many nanoseconds, though something has come, until something comes that somebody waits for the answer to (`is_awaited`), and says whether it has. What came stays in its order.
-pub fn Inbox.wait_out(inbox: Inbox, left: u64) -> bool needs { std.sys.Clock } {
+///
+/// `heeds_bell`: also whoever only rang. Not while his command is being answered: he has rung for the very turn that this sleep stands behind.
+pub fn Inbox.wait_out(inbox: Inbox, left: u64, heeds_bell: bool = true) -> bool needs { std.sys.Clock } {
     let end = std.sys.Clock.now().saturating_add(left)
     // What `wait` has taken out lies in the other list already.
     let count = inbox.held.len()
     let is_over = false
     for _ in 0..count { if inbox.held.try_recv() is .Ok(told) {
-        is_over = is_over || is_awaited(told)
+        is_over = is_over || is_awaited(told) && (heeds_bell || !is_bell(told))
         let _ = inbox.held.send(told)
     } }
     while !is_over {
@@ -121,11 +131,12 @@ pub fn Inbox.wait_out(inbox: Inbox, left: u64) -> bool needs { std.sys.Clock } {
         // What lies there once the time is over is looked at all the same.
         let next: Option<window.Told> = if now < end { inbox.told.recv_timeout(end - now).ok() } else { inbox.told.try_recv().ok() }
         let .Some(told) = next else { return false }
-        is_over = is_awaited(told)
+        is_over = is_awaited(told) && (heeds_bell || !is_bell(told))
         let _ = inbox.held.send(told)
     }
     true
 }
+priv fn is_bell(told: window.Told) -> bool { told is .Redraw(whose) && whose == BELL }
 /// A day at most: whoever waits longer asks again, and no wish is too large for the clock.
 fn nanoseconds(seconds: f64) -> u64 { if seconds > 0.0 { (seconds.min(86_400.0) * 1e9).to_u64() } else { 0 } }
 /// Whether something lies in it. 20 ns: asked between two pieces of work that can wait.

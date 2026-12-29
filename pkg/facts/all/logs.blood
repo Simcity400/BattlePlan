@@ -46,8 +46,22 @@ pub struct RunSpan { pub first: i32, pub last: i32, pub ends: bool }
 @derive(Copy)
 pub struct GoesOn { pub before: u64, pub hours: RunSpan, pub seam: facts.kit.Seam, pub shown: i32 }
 
+/// Whether that needs none of the game's files, so that it can be done where they are not at hand (`join_alone`).
+pub fn Dataset.joins_alone(dataset: Dataset) -> bool { dataset is .OperationsLog | .RaidLog | .MarketLedger | .Naval(.BattlesLog) | .Naval(.SinkingsLog) }
+/// `join_log` for such a one.
+pub fn Dataset.join_alone(dataset: Dataset, mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) {
+    match dataset {
+        .OperationsLog => { let log = joined_operations(found, place, hours, from); found[place].operation_log = move log }
+        .RaidLog => { let log = joined_raids(found, place, hours, from); found[place].raid_log = move log }
+        .MarketLedger => { let log = joined_deals(found, place, hours, from); found[place].deal_log = move log }
+        .Naval(.BattlesLog) => { let log = joined_battles(found, place, hours, from); found[place].battles_log = move log }
+        .Naval(.SinkingsLog) => { let log = joined_sinkings(found, place, hours, from); found[place].sinkings_log = move log }
+        _ => ()
+    }
+}
 /// Works it out for the run at `place`. The run before must have its part already.
 pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) needs { facts.kit.Content } {
+    if dataset.joins_alone() { dataset.join_alone(mut found, place, hours, from); return }
     match dataset {
         .EventChoices => { let log = joined_choices(found, place, hours, from); found[place].choice_log = move log }
         .Decisions => {
@@ -76,19 +90,14 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
             found[place].service_from = before
             found[place].is_service_joined = true
         }
-        .OperationsLog => { let log = joined_operations(found, place, hours, from); found[place].operation_log = move log }
-        .RaidLog => { let log = joined_raids(found, place, hours, from); found[place].raid_log = move log }
         .LicenceTotals => {
             let priced: Option<facts.shared.RateRows> = if lent(found[place].licence_rates) is .Some(own) { .Some(own.priced()) } else { .None }
             found[place].licence_priced = move priced
         }
-        .MarketLedger => { let log = joined_deals(found, place, hours, from); found[place].deal_log = move log }
         .TradeTotals => {
             let priced: Option<facts.shared.RateRows> = if lent(found[place].trade_rates) is .Some(own) { .Some(own.priced()) } else { .None }
             found[place].trade_priced = move priced
         }
-        .Naval(.BattlesLog) => { let log = joined_battles(found, place, hours, from); found[place].battles_log = move log }
-        .Naval(.SinkingsLog) => { let log = joined_sinkings(found, place, hours, from); found[place].sinkings_log = move log }
         .ConstructionLog => join_projects(mut found, place, hours, from)
         _ => ()
     }

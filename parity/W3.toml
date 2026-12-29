@@ -77,7 +77,8 @@ line = "the earliest hour of a warning on a sheet that is retimed"
 lines = 0
 shown = "pkg/dash/page/page_tests.blood: a resting widget reports missing figures at the shown hour before any input"
 reason = "Rust dashboard-host/src/hosted.rs retime skips widget-bars/src/layout.rs withhold. Dragging time backwards through unchanged bars can leave a later first hour in the missing data list. Keep the warning at the hour the widget shows."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 case = "bars-calm"

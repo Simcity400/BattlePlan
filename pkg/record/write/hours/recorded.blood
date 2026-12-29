@@ -48,3 +48,16 @@ pub fn recorded_tables(capture: record.file.CaptureMode) -> Vec<Recorded> {
     }
     tables
 }
+
+/// Preserve the declaration of a recovered journal, including the daily hour that went with its building inputs.
+/// An open run must match exactly, and a run that starts later in the same capture still has the earlier columns.
+pub fn HourWriter.follow_journal(mut writer: HourWriter, widths: [u64]) {
+    for recorded in mut writer.recorded {
+        let width = widths[recorded.store]
+        let extra = if recorded.declared.shape == .State { 3u64 } else { 0u64 }
+        if width + extra < recorded.declared.columns.len() {
+            recorded.declared.columns.truncate(width + extra)
+            if recorded.store == record.tables.Table.StateBuildingInputs.id().to_u64() { recorded.declared.refresh = .Daily { slot: 14 } }
+        }
+    }
+}

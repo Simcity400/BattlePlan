@@ -1,0 +1,201 @@
+/// Reads out of a recording as pages, charts and names do, with nothing held of it but where its epochs lie.
+///
+///     bill RECORDING ROUNDS [KIND ..]
+///
+/// the least ms by the clock and of processors of each question, over so many rounds. KIND: `chart` every change of all columns of a table over the whole campaign, `few` of one of its rows, `late` over the last 500 hours of
+/// a run, `world` all tables that scripts look at, at eight hours, `table` each of them alone, `sweep` one row of a table through all hours. `BILL|kind|what|clock ms|processor ms|what came of it`, the dearest first, and a line for the sum.
+///
+///     tell RECORDING SEED COUNT
+///
+/// a digest of what `steps`, `read`, `read_again` and a world say at COUNT chance places: every cell, state, number, text, hour and refusal, and what sweeps hear between chance hours. Two programs that read alike print the same. At last rows made straight from the planes are held against those made cell by cell. Half of the stretches begin or end where an epoch or a
+/// standing does.
+namespace parity_read_once
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+bundle Asks = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sys.process.Native }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native } { try run(args) }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+priv fn number_of(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch { _ => fail failed("$text is no number") } }
+fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+
+priv fn run(args: Vec<str>) needs { Asks } fails { Failed } {
+    if args.len() < 3 { fail failed("bill RECORDING ROUNDS [KIND ..] | tell RECORDING SEED COUNT") }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(args[1], .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    on.hold_epochs()
+    match args[0] {
+        "bill" => bill(on, number_of(args[2])?, args[3..], mut unpacker)?
+        "tell" => {
+            let count = if args.len() > 3 { number_of(args[3])? } else { 100 }
+            tell(on, number_of(args[2])?, count)?
+            tell_alike(on, number_of(args[2])?, count)?
+        }
+        _ => fail failed("${args[0]} is no question")
+    }
+}
+
+/// One question and what it cost, in thousandths of a ms.
+priv struct Cost { kind: str, what: str, clock: u64, cpu: u64, came: u64 }
+priv fn timed(kind: str, what: str, rounds: u64, ask: () -> u64) -> Cost needs { std.sys.Clock, sys.process.Native } {
+    let cost = Cost { kind: kind.clone(), what: what.clone(), clock: std.u64.MAX, cpu: std.u64.MAX, came: 0 }
+    for _ in 0..std.num.max(rounds, 1) {
+        let (clock, cpu) = (std.time.Timer.start(), sys.process.process_ns())
+        cost.came = ask()
+        cost.clock = std.num.min(cost.clock, clock.elapsed_ns() / 1_000)
+        cost.cpu = std.num.min(cost.cpu, (sys.process.process_ns() - cpu) / 1_000)
+    }
+    cost
+}
+priv fn told(us: u64) -> str { "${us / 1_000}.${us / 100 % 10}" }
+priv fn say_costs(move costs: Vec<Cost>, most: u64) needs { std.sys.Stdio } fails { Failed } {
+    if costs.is_empty() { return }
+    costs.sort_by { a, b => b.cpu.cmp(a.cpu) }
+    let (clock, cpu, came): (u64, u64, u64) = (0, 0, 0)
+    for at in 0..costs.len() {
+        let own: view Cost = costs[at]
+        clock += own.clock
+        cpu += own.cpu
+        came += own.came
+        if at < most { say("BILL|${own.kind}|${own.what}|${told(own.clock)}|${told(own.cpu)}|${own.came}")? }
+    }
+    say("BILL|${costs[0].kind}|SUM of ${costs.len()}|${told(clock)}|${told(cpu)}|$came")?
+}
+
+fn values_of(table: record.file.TableDirectory) -> Vec<record.file.Field> { [column.field for column in table.columns if column.field is .Value(_)] }
+fn name_of(table: record.file.TableId) -> str { match table { .Recorded(id) => if record.tables.Table.of(id) is .Some(own) { own.name() } else { "table $id" }, .Form(id) => "form $id", .Carry(id) => "carry $id" } }
+priv fn steps_in(steps: [record.hour.Steps]) -> u64 {
+    let count: u64 = 0
+    for own in steps {
+        count += own.alive.steps.len()
+        for column in own.columns { count += column.steps.len() }
+    }
+    count
+}
+
+/// `=Name` among the kinds: of tables with that name alone.
+priv fn names_all(kinds: [str], name: str) -> bool { std.slice.any(kinds, { own => own == "=$name" }) || !std.slice.any(kinds, { own => own.starts_with("=") }) }
+priv fn has(kinds: [str], kind: str) -> bool { kinds.is_empty() || std.slice.any(kinds, { own => own == kind }) }
+priv fn asked(on: record.file.Recording, run: u32, table: record.file.TableDirectory, move rows: record.hour.Which, from: i32, last: i32) -> u64 needs { record.file.Reading, std.tasks.Tasks } {
+    steps_in(record.hour.steps(on, record.hour.Kept.nothing(), [record.hour.Wish { table: table.table, fields: values_of(table), rows }], run, from, last))
+}
+priv fn bill(on: record.file.Recording, rounds: u64, kinds: [str], mut unpacker: record.file.Unpacker) needs { Asks } fails { Failed } {
+    let nothing = record.hour.Kept.nothing()
+    say("threads ${std.tasks.Tasks.width()}, ${on.runs.len()} runs")?
+    // The longest run: what is drawn over a campaign is mostly it.
+    let longest: u64 = 0
+    for at in 0..on.runs.len() { if on.runs[at].directory.through - on.runs[at].directory.first > on.runs[longest].directory.through - on.runs[longest].directory.first { longest = at } }
+    let run: view record.file.Run = on.runs[longest]
+    let (first, last, number) = (run.directory.first, run.directory.through, run.directory.run)
+    say("the longest run is $number, hours $first to $last")?
+    if has(kinds, "chart") || has(kinds, "few") || has(kinds, "late") {
+        let (chart, few, late): (Vec<Cost>, Vec<Cost>, Vec<Cost>) = ([], [], [])
+        for table in run.directory.tables {
+            if table.shape == .Log || !(table.table is .Recorded(_)) || table.keys == 0 { continue }
+            let name = name_of(table.table)
+            if !names_all(kinds, name) { continue }
+            if has(kinds, "chart") { chart.push(timed("chart", name, rounds, { => asked(on, number, table, .All, first, last) })) }
+            if has(kinds, "few") { few.push(timed("few", name, rounds, { => asked(on, number, table, .Rows([table.keys / 2]), first, last) })) }
+            if has(kinds, "late") { late.push(timed("late", name, rounds, { => asked(on, number, table, .All, std.num.max(first, last - 500), last) })) }
+        }
+        say_costs(move chart, 25)?
+        say_costs(move few, if rounds == 1 { 1_000 } else { 12 })?
+        say_costs(move late, 12)?
+    }
+    // How much of the sections that a table's columns lie in is unpacked before the last byte that anybody wants of them, and of what kind they are.
+    if std.slice.any(kinds, { own => own == "needed" }) {
+        let (all, needed, packs, shared, single): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        for table in run.directory.tables {
+            if table.shape == .Log || table.keys == 0 || !(table.table is .Recorded(_)) || !names_all(kinds, name_of(table.table)) { continue }
+            let wanted: Vec<(record.file.Extent, u64)> = []
+            for column in table.columns {
+                let places = on.container.epochs_between(column, first, first, last, mut unpacker) catch { why => fail failed(why.text()) }
+                for place in places {
+                    for part in place.parts {
+                        let slot: u64 = if part.section.slot is .Some(own) { own.to_u64() } else { 0 }
+                        wanted.push((part.section.extent, slot))
+                    }
+                }
+            }
+            let (own_all, own_needed): (u64, u64) = (0, 0)
+            // Of each section the last slot.
+            wanted.sort_by { a, b => a.0.offset.cmp(b.0.offset).then(b.1.cmp(a.1)) }
+            for at in 0..wanted.len() {
+                if at > 0 && wanted[at - 1].0.offset == wanted[at].0.offset { continue }
+                let (extent, slot) = wanted[at]
+                let size = extent.raw.to_u64()
+                let raw = on.container.section(extent, mut unpacker) catch { why => fail failed(why.text()) }
+                own_all += size
+                let lengths = record.file.slot_weights(raw) catch { _ => [] }
+                let sum: u64 = 0
+                for length in lengths { sum += length }
+                if (try record.file.SectionKind.of(raw)) is .Ok(.Pack) && !lengths.is_empty() && sum <= size {} else {
+                    own_needed += size
+                    if lengths.is_empty() { single += size } else { shared += size }
+                    continue
+                }
+                packs += size
+                own_needed += size - sum
+                for i in 0..slot + 1 { own_needed += lengths[i] }
+            }
+            all += own_all
+            needed += own_needed
+            if own_all > 20_000_000 { say("NEEDED|${name_of(table.table)}|$own_needed of $own_all")? }
+        }
+        say("NEEDED|all|$needed of $all|packs $packs|bundles $shared|single $single")?
+    }
+    let hours: Vec<i32> = [(first.to_i64() + (last.to_i64() - first.to_i64()) * (2 * at + 1) / 16).to_i32() for at in 0..8i64]
+    if has(kinds, "world") {
+        let costs: Vec<Cost> = [timed("world", "all tables at $hour", rounds, { => script.triggers.World.read(on, nothing, record.file.RunHour { run: number, hour }, first).rows.countries.len() }) for hour in hours]
+        say_costs(move costs, 8)?
+    }
+    if has(kinds, "table") {
+        let costs: Vec<Cost> = []
+        for (name, set) in script.triggers.TableSet.ALL.each() {
+            if !names_all(kinds, name) { continue }
+            costs.push(timed("table", name, rounds, { =>
+                let rows: u64 = 0
+                for hour in hours { rows += script.triggers.World.after(script.triggers.World.nothing(hour), on, nothing, record.file.RunHour { run: number, hour }, first, set).rows.countries.len() }
+                rows
+            }))
+        }
+        say_costs(move costs, 100)?
+    }
+    if has(kinds, "sweep") {
+        let costs: Vec<Cost> = []
+        for table in run.directory.tables {
+            let .Recorded(id) = table.table else { continue }
+            if table.shape == .Log || table.keys == 0 || !names_all(kinds, name_of(table.table)) { continue }
+            let keys = on.keys_of(nothing, table) catch { why => fail failed(why.text()) }
+            let key = keys[keys.len() / 2]
+            let fields: Vec<facts.kit.Field> = [facts.kit.Field { table: id, column: at, letter: if column.kind == .Number { 'o' } else { 'b' } } for column in table.columns if column.field is .Value(at)]
+            costs.push(timed("sweep", name_of(table.table), rounds, { =>
+                let sweeps: Vec<Look> = [Look { fields: fields.clone(), range: facts.kit.KeyRange { table: id, first: key, last: key }, hours: 0 }]
+                let _ = try facts.sweep.sweep(on, run, mut sweeps, record.write.Stop.new(), mut unpacker)
+                if sweeps.is_empty() { 0 } else { sweeps[0].hours }
+            }))
+        }
+        say_costs(move costs, if rounds == 1 { 1_000 } else { 20 })?
+    }
+}
+/// Looks at one row of a table.
+priv struct Look { fields: Vec<facts.kit.Field>, range: facts.kit.KeyRange, hours: u64 }
+impl facts.sweep.Sweep for Look {
+    fn reads(sweep: Look) -> Vec<facts.kit.Field> { sweep.fields.clone() }
+    fn only(sweep: Look) -> Vec<facts.kit.KeyRange> { [sweep.range] }
+    fn hour(mut sweep: Look, mut past: facts.sweep.Past) { let _ = past.hour; sweep.hours += 1 }
+    fn wake(sweep: Look) -> i32 { let _ = sweep.hours; std.i32.MAX }
+    fn remembers(sweep: Look) -> i32 { let _ = sweep.hours; std.i32.MAX }
+    fn goes_back(sweep: Look) -> bool { let _ = sweep.hours; false }
+    fn end(mut sweep: Look, through: i32) { let _ = (sweep.hours, through) }
+}

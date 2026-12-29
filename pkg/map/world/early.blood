@@ -5,10 +5,11 @@ namespace map.world
 /// Both ends of it, lent by whoever loads. `hands`: a hand on the card comes here as soon as there is a card, and it is closed when none will come. `paints`: what lies on the card, one lot or none, for the
 /// part that draws with it (`LoadGiven.painted`), and closed once no more comes. `texts`: what the compiler is asked, all of a load at once, for `Ahead.compile`. `read`: the files of the ground's pictures
 /// as they were read, for `Ahead.paint`. The basis waits for neither of the two, only the part that draws with an answer does. `round`: how often the load began anew because a file had changed: what an
-/// earlier round has read counts no more. `is_over`: nobody wants the load any more. `makers`: as `hands`, for `Ahead.make`. `programs`: the shader files whose pipelines that makes.
-pub struct Ahead { pub hands: std.sync.Channel<wgpu.Card>, pub makers: std.sync.Channel<wgpu.Card>, programs: std.sync.Channel<map.view.EarlyPrograms>, paints: std.sync.Channel<Paints>, texts: std.sync.Channel<Vec<shade.Missing>>, read: std.sync.Channel<PaintRead>, round: std.sync.Atomic<u64>, is_over: std.sync.Atomic<bool> }
+/// earlier round has read counts no more. `is_over`: nobody wants the load any more. `makers`: as `hands`, for `Ahead.make`. `programs`: the shader files whose pipelines that makes. `sights`: for whoever reads
+/// the first hour beside the basis (`Ahead.sight`).
+pub struct Ahead { pub hands: std.sync.Channel<wgpu.Card>, pub makers: std.sync.Channel<wgpu.Card>, programs: std.sync.Channel<map.view.EarlyPrograms>, paints: std.sync.Channel<Paints>, texts: std.sync.Channel<Vec<shade.Missing>>, read: std.sync.Channel<PaintRead>, sights: std.sync.Channel<EarlySight>, round: std.sync.Atomic<u64>, is_over: std.sync.Atomic<bool> }
 pub fn Ahead.new() -> Ahead {
-    Ahead { hands: std.sync.Channel.unbounded<wgpu.Card>(), makers: std.sync.Channel.unbounded<wgpu.Card>(), programs: std.sync.Channel.unbounded<map.view.EarlyPrograms>(), paints: std.sync.Channel.unbounded<Paints>(), texts: std.sync.Channel.unbounded<Vec<shade.Missing>>(), read: std.sync.Channel.unbounded<PaintRead>(), round: std.sync.Atomic.new(0u64), is_over: std.sync.Atomic.new(false) }
+    Ahead { hands: std.sync.Channel.unbounded<wgpu.Card>(), makers: std.sync.Channel.unbounded<wgpu.Card>(), programs: std.sync.Channel.unbounded<map.view.EarlyPrograms>(), paints: std.sync.Channel.unbounded<Paints>(), texts: std.sync.Channel.unbounded<Vec<shade.Missing>>(), read: std.sync.Channel.unbounded<PaintRead>(), sights: std.sync.Channel.unbounded<EarlySight>(), round: std.sync.Atomic.new(0u64), is_over: std.sync.Atomic.new(false) }
 }
 /// Has the compiler answer them, side by side, the longest first; the answers lie in the store. A task of its own beside `Basis.load_ahead`; it returns behind `is_read`.
 pub fn Ahead.compile(ahead: Ahead, shaders: shade.Store) needs { Loading } {
@@ -35,13 +36,15 @@ pub fn Ahead.is_read(ahead: Ahead) {
     ahead.texts.close()
     ahead.programs.close()
     ahead.read.close()
+    ahead.sights.close()
 }
 /// Nobody wants the load any more: what is not begun yet is left. Whoever closes the window waits for no text that nobody has begun with.
 pub fn Ahead.end(ahead: Ahead) { ahead.is_over.store(true, std.sync.Ordering.Release) }
 fn Ahead.is_ended(ahead: Ahead) -> bool { ahead.is_over.load(std.sync.Ordering.Acquire) }
 /// With what nobody has taken.
 pub fn Ahead.close(move ahead: Ahead) needs { wgpu.Gpu } {
-    let Ahead { hands, makers, programs, paints, texts, read, .. } = move ahead
+    let Ahead { hands, makers, programs, paints, texts, read, sights, .. } = move ahead
+    sights.release()
     texts.release()
     programs.release()
     makers.close_drain { move one => one.close() }
@@ -52,6 +55,28 @@ pub fn Ahead.close(move ahead: Ahead) needs { wgpu.Gpu } {
 
 /// Before a load begins anew: the pictures are those of files that have changed meanwhile. What `Ahead.paint` is still working at it, or whoever would draw with it, throws away.
 pub fn Ahead.forget(ahead: Ahead) { let _ = ahead.round.fetch_add(1, std.sync.Ordering.AcqRel) }
+
+/// What decides which tables the first hour of a map is read for. It is known as soon as the rules are, long before the basis is whole, so that hour can be read beside the basis.
+pub struct EarlySight { pub size: map.base.MapSize, pub camera: map.base.MapDefines, pub limits: map.layers.run.Limits }
+/// How high the map's camera stands when nobody has moved it yet (`Camera.opening`). Where it stands east and west only the hour tells, and no table rests on that.
+pub fn EarlySight.height(sight: EarlySight, viewport: [u32; 2], projection: map.base.Projection) -> f32 needs { sys.maths.C } {
+    if content.settings.fits_game_interface([viewport[0].to_i32(), viewport[1].to_i32()]) { return sight.camera.campaign_height() }
+    map.base.Camera.opening(sight.size, map.base.MapDefines { projection, ..sight.camera }, viewport, .None).height
+}
+/// Whether the basis says the same. Otherwise a file has changed meanwhile, and what was read for this sight counts for nothing.
+pub fn EarlySight.holds(sight: EarlySight, basis: Basis) -> bool { sight.size == basis.size() && sight.camera == basis.camera && sight.limits == basis.limits }
+/// Waits for it. None where nobody can tell it before the basis is whole, as with visual mods that change the rules. Whoever reads the basis says when none comes any more: `no_more_sights` or `is_read`.
+pub fn Ahead.sight(ahead: Ahead) -> Option<EarlySight> { (try ahead.sights.recv()).ok() }
+pub fn Ahead.no_more_sights(ahead: Ahead) { ahead.sights.close() }
+/// By the rules that are drawn, which no visual mod changes here. What can't be told is left to the basis, which says why.
+fn early_sight(given: BasisGiven, ahead: Ahead, rules: content.defines_values.Defines) needs { Loading } {
+    let (.Some(tilt), .Ok(size)) = (given.tilt, try early_size(given.layers)) else { return }
+    let .Ok(camera) = try map.base.MapDefines.load(rules, tilt) else { return }
+    let graphics = GraphicsRules { shown: .None, recorded: rules }
+    let limits = graphics.limits(camera, snow_grade_of(given.layers.presentation()))
+    if graphics.look_rules() is .Ok(own) { limits.looks = .Some(own) }
+    let _ = ahead.sights.send(EarlySight { size, camera, limits })
+}
 
 /// The shader files that the map always draws with, for a map of this size, and behind them those that only the asks here have read: they are let go with the others.
 struct EarlyShaders { size: map.base.MapSize, effects: Vec<Result<shade.Effect, str>> }

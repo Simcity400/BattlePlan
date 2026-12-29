@@ -8,10 +8,10 @@ namespace agent.channel
 pub const CANCEL_CHECK_EVERY: u64 = 100_000_000
 /// Nanoseconds `Call.progress` waits for the client to acknowledge a checked progress note.
 pub const PROGRESS_WAIT: u64 = 2_000_000_000
-/// Nanoseconds `ask_cancel` waits for a plain `cancelCheck` (write + reply) before hanging up on a silent client.
+/// Nanoseconds to establish that a client answers `cancelCheck` before queuing its command.
 pub const CANCEL_REPLY_WAIT: u64 = 5_000_000_000
-/// Nanoseconds `ask_cancel` waits for a progress-bearing `cancelCheck` (write + reply) so a CLI with a briefly
-/// stalled stderr progress pipe keeps its reply while a dead client still ends.
+/// Nanoseconds for progress and checks after an app command has begun. A client may be
+/// starting another CLI or waiting for its progress pipe to drain.
 pub const PROGRESS_REPLY_WAIT: u64 = 30_000_000_000
 /// Nanoseconds a finished reply may take to finish writing after `stop` (one deadline for the entire remainder).
 pub const FINAL_REPLY_WAIT: u64 = 2_000_000_000
@@ -115,7 +115,7 @@ priv fn relay_with_timing(mut stream: Stream, request: std.json.Value, timing: R
     let command = game.json.text_at(request, "command") ?? "session"
     let cancel = Shared.new(Cancel.new())
     let ended = try {
-        let initial = if cancellable { ask_cancel(mut stream, command, .None, cancel, timing)? } else { CancelCheck.Answered }
+        let initial = if cancellable { ask_cancel(mut stream, command, .None, cancel, timing.cancel_reply, timing.final_reply)? } else { CancelCheck.Answered }
         match initial {
             .StoppedBefore => { write_reply_within(stream, unavailable(), timing.final_reply)? }
             .StoppedWaiting => {
@@ -168,7 +168,7 @@ priv fn carry(mut stream: Stream, command: str, cancellable: bool, cancel: Share
         match move next_word(updates, within, stream.ends()) {
             .Said(.Progress { note, checked }) => {
                 if checked {
-                    match ask_cancel(mut stream, command, .Some(note), cancel, timing)? {
+                    match ask_cancel(mut stream, command, .Some(note), cancel, timing.progress_reply, timing.final_reply)? {
                         .Answered => { let _ = checks.send(true) }
                         .StoppedBefore => return finish_stopped(stream, cancel, updates, false, timing.final_reply)?
                         .StoppedWaiting => return finish_stopped(stream, cancel, updates, true, timing.final_reply)?
@@ -183,7 +183,8 @@ priv fn carry(mut stream: Stream, command: str, cancellable: bool, cancel: Share
                 return .Done { drain: false }
             }
             .Quiet => {
-                match ask_cancel(mut stream, command, .None, cancel, timing)? {
+                let wait = if in_app { timing.progress_reply } else { timing.cancel_reply }
+                match ask_cancel(mut stream, command, .None, cancel, wait, timing.final_reply)? {
                     .Answered => {
                         if in_app && is_set(cancel) {
                             write_reply_within(stream, cancelled(command), timing.final_reply)?
@@ -213,9 +214,8 @@ priv fn given(updates: sys.threads.Heard<Update>) -> Option<std.json.Value> {
 }
 
 /// Asks the asker whether to go on, with a note if there is one. One deadline bounds both the write and the reply.
-priv fn ask_cancel(mut stream: Stream, command: str, move note: Option<std.json.Value>, cancel: Shared<Cancel>, timing: RelayTiming) -> CancelCheck needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
+priv fn ask_cancel(mut stream: Stream, command: str, move note: Option<std.json.Value>, cancel: Shared<Cancel>, wait: u64, final_reply: u64) -> CancelCheck needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
     if stream.is_stopped() { return .StoppedBefore }
-    let wait = if note.is_some() { timing.progress_reply } else { timing.cancel_reply }
     let deadline = std.sys.Clock.now().saturating_add(wait)
     let members: Vec<(str, std.json.Value)> = [("cancelCheck", game.json.of_bool(true))]
     if move note is .Some(note) { members.push(("progress", move note)) }
@@ -233,7 +233,7 @@ priv fn ask_cancel(mut stream: Stream, command: str, move note: Option<std.json.
             if how is .TimedOut {
                 set(cancel)
                 let refusal = agent.Failure.timeout("The client did not answer cancelCheck within ${wait / 1_000_000} ms.")
-                write_reply_within(stream, agent.Reply.failed(refusal).envelope(command), timing.final_reply)?
+                write_reply_within(stream, agent.Reply.failed(refusal).envelope(command), final_reply)?
             }
             fail broken_of(how)
         }

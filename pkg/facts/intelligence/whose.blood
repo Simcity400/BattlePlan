@@ -1,0 +1,83 @@
+/// The logs of operations and of raids by country (`facts.sweep.Whose`).
+namespace facts.intelligence
+
+/// A completion that names no operation is a thing of its own.
+priv fn thing_of_completion(one: FoundCompletion) -> u64 { one.id ?? facts.sweep.thing_of_key(one.key_high, one.key_low) }
+/// An operation by the game's number. Both countries stand there by their own numbers, so it belongs to whoever ever holds them.
+impl facts.sweep.Whose for OperationEvents {
+    fn goes_on() -> bool { true }
+    fn whose(found: OperationEvents) -> Vec<(u64, u32)> {
+        let slots: Map<u32, Vec<u32>> = Map.new()
+        for place in found.places {
+            if place.state != PLACED { continue }
+            let known = slots.get_cloned(place.country) ?? []
+            if !known.contains(place.slot) { known.push(place.slot); slots.insert(place.country, known) }
+        }
+        let parts: Vec<(u64, u32, Option<u32>)> = [(one.id, one.owner, Option<u32>.Some(one.target)) for one in found.operations]
+        for one in found.completions { parts.push((thing_of_completion(one), one.owner, one.target)) }
+        let all: Vec<(u64, u32)> = []
+        for (thing, owner, target) in parts {
+            all.push((thing, record.write.NOBODY))
+            for country in [Option<u32>.Some(owner), target] { if country is .Some(own) { for slot in slots.get_cloned(own) ?? [] { all.push((thing, slot)) } } }
+        }
+        all
+    }
+    fn about_these(found: OperationEvents, things: [u64]) -> OperationEvents {
+        let texts = facts.sweep.Moved.of(found.texts.len())
+        let own = OperationEvents.nothing()
+        let countries: Set<u32> = Set.new()
+        for one in found.operations {
+            if !facts.sweep.is_among(things, one.id) { continue }
+            for country in [one.owner, one.target] { let _ = countries.insert(country) }
+            own.operations.push(FoundOperation { word: texts.maybe(one.word), ..one })
+        }
+        for one in found.completions {
+            if !facts.sweep.is_among(things, thing_of_completion(one)) { continue }
+            let _ = countries.insert(one.owner)
+            if one.target is .Some(country) { let _ = countries.insert(country) }
+            own.completions.push(FoundCompletion { word: texts.maybe(one.word), outcome: texts.place(one.outcome), ..one })
+        }
+        for one in found.places { if countries.contains(one.country) { own.places.push(if one.state == PLACE_UNTOLD { FoundPlace { slot: texts.place(one.slot), ..one } } else { one }) } }
+        for hours in found.dark { own.dark.push(facts.kit.DarkHours { why: texts.place(hours.why), ..hours }) }
+        for hours in found.incomplete { own.incomplete.push(facts.kit.DarkHours { why: texts.place(hours.why), ..hours }) }
+        own.texts = texts.texts(found.texts)
+        own
+    }
+}
+
+/// A raid by its key. The counts of raids rest on who held which slot when; the log does not, so a leaf leaves that out.
+impl facts.sweep.Whose for RaidEvents {
+    fn goes_on() -> bool { true }
+    fn whose(found: RaidEvents) -> Vec<(u64, u32)> {
+        let all: Vec<(u64, u32)> = []
+        for one in found.raids.rows() {
+            let thing = facts.sweep.thing_of_key(one.key_high, one.key_low)
+            all.push((thing, record.write.NOBODY))
+            all.push((thing, one.raider))
+            if one.victim is .Some(slot) { all.push((thing, slot)) }
+        }
+        all
+    }
+    fn about_these(found: RaidEvents, things: [u64]) -> RaidEvents {
+        let texts = facts.sweep.Moved.of(found.texts.len())
+        let (raids, own): (Vec<FoundRaid>, RaidEvents) = ([], RaidEvents.nothing())
+        for one in found.raids.rows() {
+            if !facts.sweep.is_among(things, facts.sweep.thing_of_key(one.key_high, one.key_low)) { continue }
+            raids.push(FoundRaid { nobody: texts.maybe(one.nobody), word: texts.maybe(one.word), place: texts.maybe(one.place), ..one })
+        }
+        own.raids = facts.kit.HeldList.of(raids)
+        for hours in found.dark { own.dark.push(facts.kit.DarkHours { why: texts.place(hours.why), ..hours }) }
+        own.texts = texts.texts(found.texts)
+        own
+    }
+    fn packs() -> bool { true }
+    fn pack(found: RaidEvents, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        found.raids.put_as_held(mut out)
+        record.rows.Value.put(found.dark, mut out)?
+        record.rows.Value.put(found.texts, mut out)?
+    }
+    fn unpack(bytes: [u8], mut at: u64) -> RaidEvents fails { record.Invalid } {
+        let raids: facts.kit.HeldList<FoundRaid> = facts.kit.HeldList.take_as_held<FoundRaid>(bytes, mut at)?
+        RaidEvents { raids, dark: record.rows.Value.take(bytes, mut at)?, texts: record.rows.Value.take(bytes, mut at)?, ..RaidEvents.nothing() }
+    }
+}

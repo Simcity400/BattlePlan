@@ -20,6 +20,7 @@ def run(program, *args):
 
 
 def tables(recording):
+    # Different commit cadence, so file positions and session journal cursors differ.
     lines = run("r3.exe", "digests", recording).splitlines()
     if not any(" recorded " in line for line in lines):
         sys.exit(f"{recording} has no recorded tables")
@@ -27,6 +28,7 @@ def tables(recording):
 
 
 def compare(actual, expected):
+    # Keep the status of each table, even if only a refusal's wording differs.
     different = 0
     for a, b in zip_longest(actual, expected):
         if a == b:

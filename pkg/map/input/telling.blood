@@ -14,13 +14,13 @@ struct ListOfLimits {
     /// How the chosen mode is read out, with why it can't be shown or has nothing to show.
     mode_line: str = ""
     /// What stands above them: what the whole recording lacks, and how the picture stands.
-    warned: Vec<(str, str)> = []
     told: Vec<str> = []
     scale_note: Option<str> = .None
     /// The window that has no room, the tooltip that is shown and in how many nanoseconds it changes.
     cut: Option<str> = .None
     tip: Option<str> = .None
     tip_due: Option<u64> = .None
+    tip_changed: bool = false
     /// What the pointer is on, for the next picture.
     counter: Option<map.base.Unit> = .None
     province: Option<u32> = .None
@@ -29,7 +29,7 @@ struct ListOfLimits {
     opener: Option<[f32; 2]> = .None
     dragged_from: Option<[f32; 2]> = .None
     /// Where the button went down on the open window and has not moved it yet, in points.
-    title_press: Option<[f32; 2]> = .None
+    title_press: Option<(u64, [f32; 2])> = .None
     asks_first: bool = false
     /// Which jump of the time the picture came after, and the hour that the open window is shown at.
     seek: u64 = 0
@@ -61,7 +61,7 @@ fn LiveMap.press_limits(mut own: LiveMap, part: LimitsPart) {
 /// Where the pointer is in the map's area. `points`: how many points of the window a pixel of the game's interface has, by which all that is written over the map grows with it. `zoom`: how many
 /// points of the system one of the app's interface has: the pointer is told in the first, the drawing counts in the second.
 struct OverPointer { at: Option<[f32; 2]>, points: f32, zoom: f32 }
-fn stop_key(stop: map.windows.land_combat.host.Stop) -> draw.marks.Key { match stop.target { .Control(name) => draw.marks.Key.of("map control $name"), .Window(name) => draw.marks.Key.of("map window $name") } }
+fn stop_key(stop: map.windows.land_combat.host.Stop) -> draw.marks.Key { match stop.target { .Control(name) => draw.marks.Key.of("map control $name"), .Air(name) => draw.marks.Key.of("map air window $name"), .Window(name) => draw.marks.Key.of("map window $name") } }
 
 // How it stands.
 
@@ -72,7 +72,7 @@ fn LiveMap.stand(own: LiveMap) -> MapStands {
     let ring: Option<draw.marks.Rect> = .None
     if own.has_ring && own.focus.stop(own.stops) is .Some(at) { ring = .Some(own.in_window(own.stops[at].rect)) }
     MapStands {
-        shown, is_loading: !own.is_shown_whole, is_whole: own.is_whole, is_new: own.is_new, next_due: own.next_due(), viewer: if view_.slot.shown is .Some(shown_hour) { shown_hour.viewer } else { .None }, place: own.eye.place()
+        shown, is_loading: !own.is_shown_whole, is_whole: own.is_whole, is_seen_whole: own.is_seen_whole, is_new: own.is_new, next_due: own.next_due(), viewer: if view_.slot.shown is .Some(shown_hour) { shown_hour.viewer } else { .None }, place: own.eye.place()
         drawn_from: if own.eye.map.is_empty() { .None } else { place_of(own.eye.map[0].placement()) }, holds_pointer: own.steering.is_captured(), has_steering: own.eye.is_free() || own.steering.is_active() || own.focus.focused() is .None
         has_keys: own.focus.focused() is .Some(_), is_typing, keeps_play_keys: own.focus.focused() is .Some(_) || is_typing || own.steering.is_captured() || own.eye.mode == .Walk, ring, caret: .None
     }
@@ -108,6 +108,15 @@ fn LiveMap.next_due(own: LiveMap) -> Option<f32> {
     }
     due
 }
+/// Bounded animations of the map that are running on this picture, or `map` for continuous ambient drift alone.
+fn LiveMap.what_animates(own: LiveMap, mut out: Vec<str>) {
+    let before = out.len()
+    if own.eye.moving() || own.eye.is_free() && (own.eye.flying.moves() || own.eye.is_stepping) { out.push("map.camera") }
+    if own.limits.tip_changed || own.limits.tip_due is .Some(ns) && ns == 0 { out.push("map.tooltip") }
+    if !own.over.is_empty() && (own.over[0].is_running() || own.over[0].controls.is_going() || own.over[0].controls.is_changing()) { out.push("map.window") }
+    if own.is_revealing() { out.push("map.reveal") }
+    if out.len() == before && own.next_due() is .Some(left) && left <= 0.0f32 { out.push("map") }
+}
 fn LiveMap.is_revealing(own: LiveMap) -> bool {
     let .Some(begun) = own.revealed else { return false }
     own.reveal > 0.0f32 && (own.seconds - begun).to_f32() < own.reveal
@@ -122,8 +131,15 @@ fn LiveMap.has_all(mut own: LiveMap, world: map.world.World, first: [map.world.S
         own.revealed = .Some(own.seconds)
     }
     let has_models = own.is_refused(.Models) || own.view_[0].asks() is .None
-    has_pictures && has_models && !own.lacks_scripts && own.is_ground_whole(world) && !own.over[0].window.is_loading() && !own.over[0].window.is_loading_art() && (own.clicked is .None || own.awaits_offers()) && parts.awaits(map.world.later([])).is_empty()
+    own.lacks_parts_alone = has_pictures && has_models && !own.lacks_scripts && own.is_ground_whole(world) && !own.over[0].loading_hour() && !own.over[0].loading_art() && (own.clicked is .None || own.awaits_offers())
+    own.lacks_parts_alone && parts.awaits(map.world.later([])).is_empty()
 }
+/// Behind each `has_all`. Parts that the camera doesn't show are read only once this says yes (`app.turn`), so whoever waits for the picture that is seen must not wait for `is_whole`.
+fn LiveMap.note_whole(mut own: LiveMap, world: map.world.World, first: [map.world.Step]) {
+    own.is_whole = own.has_all(world, first)
+    own.is_seen_whole = own.is_whole || own.lacks_parts_alone && own.sees_all(world, own.shown_steps(world.basis()))
+}
+fn LiveMap.sees_all(own: LiveMap, world: map.world.World, shown: [map.world.Step]) -> bool { own.lacks_parts_alone && world.parts.awaits(shown).is_empty() }
 /// Whether the ground is drawn in the shape that is wanted, with the passes of all that has arrived and with every layer: a camera that moves may leave some for the next pictures. A view that
 /// lacks its passes draws nothing, or no ground, and says so nowhere else.
 fn LiveMap.is_ground_whole(own: LiveMap, world: map.world.World) -> bool {
@@ -141,10 +157,12 @@ fn LiveMap.has_first(own: LiveMap, world: map.world.World, first: [map.world.Ste
     has_come(world.parts, first, own.without_passes(world, view_.shape))
 }
 /// The parts that the cover waits for from where the camera stands now.
-fn LiveMap.first_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.Step> {
+fn LiveMap.first_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.Step> { map.world.before_picture(own.shown_steps(basis)) }
+/// All parts that the camera shows from there.
+fn LiveMap.shown_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.Step> {
     let target: Option<f32> = if own.eye.motion.target() is .Some(place) { .Some(place.height) } else { .None }
     let has_interface = !(own.at is .Film(_)) && (!own.eye.is_free() || own.eye.has_overlays)
-    map.world.before_picture(map.world.needed(basis, own.choices.options, map.layers.run.Heights { height: own.view_[0].camera.height, target }, has_interface))
+    map.world.needed(basis, own.choices.options, map.layers.run.Heights { height: own.view_[0].camera.height, target }, has_interface)
 }
 /// A part that could not be read has come as well.
 fn has_come(parts: map.world.Parts, first: [map.world.Step], without_passes: [map.world.Step]) -> bool { parts.awaits(first).is_empty() && !std.slice.any(without_passes, { step => std.slice.any(first, { own => own == step }) }) }
@@ -244,16 +262,20 @@ fn LiveMap.parts_loading(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
     out
 }
 fn LiveMap.what_moves(own: LiveMap) -> Option<str> {
+    // The map's frame limit can put the next picture after the turn that took the input.
+    if !own.ear.keys.is_empty() || !own.ear.edits.is_empty() || !own.ear.changes.is_empty() || !own.ear.lines.is_empty() {
+        return .Some("The map has not drawn the last change yet.")
+    }
     if own.eye.moving() || own.over[0].controls.is_going() { return .Some("The map is still moving to its place.") }
     if !own.choices.is_hidden && own.over[0].controls.is_reading() { return .Some("The map's search is still opening, or reading the names at this hour.") }
-    if own.over[0].controls.is_changing() { return .Some("The map's buttons are still changing.") }
+    if own.over[0].has_windows && own.over[0].controls.is_changing() { return .Some("The map's buttons are still changing.") }
     .None
 }
 fn LiveMap.what_waits(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
     let out: Vec<str> = []
-    if own.over[0].window.is_loading() { out.push("the open map window is reading its hour") }
-    if own.over[0].window.is_loading_art() { out.push("the open map window is waiting for its pictures") }
-    if own.over[0].window.tip_waits() { out.push("the game's own delay before a tooltip") } else if own.limits.tip is .Some(_) && !own.card.is_whole && !own.is_refused(.Card) { out.push("the map's tooltip is being read") }
+    if own.over[0].loading_hour() { out.push("the open map window is reading its hour") }
+    if own.over[0].loading_art() { out.push("the open map window is waiting for its pictures") }
+    if own.over[0].windows[own.over[0].tip_source].tip_waits() { out.push("the game's own delay before a tooltip") } else if own.limits.tip is .Some(_) && !own.card.is_whole && !own.is_refused(.Card) { out.push("the map's tooltip is being read") }
     let sprites = try given.world.sprites()
     if sprites is .Ok(own_sprites) && own_sprites.is_waiting() { out.push("the map's flags and pictures are loading") }
     if !own.without_passes(given.world, own.wanted_shape ?? own.view_[0].shape).is_empty() {
@@ -271,16 +293,16 @@ fn LiveMap.what_waits(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
 /// (`has_all`), as in the Rust app, but the report says that it lacks them.
 fn LiveMap.lacks_raids(own: LiveMap) -> bool {
     let graphics = own.choices.options.graphics
-    if own.over[0].window.playing || !graphics.counter(graphics.raid_icons) || own.is_refused(.Scripts) { return false }
+    if own.over[0].windows[MAIN_WINDOW].playing || !graphics.counter(graphics.raid_icons) || own.is_refused(.Scripts) { return false }
     own.view_[0].slot.out(.Scripts) is .Some(made) && !made.scripts.is_empty() && made.scripts[0].raid_icons.is_owed()
 }
 /// What the picture that stands was made without, although it is still being worked out. All of it takes minutes in a long campaign and comes by itself, so nothing waits for it but whoever compares pictures.
 /// While the time plays nobody does.
 fn LiveMap.what_lacks(own: LiveMap) -> Vec<str> {
     let out: Vec<str> = []
-    if own.over[0].window.playing { return out }
+    if own.over[0].windows[MAIN_WINDOW].playing { return out }
     let layers: view map.layers.run.Layers = own.view_[0].slot.layers
-    if own.limits.on_screen is .Some(screen) && own.over[0].window.lacks_tactics(screen) { out.push(TACTICS_WAIT.clone()) }
+    if own.limits.on_screen is .Some(screen) && own.over[0].windows[MAIN_WINDOW].lacks_tactics(screen) { out.push(TACTICS_WAIT.clone()) }
     if own.lacks_raids() { out.push("the raids of this hour are still being worked out") }
     if layers.lacks(.Battles) { out.push("whether the player was told of the battles of this hour is still being worked out") }
     // Without the scripts nobody ever does.
@@ -311,7 +333,7 @@ fn LiveMap.shown_card(own: LiveMap) -> Option<MapCard> {
         if !std.slice.any(std.bytes.of_str(words), { byte => byte != '-' }) { continue }
         lines.push(words)
     }
-    .Some(MapCard { lines, is_whole: own.over[0].window.tip_is_whole() && !text.contains(map.cards.READING) })
+    .Some(MapCard { lines, is_whole: own.over[0].windows[own.over[0].tip_source].tip_is_whole() && !text.contains(map.cards.READING) })
 }
 fn told_refusal(layer: map.layers.run.Layer, why: str) -> str { "${layer.name()}: $why" }
 fn LiveMap.parts_not_drawn(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
@@ -327,9 +349,6 @@ fn LiveMap.parts_not_drawn(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
 
 /// What stands above the list: what the recording was made without, and how the picture stands.
 fn LiveMap.tell_state(mut own: LiveMap) {
-    own.limits.warned.clear()
-    if own.partial is .Some(reason) { own.limits.warned.push(("Partial recording:", reason.clone())) }
-    if own.capture is .Map { own.limits.warned.push(("Map recording:", "$NOT_RECORDED")) }
     own.limits.told.clear()
     if own.view_[0].slot.out(.Snow) is .Some(out) && !out.snow.is_empty() { own.limits.told.push("Snow and mud: ${out.snow[0].summary.line()}") }
     if own.highlighted() is .Some(target) { own.limits.told.push("Highlighted: $target") }
@@ -338,25 +357,18 @@ fn LiveMap.tell_state(mut own: LiveMap) {
     }
 }
 /// What a recording of the map alone leaves out (Rust: `scope::omits`).
-priv const NOT_RECORDED: str = "not recorded: division names, organisation and strength (counters and battle windows show none), land counters' supply, attrition, dig-in and order glyphs, division details, fog of war, supply, fronts and plans, raids, some hover details, most map modes and every dashboard."
 /// The button or the counter that is lit.
 fn LiveMap.highlighted(own: LiveMap) -> Option<str> {
     if !own.choices.is_hidden && own.over[0].controls.highlighted() is .Some(path) { return .Some("button:$path") }
-    if own.over[0].window.highlighted() is .Some(path) { return .Some("button:$path") }
+    for window in own.over[0].windows { if window.highlighted() is .Some(path) { return .Some("button:$path") } }
     if own.over[0].counters.pointed() is .Some(unit) { .Some(unit_name(unit)) } else { .None }
 }
 fn unit_name(unit: map.base.Unit) -> str { match unit { .Division(id) => "division:$id", .RailwayGun(id) => "railway_gun:$id", .TaskForce(id) => "task_force:$id" } }
 
-/// The recording notice follows the picture, even with map diagnostics off or a newer hour still loading.
-fn ListOfLimits.notices(own: ListOfLimits, shown: Option<map.view.ShownHour>, loading: bool) -> Option<map.view.Notices> {
-    let details = map.view.Diagnostics {}
-    if own.is_wanted {
-        details = map.view.Diagnostics { warned: own.warned.clone(), lines: own.told.clone(), warnings: own.lines.clone(), is_open: own.is_open }
-    }
-    if shown is .Some(hour) && hour.doubt is .Some(how) {
-        details.warned.push(("This hour", how.words()))
-    } else if !own.is_wanted { return .None }
-    .Some(map.view.Notices { is_loading: own.is_wanted && loading, diagnostics: .Some(details) })
+fn ListOfLimits.notices(own: ListOfLimits, loading: bool) -> Option<map.view.Notices> {
+    if !own.is_wanted { return .None }
+    let details = map.view.Diagnostics { lines: own.told.clone(), warnings: own.lines.clone(), is_open: own.is_open }
+    .Some(map.view.Notices { is_loading: loading, diagnostics: .Some(details) })
 }
 
 /// Every line of the list, in the app's order.
@@ -366,7 +378,7 @@ fn LiveMap.list_limits(own: LiveMap, given: map.view.MapGiven, source: map.view.
     counted(own.card.refused, "Map tooltip: ", mut out)
     counted(own.over[0].tip_notes, "Map tooltip: ", mut out)
     for note in own.notes { out.push("Map tooltip: $note (1)") }
-    for line in own.over[0].window.warnings([]) { out.push(line.clone()) }
+    for window in own.over[0].windows { for line in window.warnings([]) { out.push(line.clone()) } }
     for line in own.over[0].controls.warnings() { out.push(line.clone()) }
     for why in own.air_refused { out.push("Air orders: $why (1 refused)") }
     for line in own.over[0].question.warnings() { out.push(line.clone()) }
@@ -449,7 +461,7 @@ fn job_name(asked: AskedFor) -> str {
         .Raid => "The raid targets' details"
         .Card => "Map tooltip"
         .Pointer => "The pointer over the ground"
-        .Window => "The open window"
+        .Window(slot) => if slot == AIR_WINDOW { "The air region window" } else { "The open window" }
         .Names => "The map's search"
         .NextHour => "The hour that is shown next"
         .State => "The rows of the shown hour"
@@ -534,7 +546,6 @@ fn LiveMap.report_all(own: LiveMap, given: map.view.MapGiven, source: map.view.S
         }
     }
     let warnings = [map.report.plain(line) for line in own.list_limits(given, source, sounds)]
-    if view_.slot.shown is .Some(shown) && shown.doubt is .Some(how) { warnings.push(how.words()) }
     map.report.MapReport {
         shown: if view_.slot.shown is .Some(shown) { .Some((shown.line, shown.hour, own.hour_refused is .Some(_) || view_.slot.is_behind)) } else { .None }, is_loaded, waiting, mode: own.choices.options.mode.token(), mode_shown: own.mode_shown()
         mode_line: map.report.plain(own.mode_words(given)), layers_hour: hour.hour(), layers, province
@@ -608,7 +619,7 @@ fn LiveMap.over_now(mut own: LiveMap, area: draw.marks.Rect, seconds: f64) -> ma
     let out = map.view.MapOver {}
     if !own.is_shown_whole { out.cover = .Some(.Loading) } else if own.is_revealing() { out.cover = .Some(.Revealing(1.0f32 - draw.style.seen_at((own.seconds - (own.revealed ?? own.seconds)).to_f32() / own.reveal))) }
     if own.presses.box(own.scale) is .Some((from_, to)) { out.drag_box = .Some([from_[0].min(to[0]) * own.scale, from_[1].min(to[1]) * own.scale, from_[0].max(to[0]) * own.scale, from_[1].max(to[1]) * own.scale]) }
-    out.notices = own.limits.notices(own.view_[0].slot.shown, own.limits.is_wanted && own.over[0].window.is_loading_art())
+    out.notices = own.limits.notices(own.limits.is_wanted && own.over[0].loading_art())
     if area.width() < 80.0f32 || area.height() < 60.0f32 { return out }
     if own.eye.is_choosing() {
         out.hud = .Some(map.view.Hud { marker: own.eye.marker, card: .Some(map.input.steer.start_card(own.eye.mode == .Walk)) })
@@ -663,7 +674,7 @@ fn LiveMap.let_hear(mut own: LiveMap, given: map.view.MapGiven, mut line: media.
     for own_sound in own.sounds { line.tap(own_sound.effect, own_sound.control) }
     own.sounds.clear()
     if own.limits.voice is .Some(name) {
-        let cool_down = (try given.world.basis().rules.number("NSound", "VOICE_OVER_COOL_DOWN")).ok() ?? 0.0
+        let cool_down = (try given.world.basis().drawing_rules().number("NSound", "VOICE_OVER_COOL_DOWN")).ok() ?? 0.0
         if own.voice.admit(own.seconds, cool_down) { line.tap(name, .None) }
         own.limits.voice = .None
     }

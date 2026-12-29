@@ -56,7 +56,14 @@ class Symbol(c.Structure):
 
 
 def symbols(program):
-    """[(PLACE, NAME)] of everything that the program's .pdb names, by place."""
+    """[(PLACE, NAME)] of everything that has a name in the program, by place: out of PROGRAM.names, a line `PLACE NAME` each as our linker writes it, or out of the program's .pdb."""
+    told = Path(f"{program}.names")
+    if told.is_file():
+        lines = (line.partition(" ") for line in told.read_text(encoding="utf-8").splitlines())
+        found = sorted((int(place), name) for place, _, name in lines)
+        if not any(name.startswith(OURS) for _, name in found):
+            raise OSError(f"{told} names no function of the program")
+        return found
     helper, me, found = c.WinDLL("dbghelp"), w.HANDLE(id(program) & 0x7FFFFFFF | 4), []
     helper.SymLoadModuleEx.restype = c.c_ulonglong
     helper.SymLoadModuleEx.argtypes = [w.HANDLE, w.HANDLE, c.c_wchar_p, c.c_char_p, c.c_ulonglong, w.DWORD, c.c_void_p, w.DWORD]
@@ -151,6 +158,7 @@ def same_place(old, was, new, now, deep=0):
     if not ours or not theirs or was in old.ends or now in new.ends:
         return False
     if ours[:16] == theirs[:16] or deep and ours[:8] == theirs[:8]:
+        # A text ends where the next one begins, and its length stands in the code: eight letters tell it.
         return True
     said, told = ours.partition(b"\0"), theirs.partition(b"\0")
     if said[1] and said[:2] == told[:2] and all(TEXT.match(held[0] + held[2][:4]) for held in (said, told)):
@@ -162,7 +170,9 @@ def same_place(old, was, new, now, deep=0):
         return False
     one, other = struct.unpack("<6i", ours.ljust(24, b"\0")), struct.unpack("<6i", theirs.ljust(24, b"\0"))
     if one[1] == other[1] == -2:
+        # Where a program stops: how far away its text lies, and how far what it is part of.
         return same_place(old, was + one[0], new, now + other[0], deep=1)
+    # A table of distances, each from the table's own beginning.
     return all(a == b or 0 < abs(a) < 1 << 28 and 0 < abs(b) < 1 << 28 and same_place(old, was + a, new, now + b, deep=1) for a, b in zip(one[:2], other[:2]))
 
 
@@ -202,6 +212,7 @@ def difference(old, was, new, now):
     left, right = list(reader.disasm_lite(ours, was)), list(reader.disasm_lite(theirs, now))
     if len(left) != len(right) or not left:
         return "code"
+    # A jump inside a function counts by the instruction that it leads to.
     inside, within = ({row[0]: at for at, row in enumerate(rows)} for rows in (left, right))
     found = None
     for (place, size, does, given), (other_place, other_size, too, taken) in zip(left, right):
@@ -219,6 +230,7 @@ def difference(old, was, new, now):
                 if not same_place(old, place + size + a, new, other_place + other_size + b):
                     return "code"
             elif a != b:
+                # A number in brackets is the place of a field. One that stands alone may be the size of a type, or a constant.
                 field = given.rfind("[", 0, one.start()) > given.rfind("]", 0, one.start())
                 if not field and (min(abs(a), abs(b)) < SIZE or (a - b) % 8 or abs(a - b) > 1 << 16):
                     return "code"
@@ -308,14 +320,14 @@ def book(folder, digest):
 
 
 def noted(folder):
-    """{PART TITLE: {"functions": set of NAMES, "programs": [..]}} as the sweep kept them."""
+    """{PART TITLE: {"functions": set of NAMES, "programs": [..], "asked": HASH}} as the sweep kept them."""
     found, books = {}, {}
     for path in Path(folder).glob("*.touched"):
         held = json.loads(zlib.decompress(path.read_bytes()))
         if held["program"] not in books:
             books[held["program"]] = json.loads(zlib.decompress(book(folder, held["program"]).read_bytes()))
         names = books[held["program"]]
-        found[held["title"]] = {"functions": {names[at] for at in held["functions"]}, "programs": held["programs"]}
+        found[held["title"]] = {"functions": {names[at] for at in held["functions"]}, "programs": held["programs"], "asked": held["asked"]}
     return found
 
 
@@ -359,6 +371,7 @@ class Watch:
 
     def follow(self, job, command, options, answer, met, programs):
         try:
+            # Windows gives a program under a debugger a heap that checks itself, unless it is told not to.
             options["env"] = {**(options.get("env") or os.environ), "_NO_DEBUG_HEAP": "1"}
             process = subprocess.Popen(command, creationflags=DEBUG_PROCESS, **options)
             job.assign(int(process._handle))
@@ -367,6 +380,7 @@ class Watch:
             return
         answer.put(process)
         event = c.create_string_buffer(176)
+        # A CONTEXT lies at a multiple of 16.
         room = c.create_string_buffer(1232 + 16)
         context = c.addressof(room) + -c.addressof(room) % 16
         live, threads = {}, {}
@@ -374,7 +388,7 @@ class Watch:
         while k.WaitForDebugEvent(event, 0xFFFFFFFF):
             code, pid, tid = struct.unpack_from("<III", event, 0)
             how = CONTINUE
-            if code == 3:
+            if code == 3:  # a process: its file, itself, its first thread and where it lies
                 file, itself, thread, base = struct.unpack_from("<QQQQ", event, 16)
                 name = c.create_unicode_buffer(1024)
                 k.GetFinalPathNameByHandleW(file, name, 1024, 0)
@@ -424,18 +438,18 @@ class Watch:
         self.k.VirtualProtectEx(process, base + first, len(code), 0x20, c.byref(old))
         self.k.FlushInstructionCache(process, base + first, len(code))
 
-    def keep(self, folder, digest, title, index):
+    def keep(self, folder, digest, title, name, asked):
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
         if not book(folder, digest).exists():
             pending = book(folder, digest).with_suffix(f".{os.getpid()}")
             pending.write_bytes(zlib.compress(json.dumps(self.names).encode()))
             pending.replace(book(folder, digest))
-        (folder / f"{index}.touched").write_bytes(zlib.compress(json.dumps({"title": title, "program": digest, "functions": sorted(self.met), "programs": sorted(self.programs)}).encode()))
+        (folder / f"{name}.touched").write_bytes(zlib.compress(json.dumps({"title": title, "asked": asked, "program": digest, "functions": sorted(self.met), "programs": sorted(self.programs)}).encode()))
 
 
 def reached(before, after, ran, plan, commits=None, root=None):
-    """The titles of the parts that the step between two builds can reach, each with why, and the functions that changed."""
+    """`plan`: {TITLE: HASH of what the part asks now}. The titles of the parts that the step between two builds can reach, each with why, and the functions that changed."""
     old, new = Path(before).parent, Path(after).parent
     if libraries(old) != libraries(new):
         return {title: "a library beside the program is another one" for title in plan}, {}
@@ -454,12 +468,26 @@ def reached(before, after, ran, plan, commits=None, root=None):
     for title in plan:
         if title not in known:
             why[title] = "never watched"
+        elif known[title]["asked"] != plan[title]:
+            why[title] = "its script or its inputs are others"
         elif met := known[title]["functions"] & found.keys():
             mine = met & own
             why[title] = f"own: {len(mine)} functions, first {plain(min(mine, key=lambda name: (runs[name], name)))}" if mine else f"shared: {len(met)} functions, first {plain(min(met))}"
         elif other := others & set(known[title]["programs"]):
             why[title] = f"it starts {', '.join(sorted(other))}"
     return why, found
+
+
+def choose(why):
+    """The parts that are played for a version: those reached by functions of their own, for another script or another program, and one
+    of each surface that nothing but the shared functions reach. And the others that can be reached, which are played before we ship."""
+    shared = [title for title, reason in why.items() if reason.startswith("shared")]
+    own = [title for title in why if title not in shared]
+    surface = lambda title: title.split("/")[0]
+    there = {surface(title) for title in own}
+    more = {surface(title): title for title in shared if surface(title) not in there}
+    chosen = [*own, *more.values()]
+    return chosen, [title for title in shared if title not in more.values()]
 
 
 def main(argv):
@@ -475,17 +503,13 @@ def main(argv):
     parser.add_argument("--to", dest="after")
     parser.add_argument("--out", type=Path, help="writes the chosen parts, one a line, for sweep.py --parts")
     args = parser.parse_args(argv)
-    plan = dict(enumerate(judge.cases(), 1))
-    titles = [sweep.title(case) for _, case in plan.items() if judge.system_of(judge.read(case[1]), case[2]) in (None, judge.HERE)]
+    titles = {sweep.title(case): judge.asked(*case[1:]) for case in judge.cases() if judge.system_of(judge.read(case[1]), case[2]) in (None, judge.HERE)}
     commits = (args.before, args.after) if args.before and args.after else None
     why, found = reached(args.old, args.new, args.ran, titles, commits, inputs.ROOT)
     for title, reason in why.items():
         print(f"{title}: {reason}")
-    shared = [title for title, reason in why.items() if reason.startswith("shared")]
-    own = [title for title in why if title not in shared]
-    surfaces = {title.split("/")[0]: title for title in shared if title.split("/")[0] not in {one.split("/")[0] for one in own}}
-    chosen = [*own, *surfaces.values()]
-    print(f"{len(found)} functions changed; {len(why)} of {len(titles)} parts can be reached: {len(own)} by functions of their own, {len(shared)} through what most parts run, of which {len(surfaces)} are chosen")
+    chosen, others = choose(why)
+    print(f"{len(found)} functions changed; {len(why)} of {len(titles)} parts can be reached: {len(chosen)} are chosen, {len(others)} more only through what most parts run")
     if args.out:
         args.out.write_text("\n".join(chosen) + "\n", encoding="utf-8")
     return 0

@@ -36,6 +36,7 @@ SYSTEM.update({
     "libstdc++.so.6": NATIVE / "libstdcpp" / "libstdc++.so",
     "libasound.so.2": NATIVE / "alsa" / "libasound.so.2",
 })
+# GCC's optional profiling/transaction hooks and Rust std's probes with a fallback on older Linux.
 OPTIONAL_WEAK = {
     "__cxa_finalize", "__gmon_start__", "_ITM_deregisterTMCloneTable", "_ITM_registerTMCloneTable",
     "pidfd_getpid", "pidfd_spawnp", "posix_spawn_file_actions_addchdir",
@@ -309,6 +310,7 @@ def _symbols(obj, data, loads, tags, strtab, by_index):
     versions = _vaddr_to_offset(loads, tags[DT_VERSYM]) if DT_VERSYM in tags else None
     if not count or size != SYM.size or start + count * size > len(data):
         raise Refused("ELF dynamic symbol table is missing or truncated")
+    # A GNU hash containing only empty buckets can omit all the trailing imports.
     for section in _sections(data):
         if section[1] == SHT_DYNSYM and section[4] == start:
             if section[5] % size or section[4] + section[5] > len(data):
@@ -330,6 +332,7 @@ def _symbols(obj, data, loads, tags, strtab, by_index):
                 obj.requirements[requirement].add(name)
             obj.imports.append((name, requirement, binding == 2))
         elif binding in (1, 2, 10) and visibility & 3 in (0, 3) and index:
+            # A COPY relocation can give the executable a definition carrying its provider's version.
             if index > 1:
                 version = obj.definitions.get(index)
                 if version is None and index in by_index:
@@ -423,6 +426,12 @@ def _merge_needed(data, sections, obj):
     return versions
 
 
+def dynamic_symbols(path):
+    """The dynamic imports, default and versioned exports and library names of one ELF file."""
+    data = Path(path).read_bytes()
+    return _dynamic(data, _program_headers(data))
+
+
 def needed_versions(path):
     """Every symbol version required by `path`, as `(version, library, sorted_symbols)`."""
     if not Path(path).is_file():
@@ -501,11 +510,13 @@ def _dependency(path, obj, name, packaged):
         if not provider.is_file():
             raise Refused(f"{provider} missing for {name}: run python tools/blood/libs.py --linux-runtime")
         return provider
+    # Our private libraries are flat in both packages. The loader does not inherit DT_RUNPATH from a parent.
     if not name or "/" in name or "\\" in name or ":" in name or (packaged is not None and name not in packaged):
         raise Refused(f"DT_NEEDED {name!r} is not shipped")
     origins = ("$ORIGIN", "${ORIGIN}")
     if not any(part.rstrip("/") in origins for part in obj.runpath.split(":")):
         raise Refused(f"DT_NEEDED {name} is unreachable: RUNPATH {obj.runpath!r} lacks $ORIGIN")
+    # The filesystem doing the check may be case insensitive.
     if not any(sibling.name == name and sibling.is_file() for sibling in path.parent.iterdir()):
         raise Refused(f"DT_NEEDED {name} is missing beside {path.name}")
     return path.with_name(name)
@@ -517,6 +528,7 @@ def problems(path, ceiling=MAX_GLIBC, *, packaged=None):
     if not path.is_file():
         raise Refused(f"{path} does not exist")
     found = []
+    # Breadth first, in DT_NEEDED order. Reuse the first object loaded under each name.
     pending = [(path, False)]
     loaded = {path.name: path}
     objects = {}

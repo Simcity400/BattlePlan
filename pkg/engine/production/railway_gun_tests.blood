@@ -64,6 +64,7 @@ priv fn Battery.new() -> Battery {
     rails.works.list(GUN + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, GUN_COMBATS, 2)
     rails.works.words(GUN_COMBATS, [GUN_COMBAT, std.u64.MAX])
     put_battle(mut rails.works, GUN_COMBAT, GUN_SIDE, GUN_FIGHTERS, to)
+    rails.works.i64(GUN_KIND + 0x268, 199_999)
     rails.works.table(GUN_KIND, engine.army.SubUnitDefinition.VTABLE_RVA)
     rails.works.u32(GUN_KIND + engine.army.SubUnitDefinition.TOKEN.offset, 17)
     rails.works.i64(GUN_KIND + engine.army.SubUnitDefinition.MAXIMUM_STRENGTH.offset, 1_000_000)
@@ -143,6 +144,9 @@ test "a gun is told with its way, its battle and its owners" {
     let row = found.guns.rows[0]
     assert row.gun == GUN_NUMBER && row.roster_owner == 5 && row.expeditionary_owner == 7 && row.logical_owner == 5 && row.province == 1 && row.target == 2
     assert row.naval_transfer && row.transfer_action_status && row.exiled && row.retreat && row.strategic_redeployment
+    assert row.range_index == .Some(199_999)
+    let missing = fired(Battery.new(), [GUN_KIND + 0x268], .None)
+    assert missing.why == "" && missing.guns.rows[0].range_index.is_none()
     assert row.reference_entry_count == 1 && row.assignee_group == GROUP_NUMBER && row.subunit_token == 17 && row.current_strength == 500_000 && row.maximum_strength == 1_000_000 && row.received_supply_ratio == 80_000
     assert row.railway_building_level == .Some(-3) && row.combat_role == 1 && row.combat_province == 2 && row.combat_count == 2 && row.attacking
     assert row.ordinary_start == 0 && row.ordinary_len == 2 && row.alternate_start == 2 && row.alternate_len == 1 && row.theatre == .Some(0) && row.queued_actions == .Some(0)

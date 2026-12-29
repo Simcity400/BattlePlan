@@ -20,8 +20,11 @@ pub enum Kind { Window, Session, Script }
 /// `session`: what replies call it. `out`: the folder for pictures, made when the first one is written. `data`: the data folder that was given.
 /// `cache`: the actual cache of this host, which can be shared across sessions or set with `--cache`.
 /// `is_own_data`: whether that one lies outside of the user's own profile, without which no script may make anything fail.
+/// `draws_only_asked`: a run without a window draws nothing but what somebody shoots (`is_drawn_when_asked`).
 @derive(Eq)
-pub struct Place { pub kind: Kind, pub session: str, pub out: str, pub data: Option<str> = .None, pub cache: Option<str> = .None, pub is_own_data: bool = false }
+pub struct Place { pub kind: Kind, pub session: str, pub out: str, pub data: Option<str> = .None, pub cache: Option<str> = .None, pub is_own_data: bool = false, pub draws_only_asked: bool = false }
+/// Whether tests want to know what a run without a window says and not what it draws: with BATTLEPLAN_HEADLESS_NO_DRAW its turns make no picture, as in the Rust app. A picture that is asked for is drawn all the same.
+pub fn is_drawn_when_asked() -> bool needs { std.sys.Env } { std.sys.Env.var("BATTLEPLAN_HEADLESS_NO_DRAW") is .Some(said) && !said.is_empty() }
 
 /// What the app is to do.
 pub enum Want {
@@ -269,6 +272,8 @@ pub struct Seen {
     pub awaited: Vec<Awaited> = []
     /// A campaign is open and nothing on the screen could show it: its page isn't there yet, or holds no widget. Then it isn't pictured, though nobody is waited for by name.
     pub is_blank: bool = false
+    /// It is blank because the page that is shown holds no widget: nothing comes that could be waited for.
+    pub is_bare: bool = false
     pub moving: Moving = Moving {}
     /// Nothing at all moves, fades or waits to be drawn, a page that is being turned included (`app.turn.App.is_moving`); and whether a task still works on something that a turn will take in.
     pub is_still: bool = true
@@ -393,6 +398,8 @@ pub fn Desk.put(desk: Desk, move call: agent.channel.Call) {
 pub fn Desk.wake_with(desk: Desk, move bell: std.sync.Sink<bool>) {
     desk.bell.with { mut bells => if bells.is_empty() { bells.push_linear(move bell) } else { bell.release() } }
 }
+/// Whether its run draws only what somebody shoots (`Place.draws_only_asked`).
+pub fn Desk.draws_only_asked(desk: Desk) -> bool { desk.place.draws_only_asked }
 /// Wakes the task that draws, wherever it sleeps.
 fn Desk.ring(desk: Desk) {
     let _ = desk.wants.send(.None)

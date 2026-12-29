@@ -54,6 +54,7 @@ struct HourShown {
     missions: map.aircraft.AirOrders
     transfers: map.aircraft.AirTransfers
     rings: map.aircraft.RangeRings
+    gun_rings: map.aircraft.Symbols = map.aircraft.Symbols {}
     outlines: map.lines.Outlines = map.lines.Outlines {}
     /// What was chosen and pointed at when they were made.
     marked: MarkedHeld
@@ -84,6 +85,7 @@ struct MarkedHeld {
     fleets: Vec<u64> = []
     wings: Vec<u64> = []
     pointed_forces: Vec<u64> = []
+    pointed_guns: Vec<u64> = []
     pointed_bases: Vec<u64> = []
     pointed_base: Option<(u32, i32)> = .None
     pointed_radar: Option<(u32, u32)> = .None
@@ -93,13 +95,14 @@ struct MarkedHeld {
 /// Takes over what is marked. Answers whether units, whether something of the fleets or planes, and whether anything at all is another one.
 fn MarkedHeld.follow(mut held: MarkedHeld, marked: Marked) -> MarkedNews {
     let news = MarkedNews {
-        units: held.units.view_of() != marked.units
+        units: held.units.view_of() != marked.units || held.pointed_guns.view_of() != marked.pointed_guns
         air: held.wings.view_of() != marked.wings || held.pointed_forces.view_of() != marked.pointed_forces || held.pointed_bases.view_of() != marked.pointed_bases || held.pointed_base != marked.pointed_base
-        fleets: held.fleets.view_of() != marked.fleets, any: held.pointed_radar != marked.pointed_radar || held.pointed_province != marked.pointed_province
+        fleets: held.fleets.view_of() != marked.fleets, radar: held.pointed_radar != marked.pointed_radar, any: held.pointed_province != marked.pointed_province
     }
-    news.any = news.any || news.units || news.air || news.fleets
+    news.any = news.any || news.units || news.air || news.fleets || news.radar
     if !news.any { return news }
     copy_into(mut held.units, marked.units)
+    copy_into(mut held.pointed_guns, marked.pointed_guns)
     copy_into(mut held.fleets, marked.fleets)
     copy_into(mut held.wings, marked.wings)
     copy_into(mut held.pointed_forces, marked.pointed_forces)
@@ -115,11 +118,12 @@ priv fn copy_into<T: std.Copy>(mut to: Vec<T>, from_: [T]) {
 }
 
 @derive(Copy, Eq)
-struct MarkedNews { units: bool, air: bool, fleets: bool, any: bool }
+struct MarkedNews { units: bool, air: bool, fleets: bool, radar: bool = false, any: bool }
 
 /// Whether what is marked is the same as when it was taken over last, the outlines too.
 fn HourShown.is_for(hour: HourShown, marked: Marked) -> bool {
     let held: view MarkedHeld = hour.marked
+    if held.pointed_guns.view_of() != marked.pointed_guns { return false }
     if held.units.view_of() != marked.units || held.fleets.view_of() != marked.fleets || held.wings.view_of() != marked.wings { return false }
     if held.pointed_forces.view_of() != marked.pointed_forces || held.pointed_bases.view_of() != marked.pointed_bases || held.pointed_base != marked.pointed_base { return false }
     if held.pointed_radar != marked.pointed_radar || held.pointed_province != marked.pointed_province { return false }
@@ -157,6 +161,7 @@ fn HourShown.lay_stripes(mut own: HourShown, given: HourGiven) {
     let parts: view map.world.Parts = given.world.parts
     let basis = given.world.basis()
     let done: Result<(), map.hour.Withheld> = .Ok(())
+    own.gun_rings.clear()
     if parts.fills.is_empty() || given.viewer is .None {
         own.stripes.clear()
         own.fleets.seas.clear()
@@ -172,11 +177,17 @@ fn HourShown.lay_stripes(mut own: HourShown, given: HourGiven) {
         own.stripes.clear()
         own.stripes.refused.push((refused.why.clone(), 1))
     }
+    let guns = try own.gun_ranges(given, viewer)
+    if guns is .Err(refused) { own.gun_rings.refused.insert(refused.why.clone(), 1) }
     let (units, fleets): ([map.base.Unit], [u64]) = if given.mode.is(.StrategicNavy) { (given.marked.units, given.marked.fleets) } else { ([], []) }
     if (try own.fleets.read(given.hour, viewer, units, fleets, modes, basis)) is .Err(refused) {
         own.fleets.seas.clear()
         own.fleets.stripes.clear()
         own.fleets.stripes.refused.push((refused.why.clone(), 1))
+    }
+    if given.marked.pointed_radar is .Some(station) {
+        if given.mode.is(.StrategicAir) { own.stripes.show_radar(given.hour, viewer, station, modes) }
+        if given.mode.is(.StrategicNavy) { own.fleets.stripes.show_radar(given.hour, viewer, station, modes) }
     }
 }
 

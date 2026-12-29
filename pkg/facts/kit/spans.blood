@@ -16,7 +16,7 @@ pub struct SpanRows {
     /// The hours in which nobody knows. What held before them is not known to have ended.
     pub dark: Vec<DarkHours>
     pub reasons: Vec<Vec<u8>>
-    /// Only of a part of a history (`facts.sweep.joined_history`): spans of earlier parts that ended since.
+    /// Only of a part of a history (`facts.sweep.SpanBook.shed`): spans of earlier parts that ended since.
     pub ended: Vec<SpanEnd> = []
 }
 /// `place`: of the span among all of the run.

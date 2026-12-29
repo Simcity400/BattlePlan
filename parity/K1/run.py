@@ -139,7 +139,7 @@ CONTROLS = {
         ("pkg/collector/testgame/callbacks.blood", "pub fn passage_notice(mut notice: collector.core.Notice) -> bool needs { Asked } {\n", "pub fn passage_notice(mut notice: collector.core.Notice) -> bool needs { Asked } {\n    FORTS.touch_also(notice.call.arguments[0])\n")]),
     "overlaps-texts": ("play", "no error is reported", [(TEXTS, "FILLED(atomic_fetch_add(&page->state, need + ONE));", "FILLED(atomic_fetch_add(&page->state, need - 16 + ONE));")]),
     "counts-the-wait": ("times", "the wait is nobody's work", [(SHELLS, "    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n    time_ours(call);\n", "    time_ours(call);\n    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n")]),
-    "counts-the-game": ("times", "the game's own work is told apart from ours", [(SHELLS, "        time_original(&call); \\\n        call.result", "        call.result")]),
+    "counts-the-game": ("times", "the game's own work is told apart from ours", [(SHELLS, "    time_original(call);\n    comes_back(call, answer);\n", "    comes_back(call, answer);\n")]),
     "forgets-the-others": ("times", "one call in 4,096 is timed", [(SHELLS, "earlier % TIMED_OF == 0", "earlier == 0")]),
 }
 

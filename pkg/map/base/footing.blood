@@ -1,0 +1,89 @@
+/// The piece of the map below a picture. What stands on the ground outside of it is in no pixel, so nobody has to draw it.
+namespace map.base
+
+/// How much farther than the picture a list reaches that is made for it, so that it serves the next pictures of a camera that moves as well.
+priv const FARTHER: f32 = 1.25
+/// A list for more than so many times the ground that is seen is made anew.
+priv const TOO_WIDE: f32 = 4.0
+
+/// Where the rays through the corners of a picture go through the lowest and the highest that anything on the ground reaches. All that is seen between those two heights stands inside the hull of these points.
+@derive(Copy)
+pub struct Footing { points: [[f32; 2]; 8] }
+
+/// `sight`: from the world to the picture, of a camera or of a light. None where a corner looks beside the ground: then no piece of the map holds all that is seen.
+pub fn Footing.of(sight: [[f32; 4]; 4], low: f32, high: f32) -> Option<Footing> {
+    let out = Footing { points: [[0.0f32; 2]; 8] }
+    for at in 0..8u64 {
+        let across: f32 = if at % 2 == 0 { -1.0 } else { 1.0 }
+        let up: f32 = if at / 2 % 2 == 0 { -1.0 } else { 1.0 }
+        let height = if at < 4 { low } else { high }
+        // Two lines on the ground at that height: where the ray's place across the picture is `across`, and where its place up is `up`.
+        let a = [sight[row][0] - across * sight[row][3] for row in 0..4]
+        let b = [sight[row][1] - up * sight[row][3] for row in 0..4]
+        let (c, d) = (a[1] * height + a[3], b[1] * height + b[3])
+        let size = a[0] * b[2] - a[2] * b[0]
+        let (x, z) = ((a[2] * d - c * b[2]) / size, (c * b[0] - a[0] * d) / size)
+        let before = sight[0][3] * x + sight[1][3] * height + sight[2][3] * z + sight[3][3]
+        if !(x.is_finite() && z.is_finite() && before > 0.0f32) { return .None }
+        out.points[at] = [x, z]
+    }
+    .Some(out)
+}
+
+/// Its western and eastern end between two latitudes, or none where it doesn't reach.
+pub fn Footing.span(footing: Footing, south: f32, north: f32) -> Option<[f32; 2]> {
+    let (west, east) = (std.f32.MAX, std.f32.MIN)
+    for first in 0..8u64 {
+        let own = footing.points[first]
+        if own[1] >= south && own[1] <= north {
+            west = west.min(own[0])
+            east = east.max(own[0])
+        }
+        for second in first + 1..8 {
+            let other = footing.points[second]
+            for side in [south, north] {
+                if (own[1] < side) == (other[1] < side) { continue }
+                let x = own[0] + (other[0] - own[0]) * ((side - own[1]) / (other[1] - own[1]))
+                west = west.min(x)
+                east = east.max(x)
+            }
+        }
+    }
+    if west > east { .None } else { .Some([west, east]) }
+}
+
+/// How far to the side its rays run at most between the two heights.
+pub fn Footing.slant(footing: Footing) -> f32 {
+    let most: f32 = 0.0
+    for at in 0..4u64 {
+        let (own, other) = (footing.points[at], footing.points[at + 4])
+        most = most.max(((own[0] - other[0]) * (own[0] - other[0]) + (own[1] - other[1]) * (own[1] - other[1])).sqrt())
+    }
+    most
+}
+
+/// West, south, east and north end.
+pub fn Footing.ends(footing: Footing) -> [f32; 4] {
+    let out: [f32; 4] = [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN]
+    for own in footing.points { out = [out[0].min(own[0]), out[1].min(own[1]), out[2].max(own[0]), out[3].max(own[1])] }
+    out
+}
+
+/// The same piece with some ground around it.
+pub fn Footing.farther(footing: Footing) -> Footing {
+    let ends = footing.ends()
+    let middle: [f32; 2] = [(ends[0] + ends[2]) * 0.5f32, (ends[1] + ends[3]) * 0.5f32]
+    let out = footing
+    for own in mut out.points { own = [middle[0] + (own[0] - middle[0]) * FARTHER, middle[1] + (own[1] - middle[1]) * FARTHER] }
+    out
+}
+
+/// Whether a list that was made for this piece still serves a picture of `now`: it holds all of that, and not far more.
+pub fn Footing.serves(footing: Footing, now: Footing) -> bool {
+    for own in now.points {
+        let .Some(span) = footing.span(own[1], own[1]) else { return false }
+        if own[0] < span[0] || own[0] > span[1] { return false }
+    }
+    let (held, wanted) = (footing.ends(), now.ends())
+    (held[2] - held[0]) * (held[3] - held[1]) <= (wanted[2] - wanted[0]) * (wanted[3] - wanted[1]) * FARTHER * FARTHER * TOO_WIDE
+}

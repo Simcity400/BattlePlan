@@ -23,6 +23,8 @@ pub fn PageScrolls.jump(mut scrolls: PageScrolls, page: settings.pages.PageId, t
     let i = scrolls.at(page)
     scrolls.pages[i].1.jump(to, most)
 }
+/// Where a page stands, for whoever lays it out before it is shown.
+pub fn PageScrolls.offset_of(scrolls: PageScrolls, page: settings.pages.PageId) -> f32 { if scrolls.pages.find_index({ own => own.0 == page }) is .Some(i) { scrolls.pages[i].1.at } else { 0.0 } }
 /// Goes on by one frame. Answers where the page is now and whether it still glides. A look into a short list: under 0.2 us at rest, no memory
 /// but for a page that was never shown.
 pub fn PageScrolls.step(mut scrolls: PageScrolls, page: settings.pages.PageId, dt: f32, most: f32, look: Look) -> (f32, bool) needs { sys.maths.C } {
@@ -195,12 +197,12 @@ pub fn notice_title(about: settings.machine.About) -> str {
         .Fact(what) => fact_title(what)
     }
 }
-const FACTS: [(str, str); 19] = [
+const FACTS: [(str, str); 18] = [
     (ABOUT_DEVICE, "Graphics Device Reset"), (ABOUT_DASHBOARD, "Dashboard Not Drawn"), (ABOUT_WATCHER, "Recordings Folder Not Watched"), (ABOUT_REFUSED, CHANGE_REFUSED),
     (ABOUT_FRAME, "Window Not Drawn"), (ABOUT_DETAIL, "Detail Window Unavailable"), (ABOUT_FLAGS, "Art Could Not Be Loaded"), (ABOUT_CAMPAIGN_FLAGS, "Art Could Not Be Loaded"),
     (ABOUT_DETECTION, "Folders Not Found"), (ABOUT_BACKDROP, "Backdrop Unavailable"), (ABOUT_CLEAR_BACKDROP, "Clear Backdrop Unavailable"), (ABOUT_THEME, "Theme Unavailable"),
     (ABOUT_EXPORT, "Export Failed"), (ABOUT_COUNTRY, "Country Unavailable"), (settings.app.CHECK_FAILED_NOTICE, "Update Check Failed"), (settings.app.DOWNLOAD_FAILED_NOTICE, "Update Not Downloaded"),
-    (settings.app.DOWNLOADED_NOTICE, "Update Downloaded"), (ABOUT_STYLES, "Styles Not Reloaded"), (ABOUT_SESSION, "Styles Not Reloaded"),
+    (ABOUT_STYLES, "Styles Not Reloaded"), (ABOUT_SESSION, "Styles Not Reloaded"),
 ]
 fn fact_title(what: str) -> str {
     for own in FACTS { if own.0 == what { return own.1.clone() } }

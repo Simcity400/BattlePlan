@@ -1,0 +1,46 @@
+/// Storage for the inputs to GLES pipelines.
+namespace bgpu_hal.gles
+
+/// Things that only making other things needs, each shared so that it can be used without holding the lock.
+linear struct SharedTable<T> { items: Vec<Option<std.sync.Shared<T>>>, free: Vec<u32> }
+
+priv fn drop_shared<T: std.Portable + std.Shareable>(move s: Option<std.sync.Shared<T>>) {
+    match move s {
+        .Some(x) => std.sync.Shared.release(move x),
+        .None => (),
+    }
+}
+
+fn SharedTable.new<T: std.Portable + std.Shareable>() -> SharedTable<T> { SharedTable { items: Vec.new_linear(), free: [] } }
+
+fn SharedTable.close<T: std.Portable + std.Shareable>(move t: SharedTable<T>) {
+    let SharedTable { items, .. } = move t
+    items.drain_with(|move x: Option<std.sync.Shared<T>>| { drop_shared(move x) })
+}
+
+/// Keeps `x`, and says where: from 1, so that 0 can mean nowhere.
+fn SharedTable.insert<T: std.Portable + std.Shareable>(mut t: SharedTable<T>, move x: T) -> u32 {
+    let shared = std.sync.Shared.new(move x)
+    if t.free.try_pop() is .Some(at) {
+        drop_shared(std.mem.replace(mut t.items[at.to_u64()], .Some(move shared)))
+        return at + 1
+    }
+    t.items.push_linear(.Some(move shared))
+    t.items.len().to_u32()
+}
+
+fn SharedTable.get<T: std.Portable + std.Shareable>(t: SharedTable<T>, entry: u32) -> std.sync.Shared<T> {
+    // The handle must name something this device made.
+    assert entry != 0
+    let .Some(s) = t.items[entry.to_u64() - 1] else {
+        assert false
+        return t.get(entry)
+    }
+    s.share()
+}
+
+fn SharedTable.remove<T: std.Portable + std.Shareable>(mut t: SharedTable<T>, entry: u32) {
+    if entry == 0 { return }
+    drop_shared(std.mem.replace(mut t.items[entry.to_u64() - 1], .None))
+    t.free.push(entry - 1)
+}

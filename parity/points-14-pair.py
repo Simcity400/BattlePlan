@@ -17,7 +17,7 @@ AT_ONCE, IN_ALL, SECONDS = 5, 4, 60
 
 def only_so_many(job):
     limits = machine.ExtendedJobLimits()
-    limits.basic.flags = 0x2000 | 0x8 | 0x200
+    limits.basic.flags = 0x2000 | 0x8 | 0x200  # KILL_ON_JOB_CLOSE, ACTIVE_PROCESS, JOB_MEMORY
     limits.basic.active_limit = AT_ONCE
     limits.job_memory = 8 << 30
     machine.checked(job.k.SetInformationJobObject(job.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)))

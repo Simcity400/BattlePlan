@@ -283,6 +283,41 @@ test "a sum says that payments may be missing, or that some of its costs were no
     assert figure_of(100, KNOWN | UNKNOWN | UNCOVERED, .None).0 is .Incomplete { units: least, remark: how, why: words } && least == 100 && how == .AtLeast && words == COST_UNKNOWN
 }
 
+test "a focus refund after a rate change cannot silently increase spending and gains" {
+    let sweep = SpendingSweep.new()
+    let found = sweep.found()
+    found.texts.push(std.bytes.of_str("a_focus"))
+    found.covers.push(FoundCover { payer: 5, currency: 0, hour: 1, state: 1, why: 0 })
+    found.items.push(FoundItem {
+        payer: 5, currency: 0, hour: 1, state: 0, kind: COST, cause: DAILY_GAIN, component: .Some(COST_MODIFIER), charged: true
+        worded: 0, token: 0, item_token: .None, seat: .None, character: .None, object_kind: 0, object: .None, target: .None
+    })
+    found.running.push(FoundRunning { payer: 5, first: 1, last: 1 })
+    found.charges.push(FoundCharge { item: 0, first: 1, days: 1, amount: 200_000, flags: KNOWN, lag: 0 })
+    found.gains.push(FoundGain { payer: 5, currency: 0, first: 1, days: 1, gained: .Some(300_000), capped: .Some(0), exact: true })
+    found.focuses.push(FoundFocus { payer: 5, hour: 2, sequence: 0, item: REFUND, focus: 0, amount: 100_000, flags: KNOWN })
+    let entry = provide { facts.kit.Plain(.Ok(12)) } { SpendingEntry.first(1, .Some(found), .Political) }
+    let cover = facts.kit.made_table([POLITICAL, COMMAND], .Complete, [(facts.kit.key(0, 5), [count(1), count(1)])])
+    let tables = facts.kit.standing(2, spending_reads(), [two_holders(true), cover])
+    entry.price = .Ok(100_000)
+    entry.headings[1].withheld = .None
+    let known = spending(tables, record.file.RunHour { run: 0, hour: 2 }, found, entry, .Political, .All)
+    assert !known.keys.is_empty() && known.figures[GAINED_POWER].units[0] == 200_000
+    entry.headings.push(Heading { category: "decisions", kind: .None, part: .None, withheld: .Some("unrelated decision") })
+    let unaffected = spending(tables, record.file.RunHour { run: 0, hour: 2 }, found, entry, .Political, .All)
+    assert unaffected.keys == known.keys && unaffected.keys.len() > 1
+    entry.price = .Err("focus rate changed")
+    entry.headings[1].withheld = .Some("focus rate changed")
+    for hour in [1i32, 2] {
+        let answer = spending(tables, record.file.RunHour { run: 0, hour }, found, entry, .Political, .All)
+        assert answer.keys.len() == 1 && answer.figure(LOST_AT_CAP, 0) is .Known(_)
+        for column in [SPENT, GAINED_POWER] {
+            if hour == 1 { assert answer.figure(column, 0) is .Known(_) }
+            else { assert answer.figure(column, 0) is .Absent { reason, .. } && reason.text().contains("focus rate changed") }
+        }
+    }
+}
+
 test "main7: nuclear strike manpower loss keeps full i64 integer without scaling saturation" {
     let (launcher, owner) = (record.tables.domains.events.EventFeedCountry { reference: 1, id: 1, instance: 0 }, record.tables.domains.events.EventFeedCountry { reference: 2, id: 2, instance: 0 })
     let units: Vec<record.tables.domains.events.NuclearUnitDamage> = [

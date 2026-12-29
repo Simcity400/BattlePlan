@@ -3,18 +3,47 @@ namespace record.write
 
 /// One thread works with it and any other may ask for the end. A callback can't do this, because the compiler lets none into the
 /// threads that pack side by side.
-pub struct Stop { priv asked: std.sync.Atomic<bool> }
+///
+/// Work that nobody waits for can be held as well: each of its threads sleeps where it looks for the end, with all that it has done, and goes on from there. `gate` has its one permit as long as nothing is held; whoever is let
+/// through hands it to the next. Only so many sleep (`hold`), for each keeps a thread: where all that may be are taken, a task that waits for its own runs any other meanwhile, so one of the held work, and would sleep in it for good.
+pub struct Stop { priv asked: std.sync.Atomic<bool>, priv held: std.sync.Atomic<bool>, priv gate: std.sync.Semaphore, priv sleeping: std.sync.Atomic<u64>, priv most: std.sync.Atomic<u64> }
 
-pub fn Stop.new() -> Stop { Stop { asked: std.sync.Atomic.new(false) } }
+pub fn Stop.new() -> Stop { Stop { asked: std.sync.Atomic.new(false), held: std.sync.Atomic.new(false), gate: std.sync.Semaphore.new(1), sleeping: std.sync.Atomic.new(0), most: std.sync.Atomic.new(0) } }
+
+/// Holds the work until `go_on`, or until its end is asked for: `most` of its threads sleep, and any beyond them go on. One and the same task holds it, lets it go on and ends it.
+pub fn Stop.hold(stop: Stop, most: u64) {
+    if stop.held.load(.Acquire) { return }
+    stop.most.store(most, .Release)
+    stop.held.store(true, .Release)
+    stop.gate.acquire(1)
+}
+pub fn Stop.go_on(stop: Stop) {
+    if !stop.held.load(.Acquire) { return }
+    stop.held.store(false, .Release)
+    stop.gate.release(1)
+}
 
 /// Asks for the end. The work fails with `NotWritten.Stopped` as soon as each of its threads has looked, which every one does
 /// after some hundredths of a second at most.
-pub fn Stop.ask(stop: Stop) { stop.asked.store(true, .Release) }
+pub fn Stop.ask(stop: Stop) {
+    stop.asked.store(true, .Release)
+    stop.go_on()
+}
 
 /// For the next work, from the one who does it, once the last has ended.
 pub fn Stop.again(stop: Stop) { stop.asked.store(false, .Release) }
 
-pub fn Stop.is_asked(stop: Stop) -> bool { stop.asked.load(.Acquire) }
+/// Whoever looks while the work is held sleeps here.
+pub fn Stop.is_asked(stop: Stop) -> bool {
+    if stop.held.load(.Acquire) {
+        if stop.sleeping.fetch_add(1, .AcqRel) < stop.most.load(.Acquire) {
+            stop.gate.acquire(1)
+            stop.gate.release(1)
+        }
+        let _ = stop.sleeping.fetch_sub(1, .AcqRel)
+    }
+    stop.asked.load(.Acquire)
+}
 
 /// Fails when the end was asked for.
 pub fn Stop.check(stop: Stop) fails { NotWritten } { if stop.is_asked() { fail .Stopped } }

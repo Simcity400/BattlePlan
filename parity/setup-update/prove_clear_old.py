@@ -89,6 +89,7 @@ def prove(probe: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="bp-clear-old-") as tmp:
         root = Path(tmp)
 
+        # Case 1: open file held + loose .tmp files left alone + pure Rust form-cache removed + whole-folder veto logged.
         cfg1, loc1 = root / "c1" / "cfg", root / "c1" / "loc"
         cache1 = loc1 / "BattlePlan"
         locked_file = cache1 / "library-index.json"
@@ -118,6 +119,7 @@ def prove(probe: Path) -> None:
         finally:
             close_handle(handle)
 
+        # Case 2: the cache data folder itself is a Windows junction -> NOTHING cleared, logged in left.
         cfg2, loc2, target2 = root / "c2" / "cfg", root / "c2" / "loc", root / "c2" / "outside"
         t2_index = target2 / "library-index.json"
         t2_form = target2 / "viewer" / FORM / f"{HEX32}.rows"
@@ -134,6 +136,7 @@ def prove(probe: Path) -> None:
         finally:
             remove_junction(junc2)
 
+        # Case 3: child `viewer` folder is a junction -> root index cleared, NOTHING behind child junction cleared, skipped link logged.
         cfg3, loc3, target3 = root / "c3" / "cfg", root / "c3" / "loc", root / "c3" / "outside-viewer"
         cache3 = loc3 / "BattlePlan"
         idx3 = cache3 / "library-index.json"
@@ -153,6 +156,7 @@ def prove(probe: Path) -> None:
         finally:
             remove_junction(junc3)
 
+        # Case 4: an ancestor folder ABOVE the data folder (`loc4`) is a Windows junction -> NOTHING cleared, logged in left.
         cfg4, junc4, target4 = root / "c4" / "cfg", root / "c4" / "loc", root / "c4" / "outside-parent"
         t4_index = target4 / "BattlePlan" / "library-index.json"
         t4_form = target4 / "BattlePlan" / "viewer" / FORM / f"{HEX32}.rows"
@@ -168,6 +172,7 @@ def prove(probe: Path) -> None:
         finally:
             remove_junction(junc4)
 
+        # Case 5: another process holds config/BattlePlan/instance.lock -> NOTHING deleted anywhere, logged in left.
         cfg5, loc5 = root / "c5" / "cfg", root / "c5" / "loc"
         cfg5_app = cfg5 / "BattlePlan"
         cache5 = loc5 / "BattlePlan"
@@ -192,6 +197,7 @@ def prove(probe: Path) -> None:
             holder5.terminate()
             holder5.wait(timeout=10)
 
+        # Case 6: another process holds viewer/form-cache/<HEX32>/.active -> that folder stays whole and is logged; unlocked sibling clears.
         cfg6, loc6 = root / "c6" / "cfg", root / "c6" / "loc"
         cache6 = loc6 / "BattlePlan"
         active6 = cache6 / "viewer" / FORM / ".active"
@@ -217,6 +223,7 @@ def prove(probe: Path) -> None:
             holder6.terminate()
             holder6.wait(timeout=10)
 
+        # Rust's saved.rs, shader-pipeline/cache.rs, content/executable.rs and gpu_startup.rs.
         cfg, loc = root / "game" / "cfg", root / "game" / "loc"
         home = loc / "BattlePlan"
         stacks = home / "viewer/map-cache/stacks"
@@ -266,6 +273,8 @@ def prove(probe: Path) -> None:
                 remove_junction(link)
 
 
+        # Exchange an already checked parent for a junction during deletion.
+        # Even matching old names and valid cache headers outside must survive.
         cfg, loc = root / "exchange/cfg", root / "exchange/loc"
         original = loc / "BattlePlan/viewer" / FORM
         saved = original.with_name("aside")
@@ -350,6 +359,7 @@ def resume_campaigns(probe, source):
                 while worker.poll() is None and len(list(forms.glob("*"))) == 25 and time.monotonic() < deadline:
                     time.sleep(.005)
                 assert worker.poll() is None, "Missed the interruption"
+                # Ask as a second launch does. The programs lock a range that Python's msvcrt.locking doesn't reach.
                 answer = subprocess.check_output([probe, "try", cfg / "BattlePlan"], text=True, timeout=10).strip()
                 assert answer == "WOULDBLOCK", f"A second launch could start cleanup during the first: {answer}"
                 rival = run_clear(probe, cfg, loc)

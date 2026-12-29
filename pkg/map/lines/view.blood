@@ -33,20 +33,14 @@ pub struct LinesHour {
     pub strips: Option<view RailStrips>
     /// Whether there are no strips only because the camera stands too high for them. They are not drawn then, and what lies on the card stays there.
     pub are_rails_away: bool = false
-    /// Whether what is not to be seen yet may reach the card in pieces, with this picture and the next ones (`LinesView.fills`).
-    pub later: bool = false
+    /// Whether this picture shows them: then all of them reach the card with it. Until then they come in pieces (`LinesView.fills`).
+    pub are_rails_due: bool = true
 }
-
-/// How many bytes of lists and strips go to the card with one picture when they need not be there at once: all railways are 12 MB, all borders of a level 10. Laying out
-/// and copying so many takes about a tenth of the 4 ms of a picture.
-const PIECE_BYTES: u64 = 524_288
 
 /// What a view gives for each picture.
 @derive(Copy)
 pub struct LinesGiven {
     pub seen: map.ground.Seen
-    /// The size that the world is drawn in, which is half the picture's unless the player wants all of it.
-    pub world_size: [u32; 2]
     /// What is switched on: borders on land and at sea, zones, straits, rivers, rails.
     pub graphics: content.settings.map_display.MapGraphics
     /// Whether the interface is shown. Without it no border is.
@@ -57,8 +51,6 @@ pub struct LinesGiven {
     pub time: f32
     /// `RailFade.alpha`.
     pub rail_alpha: f32
-    /// `LinesHour.later`.
-    pub later: bool = false
 }
 
 /// A list holds its view once it is open, or nothing. Open each on the pool and push it here between two pictures.
@@ -76,8 +68,8 @@ priv const NO_STRIPS: RailStrips = RailStrips {}
 /// Takes an hour. Ask it whenever the hour or an outline is another one, and behind a view that was just opened. Whether something is
 /// drawn otherwise than before.
 ///
-/// A frame: nothing when classes, outlines and strips are the same, else one job for each stretch of the map that differs. A step of a
-/// drag changes up to 1 MB of lists, the first hour lays out all of them (some 11 MB).
+/// A frame: nothing when classes, outlines and strips are the same, else one job for each stretch of the map that differs. The lists
+/// themselves, 3 to 7 MB behind a far jump, are made on the card (`run`).
 pub fn LinesView.take(mut lines: LinesView, of: LinesOf, hour: LinesHour) -> bool needs { std.tasks.Tasks } {
     let changed = false
     if of.borders is .Some(borders) {
@@ -88,22 +80,15 @@ pub fn LinesView.take(mut lines: LinesView, of: LinesOf, hour: LinesHour) -> boo
     }
     if of.rails is .Some(rails) {
         for own in mut lines.rails {
-            let taken = if hour.strips is .Some(strips) { own.take(rails, strips, hour.later) } else if hour.are_rails_away { own.leave() } else { own.take(rails, NO_STRIPS, false) }
+            let taken = if hour.strips is .Some(strips) { own.take(rails, strips, hour.are_rails_due) } else if hour.are_rails_away { own.leave() } else { own.take(rails, NO_STRIPS, true) }
             if taken { changed = true }
         }
     }
     changed
 }
 
-/// Whether something is on its way to the card in pieces that a picture waits for: it needs `take` with each picture until then, also when the hour stands.
-pub fn LinesView.fills(lines: LinesView) -> bool {
-    for own in lines.rails { if own.fills() { return true } }
-    for own in lines.borders { if own.fills { return true } }
-    false
-}
-
-/// Whether railways are not to be seen yet although the camera stands low enough for them.
-pub fn LinesView.awaits_rails(lines: LinesView) -> bool { lines.rails.any({ own => own.is_away || own.fills() }) }
+/// Whether railways that nobody sees yet are on their way to the card in pieces: until all are there `take` is due with each picture.
+pub fn LinesView.fills(lines: LinesView) -> bool { lines.rails.any({ own => own.fills() }) }
 
 /// Adds the constants of the lines and writes what the card lacks. Call it once a picture behind the frame constants and before
 /// `Constants.settle`. It sets `Constants.behind_borders` and `behind_borders_known`, which rivers, trees and water read. Whether commands
@@ -162,6 +147,13 @@ pub fn LinesView.lost(mut lines: LinesView) {
     for own in mut lines.borders { own.lost() }
     for own in mut lines.rails { own.lost() }
 }
+
+/// Has the card lay the lists of borders that `prepare` found to be old, behind the copies of the picture and before anything is drawn.
+pub fn LinesView.run(lines: LinesView, of: LinesOf, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    if of.borders is .Some(borders) { for own in lines.borders { own.run(borders, mut encoder) } }
+}
+/// Once `run` was written down. Whoever drops the picture before says `lost`.
+pub fn LinesView.has_run(mut lines: LinesView) { for own in mut lines.borders { own.has_run() } }
 
 /// Lets go of the pictures that a view is drawn into, before they are released. The next `bind` ties the new ones.
 pub fn LinesView.untie(mut lines: LinesView) needs { wgpu.Gpu } {

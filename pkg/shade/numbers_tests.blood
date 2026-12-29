@@ -157,7 +157,7 @@ test "a block that is read by rows is a buffer, and its first row stands in a bl
     bound.sort()
     assert bound == [3u32, ROWS_BINDING]
     assert std.slice.any(done.spirv.globals(), { own => own.storage == IN_INPUT && done.spirv.decorated(own.id, LOCATION) == .Some(2) && done.spirv.decorated(own.id, FLAT) is .Some(_) })
-    // For the driver, and for the library that reads it again on Direct3D 12, a list without an end lies in the storage class for buffers.
+    // A list without an end lies in the storage class for buffers.
     let made = done.spirv.clone().for_driver(Places { groups: [[3, ROWS_BINDING], [], []] })?
     let buffers = [global for global in made.globals() if global.storage == IN_BUFFER]
     assert buffers.len() == 1 && made.decorated(buffers[0].ty, IS_BLOCK) is .Some(_) && made.decorated(buffers[0].id, 24) is .Some(_)

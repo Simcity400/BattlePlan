@@ -29,10 +29,12 @@ STEPS = 2
 
 @dataclass
 class Found:
-    """What a comparison looked at and what differed. `first` says where, with both sides."""
+    """What a comparison looked at and what differed. `first` says where, with both sides. `parts` has each file that differs, with
+    how much of it does, or in words why it can't be counted: a picture of another size is no single difference."""
     compared: dict = field(default_factory=dict)
     differ: int = 0
     first: str = ""
+    parts: dict = field(default_factory=dict)
 
     def add(self, unit, amount):
         self.compared[unit] = self.compared.get(unit, 0) + amount
@@ -46,6 +48,7 @@ class Found:
         for unit, amount in other.compared.items():
             self.add(unit, amount)
         self.part(other.differ, other.first)
+        self.parts |= other.parts
 
     def __str__(self):
         amount = ", ".join(f"{amount:,} {unit}" for unit, amount in self.compared.items()) or "nothing"
@@ -189,7 +192,9 @@ def picture(ours, theirs, name, others=()):
     right = left if ours == theirs else pixels(theirs)
     found.add("pixels", max(left.shape[0] * left.shape[1], right.shape[0] * right.shape[1]))
     if left.shape != right.shape:
-        found.part(1, f"{name}: ours is {left.shape[1]}x{left.shape[0]} with {left.shape[2]} channels, theirs {right.shape[1]}x{right.shape[0]} with {right.shape[2]}")
+        sizes = f"ours is {left.shape[1]}x{left.shape[0]} with {left.shape[2]} channels, theirs {right.shape[1]}x{right.shape[0]} with {right.shape[2]}"
+        found.part(1, f"{name}: {sizes}")
+        found.parts[name] = sizes
         return found
     parted = (left != right).any(axis=2)
     if others:
@@ -296,7 +301,9 @@ def folders(ours, theirs, diffs=None, texts=text):
         others.setdefault(VERSION.sub("", name), []).append(right.pop(name).read_bytes())
     for name in sorted(left.keys() | right.keys()):
         if name not in left or name not in right:
-            found.part(1, f"only {'theirs' if name in right else 'ours'} has {name}")
+            whose = f"only {'theirs' if name in right else 'ours'}"
+            found.part(1, f"{whose} has {name}")
+            found.parts[name] = whose
             continue
         mine, wanted = left[name].read_bytes(), right[name].read_bytes()
         found.add("files", 1)
@@ -310,6 +317,8 @@ def folders(ours, theirs, diffs=None, texts=text):
             one = texts(mine, wanted, name)
         else:
             one = raw(mine, wanted, name)
+        if one.differ:
+            one.parts.setdefault(name, one.differ)
         found.join(one)
     if not any(amount for unit, amount in found.compared.items() if unit != "files"):
         found.part(1, "neither side holds anything, so nothing was compared")

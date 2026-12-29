@@ -40,6 +40,19 @@ impl facts.sweep.Lasting for LeaderCommands {
         facts.sweep.is_sound_history(found.spans, first, through) && facts.sweep.in_hours(hours, first, through) && facts.sweep.in_hours(starts, first, through) && facts.sweep.is_sound_dark(found.dark, found.reasons.len(), first, through)
             && found.names.all({ name => name.source <= TRAIT_SOURCE && (name.name == UNREADABLE || name.name.to_u64() <= found.texts.len()) })
     }
+    fn joined(mut parts: Vec<LeaderCommands>) -> Option<LeaderCommands> {
+        let (histories, starts, last): (Vec<facts.kit.SpanRows>, Vec<FoundCommandStart>, Option<LeaderCommands>) = ([], [], .None)
+        for part in move std.mem.take(mut parts) {
+            let LeaderCommands { spans, first_hour, start_hours, names, texts, dark, reasons } = part
+            histories.push(spans)
+            starts.append_move(start_hours)
+            last = .Some(LeaderCommands { spans: facts.kit.SpanRows.nothing(), first_hour, start_hours: [], names, texts, dark, reasons })
+        }
+        let .Some(all) = move last else { return .None }
+        all.spans = facts.sweep.joined_history(move histories)?
+        all.start_hours = move starts
+        .Some(all)
+    }
     fn memory(found: LeaderCommands) -> u64 {
         facts.sweep.list_bytes(found.spans.spans) + facts.sweep.list_bytes(found.spans.dark) + facts.sweep.texts_bytes(found.spans.reasons) + facts.sweep.list_bytes(found.start_hours) + facts.sweep.list_bytes(found.names) + facts.sweep.texts_bytes(found.texts) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.reasons)
     }
@@ -134,6 +147,11 @@ impl facts.sweep.Sweep for CommandSweep {
     fn remembers(_sweep: CommandSweep) -> i32 { std.i32.MAX }
     fn goes_back(_sweep: CommandSweep) -> bool { false }
     fn end(mut sweep: CommandSweep, through: i32) { sweep.hour = through }
+    /// The history and since when each command of it goes: names are looked at again.
+    fn shed(mut sweep: CommandSweep) -> Option<Vec<u8>> {
+        if sweep.book.weight() < facts.sweep.WORTH_SHEDDING { return .None }
+        facts.sweep.part_of(LeaderCommands { spans: sweep.book.shed(), first_hour: sweep.first_hour, start_hours: std.mem.take(mut sweep.start_hours), names: [], texts: [], dark: [], reasons: [] })
+    }
 }
 priv fn CommandSweep.forget_held(mut sweep: CommandSweep) {
     sweep.held = std.BTreeMap.new()
@@ -166,6 +184,8 @@ priv fn CommandSweep.place_all(mut sweep: CommandSweep, spans: facts.kit.TableAt
 priv fn CommandSweep.follow_moved(mut sweep: CommandSweep, past: facts.sweep.Past) -> bool {
     let spans: view facts.kit.TableAt = past.at(facts.kit.LEADER_COMMAND_SPANS)
     let moves: view facts.sweep.Moves = past.moves(facts.kit.LEADER_COMMAND_SPANS)
+    // Beside a run that is being written the table grows.
+    while sweep.placed.len() < spans.every_row().len() { sweep.placed.push(.None) }
     let coming: Vec<(u64, u32, Commanded)> = []
     for row in moves.touched {
         let .Some((place, command)) = commanded_in(spans, row, past.hour) else { continue }

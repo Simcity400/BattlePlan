@@ -953,7 +953,7 @@ pub enum Carry {
     /// of a branch.
     Shown
     /// The rows of a log, each of which lies in the run that wrote it. Nothing is handed over: a page goes through every run of
-    /// the line, whether it says that it goes on or not. Forms of `Carry::Concatenate`, and the details of land battles.
+    /// the line, whether it says that it goes on or not. Forms of `Carry::Concatenate`.
     Listed
 }
 /// Whether the hour of a load counts as the parent read it.
@@ -1345,7 +1345,7 @@ fn LinesQuestion.columns(question: LinesQuestion) -> Option<facts.kit.ColumnLine
 pub fn LinesQuestion.over_time(question: LinesQuestion) -> OverTime needs { facts.kit.Content } {
     if question.dataset is .Army { count, parts } {
         if question.columns() is .Some(lines) { return .Columns(Box.new(lines)) }
-        let measures: Vec<u32> = if question.parts.is_empty() { [own for own in facts.shared.EVERY_MEASURE] } else { question.parts.clone() }
+        let measures: Vec<u32> = if question.parts.is_empty() { [own for own in facts.shared.EVERY_MEASURE] } else { [part for part in question.parts if part != facts.shared.PARTS_ALONE] }
         let own = facts.shared.ArmyDrawing.of_measures(count, parts, measures)
         if question.which is .Of(slots) { own.look_only_at(slots) }
         return .Drawn(.Army(Box.new(own)))

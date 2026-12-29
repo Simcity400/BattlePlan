@@ -17,6 +17,12 @@
 #define HB_NO_SETLOCALE
 #define HB_NO_STYLE
 
+// Keep assertion locations in the shipped programs without embedding the build machine's directories.
+#ifdef __FILE_NAME__
+#undef __FILE__
+#define __FILE__ __FILE_NAME__
+#endif
+
 // Below, HarfBuzz is bent to what harfrust 0.13.3 does, which laid the text of the Rust app.
 #include "hb.hh"
 
@@ -158,4 +164,70 @@ extern "C" hb_font_t *glyph_font_measured(hb_font_t *font, const int32_t *advanc
   hb_font_set_funcs(measured, funcs, m, glyph_measures_free);
   hb_font_funcs_destroy(funcs);
   return measured;
+}
+
+struct glyph_run_out {
+  uint32_t glyph;
+  uint32_t cluster;
+  int32_t advance;
+  int32_t x;
+  int32_t y;
+};
+
+struct glyph_thread_buf {
+  hb_buffer_t *buf = nullptr;
+  ~glyph_thread_buf() { if (buf) hb_buffer_destroy(buf); }
+  hb_buffer_t *get() {
+    if (!buf) buf = hb_buffer_create();
+    else hb_buffer_clear_contents(buf);
+    return buf;
+  }
+};
+
+static thread_local glyph_thread_buf glyph_tls_buf;
+
+extern "C" uint32_t glyph_shape_into(
+    hb_font_t *font, const char *text, int32_t len, uint32_t flags,
+    int32_t rtl, uint32_t script, int32_t equal_digits, int32_t alone,
+    glyph_run_out *out, uint32_t cap) {
+  hb_buffer_t *buf = glyph_tls_buf.get();
+  hb_buffer_set_flags(buf, (hb_buffer_flags_t) flags);
+  hb_buffer_add_utf8(buf, text, len, 0, len);
+  hb_buffer_guess_segment_properties(buf);
+  hb_buffer_set_language(buf, HB_LANGUAGE_INVALID);
+  if (!alone) {
+    hb_buffer_set_direction(buf, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+    if (script) hb_buffer_set_script(buf, (hb_script_t) script);
+    else if (rtl && (uint32_t) hb_buffer_get_script(buf) == 0u) hb_buffer_set_script(buf, (hb_script_t) 0x52756e72u);
+  }
+  static const hb_feature_t tnum = { HB_TAG('t', 'n', 'u', 'm'), 1, 0, 0xffffffffu };
+  hb_shape(font, buf, equal_digits ? &tnum : nullptr, equal_digits ? 1u : 0u);
+  unsigned count = 0;
+  const hb_glyph_info_t *infos = hb_buffer_get_glyph_infos(buf, &count);
+  const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buf, &count);
+  unsigned copy = count < cap ? count : cap;
+  for (unsigned i = 0; i < copy; i++) {
+    out[i].glyph = infos[i].codepoint;
+    out[i].cluster = infos[i].cluster;
+    out[i].advance = pos[i].x_advance;
+    out[i].x = pos[i].x_offset;
+    out[i].y = pos[i].y_offset;
+  }
+  return count;
+}
+
+extern "C" void glyph_copy_run(glyph_run_out *out, uint32_t cap) {
+  hb_buffer_t *buf = glyph_tls_buf.buf;
+  if (!buf) return;
+  unsigned count = 0;
+  const hb_glyph_info_t *infos = hb_buffer_get_glyph_infos(buf, &count);
+  const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buf, &count);
+  unsigned copy = count < cap ? count : cap;
+  for (unsigned i = 0; i < copy; i++) {
+    out[i].glyph = infos[i].codepoint;
+    out[i].cluster = infos[i].cluster;
+    out[i].advance = pos[i].x_advance;
+    out[i].x = pos[i].x_offset;
+    out[i].y = pos[i].y_offset;
+  }
 }

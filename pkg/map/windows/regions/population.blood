@@ -1,0 +1,231 @@
+/// The population hover, 140d5fcf0. Both maxima use the controller's mobilisation today.
+namespace map.windows.regions
+
+/// 140d61250 converts a percentage to a fraction. 14148a280 scales the additions first,
+/// then applies the local factor and finally the non-core limit, truncating at each step.
+/// 14148a500 and 14148a540 split the population, leaving the remainder in the locked pool.
+@overflow(wrap)
+fn recruitable(mobilisation: i64, add: i64, factor: i64, local: i64, non_core: Option<i64>) -> i64 {
+    let ratio = if mobilisation == std.i64.MAX || mobilisation <= std.i64.MIN + 1 { 0xffff_ffffi64 } else { mobilisation * 100_000 / 10_000_000 }
+    ratio = (ratio + add) * (100_000 + factor) / 100_000
+    ratio = ratio * (100_000 + local) / 100_000
+    if non_core is .Some(accessible) { ratio = ratio * accessible / 100_000 }
+    std.num.clamp(ratio, 0, 100_000)
+}
+fn population_limits(population: i32, ratio: i64) -> (i32, i32) {
+    let available = (population.to_i64() * ratio / 100_000).to_i32()
+    (available, population - available)
+}
+
+/// 140d5f7d0 divides the yearly define before applying the national factor.
+@overflow(wrap)
+fn monthly_growth(yearly: i64, modifier: i64) -> (i64, i64) {
+    let base = if yearly == std.i64.MAX || yearly <= std.i64.MIN + 1 { 0xffff_ffffi64 } else { yearly * 100_000 / 1_200_000 }
+    (base, base * (100_000 + modifier) / 100_000)
+}
+
+/// 14148a760 forecasts on a copy of the current pools. 14148a9b0 adds at
+/// least one to each, then moves excess to the other pool up to its ceiling.
+/// Only after the two transfers does the faction receive its share.
+@overflow(wrap)
+fn population_growth(population: i32, available: i32, locked: i32, ratio: i64, monthly: i64, share: i64) -> (i32, i32, i32) {
+    let growth = rounded(population.to_i64() * monthly).to_i32()
+    let recruited = std.num.max(1, (growth.to_i64() * ratio * 100_000 / 10_000_000_000).to_i32())
+    let next = std.num.max(0, population + growth)
+    let free = std.num.max(0, available + recruited)
+    let held = std.num.max(0, locked + std.num.max(1, growth - recruited))
+    let ceiling = (next.to_i64() * ratio * 100_000 / 10_000_000_000).to_i32()
+    let excess = std.num.min(std.num.max(free - ceiling, 0), std.num.max(next - ceiling - held, 0))
+    free -= excess
+    held += excess
+    let actual = population_limits(next, ratio).0
+    let released = std.num.min(std.num.max(held - (next - ceiling), 0), std.num.max(actual - free, 0))
+    free += released
+    held -= released
+    let given = if share > 0 { game.number.div_euclid((free - available).to_i64() * share, 100_000).to_i32() } else { 0i32 }
+    (free - given - available, held - locked, given)
+}
+
+priv fn measured(value: record.rows.Recorded<Option<i64>>, name: str) -> i64 fails { content.Refused } {
+    match value {
+        .Value(.Some(number)) => number
+        .Value(.None) => fail map.cards.refused("$name was refused when read")
+        .NotRecorded => fail map.cards.refused("$name was not recorded")
+    }
+}
+
+/// A sliced table can have a new row for a different owner. The collector
+/// writes the last successful sample for each owner, including forced reads.
+fn slice_current(frame: record.derive.Frame, table: record.tables.Table, owner: u32) -> bool {
+    let key = table.id().to_u64() << 32 | owner.to_u64()
+    let read = try frame.find_by<record.tables.domains.politics.SliceReadRow>(key)
+    read is .Ok(.Some(row)) && row.sample_hour == frame.hour
+}
+
+fn sampled_now(frame: record.derive.Frame, table: record.tables.Table) -> bool {
+    frame.table(table) is .Some(held) && held.sampled == .Some(frame.hour)
+}
+
+@derive(Copy, Eq)
+enum PopulationSample { Stale, Limits, Forecast }
+
+fn population_sample(frame: record.derive.Frame, state: u32, controller: u32) -> PopulationSample {
+    if !sampled_now(frame, .States) || !sampled_now(frame, .CountryCounterInputs)
+        || !slice_current(frame, .StateResourceInputs, state) || !slice_current(frame, .StateCores, state)
+        || !slice_current(frame, .CountryStabilityInputs, controller) { return .Stale }
+    if sampled_now(frame, .StateBuildingInputs) { .Forecast } else { .Limits }
+}
+
+priv fn Facts.mobilisation(facts: Facts, slot: u32) -> (u32, i64) fails { content.Refused } {
+    for raw in facts.desk.links.raws_of(slot) {
+        let found = map.cards.told(try facts.frame().find_by<record.tables.domains.politics.CountryStabilityInputRow>(raw.to_u64()))?
+        if found is .Some(row) { return (raw, measured(row.recruitment_ratio, "the controller's mobilisation")?) }
+    }
+    fail map.cards.refused("the controller has no CountryStabilityInputs row")
+}
+
+priv fn Facts.national_recruitment(facts: Facts, slot: u32) -> [Option<i64>; 4] fails { content.Refused } {
+    for raw in facts.desk.links.raws_of(slot) {
+        let found = map.cards.told(try facts.frame().find_by<record.tables.domains.presentation.CountryCounterInputRow>(raw.to_u64()))?
+        if found is .Some(row) {
+            let .Value(values) = row.recruitment_modifiers else { fail map.cards.refused("the controller's recruitment modifiers were not recorded") }
+            return map.cards.present(values, "the controller's recruitment modifiers were refused")?
+        }
+    }
+    fail map.cards.refused("the controller has no CountryCounterInputs row")
+}
+
+fn Facts.population_hover(facts: Facts, mut out: map.windows.land_combat.host.Bindings) -> str fails { content.Refused } {
+    let state = facts.state
+    let .Value(population) = state.population else { fail map.cards.refused("population was not recorded") }
+    let .Value(locked) = state.manpower_locked else { fail map.cards.refused("locked manpower was not recorded") }
+    let found = map.cards.told(try facts.frame().find_by<record.tables.domains.economy.StateResourceInputRow>(state.id.to_u64()))?
+    let inputs = map.cards.present(found, "the state has no StateResourceInputs row")?
+    let slot = facts.slot(state.controller)?
+    let (controller, mobilisation) = facts.mobilisation(slot)?
+    // Older runs have no population tree. Keep their original partial hover.
+    // A failed sample in a new run must not borrow any part of yesterday's forecast.
+    let sample = population_sample(facts.frame(), state.id, controller)
+    if facts.desk.state_sources && sample == .Stale {
+        let why = "Population limits and monthly growth were not recorded for this hour."
+        out.refuse("state view population hover: $why")
+        return ""
+    }
+    let local = measured(inputs.local_manpower, "local manpower")?
+    let add = measured(inputs.recruitment_add, "additional recruitable population")?
+    let factor = measured(inputs.recruitment_factor, "the recruitable population factor")?
+    let non_core: Option<i64> = .None
+    let reduction = ""
+    let total = ""
+    let national = try facts.national_recruitment(slot)
+    if !facts.holds_core(facts.cores_row()?.cores, state.controller)? {
+        let rules = part_of(facts.desk.world)?
+        let base = map.cards.lent(rules.non_core_manpower)?.to_owned()
+        let limit = map.cards.lent(rules.max_non_core_manpower)?.to_owned()
+        let national_extra = map.cards.present(read_of(national)?[3], "the national non-core manpower modifier was refused")?
+        let extra = measured(inputs.local_noncore_manpower, "local non-core manpower")?.wrapping_add(national_extra)
+        non_core = .Some(std.num.min(limit, base.wrapping_add(extra)))
+        // The tooltip prints the reduction before the cap, even when the calculation above uses the cap.
+        reduction = "\n${facts.say("LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_FACTOR", [("VAL", .Fixed5(100_000i64.wrapping_sub(base)))])?}"
+        if extra != 0 {
+            let value = 100_000i64.wrapping_sub(base).wrapping_sub(extra)
+            total = "\n${facts.say("LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_TOTAL", [("VAL", .Fixed5(value))])?}"
+        }
+    }
+    let ratio = recruitable(mobilisation, add, factor, local, non_core)
+    let (available, maximum_locked) = population_limits(population, ratio)
+    let header = facts.say("STATE_POPULATION", [
+        ("AVAIL", .Int32(state.manpower_available)), ("MAXAVAIL", .Int32(available)), ("LOCKED", .Int32(locked)), ("MAXLOCKED", .Int32(maximum_locked))
+    ])?
+    if facts.desk.state_sources && sample == .Limits {
+        let why = "Monthly growth was not recorded for this hour."
+        out.refuse("state view population hover: $why")
+        return "$header$reduction$total"
+    }
+    let extra = try facts.population_lines(inputs, national, header, reduction, total, ratio, population, locked)
+    match extra {
+        .Ok(lines) => lines.clone()
+        .Err(why) => {
+            out.refuse("state view population hover: ${why.why}")
+            "$header$reduction$total"
+        }
+    }
+}
+
+priv fn Facts.people_at(facts: Facts, state: u32) -> record.tables.domains.economy.PopulationTrees fails { content.Refused } {
+    let inputs = building_inputs(facts.desk, state)?
+    if facts.slot(inputs.controller)? != facts.slot(facts.state.controller)? { fail map.cards.refused("the population sources have a different controller") }
+    let .Value(recorded) = inputs.population_sources else { fail map.cards.refused("population sources and growth were not recorded") }
+    map.cards.present(recorded, "population sources were refused when read")?
+}
+
+priv fn Facts.national_people(facts: Facts, local: record.tables.domains.economy.PopulationTrees) -> record.tables.domains.economy.NationalPopulation fails { content.Refused } {
+    if local.national_state == facts.state.id { return map.cards.present(local.national.clone(), "the controller has no population sources")? }
+    let other = facts.people_at(local.national_state)?
+    if other.national_state != local.national_state { fail map.cards.refused("inconsistent population source reference") }
+    map.cards.present(other.national, "missing national population sources")?
+}
+
+/// 1422ddfe0 colours the final factor relative to one.
+fn conscription_percent(modifier: i64) -> str {
+    let colour = if modifier == 0 { "Y" } else if modifier > 0 { "G" } else { "R" }
+    "\u{11}$colour${game.values.fixed5.fixed5_percent(100_000i64.wrapping_add(modifier), 0, true)}\u{11}!"
+}
+
+priv fn Facts.population_lines(facts: Facts, inputs: record.tables.domains.economy.StateResourceInputRow, national_read: Result<[Option<i64>; 4], content.Refused>, header: str, reduction: str, total: str, ratio: i64, population: i32, locked: i32) -> str fails { content.Refused } {
+    let local = facts.people_at(facts.state.id)?
+    let country = facts.national_people(local)?
+    let national = read_of(national_read)?
+    let known = [inputs.local_manpower, inputs.local_noncore_manpower, inputs.recruitment_add, inputs.recruitment_factor]
+    for i in 0..known.len() {
+        if i == 1 && reduction.is_empty() { continue }
+        if measured(known[i], "population modifier")? != tree_total(local.local[i]) { fail map.cards.refused("local population sources disagree with this hour") }
+    }
+    for (tree, index) in [(0u64, 3u64), (1, 1), (2, 2)] {
+        if tree == 0 && reduction.is_empty() { continue }
+        if national[index] != .Some(tree_total(country.trees[tree])) { fail map.cards.refused("national population sources disagree with this hour") }
+    }
+    let text = "$header$reduction"
+    if !reduction.is_empty() {
+        text = map.base.with_newlines(text, 1)
+        text.push(facts.source_lines(local.local[1], game.values.modifier_keys.LOCAL_NON_CORE_MANPOWER, "")?)
+        text.push(facts.source_lines(country.trees[0], game.values.modifier_keys.NON_CORE_MANPOWER, "")?)
+        text.push(total)
+    }
+    text = map.base.with_newlines(text, 1)
+    text.push(facts.source_lines(local.local[0], game.values.modifier_keys.LOCAL_MANPOWER, "")?)
+    text.push(facts.source_lines(country.trees[1], game.values.modifier_keys.CONSCRIPTION, "")?)
+    let add = facts.source_lines(local.local[2], game.values.modifier_keys.RECRUITABLE_POPULATION, "  ")?
+    if !add.is_empty() {
+        text = map.base.with_newlines(text, 1)
+        text.push(facts.say("ADDITIONAL_RECRUITABLE_POPULATION_ENTRY", [("VALUE", .Fixed5(tree_total(local.local[2])))])?)
+        text.push("\n$add")
+    }
+    if local.has_factor {
+        text = map.base.with_newlines(text, 1)
+        text.push(facts.say("RECRUITABLE_POPULATION_ENTRY", [("VALUE", .Fixed5(tree_total(local.local[3])))])?)
+        let factor = facts.source_lines(local.local[3], game.values.modifier_keys.RECRUITABLE_POPULATION_FACTOR, "  ")?
+        if !factor.is_empty() { text.push("\n$factor") }
+    }
+    if country.has_factor {
+        text = map.base.with_newlines(text, 1)
+        let percent = conscription_percent(tree_total(country.trees[2]))
+        text.push(facts.say("CONSCRIPTION_TOTAL_FACTOR_EXTRA_DESC", [("VAL", .Text(percent))])?)
+        text.push(facts.source_lines(country.trees[2], game.values.modifier_keys.CONSCRIPTION_FACTOR, "")?)
+    }
+    let share = map.cards.present(country.faction_share, "the faction's share of manpower growth is unavailable")?
+    let yearly = map.cards.lent(part_of(facts.desk.world)?.yearly_growth)?.to_owned()
+    let (base, monthly) = monthly_growth(yearly, tree_total(country.trees[3]))
+    let (free, held, given) = population_growth(population, facts.state.manpower_available, locked, ratio, monthly, share)
+    text = map.base.with_newlines(text, 1)
+    text.push(facts.say("STATE_POPULATION_GROWTH", [("VALUE", .Fixed5(monthly)), ("AVAIL", .Int32(free)), ("LOCKED", .Int32(held))])?)
+    if given > 0 {
+        text = map.base.with_newlines(text, 1)
+        text.push(facts.say("MANPOWER_GROWTH_TO_FACTION", [("TOFACTION", .Int32(given))])?)
+    }
+    text = map.base.with_newlines(text, 1)
+    text.push(facts.say("MONTHLY_BASE_GROWTH", [("VALUE", .Fixed5(base))])?)
+    text.push("\n")
+    text.push(facts.source_lines(country.trees[3], game.values.modifier_keys.POPULATION_GROWTH, "")?)
+    text
+}

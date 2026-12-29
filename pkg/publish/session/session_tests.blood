@@ -65,7 +65,7 @@ test "helpers that die lose no hour and write none twice" {
 }
 
 test "the last journal segment vanished after all earlier segments were retired" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         for stale in [false, true] {
             let folder = std.r#test.TempDir.with_prefix("lost-segment")?
             defer std.r#test.TempDir.close_quiet(move folder)
@@ -138,7 +138,7 @@ priv fn wait_for_a_commit(places: Places, naming: Naming, lent: publish.live.Len
 }
 
 test "a writer that keeps up has one segment to read, whatever still waits for a commit" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("backlog")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let places = Places { session: game.text.join_path(folder.path(), "a session"), recordings: game.text.join_path(folder.path(), "recordings") }
@@ -247,12 +247,13 @@ fn remove_names(places: Places) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 /// The first run has ended. Its key blocks are needed to read the hours, but not to reopen the last run.
-fn first_keys(path: str) -> u64 needs { publish.Outside } fails { record.file.Refused } {
+fn first_keys(path: str) -> u64 needs { record.file.Reading } fails { record.file.Refused } { keys_of(path, 0)? }
+fn keys_of(path: str, run: u64) -> u64 needs { record.file.Reading } fails { record.file.Refused } {
     let on = record.file.Container.open(path, .Today)?
     defer on.close()
     let unpacker = on.unpacker()
     defer unpacker.close()
-    let directory = on.run_directory(on.runs[0], mut unpacker)?
+    let directory = on.run_directory(on.runs[run], mut unpacker)?
     let .Some(at) = directory.tables.find_index({ table => !table.key_blocks.is_empty() }) else { fail record.file.damaged("the test recording", "has no key blocks") }
     directory.tables[at].key_blocks[0].section.extent.offset
 }
@@ -285,7 +286,7 @@ priv layer UnreadablePublication: std.sys.Fs needs { std.sys.Fs } {
 }
 
 test "a name confirmed before a move proves nothing about an unconfirmed destination" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("publication")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let places = Places { session: sys.files.join(folder.path(), "session"), recordings: sys.files.join(folder.path(), "recordings") }

@@ -274,6 +274,69 @@ pub fn Found.memory(found: Found) -> u64 {
     if lent(found.type_names) is .Some(own) { bytes += own.memory() }
     bytes
 }
+/// Approximate RAM held by one finding in this run, without cloning or serializing it.
+pub fn Found.finding_memory(found: Found, finding: Finding) -> u64 {
+    match finding {
+        .EquipmentLosses => if lent(found.equipment_losses) is .Some(own) { own.memory() } else { 0 }
+        .Commanders => if lent(found.commanders) is .Some(own) { own.memory() } else { 0 }
+        .LeaderCommands => if lent(found.leader_commands) is .Some(own) { own.memory() } else { 0 }
+        .LandBattles => (if lent(found.land_battles) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.battle_join) is .Some(own) { own.memory() } else { 0 })
+        .LandBattleLinks => if lent(found.land_links) is .Some(own) { own.memory() } else { 0 }
+        .BattleCourses => if lent(found.battle_courses) is .Some(own) { own.memory() } else { 0 }
+        .DivisionEvents => if lent(found.division_events) is .Some(own) { own.memory() } else { 0 }
+        .DivisionsSeen => if lent(found.divisions_seen) is .Some(own) { own.memory() } else { 0 }
+        .ServiceRecords => if lent(found.service_records) is .Some(own) { own.memory() } else { 0 }
+        .MenLost => if lent(found.men_lost) is .Some(own) { own.memory() } else { 0 }
+        .PowerSpending => if lent(found.spending) is .Some(own) { own.memory() } else { 0 }
+        .EventChoices => (if lent(found.choices) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.choice_log) is .Some(log) { log.memory() } else { 0 })
+        .DockyardRepairs => if lent(found.repairs) is .Some(own) { own.memory() } else { 0 }
+        .CivilianUse => if lent(found.civilian_use) is .Some(own) { own.memory() } else { 0 }
+        .EquipmentConversions => if lent(found.conversions) is .Some(own) { own.memory() } else { 0 }
+        .ShipsLost => if lent(found.ships_lost) is .Some(own) { own.memory() } else { 0 }
+        .SpendingMonths => if lent(found.spent_months) is .Some(own) { own.memory() } else { 0 }
+        .ConstructionProjects => (if lent(found.construction) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.construction_log) is .Some(log) { log.memory() } else { 0 })
+        .EquipmentTypeNames => if lent(found.type_names) is .Some(own) { own.memory() } else { 0 }
+        .Decisions => (if lent(found.decisions) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.decision_prices) is .Some(own) { own.memory() } else { 0 })
+        .Feed => if lent(found.feed) is .Some(own) { own.memory() } else { 0 }
+        .FeedMoments => if lent(found.feed_moments) is .Some(own) { own.memory() } else { 0 }
+        .AgencyWork => if lent(found.agencies) is .Some(own) { own.memory() } else { 0 }
+        .CipherWork => if lent(found.ciphers) is .Some(own) { own.memory() } else { 0 }
+        .Operations => (if lent(found.operations) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.operation_log) is .Some(own) { own.memory() } else { 0 })
+        .Raids => (if lent(found.raids) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.raid_log) is .Some(own) { own.memory() } else { 0 })
+        .Projects => if lent(found.projects) is .Some(own) { own.memory() } else { 0 }
+        .Research => if lent(found.research) is .Some(own) { own.memory() } else { 0 }
+        .MarketDeals => (if lent(found.deals) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.deal_log) is .Some(log) { log.memory() } else { 0 })
+        .TradeRates => (if lent(found.trade_rates) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.trade_priced) is .Some(own) { facts.economy.priced_bytes(own) } else { 0 })
+        .LicenceRates => (if lent(found.licence_rates) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.licence_priced) is .Some(own) { facts.economy.priced_bytes(own) } else { 0 })
+        .CivilWars => if lent(found.civil_wars) is .Some(own) { own.memory() } else { 0 }
+        .Pacts => if lent(found.pacts) is .Some(own) { own.memory() } else { 0 }
+        .PeaceDeals => if lent(found.peaces) is .Some(own) { own.memory() } else { 0 }
+        .Subjects => if lent(found.subjects) is .Some(own) { own.memory() } else { 0 }
+        .Ideas => if lent(found.ideas) is .Some(own) { own.memory() } else { 0 }
+        .IdeaNames => if lent(found.idea_names) is .Some(own) { own.memory() } else { 0 }
+        .Focuses => if lent(found.focuses) is .Some(own) { own.memory() } else { 0 }
+        .RulingParty => if lent(found.ruling) is .Some(own) { own.memory() } else { 0 }
+        .GovernmentChanges => if lent(found.governments) is .Some(own) { own.memory() } else { 0 }
+        .Tenures => if lent(found.tenures) is .Some(own) { own.memory() } else { 0 }
+        .Aces => if lent(found.aces) is .Some(own) { own.memory() } else { 0 }
+        .AirLossHoles => if lent(found.air_loss_holes) is .Some(own) { own.memory() } else { 0 }
+        .Bombing => if lent(found.bombing) is .Some(own) { own.memory() } else { 0 }
+        .Threats => if lent(found.threats) is .Some(own) { own.memory() } else { 0 }
+        .Temperatures => if lent(found.temperatures) is .Some(own) { own.memory() } else { 0 }
+        .NavalBattles | .NavalBattleLog | .NavalBattleLinks | .NavalBattleDetails => (if lent(found.naval_battles) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.battles_log) is .Some(own) { own.memory() } else { 0 })
+        .NavalCounts => if lent(found.naval_counts) is .Some(own) { own.memory() } else { 0 }
+        .NavalSinkings => (if lent(found.naval_sinkings) is .Some(own) { own.memory() } else { 0 }) + (if lent(found.sinkings_log) is .Some(own) { own.memory() } else { 0 })
+        .RefitLines => if lent(found.refit_lines) is .Some(own) { own.memory() } else { 0 }
+        .Casualties => if lent(found.casualties) is .Some(own) { own.memory() } else { 0 }
+        .FactionHistory => if lent(found.faction_history) is .Some(own) { own.memory() } else { 0 }
+        .FactionNames => if lent(found.faction_names) is .Some(own) { own.memory() } else { 0 }
+        .FactionRules => if lent(found.faction_rules) is .Some(own) { own.memory() } else { 0 }
+        .OwnWars => if lent(found.own_wars) is .Some(own) { own.memory() } else { 0 }
+        .PeaceRows => if lent(found.peace_rows) is .Some(own) { own.memory() } else { 0 }
+        .WarOverview => if lent(found.war_overview) is .Some(own) { own.memory() } else { 0 }
+        .MapEngaged => 0
+    }
+}
 pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None, spending: .None, choices: .None } }
 pub fn Found.has(found: Found, finding: Finding) -> bool {
     match finding {
@@ -700,7 +763,7 @@ priv fn Found.take_parts(mut found: Found, finding: Finding, parts: [Vec<u8>], f
     }
 }
 /// Its table in the recording, or nothing when it was not found.
-priv fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<record.write.FoundTable> {
+fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<record.write.FoundTable> {
     match finding {
         .EquipmentLosses => stored_as(found.equipment_losses, found.run, nanoseconds)
         .Commanders => stored_as(found.commanders, found.run, nanoseconds)
@@ -760,6 +823,71 @@ priv fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<
         .WarOverview => stored_as(found.war_overview, found.run, nanoseconds)
     }
 }
+/// Drops one finding and its own derived log or join without disturbing other findings held on the same run.
+pub fn Found.drop_finding(mut found: Found, finding: Finding) {
+    match finding {
+        .EquipmentLosses => found.equipment_losses = .None
+        .Commanders => found.commanders = .None
+        .LeaderCommands => found.leader_commands = .None
+        .LandBattles => { found.land_battles = .None; found.battle_join = .None }
+        .LandBattleLinks => found.land_links = .None
+        .BattleCourses => found.battle_courses = .None
+        .DivisionEvents => found.division_events = .None
+        .DivisionsSeen => found.divisions_seen = .None
+        .ServiceRecords => { found.service_records = .None; found.is_service_joined = false; found.service_from = .None }
+        .MenLost => found.men_lost = .None
+        .PowerSpending => found.spending = .None
+        .EventChoices => { found.choices = .None; found.choice_log = .None }
+        .Decisions => { found.decisions = .None; found.decision_prices = .None }
+        .Feed => found.feed = .None
+        .FeedMoments => found.feed_moments = .None
+        .DockyardRepairs => found.repairs = .None
+        .CivilianUse => found.civilian_use = .None
+        .EquipmentConversions => found.conversions = .None
+        .ShipsLost => found.ships_lost = .None
+        .SpendingMonths => found.spent_months = .None
+        .ConstructionProjects => { found.construction = .None; found.construction_log = .None }
+        .EquipmentTypeNames => found.type_names = .None
+        .AgencyWork => found.agencies = .None
+        .CipherWork => found.ciphers = .None
+        .Operations => { found.operations = .None; found.operation_log = .None }
+        .Raids => { found.raids = .None; found.raid_log = .None }
+        .Projects => found.projects = .None
+        .Research => found.research = .None
+        .MarketDeals => { found.deals = .None; found.deal_log = .None }
+        .TradeRates => { found.trade_rates = .None; found.trade_priced = .None }
+        .LicenceRates => { found.licence_rates = .None; found.licence_priced = .None }
+        .CivilWars => found.civil_wars = .None
+        .Pacts => found.pacts = .None
+        .PeaceDeals => found.peaces = .None
+        .Subjects => found.subjects = .None
+        .Ideas => found.ideas = .None
+        .IdeaNames => found.idea_names = .None
+        .Focuses => found.focuses = .None
+        .RulingParty => found.ruling = .None
+        .GovernmentChanges => found.governments = .None
+        .Tenures => found.tenures = .None
+        .Aces => found.aces = .None
+        .AirLossHoles => found.air_loss_holes = .None
+        .Bombing => found.bombing = .None
+        .Threats => found.threats = .None
+        .Temperatures => found.temperatures = .None
+        .NavalBattles | .NavalBattleLog | .NavalBattleLinks | .NavalBattleDetails => { found.naval_battles = .None; found.naval_parts = facts.naval.NO_BATTLES; found.battles_log = .None }
+        .NavalCounts => found.naval_counts = .None
+        .NavalSinkings => { found.naval_sinkings = .None; found.sinkings_log = .None }
+        .RefitLines => found.refit_lines = .None
+        .Casualties => found.casualties = .None
+        .FactionHistory => found.faction_history = .None
+        .FactionNames => found.faction_names = .None
+        .FactionRules => found.faction_rules = .None
+        .OwnWars => found.own_wars = .None
+        .PeaceRows => found.peace_rows = .None
+        .WarOverview => found.war_overview = .None
+        .MapEngaged => {}
+    }
+}
+/// Takes a finding from its uncompressed serialized bytes.
+pub fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first: i32, through: i32) needs { std.tasks.Tasks } { found.take_parts(finding, [bytes.to_vec()], first, through) }
 /// The bytes of a finding as the recording holds them, for whoever compares.
 pub fn Found.bytes_of(found: Found, finding: Finding) -> Option<Vec<u8>> {
     let table = found.table(finding, 0)?
@@ -1232,16 +1360,32 @@ fn find_in_parts(on: record.file.Recording, run: record.file.Run, finding: Findi
 /// run ended, and the pass after play for runs that lack some (`lacking`). A run in which something is damaged gets none: they are made
 /// whenever it is opened, and say so.
 pub fn tables_for(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    if wanted.is_empty() { return [] }
     let made = find(on, run, wanted, stop, mut unpacker)?
     if !made.is_whole { return [] }
     let tables: Vec<record.write.FoundTable> = []
     for finding in wanted {
         let nanoseconds = facts.sweep.work_of(on.container, run, reads_of(finding), mut unpacker)
         if made.found.table(finding, nanoseconds) is .Some(table) { tables.push(table) }
+        if made.found.leaves_table(run.directory, finding) is .Some(table) { tables.push(table) }
     }
     if wanted.any({ finding => finding == .MapEngaged }) && marks_of(on, run, stop)? is .Some(table) { tables.push(table) }
     tables
 }
+/// The leaves by country that a run lacks which ended (`BY_COUNTRY`), each of a finding that the recording holds or that `made` has of this run or of an earlier one, for the same pass. A finding that can't be read has none.
+pub fn leaves_for(on: record.file.Recording, run: record.file.Run, wanted: [Finding], made: [record.write.FoundTable], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let tables: Vec<record.write.FoundTable> = []
+    for finding in wanted {
+        stop.check()?
+        let name = "${record.write.FINDING}${name_of(finding)}"
+        let found = Found.nothing(run.directory.run)
+        if made.find_index({ table => table.run == run.directory.run && table.name == name }) is .Some(at) { found.take_parts(finding, [made[at].columns[0].bytes(0).to_vec()], run.directory.first, run.directory.through) } else { found = held_in(on, run, [finding]) }
+        if found.leaves(on, run, finding, made, mut unpacker) is .Some(table) { tables.push(table) }
+    }
+    tables
+}
+/// Those that the recording lacks for a run that ended.
+pub fn lacking_leaves(on: record.file.Recording, run: record.file.Run) -> Vec<Finding> { if run.directory.finished { [finding for finding in BY_COUNTRY if !has_leaves(on, run, finding)] } else { [] } }
 /// The marks of a run's battles, or nothing when something damaged hides a part of them.
 priv fn marks_of(on: record.file.Recording, run: record.file.Run, stop: record.write.Stop) -> Option<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let fold = record.derive.engaged.MarksFold.of_run(run.directory)

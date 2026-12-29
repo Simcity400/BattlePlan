@@ -279,7 +279,8 @@ pub fn Hosted.open(hosting: Hosting) -> Hosted needs { Outside } fails { NotHost
         let to = folders_of(hosting).config() catch { sys.process.NoFolder { why } => fail NotHosted { why } }
         copy_profile(profile, to)?
     }
-    let place = Place { kind: .Session, session: hosting.id.clone(), out, data: .Some(game.text.join_path(run, "data")), cache: .Some(cache), is_own_data: true }
+    let draws_only_asked = provide { std.sys.Env.Fixed(Variables.all()) } { is_drawn_when_asked() }
+    let place = Place { kind: .Session, session: hosting.id.clone(), out, data: .Some(game.text.join_path(run, "data")), cache: .Some(cache), is_own_data: true, draws_only_asked }
     let desk = Desk.new(place)
     if hosting.keeps { desk.keep() }
     let holding = std.sync.Channel.unbounded<agent.sessions.Held>()

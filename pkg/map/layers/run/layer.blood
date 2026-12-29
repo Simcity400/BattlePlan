@@ -48,9 +48,10 @@ pub enum Layer {
     NavalMissions
     /// The icons of past battles at sea, which show from every height. Those of battles that go on are `NavalMarkers`.
     NavalResults
+    Mines
 }
 
-const LAYER_COUNT: u64 = 41
+const LAYER_COUNT: u64 = 42
 
 pub fn Layer.of(at: u64) -> Layer { std.arena.Ordinal.of(at) }
 
@@ -100,6 +101,7 @@ pub fn Layer.name(layer: Layer) -> str {
         .Installations => "installations"
         .NavalMissions => "naval_missions"
         .NavalResults => "naval_results"
+        .Mines => "naval mines"
     }
 }
 
@@ -108,6 +110,7 @@ pub fn Layer.after(layer: Layer) -> [Option<Layer>; 2] {
     match layer {
         .Political => [.Some(.Naval), .Some(.Viewer)]
         .Ships => [.Some(.Viewer), .Some(.Vision)]
+        .Mines => [.Some(.Viewer), .None]
         .Intel | .MapText | .Units | .Buildings | .BaseCounters | .AirMissionCounters | .Installations => [.Some(.Vision), .None]
         .ModeFills | .Vision | .Scripts | .Radar | .Convoys | .Orders | .Naval | .Engagements | .IntelIcons | .Relations | .Labels | .Names | .OccupationMarks | .Aircraft | .Countries | .Pins | .NavalResults => [.Some(.Viewer), .None]
         .Counters | .GunCounters | .NavalForces | .NavalMissions => [.Some(.Relations), .Some(.Vision)]
@@ -129,10 +132,10 @@ pub fn Layer.is_ground(layer: Layer) -> bool { layer is .Viewer | .Political | .
 /// In which of the three waves it is built: 0 when it needs no other layer, else behind the last one it needs.
 pub fn Layer.wave(layer: Layer) -> u64 { WAVE_OF[layer.index()].to_u64() }
 
-priv const WAVE_OF: [u8; 41] = waves()
+priv const WAVE_OF: [u8; 42] = waves()
 
-priv fn waves() -> [u8; 41] {
-    let waves: [u8; 41] = [0u8; 41]
+priv fn waves() -> [u8; 42] {
+    let waves: [u8; 42] = [0u8; 42]
     // A layer may need one that comes later in the list, so once more for each wave.
     for _ in 0..WAVES {
         for at in 0..LAYER_COUNT {

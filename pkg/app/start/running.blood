@@ -34,8 +34,7 @@ struct Running {
     players: std.sync.Channel<media.sound.Player>
 }
 
-/// `library`: the folder with the compiler of shaders, that of the program. What it compiled is kept in the data folder.
-fn Running.new(library: str, places: app.base.Places, sound: media.sound.How) -> Running needs { sys.maths.C64, std.sys.Env } {
+fn Running.new(places: app.base.Places, sound: media.sound.How) -> Running needs { sys.maths.C64, std.sys.Env } {
     let (lines, players) = (std.sync.Channel.unbounded<media.sound.Line>(), std.sync.Channel.unbounded<media.sound.Player>())
     let (line, player) = media.sound.open(sound)
     match move lines.send(move line) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
@@ -43,7 +42,7 @@ fn Running.new(library: str, places: app.base.Places, sound: media.sound.How) ->
     Running {
         inbox: app.turn.Inbox.marked(std.sys.Env.var(sys.marks.MARKS) is .Some(_)), beside: app.turn.Beside.new(), simulator: app.simulator.host.Host.new(), closing: app.turn.Closing.new(), installed: std.sync.Channel.unbounded<app.turn.InstalledWork>(), cards: std.sync.Channel.unbounded<app.turn.CardOrder>()
         folders: std.sync.Channel.unbounded<app.turn.WatchOrder>(), bell: std.sync.Channel.unbounded<bool>(), ends: content.layers.Stop.new(), faults: app.agent.script.Faults.none(), tasks: Awaited.new()
-        store: shade.Store.open(shade.compiler_path(library), .Some(game.text.join_path(places.data, "shaders"))), artwork: shade.Artwork.open(.None), leaves: std.sync.Channel.unbounded<bool>(), vanished: std.sync.Channel.unbounded<bool>(), saved: std.sync.Channel.unbounded<Vec<str>>(), is_drawn_out: std.sync.Atomic.new(false), is_cut_off: std.sync.Atomic.new(false), places: places.clone(), design: draw.style.Design.built_in()
+        store: shade.Store.open(.Some(game.text.join_path(places.data, "shaders"))), artwork: shade.Artwork.open(.None), leaves: std.sync.Channel.unbounded<bool>(), vanished: std.sync.Channel.unbounded<bool>(), saved: std.sync.Channel.unbounded<Vec<str>>(), is_drawn_out: std.sync.Atomic.new(false), is_cut_off: std.sync.Atomic.new(false), places: places.clone(), design: draw.style.Design.built_in()
         lines, players,
     }
 }
@@ -120,6 +119,8 @@ fn run_hidden(own: Running, begins: Begins, serves: app.agent.Desk, door: app.ag
 priv fn serve_until_over(move ready: app.turn.Ready, own: Running, serves: app.agent.Desk, door: app.agent.instance.Door, is_over: std.sync.Atomic<bool>, has_recording: bool) -> Vec<str> needs { Program } {
     provide { app.turn.Hidden(own.beside, own.installed, own.closing, own.cards, own.folders), app.simulator.host.Through(own.simulator) } {
         let app_own = app.turn.App.open(move ready, false)
+        // So that scripts and pictures of a hidden session can be held against each other with and without it.
+        if std.sys.Env.var("BATTLEPLAN_LAY_BESIDE") is .Some(_) { app_own.lay_beside() }
         give_sound(mut app_own, own)
         while (!app_own.has_card() || (has_recording && app_own.is_opening())) && !app_own.has_left() && !is_over.load(std.sync.Ordering.Acquire) {
             let _ = app_own.take_in(own.inbox, app.turn.MapStill.none())
@@ -211,6 +212,7 @@ fn follow_vanish(own: Running) {
 }
 /// What the user has set is written, then everything of the app is let go of.
 priv fn end_with(move own: app.turn.App, running: Running) -> Vec<str> needs { app.turn.Drawing } {
+    own.reads_no_more()
     let wrong = own.gone_wrong() ?? own.finish(running.inbox, settings.app.FINISH_SECONDS)
     own.close()
     wrong

@@ -1,0 +1,26 @@
+{
+ "about": "While the map is loading, a request for unsupported slow reads ends with a reason. Releasing held layers shows the requested hour.",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "vanilla",
+ "drawn": true,
+ "steps": [
+  {"play": [
+    {"app": {"Go": "Analytics"}}, 2, {"app": {"Load": "$(campaign)"}}, "settle", {"seek": 60759821}, 2,
+    {"hold-map": "layers"}, {"app": {"Go": "Map"}},
+    {"until-map": {"held": "layers", "seen": "reached", "seconds": 60}}, 10,
+    {"snapshot": "before"}, {"slow-map-reads": 100}],
+   "size": "1280x720", "points": true, "ends": 1,
+   "so": ["on(before, 'Loading Map', 'ProgressIndicator')", "'hold back the map' in said"]},
+  {"play": [
+    {"app": {"Go": "Analytics"}}, 2, {"app": {"Load": "$(campaign)"}}, "settle", {"seek": 60759821}, 2,
+    {"hold-map": "layers"}, {"measure": {"name": "first"}}, {"app": {"Go": "Map"}},
+    {"until-map": {"held": "layers", "seen": "reached", "seconds": 60}}, 10,
+    {"snapshot": "busy"}, {"release-map": "layers"},
+    {"until-pictured": {"name": "first", "seconds": 60}}, {"snapshot": "ready"}, {"shot": "ready"}],
+   "size": "1280x720", "points": true,
+   "so": [
+    "on(busy, 'Loading Map', 'ProgressIndicator') and not on(ready, 'Loading Map')",
+    "ready.map.showing.shown.hour == ready.app.playback.hour == 60759821 and not ready.map.showing.shown.stale"]}
+ ]
+}

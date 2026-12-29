@@ -70,7 +70,6 @@ priv const PAGE_LEVELS: [f64; 5] = [24.0, 60.0, 168.0, 720.0, 1440.0]
 pub const GAME_SPEEDS: (str, str) = ("NGame", "GAME_SPEED_SECONDS")
 pub const NO_LEVELS: str = "This recording doesn\u{2019}t carry the game\u{2019}s speed levels, so the map plays at page speeds."
 pub const NOT_FIVE: str = "NDefines.NGame.GAME_SPEED_SECONDS must hold exactly five non-negative numbers"
-pub const NOT_READ: str = "The recording's speed levels are not read yet"
 
 /// Each surface remembers its own speed.
 @derive(Copy, Eq, Hash, game.json.Serde)
@@ -82,7 +81,7 @@ pub enum Fit { Exact, Unbound, TooFast, TooSlow }
 @derive(Copy, Eq)
 pub struct Level { pub speed: Speed, pub fit: Fit }
 
-/// The game's five speeds, in seconds an hour, as the recording has them.
+/// The game's five speeds, in seconds an hour, as the recording has them. `Unread` as long as nobody knows whether the installed files are the recording's.
 @derive(Eq, game.json.Serde)
 pub enum MapLevels { Unread, Read([f64; 5]), Missing(str) }
 pub fn MapLevels.from_define(seconds: [f64]) -> MapLevels {
@@ -90,26 +89,22 @@ pub fn MapLevels.from_define(seconds: [f64]) -> MapLevels {
     for value in seconds { if !(value.is_finite() && value >= 0.0) { return .Missing(NOT_FIVE) } }
     .Read([seconds[0], seconds[1], seconds[2], seconds[3], seconds[4]])
 }
-pub fn MapLevels.missing(levels: MapLevels) -> Option<str> {
-    match levels {
-        .Read(_) => .None
-        .Unread => .Some(NOT_READ)
-        .Missing(why) => .Some(why.clone())
-    }
-}
 priv fn map_level(seconds: f64) -> Level {
     if seconds <= 0.0 { return Level { speed: Speed { hours: FASTEST }, fit: .Unbound } }
     let rate = 1.0 / seconds
     if rate > FASTEST { Level { speed: Speed { hours: FASTEST }, fit: .TooFast } } else if rate < SLOWEST { Level { speed: Speed { hours: SLOWEST }, fit: .TooSlow } } else { Level { speed: Speed { hours: rate }, fit: .Exact } }
 }
 
-/// The five levels of a surface.
+/// The five levels of a surface. Before the game's are read a map plays at page speeds, and its steps have only their number.
 @derive(Eq)
-pub enum Scale { Pages, Map([Level; 5]), MapWithoutLevels(str) }
+pub enum Scale { Pages, Map([Level; 5]), MapUnread, MapWithoutLevels(str) }
 pub fn Scale.of(surface: Surface, levels: MapLevels) -> Scale {
     if surface is .Pages { return .Pages }
-    if levels is .Read(seconds) { return .Map([map_level(seconds[0]), map_level(seconds[1]), map_level(seconds[2]), map_level(seconds[3]), map_level(seconds[4])]) }
-    .MapWithoutLevels(levels.missing() ?? NOT_READ)
+    match levels {
+        .Read(seconds) => .Map([map_level(seconds[0]), map_level(seconds[1]), map_level(seconds[2]), map_level(seconds[3]), map_level(seconds[4])])
+        .Unread => .MapUnread
+        .Missing(why) => .MapWithoutLevels(why.clone())
+    }
 }
 pub fn Scale.levels(scale: Scale) -> [Level; 5] {
     if scale is .Map(levels) { return levels }
@@ -156,6 +151,7 @@ pub fn Scale.stepped(scale: Scale, chosen: Chosen, up: bool) -> Option<Chosen> {
 }
 pub fn Scale.hover(scale: Scale, n: u8) -> str {
     if scale is .MapWithoutLevels(_) { return NO_LEVELS }
+    if scale is .MapUnread { return "${scale.surface().speed_name()} $n" }
     let level = scale.levels()[place_of(n)]
     let how = match level.fit {
         .Exact => ""
@@ -167,6 +163,7 @@ pub fn Scale.hover(scale: Scale, n: u8) -> str {
 }
 pub fn Scale.spoken(scale: Scale, chosen: Chosen) -> str {
     let speed = scale.speed(chosen).label()
+    if scale is .MapUnread && chosen is .Level(n) { return "${scale.surface().speed_name()} $n" }
     if chosen is .Level(n) { "${scale.surface().speed_name()} $n, $speed" } else { speed }
 }
 

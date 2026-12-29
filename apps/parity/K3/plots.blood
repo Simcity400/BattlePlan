@@ -23,6 +23,8 @@ priv fn Words.number(mut words: Words) -> i64 {
 
 priv struct Scene {
     spent: [Spent; 4]
+    /// One target more in a list, told the light way and the long one: how often, and the nanoseconds of each.
+    ways: [Spent; 2]
     is_busy: bool
     is_timed: bool
     words: Words
@@ -49,7 +51,7 @@ fn plots(script: str, defs: str, out: str, is_timed: bool) needs {
     let lines = lines_of(read_file(defs)?.into_str() ?? "", false)
     let nobody = record.tables.domains.events.EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }
     let scene = Scene {
-        spent: [Spent {}; 4], is_busy: false, is_timed
+        spent: [Spent {}; 4], ways: [Spent {}; 2], is_busy: false, is_timed
         words: Words { text: read_file(script)?, at: 0 }
         feed: collector.observe.events.feed.Feed.new(.None, nobody) catch { engine.memory.Refused { why } => fail Failure { text: why } }
         places: Map.new(), counts: Vec.filled(lines.len(), 0u64), lines: [], events: [], number: 0, world: 0, last: .None, text: "", reserved: Set.new()
@@ -80,6 +82,7 @@ fn plots(script: str, defs: str, out: str, is_timed: bool) needs {
     let alone = clock_alone()
     std.sys.Stdio.eprintln("cost clock $CLOCKED $alone 0 0")
     push_spent(scene.spent)
+    if is_timed { for i in 0u64..2 { std.sys.Stdio.eprintln("cost ${if i == 0 { "light" } else { "long" }} ${scene.ways[i].times} ${scene.ways[i].ns} 0 0") } }
     write_file(out, scene.text)?
 }
 
@@ -166,11 +169,38 @@ priv fn Scene.take(mut scene: Scene) needs { Staged } {
 priv fn Scene.act(mut scene: Scene, line: u64, is_after: bool, mut seen: collector.observe.events.feed.Seen) needs { Staged } {
     if scene.lines[line].asks == (if is_after { "BEFORE" } else { "AFTER" }) { return }
     scene.counts[line] += 1
+    if scene.is_timed && is_after && scene.lines[line].name == "country_candidate" { scene.time_both_ways(seen) }
     let began = std.sys.Clock.now()
-    play_hook(std.arena.Ordinal.of(line), is_after, mut seen)
+    let _ = play_hook(std.arena.Ordinal.of(line), is_after, mut seen)
     scene.spent[HOOKS].ns += std.sys.Clock.now() - began
     scene.is_busy = true
     scene.take()
+}
+priv const OVER: u64 = 16
+/// The same call told both ways, each `OVER` times, and by turns the one or the other first. What they say is thrown away.
+priv fn Scene.time_both_ways(mut scene: Scene, seen: collector.observe.events.feed.Seen) needs { Staged } {
+    let first = scene.ways[0].times / OVER % 2
+    let took: [u64; 2] = [0; 2]
+    let is_told = false
+    for turn in 0u64..2 {
+        let way = (turn + first) % 2
+        let began = std.sys.Clock.now()
+        for _ in 0..OVER {
+            let once = seen
+            if way == 0 { let _ = collector.observe.events.feed.act_lightly(.CountryCandidate, true, mut once) } else { let _ = collector.observe.events.feed.act_unaided(.CountryCandidate, true, mut once) }
+        }
+        took[way] = std.sys.Clock.now() - began
+        for (_, fields) in Overhearing.taken() {
+            is_told = true
+            if fields[1] != 0 { collector.memory.let_go(fields[1]) }
+        }
+    }
+    // A list that stands as it was isn't what this is about.
+    if !is_told { return }
+    for way in 0u64..2 {
+        scene.ways[way].ns += took[way]
+        scene.ways[way].times += OVER
+    }
 }
 priv fn Scene.hook(mut scene: Scene) needs { Staged } {
     let place = scene.words.hex()

@@ -31,6 +31,9 @@ pub fn close() needs { collector.slots.Native, collector.memory.Keeping } {
     let _ = take_changed(mut changed)
 }
 
+/// Nobody knows any more what the reader had: the next question is answered with "all of them". A copy that was made for a reading which a trap has broken off goes with those of the next one.
+pub fn forget_changes() needs { collector.slots.Native } { let _ = collector.slots.Slot.PortraitChanges.add(MANY + 1) }
+
 /// Waits for writers that were under way when the gate closed, five milliseconds at the longest. False when one still is: then every list of portraits is refused in this hour, with
 /// "character portrait writer still running when the capture began", and everything else is read as always. Without a writer it costs the look at one number.
 ///
@@ -59,7 +62,7 @@ priv fn wait_for_writers(closing: u32) -> bool needs { collector.slots.Native, c
     false
 }
 
-/// Lets go of the copies. If a reader has trapped it is never called; then the recording is over, and no writer waits for this.
+/// Lets go of the copies. Behind a reader that has trapped it comes only with the next hour; no writer waits for this.
 pub fn end_images() needs { collector.slots.Native, collector.memory.Keeping } {
     collector.slots.Slot.PortraitReading.store(0)
     collector.slots.Slot.PortraitsRefused.store(0)

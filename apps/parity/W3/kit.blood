@@ -10,6 +10,8 @@ priv layer Ruled: draw.text.Plain {
         for text in words { most = most.max(lay(text, style).width) }
         most
     }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [lay(one, style).width for one in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 priv fn letter_width(c: std.text.Char, style: glyph.TypeStyle) -> f32 {
     let share: f32 = if c >= '0' && c <= '9' { 0.55f32 } else if c == 'i' || c == 'l' || c == '.' || c == ' ' || c == ',' { 0.25f32 } else { 0.6f32 }

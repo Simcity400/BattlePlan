@@ -9,10 +9,24 @@ priv struct Piece { face: u16, shaper: glyph.shape.Shaper, upem: f32, start: u64
 /// `advances` holds the width of each cluster by the byte where it starts, when somebody asked for it.
 priv struct Laid { glyphs: Vec<LaidGlyph>, pen: f32, advances: Vec<(u64, f32)> }
 
-priv fn is_plain(words: str) -> bool {
+priv fn is_ui_punct(c: u32) -> bool {
+    c == 0x00b7 || c == 0x00d7 || c == 0x2013 || c == 0x2014 || c == 0x2018 || c == 0x2019 || c == 0x201c || c == 0x201d || c == 0x2026
+}
+/// Returns `(all_plain_ascii, all_plain_ascii_or_neutral_ui_punct)`.
+priv fn check_plain(words: str) -> (bool, bool) {
     let bytes: [u8] = words
-    for b in bytes { if b < 0x20 || b >= 0x7f { return false } }
-    bytes.len() > 0
+    if bytes.is_empty() { return (false, false) }
+    let ascii = true
+    for b in bytes {
+        if b < 0x20 || b == 0x7f { return (false, false) }
+        if b >= 0x80 { ascii = false; break }
+    }
+    if ascii { return (true, true) }
+    for c in words.chars() {
+        if (c >= 0x20 && c < 0x7f) || is_ui_punct(c) { continue }
+        return (false, false)
+    }
+    (false, true)
 }
 priv fn has_letters(words: str) -> bool {
     let bytes: [u8] = words
@@ -20,21 +34,21 @@ priv fn has_letters(words: str) -> bool {
     false
 }
 
-/// Shapes a text that nobody has asked for before, and keeps the answer.
-priv fn shape_new(text: Text, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> ShapedText needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
-    let levels: Vec<u8> = if is_plain(words) { [] } else { [one.level for one in glyph.shape.paragraphs_of(words)] }
-    let laid = lay(text, words, style, levels, first, max_width is .Some(_))
+/// Shapes a text whose pieces were resolved under the caller's lookup lock, and keeps the answer.
+priv fn shape_new(text: Text, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>, pieces: [Piece]) -> ShapedText needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
+    let laid = lay_pieces(words, style, pieces, max_width is .Some(_))
     let truncated = false
     if max_width is .Some(most) {
         if laid.pen > most + 0.01 {
             truncated = true
             let last = laid.last_cut(most, words.len())
-            if levels.is_empty() && !words.is_empty() { levels = [0u8] }
+            let (_, ui_plain) = check_plain(words)
+            let levels: Vec<u8> = if ui_plain { [0u8] } else { [one.level for one in glyph.shape.paragraphs_of(words)] }
             laid = cut(text, words, style, most, levels, first, last)
         }
     }
     let size = sixty_fourths(style.size)
-    text.state.with { mut state => {
+    text.state.with_mutex { mut state => {
         let glyphs: Vec<PlacedGlyph> = Vec.with_capacity(laid.glyphs.len())
         for one in laid.glyphs {
             let id = state.number(GlyphKey { face: one.face, glyph: one.glyph, size, weight: style.weight })
@@ -77,34 +91,39 @@ priv fn Laid.last_cut(mut laid: Laid, most: f32, end: u64) -> u64 {
     if after < laid.advances.len() { laid.advances[after].0 } else { end }
 }
 
-priv fn lay(text: Text, words: str, style: TypeStyle, levels: Vec<u8>, first: Option<u16>, measure: bool) -> Laid needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
-    let pieces = text.state.with { mut state => pieces_of(mut state, words, style.weight, levels, first) }
+priv fn lay_pieces(words: str, style: TypeStyle, pieces: [Piece], measure: bool) -> Laid needs { glyph.shape.HarfBuzz } {
     let laid = Laid { glyphs: [], pen: 0.0, advances: [] }
     for piece in pieces { laid.add(words, piece, style, measure) }
     laid
 }
 
-priv fn Laid.add(mut laid: Laid, words: str, piece: Piece, style: TypeStyle, measure: bool) needs { glyph.shape.HarfBuzz } {
-    let shaped = piece.shaper.shape(words, piece.start, piece.end, glyph.shape.Ask { flags: piece.flags, right_to_left: piece.right_to_left, script: piece.script, equal_digits: style.tabular })
+priv fn lay(text: Text, words: str, style: TypeStyle, levels: Vec<u8>, first: Option<u16>, measure: bool) -> Laid needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
+    let pieces = text.state.with_mutex { mut state => pieces_of(mut state, words, style.weight, levels, first) }
+    lay_pieces(words, style, pieces, measure)
+}
 
+priv fn Laid.add(mut laid: Laid, words: str, piece: Piece, style: TypeStyle, measure: bool) needs { glyph.shape.HarfBuzz } {
     let scale = style.size / piece.upem
     let last: Option<u32> = .None
-    for i in 0..shaped.infos.len() {
-        let advance = shaped.positions[i].advance.to_f32() * scale
-        let cluster = shaped.infos[i].cluster
-        if last != .Some(cluster) {
-            if last is .Some(_) || laid.glyphs.len() > 0 { laid.pen += style.tracking }
-            last = .Some(cluster)
-            if measure { laid.advances.push((piece.start + cluster.to_u64(), style.tracking)) }
+    piece.shaper.shape_run(words, piece.start, piece.end, glyph.shape.Ask { flags: piece.flags, right_to_left: piece.right_to_left, script: piece.script, equal_digits: style.tabular }) { runs =>
+        laid.glyphs.reserve(runs.len())
+        for r in runs {
+            let advance = r.advance.to_f32() * scale
+            let cluster = r.cluster
+            if last != .Some(cluster) {
+                if last is .Some(_) || laid.glyphs.len() > 0 { laid.pen += style.tracking }
+                last = .Some(cluster)
+                if measure { laid.advances.push((piece.start + cluster.to_u64(), style.tracking)) }
+            }
+            if measure {
+                let at = laid.advances.len() - 1
+                laid.advances[at] = (laid.advances[at].0, laid.advances[at].1 + advance)
+            }
+            let x = (laid.pen + r.x.to_f32() * scale).round().to_i32()
+            let y = (-(r.y.to_f32()) * scale).round().to_i32()
+            laid.glyphs.push(LaidGlyph { face: piece.face, glyph: r.glyph, x, y })
+            laid.pen += advance
         }
-        if measure {
-            let at = laid.advances.len() - 1
-            laid.advances[at] = (laid.advances[at].0, laid.advances[at].1 + advance)
-        }
-        let x = (laid.pen + shaped.positions[i].x.to_f32() * scale).round().to_i32()
-        let y = (-(shaped.positions[i].y.to_f32()) * scale).round().to_i32()
-        laid.glyphs.push(LaidGlyph { face: piece.face, glyph: shaped.infos[i].glyph, x, y })
-        laid.pen += advance
     }
 }
 
@@ -120,7 +139,8 @@ priv fn piece_of(mut state: State, run: FaceRun, weight: u16, right_to_left: boo
 priv fn pieces_of(mut state: State, words: str, weight: u16, levels: Vec<u8>, first: Option<u16>) -> Vec<Piece> needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
     let main = first ?? 0
     let end = words.len()
-    if is_plain(words) && state.faces.faces[main.to_u64()].covers_ascii {
+    let (plain_ascii, plain_ui) = check_plain(words)
+    if (plain_ascii && state.faces.faces[main.to_u64()].covers_ascii) || (plain_ui && state.faces.faces[main.to_u64()].covers_ui_punct) {
         let script: Option<glyph.shape.Script> = if has_letters(words) { glyph.shape.own_script('a') } else { .None }
         return [piece_of(mut state, FaceRun { face: main, script, start: 0, end }, weight, false, end)]
     }

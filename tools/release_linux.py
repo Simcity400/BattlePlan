@@ -1,8 +1,8 @@
-"""What the Linux packages share: the approved manifests, the pinned DXC library, the generated
+"""What the Linux packages share: the approved manifests, the generated
 desktop, MIME, licence and notice files, and the inventory every package is checked against.
 
 The `.deb` (tools/release_pack_deb.py) and the AppImage (tools/release_pack_appimage.py) carry
-the same replay, native and Proton recorders, collectors, graphics library and DXC bytes. Each pack writes an inventory
+the same replay, native and Proton recorders, collectors and graphics library. Each pack writes an inventory
 from its inputs; each check (tools/release_smoke_deb.py, tools/release_smoke_appimage.py) reads
 the finished package back and compares every path, type, mode, size, SHA-256 and link target
 with that inventory, and the inventory with the approved manifest in packaging/linux.
@@ -16,7 +16,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 from dataclasses import asdict, dataclass
@@ -36,7 +35,7 @@ SUMMARY = "Campaign replays and analytics"
 PROTON_FILES = ("battleplan.exe", "battleplan-recorder.exe", "battleplan-cli.exe", "collector.dll", "SDL3.dll", "wgpu_native.dll")
 NATIVE_HELPERS = {"recorder": "battleplan-linux-recorder", "collector": "libbattleplan_collector.so", "graphics": "libwgpu_native.so"}
 APP_HELP = f"the x86-64 Linux battleplan executable with {', '.join(NATIVE_HELPERS.values())} beside it"
-PACKAGED_ELFS = tuple(f"usr/lib/battleplan/{name}" for name in ("battleplan", *NATIVE_HELPERS.values(), "libdxcompiler.so"))
+PACKAGED_ELFS = tuple(f"usr/lib/battleplan/{name}" for name in ("battleplan", *NATIVE_HELPERS.values()))
 
 
 class PackError(Exception):
@@ -108,7 +107,7 @@ def elf_x86_64(path, what, *, shared_object=False):
     if shared_object and int.from_bytes(header[16:18], "little") != 3:
         raise PackError(f"{what} {path} must be an ELF shared object (ET_DYN)")
     try:
-        bad = glibc.problems(path, packaged=(*NATIVE_HELPERS.values(), "libdxcompiler.so"))
+        bad = glibc.problems(path, packaged=tuple(NATIVE_HELPERS.values()))
     except (glibc.Refused, OSError) as error:
         raise PackError(f"{what} {path}: {error}") from None
     if bad:
@@ -230,48 +229,7 @@ def recorder_problems(program, scratch, environment, recording=None):
 def input_origin(name):
     if name == "app" or name in NATIVE_HELPERS or name in PROTON_FILES:
         return "build"
-    return {"dxc": "pin", "icon": "repository", "licence": "repository"}.get(name, "generated")
-
-
-def dxc_pin():
-    """The Linux DXC pin CI already stages: (archive URL, archive SHA-256, member, member SHA-256)."""
-    import ci
-    pin = ci.shader_compiler("linux")
-    return pin.address, pin.sha256, pin.member, pin.member_sha256
-
-
-def dxc_library(out, archive=None, library=None, pin=None):
-    """Verifies the pinned Linux DXC from its release archive (the archive's and the member's
-    SHA-256) or from an already extracted library (the member's SHA-256), and copies it to `out`."""
-    url, archive_digest, member, member_digest = pin or dxc_pin()
-    if (archive is None) == (library is None):
-        raise PackError("give exactly one of --dxc-archive (the pinned release archive) or --dxc-library (its libdxcompiler.so)")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    if archive is not None:
-        if not Path(archive).is_file():
-            raise PackError(f"DXC archive {archive} does not exist; it is {url}")
-        found = sha256_file(archive)
-        if found != archive_digest:
-            raise PackError(f"DXC archive {archive} has SHA-256 {found}, not the pinned {archive_digest} of {url}")
-        with tarfile.open(archive) as tar:
-            try:
-                source = tar.extractfile(member)
-            except KeyError:
-                source = None
-            if source is None:
-                raise PackError(f"DXC archive {archive} has no {member}")
-            with source, open(out, "wb") as file:
-                shutil.copyfileobj(source, file, CHUNK)
-    else:
-        if not Path(library).is_file():
-            raise PackError(f"DXC library {library} does not exist; it is {member} of {url}")
-        shutil.copyfile(library, out)
-    found = sha256_file(out)
-    if found != member_digest:
-        out.unlink()
-        raise PackError(f"libdxcompiler.so has SHA-256 {found}, not the pinned {member_digest} ({member} of {url})")
-    elf_x86_64(out, "DXC library")
-    return out
+    return {"icon": "repository", "licence": "repository"}.get(name, "generated")
 
 
 def text_input(path):
@@ -338,6 +296,7 @@ def desktop_problems(share, scratch):
 
     if said := run("desktop-file-validate", entry):
         problems.append(f"battleplan.desktop: {said}")
+    # A desktop lists no entry whose program is not there.
     entry.write_text(entry.read_text().replace("Exec=/usr/bin/battleplan", f"Exec={program}"))
     run("update-mime-database", share / "mime")
     run("update-desktop-database", share / "applications")

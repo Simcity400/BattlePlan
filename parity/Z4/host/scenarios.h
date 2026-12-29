@@ -10,6 +10,7 @@ struct Code {
 };
 extern const Code original;
 bool is_hooked();
+int witness_of(const Recorder &r, uint8_t *phase);
 inline bool has(const std::string &text, const char *part) { return text.find(part) != std::string::npos; }
 
 inline ULONGLONG microseconds() { LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); return (ULONGLONG)(t.QuadPart * 1000000 / f.QuadPart); }
@@ -55,6 +56,7 @@ template <class F> void replace_import(HMODULE module, const char *name, F with,
     check(false, "the DLL imports %s", name);
 }
 
+/* All registers behind an entry that `kinds.S` calls. */
 struct Seen { uint64_t general[16], flags, spare, vectors[16][2]; };
 struct Scenario { const wchar_t *name; void (*run)(); };
 extern const std::vector<Scenario> more_scenarios, still_scenarios, telling_scenarios, written_scenarios, noting_scenarios, busy_scenarios, tapped_scenarios;

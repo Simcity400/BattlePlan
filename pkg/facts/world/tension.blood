@@ -52,6 +52,7 @@ priv fn sum_at(table: facts.kit.TableAt) -> Result<i64, str> {
 /// every country in an hour in which the tension or the sum moved.
 pub struct TensionDrawing {}
 impl facts.sweep.Drawing for TensionDrawing {
+    fn is_plain(_drawing: TensionDrawing) -> bool { true }
     fn looks_at(_drawing: TensionDrawing) -> Vec<facts.kit.Field> { [ADDED, TENSION_NOW, THREAT_SUM] }
     fn put_lines(mut _drawing: TensionDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let table: view facts.kit.TableAt = past.at(facts.kit.THREAT_COUNTRY_AGGREGATES)

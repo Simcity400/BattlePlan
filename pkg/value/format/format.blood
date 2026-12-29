@@ -1,8 +1,6 @@
 /// How figures are written: the format a column declares, short forms for narrow places, and one form for a whole set.
 namespace value.format
 
-/// Behind a figure that is known to be at least that much.
-pub const AT_LEAST: str = "+"
 pub const MINUS: str = "−"
 pub const DEFAULT_PERCENT_DECIMALS: u8 = 1
 /// No figure is drawn with more digits behind the point.

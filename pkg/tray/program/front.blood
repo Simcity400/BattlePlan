@@ -262,9 +262,10 @@ priv fn Front.open_for_alert(mut front: Front, now: u64, mut out: Out) needs { F
 priv fn Front.go_on_showing(mut front: Front, activates: bool, now: u64, mut out: Out) needs { Fronting } {
     if !front.shown.is_empty() && !front.panels.is_empty() {
         let own = std.mem.replace(mut front.shown, [])
-        front.panels[0].measure(mut own[0].model, moment(now))
+        let screen = screen_for(front.screens, front.showing.icon, front.showing.at())
+        front.panels[0].measure(mut own[0].model, moment(now), screen)
         front.shown = move own
-        if front.place(mut out) is .Some(size) { front.panels[0].gets_size(size) }
+        let _ = front.place(mut out)
         front.turn_panel(now, mut out)
     }
     front.reveal = .None

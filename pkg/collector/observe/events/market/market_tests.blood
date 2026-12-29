@@ -331,6 +331,60 @@ test "a country at another place is read there, and its contracts go on" {
     }
 }
 
+test "a country that has another number now takes the row of the old one with it" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        open_watch()
+        let yard = made()
+        let play = Play.new()?
+        assert whole(play.look(yard, []).countries).len() == 2
+        yard.country(4, GROUND + 0x5000, 12_347)
+        yard.world(GROUND + 0x5000, SECOND)
+        yard.u32(LINKS + 4 * 4, 1)
+        let second = play.look(yard, [])
+        let .Changed { rows, gone, .. } = second.countries else { assert false; return }
+        assert rows.len() == 1 && rows[0].country == 4 && gone.len() == 1
+        assert play.market.books.countries.all.len() == 2 && !play.market.books.countries.has(country_key(3))
+        assert play.look(yard, []).countries is .Same { .. }
+        close_watch()
+    }
+}
+
+test "what is told of a number that is given up in the same hour goes to the country that it leads to, and to nobody when it leads nowhere" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        open_watch()
+        for leads_on in [true, false] {
+            let yard = made()
+            let play = Play.new()?
+            let _ = play.look(yard, [])
+            // The prices of number 3 are set, and then it is given up for number 4.
+            play.call(yard, .PricesSet, false, FIRST + 0x1800, 0)
+            yard.country(4, GROUND + 0x5000, 12_347)
+            yard.world(GROUND + 0x5000, SECOND)
+            yard.u32(LINKS + 4 * 4, 1)
+            if !leads_on { yard.u32(LINKS + 3 * 4, 0) }
+            let second = play.look(yard, [])
+            let .Changed { rows, gone, .. } = second.countries else { assert false; return }
+            assert rows.len() == 1 && rows[0].country == 4 && gone.len() == 1
+            assert play.look(yard, []).countries is .Same { .. }
+            // A command still names the old number.
+            yard.options(GROUND + 0x5000, 0)
+            yard.u32(GROUND + 0x6028, 3)
+            play.call(yard, .OptionsSet, false, GROUND + 0x6000, 0)
+            let third = play.look(yard, [])
+            if leads_on { assert third.countries is .Changed { rows, .. } && rows.len() == 1 && rows[0].country == 4 && !rows[0].auto_send_market_access } else { assert third.countries is .Same { .. } }
+            assert play.look(yard, []).countries is .Same { .. }
+            // One of which nobody can say whose it is costs an hour, and no more.
+            yard.options(SECOND, 0)
+            yard.u32(GROUND + 0x6028, 9_999)
+            play.call(yard, .OptionsSet, false, GROUND + 0x6000, 0)
+            assert play.look(yard, []).countries is .Unavailable(why) && why == "country link unreadable or outside country table"
+            let all = whole(play.look(yard, []).countries)
+            assert all.len() == 2 && all[1].country == 5000 && !all[1].auto_send_market_access
+        }
+        close_watch()
+    }
+}
+
 test "a country that can't be read costs the countries an hour, and the deliveries nothing" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         open_watch()

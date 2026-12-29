@@ -33,14 +33,13 @@ pub fn bake_count(x: bnaga.Expr) -> u32 {
 }
 
 /// How deep a value may be nested in one expression before it gets a variable all the same. The back ends write what lies within
-/// by calling themselves, so a shader that adds up a thousand things in turn would use up the stack, where naga would too; and DXC
-/// refuses more than 256 brackets within one another. No shader of the game comes near it.
+/// by calling themselves, so a shader that adds up a thousand things in turn would use up the stack.
 pub const NESTING: u32 = 100
 
 /// Whether a variable can hold it, which no pointer, texture, sampler or array of them can be.
 priv fn is_value(kind: bnaga.TypeInner) -> bool { kind is .Scalar(_) | .Vector { .. } | .Matrix { .. } | .Array { .. } | .Struct { .. } }
 
-/// What a loop's `continuing` reads of the loop's body. HLSL and GLSL get `continuing` first, behind a gate that is shut the first time
+/// What a loop's `continuing` reads of the loop's body. GLSL gets `continuing` first, behind a gate that is shut the first time
 /// round, so such a value is declared before the loop, and the body only fills it in. naga works it out once more where it is read,
 /// with all it is made of: each use doubles the text of what lies below, and what is read from memory may have changed since.
 pub struct Ahead {

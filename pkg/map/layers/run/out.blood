@@ -18,6 +18,7 @@ pub struct LayerOut {
     pub map_text: Vec<map.names.MapText>
     pub convoys: Vec<map.layers.forces.Convoys>
     pub ships: Vec<map.layers.forces.Ships>
+    pub mines: Vec<map.layers.forces.Mines>
     pub aircraft: Vec<map.layers.forces.Aircraft>
     pub units: Vec<map.layers.forces.Units>
     pub orders: Vec<map.layers.forces.Orders>
@@ -63,6 +64,7 @@ fn LayerOut.nothing() -> LayerOut {
         map_text: []
         convoys: []
         ships: []
+        mines: []
         aircraft: []
         units: []
         orders: []
@@ -111,6 +113,7 @@ fn LayerOut.of(layer: Layer) -> LayerOut {
         .MapText => out.map_text.push(map.names.MapText.nothing())
         .Convoys => out.convoys.push(map.layers.forces.Convoys.nothing())
         .Ships => out.ships.push(map.layers.forces.Ships.nothing())
+        .Mines => out.mines.push(map.layers.forces.Mines {})
         .Aircraft => out.aircraft.push(map.layers.forces.Aircraft.nothing())
         .Units => out.units.push(map.layers.forces.Units.nothing())
         .Orders => out.orders.push(map.layers.forces.Orders.nothing())
@@ -160,6 +163,7 @@ fn build_layer(given: LayerGiven, layer: Layer, mut out: LayerOut) needs { Build
         .MapText => map.names.MapText.build(mut out.map_text[0], given)?
         .Convoys => map.layers.forces.Convoys.build(mut out.convoys[0], given)?
         .Ships => map.layers.forces.Ships.build(mut out.ships[0], given)?
+        .Mines => map.layers.forces.Mines.build(mut out.mines[0], given)?
         .Aircraft => map.layers.forces.Aircraft.build(mut out.aircraft[0], given)?
         .Units => map.layers.forces.Units.build(mut out.units[0], given)?
         .Orders => map.layers.forces.Orders.build(mut out.orders[0], given)?

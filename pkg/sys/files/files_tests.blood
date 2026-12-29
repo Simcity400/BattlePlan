@@ -90,6 +90,27 @@ test "a folder tells of its files what each of them would tell by itself" {
         assert (try read_dated(folder.join("none")?)) is .Err(missing) && missing.kind is .NotFound
     }
 }
+test "a folder's names come as the system tells them, whatever their number" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("as-told")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // A folder of its own: the runner for Windows lays libraries into the outer one.
+        let own = join(folder.path(), "own")
+        std.sys.Fs.create_dir(own)?
+        assert names_as_told(own)?.is_empty() && (try names_as_told(join(own, "nothing"))).ok().is_none()
+        // More than one call of the system holds.
+        for at in 0u64..700 { std.sys.Fs.write(join(own, "${at * 7919 % 700} a font with a long name \u{e4}.ttf"), b"")? }
+        std.sys.Fs.create_dir(join(own, "deeper"))?
+        let (told, listed) = (names_as_told(own)?, listing(own)?)
+        assert told.len() == 701 && listed.len() == 701
+        told.sort_by { a, b => std.bytes.cmp(a.1, b.1) }
+        for at in 0..told.len() {
+            assert std.text.from_utf8_lossy(listed.name(at)) == told[at].1 && told[at].0 == listed.kind(at)
+            assert (told[at].0 == .Folder) == (told[at].1 == "deeper")
+        }
+    }
+}
+
 test "a large file has the same digest in pieces, and one that changes is noticed" {
     provide { std.sys.Host, Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?

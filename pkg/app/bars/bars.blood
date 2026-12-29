@@ -50,6 +50,8 @@ pub struct Bars {
     /// The search gets the keyboard, once it is there; so does the name of a page.
     priv wants_search: bool = false
     priv wants_name: bool = false
+    /// A modal dialog covers the bars, so they must not compete for keyboard focus below it.
+    priv has_modal: bool = false
     priv search: ui.field.Field
     priv name: ui.field.Field
     priv is_naming: bool = false
@@ -367,7 +369,8 @@ pub fn Bars.show(mut bars: Bars, given: Given, look: Look, router: ui.route.Rout
     bars.light(given, look, router, dt)
     bars.is_update_turning = !bars.update.is_empty() && bars.update[0].is_turning(look.is_reduced) && bars.laid.room(.Update) is .Some(_)
     bars.is_upgrade_moving = !look.is_reduced && bars.laid.rows.any({ row => row.is_upgrading && row.progress is .None })
-    bars.wants_name = bars.is_naming && bars.laid.room(.PageName) is .Some(_) && !router.has_keys(draw.acts.BarAct.PageName.key())
+    bars.has_modal = given.popups.is_dialog_open()
+    bars.wants_name = !bars.has_modal && bars.is_naming && bars.laid.room(.PageName) is .Some(_) && !router.has_keys(draw.acts.BarAct.PageName.key())
     bars.find_map_ring(given, router)
 }
 /// The page whose plate glides in the sidebar: the one that is shown, while a campaign is open.
@@ -847,7 +850,7 @@ pub fn Bars.steps(bars: Bars, planes: BarPlanes, mut steps: Vec<draw.card.Step>)
     }
 }
 /// Whether a field or a button that came in this turn gets the keyboard in the next one (`Bars.give_keys`). What is typed until then would be lost.
-fn Bars.hands_keys_on(bars: Bars) -> bool { bars.wants_name || bars.wants_search && bars.laid.room(.Search) is .Some(_) || bars.wants_focus && bars.is_over == bars.laid.has_scrim() }
+fn Bars.hands_keys_on(bars: Bars) -> bool { !bars.has_modal && (bars.wants_name || bars.wants_search && bars.laid.room(.Search) is .Some(_) || bars.wants_focus && bars.is_over == bars.laid.has_scrim()) }
 /// In how many seconds they look different by themselves: at once while something glides, a file is brought up to date or the keyboard has to follow, later when a
 /// sidebar goes or the full screen's controls hide, or nothing.
 pub fn Bars.next_turn(bars: Bars) -> Option<f32> {

@@ -27,10 +27,10 @@ pub fn Offer.format(offer: Offer) -> Option<TextureFormat> {
     if offer.formats.is_empty() { .None } else { .Some(offer.formats[0]) }
 }
 
-/// How pictures follow each other with the screen's beat and without it, in the order of wgpu's automatic modes. With the beat they wait in a row, so one that is finished is in hand when the next is late.
-/// Every window takes `.Fifo`.
+/// How pictures follow each other with the screen's beat and without it. With the beat every window takes `.Fifo`: `.FifoRelaxed` drops vertical sync on a foreground Windows Vulkan window and lets pictures run unpaced.
+/// Without the beat, the driver's quickest mode comes first.
 pub fn Offer.present(offer: Offer, vsync: bool) -> PresentMode {
-    if vsync { return if offer.presents.contains(.FifoRelaxed) { .FifoRelaxed } else { .Fifo } }
+    if vsync { return .Fifo }
     if offer.presents.contains(.Immediate) { .Immediate } else if offer.presents.contains(.Mailbox) { .Mailbox } else { .Fifo }
 }
 

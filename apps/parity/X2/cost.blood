@@ -9,6 +9,7 @@ priv layer Quick: draw.text.Measure {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { words.len().to_f32() * 0.5 * style.size }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [one.len().to_f32() * 0.5 * style.size for one in words] }
 }
 
 priv fn timed(mut out: str, name: str, work: (u64) -> ()) needs { sys.process.Native, std.sys.Clock } {

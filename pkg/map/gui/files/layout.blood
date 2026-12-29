@@ -7,7 +7,7 @@ namespace map.gui.files
 pub struct Spot { pub window: u32, pub at: u32 }
 
 /// Places in one of a layout's lists, `to` not among them.
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct Span { pub from: u32, pub to: u32 }
 pub fn Span.len(span: Span) -> u64 { (span.to - span.from).to_u64() }
 
@@ -145,6 +145,8 @@ pub struct Region {
     pub slide: Option<Slide>
     pub rect: [f32; 4]
     pub clip: Option<[i32; 4]>
+    /// Charts are painted separately, with their container’s opacity.
+    pub opacity: f32 = 1.0
     pub disabled: bool
     hit: Option<HitShape>
 }

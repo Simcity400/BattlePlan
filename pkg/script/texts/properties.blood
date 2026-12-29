@@ -15,7 +15,7 @@ fn Texts.property(texts: Texts, mut x: Expander, object: Object, word: str) -> P
         .Event => said(texts.date_property(word)?)
         .Country(slot) => texts.country_property(mut x, slot, word)?
         .State(state) => {
-            if named(word, "GetName") { return .Text(if state is .Some(id) { texts.state_name(id)? } else { "NULL" }) }
+            if named(word, "GetName") { return .Text(if state is .Some(id) { texts.state_name_in(mut x, id)? } else { "NULL" }) }
             if named(word, "GetID") { return .Text(if state is .Some(id) { "$id" } else { "NULL" }) }
             if named(word, "GetCapitalVictoryPointName") { return .Text(if state is .Some(id) { texts.state_capital_name(mut x, id)? } else { "NULL" }) }
             if named(word, "GetContinent") { return .Text(if state is .Some(id) { texts.state_continent(mut x, id)? } else { "NULL" }) }
@@ -55,8 +55,6 @@ fn Texts.name_at_the_time(texts: Texts, mut x: Expander, here: Standing, word: s
 }
 
 priv fn Texts.country_property(texts: Texts, mut x: Expander, slot: u32, word: str) -> Property fails { content.Refused } {
-    texts.look_at(.PoliticalParties)
-    texts.look_at(.Politics)
     let tag = texts.country_tag(mut x, slot)?
     if texts.country_text(mut x, slot, tag, word)? is .Some(text) { return .Text(text) }
     let rows = texts.given.world.rows
@@ -74,12 +72,14 @@ priv fn Texts.country_property(texts: Texts, mut x: Expander, slot: u32, word: s
     for (label, group) in GROUPS {
         if named(word, "Get${label}Leader") { return .Text(texts.party_leader(mut x, slot, .Token(group.clone()))?) }
         if named(word, "Get${label}Party") {
+            texts.look_at(.PoliticalParties)
             let .Some(at) = texts.party(mut x, slot, .Named(group.clone()))? else { return .Text("") }
             return .Text(texts.party_name(mut x, rows.political_parties[at], tag, true)?)
         }
     }
     if named(word, "GetPartySupport") { return .Text(texts.party_support(mut x, slot)?) }
     if named(word, "GetLastElection") {
+        texts.look_at(.Politics)
         let .Some(at) = texts.row_of(mut x, slot, rows.politics.len(), { at => rows.politics[at].country }) else { fail refused("GetLastElection: politics: ${texts.gap(.Politics)}") }
         return .Text(texts.date_text(rows.politics[at].last_election)?)
     }

@@ -1,7 +1,10 @@
 """What a step between two builds is to touched.py (python tools/blood/touched_test.py)."""
 from collections import defaultdict
+from pathlib import Path
 import struct
+import tempfile
 import unittest
+from unittest import mock
 
 import touched
 
@@ -33,6 +36,15 @@ def step(old, new):
 
 
 class Touched(unittest.TestCase):
+    def test_the_names_beside_a_program_are_read_by_place(self):
+        program = Path(self.enterContext(tempfile.TemporaryDirectory())) / "battleplan.exe"
+        beside = Path(f"{program}.names")
+        beside.write_text("8192 blood$two of them\n4096 main\n", encoding="utf-8")
+        self.assertEqual(touched.symbols(program), [(4096, "main"), (8192, "blood$two of them")])
+        beside.write_text("4096 main\n", encoding="utf-8")
+        with self.assertRaises(OSError):
+            touched.symbols(program)
+
     def test_a_call_of_the_same_function_at_another_place_is_no_change(self):
         old, new = (Made(f=(64, call(64, 0, to)), g=(to, b"\xc3" * 40), h=(to + 40, b"\xc3" * 40)) for to in (512, 900))
         self.assertIsNone(step(old, new))
@@ -52,6 +64,34 @@ class Touched(unittest.TestCase):
     def test_another_field_is_a_layout_until_its_source_changed(self):
         old, new = (Made(f=(64, b"\x90" * 8 + b"\x48\x8d\x8f" + struct.pack("<i", field) + b"\xc3")) for field in (0x12C80, 0x12C70))
         self.assertEqual(step(old, new), "layout")
+
+    def test_a_part_is_reached_by_what_it_ran_by_another_script_and_by_another_program_beside(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for build in ("old", "new"):
+            (folder / build).mkdir()
+            for name in ("battleplan-cli.exe", "battleplan-recorder.exe", "collector.dll", "SDL3.dll"):
+                (folder / build / name).write_bytes(b"same")
+        ran = {"one": ({"a", "shared"}, "s"), "two": ({"b", "shared"}, "s"), "three": ({"b"}, "s"), "cli": ({"b"}, "s"), "edited": ({"b"}, "older")}
+        known = {title: {"functions": functions, "programs": ["battleplan.exe", *(["battleplan-cli.exe"] if title == "cli" else [])], "asked": asked} for title, (functions, asked) in ran.items()}
+        plan = dict.fromkeys([*ran, "never"], "s")
+
+        def why(changed):
+            with mock.patch.object(touched, "changed", lambda *_: dict.fromkeys(changed, "code")), mock.patch.object(touched, "noted", lambda _: known):
+                return {title: reason.split(":")[0].split(",")[0] for title, reason in touched.reached(folder / "old/battleplan.exe", folder / "new/battleplan.exe", folder, plan)[0].items()}
+
+        always = {"never": "never watched", "edited": "its script or its inputs are others"}
+        self.assertEqual(why([]), always)
+        self.assertEqual(why(["a"]), {**always, "one": "own"})
+        self.assertEqual(why(["b"]), {**always, "two": "shared", "three": "shared", "cli": "shared"})
+        (folder / "new/battleplan-cli.exe").write_bytes(b"other")
+        self.assertEqual(why([]), {**always, "cli": "it starts battleplan-cli.exe"})
+        (folder / "new/SDL3.dll").write_bytes(b"other")
+        self.assertEqual(set(why([])), set(plan))
+
+    def test_a_surface_that_only_shared_functions_reach_sends_one_part(self):
+        why = {"map/a": "own: 1", "map/b": "shared: 2", "pages/a": "shared: 2", "pages/b": "shared: 2", "shell/a": "never watched"}
+        chosen, others = touched.choose(why)
+        self.assertEqual((sorted(chosen), sorted(others)), (["map/a", "pages/b", "shell/a"], ["map/b", "pages/a"]))
 
     def test_another_length_is_a_change(self):
         self.assertEqual(step(Made(f=(64, b"\x90" * 8)), Made(f=(64, b"\x90" * 9))), "code")

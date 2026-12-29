@@ -73,6 +73,10 @@ priv fn Held.write_game(mut h: Held, desk: app.details.games.Desk, window: setti
         let _ = h.games[0].renew(desk, mut pens, turn.changes)
     }
     h.games[0].find_whole()
+    if window.seen {
+        h.games[0].fade_in(turn.now)
+        h.sheet.set_opacity(h.games[0].opacity())
+    }
     h.games[0].spread = h.games[0].spread_in(h.rect)
     if h.point_at(desk, turn) && h.games[0].try_out(h.game_ring(turn.router)) {
         let _ = h.games[0].renew(desk, mut pens, turn.changes)

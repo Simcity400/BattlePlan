@@ -88,15 +88,16 @@ test "a window appears whole or with the reason" {
     let g = an_organisation()
     assert !g.is_ready() && g.own_close() && !g.needs_button() && g.note() == value.missing.BUSY && g.regions().is_empty() && g.form() is .None && g.picture() is .None && g.shown_hour() == 50
     let told: Vec<str> = []
-    g.put_waits(true, mut told)
-    g.put_waits(false, mut told)
-    assert told == ["a game window is being composed", "a game window has no picture"]
+    g.put_waits(true, false, mut told)
+    g.put_waits(false, false, mut told)
+    g.put_waits(false, true, mut told)
+    assert told == ["a game window is being composed", "a game window has no picture", "a game window has no picture"]
     // Neither the window nor the game's own popup with the reason can be shown.
     g.refused = .Some("no such organisation")
     g.is_unnamed = true
     assert g.is_ready() && g.note() == "no such organisation" && g.form() is .None
-    g.put_waits(false, mut told)
-    assert told.len() == 2
+    g.put_waits(false, false, mut told)
+    assert told.len() == 3
     // What lies deeper is said first.
     g.unhosted = .Some("no folders")
     assert g.note() == "no folders"

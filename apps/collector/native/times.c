@@ -34,6 +34,9 @@ static void note_hour(i64 hour, u64 ticks, int is_longest) {
     if (is_longest) atomic_store_explicit(&longest_hour, hour, memory_order_relaxed);
 }
 
+// The timed calls of each hook, and what they took of ours without the clock: a family says that something is dear, and this says what.
+typedef struct OfHook { _Atomic(u64) calls, ours; } OfHook;
+static OfHook of_hook[HOOKS];
 static void add(_Atomic(u64) *sum, u64 more) { atomic_store_explicit(sum, atomic_load_explicit(sum, memory_order_relaxed) + more, memory_order_relaxed); }
 void core_timed(const Call *call, u32 family) {
     u64 now = core_ticks(), all = now > call->begun ? now - call->begun : 0;
@@ -44,6 +47,8 @@ void core_timed(const Call *call, u32 family) {
     add(&timed->ours, ours);
     add(&timed->original, original);
     add(&timed->clock, clock < ours ? clock : ours);
+    atomic_fetch_add_explicit(&of_hook[call->hook].calls, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&of_hook[call->hook].ours, clock < ours ? ours - clock : 0, memory_order_relaxed);
     int is_longest = ours > atomic_load_explicit(&timed->longest, memory_order_relaxed);
     if (is_longest) atomic_store_explicit(&timed->longest, ours, memory_order_relaxed);
     if (family == FAMILY_hours) note_hour(call->row, ours, is_longest);
@@ -64,6 +69,11 @@ void core_hour_report(HourReport *out) {
     for (u32 i = 0; i < STEPS; i++) out->spread[i] = atomic_load(&spread[i]);
 }
 
+u64 core_hook_times(u32 hook, u64 *ns) {
+    u64 calls = atomic_load(&of_hook[hook].calls);
+    *ns = calls ? (u64)((f64)atomic_load(&of_hook[hook].ours) * core_tick_ns()) : 0;
+    return calls;
+}
 typedef struct Times { u64 waited, sampled, ours, net, original, longest; } Times;
 u32 core_times(u32 family, Times *out) {
     f64 ours = 0, clock = 0, original = 0;
@@ -72,10 +82,10 @@ u32 core_times(u32 family, Times *out) {
     for (Thread *t = atomic_load(&core_threads); t; t = t->next) {
         const Timed *timed = &t->timed[family];
         u64 sampled = atomic_load(&timed->calls);
-        out->waited += atomic_load(&t->waited[family]);
+        out->waited += atomic_load(&t->passed[family].waited);
         out->sampled += sampled;
         if (!sampled) continue;
-        f64 each = (f64)atomic_load(&t->entered[family]) / (f64)sampled;
+        f64 each = (f64)atomic_load(&t->passed[family].entered) / (f64)sampled;
         ours += (f64)atomic_load(&timed->ours) * each;
         clock += (f64)atomic_load(&timed->clock) * each;
         original += (f64)atomic_load(&timed->original) * each;

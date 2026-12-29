@@ -12,7 +12,7 @@ pub fn World.organisation_details(world: World, mut notes: Notes, reference: u64
     world.whole(mut notes, .IndustrialOrganisationDetails)?
     if at_key(world.rows.industrial_organisation_details, uint.U128.from_u64(reference)) is .Some(at) { world.rows.industrial_organisation_details[at] } else { fail notes.lost_reference(.IndustrialOrganisationDetails, .None) }
 }
-pub fn World.project(world: World, mut notes: Notes, owner: u32, id: u32) -> view record.tables.domains.projects.ProjectRow from { world } fails { Failure } {
+pub fn World.project(world: World, mut notes: Notes, owner: u32, id: u32) -> view ProjectRow from { world } fails { Failure } {
     world.look_at(.Projects)
     world.whole(mut notes, .Projects)?
     if at_key(world.rows.projects, pair(owner, id)) is .Some(at) { world.rows.projects[at] } else { fail notes.lost_reference(.Projects, .None) }

@@ -40,9 +40,9 @@ priv fn streams_of(text: str) -> Vec<wgpu.VertexStream> fails { Broken } {
 }
 
 /// Writes NAME.vs.spv, NAME.ps.spv and what the pass binds.
-fn passes(layers: content.layers.Layers, library: str, asks: str, folder: str) -> bool needs { All } fails { Broken } {
+fn passes(layers: content.layers.Layers, asks: str, folder: str) -> bool needs { All } fails { Broken } {
     let _ = try std.sys.Fs.make_dir_all(folder)
-    let store = shade.Store.open(library, .None)
+    let store = shade.Store.open(.None)
     let done = try each_pass(layers, store, asks, folder)
     shade.Store.close(move store)
     match done {

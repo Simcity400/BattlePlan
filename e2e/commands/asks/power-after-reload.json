@@ -11,6 +11,6 @@
     "it.readings[0].rows[0][7] == 8"]},
   {"each": [["data", "read", "$(poorer)", "politics.power-spending", "--branch", "1", "--hour", "14"], ["data", "read", "$(later)", "politics.power-spending", "--branch", "1", "--hour", "14"], ["data", "read", "$(cut)", "politics.power-spending", "--branch", "1", "--hour", "14"]],
    "so": [
-    "it.readings[0].rows[0][7].atLeast == 8"]}
+    "it.readings[0].rows[0][7] == 8"]}
  ]
 }

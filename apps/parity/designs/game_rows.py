@@ -12,10 +12,16 @@ import struct
 import sys
 
 
+# 724a, 141e5a9d0 and the four append functions it calls use designer_stat_entry.
+# divisiondesignerview.gui:2009 gives its extent and its two text boxes. All three
+# designers' info grids have a single column of 155 x 20 slots.
 ENTRY = "designer_stat_entry"
 BOXES = {ENTRY: (0, 0, 155, 20), ENTRY + ".count": (78, 5, 86, 20), ENTRY + ".label": (0, 5, 130, 20)}
+# Original info origin (536, 13), plus the columns and their clips in
+# tank_designer_view.gui:330, equipmentdesignerview.gui:301 and plane_designer_view.gui:305.
 COLUMNS = {"base_stats": (546, 171), "combat_stats": (719, 174), "misc_stats": (892, 172)}
 SHIP = "countryequipmentdesignerview"
+# 724a tables at 142a7adf8, 142a7aec8, 142a7afa8. The carrier deck is an extra row.
 WINDOWS = {"tank_designer_view": (4, 8, 5), SHIP: (7, 8, 9), "plane_designer_view": (5, 8, 7)}
 
 
@@ -48,8 +54,10 @@ def check(path):
         ):
             fields = line.split()
             control = fields[1]
+            # Region coordinates include either a clip rectangle or a single '~'.
             flags = 7 if fields[6] == "~" else 10
             if control.endswith((".design_team_button", ".open_roster")):
+                # A filled slot has a manufacturer tooltip. An empty one opens the roster alone.
                 unavailable = "to assign to this equipment type." in unquote(line)
                 if ("Teams" in fields[flags + 4] and fields[-1] == "~") or unavailable:
                     unassigned.add((case, control.partition(".")[0]))
@@ -58,6 +66,7 @@ def check(path):
                 box = tuple(round(x, 1) for x in rect(fields[2:6]))
                 upgrades[case] = (box, fields[flags], fields[flags + 4])
             else:
+                # The caption baked into the button is separate from its screen-reader label.
                 window = control.partition(".")[0]
                 if window in WINDOWS:
                     opened[case] = window
@@ -76,6 +85,7 @@ def check(path):
                 box = rect(coords[:8])
                 key = (case, window, column, int(index))
                 rows.setdefault(key, {})[child] = box
+                # A region ends in the number of missing inputs followed by their explanations.
                 if child == ENTRY and int(coords[19]):
                     gaps.add(key)
                 if window == "countryequipmentdesignerview" and column == "combat_stats" and index == "8" and child == ENTRY:
@@ -85,6 +95,8 @@ def check(path):
         elif opening and line.startswith("quad ") and " equipment_designer_ship_hull_carrier_submarine." in line:
             carriers[case] = "Sub%20Deck%20Size"
         elif opening and line.startswith("quad ") and " gfx/FX/text.lua " in line:
+            # Speed _VALUE texts use H in stats_l_english.yml. core.gfx:1311 gives
+            # H = 238 201 35. The text vertex stores BGRA at +20.
             words = line.split()
             effect = words.index("gfx/FX/text.lua")
             if words[effect - 1] in {"stat_entry.value", ENTRY + ".count"}:
@@ -92,19 +104,26 @@ def check(path):
                 if kind == "division":
                     division_speed.setdefault(case, colour)
                 else:
+                    # A recording can lack speed but have a later value in the same column.
+                    # Locate each rendered count by the centre of its text bounds.
                     start = words.index("e") + 1
                     left, top, right, _, _, bottom = [
                         struct.unpack(">f", bytes.fromhex(value))[0] for value in words[start:start + 6]
                     ]
                     counts_drawn.setdefault(case, []).append(((left + right) / 2, (top + bottom) / 2, colour))
 
+    # Paused USA, 1936.2.1.2: M2A2, PBY, Convoy and M1 Garand all retain
+    # the grey upgrade arrow beside the empty slot. It has no click action.
     for case, window in unassigned:
         box = (25, 365, 30, 30)
         if window in WINDOWS:
+            # The tank and plane use a 27 x 24 frame at 1.4 scale, bottom aligned at 397 + 33.
             box = (410, 400, 30, 30) if window == SHIP else (425, 396.4, 37.8, 33.6)
         if upgrades.get(case) != (box, "1", "~"):
             raise SystemExit(f"{case}: expected a disabled upgrade at {box}, got {upgrades.get(case)}")
 
+    # The 1942.6.15.1 USA cases are the F4, Improved Carrier A1 and M1 Armored Car.
+    # F4 has new traits available. The carrier has its current traits. M1 has no candidate.
     if "42-plane" in cases:
         _, disabled, action = upgrades["42-plane"]
         if disabled != "0" or action == "~":

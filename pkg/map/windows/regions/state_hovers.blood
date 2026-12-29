@@ -1,9 +1,7 @@
 /// The hovers of the window of a state that belong to no other part of it: the province, its land and its weather, and why some have none (Rust: `state_view/hovers.rs`).
 namespace map.windows.regions
 
-priv const POPULATION_HOVER: str = "state view population hover: its manpower breakdown lists the sources of the state's recruitable population and growth modifiers for its owner, which are not recorded"
-priv const SLOTS_HOVER: str = "state view shared slots hover: its modifier breakdown is not recorded"
-priv const WITHOUT_HOVER: [(str, str); 3] = [("population_icon", POPULATION_HOVER), ("manpower", POPULATION_HOVER), ("shared_slot_count", SLOTS_HOVER)]
+priv const POPULATION_FIELDS: [str; 2] = ["population_icon", "manpower"]
 /// The modifiers that make units lose strength. In peace they do not, and the hover says so.
 priv const ATTRITION: [u32; 5] = [
     game.values.modifier_keys.WINTER_ATTRITION, game.values.modifier_keys.WINTER_ATTRITION_FACTOR, game.values.modifier_keys.HEAT_ATTRITION, game.values.modifier_keys.HEAT_ATTRITION_FACTOR
@@ -12,11 +10,11 @@ priv const ATTRITION: [u32; 5] = [
 
 /// The hovers that the recording cannot tell: they are taken away, and the reason counts once for each name.
 fn withhold_state_hovers(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet) {
-    for own in WITHOUT_HOVER {
-        let paths = sheet.named(own.0)
+    for name in POPULATION_FIELDS {
+        let paths = sheet.named(name)
         if paths.is_empty() { continue }
         out.values.refuse_hovers(paths)
-        out.refuse(own.1)
+        out.refuse("state view population hover: the state or province is unavailable")
     }
 }
 /// Names in one line. An empty one at the beginning leaves no mark, a later one does.
@@ -41,6 +39,7 @@ fn Facts.show_state_hovers(facts: Facts, mut out: map.windows.land_combat.host.B
     let terrain = try province_text(facts.desk, facts.province.id, mut refused)
     for why in refused { out.refuse("state view terrain hover: $why") }
     hover_named(mut out, sheet, "terrain_picture", about("state view terrain hover", terrain))
+    hover_named(mut out, sheet, "shared_slot_count", about("state view shared slots hover", try facts.slot_hover(false)))
     let energy = try facts.energy_hover()
     hover_named(mut out, sheet, "energy_text", about("state view energy hover", energy))
     let mud = try facts.mud_hover()
@@ -52,7 +51,8 @@ fn Facts.show_state_hovers(facts: Facts, mut out: map.windows.land_combat.host.B
     facts.show_custom_hovers(mut out)
     let sky = try facts.region_hover()
     tell_named(mut out, sheet, "modifiers_weather_icons", about("state view weather hover", sky))
-    withhold_state_hovers(mut out, sheet)
+    let people = try facts.population_hover(mut out)
+    for name in POPULATION_FIELDS { hover_named(mut out, sheet, name, about("state view population hover", people.clone())) }
 }
 
 /// None: the state has some.
@@ -65,11 +65,110 @@ priv fn Facts.province_hover(facts: Facts, mut names: map.cards.CountryWords) ->
     let key = if facts.slot(facts.state.owner)? == controller { "STATE_PROVINCE_DESC" } else { "STATE_PROVINCE_OCCUPIED_DESC" }
     facts.say(key, [("CONTROLLER", .Text(names.name(facts.frame(), facts.desk.words.texts, controller)?))])?
 }
+/// 1417e1770 shows the heading and category on empty slots only. The count gets just
+/// the explanation. It is the controller's civilian intel that gates the owner's sources.
+fn Facts.slot_hover(facts: Facts, heading: bool) -> str fails { content.Refused } {
+    let desk = facts.desk
+    let inputs = building_inputs(desk, facts.state.id)?
+    if inputs.slot_sources is .Value(_) && (!sampled_now(desk.frame, .StateBuildingInputs) || !sampled_now(desk.frame, .States)) {
+        return ""
+    }
+    let most = map.cards.lent(part_of(desk.world)?.shared_slots)?.to_owned()
+    let slots = shared_slots(inputs, facts.state.owner, most)?
+    let text = ""
+    if heading {
+        text = facts.say("UNLOCKED_SLOTS", [("NUM", .Int32(slots)), ("MAX", .Int32(most))])?
+        let category = inputs.slot_category.require("StateBuildingInputs.slot_category") catch { record.Invalid { why } => fail map.cards.refused(why) }
+        let .Some(label) = category else { fail map.cards.refused("the state's category label could not be read") }
+        if !label.is_empty() {
+            let name = map.cards.cards_of(desk.world)?.labels.text(desk.words.texts, label, "state category")?
+            text.push(" ($name)")
+        }
+        text.push("\n")
+    }
+    let rules = desk.world.basis().rules
+    let thresholds = rules.fixed5_array("NIntel", "INTEL_TO_SHOW_PREVIOUSLY_RESEARCHED") catch { why => fail map.cards.refused(why.why) }
+    let maxima = rules.fixed5_array("NIntel", "COUNTRY_LEVEL_INTEL_MAXIMUMS") catch { why => fail map.cards.refused(why.why) }
+    if thresholds.is_empty() || maxima.is_empty() { fail map.cards.refused("NIntel has no civilian threshold or maximum") }
+    if civilian_intel(desk, facts.slot(facts.state.controller)?, maxima[0])? < thresholds[0] {
+        return "$text${facts.say("STATE_BUILDING_SLOT_TECH", [])?}"
+    }
+    let sources = inputs.slot_sources.require("StateBuildingInputs.slot_sources") catch { record.Invalid { why } => fail map.cards.refused(why) }
+    let .Some(trees) = sources else { fail map.cards.refused("the state's slot sources could not be read") }
+    let category = facts.state.category.require("States.category") catch { record.Invalid { why } => fail map.cards.refused(why) }
+    let .Some(token) = category else { fail map.cards.refused("the state category could not be read") }
+    // The executable compares the category name with this literal (140a21460).
+    if map.cards.token_word(facts.frame(), token)? == "wasteland" { text.push("${facts.say("wasteland", [])?}: \u{11}R0\u{11}!\n") }
+    let lines: Vec<str> = []
+    let names = ["local_building_slots", "global_building_slots", "local_building_slots_factor", "global_building_slots_factor"]
+    for i in 0..trees.len() {
+        if trees[i].is_empty() { lines.push("") }
+        else { lines.push(facts.building_lines(trees[i], names[i], 100_000)?) }
+    }
+    let extra = if inputs.extra_shared_slots > 0 { facts.say("UNLOCKED_SLOTS_STATE_EXTRA", [("NUM", .Int32(inputs.extra_shared_slots))])? } else { "" }
+    "$text${slot_lines(lines, extra)}"
+}
+
+/// Local trees ensure a line end before them (140a25a10), national ones after
+/// them (140a1ed70). The extra-slot line starts with a new line of its own.
+fn slot_lines(lines: [str], extra: str) -> str {
+    let text = ""
+    for i in 0..lines.len() {
+        if i % 2 == 0 { text = map.base.with_newlines(text, 1) }
+        text.push(lines[i])
+        if i % 2 == 1 && !lines[i].is_empty() { text = map.base.with_newlines(text, 1) }
+    }
+    if !extra.is_empty() { text.push("\n$extra") }
+    text
+}
+
 priv fn Facts.energy_hover(facts: Facts) -> str fails { content.Refused } {
     let controller = facts.slot(facts.state.controller)?
     let sees = facts.desk.vision.seen.shares_vision_proven(controller) catch { unknown => fail map.cards.refused(unknown.clause()) }
-    if sees { fail map.cards.refused("the state's factory energy usage breakdown is not recorded") }
-    facts.say("PRODUCTION_NO_INTEL_ON_POWER", [])?
+    if !sees { return facts.say("PRODUCTION_NO_INTEL_ON_POWER", [])? }
+    let inputs = building_inputs(facts.desk, facts.state.id)?
+    let sources = inputs.energy_sources.require("StateBuildingInputs.energy_sources") catch { record.Invalid { why } => fail map.cards.refused(why) }
+    if !sampled_now(facts.frame(), .StateBuildingInputs) || !sampled_now(facts.frame(), .States) || !sampled_now(facts.frame(), .StateBuildings) {
+        return ""
+    }
+    let .Some(trees) = sources else { fail map.cards.refused("the factory energy sources could not be read") }
+    let used = state_energy(facts.desk, facts.state, inputs)?
+    let efficiency = facts.say("PRODUCTION_STATE_ENERGY_EFFICIENCY", [("VALUE", .Fixed5(used.efficiency))])?
+    let local = facts.building_lines(trees[0], "local_factory_energy_consumption", 100_000)?
+    let national = ""
+    if !trees[1].is_empty() {
+        let heading = facts.say("MODIFIER_FACTORY_ENERGY_CONSUMPTION", [])?
+        let lines = facts.building_lines(trees[1], "factory_energy_consumption", 100_000)?
+        national = "${map.base.with_newlines(heading, 1)}$lines"
+    }
+    let infrastructure = facts.building_lines(trees[2], "local_factory_energy_consumption_per_infrastructure", used.infrastructure.wrapping_mul(100_000))?
+    let text = energy_heading(efficiency, local, national, infrastructure)
+    for (key, value) in [
+        ("PRODUCTION_STATE_ENERGY_USAGE_FACTORIES", used.total)
+        ("PRODUCTION_STATE_ENERGY_USAGE_MILITARY_FACTORIES", used.military)
+        ("PRODUCTION_STATE_ENERGY_USAGE_NAVAL_DOCKYARDS", used.dockyards)
+        ("PRODUCTION_STATE_ENERGY_USAGE_CIVILIAN_FACTORIES", used.civilian)
+    ] {
+        text = "${map.base.with_newlines(text, 1)}${facts.say(key, [("VALUE", .Fixed5(value))])?}"
+    }
+    text
+}
+
+/// 140ed63b0 appends the national explanation to the string still holding the
+/// local one (14012b3c0), then appends that whole string to the hover again.
+fn energy_heading(efficiency: str, local: str, national: str, infrastructure: str) -> str {
+    let text = efficiency.clone()
+    for block in [local.clone(), "$local$national", infrastructure.clone()] {
+        if !block.is_empty() { text = "${map.base.with_newlines(text, 1)}$block" }
+    }
+    text
+}
+
+priv fn Facts.building_lines(facts: Facts, nodes: [game.values.modifier_breakdown.Node], name: str, scale: i64) -> str fails { content.Refused } {
+    let definitions = facts.desk.definitions
+    let .Some(index) = definitions.index(name)? else { fail map.cards.refused("no modifier definition for $name") }
+    let definition = definitions.row(index)?
+    map.windows.naval_combat.breakdown(facts.desk.words, nodes, definition, scale, "  ", .Some(map.cards.cards_of(facts.desk.world)?.labels))?
 }
 
 // Weather
@@ -77,7 +176,7 @@ priv fn Facts.energy_hover(facts: Facts) -> str fails { content.Refused } {
 priv fn Facts.weather_row(facts: Facts) -> Option<record.tables.domains.weather.WeatherProvinceRow> fails { content.Refused } {
     map.cards.told(try facts.frame().find_by<record.tables.domains.weather.WeatherProvinceRow>(facts.province.id.to_u64()))?
 }
-priv fn Facts.heading(facts: Facts, name: str) -> str fails { content.Refused } { facts.say("HEADER", [("KEY", .Text(name.clone()))])? }
+fn Facts.heading(facts: Facts, name: str) -> str fails { content.Refused } { facts.say("HEADER", [("KEY", .Text(name.clone()))])? }
 /// Fails where the recording has no modifiers.
 priv fn Facts.check_definitions(facts: Facts) fails { content.Refused } { if facts.desk.definitions.gap() is .Some(why) { fail map.cards.refused(why) } }
 priv fn Facts.lines(facts: Facts, block: map.windows.land_combat.texts.Block) -> str fails { content.Refused } { block.describe(facts.desk.definitions, facts.desk.words, map.windows.land_combat.texts.Describing {})? }

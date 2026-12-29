@@ -8,7 +8,7 @@ The map aims to look like the game. Some differences are chosen on purpose: a re
 
 ## Decision
 
-These entries record earlier decisions. Review each visible difference with the owner, including changes made for speed or convenience. Record the owner's decision here. A difference already decided in its own ADR, such as zoomed-out border and river simplification ([ADR 1301](1301-border-and-line-geometry.md#limit-frame-workers-and-line-detail-to-what-a-frame-needs)), needn't be repeated here.
+These entries record earlier decisions. Review each visible difference with the owner, including changes made for speed or convenience. Record the owner's decision here. Where another ADR already records the decision, link to it, as for [border and river geometry](1301-border-and-line-geometry.md#frame-workers-and-line-detail).
 
 | Difference | What the game does | Why we differ | Revisit if |
 |---|---|---|---|

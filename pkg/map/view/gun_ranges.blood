@@ -1,0 +1,73 @@
+namespace map.view
+
+priv const GUN_RANGE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "range_index")
+priv const GUN_PROVINCE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "province")
+priv const GUN_TRANSFER: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "naval_transfer")
+priv const GUN_SENDER: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "expeditionary_owner")
+priv const GUN_OWNER: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "roster_owner")
+const GUN_READS: [map.hour.NumberColumn; 5] = [GUN_RANGE, GUN_PROVINCE, GUN_TRANSFER, GUN_SENDER, GUN_OWNER]
+
+/// CRailwayGun::GetRange (140f00970). The stat is a fixed-point index, and the order
+/// of the ranges is the one in the mod stack. The greatest index needn't reach farthest.
+fn gun_radius(index: i64, ranges: [i64]) -> i64 fails { map.hour.Withheld } {
+    let at = game.number.div_euclid(index, 100_000).to_i32()
+    if at < 0 || at.to_u64() >= ranges.len() { fail map.hour.withheld("railway gun range index $at outside NRailwayGun.RAILWAY_GUN_POSSIBLE_RANGES") }
+    ranges[at.to_u64()]
+}
+
+@derive(Copy, Eq)
+struct GunRing { center: [i64; 2], radius: i64 }
+
+/// 141710f00 visits the hovered stack before the selection, drops guns on ships or at sea,
+/// then collapses identical circles. The stripe lookup in 140eff8f0 takes the first longest
+/// range in the hovered stack alone, before 140e8c840 asks whose gun it is.
+fn HourShown.gun_ranges(mut own: HourShown, given: HourGiven, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    let marked = given.marked
+    if marked.pointed_guns.is_empty() && !marked.units.any({ unit => unit is .RailwayGun(_) }) { return }
+    let basis = given.world.basis()
+    let movement = basis.movement()?
+    let ranges = basis.rules.fixed5_array("NRailwayGun", "RAILWAY_GUN_POSSIBLE_RANGES") catch { why => fail map.hour.withheld(why.why) }
+    let guns = given.hour.known(.RailwayGunCounterInputs)?
+    let indices = guns.numbers(GUN_RANGE)?
+    let places = guns.numbers(GUN_PROVINCE)?
+    let transfers = guns.numbers(GUN_TRANSFER)?
+    let wanted = marked.pointed_guns.to_vec()
+    for unit in marked.units { if unit is .RailwayGun(id) { wanted.push(id) } }
+    let circles: Vec<GunRing> = []
+    let hover: Option<(u64, u32)> = .None
+    let greatest: i64 = 0
+    for at in 0..wanted.len() {
+        let id = wanted[at]
+        let .Some(row) = guns.find(record.file.Key { high: 0, low: id }) else { fail map.hour.withheld("railway gun $id is missing") }
+        if indices.state(row) == .Unrecorded { fail map.hour.withheld("RailwayGunCounterInputs.range_index not recorded") }
+        let .Some(index) = indices.value(row) else { fail map.hour.withheld("railway gun $id has no readable range index") }
+        let .Some(place) = places.value(row) else { fail map.hour.withheld("railway gun $id has no province") }
+        let province = place.to_u32()
+        let radius = gun_radius(index, ranges)?
+        if at < marked.pointed_guns.len() && radius > greatest {
+            greatest = radius
+            hover = .Some((row, province))
+        }
+        let .Some(transfer) = transfers.value(row) else { fail map.hour.withheld("railway gun $id has no transfer status") }
+        if transfer != 0 || province == 0 { continue }
+        let .Some(terrain) = movement.map.terrain(province) else { fail map.hour.withheld("railway gun province $province lacks terrain") }
+        if terrain.flags & 1 == 0 { continue }
+        let .Some(center) = basis.geometry.center(province) else { fail map.hour.withheld("railway gun province $province lacks a center") }
+        let ring = GunRing { center, radius }
+        if !circles.contains(ring) { circles.push(ring) }
+    }
+    for ring in circles {
+        let (x, z) = (ring.center[0].to_f32(), ring.center[1].to_f32())
+        let ordinal = own.gun_rings.rows.len().to_u32()
+        own.gun_rings.rows.push(map.aircraft.Symbol {
+            country: 0, state: ordinal, is_ours: true, is_listed: true
+            position: [x, basis.heights().native_height(x, z), z], diameter: ring.radius.wrapping_mul(2).to_f32() / 100_000.0f32, angle: .None
+        })
+    }
+    let .Some((row, province)) = hover else { return }
+    let .Some(sender) = guns.numbers(GUN_SENDER)?.value(row) else { fail map.hour.withheld("railway gun sender missing") }
+    let .Some(owner) = guns.numbers(GUN_OWNER)?.value(row) else { fail map.hour.withheld("railway gun owner missing") }
+    let country = if sender.to_i32() > 0 { sender } else { owner }
+    let .Some(slot) = viewer.links.slot(country.to_u32()) else { fail map.hour.withheld("no country link for railway gun owner $country") }
+    if slot == viewer.ours && province != 0 { own.stripes.of_gun(basis, province, greatest)? }
+}

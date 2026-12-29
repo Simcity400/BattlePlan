@@ -1,0 +1,11 @@
+/// Ends copies of sessions as the recorder does, and compares the hours of a run in two recordings (parity/session-numbers.toml).
+Package {
+    name: "parity_session_numbers"
+    entry: "parity_session_numbers.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+    ]
+}

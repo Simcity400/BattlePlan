@@ -14,6 +14,25 @@ pub struct Token {
 
 priv fn Token.end(line: u32) -> Token { Token { kind: .End, text: [], line, quoted: false, byte_end: 0 } }
 priv fn Token.slot() -> Token { Token { kind: .Bare, text: [], line: 0, quoted: false, byte_end: 0 } }
+/// Becomes the token of this mark, in the room that its text has already: a file has thousands of them.
+@inline
+priv fn Token.hold(mut token: Token, mark: Mark, kind: content.parser.Kind, texts: Vec<u8>) {
+    token.kind = kind
+    token.line = mark.line
+    token.quoted = mark.quoted
+    token.byte_end = mark.byte_end
+    token.text.truncate(0)
+    token.text.push_bytes(texts.view_of()[mark.from..mark.to])
+}
+/// Becomes a copy of another one, in the same way.
+priv fn Token.follow(mut token: Token, other: Token) {
+    token.kind = other.kind
+    token.line = other.line
+    token.quoted = other.quoted
+    token.byte_end = other.byte_end
+    token.text.truncate(0)
+    token.text.push_bytes(other.text)
+}
 
 priv fn Token.is_operator(token: Token) -> bool { token.kind is .Equals | .Less | .Greater }
 priv fn Token.operator(token: Token) -> content.parser.Operator {
@@ -72,16 +91,32 @@ pub enum Mode {
     SkipMark
 }
 
-@derive(Eq)
-pub struct Lexed { pub tokens: Vec<Token> }
+/// The words of a text one after the other, none of which is taken out of it before somebody asks for it: most are only passed over.
+/// `texts`: the text itself, and behind it the quoted words in which a sign was escaped.
+pub struct Lexed { priv texts: Vec<u8>, priv marks: Vec<Mark> }
+/// A token, with the place of its text in `texts`.
+@derive(Copy)
+priv struct Mark { kind: content.parser.Kind, quoted: bool, line: u32, from: u64, to: u64, byte_end: u64 }
+priv fn Lexed.nothing() -> Lexed { Lexed { texts: [], marks: [] } }
+pub fn Lexed.len(lexed: Lexed) -> u64 { lexed.marks.len() }
+pub fn Lexed.kind(lexed: Lexed, at: u64) -> content.parser.Kind { lexed.marks[at].kind }
+@inline
+pub fn Lexed.text(lexed: Lexed, at: u64) -> [u8] from { lexed } { lexed.texts.view_of()[lexed.marks[at].from..lexed.marks[at].to] }
+pub fn Lexed.token(lexed: Lexed, at: u64) -> Token {
+    let mark = lexed.marks[at]
+    Token { kind: mark.kind, text: lexed.text(at).to_vec(), line: mark.line, quoted: mark.quoted, byte_end: mark.byte_end }
+}
+pub fn Lexed.tokens(lexed: Lexed) -> Vec<Token> { [lexed.token(at) for at in 0..lexed.marks.len()] }
+priv fn Lexed.starts_with_at(lexed: Lexed, at: u64) -> bool { lexed.marks[at].to > lexed.marks[at].from && lexed.texts[lexed.marks[at].from] == '@' }
+priv fn Lexed.is_operator(lexed: Lexed, at: u64) -> bool { lexed.marks[at].kind is .Equals | .Less | .Greater }
 
 priv fn is_space(byte: u8) -> bool { byte == ' ' || byte >= 9 && byte <= 13 }
 
 priv fn after_mark(bytes: [u8], mode: Mode) -> u64 { if mode == .SkipMark && std.bytes.starts_with(bytes, b"\xef\xbb\xbf") { 3 } else { 0 } }
 
-pub fn lex(bytes: [u8], mode: Mode) -> Lexed { Lexed { tokens: tokens_of(bytes[after_mark(bytes, mode)..], false) } }
+pub fn lex(bytes: [u8], mode: Mode) -> Lexed { lexed_of(bytes[after_mark(bytes, mode)..], false) }
 /// As `lex`, and `[[ .. ]]` is one token of program code.
-pub fn lex_effect(bytes: [u8], mode: Mode) -> Lexed { Lexed { tokens: tokens_of(bytes[after_mark(bytes, mode)..], true) } }
+pub fn lex_effect(bytes: [u8], mode: Mode) -> Lexed { lexed_of(bytes[after_mark(bytes, mode)..], true) }
 
 priv fn single(byte: u8) -> Option<content.parser.Kind> {
     match byte {
@@ -94,78 +129,110 @@ priv fn single(byte: u8) -> Option<content.parser.Kind> {
         _ => .None
     }
 }
-pub fn ends_word(byte: u8) -> bool { byte == 0xff || is_space(byte) || byte is '!' | '"' | '#' | '(' | ')' | ',' | ';' | '<' | '=' | '>' | '{' | '}' }
+/// Spaces, 0xff and `! " # ( ) , ; < = > { }`: asked for every byte of every script, so those below 64 are bits of one number.
+@inline
+pub fn ends_word(byte: u8) -> bool { if byte < 64 { WORD_ENDS >> byte.to_u64() & 1 == 1 } else { byte is '{' | '}' | 0xff } }
+priv const WORD_ENDS: u64 = 0x7800_130F_0000_3E00
 
 /// Every token of a text. The byte 0xff ends what is read, but not the file.
-priv fn tokens_of(bytes: [u8], code: bool) -> Vec<Token> {
-    let tokens: Vec<Token> = Vec.with_capacity(bytes.len() / 6)
+priv fn lexed_of(bytes: [u8], code: bool) -> Lexed {
+    let texts = bytes.to_vec()
+    let marks: Vec<Mark> = Vec.with_capacity(bytes.len() / 6)
     let end = bytes.len()
     let at: u64 = 0
     let line: u32 = 1
-    let kept: Vec<u8> = []
+    // The first sign of a comment, or a lone `?`, where nothing has come behind it yet.
+    let kept: Option<u64> = .None
     while at < end {
         let byte = bytes[at]
         at += 1
         if byte == 0xff {
-            tokens.push(Token { kind: .End, text: std.mem.replace(mut kept, []), line, quoted: false, byte_end: at })
+            let (from, to) = if kept is .Some(sign) { (sign, sign + 1) } else { (at, at) }
+            kept = .None
+            marks.push(Mark { kind: .End, quoted: false, line, from, to, byte_end: at })
             continue
         }
         if is_space(byte) {
             if byte == '\n' { line += 1 }
             continue
         }
-        kept.clear()
+        kept = .None
         if byte is '!' | '#' | ';' {
+            kept = .Some(at - 1)
             while at < end && bytes[at] != '\n' && bytes[at] != 0xff { at += 1 }
             if at < end && bytes[at] == 0xff { at += 1 }
-            kept.push(byte)
         } else if byte == '"' {
-            let start_line = line
-            let text: Vec<u8> = []
+            let (start_line, start) = (line, at)
+            let is_escaped = false
             let previous: u8 = 0
+            // Behind the last letter of the word.
+            let last = end
             while at < end {
                 let byte = bytes[at]
                 at += 1
-                if byte == 0xff { break }
+                if byte == 0xff {
+                    last = at - 1
+                    break
+                }
                 if byte == '\n' { line += 1 }
-                if byte == '"' && previous != '\\' { break }
+                if byte == '"' && previous != '\\' {
+                    last = at - 1
+                    break
+                }
                 if previous == '\\' && (byte == '"' || byte == '\\') {
-                    text.truncate(text.len() - 1)
-                    text.push(byte)
+                    is_escaped = true
                     previous = 0
                     continue
                 }
-                text.push(byte)
                 previous = byte
             }
-            tokens.push(Token { kind: .Quoted, text, line: start_line, quoted: true, byte_end: at })
+            let (from, to) = (start, last)
+            if is_escaped {
+                from = texts.len()
+                push_unescaped(bytes[start..last], mut texts)
+                to = texts.len()
+            }
+            marks.push(Mark { kind: .Quoted, quoted: true, line: start_line, from, to, byte_end: at })
         } else if byte == '?' {
             if at < end && bytes[at] == '=' {
                 at += 1
-                tokens.push(Token { kind: .Other, text: ['?', '='], line, quoted: false, byte_end: at })
+                marks.push(Mark { kind: .Other, quoted: false, line, from: at - 2, to: at, byte_end: at })
             } else {
-                kept.push(byte)
+                kept = .Some(at - 1)
             }
         } else if single(byte) is .Some(kind) {
-            tokens.push(Token { kind, text: [byte], line, quoted: false, byte_end: at })
+            marks.push(Mark { kind, quoted: false, line, from: at - 1, to: at, byte_end: at })
         } else {
             let start = at - 1
             while at < end && !ends_word(bytes[at]) { at += 1 }
-            let text: [u8] = bytes[start..at]
+            let to = at
             let last = at == end || bytes[at] == 0xff
-            if last { if at < end { at += 1 } } else if code && text == b"[[" {
-                tokens.push(code_token(bytes, mut at, mut line))
+            if last { if at < end { at += 1 } } else if code && bytes[start..at] == b"[[" {
+                marks.push(code_mark(bytes, mut at, mut line))
                 continue
             }
-            tokens.push(Token { kind: if last { .End } else { .Bare }, text: text.to_vec(), line, quoted: false, byte_end: at })
+            marks.push(Mark { kind: if last { .End } else { .Bare }, quoted: false, line, from: start, to, byte_end: at })
         }
     }
-    if kept.len() > 0 { tokens.push(Token { kind: .End, text: kept, line, quoted: false, byte_end: end }) }
-    tokens
+    if kept is .Some(sign) { marks.push(Mark { kind: .End, quoted: false, line, from: sign, to: sign + 1, byte_end: end }) }
+    Lexed { texts, marks }
+}
+/// A quoted word without the sign before each `"` and `\` that it stands for.
+priv fn push_unescaped(word: [u8], mut out: Vec<u8>) {
+    let previous: u8 = 0
+    for byte in word {
+        if previous == '\\' && (byte == '"' || byte == '\\') {
+            out[out.len() - 1] = byte
+            previous = 0
+            continue
+        }
+        out.push(byte)
+        previous = byte
+    }
 }
 
 /// The program code between `[[` and `]]`, without a first empty line.
-priv fn code_token(bytes: [u8], mut at: u64, mut line: u32) -> Token {
+priv fn code_mark(bytes: [u8], mut at: u64, mut line: u32) -> Mark {
     let end = bytes.len()
     let from = at
     while from < end && is_space(bytes[from]) && bytes[from] != '\n' { from += 1 }
@@ -176,7 +243,7 @@ priv fn code_token(bytes: [u8], mut at: u64, mut line: u32) -> Token {
     let start_line = line
     for byte in bytes[at..close] { if byte == '\n' { line += 1 } }
     at = std.num.min(close + 2, end)
-    Token { kind: .Code, text: content.parser.c_string(bytes[from..close]).to_vec(), line: start_line, quoted: false, byte_end: at }
+    Mark { kind: .Code, quoted: false, line: start_line, from, to: from + content.parser.c_string(bytes[from..close]).len(), byte_end: at }
 }
 
 /// How a field is read. `S` names the readers of blocks that the caller has.
@@ -387,8 +454,8 @@ pub struct Given {
 }
 
 pub struct Reader {
-    tokens: Vec<Token>
-    /// Where `tokens` has ends.
+    lexed: Lexed
+    /// Where `lexed` has ends.
     ends: Vec<u64>
     next: u64
     pub current: Token
@@ -432,7 +499,7 @@ pub fn read_in_effect_scope<S: std.Copy>(words: content.script.Vocabulary, bytes
 priv fn read_scoped<S: std.Copy>(words: content.script.Vocabulary, bytes: [u8], mode: Mode, top: Top<S>, names: Option<view content.script.key_names.KeyNames>, kind: Option<u32>, dispatch: (S, Field) -> Shape<S>) -> Read {
     let mark = after_mark(bytes, mode)
     let given = Given { source: bytes[mark..], words, names }
-    let reader = Reader.new(tokens_of(given.source, false))
+    let reader = Reader.new(lexed_of(given.source, false))
     reader.effect_scope = kind
     let items = match top {
         .File(node) => reader.file(given, node, dispatch)
@@ -453,16 +520,16 @@ priv fn Reader.finish(move reader: Reader, move items: Vec<content.parser.Item>,
     Read { items, item_spans, has_variables: variables.len() > 0, misreads, item_misreads, unattributed_misreads, unsettled }
 }
 
-priv fn ends_of(tokens: [Token]) -> Vec<u64> {
+priv fn ends_of(lexed: Lexed) -> Vec<u64> {
     let ends: Vec<u64> = []
-    for at in 0..tokens.len() { if tokens[at].kind == .End { ends.push(at) } }
+    for at in 0..lexed.marks.len() { if lexed.marks[at].kind == .End { ends.push(at) } }
     ends
 }
 
-pub fn Reader.new(move tokens: Vec<Token>) -> Reader {
-    let ends = ends_of(tokens)
+pub fn Reader.new(move lexed: Lexed) -> Reader {
+    let ends = ends_of(lexed)
     Reader {
-        tokens
+        lexed
         ends
         next: 0
         current: Token.end(0)
@@ -496,8 +563,8 @@ priv fn Reader.refuse_first(mut reader: Reader, line: u32, move what: str) { if 
 
 priv fn Reader.line(reader: Reader) -> u32 {
     if reader.current.line != 0 { return reader.current.line }
-    let count = reader.tokens.len()
-    if reader.next < count { reader.tokens[reader.next].line } else if count > 0 { reader.tokens[count - 1].line } else { 0 }
+    let count = reader.lexed.marks.len()
+    if reader.next < count { reader.lexed.marks[reader.next].line } else if count > 0 { reader.lexed.marks[count - 1].line } else { 0 }
 }
 
 pub fn Reader.misread(mut reader: Reader, line: u32, move what: str) {
@@ -513,18 +580,16 @@ priv fn Reader.variable_misread(mut reader: Reader, line: u32, move what: str) {
 
 priv fn Reader.advance_raw(mut reader: Reader) -> bool {
     let at = reader.next
-    if at >= reader.tokens.len() { return false }
+    if at >= reader.lexed.marks.len() { return false }
     reader.next = at + 1
-    let text = std.mem.replace(mut reader.tokens[at].text, [])
-    let Token { kind, line, quoted, byte_end, .. } = reader.tokens[at].clone()
-    if kind != .End {
-        reader.current = Token { kind, text, line, quoted, byte_end }
+    let mark = reader.lexed.marks[at]
+    if mark.kind != .End {
+        reader.current.hold(mark, mark.kind, reader.lexed.texts)
         return true
     }
-    if text.len() > 0 {
-        let first = text[0]
-        let comment = text.len() == 1 && first is '!' | '#' | ';'
-        reader.current = Token { kind: if comment { .Comment } else { .Bare }, text, line, quoted, byte_end }
+    if mark.to > mark.from {
+        let comment = mark.to - mark.from == 1 && reader.lexed.texts[mark.from] is '!' | '#' | ';'
+        reader.current.hold(mark, if comment { .Comment } else { .Bare }, reader.lexed.texts)
     }
     false
 }
@@ -538,7 +603,7 @@ pub fn Reader.advance(mut reader: Reader) -> bool {
     }
     if !more && reader.unknown_blocks.len() > 0 && reader.has_tokens_after_end() {
         let at = if reader.next > 0 { reader.next - 1 } else { 0 }
-        let line = if at < reader.tokens.len() { reader.tokens[at].line } else { reader.current.line }
+        let line = if at < reader.lexed.marks.len() { reader.lexed.marks[at].line } else { reader.current.line }
         reader.refuse_embedded_end(line)
     }
     more
@@ -677,8 +742,28 @@ pub fn Reader.key_operator_value(mut reader: Reader) -> Slots {
             }
             continue
         }
-        reader.key = reader.current.clone()
         reader.key_shown = false
+        // The usual field: a key, an operator and a value, neither of them the end of anything. As below, but the operator is no token of its own and the key moves to its place.
+        let next = reader.next
+        if !reader.pending && reader.unknown_blocks.is_empty() && next + 1 < reader.lexed.marks.len() && reader.lexed.is_operator(next) && !(reader.lexed.marks[next + 1].kind is .Close | .End) {
+            // The room of the last key's text serves the next token.
+            let room = std.mem.replace(mut reader.key, Token.slot())
+            reader.key = std.mem.replace(mut reader.current, room)
+            reader.operator = match reader.lexed.marks[next].kind { .Less => .Less, .Greater => .Greater, _ => .Equals }
+            reader.next = next + 1
+            let _ = reader.advance()
+            if reader.current.refers() {
+                let value = reader.resolve(reader.current.clone())
+                if reader.is_unsettled() { return .Ended }
+                reader.value = value
+            } else {
+                if reader.is_unsettled() { return .Ended }
+                reader.value.follow(reader.current)
+            }
+            reader.value_shown = false
+            return .Fresh
+        }
+        reader.key = reader.current.clone()
         if reader.unknown_block() is .Some(block) && reader.peek_kind() == .Close {
             let line = reader.current.line
             reader.refuse(line, "key ${reader.key.shown()} ends block `$block` without an operator under unknown dispatch: a key reader consumes `}` as its operator while a skip or list reader closes the block here")
@@ -703,7 +788,7 @@ pub fn Reader.key_operator_value(mut reader: Reader) -> Slots {
 
 priv fn Reader.consumed_end(reader: Reader) -> u64 {
     let consumed = if reader.pending && reader.next > 0 { reader.next - 1 } else { reader.next }
-    if consumed > 0 && consumed <= reader.tokens.len() { reader.tokens[consumed - 1].byte_end } else { 0 }
+    if consumed > 0 && consumed <= reader.lexed.marks.len() { reader.lexed.marks[consumed - 1].byte_end } else { 0 }
 }
 
 priv fn Reader.file<S: std.Copy>(mut reader: Reader, given: Given, top: S, dispatch: (S, Field) -> Shape<S>) -> Vec<content.parser.Item> {
@@ -774,7 +859,7 @@ pub fn Reader.next_key(mut reader: Reader) -> bool {
 
 pub fn Reader.at_end(reader: Reader) -> bool {
     if reader.pending && reader.pending_result { return false }
-    for at in reader.next..reader.tokens.len() { if reader.tokens[at].kind != .End { return false } }
+    for at in reader.next..reader.lexed.marks.len() { if reader.lexed.marks[at].kind != .End { return false } }
     true
 }
 
@@ -1104,7 +1189,7 @@ priv fn Reader.statements<S: std.Copy>(mut reader: Reader, given: Given, node: S
 /// The text up to the closing brace, as it is written. What follows is read into tokens again.
 priv fn Reader.raw_text(mut reader: Reader, given: Given) -> Vec<u8> {
     let source = given.source
-    let at = if reader.next > 0 && reader.next <= reader.tokens.len() { reader.tokens[reader.next - 1].byte_end } else { 0 }
+    let at = if reader.next > 0 && reader.next <= reader.lexed.marks.len() { reader.lexed.marks[reader.next - 1].byte_end } else { 0 }
     let start = at
     let depth: u64 = 1
     let key_line = reader.key.line
@@ -1138,12 +1223,12 @@ priv fn Reader.raw_text(mut reader: Reader, given: Given) -> Vec<u8> {
     if parameter { valid = false }
     let line: u32 = 0
     for byte in source[..at] { if byte == '\n' { line += 1 } }
-    reader.tokens.truncate(reader.next)
-    for token in move tokens_of(source[at..], false) {
-        let Token { kind, text, line: own_line, quoted, byte_end } = move token
-        reader.tokens.push(Token { kind, text, line: own_line + line, quoted, byte_end: byte_end + at })
-    }
-    reader.ends = ends_of(reader.tokens)
+    reader.lexed.marks.truncate(reader.next)
+    let rest = lexed_of(source[at..], false)
+    let before = reader.lexed.texts.len()
+    reader.lexed.texts.push_bytes(rest.texts)
+    for mark in rest.marks { reader.lexed.marks.push(Mark { line: mark.line + line, from: mark.from + before, to: mark.to + before, byte_end: mark.byte_end + at, ..mark }) }
+    reader.ends = ends_of(reader.lexed)
     if !valid {
         reader.misread(key_line, "raw meta text has unmatched braces or brackets and is reported")
         reader.skip_reported()
@@ -1310,7 +1395,13 @@ priv fn Reader.strings(mut reader: Reader, key: Token) -> Vec<content.parser.Ite
 
 /// Passes over the rest of a block, counting braces and nothing else.
 pub fn Reader.skip_block(mut reader: Reader) {
-    let depth: u32 = 0
+    let depth: u64 = 0
+    if !reader.pending {
+        let open: u64 = 1
+        reader.pass_over(mut open, false)
+        if open == 0 { return }
+        depth = open - 1
+    }
     while reader.advance() {
         if reader.current.kind == .Open {
             depth += 1
@@ -1393,9 +1484,30 @@ priv fn Reader.all_tokens(mut reader: Reader) -> Vec<content.parser.Item> {
 }
 
 /// Passes over a block as the game does after an error: a variable may stand for a brace.
+/// Goes over the tokens of a block that nobody looks at: until `depth` blocks are closed, or up to an end of the file or, with `names`, a word that may stand for a variable. The last one is `current`.
+priv fn Reader.pass_over(mut reader: Reader, mut depth: u64, names: bool) {
+    let (at, count) = (reader.next, reader.lexed.marks.len())
+    while at < count && depth > 0 {
+        match reader.lexed.marks[at].kind {
+            .Open => depth += 1
+            .Close => depth -= 1
+            .End => break
+            _ => if names && reader.lexed.starts_with_at(at) { break }
+        }
+        at += 1
+    }
+    if at == reader.next { return }
+    reader.next = at
+    let last = reader.lexed.marks[at - 1]
+    reader.current.hold(last, last.kind, reader.lexed.texts)
+}
 pub fn Reader.skip(mut reader: Reader) {
     let depth: u64 = 1
     while depth > 0 && !reader.is_unsettled() {
+        if !reader.pending {
+            reader.pass_over(mut depth, true)
+            if depth == 0 { return }
+        }
         let end = reader.peek_ends_block()
         let _ = reader.advance()
         if reader.current.refers() {
@@ -1428,39 +1540,39 @@ priv fn Reader.generic(mut reader: Reader, given: Given, meta: bool, trigger_lim
 
 /// Whether the block that begins here holds values without names, and the first variable defined in it.
 priv fn Reader.scan(reader: Reader) -> (bool, Option<str>) {
-    let count = reader.tokens.len()
+    let count = reader.lexed.marks.len()
     let at = std.num.min(reader.next, count)
     let after = std.slice.partition_point(reader.ends, { end => end < at })
     let end = if after < reader.ends.len() { reader.ends[after] } else { count }
-    let tokens = reader.tokens[..end]
+    let lexed: view Lexed = reader.lexed
     let keyless = false
     let definition: Option<str> = .None
     while at < end {
-        if tokens[at].kind == .Close { break }
-        if tokens[at].kind == .Open {
+        if lexed.marks[at].kind == .Close { break }
+        if lexed.marks[at].kind == .Open {
             keyless = true
-            at = scan_block(tokens, at, mut definition)
+            at = scan_block(lexed, end, at, mut definition)
             continue
         }
-        if !(at + 1 < end && tokens[at + 1].is_operator()) {
+        if !(at + 1 < end && lexed.is_operator(at + 1)) {
             keyless = true
             at += 1
             continue
         }
-        if definition is .None && tokens[at].starts_with_at() { definition = .Some(lossy(tokens[at].text)) }
+        if definition is .None && lexed.starts_with_at(at) { definition = .Some(lossy(lexed.text(at))) }
         at += 2
-        if at >= end || tokens[at].kind == .Close { break }
-        at = if tokens[at].kind == .Open { scan_block(tokens, at, mut definition) } else { at + 1 }
+        if at >= end || lexed.marks[at].kind == .Close { break }
+        at = if lexed.marks[at].kind == .Open { scan_block(lexed, end, at, mut definition) } else { at + 1 }
     }
     (keyless, definition)
 }
 /// The place behind the block that opens at `from`.
-priv fn scan_block(tokens: [Token], from: u64, mut definition: Option<str>) -> u64 {
+priv fn scan_block(lexed: Lexed, end: u64, from: u64, mut definition: Option<str>) -> u64 {
     let at = from
     let depth: u64 = 0
-    while at < tokens.len() {
-        if depth > 0 && definition is .None && tokens[at].starts_with_at() && at + 1 < tokens.len() && tokens[at + 1].is_operator() { definition = .Some(lossy(tokens[at].text)) }
-        let kind = tokens[at].kind
+    while at < end {
+        if depth > 0 && definition is .None && lexed.starts_with_at(at) && at + 1 < end && lexed.is_operator(at + 1) { definition = .Some(lossy(lexed.text(at))) }
+        let kind = lexed.marks[at].kind
         at += 1
         if kind == .Open {
             depth += 1
@@ -1529,7 +1641,7 @@ priv fn Reader.balanced(mut reader: Reader) -> Vec<content.parser.Item> {
 }
 
 priv fn Reader.has_tokens_after_end(reader: Reader) -> bool {
-    for at in reader.next..reader.tokens.len() { if reader.tokens[at].kind != .End || reader.tokens[at].text.len() > 0 { return true } }
+    for at in reader.next..reader.lexed.marks.len() { if reader.lexed.marks[at].kind != .End || reader.lexed.marks[at].to > reader.lexed.marks[at].from { return true } }
     false
 }
 

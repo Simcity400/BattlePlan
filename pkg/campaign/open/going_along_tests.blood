@@ -24,13 +24,18 @@ test "whoever has the weight of a campaign answers what the campaign would, and 
             if round == 0 { opened.prepare(datasets)? }
             if round == 1 { opened.name_anew(); opened.prepare([.ClockChanges])? }
             if round == 2 { opened.renew(); opened.prepare(datasets)? }
+            opened.prepare([.FeedMoments])?
             let (entries, moves) = (opened.entries.len(), opened.moves)
             assert opened.turn(0, PageHour { hour }, mut own) == .Answered && own.waiting().is_empty()
             let ready: Vec<Readiness> = [opened.readiness(dataset) for dataset in facts.all.every_dataset()]
+            let swept = opened.missing_of([.FeedMoments], []).lent
             assert opened.has_orders(0, true) == (round > 0)
             opened.go_along(mut companion)
             // Whatever can be asked of the one can be asked of the other.
             assert [companion.readiness(dataset) for dataset in facts.all.every_dataset()] == ready
+            // Whoever looks for a page of a log gets what was swept for it lent by the one as by the other.
+            let lent = companion.missing_of([.FeedMoments], [])
+            assert lent.lent.len() == lent.swept.len() && lent.lent.len() == swept.len() && !lent.lent.is_empty() && opened.swept.is_empty()
             // What is away is not there twice.
             assert opened.places.is_empty() && companion.state == opened.state && companion.is_ready(.Factories)
             assert companion.turn(0, PageHour { hour }, mut along) == .Answered && along.waiting().is_empty()

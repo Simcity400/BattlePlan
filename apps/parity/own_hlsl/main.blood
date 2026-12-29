@@ -1,0 +1,62 @@
+/// `parity_own_hlsl TEXTS OUT ROUNDS`  reads every stage of the file TEXTS as often as ROUNDS says. OUT gets the words of each, or why it was
+/// refused; the time of the fastest round of all stages together, and of each stage, is printed.
+///
+/// TEXTS: for each stage a byte (1 for a pixel stage), the length of its text in four bytes, low ones first, and the text.
+/// OUT: for each a byte (1 for words, 0 for a refusal), a length in the same way, and the bytes.
+namespace parity_own_hlsl
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() != 3 { return 2 }
+    let done = try run(args[0], args[1], std.num.parse_u64(args[2]) ?? 1)
+    if done is .Err(why) {
+        std.sys.Stdio.eprintln("${why.kind}")
+        return 1
+    }
+    0
+}
+
+priv struct Text {
+    is_pixel: bool
+    text: str
+}
+
+priv fn run(from: str, to: str, rounds: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(from)?
+    let (texts, at): (Vec<Text>, u64) = ([], 0)
+    while at < bytes.len() {
+        let length = std.bytes.load_u32_le(bytes, at + 1).to_u64()
+        texts.push(Text { is_pixel: bytes[at] == 1, text: std.text.from_utf8_lossy(bytes.view_of()[at + 5..at + 5 + length]) })
+        at += 5 + length
+    }
+    let out: Vec<u8> = []
+    let (best, each): (u64, Vec<u64>) = (0, Vec.filled(texts.len(), 0u64))
+    for round in 0..rounds {
+        let sum: u64 = 0
+        for k in 0..texts.len() {
+            let begun = std.sys.Clock.now()
+            let made = try shade.hlsl.compile(texts[k].text, texts[k].is_pixel)
+            let took = std.sys.Clock.now() - begun
+            sum += took
+            if round == 0 || took < each[k] { each[k] = took }
+            if round > 0 { continue }
+            match made {
+                .Ok(words) => {
+                    out.push(1)
+                    out.push_u32_le((words.len() * 4).to_u32())
+                    for word in words { out.push_u32_le(word) }
+                }
+                .Err(refused) => {
+                    out.push(0)
+                    out.push_u32_le(refused.why.len().to_u32())
+                    out.push_str(refused.why)
+                }
+            }
+        }
+        if round == 0 || sum < best { best = sum }
+    }
+    std.sys.Fs.write(to, out)?
+    let least: u64 = 0
+    for took in each { least += took }
+    std.sys.Stdio.write_out("${texts.len()} stages, fastest round ${best / 1000} us, each at its fastest ${least / 1000} us\n")?
+}

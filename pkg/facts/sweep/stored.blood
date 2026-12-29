@@ -14,12 +14,16 @@ pub trait Lasting {
     fn is_sound(found: Self, first: i32, through: i32) -> bool
     /// The bytes that it takes in memory: `list_bytes` of each of its lists, and what their items lead to.
     fn memory(found: Self) -> u64
-    /// The finding out of the parts that the recorder's sweep gave out while the run was recorded and the last one, which its end told (`record.write.parts_in`). Nothing when they don't belong
-    /// together. One that never comes in parts needs none.
+    /// The finding out of the parts that `Sweep.shed` gave out while the run was recorded and the last one, which its end told (`record.write.parts_in`). Nothing when they don't belong
+    /// together. A sweep that gives out no parts needs none.
     fn joined(mut parts: Vec<Self>) -> Option<Self> from {} { let _ = parts.len(); .None }
     /// Packs what stays in memory for as long as the campaign is open, once it was read, put together and found sound.
     fn rest(mut found: Self) { let _ = found }
 }
+/// From so much memory on a sweep gives out what it is done with. As bytes of a finding that is a fourth to a half of it.
+pub const WORTH_SHEDDING: u64 = 393_216
+/// The bytes of a part. A list with more items than 32 bits count is never made: a part goes out long before.
+pub fn part_of<T: Lasting + record.rows.Value>(part: T) -> Option<Vec<u8>> { (try bytes_of(part)).ok() }
 
 /// The bytes that a list takes, without what its items lead to.
 pub fn list_bytes<T>(list: Vec<T>) -> u64 { list.cap() * std.mem.size_of<T>() }
@@ -115,6 +119,7 @@ pub fn held_in(on: record.file.Recording, run: record.file.Run, wanted: [(str, u
         let .Some(table) = form_of(on.container.root.forms, table_name(wanted[at].0), wanted[at].1) else { continue }
         let .Some(directory) = run.directory.table(table) else { continue }
         if directory.shape == .Log {
+            if !has_told_all(on, run.directory, directory) { continue }
             held[at] = record.write.parts_in(on.container, directory)
             continue
         }
@@ -131,8 +136,26 @@ pub fn held_in(on: record.file.Recording, run: record.file.Run, wanted: [(str, u
     }
     held
 }
-/// Whether the recording names a finding of this name and version for a run that ended. Reads nothing; the bytes may still turn out damaged.
-pub fn is_named_in(on: record.file.Recording, run: record.file.Run, wanted: (str, u32)) -> bool { run.directory.finished && place_in(on, run, wanted) is .Some(_) }
+/// Whether the recording names a finding of this name and version for a run that ended, and the recorder told it to its end. Reads nothing; the bytes may still turn out damaged.
+pub fn is_named_in(on: record.file.Recording, run: record.file.Run, wanted: (str, u32)) -> bool {
+    if !run.directory.finished { return false }
+    let .Some(table) = place_in(on, run, wanted) else { return false }
+    let .Some(directory) = run.directory.table(table) else { return false }
+    directory.shape != .Log || has_told_all(on, run.directory, directory)
+}
+/// Whether the recorder came to the last parts of its findings. Without them (it was killed, or still went through the hours before a restart) nobody can read the others. The last ones all go into the file
+/// behind the run's last hour, in one commit. A part before them may lie there too, but never one of every finding: most give out none until the end.
+priv fn has_told_all(on: record.file.Recording, run: record.file.RunDirectory, own: record.file.TableDirectory) -> bool {
+    if !ends_with(own, run.through) { return false }
+    for table in run.tables {
+        let .Form(number) = table.table else { continue }
+        if table.shape != .Log || number.to_u64() >= on.container.root.forms.len() { continue }
+        let name: view str = on.container.root.forms[number.to_u64()].name
+        if record.write.has_last_part(name) && !ends_with(table, run.through) { return false }
+    }
+    true
+}
+priv fn ends_with(log: record.file.TableDirectory, hour: i32) -> bool { !log.log_blocks.is_empty() && log.log_blocks[log.log_blocks.len() - 1].last == hour }
 priv fn place_in(on: record.file.Recording, run: record.file.Run, wanted: (str, u32)) -> Option<record.file.TableId> {
     let table = form_of(on.container.root.forms, table_name(wanted.0), wanted.1)?
     if run.directory.table(table) is .Some(_) { .Some(table) } else { .None }

@@ -46,6 +46,7 @@ pub struct GroupDefines {
     pub strategic_height: f32
     pub huge_state: f32
     pub huge_area: f32
+    pub gun_offset: [f32; 2]
     /// Without a pass nothing is ever put together.
     pub passes: i32
 }
@@ -84,6 +85,7 @@ pub struct CounterDefines {
     pub coarse_strategic_height: f32
     /// How fast units go over the map on land and at sea, for `map.reads.routes.GlideFrame.speeds`.
     pub movement_speeds: [f32; 2]
+    pub snap_distance: f32
     pub groups: GroupDefines
     /// So many units may be selected for each to have a counter of its own.
     pub split_selected_limit: i32
@@ -142,6 +144,7 @@ priv fn type_colour(defines: content.defines_values.Defines, name: str) -> [f32;
 /// they are shown.
 pub fn CounterDefines.read(defines: content.defines_values.Defines) -> CounterDefines fails { content.Failure } {
     let movement_speeds = [graphics(defines, "LAND_UNIT_MOVEMENT_SPEED")?, graphics(defines, "NAVAL_UNIT_MOVEMENT_SPEED")?]
+    let snap_distance = defines.number("NMapIcons", "INTERPOLATION_SNAP_DISTANCE")?.to_f32()
     let counters_cutoff = map.base.fixed5_camera_distance(defines.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?)
     let units_cutoff = graphics(defines, "UNITS_DISTANCE_CUTOFF")?
     let air_base_cutoff = graphics(defines, "AIRBASE_ICON_DISTANCE_CUTOFF")?
@@ -157,7 +160,10 @@ pub fn CounterDefines.read(defines: content.defines_values.Defines) -> CounterDe
     let priorities = Priorities.read(defines)?
     let split_selected_limit = defines.int32("NGraphics", "MAP_ICONS_GROUP_SPLIT_SELECTED_LIMIT")?
     let naval_mission_cutoff = graphics(defines, "NAVAL_MISSION_ICONS_DISTANCE_CUTOFF")?
+    let offset = defines.numbers("NMapIcons", "COARSE_RAILWAY_GUN_POSITION_OFFSET")?
+    if offset.len() != 2 { fail content.Failure.invalid("NDefines.NMapIcons.COARSE_RAILWAY_GUN_POSITION_OFFSET does not hold two numbers") }
     let groups = GroupDefines {
+        gun_offset: [offset[0].to_f32(), offset[1].to_f32()]
         province_height: group_height(defines, "MAP_ICONS_GROUP_CAM_DISTANCE")?, state_height: group_height(defines, "MAP_ICONS_STATE_GROUP_CAM_DISTANCE")?
         strategic_height: group_height(defines, "MAP_ICONS_STRATEGIC_GROUP_CAM_DISTANCE")?, huge_state: whole_graphics(defines, "MAP_ICONS_STATE_HUGE")?
         huge_area: whole_graphics(defines, "MAP_ICONS_STRATEGIC_AREA_HUGE")?, passes: defines.int32("NGraphics", "MAPICON_GROUP_PASSES")?
@@ -168,7 +174,7 @@ pub fn CounterDefines.read(defines: content.defines_values.Defines) -> CounterDe
     let type_colours = TypeColours { friend: type_colour(defines, "FRIEND_COLOR")?, enemy: type_colour(defines, "ENEMY_COLOR")?, neutral: type_colour(defines, "NEUTRAL_COLOR")? }
     CounterDefines {
         counters_cutoff, units_cutoff, air_base_cutoff, naval_base_cutoff, facility_cutoff, radar_cutoff, land_combat_cutoff, naval_combat_cutoff, naval_mission_cutoff, naval_base_scale, naval_base_lit_scale
-        coarse_height, coarse_strategic_height, movement_speeds, groups, split_selected_limit, naval_counts, supply, tints, type_colours, priorities
+        coarse_height, coarse_strategic_height, movement_speeds, snap_distance, groups, split_selected_limit, naval_counts, supply, tints, type_colours, priorities
     }
 }
 

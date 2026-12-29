@@ -27,6 +27,7 @@ SMALL = ["--size", "640x360"]
 PAGE, MAP = ["--target", "page:economy"], ["--target", "map"]
 HOUR = ["--hour", "1936.1.20.6"]
 
+# Name, then the words behind `render RECORDING` or `export RECORDING`. WIDGET is the first widget of the page.
 COMMANDS = {
     "page.png": [*PAGE, *HOUR], "map.png": [*MAP, *HOUR, *CAMERA], "widget.png": ["WIDGET", *HOUR],
     "page-half.png": [*PAGE, "--hour", "1936.1.20.6", "--size", "1280x720", "--date-stamp", "off"], "page-tall.png": [*PAGE, *HOUR, "--preset", "9:16"], "page-square.png": [*PAGE, *HOUR, "--preset", "1:1"],
@@ -49,6 +50,7 @@ RATE = lambda n: [n]
 VIDEO, LOOP, PICTURE = ["Video"], ["Loop"], ["Picture"]
 SHAPE = lambda name: [name]
 FHD, HD = "1080p · 1920 × 1080", "720p · 1280 × 720"
+# Target, what is pressed before Export, and the name of the file. Every case says each choice that an earlier one may have left.
 DIALOG = {
     "d-page.png": ("page", [*PICTURE, *SHAPE("16:9"), *PICK("Resolution", FHD)]), "d-page-tall.png": ("page", [*PICTURE, *SHAPE("9:16")]), "d-page-square.png": ("page", [*PICTURE, *SHAPE("1:1")]),
     "d-page-view.png": ("page", [*PICTURE, *SHAPE("Custom"), *PICK("Resolution", "Match The View")]),
@@ -89,6 +91,7 @@ class Limited:
 class Asked:
     def __init__(self, given):
         self.program, self.out = given.program.resolve(), given.out.resolve()
+        # A run of some cases adds to what the folder has.
         self.told = json.loads((self.out / "told.json").read_text(encoding="utf-8")) if (self.out / "told.json").exists() else {}
         for name in ("home/BattlePlan", "agent", "cache", "files", "data/BattlePlan"):
             (self.out / name).mkdir(parents=True, exist_ok=True)
@@ -97,6 +100,7 @@ class Asked:
         text = json.dumps({"version": 2, "document": settings})
         for folder in ("home/BattlePlan", "data/BattlePlan"):
             (self.out / folder / "settings.json").write_text(text, encoding="utf-8")
+            # An empty folder of its own unless one is named: without any the map and the pictures of the game are refused.
             user = Path(given.user) if given.user else self.out / "user"
             user.mkdir(exist_ok=True)
             (self.out / folder / "folders.json").write_text(json.dumps({"version": 1, "recordings": None, "user": str(user)}), encoding="utf-8")
@@ -148,6 +152,7 @@ def commands(given):
     return any(answer["exit"] for answer in ask.told.values())
 
 
+# A run without a window that is given these as pictures between its steps, in frames of a sixtieth of a second.
 def turns(count):
     return {"frames": {"count": count, "dt": 1 / 60}}
 
@@ -224,6 +229,7 @@ def dialog(given):
         cases = {name: steps for name, (own, steps) in wanted.items() if own == target}
         if not cases:
             continue
+        # First how large the view is, for that stands in the name of a choice, and by itself it is the first thing to compare.
         play(ask, f"view-{target}", [*begin(ask, "page" if target == "widget" else target), *open_dialog(target, given.widget), snapshot(ask, f"view-{target}")])
         view = export_of(seen(ask, f"view-{target}")).get("viewport")
         script = begin(ask, "page" if target == "widget" else target)
@@ -265,6 +271,7 @@ def refused(given):
         told("an ending that no export has", ask.say("export", ask.recording, *PAGE, *SHORT, "--data", ask.out / "data", "--out", files / "a.avi"))
         told("hours outside the history", ask.say("export", ask.recording, *PAGE, "--from", "1935.1.1", "--to", "1936.1.22", "--data", ask.out / "data", "--out", files / "a.mp4"))
         told("a page that isn't there", ask.say("render", ask.recording, "--target", "page:none", *HOUR, "--data", ask.out / "data", "--out", files / "a.png"))
+        # A film of a minute, watched, hidden, shown again and cancelled; then the dialog where nobody may write.
         file, taken = files / "cancelled.mp4", files / "taken.png"
         for own in (file, taken):
             own.write_bytes(b"what was there")
@@ -324,6 +331,7 @@ def read(path):
             return {"size": list(image.size), "frames": 1, "pictures": [np.asarray(image.convert("RGB"))]}
         stands, pictures, count = [], [], getattr(image, "n_frames", 1)
         for at, frame in enumerate(ImageSequence.Iterator(image)):
+            # Pillow tells how long a WebP's picture stands only once it is unpacked.
             frame.load()
             stands.append(frame.info.get("duration") or 0)
             if at in (0, count // 2, count - 1):
@@ -331,6 +339,7 @@ def read(path):
         return {"size": list(image.size), "frames": count, "stands": stands, "seconds": round(sum(stands) / 1000, 3), "repeats": image.info.get("loop"), "pictures": pictures}
 
 
+# How far two pictures may lie apart: the mean over all channels, and the share of pixels that are more than 24 of 255 off. A film loses more than a picture, and a GIF's colours are chosen anew.
 ALLOWED = {".png": (0.05, 0.0005), ".mp4": (1.0, 0.003), ".gif": (1.5, 0.005), ".webp": (1.0, 0.003)}
 
 
@@ -363,6 +372,7 @@ def compare(given):
         if given.wrong == "other" and read_both:
             two["pictures"][0] = next(iter(read_both.values()))
         read_both[name] = two["pictures"][0]
+        # Pictures that are alike to the last bit stand in a WebP as one that stands longer, so its count and its times hang on a single pixel; how long all of it goes does not.
         for what in ("size", "seconds", "repeats") if name.endswith(".webp") else ("size", "frames", "rate", "seconds", "stands", "repeats"):
             if one.get(what) != two.get(what):
                 faults.append(f"{what} {str(one.get(what))[:60]} and {str(two.get(what))[:60]}")
@@ -394,6 +404,7 @@ def compare(given):
         sizes = [(folder / "files" / name).stat().st_size for folder in (given.rust, given.ours)]
         print(f"{'WRONG' if faults else 'equal'}  {name}: {two['size']}, {two['frames']} pictures, {two.get('seconds')} s, {sizes[0]:,} and {sizes[1]:,} bytes, {rust['seconds']} and {ours['seconds']} s, apart {' '.join(apart)} {'; '.join(faults)}")
         wrong += bool(faults)
+    # What was refused, and what a user reads while a film is made, hidden, cancelled or refused: the same words, exits and files, but for the folder of each program.
     asked = [name for name in told[0] if " " in name]
     for name in asked:
         parts = [answer_of(folder.get(name), out) for folder, out in zip(told, (given.rust, given.ours))]
@@ -411,6 +422,7 @@ def answer_of(answer, out):
     if "state" in reply:
         state, texts = reply["state"] or {}, reply.get("texts") or []
         return [state.get("state"), state.get("why"), [text for text in texts if any(word in text for word in FINISHES)]]
+    # The files of other cases lie in the same folder, and a picture's bytes hang on the program that packs it.
     files = [line.rsplit(" ", 1)[0] for line in reply.get("files") or [] if line.startswith(("there", "locked", "none", "a."))]
     return [answer["exit"], reply.get("error"), reply.get("warnings"), files]
 

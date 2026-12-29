@@ -139,7 +139,7 @@ test "a page of one country goes further back only in a log that a job looks thr
     }
 }
 /// Which jobs may begin now.
-priv fn aims_of(jobs: [Job]) -> Vec<str> { [match job.what { .Sweep(_) => "sweep", .Part(_) => "part", .Newest(_) => "newest", .Columns(_) => "columns", .Orders { .. } => "orders", .Epochs => "epochs" } for job in jobs] }
+priv fn aims_of(jobs: [Job]) -> Vec<str> { [match job.what { .Sweep(_) => "sweep", .Held(_) => "held", .Part(_) => "part", .Newest(_) => "newest", .Columns(_) => "columns", .Orders { .. } => "orders", .Epochs => "epochs" } for job in jobs] }
 test "a page waits for the orders that it needs, and not for the columns of its playback" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         write_peace("r")?
@@ -220,7 +220,7 @@ test "everything that a page lacks is swept at once, each finding for itself, al
         assert passes_of(next.to_fly(opened.recording)).is_empty()
     }
 }
-test "a sweep for pages that nobody looks at ends for the page that is waited for, unless all of it is of that page, and is given out again" {
+test "a sweep for pages that nobody looks at waits for the page that is shown, goes on where all of it is of that page, and ends where the page would wait for the rest of it" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         write_peace("r")?
         let unpacker = record.file.Unpacker.open()
@@ -231,7 +231,8 @@ test "a sweep for pages that nobody looks at ends for the page that is waited fo
         let of_two: facts.all.Dataset = .Naval(.SunkClasses { side: .Lost, period: .Running })
         assert of_two.findings() == [.NavalCounts, .NavalSinkings]
         // The last: the page's own finding lies in a pass with one that it doesn't need. It comes in a pass of its own as soon as that one has ended.
-        for (page, others, is_ended) in [(facts.all.Dataset.LandBattlesLog, [of_others].to_vec(), true), (of_others, [of_others].to_vec(), false), (.Naval(.SinkingsLog), [of_two].to_vec(), true)] {
+        for (page, others, becomes) in [(facts.all.Dataset.LandBattlesLog, [of_others].to_vec(), Ahead.Waits), (of_others, [of_others].to_vec(), .GoesOn), (.Naval(.SinkingsLog), [of_two].to_vec(), .Ends)] {
+            let is_ended = becomes == .Ends
             let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
             defer opened.close()
             opened.has_tenures = true
@@ -240,7 +241,7 @@ test "a sweep for pages that nobody looks at ends for the page that is waited fo
             missing.epochs = false
             assert missing.next_here(opened.recording, never)? is .Looked
             let ahead = missing.to_fly(opened.recording)
-            assert aims_of(ahead) == ["sweep"] && ahead[0].is_ahead() && missing.works_ahead() && !missing.is_held_up()
+            assert aims_of(ahead) == ["sweep"] && ahead[0].is_ahead() && missing.works_ahead() && missing.ahead(false) == .GoesOn && missing.ahead(true) == .Waits
             // Somebody opens a page while it goes on.
             opened.want([page], others)
             let next = opened.missing()
@@ -248,12 +249,11 @@ test "a sweep for pages that nobody looks at ends for the page that is waited fo
             next.go_on_from(move missing)
             while next.next_here(opened.recording, never)? is .Looked {}
             let of_page = next.to_fly(opened.recording)
-            let is_mixed = others[0] == of_two
-            assert next.is_held_up() == is_ended && of_page.any({ job => !job.is_ahead() && job.what is .Sweep(_) }) == (is_ended && !is_mixed)
+            assert next.ahead(false) == becomes && of_page.any({ job => !job.is_ahead() && job.what is .Sweep(_) }) == (becomes == .Waits)
             let landed = if is_ended { ahead[0].fly(opened.recording, halt) } else { ahead[0].fly(opened.recording, never) }
             let came = try next.land(move landed)
             assert came.is_err() == is_ended && !next.works_ahead()
-            if is_mixed {
+            if is_ended {
                 let own = next.to_fly(opened.recording)
                 assert own.any({ job => !job.is_ahead() && job.what is .Sweep(pass) && pass.findings.len() == 1 })
                 for job in own { next.take_landed(job.fly(opened.recording, never))? }
@@ -273,6 +273,65 @@ test "a sweep for pages that nobody looks at ends for the page that is waited fo
             }
             assert opened.readiness(page) == .Ready && opened.readiness(others[0]) == .Ready
         }
+    }
+}
+test "runs of other pages are not put together while a part of the shown page is on its way" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let never = record.write.Stop.new()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        opened.has_tenures = true
+        opened.want([], [.Naval(.BattlesLog)])
+        let missing = opened.missing()
+        missing.epochs = false
+        assert missing.next_here(opened.recording, never)? is .Looked
+        for job in missing.to_fly(opened.recording) { missing.take_landed(job.fly(opened.recording, never))? }
+        // The list that names the part is not there: the page is just saying anew what it asks.
+        let asks: Vec<PartAsk> = [PartAsk { dataset: .PowerSpending { currency: .Political }, line: opened.lines[0].id, focus: .Slots([1]) }]
+        missing.flying.push(Flight { number: 99, what: .Part(PartDue { findings: [.PowerSpending], wholes: [], line: opened.lines[0].clone(), asks, awaits: false }), state: missing.state })
+        let (told, rests): (Vec<facts.all.Dataset>, bool) = ([], false)
+        while !rests {
+            let done = missing.next_here(opened.recording, never)?
+            match move done { .Made(made) => told.append_copy(made.datasets), .Looked => {}, .Nothing => rests = true }
+        }
+        let beside_the_part = told.len()
+        missing.flying.clear()
+        let behind_it = missing.next_here(opened.recording, never)?
+        assert beside_the_part == 0 && behind_it is .Made(made) && made.datasets == [.Naval(.BattlesLog)]
+    }
+}
+test "columns of the shown page don't wait behind a sweep that nobody waits for" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let never = record.write.Stop.new()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        opened.has_tenures = true
+        opened.want([], [.Naval(.BattlesLog)])
+        let missing = opened.missing()
+        missing.epochs = false
+        assert missing.next_here(opened.recording, never)? is .Looked
+        let ahead = missing.to_fly(opened.recording)
+        assert aims_of(ahead) == ["sweep"] && ahead[0].is_ahead()
+        // A page that rests on no finding: all that it needs are columns.
+        opened.want([.Factories], [.Naval(.BattlesLog)])
+        let next = opened.missing()
+        next.epochs = false
+        assert !next.columns.is_empty()
+        next.go_on_from(move missing)
+        while next.next_here(opened.recording, never)? is .Looked {}
+        let of_page = next.to_fly(opened.recording)
+        assert aims_of(of_page) == ["columns"] && next.ahead(false) == .Waits
+        for job in of_page { next.take_landed(job.fly(opened.recording, never))? }
+        assert next.next_here(opened.recording, never)? is .Made(_)
+        assert next.ahead(false) == .GoesOn && next.works_ahead()
+        next.take_landed(ahead[0].fly(opened.recording, never))?
+        assert !next.works_ahead() && next.next_here(opened.recording, never)? is .Made(_)
     }
 }
 test "of what nobody looks at one group of datasets is handed on at a time" {
@@ -410,5 +469,49 @@ test "whoever goes back over a load that isn't carried on, while only the first 
             }
             assert (told > 0) == (dataset is .LandBattlesLog)
         }
+    }
+}
+/// What a board says of its one page of a log.
+priv fn said_of(board: Board) -> str {
+    if board.given.pages.is_empty() { return board.shown(1).body.kind().name() }
+    let own: view facts.all.GivenPage = board.given.pages[0]
+    "${board.shown(1).body.kind().name()}: ${own.page.rows.len()} of ${own.page.total}, ${own.page.gaps.len()} gaps, by the newest rows ${own.by_newest}, awaited ${own.is_awaited}"
+}
+priv fn asking_battles() -> Board {
+    let board = Board.nothing()
+    board.ask([WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .LandBattlesLog, ask: facts.kit.PageAsk { limit: 40 } }] } }])
+    board
+}
+test "a log that a board was answered from its first rows is told whole in the same hour once the whole log is there" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(few) = battles_opened(mut unpacker, .Some(2), "few") else { return }
+        let opened = move few
+        defer opened.close()
+        let line = line_over(opened, [0, 1, 2])
+        first_rows_made(mut opened, line, .LandBattlesLog)?
+        let (wrong, others, boards): (Vec<str>, u64, Vec<(i32, Board)>) = ([], 0, [])
+        for hour in [1_150i32, 1_300, opened.lines[line].stretches[2].first + 1, opened.lines[line].through()] {
+            let board = asking_battles()
+            let _ = opened.turn(line, PageHour { hour }, mut board)
+            boards.push((hour, board))
+        }
+        let rest = opened.missing()
+        loop {
+            let .Some(piece) = make(opened.recording, mut rest, record.write.Stop.new())? else { break }
+            assert opened.take(move piece)
+        }
+        for at in 0..boards.len() {
+            let (hour, before) = (boards[at].0, said_of(boards[at].1))
+            let _ = opened.turn(line, PageHour { hour }, mut boards[at].1)
+            let right = asking_battles()
+            let _ = opened.turn(line, PageHour { hour }, mut right)
+            if said_of(boards[at].1) != said_of(right) { wrong.push("$hour: ${said_of(boards[at].1)}, not ${said_of(right)}") }
+            if before != said_of(right) { others += 1 }
+            // And then it rests.
+            assert opened.turn(line, PageHour { hour }, mut boards[at].1) == .Rested
+        }
+        assert std.text.join(wrong, "\n") == "" && others > 1
     }
 }

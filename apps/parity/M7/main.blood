@@ -10,7 +10,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("usage: calls GAME USER CACHE OUT")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } {
         let out: Vec<str> = []
         if (try run(args, mut out)) is .Err(broken) { out.push("refused ${broken.why}") }
         if (try std.sys.Fs.write(args[4], std.bytes.of_str(std.text.join(out, "\n")))) is .Err(_) {
@@ -18,7 +18,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             return 1
         }
         0
-    } }
+    }
 }
 
 pub struct Broken { why: str }
@@ -41,7 +41,7 @@ priv fn run(args: Vec<str>, mut out: Vec<str>) needs { All } fails { Broken } {
         user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
-    let shaders = shade.Store.open(std.sys.Env.var("M7_DXC") ?? "dxcompiler.dll", .Some("${args[3]}/shaders"))
+    let shaders = shade.Store.open(.Some("${args[3]}/shaders"))
     let read = try load_basis(move mount, ask, shaders)
     match move read {
         .Err(failure) => {

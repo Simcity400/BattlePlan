@@ -1,0 +1,115 @@
+/// Digests that nobody waits for, read on threads of their own.
+///
+/// The pool of tasks has as many places as the computer has processors, and whoever reads there keeps one, also while his thread stands behind all others and gets no processor: beside a map that is being loaded that was one of four.
+/// These threads take no place. For as long as something more urgent is under way (`ReadList.stands_back`) they stand behind every other thread of the program and their reads behind those of everybody else at the drive, so that is
+/// done as if they weren't there. Where the system lets no thread stand back, they wait.
+namespace content.layers
+
+pub shareable extern service Readers { @c_symbol("content_reads") fn reads() -> std.ffi.CFn<fn(u64) -> u32> }
+/// What a program provides for them, beside `content.Reading`.
+pub bundle Beside = { Readers, sys.threads.Native }
+
+/// What one of them takes at a time. `Nothing`: its digest is known, or it can't be asked for.
+enum Unread { Nothing, File(str), Records { path: str, stamp: FileStamp, records: Vec<(str, Record)> } }
+/// What all of them share. `behind`: so many go on while they stand back.
+priv struct ReadList { work: Vec<Unread>, next: std.sync.Atomic<u64>, is_over: std.sync.Atomic<bool>, stands_back: std.sync.Atomic<bool>, behind: u64 }
+priv linear struct ReadJob { list: std.sync.Shared<ReadList>, place: u64, teller: sys.threads.Teller<Vec<Answer>> }
+
+/// So many answers are handed over at once.
+priv const ANSWERS: u64 = 64
+/// So long, in nanoseconds, somebody sleeps who may not read, and so often whoever waits for them looks whether anything has changed.
+priv const LOOKS_EVERY: u64 = 10_000_000
+
+/// Reads these in their order on up to `readers` threads, and gives how many were taken, and the digests of all of those that could be read. `stands_back`, `goes_on`: asked again and again on this task. When `stop` was asked for it doesn't wait for
+/// a drive that doesn't answer, and what was not handed over by then is lost.
+fn read_apart(move work: Vec<Unread>, readers: u64, stands_back: () -> bool, goes_on: () -> bool, stop: Stop) -> (u64, Vec<Answer>) needs { Beside } {
+    let count = work.len()
+    let is_back = stands_back()
+    // While they stand back one for four processors: two processors are often two halves of one, and whoever works on one half slows the other, however far he stands back.
+    let list = std.sync.Shared.new(ReadList { work, next: std.sync.Atomic.new(0u64), is_over: std.sync.Atomic.new(false), stands_back: std.sync.Atomic.new(is_back), behind: std.num.max(readers / 3, 1) })
+    let heard = begin_readers(list, std.num.min(readers, count))
+    let out = list.with({ own => own.hear_all(heard, stands_back, goes_on, stop) })
+    heard.close()
+    let done = list.with({ own => std.num.min(own.next.load(.Acquire), count) })
+    list.release()
+    (done, out)
+}
+priv fn begin_readers(list: std.sync.Shared<ReadList>, readers: u64) -> sys.threads.Heard<Vec<Answer>> needs { Beside } {
+    let (heard, teller) = sys.threads.line<Vec<Answer>>(0)
+    for place in 0..readers {
+        if move sys.threads.alone(Readers.reads(), ReadJob { list: list.share(), place, teller: teller.share() }) is .Some(left) { left.close() }
+    }
+    teller.close()
+    heard
+}
+priv fn ReadList.hear_all(list: ReadList, heard: sys.threads.Heard<Vec<Answer>>, stands_back: () -> bool, goes_on: () -> bool, stop: Stop) -> Vec<Answer> {
+    let out: Vec<Answer> = []
+    while !stop.requested() && take_answers(move heard.next_within(.None, .Some(LOOKS_EVERY)), mut out) {
+        list.stands_back.store(stands_back(), .Release)
+        if !goes_on() { list.is_over.store(true, .Release) }
+    }
+    if stop.requested() { list.is_over.store(true, .Release) }
+    out
+}
+/// False: none of them has anything more to tell.
+priv fn take_answers(move word: sys.threads.Word<Vec<Answer>>, mut out: Vec<Answer>) -> bool {
+    match move word {
+        .Said(answers) => {
+            for answer in move answers { out.push(answer) }
+            true
+        }
+        .Quiet => true
+        .Over => false
+    }
+}
+priv fn ReadJob.close(move job: ReadJob) {
+    let ReadJob { list, teller, .. } = move job
+    list.release()
+    teller.close()
+}
+@c_fn("content_reads")
+pub fn reads(key: u64) -> u32 {
+    let own = std.hot.box_into_inner<ReadJob>(key)
+    provide { std.sys.SystemFs, sys.files.Native, sys.process.Native } { own.list.with({ list => list.read(own.place, own.teller) }) }
+    own.close()
+    1
+}
+priv fn ReadList.read(list: ReadList, place: u64, teller: sys.threads.Teller<Vec<Answer>>) needs { content.Files, sys.process.Native } {
+    let (mine, is_back): (Vec<Answer>, bool) = ([], false)
+    // Nobody ever says anything there: it is slept on.
+    let quiet = std.sync.Channel.unbounded<bool>()
+    defer quiet.release()
+    while !list.is_over.load(.Acquire) && list.next.load(.Acquire) < list.work.len() {
+        let wanted = list.stands_back.load(.Acquire)
+        if wanted != is_back {
+            let _ = try sys.process.set_level(if wanted { .Lowest } else { .Normal })
+            is_back = wanted
+        }
+        if is_back && (place >= list.behind || !sys.process.is_at(.Lowest)) {
+            let _ = quiet.recv_timeout(LOOKS_EVERY)
+            continue
+        }
+        let at = list.next.fetch_add(1, .AcqRel)
+        if at >= list.work.len() { break }
+        match list.work[at] {
+            .Nothing => {}
+            .File(path) => if (try answer_of(path, is_back)) is .Ok(answer) { mine.push(answer) }
+            // All of them, for what was taken counts as read.
+            .Records { path, stamp, records } => for answer in move answers_within(path, stamp, records, { => true }) { mine.push(answer) }
+        }
+        if mine.len() >= ANSWERS && !teller.tell(std.mem.replace(mut mine, [])) { return }
+    }
+    let _ = teller.tell(mine)
+}
+/// The digests of these records of one archive. None if it is another one than it was, for what was read while somebody wrote it belongs to no state of it.
+fn answers_within(path: str, stamp: FileStamp, records: [(str, Record)], goes_on: () -> bool) -> Vec<Answer> needs { std.sys.Fs } {
+    let out: Vec<Answer> = []
+    if (try stamp_of(path)).ok() != .Some(stamp) { return out }
+    let opened = open_archive(path) catch { content.Failure { .. } => return out }
+    for (key, record) in records {
+        if !goes_on() { break }
+        if (try archive_digest(mut opened, record)) is .Ok(digest) { out.push(Answer { key: key.clone(), stamp, digest, settled: false, one_name: false, read: true }) }
+    }
+    close_archive(move opened)
+    if (try stamp_of(path)).ok() == .Some(stamp) { out } else { [] }
+}

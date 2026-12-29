@@ -34,18 +34,26 @@ pub const AIDS: collector.slots.Root<Aids> = collector.slots.Root.at(.EventFeedA
 /// Runs in the callback, on the game's thread. False when there was no memory for what it saw: then the recording can't go on.
 fn look(spot: Spot, is_after: bool, mut call: collector.core.Call, seen: Seen) -> bool needs { collector.core.Hooked } {
     let first = seen
-    if act_alone(spot, is_after, mut first) {
+    let is_enough = provide { collector.observe.events.notes.Telling.Game(call.hook) } { act_lightly(spot, is_after, mut first) }
+    if is_enough {
         call.kept = first.kept
         return true
     }
     provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
-        let kept = AIDS.with { mut aids =>
+        // The game works the countries' lists of targets out on all its threads. What it calls there needs nothing that the threads share.
+        let alone = collector.core.LOCATED.look { found =>
+            let at = seen
+            let is_done = provide { exe.sites.Sites.Installed(found.sites, found.words) } { act_unaided(spot, is_after, mut at) }
+            let words: Option<[u64; 2]> = if is_done { .Some(at.kept) } else { .None }
+            words
+        }
+        let kept = if alone is .Some(.Some(_)) { alone } else { AIDS.with { mut aids =>
             collector.core.LOCATED.look { found =>
                 let at = seen
                 provide { exe.sites.Sites.Installed(found.sites, found.words) } { act(spot, is_after, mut at, mut aids) }
                 at.kept
             }
-        }
+        } }
         if kept is .Some(.Some(words)) { call.kept = words }
     }
     if collector.slots.Slot.EventFeedNoRoom.load() == 0 { true } else { collector.core.refuse("no memory for what a hook of the event feed saw") }
@@ -68,10 +76,13 @@ priv fn Aids.has_moved(aids: Aids, spot: Spot) -> bool {
     false
 }
 
-/// What nine of ten calls come to: a list of targets that doesn't grow, an update without timers, a country without coming events. That is seen without the
-/// lock and without a place of the game's file, and there is nothing to tell. False when there is more to it: then nothing has been done, and `act` does it all.
-/// Whoever plays a hook asks this first, as `look` does.
-pub fn act_alone(spot: Spot, is_after: bool, mut seen: Seen) -> bool needs { engine.memory.Memory, collector.slots.Native } {
+/// What most calls come to: nothing at all (`act_alone`), or one target more in a list (`tell_one_more`). Neither needs a lock or a place of the game's file. False when there is more to it: then nothing has been done, and `act` does
+/// it all. Whoever plays a hook asks this first, as `look` does.
+pub fn act_lightly(spot: Spot, is_after: bool, mut seen: Seen) -> bool needs { engine.memory.Memory, collector.slots.Native, collector.observe.events.notes.Telling } {
+    act_alone(spot, is_after, mut seen) || (is_after && spot == .CountryCandidate && tell_one_more(seen.arguments[0], seen.kept[0]))
+}
+/// An update without timers, a country without coming events, a pass over a list in which nothing stands, a list that didn't grow: there is nothing to tell.
+fn act_alone(spot: Spot, is_after: bool, mut seen: Seen) -> bool needs { engine.memory.Memory, collector.slots.Native } {
     let a = seen.arguments[0]
     match spot {
         .CountryCandidate => {
@@ -102,43 +113,53 @@ pub fn act_alone(spot: Spot, is_after: bool, mut seen: Seen) -> bool needs { eng
             seen.kept = [0; 2]
             true
         }
+        .TimedPass => is_empty_pass(a, record.tables.domains.events.DecisionChange.TIMED, is_after, mut seen.kept)
+        .TargetedPass => is_empty_pass(a, record.tables.domains.events.DecisionChange.TARGETED, is_after, mut seen.kept)
+        .TargetedTimedPass => is_empty_pass(a, record.tables.domains.events.DecisionChange.TARGETED_TIMED, is_after, mut seen.kept)
+        .RemovalPass => is_empty_pass(a, record.tables.domains.events.DecisionChange.REMOVAL, is_after, mut seen.kept)
+        .TakenPass => a == 0 || collector.slots.Local.EventFeedReenable.load() != a
+        .HourlyReenableBegins => begins_empty(seen.register(.Rbp))
+        .RefreshReenableBegins => begins_empty(seen.register(.R14))
         _ => false
     }
 }
 
-/// What a hook has seen. `is_after`: the game's function is over. Only for the callbacks, and for whoever plays them, behind `act_alone`.
-pub fn act(spot: Spot, is_after: bool, mut seen: Seen, mut aids: Aids) needs { Seeing } {
+/// As `pass` does it for a list in which nothing stands.
+@inline
+priv fn is_empty_pass(status: u64, list: u8, is_after: bool, mut kept: [u64; 2]) -> bool needs { engine.memory.Memory } {
+    if is_after { return kept[0] == 0 }
+    if !is_empty(status, list) { return false }
+    kept = [0; 2]
+    true
+}
+@inline
+priv fn begins_empty(status: u64) -> bool needs { engine.memory.Memory, collector.slots.Native } { collector.slots.Local.EventFeedReenable.load() == 0 && is_empty(status, record.tables.domains.events.DecisionChange.REENABLE) }
+@inline
+priv fn is_empty(status: u64, list: u8) -> bool needs { engine.memory.Memory } { engine.memory.read<i32>(status.wrapping_add(engine.events.DecisionRuntime.HEADERS[list].offset + 12)) == .Some(0) }
+
+/// What a hook has seen, for all those that need nothing of `Aids`: no thread waits for another one here. False when the hook is another one; then nothing has been done, and `act` does it.
+pub fn act_unaided(spot: Spot, is_after: bool, mut seen: Seen) -> bool needs { Seeing } {
+    let before = seen.kept
     if !is_after { seen.kept = [0; 2] }
     let a = seen.arguments[0]
     let b = seen.arguments[1]
     let c = seen.arguments[2]
     let d = seen.arguments[3]
     match spot {
-        .WarTied => if is_after { war_ends(mut aids, seen.kept) } else { war_begins(mut aids, engine.events.WarFrame { rsp_before_call: seen.stack + 8, rcx: a, rdx: b, rdi: seen.register(.Rdi) }, mut seen.kept) }
         .AnnexDone => if is_after { annex_ends(seen.kept) } else { annex_begins(engine.events.AnnexFrame { rbp: seen.register(.Rbp), r8: c, r9: d }, mut seen.kept) }
-
         .EventRegistered => event_registered(a, b, d, seen.result.to_u32())
         .PendingRemoved => if is_after { pending_removed(a, b.to_u32(), seen.kept) } else { count_waiting(a, mut seen.kept) }
         .PendingRetired => if is_after { pending_retired(a, seen.kept) } else { note_retiring(a, b.to_u32(), mut seen.kept) }
         .FiredInserted => fired_inserted(a, b)
-        .FiredRetirement => if is_after { go_out(mut aids, seen.kept) } else { go_in(.FiredRetirement, mut seen.kept) }
-        .DelayedScheduled => delayed_scheduled(mut aids, a)
-        .DelayedDestroyed => delayed_retired(mut aids, a, 0, false)
         .DelayedPass => if is_after { delayed_pass_ends(a, seen.kept) } else { delayed_pass_begins(a, mut seen.kept) }
-
         .CancelEffect => decision_runs(.DecisionCancellationEffect, a, b, .None)
         .RemoveEffect => decision_runs(.DecisionRemovalEffect, a, b, .None)
         .TargetedCancelEffect => decision_runs(.DecisionCancellationEffect, a, b, .Some(c))
         .TargetedRemoveEffect => decision_runs(.DecisionRemovalEffect, a, b, .Some(c))
         .TargetedExecute => targeted_executed(a, b, c)
-        .TargetedActivated => targeted_activated(mut aids, a, b)
         .RemoveDecision => remove(a, b, .Decision, is_after, mut seen.kept)
         .RemoveMission => remove(a, b, .Mission, is_after, mut seen.kept)
         .ClearCooldown => remove(a, b, .Cooldown, is_after, mut seen.kept)
-        .DaysShown => days_added(aids, a, b, false)
-        .ExtendMission => if is_after { days_extended(aids, a, seen.kept[0], false) } else { seen.kept[0] = seen.register(.R15) }
-        .ExtendRemoval => if is_after { days_extended(aids, a, seen.kept[0], true) } else { seen.kept[0] = seen.register(.Rsi) }
-
         .TimedPass => pass(a, record.tables.domains.events.DecisionChange.TIMED, is_after, mut seen.kept)
         .TargetedPass => pass(a, record.tables.domains.events.DecisionChange.TARGETED, is_after, mut seen.kept)
         .TargetedTimedPass => pass(a, record.tables.domains.events.DecisionChange.TARGETED_TIMED, is_after, mut seen.kept)
@@ -150,11 +171,9 @@ pub fn act(spot: Spot, is_after: bool, mut seen: Seen, mut aids: Aids) needs { S
         } else { seen.kept[0] = collector.slots.Local.EventFeedReenable.load() }
         .HourlyReenableBegins => begin_reenable(seen.register(.Rbp), true)
         .RefreshReenableBegins => begin_reenable(seen.register(.R14), false)
-        .TimersErased => timers_erased(mut aids, a, b, c)
         .StatusReset => if b & 0xff != 0 { mark(a, .Invalidate, 0, 0, 0) } else { clear_candidates(a) }
         .StatusRestored => mark(a, .Invalidate, 0, 0, 0)
         .NumberDrawn => drawn(a, b, c.to_u32())
-
         .CountryCandidate => grow(0, 0, a, is_after, mut seen.kept)
         .StateCandidates => if is_after { if seen.kept[1] != 0 { grow(0, 0, d, true, mut seen.kept) } } else { state_candidates_begin(b, d, mut seen.kept) }
         .GlobalStates | .OwnedStates | .ControlledStates | .RelatedStates => global_candidates(a, is_after, mut seen.kept)
@@ -162,6 +181,39 @@ pub fn act(spot: Spot, is_after: bool, mut seen: Seen, mut aids: Aids) needs { S
         .CandidatesFinal => finalized(a)
         .TokenIgnored => ignore_token(a, b, true, is_after, mut seen.kept)
         .TokenShown => ignore_token(a, b, false, is_after, mut seen.kept)
+        .ReactivateDays => {
+            collector.slots.Local.EventFeedReactivated.store(a)
+            collector.slots.Local.EventFeedReactivatedDays.store(b)
+        }
+        _ => {
+            seen.kept = before
+            return false
+        }
+    }
+    true
+}
+
+/// What a hook has seen. `is_after`: the game's function is over. Only for the callbacks, and for whoever plays them, behind `act_alone`.
+pub fn act(spot: Spot, is_after: bool, mut seen: Seen, mut aids: Aids) needs { Seeing } {
+    if act_unaided(spot, is_after, mut seen) { return }
+    if !is_after { seen.kept = [0; 2] }
+    let a = seen.arguments[0]
+    let b = seen.arguments[1]
+    let c = seen.arguments[2]
+    let d = seen.arguments[3]
+    match spot {
+        .WarTied => if is_after { war_ends(mut aids, seen.kept) } else { war_begins(mut aids, engine.events.WarFrame { rsp_before_call: seen.stack + 8, rcx: a, rdx: b, rdi: seen.register(.Rdi) }, mut seen.kept) }
+
+        .FiredRetirement => if is_after { go_out(mut aids, seen.kept) } else { go_in(.FiredRetirement, mut seen.kept) }
+        .DelayedScheduled => delayed_scheduled(mut aids, a)
+        .DelayedDestroyed => delayed_retired(mut aids, a, 0, false)
+
+        .TargetedActivated => targeted_activated(mut aids, a, b)
+        .DaysShown => days_added(aids, a, b, false)
+        .ExtendMission => if is_after { days_extended(aids, a, seen.kept[0], false) } else { seen.kept[0] = seen.register(.R15) }
+        .ExtendRemoval => if is_after { days_extended(aids, a, seen.kept[0], true) } else { seen.kept[0] = seen.register(.Rsi) }
+
+        .TimersErased => timers_erased(mut aids, a, b, c)
 
         .AutoActivation => detour(mut aids, .AutoActivation, is_after, mut seen.kept)
         .ScriptedActivation => detour(mut aids, .ScriptedActivation, is_after, mut seen.kept)
@@ -176,10 +228,6 @@ pub fn act(spot: Spot, is_after: bool, mut seen: Seen, mut aids: Aids) needs { S
         .TransferReenable | .AppendReenable => append(mut aids, a, record.tables.domains.events.DecisionChange.REENABLE, 0, b, is_after, mut seen.kept)
         .ExpiryTransfer => append(mut aids, a, record.tables.domains.events.DecisionChange.REENABLE, record.tables.domains.events.DecisionChange.ITERATION, b, is_after, mut seen.kept)
         .CleanTargeted | .CleanTargetedTimed => if is_after { if seen.result != 0 { retire_selected(mut aids, seen.kept) } } else { select(b, mut seen.kept) }
-        .ReactivateDays => {
-            collector.slots.Local.EventFeedReactivated.store(a)
-            collector.slots.Local.EventFeedReactivatedDays.store(b)
-        }
         .ReactivateState => {
             let decision = collector.slots.Local.EventFeedReactivated.load()
             let days = collector.slots.Local.EventFeedReactivatedDays.load().to_i32()

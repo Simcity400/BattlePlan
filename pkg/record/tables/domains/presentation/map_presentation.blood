@@ -213,6 +213,7 @@ pub struct RailwayGunCounterInputRow {
     @record.rows.Row(nested: true) pub transport: record.rows.Recorded<record.rows.Nothing>
     pub theatre: record.rows.Recorded<Option<u64>>
     pub queued_actions: record.rows.Recorded<Option<i32>>
+    pub range_index: record.rows.Recorded<Option<i64>>
 }
 
 @derive(Eq, Copy, record.rows.Value)

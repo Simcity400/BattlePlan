@@ -1,0 +1,168 @@
+/// Which parts aren't called in an hour, neither to read nor to tell, because nothing that they go by is another one. **This is the one place that decides it.** A part only names what it goes by (`goes_by`), and has no shortcut of its own for the whole hour.
+///
+///     let rests = parts.ask_who_rests(at, owed, hooks, stretch)   // behind the pass, and behind the lists that several parts share
+///     if !rests.has(.Armies) { .. read .. }               // behind the gate
+///     if rests.has(.Armies) { .NotRead } else { .. }      // once it is open
+///     parts.resting.carry(rests, mut hour)                // its tables are told as before
+///
+/// **A part rests only if all of this holds:** each of its tables was told in the hour before, and the recording has that; none of them is forced or out of its hour; the countries are those of the hour before; every piece of its pictures is what it was (`Picture.is_quiet`), and
+/// nobody has touched anything in the watches that it names. So whoever comes into being, moves or is made anew wakes it: the list that names the objects is a piece as well. **What a part reads beside its pictures has to become a piece before it may stand here.**
+///
+/// **For the recording nothing is different:** the tables were looked at, by the pass, and are the same. The parts keep the hour in which they told last themselves, and what they tell on waking stands on that one; `Hour.tell` puts the hour in its place up to which it was carried.
+namespace collector.capture.sampling
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Sleeper {
+    /// `collector.characters.abilities`
+    Abilities
+    /// `collector.designs.groups`
+    Armies
+    /// `collector.projects.resources.States`
+    States
+    /// The wings in `collector.air`, and what the game's score counts of each country there.
+    Wings
+    Scores
+}
+const SLEEPERS: [Sleeper; 5] = [.Abilities, .Armies, .States, .Wings, .Scores]
+/// All tables that it tells.
+fn Sleeper.tables(part: Sleeper) -> Vec<record.tables.Table> {
+    match part {
+        .Abilities => [.ActiveAbilities]
+        .Armies => [.OrdersGroupCounterInputs]
+        .States => [.StateResourceInputs, .StateResources, .StateDynamicModifiers, .CountryBuildingResources, .StateCores]
+        .Wings => [.AirWings, .AirWingGameScoreStats]
+        .Scores => [.CountryGameScoreInputs, .GameScoreMultipliers]
+    }
+}
+/// As the status calls it.
+fn Sleeper.name(part: Sleeper) -> str {
+    match part {
+        .Abilities => "abilities"
+        .Armies => "armies"
+        .States => "states"
+        .Wings => "wings"
+        .Scores => "scores"
+    }
+}
+
+fn sleeper_names() -> Vec<str> { [part.name() for part in SLEEPERS] }
+
+/// Those that rest in an hour.
+@derive(Copy, Eq)
+pub struct Rests { priv parts: u32 = 0 }
+pub fn Rests.nobody() -> Rests { Rests {} }
+pub fn Rests.has(rests: Rests, part: Sleeper) -> bool { rests.parts >> std.arena.Ordinal.index(part).to_u32() & 1 != 0 }
+fn Rests.add(mut rests: Rests, part: Sleeper) { rests.parts |= 1u32 << std.arena.Ordinal.index(part).to_u32() }
+
+/// What a part goes by, as it names it. One no is enough, and nothing is asked behind it.
+pub struct Ground { priv stands: bool }
+fn Ground.new() -> Ground { Ground { stands: true } }
+pub fn Ground.picture(mut ground: Ground, picture: collector.raw.Picture) { if ground.stands { ground.stands = picture.is_quiet() } }
+/// `since`: the look behind which a touch counts for the part, 0 for none.
+pub fn Ground.watch(mut ground: Ground, watch: collector.timing.Watch, since: u32) needs { collector.timing.Marking } { if ground.stands { ground.stands = since != 0 && watch.is_quiet(since) } }
+/// Something that the part knows itself, of the last hour in which it was called.
+pub fn Ground.fact(mut ground: Ground, holds: bool) { if !holds { ground.stands = false } }
+
+/// A table of a part that may rest: the hour in which the part told it last, and that up to which it was carried since. `NEVER`: nothing stands.
+@derive(Copy)
+priv struct Carried { part: Sleeper, table: record.tables.Table, own: i32, last: i32 }
+priv const NEVER: i32 = std.i32.MIN
+
+/// From hour to hour.
+pub struct Resting {
+    priv tables: Vec<Carried>
+    /// The countries of the last hour, which `Known` answers and no picture has.
+    priv roster: collector.economy.Roster
+    /// How many hours each has rested, by `Sleeper`, for the status.
+    rested: [u64; 5]
+}
+pub fn Resting.new() -> Resting {
+    let tables: Vec<Carried> = []
+    for part in SLEEPERS { for table in part.tables() { tables.push(Carried { part, table, own: NEVER, last: NEVER }) } }
+    Resting { tables: move tables, roster: collector.economy.Roster.nobody(), rested: [0; 5] }
+}
+/// With every `Parts.forget`: the parts have forgotten what they told.
+fn Resting.forget(mut resting: Resting) {
+    for one in mut resting.tables {
+        one.own = NEVER
+        one.last = NEVER
+    }
+}
+/// Whether all tables of the part were told in the hour before and stand in the recording, and would be read in this one.
+priv fn Resting.stands(resting: Resting, part: Sleeper, at: collector.projection.At, stretch: collector.projection.Stretch) -> bool {
+    if at.is_forced { return false }
+    resting.tables.all({ one => one.part != part || one.last != NEVER && one.last.to_i64() + 1 == at.hour.to_i64() && one.last >= stretch.at(one.table, at.hour).unbroken_since && one.table.should_walk(at.hour, false) })
+}
+/// Whether a part rests in this hour. `names` has it say what it goes by, and is only asked when its tables stand.
+fn Resting.lets_rest(mut resting: Resting, part: Sleeper, at: collector.projection.At, stretch: collector.projection.Stretch, names: (mut Ground) -> ()) -> bool {
+    if !resting.stands(part, at, stretch) { return false }
+    let ground = Ground.new()
+    names(mut ground)
+    if ground.stands { resting.rested[std.arena.Ordinal.index(part)] += 1 }
+    ground.stands
+}
+
+/// Behind the closed gate. Whoever rests is told so here: his pictures count as asked for.
+fn Parts.ask_who_rests(mut parts: Parts, at: collector.projection.At, owed: Owed, hooks: collector.air.Hooks, stretch: collector.projection.Stretch) -> Rests needs { engine.memory.Known, collector.timing.Marking } {
+    let rests = Rests.nobody()
+    // Asked in every hour, for it compares with the hour before.
+    if !parts.resting.roster.goes_on(at.game) { return rests }
+    if ask_abilities(mut parts.resting, mut parts.people.abilities, at, stretch) { rests.add(.Abilities) }
+    if ask_armies(mut parts.resting, mut parts.designs.groups, parts.production.orders, at, stretch) { rests.add(.Armies) }
+    if ask_states(mut parts.resting, mut parts.projects.states, at, stretch) { rests.add(.States) }
+    // In an hour in which the air is read before its time all of it is.
+    if owed.has(.Air) { return rests }
+    if ask_wings(mut parts.resting, mut parts.air, parts.production.orders, at, hooks, stretch) { rests.add(.Wings) }
+    if ask_scores(mut parts.resting, mut parts.air, at, stretch) { rests.add(.Scores) }
+    rests
+}
+priv fn ask_wings(mut resting: Resting, mut air: collector.air.Air, orders: collector.production.orders.Orders, at: collector.projection.At, hooks: collector.air.Hooks, stretch: collector.projection.Stretch) -> bool {
+    let is_resting = resting.lets_rest(.Wings, at, stretch) { mut ground =>
+        // A wing says which army it supports.
+        orders.names_groups(mut ground)
+        air.wings_go_by(at, hooks, mut ground)
+    }
+    if is_resting { air.wings_go_on() }
+    is_resting
+}
+priv fn ask_scores(mut resting: Resting, mut air: collector.air.Air, at: collector.projection.At, stretch: collector.projection.Stretch) -> bool needs { collector.timing.Marking } {
+    let is_resting = resting.lets_rest(.Scores, at, stretch) { mut ground => air.scores_go_by(mut ground) }
+    if is_resting { air.scores_go_on() }
+    is_resting
+}
+priv fn ask_abilities(mut resting: Resting, mut abilities: collector.characters.abilities.Abilities, at: collector.projection.At, stretch: collector.projection.Stretch) -> bool {
+    let is_resting = resting.lets_rest(.Abilities, at, stretch) { mut ground => abilities.goes_by(mut ground) }
+    if !is_resting { return false }
+    abilities.each_picture() { mut picture => picture.goes_on() }
+    true
+}
+priv fn ask_armies(mut resting: Resting, mut groups: collector.designs.groups.Groups, orders: collector.production.orders.Orders, at: collector.projection.At, stretch: collector.projection.Stretch) -> bool needs { collector.timing.Marking } {
+    let is_resting = resting.lets_rest(.Armies, at, stretch) { mut ground =>
+        orders.names_groups(mut ground)
+        groups.goes_by(at.hour, mut ground)
+    }
+    if is_resting { groups.each_picture() { mut picture => picture.goes_on() } }
+    is_resting
+}
+priv fn ask_states(mut resting: Resting, mut states: collector.projects.resources.States, at: collector.projection.At, stretch: collector.projection.Stretch) -> bool needs { collector.timing.Marking } {
+    let is_resting = resting.lets_rest(.States, at, stretch) { mut ground => states.goes_by(mut ground) }
+    if !is_resting { return false }
+    states.each_picture() { mut picture => picture.goes_on() }
+    states.goes_on(at.hour)
+    true
+}
+
+/// The gate is open, and before any part hands on what it has told: tables of parts that rest are the same, and a part that was woken stands on the hour up to which it was carried.
+pub fn Resting.carry(resting: Resting, rests: Rests, mut hour: collector.spool.Hour) {
+    for one in resting.tables {
+        if rests.has(one.part) { hour.carry(one.table, one.last) } else if one.own != one.last { hour.stands_on(one.table, one.own, one.last) }
+    }
+}
+/// Behind the last part: what the hour has told is what the next one stands on.
+pub fn Resting.told(mut resting: Resting, rests: Rests, hour: collector.spool.Hour) {
+    for one in mut resting.tables {
+        let is_there = hour.given(one.table) is .Same { .. } | .Changed { .. } | .ChangedCells { .. } | .Whole(_)
+        one.last = if is_there { hour.head.hour } else { NEVER }
+        if !rests.has(one.part) || !is_there { one.own = one.last }
+    }
+}

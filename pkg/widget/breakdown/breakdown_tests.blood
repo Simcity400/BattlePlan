@@ -18,6 +18,8 @@ priv layer Halves: draw.text.Plain {
         for text in words { let sum: f32 = 0.0; for _ in text.chars() { sum += style.size * 0.5 }; most = most.max(sum) }
         most
     }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [text.char_count().to_f32() * style.size * 0.5 for text in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 /// No picture has come yet.
 priv layer Blank: draw.icons.Atlas {

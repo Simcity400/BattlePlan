@@ -45,6 +45,7 @@ pub shareable extern service Native {
     @target(os = "linux") fn read_process(handle: u64, address: u64, mut into: [u8]) -> u32 = "publish_process_read"
     @target(os = "linux") fn work_of(pid: u32, start: u64, @ptr mut work: [u64]) -> u32 = "publish_process_work"
     @target(os = "linux") fn clock_of(ticks: u64, @ptr mut clock: [u16]) -> u32 = "publish_local_clock"
+    @target(os = "linux") fn start_stamp(ticks: u64) -> u64 = "publish_start_stamp"
     @target(os = "linux") fn event_place(path: [u8]) -> u32 = "publish_event_place"
     @target(os = "linux") fn set_event_file(path: [u8]) -> u32 = "publish_event_set"
     @target(os = "linux") fn is_event_file(path: [u8], mut is_set: u32) -> u32 = "publish_event_is_set"
@@ -247,6 +248,13 @@ priv fn exit_facts(pid: u32) -> (bool, bool) needs { Native } {
     let has_exited = Native.wait(handle, 0) == 0
     let _ = Native.close(handle)
     (status == 0 && std.bytes.load_u32_le(facts, FLAGS) & DELETING != 0, has_exited)
+}
+
+/// Process creation in the units of sys.files.State. Windows supplies a FILETIME already.
+pub fn Process.start_stamp(process: Process) -> Option<u64> needs { Native } {
+    if process.start_time == 0 { return .None }
+    let stamp = if std.os.target() is .Linux { Native.start_stamp(process.start_time) } else { process.start_time }
+    if stamp == 0 { .None } else { .Some(stamp) }
 }
 
 /// The hour and the minute of a `start_time` in this computer's time zone.

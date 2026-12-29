@@ -1,24 +1,24 @@
-/// One function for each callback that a line of hooks.def asks for. What they tell stands in `seeing.blood`.
+/// One function for each callback that a line of hooks.def asks for. What they tell stands in `seeing.blood`. Those that only say what is about to change leave a note, and run behind the gate.
 namespace collector.governance.factions
 
 /// The function's first argument is what it changes.
-priv fn first_changes(watch: collector.timing.Watch, mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+priv fn first_changes(watch: collector.timing.Watch, mut call: collector.core.Call) -> bool needs { collector.core.Noted } {
     let key = call.arguments[0]
     watch.touch(mut call, key)
     true
 }
 
-pub fn construct_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
-pub fn destroy_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
-pub fn add_goal_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
-pub fn activate_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
-pub fn insert_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
-pub fn remove_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
-pub fn select_manifest_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
-pub fn initialize_goal_template_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
-pub fn load_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
-pub fn rebuild_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
-pub fn append_completed_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(GOAL_STATES, mut call) }
+pub fn construct_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
+pub fn destroy_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
+pub fn add_goal_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
+pub fn activate_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
+pub fn insert_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
+pub fn remove_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
+pub fn select_manifest_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
+pub fn initialize_goal_template_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
+pub fn load_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
+pub fn rebuild_goal_status_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
+pub fn append_completed_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(GOAL_STATES, mut call) }
 /// The game works this out for every goal again and again, and mostly it comes out as it was. Row 0 says that nobody was touched.
 pub fn refresh_goal_progress_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
     if !is_as_far(call.arguments[0], call.arguments[1]) { return first_changes(GOAL_STATES, mut call) }
@@ -26,7 +26,7 @@ pub fn refresh_goal_progress_before(mut call: collector.core.Call) -> bool needs
     true
 }
 /// It is given the list of the cancelled goals, which lies in the status.
-pub fn append_cancelled_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+pub fn append_cancelled_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } {
     let status = call.arguments[0].wrapping_sub(engine.country.FactionGoalStatus.CANCELLED.offset)
     GOAL_STATES.touch(mut call, status)
     true
@@ -39,25 +39,25 @@ pub fn pend_initial_goal_completion_notice(mut notice: collector.core.Notice) ->
 pub fn pend_initial_goal_cancellation_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { goals_of(notice, .Rsi, 0) }
 priv fn goals_of(notice: collector.core.Notice, register: collector.core.Register, offset: u64) -> bool needs { collector.core.Hooked } { told(notice.call.hook, named(.Goals, notice.register(register).wrapping_add(offset))) }
 
-pub fn select_rule_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(RULES, mut call) }
-pub fn remove_rule_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(RULES, mut call) }
-pub fn reset_rule_template_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(RULES, mut call) }
-pub fn add_programme_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(PROGRAMMES, mut call) }
-pub fn remove_programme_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(PROGRAMMES, mut call) }
-pub fn remove_programme_country_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(PROGRAMMES, mut call) }
-pub fn transfer_manpower_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(MANPOWER, mut call) }
-pub fn refund_member_manpower_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(MANPOWER, mut call) }
-pub fn add_manpower_contribution_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(MANPOWER, mut call) }
-pub fn clear_manpower_pool_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(MANPOWER, mut call) }
+pub fn select_rule_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(RULES, mut call) }
+pub fn remove_rule_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(RULES, mut call) }
+pub fn reset_rule_template_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(RULES, mut call) }
+pub fn add_programme_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(PROGRAMMES, mut call) }
+pub fn remove_programme_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(PROGRAMMES, mut call) }
+pub fn remove_programme_country_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(PROGRAMMES, mut call) }
+pub fn transfer_manpower_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(MANPOWER, mut call) }
+pub fn refund_member_manpower_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(MANPOWER, mut call) }
+pub fn add_manpower_contribution_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(MANPOWER, mut call) }
+pub fn clear_manpower_pool_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(MANPOWER, mut call) }
 pub fn set_manpower_unlocked_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { told(notice.call.hook, named(.Unlocks, notice.register(.Rax))) }
 pub fn set_research_unlocked_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { told(notice.call.hook, named(.Unlocks, notice.register(.Rax))) }
-pub fn set_minimum_upgrade_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(MINIMUM_UPGRADES, mut call) }
-pub fn register_doctrine_folder_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(DOCTRINES, mut call) }
+pub fn set_minimum_upgrade_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(MINIMUM_UPGRADES, mut call) }
+pub fn register_doctrine_folder_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(DOCTRINES, mut call) }
 
-pub fn initialize_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ADVISERS, mut call) }
-pub fn initialize_advisor_modifier_names_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ADVISERS, mut call) }
-pub fn load_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ADVISERS, mut call) }
-pub fn clear_departing_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ADVISERS, mut call) }
+pub fn initialize_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(ADVISERS, mut call) }
+pub fn initialize_advisor_modifier_names_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(ADVISERS, mut call) }
+pub fn load_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(ADVISERS, mut call) }
+pub fn clear_departing_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(ADVISERS, mut call) }
 /// Number 4 is no place, and the function does nothing then.
 pub fn select_advisor_slot_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
     if call.arguments[1].to_u32() == 4 {
@@ -69,23 +69,23 @@ pub fn select_advisor_slot_before(mut call: collector.core.Call) -> bool needs {
     true
 }
 /// It is given the list itself, which lies in the status.
-pub fn resize_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+pub fn resize_advisor_slots_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } {
     let status = call.arguments[0].wrapping_sub(engine.politics.FactionUpgradeStatus.SLOTS.offset)
     ADVISERS.touch(mut call, status)
     true
 }
 
-pub fn reset_account_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ACCOUNTS, mut call) }
-pub fn append_account_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+pub fn reset_account_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(ACCOUNTS, mut call) }
+pub fn append_account_goal_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } {
     let choices = call.arguments[0].wrapping_add(engine.country.FactionMemberStatus.UPGRADES.offset)
     ACCOUNTS.touch(mut call, choices)
     true
 }
-pub fn select_account_upgrade_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ACCOUNTS, mut call) }
+pub fn select_account_upgrade_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(ACCOUNTS, mut call) }
 /// These three are given the list of all accounts.
-pub fn append_account_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ACCOUNTS, mut call) }
-pub fn replace_account_storage_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ACCOUNTS, mut call) }
-pub fn clear_accounts_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { first_changes(ACCOUNTS, mut call) }
+pub fn append_account_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(ACCOUNTS, mut call) }
+pub fn replace_account_storage_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(ACCOUNTS, mut call) }
+pub fn clear_accounts_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { first_changes(ACCOUNTS, mut call) }
 
 pub fn add_account_influence_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, influence_seen(.Added, call.arguments[0], call.arguments[1], call.arguments[2])) }
 pub fn set_account_influence_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { told(call.hook, influence_seen(.Set, call.arguments[0], call.arguments[1], call.arguments[2])) }

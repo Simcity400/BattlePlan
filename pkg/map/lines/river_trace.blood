@@ -14,12 +14,14 @@ const LEAST_RIVER_POINTS: u64 = 3
 priv fn is_water(index: u8) -> bool { index >= FIRST_WATER && index <= LAST_WATER }
 
 /// A river from where the walk began. `mark` is the pixel that it began at: 0 for a spring, else 1 or 2.
+@derive(content.kept.Keep)
 struct River {
     points: Vec<[f32; 2]>
     widths: Vec<u8>
     mark: u8
 }
 
+@derive(content.kept.Keep)
 struct TracedRivers {
     rivers: Vec<River> = []
     /// Rivers with too few points, which the game leaves out.

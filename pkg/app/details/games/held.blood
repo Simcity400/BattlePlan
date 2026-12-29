@@ -45,6 +45,9 @@ struct GameHeld {
     /// Pixels of the screen for one of the interface. `is_whole`: it was there once at the size that it is shown at.
     scale: f32 = 1.0
     is_whole: bool = false
+    /// Starts with the first complete picture. Rewriting the form as its hour or hovered slot changes keeps its clock.
+    opening: Option<map.gui.files.Fade> = .None
+    clock: Option<f32> = .None
     spread: Spread = Spread { corner: draw.marks.Point {}, scale: 1.0 }
     /// The place, the room and the pixels of a point that its scale was found for.
     fitted_for: Option<(settings.details.Area, Option<settings.details.Area>, f32)> = .None
@@ -184,9 +187,9 @@ fn GameHeld.begin_anew(mut g: GameHeld) {
     g = GameHeld { state: g.state.clone(), at: g.at, focus: g.focus, revision: g.revision + 1, pointing: map.windows.host.Pointing.new() }
 }
 
-/// Why a picture of it is not whole yet, in the words of the Rust app. `is_out`: work for it is with the task beside the frames.
-fn GameHeld.put_waits(g: GameHeld, is_out: bool, mut out: Vec<str>) {
-    if is_out && (g.is_waiting || !g.is_ready()) { out.push("a game window is being composed") } else if g.pointing.waits() { out.push("the game's own delay before a tooltip") } else if !g.is_ready() { out.push("a game window has no picture") }
+/// Why a picture of it is not whole yet, in the words of the Rust app. `is_out`: work for it is with the task beside the frames. With `runs_on`, tooltip delays do not count.
+fn GameHeld.put_waits(g: GameHeld, is_out: bool, runs_on: bool, mut out: Vec<str>) {
+    if is_out && (g.is_waiting || !g.is_ready()) { out.push("a game window is being composed") } else if !runs_on && g.pointing.waits() { out.push("the game's own delay before a tooltip") } else if !g.is_ready() { out.push("a game window has no picture") }
 }
 
 // Its size

@@ -1,0 +1,306 @@
+/// The logs of land battles and of divisions by country (`facts.sweep.Whose`).
+namespace facts.land
+
+/// The other battles of a run, for what is told about some of them alone. Which battle of its place one is depends on all that began before it, whoever fought them, so of each there is the hour and the place where it began.
+/// Whatever more has to be known of a battle to count it stands among those that are held: where it was on at a load, and where its place became another one. Every other one is a battle of this run alone and counts from its first
+/// hour on.
+///
+/// `own`: which rows of the run those are that are held. `hours`, `places`: of every row of the run, `places` as numbers of the texts. `needed`: what everybody needs of the battles of this run (`THIS_RUN`)
+/// and of the ones from which it goes on. `stands`: for each of `log.amended` where the state is: a place in `LandBattles.changes`, and from there on in `more`. Without it they stand as in any finding.
+@derive(Eq)
+pub struct Crowd { own: Vec<u32>, hours: Vec<i32>, places: Vec<u32>, needed: Vec<BattlesNeeded>, stands: Vec<u32>, more: Vec<BattleSaid> }
+priv const THIS_RUN: u32 = std.u32.MAX
+/// `rows`, `log`, `battles`, `changes`, `texts`: as in `LandBattles` and its `Crowd.own`. `left`: the hour at which the later run left it, only known while leaves are made.
+@derive(Eq)
+priv struct BattlesNeeded { run: u32, left: i32, rows: Vec<u32>, log: facts.kit.LogRows, battles: Vec<FoundBattle>, changes: facts.kit.HeldList<BattleSaid>, texts: Vec<Vec<u8>> }
+priv fn BattlesNeeded.of(run: u32, left: i32, move battles: LandBattles) -> BattlesNeeded {
+    let LandBattles { log, battles, changes, texts, crowd, .. } = move battles
+    let Crowd { own, .. } = move crowd
+    BattlesNeeded { run, left, rows: own, log, battles, changes, texts }
+}
+pub fn Crowd.nothing() -> Crowd { Crowd { own: [], hours: [], places: [], needed: [], stands: [], more: [] } }
+fn Crowd.memory(crowd: Crowd) -> u64 {
+    let bytes = facts.sweep.list_bytes(crowd.own) + facts.sweep.list_bytes(crowd.hours) + facts.sweep.list_bytes(crowd.places) + facts.sweep.list_bytes(crowd.stands) + facts.sweep.list_bytes(crowd.more)
+    for one in crowd.needed { bytes += facts.sweep.list_bytes(one.rows) + facts.sweep.log_bytes(one.log) + facts.sweep.list_bytes(one.battles) + one.changes.memory() + facts.sweep.texts_bytes(one.texts) }
+    bytes
+}
+impl record.rows.Value for Crowd {
+    fn zero() -> Crowd { Crowd.nothing() }
+    fn put(x: Crowd, mut out: std.bytes.Bytes) fails { record.Invalid } { let _ = x; let _ = out }
+    fn take(bytes: [u8], mut at: u64) -> Crowd fails { record.Invalid } { let _ = bytes; let _ = at; Crowd.nothing() }
+}
+/// How many battles the run saw begin, held or not.
+fn LandBattles.rows_seen(found: LandBattles) -> u64 { if found.crowd.hours.is_empty() { found.battles.len() } else { found.crowd.hours.len() } }
+/// The hour in which a row of the run began.
+fn LandBattles.hour_of_row(found: LandBattles, row: u64) -> i32 { if found.crowd.hours.is_empty() { found.log.born[row].hour } else { found.crowd.hours[row] } }
+/// What the name of the place follows from at which it began, a number of the texts.
+fn LandBattles.place_of_row(found: LandBattles, row: u32) -> u32 { if found.crowd.hours.is_empty() { found.battles[row.to_u64()].said.place } else { found.crowd.places[row.to_u64()] } }
+/// How a battle stands after a change, by the place in `log.amended`, and one part of that alone.
+fn LandBattles.said_then(found: LandBattles, at: u64) -> BattleSaid {
+    let place = if found.crowd.stands.is_empty() { at } else { found.crowd.stands[at].to_u64() }
+    if place < found.changes.len() { found.changes.at(place) } else { found.crowd.more[place - found.changes.len()] }
+}
+fn LandBattles.part_then(found: LandBattles, at: u64, part: u64) -> i64 {
+    let place = if found.crowd.stands.is_empty() { at } else { found.crowd.stands[at].to_u64() }
+    if place < found.changes.len() { found.changes.part(place, part) } else { facts.kit.Parted.part(found.crowd.more[place - found.changes.len()], part) }
+}
+/// Which row of the run a battle is that is held.
+fn LandBattles.row_of(found: LandBattles, at: u64) -> u32 { if found.crowd.own.is_empty() { at.to_u32() } else { found.crowd.own[at] } }
+/// Where a row of the run is held, if it is.
+fn LandBattles.held_at(found: LandBattles, row: u32) -> Option<u64> {
+    if found.crowd.hours.is_empty() { return .Some(row.to_u64()) }
+    let at = found.crowd.own.view_of().partition_point({ held => held < row })
+    if at < found.crowd.own.len() && found.crowd.own[at] == row { .Some(at) } else { .None }
+}
+/// Some battles of a run, each with the number of its row. `is_bare`: as others need them.
+priv fn LandBattles.some(found: LandBattles, takes: Vec<bool>, is_bare: bool, mut texts: facts.sweep.Moved) -> LandBattles {
+    let taken = facts.sweep.rows_taken(found.log, takes)
+    let (battles, changes, amended): (Vec<FoundBattle>, Vec<BattleSaid>, Vec<facts.kit.Amended>) = ([], [], [])
+    for at in taken.rows { let own = found.battles[at.to_u64()]; battles.push(FoundBattle { said: moved_said(if is_bare { bare(own.said) } else { own.said }, mut texts), ..own }) }
+    let before: Option<(u32, BattleSaid)> = .None
+    for at in 0..taken.changes.len() {
+        let (change, said) = (taken.log.amended[at], found.changes.at(taken.changes[at].to_u64()))
+        if is_bare {
+            let was = if before is .Some(last) && last.0 == change.row { last.1 } else { bare(found.battles[taken.rows[change.row.to_u64()].to_u64()].said) }
+            said = bare(said)
+            before = .Some((change.row, said))
+            if said == was { continue }
+        }
+        amended.push(change)
+        changes.push(moved_said(said, mut texts))
+    }
+    let log = facts.kit.LogRows { amended, chosen: if is_bare { [] } else { taken.log.chosen.clone() }, ..taken.log.clone() }
+    LandBattles { log, battles, changes: facts.kit.HeldList.of(changes), crowd: Crowd { own: taken.rows.clone(), ..Crowd.nothing() }, ..LandBattles.nothing() }
+}
+
+/// A battle by the number of its combat, which it keeps over a load. The links of battles are looked up by battle and not by country, so a leaf has none.
+impl facts.sweep.Whose for LandBattles {
+    fn goes_on() -> bool { true }
+    fn whose(found: LandBattles) -> Vec<(u64, u32)> {
+        let all: Vec<(u64, u32)> = [(own.combat, record.write.NOBODY) for own in found.battles]
+        for (row, slot) in facts.sweep.whose_rows(found.log, BATTLES_COUNTRY) { all.push((found.battles[row].combat, slot)) }
+        all
+    }
+    fn about_these(found: LandBattles, things: [u64]) -> LandBattles {
+        let texts = facts.sweep.Moved.of(found.texts.len())
+        let own = found.some([facts.sweep.is_among(things, own.combat) for own in found.battles], false, mut texts)
+        own.texts = texts.texts(found.texts)
+        own
+    }
+    fn has_shares() -> bool { true }
+    fn looks_back() -> bool { true }
+    /// The battles that a load may touch, and where every one was.
+    fn nobody(found: LandBattles, first: i32, left: Option<i32>) -> LandBattles {
+        let takes: Vec<bool> = Vec.filled(found.battles.len(), false)
+        for at in 0..found.log.amended.len() { let row = found.log.amended[at].row.to_u64(); if found.changes.part(at, 0) != found.battles[row].said.place.to_i64() { takes[row] = true } }
+        if left is .Some(hour) {
+            let told_from = first_told(found.log.dark, first)
+            for row in 0..takes.len() { if found.log.born[row].hour <= told_from || found.battles[row].start <= hour + facts.sweep.NEAR { takes[row] = true } }
+        }
+        let texts = facts.sweep.Moved.of(found.texts.len())
+        let needed = found.some(takes, true, mut texts)
+        let own = LandBattles.nothing()
+        own.log.dark = std.mem.take(mut needed.log.dark)
+        own.log.reasons = std.mem.take(mut needed.log.reasons)
+        for row in 0..found.battles.len() { own.crowd.hours.push(found.log.born[row].hour); own.crowd.places.push(texts.counted(found.battles[row].said.place)) }
+        own.texts = texts.texts(found.texts)
+        own.crowd.needed.push(BattlesNeeded.of(THIS_RUN, 0, move needed))
+        own
+    }
+    /// Those that were on when the run left the earlier one, and those that may be one with a battle of it. It has to be looked further back for a battle that nobody has seen by then, and over a run that could tell of none.
+    fn look_back(mut nobody: LandBattles, run: u32, first: i32, left: i32, earlier: LandBattles) -> i32 {
+        let combats: Set<u64> = Set.new()
+        for own in nobody.crowd.needed[0].battles { let _ = combats.insert(own.combat) }
+        let takes: Vec<bool> = []
+        for row in 0..earlier.battles.len() {
+            let own = earlier.battles[row]
+            let until = if own.result_hour is .Some(_) { own.there_until } else { own.closed }
+            takes.push(earlier.log.born[row].hour <= left + facts.sweep.NEAR && (until >= left - facts.sweep.NEAR || combats.contains(own.combat)))
+        }
+        let texts = facts.sweep.Moved.of(earlier.texts.len())
+        let own = earlier.some(takes, true, mut texts)
+        own.texts = texts.texts(earlier.texts)
+        own.log.dark = []
+        own.log.reasons = []
+        nobody.crowd.needed.push(BattlesNeeded.of(run, left, move own))
+        if first_told(earlier.log.dark, first) > left - facts.sweep.NEAR { return std.i32.MIN }
+        let seen: Set<(u64, i32, bool)> = Set.new()
+        for one in nobody.crowd.needed.view_of()[1..] {
+            for row in 0..one.battles.len() { let battle = one.battles[row]; if one.log.born[row].hour <= one.left - facts.sweep.NEAR { let _ = seen.insert((battle.combat, battle.start, battle.result_hour is .Some(_))) } }
+        }
+        let earliest = std.i32.MAX
+        for battle in nobody.crowd.needed[0].battles { if !seen.contains((battle.combat, battle.start, battle.result_hour is .Some(_))) { earliest = std.num.min(earliest, battle.start) } }
+        earliest
+    }
+    /// The country's own battles take their places among those that everybody needs.
+    fn shares(mut own: Vec<LandBattles>, runs: [u32], nobodies: Vec<LandBattles>) -> bool {
+        if own.len() != runs.len() || nobodies.len() != runs.len() { return false }
+        for at in 0..own.len() {
+            let .Some(all) = with_the_others(std.mem.replace(mut own[at], LandBattles.nothing()), runs, nobodies, at) else { return false }
+            own[at] = move all
+        }
+        true
+    }
+    fn packs() -> bool { true }
+    fn pack(found: LandBattles, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        put_battles(found.crowd.own, found.log, found.battles, found.changes, found.texts, mut out)?
+        let crowd: view Crowd = found.crowd
+        facts.sweep.put_columns(crowd.hours.len(), 2, { row, column => if column == 0 { crowd.hours[row].to_i64() } else { crowd.places[row].to_i64() } }, mut out)
+        record.codec.push_varint_u64(mut out, crowd.needed.len())
+        for one in crowd.needed {
+            record.codec.push_varint_u64(mut out, one.run.to_u64())
+            put_battles(one.rows, one.log, one.battles, one.changes, one.texts, mut out)?
+        }
+    }
+    fn unpack(bytes: [u8], mut at: u64) -> LandBattles fails { record.Invalid } {
+        let own = take_battles(bytes, mut at)?
+        let columns = facts.sweep.take_columns(bytes, mut at, 2)?
+        for hour in columns[0] { own.crowd.hours.push(facts.sweep.hour_of(hour)?) }
+        for place in columns[1] { own.crowd.places.push(facts.sweep.small(place)?) }
+        let count = record.codec.take_varint_u64(bytes, mut at)?
+        for _ in 0..count {
+            let run = record.codec.take_varint_u64(bytes, mut at)?
+            let battles = take_battles(bytes, mut at)?
+            own.crowd.needed.push(BattlesNeeded.of(facts.sweep.small(run.to_i64())?, 0, move battles))
+        }
+        own
+    }
+}
+priv fn put_battles(rows: Vec<u32>, log: facts.kit.LogRows, battles: Vec<FoundBattle>, changes: facts.kit.HeldList<BattleSaid>, texts: Vec<Vec<u8>>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    facts.sweep.put_log(log, mut out)?
+    facts.sweep.put_columns(battles.len(), BATTLE_PARTS + facts.kit.Parted.parts<BattleSaid>(), { row, column => battle_part(battles[row], column) }, mut out)
+    changes.put_as_held(mut out)
+    facts.sweep.put_columns(rows.len(), 1, { row, _ => rows[row].to_i64() }, mut out)
+    record.rows.Value.put(texts, mut out)?
+}
+priv fn take_battles(bytes: [u8], mut at: u64) -> LandBattles fails { record.Invalid } {
+    let log = facts.sweep.take_log(bytes, mut at)?
+    let parts = facts.kit.Parted.parts<BattleSaid>()
+    let (columns, battles, numbers): (Vec<Vec<i64>>, Vec<FoundBattle>, Vec<i64>) = (facts.sweep.take_columns(bytes, mut at, BATTLE_PARTS + parts)?, [], Vec.filled(parts, 0i64))
+    for row in 0..columns[0].len() {
+        for part in 0..parts { numbers[part] = columns[BATTLE_PARTS + part][row] }
+        battles.push(FoundBattle {
+            combat: columns[0][row].to_u64(), start: facts.sweep.hour_of(columns[1][row])?, result_hour: if columns[2][row] == 0 { .None } else { .Some(facts.sweep.hour_of(columns[2][row] - 1 + std.i32.MIN.to_i64())?) }
+            closed: facts.sweep.hour_of(columns[3][row])?, there_until: facts.sweep.hour_of(columns[4][row])?, said: facts.kit.Parted.of<BattleSaid>(numbers)
+        })
+    }
+    let changes = facts.kit.HeldList.take_as_held<BattleSaid>(bytes, mut at)?
+    let crowd = Crowd.nothing()
+    for row in facts.sweep.take_columns(bytes, mut at, 1)?[0] { crowd.own.push(facts.sweep.small(row)?) }
+    LandBattles { log, battles, changes, crowd, texts: record.rows.Value.take(bytes, mut at)?, ..LandBattles.nothing() }
+}
+/// Whether some battles have their rows in a run, and all that they name is there.
+priv fn are_of_run(rows: Vec<u32>, log: facts.kit.LogRows, battles: Vec<FoundBattle>, changes: facts.kit.HeldList<BattleSaid>, texts: u64, run: Crowd) -> bool {
+    if rows.len() != battles.len() || log.born.len() != rows.len() || changes.len() != log.amended.len() { return false }
+    for at in 0..rows.len() {
+        if (at > 0 && rows[at] <= rows[at - 1]) || rows[at].to_u64() >= run.hours.len() || run.hours[rows[at].to_u64()] != log.born[at].hour || !battles[at].said.is_sound(texts) { return false }
+    }
+    for at in 0..log.amended.len() {
+        let change = log.amended[at]
+        if change.row.to_u64() >= rows.len() || (at > 0 && (change.row, change.hour) < (log.amended[at - 1].row, log.amended[at - 1].hour)) { return false }
+    }
+    are_sound(changes, texts)
+}
+/// The country's battles of the run at a place in the history, with those that everybody needs of it: what it holds of itself, and what later runs hold of it. Nothing where they are not of one run.
+priv fn with_the_others(move own: LandBattles, runs: [u32], nobodies: Vec<LandBattles>, at: u64) -> Option<LandBattles> {
+    let crowd: view Crowd = nobodies[at].crowd
+    if crowd.places.len() != crowd.hours.len() || !crowd.places.all({ place => is_kept(place, nobodies[at].texts.len()) }) { return .None }
+    for row in 1..std.num.max(crowd.hours.len(), 1) { if crowd.hours[row] < crowd.hours[row - 1] { return .None } }
+    if !are_of_run(own.crowd.own, own.log, own.battles, own.changes, own.texts.len(), crowd) { return .None }
+    // By row, the country's own first: that one tells all there is. Then by the run that holds it and the place there.
+    let (picked, texts): (Vec<(u32, u32, u32)>, Vec<Vec<u8>>) = ([(own.crowd.own[row], 0, row.to_u32()) for row in 0..own.battles.len()], own.texts.clone())
+    let (sources, shifts): (Vec<(u64, u64)>, Vec<u32>) = ([(0, 0)], [0])
+    let in_crowd = texts.len().to_u32()
+    for text in nobodies[at].texts { texts.push(text.clone()) }
+    for run in at..runs.len() {
+        for place in 0..nobodies[run].crowd.needed.len() {
+            let part: view BattlesNeeded = nobodies[run].crowd.needed[place]
+            if part.run != (if run == at { THIS_RUN } else { runs[at] }) { continue }
+            // What a run needs of itself has the texts of its crowd.
+            let is_own = run == at
+            if !are_of_run(part.rows, part.log, part.battles, part.changes, if is_own { nobodies[at].texts.len() } else { part.texts.len() }, crowd) { return .None }
+            for row in 0..part.battles.len() { picked.push((part.rows[row], sources.len().to_u32(), row.to_u32())) }
+            sources.push((run, place))
+            shifts.push(if is_own { in_crowd } else { texts.len().to_u32() })
+            if !is_own { for text in part.texts { texts.push(text.clone()) } }
+        }
+    }
+    picked.sort()
+    let all = LandBattles { log: facts.kit.LogRows { dark: nobodies[at].log.dark.clone(), reasons: nobodies[at].log.reasons.clone(), ..facts.kit.LogRows.nothing() }, ..LandBattles.nothing() }
+    // The states of the country's own battles stay where they are: they are many.
+    let own_rows: Vec<u32> = Vec.filled(own.battles.len(), 0u32)
+    for one in 0..picked.len() {
+        let (row, from, place) = (picked[one].0, picked[one].1.to_u64(), picked[one].2)
+        let (run, needed) = sources[from]
+        let battle = if from == 0 { own.battles[place.to_u64()] } else { nobodies[run].crowd.needed[needed].battles[place.to_u64()] }
+        if one > 0 && picked[one - 1].0 == row {
+            if battle.combat != all.battles[all.battles.len() - 1].combat { return .None }
+            continue
+        }
+        let held = all.battles.len().to_u32()
+        all.crowd.own.push(row)
+        all.battles.push(FoundBattle { said: shifted(battle.said, shifts[from]), ..battle })
+        if from == 0 { own_rows[place.to_u64()] = held }
+        let first = all.log.amended.len()
+        let changed = if from == 0 { take_row(own.log, place, held, mut all.log) } else { take_row(nobodies[run].crowd.needed[needed].log, place, held, mut all.log) }
+        for change in changed..changed + all.log.amended.len() - first {
+            if from == 0 { all.crowd.stands.push(change.to_u32()); continue }
+            all.crowd.stands.push((own.changes.len() + all.crowd.more.len()).to_u32())
+            all.crowd.more.push(shifted(nobodies[run].crowd.needed[needed].changes.at(change), shifts[from]))
+        }
+    }
+    for one in own.log.chosen { all.log.chosen.push(facts.kit.Chosen { row: own_rows[one.row.to_u64()], ..one }) }
+    all.texts = move texts
+    all.crowd.hours = crowd.hours.clone()
+    all.crowd.places = [moved_on(place, in_crowd) for place in crowd.places]
+    let LandBattles { changes, .. } = move own
+    all.changes = move changes
+    .Some(move all)
+}
+/// When the battle at `place` began and when it changed, for the row that it is now. Returns where its first change stands.
+priv fn take_row(log: facts.kit.LogRows, place: u32, row: u32, mut out: facts.kit.LogRows) -> u64 {
+    out.born.push(log.born[place.to_u64()])
+    let first = log.amended.view_of().partition_point({ change => change.row < place })
+    let next = first
+    while next < log.amended.len() && log.amended[next].row == place { out.amended.push(facts.kit.Amended { row, ..log.amended[next] }); next += 1 }
+    first
+}
+priv const BATTLE_PARTS: u64 = 5
+priv fn battle_part(own: FoundBattle, column: u64) -> i64 {
+    match column {
+        0 => own.combat.to_i64()
+        1 => own.start.to_i64()
+        // 0 for none, else one more than how far it is above the lowest hour that there is.
+        2 => if own.result_hour is .Some(hour) { hour.to_i64() - std.i32.MIN.to_i64() + 1 } else { 0 }
+        3 => own.closed.to_i64()
+        4 => own.there_until.to_i64()
+        _ => facts.kit.Parted.part(own.said, column - BATTLE_PARTS)
+    }
+}
+/// What the count of battles and the way over a load go by, without what was lost.
+priv fn bare(said: BattleSaid) -> BattleSaid { BattleSaid { place: said.place, attacker: bare_side(said.attacker), defender: bare_side(said.defender), work_so_far: false, result: said.result, at_start: false, only_place: said.only_place } }
+priv fn bare_side(side: BattleSide) -> BattleSide { BattleSide { slots: side.slots, partly: side.partly, men: .None, men_so_far: false, work: .None, divisions: 0, counted: 0 } }
+priv fn shifted(said: BattleSaid, by: u32) -> BattleSaid {
+    BattleSaid { place: moved_on(said.place, by), attacker: BattleSide { slots: moved_on(said.attacker.slots, by), ..said.attacker }, defender: BattleSide { slots: moved_on(said.defender.slots, by), ..said.defender }, ..said }
+}
+priv fn moved_on(number: u32, by: u32) -> u32 { if number == 0 { 0 } else { number + by } }
+priv fn moved_said(said: BattleSaid, mut texts: facts.sweep.Moved) -> BattleSaid {
+    BattleSaid { place: texts.counted(said.place), attacker: BattleSide { slots: texts.counted(said.attacker.slots), ..said.attacker }, defender: BattleSide { slots: texts.counted(said.defender.slots), ..said.defender }, ..said }
+}
+
+impl facts.sweep.Whose for DivisionEvents {
+    fn whose(found: DivisionEvents) -> Vec<(u64, u32)> { facts.sweep.whose_rows(found.log, DIVISION_LOG_COUNTRY) }
+    fn about_these(found: DivisionEvents, things: [u64]) -> DivisionEvents {
+        let taken = facts.sweep.rows_taken(found.log, facts.sweep.rows_named(found.log, things))
+        let texts = facts.sweep.Moved.of(found.texts.len())
+        let rows: Vec<DivisionEvent> = []
+        for at in taken.rows {
+            let own = found.rows[at.to_u64()]
+            rows.push(DivisionEvent {
+                name: texts.counted(own.name), naming: texts.counted(own.naming), tag: texts.counted(own.tag), literal: texts.counted(own.literal), key: texts.counted(own.key), unit_name: texts.counted(own.unit_name)
+                place: texts.counted(own.place), ..own
+            })
+        }
+        DivisionEvents { log: taken.log.clone(), rows, texts: texts.texts(found.texts) }
+    }
+}

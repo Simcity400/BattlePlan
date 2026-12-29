@@ -1,0 +1,367 @@
+/// Whole steps as a recording holds them, so that a chart of many years needs none of its hours. What lies there is what `Points` make of the hours of one run: whoever draws takes the steps in
+/// (`Points.take_steps`) and draws only the hours that no whole step covers.
+namespace facts.kit
+
+/// The steps of a block (`Block`) out of the file. A line is unpacked when somebody draws it: most charts show one country.
+pub struct StepBlock {
+    shift: u32
+    /// The first hour, and the one behind the last. The first step may begin before it, and the last end behind it: the hours of the run do not.
+    pub from: i64
+    pub until: i64
+    /// The number of its first step, and how many it has.
+    first: i64
+    steps: u64
+    reasons: Vec<str>
+    lights: Vec<LightFrom>
+    /// In rising order.
+    keys: Vec<u64>
+    /// By line, the place behind its last byte.
+    ends: Vec<u64>
+    bytes: Vec<u8>
+}
+
+/// How the steps of a line are written: all have the same flags and reason; each is the same from its first hour to its last; all of them hold one figure.
+priv const ALL_ALIKE: u8 = 1
+priv const ALL_EVEN: u8 = 2
+priv const ALL_ONE: u8 = 4
+
+/// The whole steps of what was drawn, for the recording.
+/// `until`: the hour behind the last one, which may lie within a step (`Points.keeps_rest`).
+pub struct WholeSteps { blocks: Vec<Block>, reasons: Vec<str>, until: i64 }
+/// What comes of hours that were drawn for it. `Damaged`: some of them can never be told rightly. `Unread`: not this time.
+pub enum StepsDrawn { Told(WholeSteps), Damaged, Unread }
+pub fn Points.into_whole_steps(move points: Points) -> StepsDrawn {
+    let own = move points
+    if own.lost || own.unread is .Some(_) || own.shift is .None { return .Unread }
+    if own.is_damaged { return .Damaged }
+    let (reasons, until) = (own.reasons.clone(), own.last.to_i64() + 1)
+    .Told(WholeSteps { blocks: (move own).into_blocks(std.i64.MIN), reasons, until })
+}
+/// One block of steps of 2^`shift` hours made of these, which lie within one: those that are over by hour `until`. Nothing when none is.
+pub fn WholeSteps.coarser(own: WholeSteps, shift: u32, until: i64) -> Option<WholeSteps> {
+    if own.blocks.is_empty() { return .None }
+    let fine: view Block = own.blocks[0]
+    let (first, end) = ((fine.first << fine.shift.to_i64()) >> shift.to_i64(), until >> shift.to_i64())
+    if end <= first { return .None }
+    let block = joined(own.blocks, first >> BLOCK_STEPS.to_i64(), shift, first, end)
+    // What is known of the hours behind its last step is not its to say.
+    block.lights.retain { held => held.hour.to_i64() < end << shift.to_i64() }
+    .Some(WholeSteps { blocks: [move block], reasons: own.reasons.clone(), until: end << shift.to_i64() })
+}
+/// The lines of some countries through a stretch of hours. `stretch`: its place among all stretches of that length. `row`: what `row_of` says of the upper half of their keys. `upper`: that half where all lines have the same, else
+/// 0. The bytes tell the keys from there on, so what two countries have in common, such as the fronts of allies in the air, is the same bytes in both.
+pub struct StepCell { pub stretch: i64, pub row: u64, pub upper: u32, pub bytes: Vec<u8> }
+/// The steps cut into stretches of 2^`across` hours, which are no shorter than a block, and by country: whoever shows one unpacks no other. Each cell says by itself what is known of its hours, and row 0 has one for every
+/// stretch, though it may have no line. `step_blocks` reads a cell.
+pub fn WholeSteps.cells(own: WholeSteps, across: u32, row_of: u32 -> u64) -> Vec<StepCell> {
+    let cells: Vec<StepCell> = []
+    let from: u64 = 0
+    while from < own.blocks.len() {
+        let up = across - own.blocks[from].shift - BLOCK_STEPS
+        let stretch = own.blocks[from].at >> up.to_i64()
+        let to = from
+        while to < own.blocks.len() && own.blocks[to].at >> up.to_i64() == stretch { to += 1 }
+        let lines: Vec<(u64, u64, u64)> = []
+        for at in from..to { for line in 0..own.blocks[at].keys.len() { lines.push((row_of((own.blocks[at].keys[line] >> 32).to_u32()), at, line)) } }
+        lines.sort()
+        let (row, next) = (0u64, 0u64)
+        loop {
+            let (bodies, out) = (Vec<Vec<u8>>.new(), std.bytes.Bytes.new())
+            let (upper, is_one): (u32, bool) = (if row == 0 { 0 } else { (own.blocks[lines[next].1].keys[lines[next].2] >> 32).to_u32() }, row != 0)
+            for at in next..lines.len() { if lines[at].0 != row { break }; if own.blocks[lines[at].1].keys[lines[at].2] >> 32 != upper.to_u64() { is_one = false; break } }
+            if !is_one { upper = 0 }
+            for at in from..to {
+                let mine: Vec<u64> = []
+                while next < lines.len() && lines[next].0 == row && lines[next].1 == at { mine.push(lines[next].2); next += 1 }
+                if mine.is_empty() && row != 0 { continue }
+                let body = std.bytes.Bytes.new()
+                own.blocks[at].put(own.reasons, mine, upper.to_u64() << 32, own.until, mut body)
+                bodies.push(body.into_vec())
+            }
+            record.codec.push_varint_u64(mut out, bodies.len())
+            for body in bodies { put_blob(mut out, body) }
+            cells.push(StepCell { stretch, row, upper, bytes: out.into_vec() })
+            if next == lines.len() { break }
+            row = lines[next].0
+        }
+        from = to
+    }
+    cells
+}
+/// `lines`: which of its lines, in their order. Their keys are told from `base` on. `until`: as in `WholeSteps`. Of the reasons only those that they name go along.
+priv fn Block.put(block: Block, reasons: [str], lines: [u64], base: u64, until: i64, mut out: std.bytes.Bytes) {
+    let from = block.lights[0].hour
+    let told: Vec<u32> = []
+    let lights = std.bytes.Bytes.new()
+    for held in block.lights {
+        record.codec.push_varint_u64(mut lights, (held.hour.to_i64() - from.to_i64()).to_u64())
+        match held.light {
+            .Lit => record.codec.push_varint_u64(mut lights, 0)
+            .Gap(why) => record.codec.push_varint_u64(mut lights, told_at(mut told, why) * 2 + 1)
+            .Blind(why) => record.codec.push_varint_u64(mut lights, told_at(mut told, why) * 2 + 2)
+        }
+    }
+    let (body, ends): (std.bytes.Bytes, Vec<u64>) = (std.bytes.Bytes.new(), [])
+    for line in lines {
+        block.put_line(line, mut told, mut body)
+        ends.push(body.len())
+    }
+    record.codec.push_varint_u64(mut out, block.shift.to_u64())
+    record.codec.push_zigzag(mut out, from.to_i64())
+    record.codec.push_varint_u64(mut out, block.steps)
+    record.codec.push_varint_u64(mut out, std.num.max(step_start(block.first + block.steps.to_i64(), block.shift) - until, 0).to_u64())
+    record.codec.push_varint_u64(mut out, told.len())
+    for why in told { put_blob(mut out, std.bytes.of_str(reasons[why.to_u64()])) }
+    record.codec.push_varint_u64(mut out, block.lights.len())
+    out.push_bytes(lights.view_of())
+    record.codec.push_varint_u64(mut out, lines.len())
+    let before = base
+    for line in lines {
+        record.codec.push_varint_u64(mut out, block.keys[line].wrapping_sub(before))
+        before = block.keys[line]
+    }
+    let from_byte: u64 = 0
+    for end in ends {
+        record.codec.push_varint_u64(mut out, end - from_byte)
+        from_byte = end
+    }
+    out.push_bytes(body.view_of())
+}
+/// The place of a reason among those that are told.
+priv fn told_at(mut told: Vec<u32>, why: u32) -> u64 {
+    let at = told.find_index({ own => own == why }) ?? told.len()
+    if at == told.len() { told.push(why) }
+    at
+}
+priv fn put_blob(mut out: std.bytes.Bytes, bytes: [u8]) {
+    record.codec.push_varint_u64(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+priv fn Block.put_line(block: Block, line: u64, mut told: Vec<u32>, mut out: std.bytes.Bytes) {
+    let read: Vec<(Sum, u32)> = [block.step(line, step) for step in 0..block.steps]
+    let (alike, even, one) = (true, true, true)
+    let held: Option<i64> = .None
+    for step in 0..read.len() {
+        let (sum, why) = read[step]
+        if sum.flags != read[0].0.flags || why != read[0].1 { alike = false }
+        if !sum.has_value() { continue }
+        if sum.is_partial() || sum.first != sum.last || sum.first != sum.min || sum.first != sum.max { even = false }
+        if held is .Some(units) { if units != sum.first { one = false } } else { held = .Some(sum.first) }
+    }
+    if !even { one = false }
+    out.push_byte((if alike { ALL_ALIKE } else { 0 }) | (if even { ALL_EVEN } else { 0 }) | (if one { ALL_ONE } else { 0 }))
+    // The flags and the reason stand once for all steps that follow each other with the same.
+    let step: u64 = 0
+    while step < read.len() {
+        let next = step + 1
+        while next < read.len() && read[next].0.flags == read[step].0.flags && read[next].1 == read[step].1 { next += 1 }
+        if !alike { record.codec.push_varint_u64(mut out, next - step) }
+        out.push_byte(read[step].0.flags)
+        record.codec.push_varint_u64(mut out, if read[step].1 == NO_REASON { 0 } else { told_at(mut told, read[step].1) + 1 })
+        step = next
+    }
+    let last: i64 = 0
+    for (sum, _) in read {
+        if !sum.has_value() { continue }
+        put_apart(mut out, sum.first, last)
+        if one { return }
+        last = sum.last
+        if even { continue }
+        put_apart(mut out, sum.last, sum.first)
+        // How far the lowest and the highest lie outside of the first and the last: mostly they don't.
+        if sum.is_exact() {
+            put_apart(mut out, std.num.min(sum.first, sum.last), sum.min)
+            put_apart(mut out, sum.max, std.num.max(sum.first, sum.last))
+        }
+        if sum.is_partial() {
+            put_apart(mut out, sum.partial_min, sum.first)
+            put_apart(mut out, sum.partial_max, sum.partial_min)
+        }
+    }
+}
+priv fn put_apart(mut out: std.bytes.Bytes, number: i64, from: i64) { record.codec.push_zigzag(mut out, number.wrapping_sub(from)) }
+
+/// The blocks of a cell (`WholeSteps.cells`). `upper`: as there. Every place and count in them is looked at here or in `unpack`.
+pub fn step_blocks(bytes: [u8], upper: u32) -> Vec<StepBlock> fails { record.file.Refused } {
+    let c = record.file.Cursor.over(bytes)
+    let blocks: Vec<StepBlock> = []
+    for _ in 0..c.count()? { blocks.push(StepBlock.read(c.blob()?, upper.to_u64() << 32)?) }
+    c.finish(WHAT)?
+    blocks
+}
+priv const WHAT: str = "the steps of a chart"
+priv fn wrong(detail: str) -> record.file.Refused { record.file.damaged(WHAT, detail) }
+priv fn StepBlock.read(bytes: [u8], base: u64) -> StepBlock fails { record.file.Refused } {
+    let c = record.file.Cursor.over(bytes)
+    let (shift, from, steps) = (c.count32()?, c.hour()?, c.count()?)
+    if shift > 20 || steps == 0 || steps > 1 << BLOCK_STEPS.to_u64() { fail wrong("have a length that makes no sense") }
+    let first = step_of(from, shift)
+    // How many hours its last step lacks.
+    let lacks = c.varint()?
+    if lacks >= 1u64 << shift.to_u64() { fail wrong("lack more hours than a step has") }
+    let until = step_start(first + steps.to_i64(), shift) - lacks.to_i64()
+    if until <= from.to_i64() || until > std.i32.MAX.to_i64() { fail wrong("end at an hour out of range") }
+    let reasons: Vec<str> = []
+    for _ in 0..c.count()? { reasons.push(std.text.from_utf8(c.blob()?.to_vec()) catch { _ => fail wrong("give a reason that is no text") }) }
+    let lights: Vec<LightFrom> = []
+    for _ in 0..c.count()? {
+        let (after, what) = (c.varint()?, c.varint()?)
+        let hour = from.to_i64().saturating_add(std.num.min(after, std.i64.MAX.to_u64()).to_i64())
+        if hour >= until || (lights.is_empty() && after != 0) || (!lights.is_empty() && hour <= lights[lights.len() - 1].hour.to_i64()) { fail wrong("are known from hours out of order") }
+        if what > reasons.len() * 2 { fail wrong("name a reason that is not there") }
+        let light: Light = if what == 0 { .Lit } else if what % 2 == 1 { .Gap((what / 2).to_u32()) } else { .Blind((what / 2 - 1).to_u32()) }
+        lights.push(LightFrom { hour: hour.to_i32(), light })
+    }
+    if lights.is_empty() { fail wrong("don't say what is known") }
+    let count = c.count()?
+    let keys: Vec<u64> = Vec.with_capacity(c.room_for(count))
+    let before = base
+    for at in 0..count {
+        let key = before.wrapping_add(c.varint()?)
+        if at > 0 && key <= before { fail wrong("have lines out of order") }
+        keys.push(key)
+        before = key
+    }
+    let ends: Vec<u64> = Vec.with_capacity(count)
+    let end: u64 = 0
+    for _ in 0..count {
+        end = end.saturating_add(c.varint()?)
+        ends.push(end)
+    }
+    if end != c.remaining() { fail wrong("end before or behind their lines") }
+    StepBlock { shift, from: from.to_i64(), until, first, steps, reasons, lights, keys, ends, bytes: c.raw(end)?.to_vec() }
+}
+/// The steps of a line, and the number of the first reason in each.
+priv fn StepBlock.unpack(block: StepBlock, line: u64, mut sums: Vec<Sum>, mut whys: Vec<u32>) fails { record.file.Refused } {
+    let c = record.file.Cursor.over(block.bytes.view_of()[(if line == 0 { 0 } else { block.ends[line - 1] })..block.ends[line]])
+    let how = c.u8()?
+    sums.clear()
+    whys.clear()
+    while sums.len() < block.steps {
+        let count = if how & ALL_ALIKE != 0 { block.steps } else { c.varint()? }
+        let (flags, reason) = (c.u8()?, c.varint()?)
+        if count == 0 || count > block.steps - sums.len() || reason > block.reasons.len() { fail wrong("have a line that is too long or names no reason") }
+        for _ in 0..count {
+            sums.push(Sum { flags, ..Sum.EMPTY })
+            whys.push(if reason == 0 { NO_REASON } else { (reason - 1).to_u32() })
+        }
+    }
+    let (last, is_known) = (0i64, false)
+    for sum in mut sums {
+        if !sum.has_value() { continue }
+        let first = if how & ALL_ONE != 0 && is_known { last } else { last.wrapping_add(c.zigzag()?) }
+        is_known = true
+        sum.first = first
+        sum.last = first
+        if how & ALL_EVEN != 0 {
+            sum.min = first
+            sum.max = first
+            last = first
+            continue
+        }
+        sum.last = first.wrapping_add(c.zigzag()?)
+        last = sum.last
+        if sum.is_exact() {
+            sum.min = std.num.min(first, last).wrapping_sub(c.zigzag()?)
+            sum.max = std.num.max(first, last).wrapping_add(c.zigzag()?)
+        }
+        if sum.is_partial() {
+            sum.partial_min = first.wrapping_add(c.zigzag()?)
+            sum.partial_max = sum.partial_min.wrapping_add(c.zigzag()?)
+        }
+    }
+    c.finish(WHAT)?
+}
+/// What a line holds in every hour of the block, when it is a figure or the lack of one throughout. Then everything is known in all of these hours.
+priv fn StepBlock.held(block: StepBlock, line: u64) -> Option<Reading> fails { record.file.Refused } {
+    let c = record.file.Cursor.over(block.bytes.view_of()[(if line == 0 { 0 } else { block.ends[line - 1] })..block.ends[line]])
+    if c.u8()? != (ALL_ALIKE | ALL_EVEN | ALL_ONE) || block.lights.len() != 1 || block.lights[0].light != .Lit { return .None }
+    let (flags, reason) = (c.u8()?, c.varint()?)
+    if flags == Sum.dark().flags && reason > 0 && reason <= block.reasons.len() { c.finish(WHAT)?; return .Some(.Missing((reason - 1).to_u32())) }
+    if flags != Sum.held(.Value(0)).flags || reason != 0 { return .None }
+    let units = c.zigzag()?
+    c.finish(WHAT)?
+    .Some(.Value(units))
+}
+/// The same lines for another country (`StepCell.upper`).
+pub fn StepBlock.of_country(block: StepBlock, upper: u32) -> StepBlock { StepBlock { keys: [upper.to_u64() << 32 | (key & 0xffff_ffff) for key in block.keys], ..block.clone() } }
+/// How many hours each of its steps has, as a power of 2.
+pub fn StepBlock.step_shift(block: StepBlock) -> u32 { block.shift }
+/// How far its whole steps go from an hour on that begins one, up to `limit`; the hour itself when there is none.
+pub fn StepBlock.whole_until(block: StepBlock, hour: i64, limit: i64) -> i64 {
+    let size = 1i64 << block.shift.to_i64()
+    if hour < block.from || hour >= block.until || (hour != block.from && hour & (size - 1) != 0) { return hour }
+    std.num.max(if limit >= block.until { block.until } else { limit & ~(size - 1) }, hour)
+}
+
+/// Whether two blocks have the same steps, and the same is known of their hours.
+priv fn StepBlock.lies_beside(block: StepBlock, other: StepBlock) -> bool {
+    if block.shift != other.shift || block.from != other.from || block.until != other.until || block.lights.len() != other.lights.len() { return false }
+    for at in 0..block.lights.len() {
+        if block.lights[at].hour != other.lights[at].hour { return false }
+        let is_same = match (block.lights[at].light, other.lights[at].light) {
+            (.Lit, .Lit) => true
+            (.Gap(why), .Gap(also)) | (.Blind(why), .Blind(also)) => block.reasons[why.to_u64()] == other.reasons[also.to_u64()]
+            _ => false
+        }
+        if !is_same { return false }
+    }
+    true
+}
+/// A block that a chart is drawn from, and which of the chart's series its lines belong to.
+@derive(Copy)
+pub struct StepPlace { pub block: u64, pub series: u64 }
+/// Takes in the whole steps for the hours from `from` up to `until`, which are those of whole steps of each block. Each of the blocks at `places` holds other lines of the same hours. Whoever draws has come to `from`, and goes on at
+/// `until` as if his hours began there, but that he ends the lines that stand and that he does not have. No step of the blocks is longer than those that are drawn. `parts`: by series, only the lines with one of these as the lower half of their key; none: all. When it fails the points
+/// are of no use any more.
+pub fn Points.take_steps(mut points: Points, blocks: [StepBlock], places: [StepPlace], parts: [Vec<u32>], from: i64, until: i64) fails { record.file.Refused } {
+    if places.is_empty() || places.any({ place => place.series >= parts.len() }) { fail wrong("are not those of the lines that are drawn") }
+    let shift = points.shift ?? 0
+    let first: view StepBlock = blocks[places[0].block]
+    if shift < first.shift { fail wrong("are longer than those that are drawn") }
+    for place in places { if !first.lies_beside(blocks[place.block]) { fail wrong("don't tell of the same hours") } }
+    if from < points.first.to_i64() || from < step_start(points.at, shift + BLOCK_STEPS) || until <= from || until > points.last.to_i64() + 1 || from < first.from || until > first.until { fail wrong("tell of other hours") }
+    while from >= points.block_end { points.close_block() }
+    let standing = points.standing()
+    let taken: Vec<bool> = Vec.filled(points.drawn.len(), false)
+    for place in places { points.take_lines(blocks[place.block], parts[place.series], from, until, shift, mut taken)? }
+    // What the hours before held and these don't.
+    for line in standing { if !taken[line] { points.put_at(line, from.to_i32(), .Absent) } }
+    let known: Vec<u32> = []
+    for at in 0..first.reasons.len() { known.push(points.why(first.reasons[at])) }
+    for at in 0..first.lights.len() {
+        if at + 1 < first.lights.len() && first.lights[at + 1].hour.to_i64() <= from { continue }
+        let held = first.lights[at]
+        if held.hour.to_i64() >= until { break }
+        points.hour = std.num.max(held.hour, from.to_i32())
+        points.light(held.light.renumbered(known))
+    }
+}
+/// Lines that hold one thing in all steps go on holding it, and whoever comes to `until` ends them: that is nearly all of them, and none of their steps is looked at. All others are absent from there on.
+priv fn Points.take_lines(mut points: Points, block: StepBlock, parts: [u32], from: i64, until: i64, shift: u32, mut taken: Vec<bool>) fails { record.file.Refused } {
+    let reasons: Vec<u32> = [points.why(text) for text in block.reasons]
+    let (low, high) = ((step_of(from.to_i32(), block.shift) - block.first).to_u64(), (step_of((until - 1).to_i32(), block.shift) + 1 - block.first).to_u64())
+    let base = points.at << BLOCK_STEPS.to_i64()
+    let sums: Vec<Sum> = Vec.with_capacity(block.steps)
+    let whys: Vec<u32> = Vec.with_capacity(block.steps)
+    for at in 0..block.keys.len() {
+        let key = block.keys[at]
+        if points.only is .Some(_) && !points.draws((key >> 32).to_u32()) { continue }
+        if !parts.is_empty() && !parts.any({ part => part == key.to_u32() }) { continue }
+        let line = points.line(key)
+        while taken.len() <= line { taken.push(false) }
+        taken[line] = true
+        if block.held(at)? is .Some(reading) {
+            points.put_at(line, from.to_i32(), reading.renumbered(reasons))
+            continue
+        }
+        points.put_at(line, from.to_i32(), .Absent)
+        block.unpack(at, mut sums, mut whys)?
+        for step in low..high {
+            if sums[step].is_empty() { continue }
+            let number = block.first + step.to_i64()
+            let begins = std.num.max(step_start(number, block.shift), block.from).to_i32()
+            points.add_step(line, begins, std.num.min(step_start(number + 1, block.shift), block.until).to_i32(), sums[step], if whys[step] == NO_REASON { NO_REASON } else { reasons[whys[step].to_u64()] }, base, shift)
+        }
+    }
+}

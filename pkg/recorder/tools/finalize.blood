@@ -67,6 +67,7 @@ priv fn is_event_set(name: str) -> bool needs { recorder.session.Looking } {
 priv fn finalize_beside(session: str, output: str, configured: recorder.session.Configured, process: Option<publish.games.Process>, folders: sys.process.Folders) -> Vec<str> needs { recorder.session.Helping } fails { publish.Failed } {
     let library = recorder.session.collector_path(session)
     let has_exited = if process is .Some(open) { recorder.session.CollectorPresence.observe(open, library).process_exited } else { true }
+    if recorder.session.is_being_added(session) { fail recorder.session.failed_at(session, "the recorder is still adding its last hours; try again when it has") }
     let lock = recorder.session.finalization_lock(output)?
     let done = try finalize_locked(session, output, configured, process, has_exited, folders)
     lock.release()
@@ -79,6 +80,7 @@ priv fn finalize_locked(session: str, output: str, configured: recorder.session.
     if !terminal.recovery_allowed { fail failed(std.text.join(terminal.issues, "; ")) }
     if terminal.witness is .Some(witness) { recorder.session.publish_failure_status(session, witness)? }
     let places = publish.session.Places { session: session.clone(), recordings: output.clone() }
+    let _ = publish.session.bring_back_kept(places)?
     let packed = packed_waiting(places)?
     let installation = recorder.session.Installation.of(try recorder.session.installation(folders))
     if process is .Some(open) && game.text.parent_path(open.path) is .Some(folder) { installation.game_dir = folder }
@@ -168,6 +170,10 @@ priv fn complete_locked(places: publish.session.Places, finalized: publish.sessi
     let known = recorder.session.texts_at(completed, "replays")
     for saved in finalized.recordings { if !known.contains(saved) { recordings.push(game.json.of_text(saved)) } }
     let details = recorder.session.terminal_members(terminal)
+    if recorder.session.needs_cleanup(completed) && (!recordings.is_empty() || !finalized.failed_campaigns.is_empty() || !waiting.is_empty()) {
+        recorder.session.cancel_cleanup(mut completed)
+        details.push(("nothing_recorded", game.json.of_bool(false)))
+    }
     details.push(("detach_requested", game.json.of_bool(terminal.witness.is_some())))
     // What was left out at the first end is not found again.
     if !finalized.omitted.is_empty() || completed.get_view("omitted").is_none() { details.push(("omitted", recorder.session.omissions_json(finalized.omitted))) }

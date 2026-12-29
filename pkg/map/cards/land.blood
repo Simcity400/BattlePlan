@@ -52,7 +52,7 @@ fn land_card(desk: Desk, ask: LandAsk, moves: Option<view map.reads.moves.Moves>
 fn Desk.is_there(desk: Desk, is_gun: bool, unit: u64) -> bool fails { content.Refused } {
     let table: record.tables.Table = if is_gun { .RailwayGunCounterInputs } else { .Divisions }
     desk.whole(table)?
-    if desk.frame().table(table) is .Some(held) { held.place_of(record.file.Key { high: 0, low: unit }) is .Some(_) } else { false }
+    told(try desk.frame().has_row(table, record.file.Key { high: 0, low: unit }))?
 }
 
 // Divisions

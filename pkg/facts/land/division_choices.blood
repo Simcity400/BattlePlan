@@ -259,6 +259,7 @@ impl facts.sweep.Sweep for DivisionSweep {
         sweep.was_kills = kills_ok
     }
     fn wake(_sweep: DivisionSweep) -> i32 { std.i32.MAX }
+    fn goes_back(_sweep: DivisionSweep) -> bool { true }
     fn remembers(_sweep: DivisionSweep) -> i32 { std.i32.MAX }
     fn end(mut sweep: DivisionSweep, _through: i32) { sweep.waiting.clear() }
 }

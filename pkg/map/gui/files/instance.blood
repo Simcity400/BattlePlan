@@ -6,6 +6,12 @@ namespace map.gui.files
 /// The seconds of the picture's clock, and since the last picture.
 @derive(Copy, Eq)
 pub struct Tick { pub time: f32, pub dt: f32 }
+/// The seconds of a clock and since it was last asked. The game gives its windows the time since its last picture and never more than a tenth of a second (0x1402b84f0): one that takes longer, or that nobody has asked for a while, lets a slide or a fade end later.
+pub fn Tick.since(mut last: Option<f32>, time: f32) -> Tick {
+    let dt = if last is .Some(before) { (time - before).clamp(0.0f32, 0.1f32) } else { 0.0f32 }
+    last = .Some(time)
+    Tick { time, dt }
+}
 
 /// Windows are moved for all of a picture in the order in which they were made. This number says which came first.
 @derive(Copy, Eq, Hash)
@@ -880,21 +886,42 @@ priv fn Instance.hide_all(mut instance: Instance, window: Window, at: u64) {
     instance.hide_now(window, at)
     for child in window.elements[at].children { instance.hide_at(window, child.to_u64()) }
 }
+/// CContainerWindow::update_fade (0x142345ae0) adds each frame's eased step to the current opacity.
+/// A designer is laid out once. Its panel uses the same clock as a container in a live window.
+@derive(Copy)
+pub struct Fade {
+    kind: content.gui.native.Animation
+    delay: f32
+    duration: f32
+    elapsed: f32 = 0.0
+    pub opacity: f32 = 0.0
+}
+pub fn Fade.of(container: content.gui.native.Container) -> Option<Fade> {
+    if container.fade == .None || container.fade_time <= 0 { return .None }
+    .Some(Fade { kind: container.fade, delay: seconds(container.fade_delay), duration: seconds(container.fade_time) })
+}
+/// True at the end of the transition, once its delay has passed.
+pub fn Fade.step(mut fade: Fade, passed: f32, showing: bool) -> bool {
+    let dt = max_f32(passed, 0.001f32)
+    if (fade.opacity == 0.0 || fade.opacity == 1.0) && fade.elapsed > fade.delay { fade.elapsed = dt } else { fade.elapsed += dt }
+    let progress = max_f32(fade.elapsed - fade.delay, 0.0) / fade.duration
+    let step: f32 = match fade.kind { .Accelerated => 5.0f32 * progress, .Decelerated => 4.0f32 * progress + 1.0f32, .Smoothstep | .Linear => progress, .None => 0.0 }
+    fade.opacity = if showing { min_f32(fade.opacity + step, 1.0) } else { max_f32(fade.opacity - step, 0.0) }
+    fade.elapsed > fade.delay && (fade.opacity == 1.0 || fade.opacity == 0.0)
+}
 priv fn Instance.update_fade(mut instance: Instance, window: Window, at: u64, passed: f32) {
     let .Some(container) = window.elements[at].container() else { return }
     let own = instance.nodes[at].window.to_u64()
     let state = instance.windows[own]
-    if state.fade == 0 || container.fade == .None || container.fade_time <= 0 { return }
-    let dt = max_f32(passed, 0.001f32)
-    let delay = seconds(container.fade_delay)
-    if (state.opacity == 0.0 || state.opacity == 1.0) && state.fade_elapsed > delay { state.fade_elapsed = dt } else { state.fade_elapsed += dt }
-    instance.windows[own].fade_elapsed = state.fade_elapsed
-    let progress = max_f32(state.fade_elapsed - delay, 0.0) / seconds(container.fade_time)
-    let step: f32 = match container.fade { .Accelerated => 5.0f32 * progress, .Decelerated => 4.0f32 * progress + 1.0f32, .Smoothstep | .Linear => progress, .None => 0.0 }
-    let opacity = if state.fade == 1 { min_f32(state.opacity + step, 1.0) } else { max_f32(state.opacity - step, 0.0) }
-    instance.write_opacity(window, at.to_u32(), opacity, true)
-    if !(state.fade_elapsed > delay) { return }
-    if opacity == 1.0 { instance.windows[own].fade = 0 } else if opacity == 0.0 {
+    if state.fade == 0 { return }
+    let .Some(fade) = Fade.of(container) else { return }
+    fade.elapsed = state.fade_elapsed
+    fade.opacity = state.opacity
+    let ended = fade.step(passed, state.fade == 1)
+    instance.windows[own].fade_elapsed = fade.elapsed
+    instance.write_opacity(window, at.to_u32(), fade.opacity, true)
+    if !ended { return }
+    if fade.opacity == 1.0 { instance.windows[own].fade = 0 } else {
         instance.windows[own].fade = 0
         instance.hide_all(window, at)
     }
@@ -1015,6 +1042,13 @@ priv fn Instance.kept_changes<P: Pictures>(instance: Instance, given: Given<P>, 
 pub fn Instance.written(instance: Instance) -> bool { instance.written }
 /// Whether the next tick changes nothing.
 pub fn Instance.idle(instance: Instance, window: Window) -> bool { instance.ticked && !instance.written && !instance.active(window) }
+/// Whether the window itself still slides or fades away, so that it is seen although it was hidden.
+pub fn Instance.is_leaving(instance: Instance, window: Window) -> bool {
+    let at = window.root().at.to_u64()
+    if instance.nodes[at].window == NOTHING || !instance.nodes[at].shown.visible { return false }
+    let own = instance.windows[instance.nodes[at].window.to_u64()]
+    own.mode == 2 || own.fade == 2
+}
 pub fn Instance.transitioning(instance: Instance) -> bool {
     for at in instance.registered {
         let own = instance.windows[instance.nodes[at.to_u64()].window.to_u64()]

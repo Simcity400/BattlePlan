@@ -33,8 +33,8 @@ pub service MembershipSignals {
 }
 pub layer MembershipSignals.Nothing: MembershipSignals { }
 
-/// Whether divisions had an order in the hour before. `asked` and `answers` are the divisions of the last pass, when every answer in it stands for as long as the common stamp does.
-pub struct MembershipCache { priv entries: Map<u64, MembershipEntry>, priv quiet: Option<Stamp>, priv asked: Vec<(u64, MembershipKey)>, priv answers: Vec<Result<bool, engine.memory.Refused>> }
+/// Whether divisions had an order in the hour before, by the places that they had then: mostly they are the same ones again. `asked` and `answers` are the divisions of the last pass, when every answer in it stands for as long as the common stamp does.
+pub struct MembershipCache { priv entries: Vec<(u64, Option<MembershipEntry>)>, priv quiet: Option<Stamp>, priv asked: Vec<(u64, MembershipKey)>, priv answers: Vec<Result<bool, engine.memory.Refused>> }
 
 @derive(Copy, Eq)
 priv struct Stamp { first: u64, second: u64 }
@@ -49,12 +49,13 @@ priv struct MembershipEntry { key: MembershipKey, parent: u64, has_order: bool, 
 priv struct GroupStamps { own: Stamp, parent: u64, above: Option<Stamp> }
 /// What a pass knows of a division before it reads anything: the answer of an earlier pass if it still stands, or else the
 /// stamps from before the reading.
-priv struct MembershipStart { held: Option<MembershipEntry>, stands: bool, before: Option<GroupStamps> }
+@derive(Copy)
+priv struct MembershipStart { stands: bool, before: Option<GroupStamps> }
 
 @derive(Copy)
 priv struct LastStamps { group: u64, parent: u64, stamps: Option<GroupStamps> }
 
-pub fn MembershipCache.new() -> MembershipCache { MembershipCache { entries: Map.new(), quiet: .None, asked: [], answers: [] } }
+pub fn MembershipCache.new() -> MembershipCache { MembershipCache { entries: [], quiet: .None, asked: [], answers: [] } }
 
 priv fn stamp(pair: Option<(u64, u64)>) -> Option<Stamp> { if pair is .Some(found) { .Some(Stamp { first: found.0, second: found.1 }) } else { .None } }
 priv fn stamps_of(group: u64, parent: u64) -> Option<GroupStamps> needs { MembershipSignals } {
@@ -72,21 +73,34 @@ priv fn key_of(seed: DivisionSeed) -> MembershipKey {
     }
 }
 /// While the common stamp `is_quiet`, nobody's own stamps are looked at. `last` are the stamps that were asked for last, for neighbours are mostly in the same army.
-priv fn MembershipCache.start(cache: MembershipCache, seed: DivisionSeed, is_quiet: bool, mut last: Option<LastStamps>) -> MembershipStart needs { MembershipSignals } {
-    let held = cache.entries.lookup(seed.division)
-    let .Some(entry) = held else { return MembershipStart { held, stands: false, before: .None } }
+priv fn MembershipCache.start(cache: MembershipCache, place: u64, seed: DivisionSeed, is_quiet: bool, mut last: Option<LastStamps>) -> MembershipStart needs { MembershipSignals } {
+    let .Some(entry) = cache.entries[place].1 else { return MembershipStart { stands: false, before: .None } }
     let key = key_of(seed)
     let is_known = entry.stamps.is_some() && entry.key == key
-    if is_known && is_quiet { return MembershipStart { held, stands: true, before: .None } }
+    if is_known && is_quiet { return MembershipStart { stands: true, before: .None } }
     let before: Option<GroupStamps> = .None
     if last is .Some(known) && known.group == key.group && known.parent == entry.parent { before = known.stamps } else {
         before = stamps_of(key.group, entry.parent)
         last = .Some(LastStamps { group: key.group, parent: entry.parent, stamps: before })
     }
-    MembershipStart { held, stands: is_known && before == entry.stamps, before }
+    MembershipStart { stands: is_known && before == entry.stamps, before }
 }
 
-priv fn MembershipCache.stands(cache: MembershipCache, seed: DivisionSeed) -> bool { if cache.entries.lookup(seed.division) is .Some(entry) { entry.stamps.is_some() && entry.key == key_of(seed) } else { false } }
+priv fn MembershipCache.stands(cache: MembershipCache, place: u64, seed: DivisionSeed) -> bool { if cache.entries[place].1 is .Some(entry) { entry.stamps.is_some() && entry.key == key_of(seed) } else { false } }
+/// Puts what is known of the divisions to the places that they have now. Whoever isn't among them is forgotten.
+priv fn MembershipCache.follow(mut cache: MembershipCache, seeds: [DivisionSeed]) {
+    let is_same = cache.entries.len() == seeds.len()
+    for i in 0..seeds.len() {
+        if !is_same { break }
+        is_same = cache.entries[i].0 == seeds[i].division
+    }
+    if is_same { return }
+    let places: Map<u64, u64> = Map.with_capacity(cache.entries.len())
+    for i in 0..cache.entries.len() { places.insert(cache.entries[i].0, i) }
+    let next: Vec<(u64, Option<MembershipEntry>)> = Vec.with_capacity(seeds.len())
+    for seed in seeds { next.push((seed.division, if places.lookup(seed.division) is .Some(at) { cache.entries[at].1 } else { .None })) }
+    cache.entries = move next
+}
 /// Whether these are the divisions of the last pass, in the same armies, and no order was touched since.
 priv fn MembershipCache.knows_all(cache: MembershipCache, seeds: [DivisionSeed]) -> bool needs { MembershipSignals } {
     if cache.asked.len() != seeds.len() || cache.quiet.is_none() || stamp(MembershipSignals.quiet()) != cache.quiet { return false }
@@ -100,47 +114,47 @@ pub fn MembershipCache.has_orders(mut cache: MembershipCache, seeds: [DivisionSe
     MembershipSignals.prepare(seeds.len())
     if cache.knows_all(seeds) { return cache.answers.clone() }
     cache.asked.clear()
+    cache.follow(seeds)
     loop {
         let quiet = stamp(MembershipSignals.quiet())
         let is_quiet = quiet.is_some() && quiet == cache.quiet
         // What is read of an army answers all its divisions. So the stamps of all are taken before anything is read, and
         // again behind the last reading: a change in between then shows for each of them.
-        let starts: Vec<MembershipStart> = []
+        let starts: Vec<MembershipStart> = Vec.with_capacity(seeds.len())
         let last: Option<LastStamps> = .None
-        for seed in seeds { starts.push(cache.start(seed, is_quiet, mut last)) }
+        for i in 0..seeds.len() { starts.push(cache.start(i, seeds[i], is_quiet, mut last)) }
         let searches = OrderSearches.new()
-        let found: Vec<Option<Result<OrderFound, engine.memory.Refused>>> = []
+        let found: Vec<(u64, Result<OrderFound, engine.memory.Refused>)> = []
         for i in 0..seeds.len() {
+            if starts[i].stands { continue }
             let key = key_of(seeds[i])
-            found.push(if starts[i].stands { .None } else { .Some(try searches.find(key.group, key.member, MEMBERSHIP)) })
+            found.push((i, try searches.find(key.group, key.member, MEMBERSHIP)))
         }
-        let next: Map<u64, MembershipEntry> = Map.new()
-        let answers: Vec<Result<bool, engine.memory.Refused>> = []
-        for i in 0..seeds.len() {
-            match found[i] {
-                .Some(.Ok(order)) => {
+        // Those of whom nothing was read stay as they are.
+        let answers: Vec<Result<bool, engine.memory.Refused>> = [.Ok(if own.1 is .Some(entry) { entry.has_order } else { false }) for own in cache.entries]
+        for one in found {
+            let i = one.0
+            match one.1 {
+                .Ok(order) => {
                     let key = key_of(seeds[i])
                     let has_order = order.order != 0
                     let is_same = starts[i].before.is_some() && stamps_of(key.group, order.parent) == starts[i].before
-                    next.insert(seeds[i].division, MembershipEntry { key, parent: order.parent, has_order, stamps: if is_same { starts[i].before } else { .None } })
-                    answers.push(.Ok(has_order))
+                    cache.entries[i].1 = .Some(MembershipEntry { key, parent: order.parent, has_order, stamps: if is_same { starts[i].before } else { .None } })
+                    answers[i] = .Ok(has_order)
                 }
-                .Some(.Err(refusal)) => {
-                    if starts[i].held is .Some(entry) { next.insert(seeds[i].division, MembershipEntry { stamps: .None, ..entry }) }
-                    answers.push(.Err(refusal.clone()))
-                }
-                .None => if starts[i].held is .Some(entry) {
-                    next.insert(seeds[i].division, entry)
-                    answers.push(.Ok(entry.has_order))
+                .Err(refusal) => {
+                    if cache.entries[i].1 is .Some(entry) { cache.entries[i].1 = .Some(MembershipEntry { stamps: .None, ..entry }) }
+                    answers[i] = .Err(refusal.clone())
                 }
             }
         }
-        cache.entries = move next
         cache.quiet = if quiet.is_some() && stamp(MembershipSignals.quiet()) == quiet { quiet } else { .None }
         // The game changed an order while the common stamp stood for some of them: look at each again.
         let is_doubtful = is_quiet && cache.quiet.is_none() && starts.any { start => start.stands }
         if is_doubtful { continue }
-        if cache.quiet.is_some() && seeds.all({ seed => cache.stands(seed) }) {
+        let do_all_stand = cache.quiet.is_some()
+        for i in 0..seeds.len() { if do_all_stand { do_all_stand = cache.stands(i, seeds[i]) } }
+        if do_all_stand {
             cache.asked = [(seed.division, key_of(seed)) for seed in seeds]
             cache.answers = answers.clone()
         }

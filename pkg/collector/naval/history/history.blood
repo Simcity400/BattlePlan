@@ -203,6 +203,8 @@ pub fn History.missed(mut history: History, at: collector.projection.At, stretch
         sources: if is_full { collector.projection.whole_missed(.NavalResultSources, hour, at.is_forced, why) } else { .NotRead }
     }
 }
+/// The highest `id` that was given, for a history that begins behind this one.
+pub fn History.last_number(history: History) -> Option<u64> { if history.sources.last == 0 { .None } else { .Some(history.sources.last) } }
 /// Lets go of what the events kept.
 pub fn History.settled(mut history: History) needs { collector.memory.Keeping } {
     for text in history.sources.texts { collector.memory.let_go(text) }

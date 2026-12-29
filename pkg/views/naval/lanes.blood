@@ -84,10 +84,10 @@ fn supremacy_timeline(options: views.shared.Options, on: views.shared.Ground, mu
     let country = views.shared.chosen_line(options, work.tenancy[0])?
     let drilled = views.shared.drilled_area(options)?
     let only: Option<u32> = if drilled is .Some(own) { .Some(own.area) } else { .None }
-    let (lanes, stints, frame, gaps): (Vec<views.shared.AreaLane>, Vec<views.shared.CountryStay>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+    let (lanes, stints, frame, bands): (Vec<views.shared.AreaLane>, Vec<views.shared.CountryStay>, facts.kit.Frame, Vec<widget.chart.DarkSpan>) = {
         let lines = work.lines(0)?
         let own = work.tenancy[0].stints(country, lines.frame.first, lines.frame.last)
-        (supremacy_lanes(lines, own, only), own, lines.frame, views.shared.lane_gaps(lines))
+        (supremacy_lanes(lines, own, only), own, lines.frame, views.shared.dark_spans(lines, lines.frame.first))
     }
     let order: Vec<u32> = []
     if only is .Some(area) { order.push(area) } else {
@@ -97,8 +97,8 @@ fn supremacy_timeline(options: views.shared.Options, on: views.shared.Ground, mu
     let spec = widget.lanes.Spec {
         scale: widget.heat.Scale { format: .Integer }, start: frame.first, end: frame.last, legend: views.shared.legend_at(options), hidden: views.shared.hidden_keys(options).to_vec(), scores: .Some("Dominance"), categories: control_categories()
     }
-    if gaps.is_empty() { spec.empty = .Some(value.body.Empty { label: NO_NAVAL_ACTIVITY }) }
-    spec.gaps = gaps
+    if bands.is_empty() { spec.empty = .Some(value.body.Empty { label: NO_NAVAL_ACTIVITY }) }
+    spec.gaps = views.shared.lane_gaps(bands, frame.first, frame.last)
     if only is .Some(area) && stints.find_index({ own => own.first <= frame.last && frame.last <= own.last }) is .Some(at) { spec.ships = ships_in(work, stints[at].slot, area) }
     let parts: Vec<(str, widget.core.Into)> = []
     let shown: Vec<widget.lanes.Lane> = []
@@ -181,14 +181,14 @@ fn followed_scores(lines: facts.kit.Lines, stints: [views.shared.CountryStay], m
 fn convoy_health(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     work.settle_tenancy(on)
     let country = views.shared.chosen_line(options, work.tenancy[0])?
-    let (lanes, frame, gaps): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+    let (lanes, frame, bands): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.chart.DarkSpan>) = {
         let lines = work.lines(0)?
-        (convoy_lanes(lines, work.tenancy[0].stints(country, lines.frame.first, lines.frame.last)), lines.frame, views.shared.lane_gaps(lines))
+        (convoy_lanes(lines, work.tenancy[0].stints(country, lines.frame.first, lines.frame.last)), lines.frame, views.shared.dark_spans(lines, lines.frame.first))
     }
     lanes.retain({ lane => !lane.runs.is_empty() })
     let shown: Vec<widget.lanes.Lane> = [lane_of(lanes, area, facts.naval.region_name(area, facts.naval.NOT_A_REGION)) for area in views.shared.lane_order(options, lanes, frame.last)]
     let scale = widget.heat.Scale { ramp: .Status, range: .Fixed { low: value.number.Fixed.ZERO, high: value.number.Fixed.integer(100) }, format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS) }
-    views.shared.lanes_made(frame.last, widget.lanes.Spec { scale, start: frame.first, end: frame.last, gaps, legend: views.shared.legend_at(options) }, shown)?
+    views.shared.lanes_made(frame.last, widget.lanes.Spec { scale, start: frame.first, end: frame.last, gaps: views.shared.lane_gaps(bands, frame.first, frame.last), legend: views.shared.legend_at(options) }, shown)?
 }
 /// The lanes of the regions that the country's convoys crossed, by number. Where nobody knows which these are, a lane says why in the hours in which
 /// its region has no figure of its own.

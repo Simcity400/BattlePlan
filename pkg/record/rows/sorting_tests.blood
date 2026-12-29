@@ -1,0 +1,31 @@
+namespace record.rows
+
+/// A number of no pattern, the same in every run.
+priv fn no_pattern(mut seed: u64) -> u64 {
+    seed ^= seed << 13
+    seed ^= seed >> 7
+    seed ^= seed << 17
+    seed
+}
+
+test "the order of keys is that of a stable sort, whatever stretches of them rise already" {
+    let seed: u64 = 0x2545_F491_4F6C_DD1D
+    for count in [0u64, 1, 2, 3, 7, 64, 65, 1000] {
+        for stretch in [1u64, 2, 9, 200] {
+            let keys: Vec<uint.U128> = []
+            let last: u64 = 0
+            for i in 0..count {
+                last = if i % stretch == 0 { no_pattern(mut seed) % 50 } else { last + no_pattern(mut seed) % 3 }
+                keys.push(uint.U128.from_u64(last).shl(70).bit_or(uint.U128.from_u64(last / 7)))
+            }
+            let wanted = Vec.from_fn(count) { i => i.to_u32() }
+            wanted.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) }
+            let order = order_of(keys)
+            assert order == wanted
+            // What is put in order stands as the places say.
+            let items = Vec.from_fn(count) { i => i.to_u32() }
+            put_in_order(mut items, order.clone())
+            assert items == wanted
+        }
+    }
+}

@@ -35,9 +35,7 @@ fn Shown.lost(mut shown: Shown, label: str, why: str) needs { value.missing.Met 
 
 /// The words of a value that stands in a sentence or in a title: nothing where there is none.
 fn plain(tip: widget.core.TipValue) -> str { match tip { .Text(words) | .Figure(words) => words.clone(), _ => value.missing.BLANK.clone() } }
-/// The one line of a window at an hour that has no tables: a gap of the recording is called one, anything else is a blank.
 fn unshown(title: str, lost: campaign.content.NoFrame, hour: i32) -> app.details.Told needs { value.missing.Met } {
-    if lost is .Gap(_) { return app.details.told_facts(title, hour, [app.details.line(value.missing.NOT_RECORDED, "")], .None) }
     nothing(title, why_none(lost), hour)
 }
 

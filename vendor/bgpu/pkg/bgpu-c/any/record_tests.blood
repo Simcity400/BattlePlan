@@ -218,3 +218,54 @@ test "a new card stays usable after an earlier trap and a failed surface configu
         assert stale_gone && stale_fault.lost == 1 && newer != 0 && newer_fault.kind == NO_ERROR && newer_fault.lost == 0
     } }
 }
+
+/// One more call of this thread that never comes to its end, and the next that finds it.
+priv fn fails_in(call: std.ffi.CStr, on_lost: bool) -> u32 needs { Native } {
+    Native.begins(call)
+    if on_lost { Native.on_lost() }
+    during<u32>(c"wgpuNext", || Native.broken())
+}
+
+test "only a mistake on a card that is still good loses the cards, and once" {
+    provide { Native, std.tasks.PoolTasks } {
+        let before = Native.broken()
+        assert fails_in(c"wgpuOnLost", true) == before
+        assert fails_in(c"wgpuFirst", false) == before + 1
+        // Two threads fail at the same time, and one of them asks nothing until long after.
+        let step = std.sync.Atomic.new(0u32)
+        let seen = std.tasks.par_map([0u64, 1u64], { (n: u64) -> u32 =>
+            Native.begins(c"wgpuBoth")
+            let _ = step.fetch_add(1u32, .SeqCst)
+            while step.load(.SeqCst) < 2 { Native.pause(100) }
+            if n == 1 { while step.load(.SeqCst) < 3 { Native.pause(100) } }
+            let now = during<u32>(c"wgpuNext", || Native.broken())
+            let _ = step.fetch_add(1u32, .SeqCst)
+            now
+        })
+        assert seen == [before + 2, before + 2] && Native.broken() == before + 2
+    }
+}
+
+test "on a card that is lost every maker still answers a handle, and an encoder that is left does nothing" {
+    provide { Native, std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let nameless = CNamed { next: 0, label: CText { at: 0, length: 0 } }
+        let (held_before, device) = (held(), opened_noop())
+        let (encoder, left) = (create_encoder(device, nameless), create_encoder(device, nameless))
+        let _ = fails_in(c"wgpuFailed", false)
+        assert is_lost(device)
+        let ask = CBufferDescriptor { next: 0, label: nameless.label, usage: 8, size: 64, mapped: 0 }
+        let made_there = [made(.Buffer, device, create_buffer(device, ask)), made(.Commands, 0, finish(encoder, nameless)), made(.Commands, 0, finish(NO_ENCODER, nameless))]
+        assert made_there.all(|handle: u64| -> bool { handle != 0 })
+        assert made_encoder(create_encoder(device, nameless)) == NO_ENCODER
+        let pass = made_pass(0)
+        assert pass != 0 && Native.encoder_of(pass) == NO_ENCODER
+        end_render(pass)
+        release_pass(pass)
+        release(made_there[0], .Buffer)
+        release_commands(made_there[1])
+        release_commands(made_there[2])
+        for one in [encoder, left, NO_ENCODER] { release_encoder(one) }
+        release_device(device)
+        assert held() == held_before
+    } }
+}

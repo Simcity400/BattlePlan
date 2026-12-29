@@ -666,7 +666,40 @@ priv fn settle(mut kind: RaidType, categories: [str], mut misreads: Vec<content.
     for note in kind.tooltip.misreads { misreads.push(content.parser.Diagnostic { kind: .Misread, text: "raid ${kind.name}: $note" }) }
 }
 
+/// The raids as today's files have them, less what may be another in the campaign.
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, buildings: content.names.buildings.Buildings) -> Catalog needs { content.Reading } fails { content.Failure } {
+    let catalog = read_files(layers, names, equipment, buildings)?
+    // A kind that another file declares today is known by its name, and nobody can say what it wants or does.
+    let doubts = layers.name_doubts().catalogue(["common/raids"])
+    if !doubts.is_clear() {
+        let kinds = std.mem.replace(mut catalog.types, [])
+        for kind in move kinds {
+            match (try doubts.key(kind.name)) {
+                .Ok(_) => catalog.types.push(kind)
+                .Err(refused) => catalog.uncertain.push(UncertainType { name: kind.name.clone(), kind: .Unsettled, reason: refused.why.clone(), declarations: [kind] })
+            }
+        }
+    }
+    catalog
+}
+/// A kind of raid and its sign on the map.
+@derive(content.kept.Keep)
+priv struct Sign { kind: str, icon: str }
+/// The signs of the kinds that `read` has in `types`. All files of the raids would be read for these few names at each start, before the first picture, so those of the files are kept; what is in doubt for this campaign
+/// goes behind that. The names, the equipment and the buildings are made of what was kept as `names`.
+pub fn signs(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, buildings: content.names.buildings.Buildings) -> Vec<str> needs { content.Reading } fails { content.Failure } {
+    let all = layers.kept_after("raid-signs", "2", ["names"], { stack => signs_in_files(stack, names, equipment, buildings) })?
+    let doubts = layers.name_doubts().catalogue(["common/raids"])
+    [sign.icon.clone() for sign in all if (try doubts.key(sign.kind)).is_ok()]
+}
+priv fn signs_in_files(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, buildings: content.names.buildings.Buildings) -> Result<Vec<Sign>, content.Failure> needs { content.Reading } {
+    match (try read_files(layers, names, equipment, buildings)) {
+        .Ok(catalog) => .Ok([Sign { kind: kind.name.clone(), icon: kind.base_icon() } for kind in catalog.types])
+        .Err(failure) => .Err(failure.clone())
+    }
+}
+/// What the files say, for every campaign.
+priv fn read_files(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, buildings: content.names.buildings.Buildings) -> Catalog needs { content.Reading } fails { content.Failure } {
     let words = layers.words()
     let _ = words.registry() catch { content.Refused { why } => {
         let withheld = Catalog.default()
@@ -682,17 +715,6 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
     for note in move catalog.misreads { misreads.push(note) }
     catalog.misreads = misreads
     resolve_launch_buildings(mut catalog, buildings)
-    // A kind that another file declares today is known by its name, and nobody can say what it wants or does.
-    let doubts = layers.name_doubts().catalogue(["common/raids"])
-    if !doubts.is_clear() {
-        let kinds = std.mem.replace(mut catalog.types, [])
-        for kind in move kinds {
-            match (try doubts.key(kind.name)) {
-                .Ok(_) => catalog.types.push(kind)
-                .Err(refused) => catalog.uncertain.push(UncertainType { name: kind.name.clone(), kind: .Unsettled, reason: refused.why.clone(), declarations: [kind] })
-            }
-        }
-    }
     catalog
 }
 priv fn read_folder(layers: content.layers.Layers, folder: str, equipment: EquipmentNames, names: content.script.key_names.KeyNames, mut misreads: Vec<content.parser.Diagnostic>) -> Vec<Vec<content.parser.Item>> needs { content.Reading } fails { content.Failure } {

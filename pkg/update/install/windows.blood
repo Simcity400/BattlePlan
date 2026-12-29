@@ -87,7 +87,7 @@ priv fn lay_out(stage: str, version: str, package: sys.blocks.Blocks) -> (str, s
     (folder, path)
 }
 /// A file that was not there before, all of it on the disk.
-priv fn write_new(path: str, bytes: sys.blocks.Blocks) needs { std.sys.Fs, sys.blocks.Native } fails { std.sys.IoError } {
+fn write_new(path: str, bytes: sys.blocks.Blocks) needs { std.sys.Fs, sys.blocks.Native } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .CreateNew)?
     defer std.sys.Fs.close_quiet(move file)
     for at in 0..bytes.pieces() { std.sys.Fs.write_all(file, bytes.piece(at))? }

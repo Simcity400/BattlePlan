@@ -1,7 +1,7 @@
 """Build, gather and check BattlePlan's three release packages (Python 3.11+).
 
     pack      --platform windows-x86_64|linux-deb-amd64|linux-appimage-x86_64 --version V
-              --profile release|release-lto --feed URL|none --out NEW --dxc-archive FILE [platform inputs]
+              --profile release|release-lto --feed URL|none --out NEW [platform inputs]
     aggregate --channel C --version V --commit SHA --feed URL|none --out NEW [--allow-fixtures] PACKAGE_DIR...
     verify    --candidate DIR --out NEW [--signed FILE...] [--seven-zip 7z]
 
@@ -110,8 +110,6 @@ def pack(args, root=ROOT, index=None):
     feed = None if args.feed == "none" else args.feed
     if feed is not None and not feed.startswith("https://"):
         raise Refused(f"The feed {args.feed} is not HTTPS; give an HTTPS releases URL or none.")
-    if args.dxc_archive is None or not Path(args.dxc_archive).is_file():
-        raise Refused(f"--dxc-archive {args.dxc_archive} does not exist; pass the local pinned shader compiler archive.")
     if (args.commit is None) != (args.source_date is None):
         raise Refused("--commit and --source-date go together: the commit and its time in seconds since 1970.")
     if args.prebuilt_dir is None or not Path(args.prebuilt_dir).is_dir():
@@ -128,7 +126,7 @@ def pack(args, root=ROOT, index=None):
         try:
             manifest = rpw.pack_windows(
                 version=args.version, out_dir=out, channel=channel, profile=args.profile,
-                dxc_archive=Path(args.dxc_archive), makensis=args.makensis, seven_zip=args.seven_zip,
+                makensis=args.makensis, seven_zip=args.seven_zip,
                 prebuilt_dir=args.prebuilt_dir,
                 allow_unpinned_fixtures=args.allow_unpinned_fixtures, root=root)
         except rpw.PackError as error:
@@ -138,7 +136,7 @@ def pack(args, root=ROOT, index=None):
         asset, listing = out / manifest["installer"]["filename"], out / "windows-package-manifest.json"
         fixture = bool(manifest.get("fixture_mode"))
     else:
-        common = dict(version=args.version, app=Path(args.app), dxc_archive=Path(args.dxc_archive), dxc_library=None,
+        common = dict(version=args.version, app=Path(args.app),
                       out=out, commit=commit, source_date=source_date, prebuilt_dir=args.prebuilt_dir)
         try:
             if args.platform == "linux-deb-amd64":
@@ -372,6 +370,8 @@ def verify(candidate_dir, out, signed=None, seven_zip=None, index=None, root=ROO
     try:
         return release_smoke_windows.smoke_windows(
             manifest_path=checked, out_dir=out / "windows", installer=setup, spec_path=root / index["platforms"]["windows-x86_64"]["manifest"],
+            release=candidate["version"] if "windows-x86_64" in signed and not candidate.get("fixture") else None,
+            require_gui_subsystem=True,
             seven_zip=Path(seven_zip) if seven_zip else None)
     except release_smoke_windows.SmokeError as error:
         raise Refused(f"{setup.name}: {error}") from None
@@ -390,7 +390,6 @@ def main(argv=None):
     command.add_argument("--profile", required=True)
     command.add_argument("--feed", required=True, help="the HTTPS releases URL the apps read updates from, or none")
     command.add_argument("--out", required=True, type=absolute)
-    command.add_argument("--dxc-archive", type=absolute)
     command.add_argument("--commit")
     command.add_argument("--source-date", type=int)
     command.add_argument("--prebuilt-dir", type=absolute, help="the Windows programs with the libraries beside them, as tools/blood/packages.py gathers them")

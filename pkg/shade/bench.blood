@@ -13,6 +13,9 @@ priv const NO_CARD: str = "there is no graphics card to draw it with yet"
 priv const LAID_OVER: wgpu.BlendPart = wgpu.BlendPart { source: .SrcAlpha, destination: .OneMinusSrcAlpha }
 priv const GATHERED: wgpu.BlendPart = wgpu.BlendPart { source: .One, destination: .OneMinusSrcAlpha }
 
+/// Where the time of `Artwork.draw` went since somebody asked last, by the clock, in nanoseconds: the pictures that went to the card with their names and the pipelines, what the commands name, and the wait until the card has done them. `bytes`: of the pictures that went there.
+@derive(Copy, Eq)
+pub struct ArtTook { pub plans: u64 = 0, pub commands: u64 = 0, pub waits: u64 = 0, pub bytes: u64 = 0 }
 linear struct ArtBench {
     /// One, or none.
     cards: Vec<wgpu.Card>
@@ -21,6 +24,7 @@ linear struct ArtBench {
     uploads: Vec<ArtUpload>
     /// Counts how often a picture was asked for.
     clock: u64
+    took: ArtTook
     /// For slots to which the game binds nothing: a flat picture and a deep one.
     nothing: [Option<ArtNothing>; 2]
 }
@@ -43,7 +47,7 @@ priv struct ArtNothing {
 }
 
 fn ArtBench.new(move cards: Vec<wgpu.Card>) -> ArtBench {
-    ArtBench { cards, passes: Passes.open(), shaders: ArtShaders.new(), uploads: [], clock: 0, nothing: [.None, .None] }
+    ArtBench { cards, passes: Passes.open(), shaders: ArtShaders.new(), uploads: [], clock: 0, took: ArtTook {}, nothing: [.None, .None] }
 }
 
 /// Gives back all that lies on the card. The card itself keeps each thing until it has done what it was sent.
@@ -164,6 +168,7 @@ priv fn ArtBench.upload(mut bench: ArtBench, name: Name, texture: content.image.
         ShaderFault { why, .. } => fail ShaderFault { why }
         wgpu.CardFault { why, .. } => fail on_card(why)
     }
+    bench.took.bytes += incoming
     bench.uploads.push(made)
     made
 }
@@ -473,6 +478,7 @@ fn ArtBench.draw_go(mut bench: ArtBench, pictures: [content.image.Texture], asks
 }
 
 priv fn ArtBench.draw_held(mut bench: ArtBench, mut held: ArtHeld, pictures: [content.image.Texture], asks: [ArtAsk], wanted: Vec<ArtWanted>, starts: Vec<u64>, from: u64, to: u64, mut answers: Vec<Option<Result<ArtPixels, ShaderFault>>>) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let began = std.perf.now_ns()
     let (plans, bytes, known, pinned): (Vec<ArtPlans>, Vec<u8>, Map<u64, Name>, Set<Name>) = ([], [], Map.new(), Set.new())
     for at in from..to {
         let made = try bench.plan(pictures, asks[at], wanted.view_of()[starts[at]..starts[at + 1]], mut known, mut pinned, mut bytes)
@@ -481,6 +487,8 @@ priv fn ArtBench.draw_held(mut bench: ArtBench, mut held: ArtHeld, pictures: [co
             .Err(fault) => answers[at] = .Some(.Err(fault.clone()))
         }
     }
+    let planned = std.perf.now_ns()
+    bench.took.plans += planned - began
     if plans.is_empty() { return }
     start_anew(mut bytes)
     let given = held.room(bench.cards[0], bytes.len(), wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.VERTEX | wgpu.BufferUsage.COPY_DST)?
@@ -505,7 +513,10 @@ priv fn ArtBench.draw_held(mut bench: ArtBench, mut held: ArtHeld, pictures: [co
     for own in ready { own.record(mut encoder, read) }
     let commands = encoder.finish()?
     let _ = bench.cards[0].send_one(move commands)?
+    let sent = std.perf.now_ns()
+    bench.took.commands += sent - planned
     let pixels = bench.cards[0].read_buffer(read, total)?
+    bench.took.waits += std.perf.now_ns() - sent
     for own in ready { answers[own.ask] = .Some(.Ok(ArtPixels { size: own.size, rgba: pixels_of(own.size, own.layered, own.row, pixels.view_of()[own.at..own.at + own.row * own.size[1].to_u64()]) })) }
 }
 

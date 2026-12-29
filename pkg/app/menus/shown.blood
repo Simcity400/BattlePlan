@@ -191,7 +191,7 @@ pub fn Surfaces.overlay(mut s: Surfaces, key: draw.marks.Key, stamp: draw.marks.
 pub fn Surfaces.shield(mut s: Surfaces, key: draw.marks.Key) { let _ = s.hold(key, How { sort: .Shield, kit: PAGE_KIT }) }
 
 /// A window over the page that stays while something else is used, on the material of dialogs: nothing gets darker, a press beside it changes nothing and Escape is
-/// only heard, as `Heard.Back`. It does not count as open. `at`: its upper left corner. `height`: that of its content unless said.
+/// only heard, as `Heard.Back`. It counts as open over the page, like a popover. `at`: its upper left corner. `height`: that of its content unless said.
 pub struct Panel { pub label: str, pub at: draw.marks.Point, pub width: f32, pub height: Option<f32> = .None, pub most_height: Option<f32> = .None }
 /// Its owner moves it and makes it larger: a `Hit` with `ui.route.Sense { drags: true }` in it is heard as `Heard.Gripped`, and `cursor` says how the pointer looks there.
 ///

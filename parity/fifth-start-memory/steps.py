@@ -18,6 +18,7 @@ def main():
     ours, rust = rows(sys.argv[1]), rows(sys.argv[2]); spare = int(sys.argv[3]) if len(sys.argv) > 3 else 0
     if not ours or [own[0] for own in ours] != [own[0] for own in rust]: sys.exit("not the same steps")
     faults = [f"{own[0]}: {own[1]} MB, Rust {other[1]}" for own, other in zip(ours, rust) if own[1] > other[1] + spare]
+    # What the opening leaves for later is made with the steps right behind it: the most is told by the last step before the first page.
     opened = next((at for at, own in enumerate(ours) if "page:" in own[0]), len(ours)) - 1
     if ours[opened][2] > rust[opened][2] + spare: faults.insert(0, f"most until the first page: {ours[opened][2]} MB, Rust {rust[opened][2]}")
     faults += [f"{now[0]}: the card holds {now[3]} MB, {before[3]} on the page before" for before, now in zip(ours, ours[1:]) if "page:occupation" in now[0] and "page:" in before[0] and now[3] > before[3] + 40]

@@ -2,9 +2,9 @@
 /// the game's function. Who leads a party also tells on its country's stability and looks.
 namespace collector.governance.politics
 
-pub fn name_party_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { named(mut call) }
-pub fn construct_party_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { named(mut call) }
-priv fn named(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+pub fn name_party_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { named(mut call) }
+pub fn construct_party_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { named(mut call) }
+priv fn named(mut call: collector.core.Call) -> bool needs { collector.core.Noted } {
     let party = call.arguments[0]
     PARTY_NAMES.touch(mut call, party)
     true

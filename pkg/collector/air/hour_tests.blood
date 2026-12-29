@@ -10,7 +10,7 @@ priv fn first_hour() -> collector.projection.At {
 
 /// What `Air.read` lays out for the crew, one after the other on this thread.
 priv fn read_alone(mut air: Air, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
-    let asked = Asked { at, hooks: HOOKS, mode: air.mode, is_scored: air.is_scored }
+    let asked = Asked { at, hooks: HOOKS, rests: collector.capture.sampling.Rests.nobody(), mode: air.mode, is_scored: air.is_scored }
     let withheld = collector.memory.Withheld.nothing()
     air.each_picture() { mut picture => picture.begins_alone() }
     let wanted = air.flights.begin(asked, mut withheld, mut times)
@@ -40,7 +40,7 @@ test "a game of which nothing can be read leaves every table with its reason" {
         air.read_viewers(at, [], .Unavailable("no census"), mut times)
         let no_countries = "country array unreadable or invalid"
         assert (try air.memberships()) is .Err(refused) && refused.why == no_countries
-        let told = air.tell(at, stretch, [], mut times)
+        let told = air.tell(at, stretch, [], collector.capture.sampling.Rests.nobody(), mut times)
         air.settled()
         for why in [collector.sorties.why_of(told.wings), collector.sorties.why_of(told.wing_equipment), collector.sorties.why_of(told.wing_cumulative), collector.sorties.why_of(told.wing_scores)] { assert why == no_countries }
         assert [collector.sorties.why_of(told.bases), collector.sorties.why_of(told.base_registrations)] == ["air base pointer unreadable or address overflow", "air base pointer unreadable or address overflow"]
@@ -66,7 +66,7 @@ test "what a recording of the map leaves out is neither read nor told" {
         let air = Air.new(.Map, false)
         read_alone(mut air, at, mut times)
         air.read_viewers(at, [], .Rows(0), mut times)
-        let told = air.tell(at, stretch, [], mut times)
+        let told = air.tell(at, stretch, [], collector.capture.sampling.Rests.nobody(), mut times)
         assert told.aces is .NotRead && told.statistics is .NotRead && told.wing_cumulative is .NotRead && told.theatre_areas is .NotRead && told.stationed_units is .NotRead && told.unit_intel is .NotRead
         assert told.wing_scores is .NotRead && told.score_multipliers is .NotRead && collector.sorties.why_of(told.country_scores) == record.tables.GAME_SCORE_DISABLED_REASON && told.wings is .Unavailable(_)
         air.forget()
@@ -76,7 +76,7 @@ test "without the places of the game every job fails, and the hour is given up" 
     provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let times = collector.timing.TableTimes.new()
         let air = Air.new(.Full, true)
-        assert !air.read(first_hour(), HOOKS, mut times)
+        assert !air.read(first_hour(), HOOKS, collector.capture.sampling.Rests.nobody(), mut times)
         air.forget()
     }
 }

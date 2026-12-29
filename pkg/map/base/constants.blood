@@ -84,7 +84,7 @@ priv fn same_step(a: [u32], b: [u32], at: u64) -> bool {
 pub fn Constants.settle(mut constants: Constants, card: wgpu.Card, mut writes: Writes) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let size = constants.words.len()
     if size == 0 { return }
-    if constants.buffer.fit(card, size * 4 + constants.behind, 16384)? { constants.held.clear() }
+    let _ = constants.buffer.fit_on(card, size * 4 + constants.behind, 16384, constants.held.len() * 4, mut writes)?
     let to = constants.buffer.buffer()
     constants.tell_changes({ at, step => writes.put(to, at, step) })
 }
@@ -140,6 +140,11 @@ pub struct Growing {
     pub label: str
     pub usage: u64
     held: Vec<wgpu.Buffer> = []
+    /// The smaller one before it, until the picture is recorded in which what it holds moves along.
+    before: Vec<wgpu.Buffer> = []
+    before_bytes: u64 = 0
+    /// How many of its bytes count again when that picture is lost.
+    room_before: u64 = 0
     /// Bytes that fit.
     pub room: u64 = 0
 }
@@ -156,10 +161,46 @@ pub fn Growing.fit(mut growing: Growing, card: wgpu.Card, size: u64, least: u64)
     true
 }
 
+/// The same for a list of which only what differs is written: the first `kept` bytes move into the larger buffer on the card, and nobody writes them again. When the picture never reaches the card the
+/// larger one holds nothing: whoever hears of it says `lost`, or writes everything.
+pub fn Growing.fit_on(mut growing: Growing, card: wgpu.Card, size: u64, least: u64, kept: u64, mut writes: Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    growing.let_go()
+    if growing.room >= size && !growing.held.is_empty() { return false }
+    let room = grown(size, least)
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: growing.label.clone(), size: room, usage: growing.usage | wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC })?
+    growing.before = std.mem.replace(mut growing.held, [buffer])
+    let bytes = std.num.min(kept, growing.room)
+    if bytes > 0 && !growing.before.is_empty() { writes.carry(growing.before[0], buffer, bytes) }
+    growing.room_before = growing.room
+    growing.before_bytes = growing.room
+    growing.room = room
+    true
+}
+/// The last picture never reached the card. The smaller buffer still has all that stood in it before, so that one counts again, and with the next `fit_on` it moves once more. What was written with the picture has to be written again.
+fn Growing.lost(mut growing: Growing) {
+    if growing.before.is_empty() || growing.room_before == 0 { return }
+    std.mem.swap(mut growing.held, mut growing.before)
+    growing.before_bytes = growing.room
+    growing.room = growing.room_before
+    // Said once more for the same picture it goes no further back: the other one is empty.
+    growing.room_before = 0
+}
+/// It has reached the card, and whoever wrote with it doesn't know that any more: from here on nobody goes back.
+fn Growing.arrived(mut growing: Growing) { growing.room_before = 0 }
+priv fn Growing.let_go(mut growing: Growing) needs { wgpu.Gpu } {
+    for old in growing.before { old.release() }
+    growing.before.clear()
+    growing.before_bytes = 0
+}
+
+/// Bytes on the card, with the smaller buffer that waits for the picture. For whoever measures.
+fn Growing.bytes(growing: Growing) -> u64 { growing.room + growing.before_bytes }
+
 /// The buffer, once `fit` made one.
 pub fn Growing.buffer(growing: Growing) -> wgpu.Buffer { growing.held[0] }
 
 pub fn Growing.release(mut growing: Growing) needs { wgpu.Gpu } {
+    growing.let_go()
     for buffer in growing.held { buffer.release() }
     growing.held.clear()
     growing.room = 0

@@ -218,7 +218,7 @@ name = "packages"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["packaging/**", "LICENSES/**", "libs/*.toml", "libs/wgpu-native/**", "pkg/**/LICENSE*", "vendor/bgpu/LICENSE", "vendor/bgpu/THIRD-PARTY-NOTICES.md", "pkg/collector/**", "pkg/engine/**", "pkg/exe/build/**", "pkg/publish/games/**", "pkg/recorder/native/**", "pkg/recorder/proton/**", "pkg/tray/program/**", "pkg/update/**", "tools/shipped.json", "tools/ci.py", "tools/package_release.py", "tools/release_linux.py", "tools/release_pack_windows.py", "tools/blood/linux.py", "tools/blood/packages.py"]
+inputs = ["packaging/**", "LICENSES/**", "libs/*.toml", "pkg/**/LICENSE*", "vendor/bgpu/LICENSE", "vendor/bgpu/THIRD-PARTY-NOTICES.md", "pkg/collector/**", "pkg/engine/**", "pkg/exe/build/**", "pkg/publish/games/**", "pkg/recorder/native/**", "pkg/recorder/proton/**", "pkg/tray/program/**", "pkg/update/**", "tools/shipped.json", "tools/ci.py", "tools/package_release.py", "tools/release_linux.py", "tools/release_pack_windows.py", "tools/blood/linux.py", "tools/blood/packages.py"]
 command = ["{python}", "tools/blood/packages.py", "check"]
 
 [[job]]

@@ -116,6 +116,15 @@ impl facts.sweep.Sweep for BombingSweep {
         end_dark(mut sweep.found.dark, through)
         end_dark(mut sweep.found.unplaced, through)
     }
+    /// The words are looked for again and stay for the last part.
+    fn shed(mut sweep: BombingSweep) -> Option<Vec<u8>> {
+        if sweep.found.damage.len() * std.mem.size_of<FoundDamage>() < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, Bombing.nothing())
+        sweep.found.texts = std.mem.take(mut part.texts)
+        sweep.found.dark = facts.sweep.open_dark(mut part.dark)
+        sweep.found.unplaced = facts.sweep.open_dark(mut part.unplaced)
+        facts.sweep.part_of(part)
+    }
 }
 /// The slot of a country's number, if somebody holds it.
 priv fn BombingSweep.slot_of(sweep: BombingSweep, links: facts.kit.TableAt, country: Option<i64>) -> u32 {

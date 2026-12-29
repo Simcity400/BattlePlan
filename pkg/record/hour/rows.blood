@@ -2,20 +2,26 @@
 namespace record.hour
 
 /// A table as this build knows it, with the columns that somebody wants.
-priv struct Known {
+struct Known {
     name: str
     id: record.file.TableId
     columns: Vec<record.rows.Column>
     /// Which columns of the table those are.
     fields: Vec<u16>
+    only: Option<KeyPattern> = .None
 }
 
-/// Some columns of a table, by their place in `Table.columns`.
-pub struct Part { pub table: record.tables.Table, pub columns: Vec<u16> }
+/// Keys that are the same in these bits, such as all rows of a key's second part.
+@derive(Copy, Eq)
+pub struct KeyPattern { pub bits: record.file.Key, pub same: record.file.Key }
+fn KeyPattern.fits(pattern: KeyPattern, key: record.file.Key) -> bool { key.high & pattern.bits.high == pattern.same.high && key.low & pattern.bits.low == pattern.same.low }
+
+/// Some columns of a table, by their place in `Table.columns`. `only`: of all its rows those whose keys fit, for whoever needs few of many. No other one is made or put in order, and as little as can be is read of it.
+pub struct Part { pub table: record.tables.Table, pub columns: Vec<u16>, pub only: Option<KeyPattern> = .None }
 pub fn Part.whole(table: record.tables.Table) -> Part { Part { table, columns: [i.to_u16() for i in 0..table.columns().len()] } }
 priv fn Part.known(part: Part) -> Known {
     let all = part.table.columns()
-    Known { name: part.table.name(), id: .Recorded(part.table.id()), columns: [all[i.to_u64()].clone() for i in part.columns], fields: part.columns.clone() }
+    Known { name: part.table.name(), id: .Recorded(part.table.id()), columns: [all[i.to_u64()].clone() for i in part.columns], fields: part.columns.clone(), only: part.only }
 }
 
 /// Why a table has no rows to show. The rest of the recording may still be whole.
@@ -62,14 +68,19 @@ pub fn rows(on: record.file.Recording, kept: Kept, run: record.file.Run, tables:
 /// The same with only some columns of each table, in the order in which they are wanted.
 pub fn rows_with(on: record.file.Recording, kept: Kept, run: record.file.Run, parts: [Part], hour: i32) -> Vec<Found> needs { record.file.Reading, std.tasks.Tasks } {
     let known = [part.known() for part in parts]
-    let wishes = wishes_of(known)
+    let listed = [Listed.of(on, kept, run, schema) for schema in known]
+    let wishes = wishes_of(known, listed)
     let planes = read(on, kept, wishes, [record.file.RunHour { run: run.directory.run, hour }])
-    let whole: Vec<u64> = [i for i in 0..planes.len() if planes[i].standing.has_values()]
+    let whole: Vec<u64> = [i for i in 0..planes.len() if planes[i].standing.has_values() && listed[i] is .None]
     let ids: Vec<record.file.TableId> = [known[i].id for i in whole]
     let keys = keys_together(on, kept, run.directory.run, ids)
     let tables: Vec<Keyed> = Vec.with_capacity(planes.len())
     let next: u64 = 0
     for own in move planes {
+        if listed[tables.len()] is .Some(few) {
+            tables.push(Keyed { planes: own, keys: .Ok(few.keys.clone()) })
+            continue
+        }
         let has_keys = next < whole.len() && whole[next] == tables.len()
         tables.push(Keyed { planes: own, keys: if has_keys { std.mem.replace(mut keys[next], .Ok([])) } else { .Ok([]) } })
         if has_keys { next += 1 }
@@ -79,21 +90,97 @@ pub fn rows_with(on: record.file.Recording, kept: Kept, run: record.file.Run, pa
 /// The same for whoever goes from hour to hour.
 pub fn rows_following(mut following: Following, on: record.file.Recording, kept: Kept, run: record.file.Run, parts: [Part], hour: i32) -> Vec<Found> needs { record.file.Reading, std.tasks.Tasks } {
     let known = [part.known() for part in parts]
-    let wishes = wishes_of(known)
-    found_in(run, known, following.tables_at(on, kept, wishes, record.file.RunHour { run: run.directory.run, hour }))
+    let at = record.file.RunHour { run: run.directory.run, hour }
+    following.turn_to(on, at)
+    let listed = [following.listed(on, kept, run, schema) for schema in known]
+    let tables = following.tables_at(on, kept, wishes_of(known, listed), at)
+    for i in 0..tables.len() { if listed[i] is .Some(few) { tables[i].keys = .Ok(few.keys.clone()) } }
+    found_in(run, known, tables)
 }
-priv fn wishes_of(known: [Known]) -> Vec<Wish> { [Wish { table: schema.id, fields: [.Value(i) for i in schema.fields], rows: .All } for schema in known] }
+priv fn wishes_of(known: [Known], listed: [Option<Listed>]) -> Vec<Wish> {
+    [Wish { table: known[i].id, fields: [.Value(field) for field in known[i].fields], rows: if listed[i] is .Some(few) { .Rows(few.rows.clone()) } else { .All } } for i in 0..known.len()]
+}
+
+/// The rows of a table that fit a pattern, by their number in the run, and their keys.
+struct Listed { table: record.file.TableId, only: KeyPattern, rows: Vec<u32>, keys: Vec<record.file.Key> }
+/// None: all rows are wanted, or their keys can't be read, which whoever then asks for all of them is told.
+fn Listed.of(on: record.file.Recording, kept: Kept, run: record.file.Run, schema: Known) -> Option<Listed> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(only) = schema.only else { return .None }
+    let .Some(table) = run.directory.table(schema.id) else { return .None }
+    let keys = on.keys_of(kept, table) catch { _ => return .None }
+    let rows = [row.to_u32() for row in 0..keys.len() if only.fits(keys[row])]
+    let few = [keys[row.to_u64()] for row in rows]
+    .Some(Listed { table: schema.id, only, rows, keys: few })
+}
+/// The same, looked for once in a run.
+priv fn Following.listed(mut following: Following, on: record.file.Recording, kept: Kept, run: record.file.Run, schema: Known) -> Option<Listed> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(only) = schema.only else { return .None }
+    if following.listed.find_index({ own => own.table == schema.id && own.only == only }) is .Some(at) { return .Some(following.listed[at].clone()) }
+    let found = Listed.of(on, kept, run, schema)
+    if found is .Some(own) { following.listed.push(own.clone()) }
+    found
+}
 /// `tables` has the cells and keys of each, in their order.
-priv fn found_in(run: record.file.Run, known: [Known], move tables: Vec<Keyed>) -> Vec<Found> {
+priv fn found_in(run: record.file.Run, known: [Known], move tables: Vec<Keyed>) -> Vec<Found> needs { std.tasks.Tasks } {
+    let large = [at for at in 0..tables.len() if tables[at].planes.standing == .Complete && tables[at].planes.alive.len() * (tables[at].planes.columns.len() + 1) >= LARGE_TABLE]
+    if large.len() < 2 {
+        let answers: Vec<Found> = Vec.with_capacity(known.len())
+        let next: u64 = 0
+        for own in move tables {
+            let held = if own.planes.standing is .Unreadable(_) { Held.NEVER } else { own.planes.held }
+            let rows = try rows_of(run, known[next], move own, mut held)
+            answers.push(Found { rows, held })
+            next += 1
+        }
+        return answers
+    }
+    let checked = std.tasks.par_map_dynamic(large, 1) { at => checked_rows(run, known[at], tables[at]) }
     let answers: Vec<Found> = Vec.with_capacity(known.len())
-    let next: u64 = 0
+    let (next, at_large): (u64, u64) = (0, 0)
     for own in move tables {
         let held = if own.planes.standing is .Unreadable(_) { Held.NEVER } else { own.planes.held }
-        let rows = try rows_of(run, known[next], move own, mut held)
-        answers.push(Found { rows, held })
+        if at_large < large.len() && large[at_large] == next {
+            let made = std.mem.replace(mut checked[at_large], .Ok([]))
+            at_large += 1
+            let rows: Result<TableRows, TableRefused> = match move made {
+                .Ok(live) => {
+                    let Keyed { planes, keys: told } = move own
+                    let .Ok(keys) = move told else {
+                        assert false
+                        .Err(known[next].unavailable("keys missing after check"))
+                    }
+                    let Planes { columns, .. } = move planes
+                    .Ok(TableRows { keys, rows: live, columns })
+                }
+                .Err((refused, resets)) => {
+                    if resets { held = Held.NEVER }
+                    .Err(refused)
+                }
+            }
+            answers.push(Found { rows, held })
+        } else {
+            let rows = try rows_of(run, known[next], move own, mut held)
+            answers.push(Found { rows, held })
+        }
         next += 1
     }
     answers
+}
+/// So many cells take longer to check than a task to begin.
+priv const LARGE_TABLE: u64 = 4_000
+
+priv fn checked_rows(run: record.file.Run, schema: Known, own: Keyed) -> Result<Vec<u32>, (TableRefused, bool)> {
+    let .Some(table) = run.directory.table(schema.id) else { return .Err((refusal_of(own.planes, schema), false)) }
+    if table.shape == .Log { return .Err((schema.unavailable("${schema.name} is a log, whose rows are born one by one"), false)) }
+    if (try check_kinds(table, schema)) is .Err(refused) { return .Err((refused, false)) }
+    if own.planes.standing != .Complete { return .Err((refusal_of(own.planes, schema), false)) }
+    let .Ok(keys) = own.keys else {
+        let .Err(refused) = own.keys else { return .Err((schema.unavailable("keys missing"), true)) }
+        return .Err((schema.unreadable(Damage { epoch: .None, why: .Some(refused.clone()) }, own.planes.at.hour), true))
+    }
+    let rows = live_rows(own.planes.alive, keys)
+    if (try check_cells(rows, own.planes.columns, schema)) is .Err(refused) { return .Err((refused, false)) }
+    .Ok(rows)
 }
 
 @cold
@@ -149,21 +236,42 @@ priv fn refusal_of(planes: Planes, schema: Known) -> TableRefused {
 
 /// The rows that are there, by key.
 priv fn live_rows(alive: record.file.Plane, keys: [record.file.Key]) -> Vec<u32> {
-    let rows: Vec<u32> = Vec.with_capacity(keys.len())
-    let sorted = true
-    let last = record.file.Key { high: 0, low: 0 }
-    for row in 0..std.num.min(alive.len(), keys.len()) {
-        if alive.states[row] != .Value { continue }
-        if keys[row] < last { sorted = false }
-        last = keys[row]
-        rows.push(row.to_u32())
+    let count = std.num.min(alive.len(), keys.len())
+    // Each is written, and stays where the row is there: nothing has to be foreseen for one that is not.
+    let (rows, next) = (Vec.filled(count, 0u32), 0u64)
+    let states = alive.states.view_of()[..count]
+    for row in 0..count {
+        rows[next] = row.to_u32()
+        next += if states[row] == .Value { 1 } else { 0 }
     }
-    if !sorted { rows.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) } }
-    rows
+    rows.truncate(next)
+    let sorted: u64 = 0
+    let last = record.file.Key { high: 0, low: 0 }
+    while sorted < rows.len() {
+        let key = keys[rows[sorted].to_u64()]
+        if key.high < last.high || (key.high == last.high && key.low < last.low) { break }
+        last = key
+        sorted += 1
+    }
+    if sorted == rows.len() { return rows }
+    // What was there at first lies in order, and those that came later behind it: only they have to be sorted.
+    let late = rows.view_of()[sorted..].to_vec()
+    late.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
+    let (all, next): (Vec<u32>, u64) = (Vec.with_capacity(rows.len()), 0)
+    for row in late {
+        while next < sorted && !(keys[row.to_u64()] < keys[rows[next].to_u64()]) { all.push(rows[next]); next += 1 }
+        all.push(row)
+    }
+    while next < sorted { all.push(rows[next]); next += 1 }
+    all
 }
 
 /// Refuses the table when a row that is there has a cell its fields cannot say, such as one that is not recorded.
 priv fn check_cells(rows: [u32], columns: [record.file.Plane], schema: Known) fails { TableRefused } {
+    // A column lies together, and most have nothing to refuse. The first cell that is refused is named row by row.
+    let (is_whole, side_by_side) = (true, lie_side_by_side(rows))
+    for i in 0..columns.len() { if refuses_cell(rows, side_by_side, columns[i], schema.columns[i].may_lack) { is_whole = false } }
+    if is_whole { return }
     for row in rows {
         for i in 0..columns.len() {
             let state = columns[i].state(row.to_u64())
@@ -173,6 +281,30 @@ priv fn check_cells(rows: [u32], columns: [record.file.Plane], schema: Known) fa
             if columns[i].kind == .Bytes { fail schema.unavailable("A Missing cell in a ${if schema.columns[i].kind == .Bytes { "text" } else { schema.columns[i].kind.name() }} column") }
         }
     }
+}
+
+/// Whether each row is the one behind the row before it.
+@overflow(wrap)
+priv fn lie_side_by_side(rows: [u32]) -> bool {
+    let gaps: u64 = 0
+    for at in 1..rows.len() { gaps += if rows[at] == rows[at - 1] + 1 { 0 } else { 1 } }
+    !rows.is_empty() && gaps == 0
+}
+/// Whether the loop above would refuse a cell of this column.
+priv fn refuses_cell(rows: [u32], side_by_side: bool, column: record.file.Plane, may_lack: bool) -> bool {
+    let (missing, unrecorded): (u64, u64) = (if column.kind == .Bytes { 1 } else { 0 }, if may_lack { 0 } else { 1 })
+    let refused: u64 = 0
+    // Rows that lie side by side in their order are looked at many at once.
+    if side_by_side && rows[0].to_u64() + rows.len() <= column.states.len() {
+        for state in column.states.view_of()[rows[0].to_u64()..rows[0].to_u64() + rows.len()] { refused += if state == .Value { 0 } else { 1 } }
+        if refused == 0 { return false }
+        refused = 0
+    }
+    for row in rows {
+        let state = column.state(row.to_u64())
+        if state != .Value { refused += if state == .Missing { missing } else if state == .Unrecorded { unrecorded } else { 1 } }
+    }
+    refused > 0
 }
 
 /// The row at a place, by the type that its table's rows have. `cells` is room for one row, which serves the next one too.

@@ -8,19 +8,28 @@ const USAGE: str = "parity_decades_found lacking FILE
     each finding that a run lacks, and the version that the file holds instead. Exit code 3 when there is one
 parity_decades_found complete FILE
     puts them into FILE itself, as the recorder does behind a session
+parity_decades_found steps FILE
+    puts only the whole steps of charts into FILE (`facts.all.step_tables`), and says how long making them took
 parity_decades_found weigh FILE [FINDING ..]
     what each finding of all runs takes in the file and unpacked, and how long a page waits until it is read and sound:
     HELD|finding|runs that have it|of so many|stored bytes|unpacked bytes|ms to unpack|ms with taking apart|ms of processors|bytes in memory
+    and STEPS|log|runs that have it|stored bytes|unpacked bytes for the whole steps of charts, without names alone
 parity_decades_found agree FILE [FINDING ..]
     whether each finding that a run holds, whoever wrote it and in how many parts, is byte for byte what this program's sweep makes of the run:
     AGREES|run|finding, DIFFERS|run|finding|bytes in the file|bytes of the sweep, UNREAD|run|finding (named in this version and not taken), OTHER|run|finding|version. Exit code 3 for the second and third
+parity_decades_found leaves FILE [FINDING ..]
+    each finding that lies there by country: LEAVES|finding|blocks|stored bytes|unpacked bytes|ms for the first country asked, with the disk|middle of eight countries|most|ms for the whole finding|whether that was there
+parity_decades_found flip FILE COUNT SEED
+    turns so many bits of a temporary copy of the leaves of FILE, one after the other and back again, and reads three countries behind each. Exit code 3 when a leaf told something else than before
+parity_decades_found plant FILE number|country|late|lost
+    writes wrong power spending leaves into a new copy in the current directory and prints its path: an amount one higher, the leaves of two countries exchanged, everything told an hour late, the last charge of a country missing
 parity_decades_found pad FILE BYTES
     lets FILE grow to so many bytes, with nothing in them that anybody reads: what is written next lies behind 2 or 4 GB"
 
 /// 0 when it went as it should, 1 when it did not, 2 when it was called wrongly, 3 when findings are lacking.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let args = std.os.args()
-    let is_known = (args.len() == 2 && (args[0] == "lacking" || args[0] == "complete")) || (args.len() >= 2 && (args[0] == "weigh" || args[0] == "agree")) || (args.len() == 3 && args[0] == "pad")
+    let is_known = (args.len() == 2 && (args[0] == "lacking" || args[0] == "complete" || args[0] == "steps")) || (args.len() >= 2 && (args[0] == "weigh" || args[0] == "agree")) || (args.len() == 3 && (args[0] == "pad" || args[0] == "plant")) || (args.len() >= 2 && args[0] == "leaves") || (args.len() == 4 && args[0] == "flip")
     if !is_known {
         std.sys.Stdio.eprintln(USAGE)
         return 2
@@ -37,15 +46,54 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
     }
 }
 
-priv fn asked(args: [str]) -> u64 needs { publish.Outside } fails { Failed } {
+priv fn asked(args: [str]) -> u64 needs { publish.Outside, std.sys.Process } fails { Failed } {
     if args[0] == "weigh" {
         weigh(args[1], args[2..])?
         return 0
     }
     if args[0] == "agree" { return agree(args[1], args[2..])? }
+    if args[0] == "steps" {
+        put_steps(args[1])?
+        return 0
+    }
+    if args[0] == "leaves" {
+        weigh_leaves(args[1], args[2..])?
+        return 0
+    }
+    if args[0] == "plant" || args[0] == "flip" {
+        let folder = "leaves-${std.os.current_pid()}"
+        std.sys.Fs.create_dir(folder) catch { _ => fail Failed { why: "cannot make a new folder $folder" } }
+        errdefer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let copy = "$folder/own.battleplan"
+        let _ = std.sys.Fs.copy_file(args[1], copy) catch { _ => fail Failed { why: "cannot copy the recording into $folder" } }
+        if args[0] == "plant" {
+            plant(copy, args[2])?
+            say("PLANTED|$copy")
+            return 0
+        }
+        let wrong = flip(copy, std.num.parse_u64(args[2]) ?? 0, std.num.parse_u64(args[3]) ?? 1)?
+        let _ = try std.sys.Fs.remove_tree(folder)
+        return wrong
+    }
     if args[0] == "pad" { padded(args[1], std.num.parse_u64(args[2]) ?? 0)? } else { work(args[0] == "complete", args[1])? }
 }
 
+priv fn put_steps(path: str) needs { publish.Outside } fails { Failed } {
+    let on = opened(path)?
+    let (clock, before) = (std.time.Timer.start(), sys.process.process_ns())
+    let tables: Vec<record.write.FoundTable> = []
+    let failed: Option<str> = .None
+    for run in on.runs {
+        let made = try facts.all.step_tables(on, run, [], record.write.Stop.new())
+        match move made { .Ok(own) => tables.append_move(own), .Err(why) => failed = .Some(why.text()) }
+    }
+    let (took, spent) = (clock.elapsed_ns(), sys.process.process_ns() - before)
+    on.close()
+    if failed is .Some(why) { fail Failed { why: why.clone() } }
+    let count = tables.len()
+    let revised = publish.live.revise(path, publish.live.Added { found: tables, keeps_date: true, ..publish.live.Added.nothing() }) catch { why => fail Failed { why: why.text() } }
+    say("MADE|$count logs|${told(took)} ms|${told(spent)} ms of processors|${revised.revision.length} bytes|${revised.left_out} had no room")
+}
 /// How many are lacking in the end.
 priv fn work(completes: bool, path: str) -> u64 needs { publish.Outside } fails { Failed } {
     let lacks = lacking(path)?
@@ -81,7 +129,15 @@ priv fn lacking(path: str) -> u64 needs { publish.Outside } fails { Failed } {
             lacks += 1
         }
     }
-    say("$lacks of ${facts.all.FINDINGS.len() * on.runs.len()} findings are lacking")
+    let leaves: u64 = 0
+    for run in on.runs {
+        for finding in facts.all.lacking_leaves(on, run) {
+            say("run ${run.directory.run} lacks the leaves of ${facts.all.name_of(finding)}")
+            leaves += 1
+        }
+    }
+    lacks += leaves
+    say("$lacks of ${(facts.all.FINDINGS.len() + facts.all.BY_COUNTRY.len()) * on.runs.len()} findings and leaves by country are lacking, $leaves of them leaves")
     lacks
 }
 
@@ -89,6 +145,7 @@ priv fn lacking(path: str) -> u64 needs { publish.Outside } fails { Failed } {
 priv fn weigh(path: str, names: [str]) needs { publish.Outside } fails { Failed } {
     let on = opened(path)?
     defer on.close()
+    if names.is_empty() { weigh_steps(on) }
     for finding in facts.all.FINDINGS {
         let name = facts.all.name_of(finding)
         if finding == .MapEngaged || (!names.is_empty() && !std.slice.any(names, { own => own == name })) { continue }
@@ -117,6 +174,22 @@ priv fn weigh(path: str, names: [str]) needs { publish.Outside } fails { Failed 
         let memory: u64 = 0
         for one in bytes { memory += one }
         say("HELD|$name|$held|${on.runs.len()}|$stored|$raw|${told(unpacked)}|${told(ended - began)}|${told(spent - cpu)}|$memory")
+    }
+}
+/// What the logs of whole steps take.
+priv fn weigh_steps(on: record.file.Recording) needs { std.sys.Stdio } {
+    for number in 0..on.container.root.forms.len() {
+        let name = on.container.root.forms[number].name
+        if !name.starts_with(record.write.STEPS) { continue }
+        let (held, stored, raw): (u64, u64, u64) = (0, 0, 0)
+        for run in on.runs {
+            for own in run.directory.tables {
+                if own.table != .Form(number.to_u16()) { continue }
+                held += 1
+                for block in own.log_blocks { stored += block.section.extent.stored.to_u64(); raw += block.section.extent.raw.to_u64() }
+            }
+        }
+        say("STEPS|$name|$held|$stored|$raw")
     }
 }
 /// How many are read otherwise than a sweep makes them, or not at all.
@@ -150,7 +223,7 @@ priv fn agree(path: str, names: [str]) -> u64 needs { publish.Outside } fails { 
     wrong
 }
 /// Milliseconds with a tenth.
-priv fn told(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10}" }
+fn told(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10}" }
 
 /// Writes a section of noise again and again, each in the place of the last one, and in the end one of a byte.
 priv fn padded(path: str, bytes: u64) -> u64 needs { publish.Outside } fails { Failed } {
@@ -183,12 +256,12 @@ priv fn grow(mut writer: record.write.Writer, bytes: u64) needs { record.write.W
     writer.commit()?
 }
 
-priv fn opened(path: str) -> record.file.Recording needs { publish.Outside } fails { Failed } {
+fn opened(path: str) -> record.file.Recording needs { publish.Outside } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { why: why.text() } }
 }
 
-priv fn say(line: str) needs { std.sys.Stdio } {
+fn say(line: str) needs { std.sys.Stdio } {
     let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))
 }

@@ -45,6 +45,18 @@ test "the band that snow counts in" {
     assert saturate(std.f32.NAN) == 0.0f32 && saturate(-1.0f32) == 0.0f32 && saturate(3.0f32) == 1.0f32
 }
 
+test "winter walks regions by id and each province once in template order" {
+    let volume = BoxVolume { day: "", night: "", day_winter: .None, night_winter: .None, position: [5.0f32; 3], size: [10.0f32; 3], fade_distance: 0.0f32 }
+    let land = Extent { known: true, land: true, area: 1, size: [2, 2] }
+    let provinces = [Extent {}, land, land, land, Extent { land: false, ..land }, Extent { low: [20, 20], ..land }]
+    let regions: std.BTreeMap<u32, content.map.regions.StrategicRegion> = std.BTreeMap.new()
+    let area = content.map.regions.StrategicRegion { id: 9, name_key: .Ok(""), provinces: [1], naval_terrain: .None, static_modifiers: false, static_modifier_names: [], periods: [], periods_refused: .None }
+    let _ = regions.insert(9, area.clone())
+    let _ = regions.insert(3, content.map.regions.StrategicRegion { id: 3, provinces: [3, 2, 3, 4, 5], ..area })
+    let records = records_under(volume, regions, provinces)
+    assert records == [SnowRecord { province: 2, weight: 2.0f32 / 3.0f32 }, SnowRecord { province: 1, weight: 1.0f32 / 3.0f32 }]
+}
+
 test "a region without recorded snow makes no factor" {
     let winter = Winter { defines: SnowDefines { per_province: [0.0f32, 1.0f32], total: [0.0f32, 1.0f32] }, records: [[SnowRecord { province: 1, weight: 0.25f32 }, SnowRecord { province: 2, weight: 0.75f32 }], []] }
     assert winter.factor(0, { province => if province == 1 { Option.Some(100000i64) } else { Option.Some(0i64) } }) == .Some(0.25f32)

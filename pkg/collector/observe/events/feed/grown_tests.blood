@@ -1,0 +1,141 @@
+namespace collector.observe.events.feed
+
+priv const GAME: u64 = 0x10000
+priv const COUNTRIES: u64 = 0x20000
+priv const LINKS: u64 = 0x21000
+priv const ROWS: u64 = 0x22000
+priv const NAMED_AT: u64 = 0x23000
+/// The object of country `number`, and its status.
+priv fn country_at(number: u64) -> u64 { 0x30000 + number * 0x4000 }
+priv fn status_at(number: u64) -> u64 { 0x60000 + number * 0x1000 }
+/// Countries 1 to 4 and their decisions. In list `kind` of country 3 stand two targets; the last is country 2 with 4 at its root, and its decision has the name `name`.
+priv fn country_world(kind: u8, name: str) -> collector.observe.changes.Made {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(engine.world.GameState.SINGLETON_RVA.at, GAME)
+    made.put_32(GAME + engine.world.GameState.CURRENT_HOUR.offset, 60_791_051)
+    made.put_list(GAME + engine.world.GameState.COUNTRIES.offset, COUNTRIES, [country_at(0), country_at(1), country_at(2), country_at(3), country_at(4)])
+    made.put_64(GAME + engine.world.GameState.COUNTRY_LINKS.offset, LINKS)
+    made.put_32(GAME + engine.world.GameState.COUNTRY_LINKS.offset + 8, 5)
+    made.put_32(GAME + engine.world.GameState.COUNTRY_LINKS.offset + 12, 5)
+    for number in 0u64..5 {
+        made.put_32(LINKS + number * 4, number.to_u32())
+        made.put_64(country_at(number), engine.country.Country.VTABLE_RVA.at)
+        made.put_32(country_at(number) + engine.country.Country.ID.offset, number.to_u32())
+        made.put_32(country_at(number) + engine.country.Country.SURRENDER_TARGET.offset, number.to_u32() * 7)
+        made.put_64(status_at(number), engine.events.DecisionStatus.VTABLE_RVA.at)
+        made.put_64(status_at(number) + engine.events.DecisionStatus.COUNTRY.offset, country_at(number))
+        // So that what lies before each of the lists can be read, as in the game.
+        for word in 2u64..0x40 { made.put_64(status_at(number) + word * 8, 0) }
+    }
+    let header = header_of(kind)
+    made.put_64(header, ROWS)
+    made.put_32(header + 8, 4)
+    made.put_32(header + 12, 2)
+    for row in 0u64..2 {
+        made.put_32(ROWS + row * 24, if row == 0 { 1 } else { 2 })
+        made.put_64(ROWS + row * 24 + engine.events.DecisionRuntime.CANDIDATE_DEFINITION.offset, NAMED_AT)
+        made.put_32(ROWS + row * 24 + engine.events.DecisionRuntime.CANDIDATE_ROOT.offset, 4)
+    }
+    let text = std.bytes.of_str(name)
+    let head = NAMED_AT + engine.events.Decision.TOKEN.offset
+    let is_inline = text.len() <= 15
+    let bytes_at = if is_inline { head } else { NAMED_AT + 0x800 }
+    for word in 0u64..2 { made.put_64(head + word * 8, 0) }
+    if !is_inline { made.put_64(head, bytes_at) }
+    for i in 0..text.len() { made.put_8(bytes_at + i, text[i]) }
+    made.put_8(bytes_at + text.len(), 0)
+    made.put_64(head + 0x10, text.len())
+    made.put_64(head + 0x18, if is_inline { 15 } else { 63 })
+    made
+}
+priv fn header_of(kind: u8) -> u64 { status_at(3) + engine.events.DecisionRuntime.CANDIDATE_HEADERS[kind].offset }
+
+/// What the reader hears of the one event that was told, in words.
+priv fn heard() -> str needs { collector.memory.Keeping, engine.memory.Memory, collector.observe.events.notes.Told } {
+    let told = collector.observe.events.notes.Told.taken()
+    assert told.len() == 1
+    let (pages, note, kept): (Vec<u64>, collector.observe.events.notes.Written, Kept) = ([], collector.observe.events.notes.Written.blank(), Kept.new())
+    let event = hear_into(told[0], mut pages, mut note, mut kept)
+    for page in pages { collector.memory.let_go(page) }
+    let .Candidates { at, kind, rows } = event else { return "another event" }
+    let .Ok(standing) = at else { return "nobody's" }
+    let text: str = "list $kind of ${standing.owner.reference}/${standing.owner.id}/${standing.owner.instance} at ${standing.hour}:"
+    for row in rows {
+        text.push(" ${row.target}")
+        match row.named.token {
+            .Ok(.Ok(span)) => text.push(" ${std.text.from_utf8_lossy(kept.text(span))}")
+            .Ok(.Err(refusal)) => text.push(" broke off, ${refusal.why}")
+            .Err(refusal) => text.push(" has no name, ${refusal.why}")
+        }
+        match row.named.target {
+            .Ok(.Some(country)) => text.push(" for ${country.reference}/${country.id}/${country.instance}")
+            .Ok(.None) => text.push(" for nobody")
+            .Err(refusal) => text.push(" for ${refusal.why}")
+        }
+        if row.named.root is .Some(root) { text.push(" from $root") }
+    }
+    text
+}
+priv bundle Telling = { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling, collector.observe.events.notes.Told }
+/// Both ways over the same call: whether the light one was enough, and what each has told.
+priv fn both(made: collector.observe.changes.Made, kind: u8, before: u64) -> (bool, str, str) needs { Telling } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        learn_tables()
+        let is_enough = tell_one_more(header_of(kind), before)
+        let light = if is_enough { heard() } else { "" }
+        assert collector.observe.events.notes.Told.taken().is_empty()
+        put_candidates(0, 0, header_of(kind), if before >> 32 != 0 { .Some(before.to_u32()) } else { .None })
+        (is_enough, light, heard())
+    }
+}
+priv const ONE: u64 = 1 | 1 << 32
+
+test "one target more is told by its words alone, and the reader hears the same as from a note" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected() } {
+        assert collector.memory.prepare_texts()
+        for kind in 0u8..4 {
+            for name in ["short_one", "a_decision_whose_name_is_longer_than_that"] {
+                let (is_enough, light, whole) = both(country_world(kind, name), kind, ONE)
+                assert is_enough && light == whole
+                assert light == "list $kind of 3/3/21 at 60791051: 2 $name${if kind == 0 || kind == 2 { " for 2/2/14" } else { " for nobody" }} from 4"
+            }
+        }
+        // A name that can't be read is refused with the same words, though only the reader finds it out.
+        let nameless = country_world(1, "short_one")
+        nameless.put_64(NAMED_AT + engine.events.Decision.TOKEN.offset + 0x18, 3)
+        let (is_enough, light, whole) = both(nameless, 1, ONE)
+        assert is_enough && light == whole && light.contains("has no name")
+    }
+}
+
+test "whatever isn't as it mostly is goes the long way, and nothing is told twice" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected() } {
+        assert collector.memory.prepare_texts()
+        for what in 0u32..7 {
+            let made = country_world(0, "short_one")
+            match what {
+                // Aimed at nobody, at a country that another one stands for by now, and at one that isn't there.
+                0 => made.put_32(ROWS + 24, 0)
+                1 => made.put_32(LINKS + 8, 4)
+                2 => made.put_32(ROWS + 24, 9)
+                // The owner's number leads to another object, and his own object isn't a country.
+                3 => made.put_64(COUNTRIES + 24, country_at(4))
+                4 => made.put_64(country_at(3), 0x99)
+                // The list belongs to no status, and the target's object isn't a country.
+                5 => made.put_64(status_at(3), 0x99)
+                _ => made.put_64(country_at(2), 0x99)
+            }
+            let (is_enough, _, whole) = both(made, 0, ONE)
+            assert !is_enough && whole != ""
+        }
+        // Two more, and a list that couldn't be read before.
+        for before in [1u64 << 32, 1] { assert !both(country_world(0, "short_one"), 0, before).0 }
+        // A pass that has begun is told before it, by the long way.
+        collector.slots.Local.EventFeedPassStatus.store(status_at(1))
+        provide { engine.memory.Memory.Recorded(country_world(0, "short_one").image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert !tell_one_more(header_of(0), ONE) }
+        collector.slots.Local.EventFeedPassStatus.store(0)
+        // And in a build that withholds a place nothing is taken for what it isn't.
+        collector.slots.Slot.EventFeedCountryTable.store(0)
+        provide { engine.memory.Memory.Recorded(country_world(0, "short_one").image()) } { assert !tell_one_more(header_of(0), ONE) }
+    }
+}

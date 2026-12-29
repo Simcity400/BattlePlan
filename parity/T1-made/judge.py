@@ -23,6 +23,8 @@ import sys
 OF_THE_FILE = re.compile(r'^(file format .* runs|named "(recorder\.records|recorder\.resume|format\.[a-z]+)" bytes .*$)')
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
 ASKED = ("digests", "hours", "answers", "recording info", "recording branches", "dev inspect")
+# The exporter refuses map-world-unrecorded one time in twelve, with the same file: some of its threads read the content before the recording's own tables
+# stand, and it says that one question was answered in two ways. A refusal that is the file's comes every time.
 TRIES = 4
 OF_THE_REPLY = ("path", "bytes", "revision")
 

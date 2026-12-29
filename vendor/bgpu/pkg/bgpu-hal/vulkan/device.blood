@@ -47,16 +47,6 @@ fn Device.share(d: Device) -> Device {
     }
 }
 
-/// The Direct3D 12 on the same GPU, made for the first surface that needs it.
-fn Device.interop(d: Device, r: bgpu_hal.dxgi.Runtime) -> bgpu_hal.dxgi.Interop needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.SurfaceError } {
-    std.sync.Shared.with_mutex(d.refs.sync, |mut s: Sync| -> bgpu_hal.dxgi.Interop {
-        if s.interop is .Some(i) { return i }
-        let made = r.create_interop(d.c.private_caps.device_luid)?
-        s.interop = .Some(made)
-        made
-    })
-}
-
 /// Set in the number of an allocation that came from the memory for what is soon gone.
 const TRANSIENT_BIT: u32 = 0x8000_0000
 

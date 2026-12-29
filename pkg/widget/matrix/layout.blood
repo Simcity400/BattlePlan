@@ -362,7 +362,7 @@ priv fn cell_label(c: RowCx, figure: value.Value<value.number.Fixed>, t: f32, re
     let format = c.own.spec.scale.format
     let room = size_of(rect.width() - cell_padding(c.geo.is_narrow, cx))
     let words: Option<str> = .None
-    if c.is_short && !(c.geo.is_narrow && format is .Integer) && !(figure is .Part { bound: .AtLeast, .. }) { if c.form is .Some(form) { if figure.figure() is .Some(x) { words = (try value.format.format_shared(x, format, form)).ok() } } }
+    if c.is_short && !(c.geo.is_narrow && format is .Integer) { if c.form is .Some(form) { if figure.figure() is .Some(x) { words = (try value.format.format_shared(x, format, form)).ok() } } }
     let text = words ?? cell_words(figure, format, c.is_short, c.geo.is_narrow, cx)
     let shaped = cell_line(text, rect, room, cx)
     if shaped is .None {

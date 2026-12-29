@@ -182,7 +182,7 @@ fn cancel(cancel_file: str) needs { Files } fails { publish.Failed } { std.sys.F
 
 /// Ends a session that can't be gone on with: its collector leaves, and its hours go into recordings, where they wait to be saved.
 /// `installation` is that of the running game, which may be another one than Steam knows.
-fn end_orphan(root: str, process: publish.games.Process, orphan: Orphan, reason: str, installation: Installation, settings: str) needs { System } fails { publish.Failed } {
+fn end_orphan(root: str, process: publish.games.Process, orphan: Orphan, reason: str, installation: Installation, settings: str) needs { System, Owner } fails { publish.Failed } {
     let cancelled = try cancel(orphan.cancel_file())
     let event = game.json.text_at(orphan.configured.value, "detach_event")
     let signalled = if event is .Some(name) { try set_event(name) } else { Result<(), publish.Failed>.Err(failed("the session's configuration has no detach event")) }
@@ -191,7 +191,8 @@ fn end_orphan(root: str, process: publish.games.Process, orphan: Orphan, reason:
     if !presence.is_gone() { fail failed(ORPHAN_PINNED) }
     let order = EndOrder { root: root.clone(), session: orphan.session.clone(), settings: settings.clone(), installation: installation.clone(), process_exited: presence.process_exited, collector_loaded: presence.collector_loaded, restart: .Some(reason.clone()) }
     match ask_once(.End(order))? {
-        .Ended(.Settled) | .Ended(.Told(_)) => ()
+        .Ended(.Settled) => ()
+        .Ended(.Told(words)) => tell_recovery(words)
         .Ended(.Busy) => fail failed("the session left by a recorder that stopped waits for a save in ${orphan.recordings}; record again once it ends")
         .Ended(.Refused(why)) => fail failed_at(orphan.session, why)
         .Failed(why) => fail failed(why)
@@ -237,12 +238,25 @@ fn Demands.usual() -> Demands { Demands { cache: .None, game_score: true, operat
 struct Session { folder: str, configured: Configured }
 
 /// Makes the folder of a new session with everything that its collector needs, and its events. Nothing stays when that fails.
-fn begin_session(root: str, recordings: str, target: ProcessOf, recorder: Recorder, gathered: GatheredNews, demands: Demands) -> (Session, Events) needs { System } fails { publish.Failed } {
-    if gathered.refusal is .Some(why) { fail failed(why) }
+fn begin_session(root: str, recordings: str, target: ProcessOf, recorder: Recorder, gathered: GatheredNews, demands: Demands) -> (Session, Events) needs { System } fails { publish.Failed } { begin_session_behind(root, recordings, target, recorder, gathered, demands, [])? }
+/// The same behind sessions of this game whose hours are still being added.
+fn begin_session_behind(root: str, recordings: str, target: ProcessOf, recorder: Recorder, gathered: GatheredNews, demands: Demands, handed: [HandedSession]) -> (Session, Events) needs { System } fails { publish.Failed } {
+    // A repeated wall clock must never give us another session's folder, even on the failure path below.
+    let sessions = path_in(root, "sessions")
+    std.sys.Fs.make_dir_all(sessions) catch { refused => fail refused_at(sessions, refused) }
     let nonce = std.sys.Clock.wall().ns
-    let folder = path_in(path_in(root, "sessions"), "${target.start_time}-$nonce")
+    let folder = loop {
+        let candidate = path_in(sessions, "${target.start_time}-$nonce")
+        match (try std.sys.Fs.create_dir(candidate)) {
+            .Ok(_) => { break candidate }
+            .Err(error) => {
+                if error.kind != .Exists || nonce == std.i64.MAX { fail refused_at(candidate, error) }
+                nonce += 1
+            }
+        }
+    }
     let prefix = if std.os.target() is .Linux { event_files(folder) } else { "Local\\BattlePlan.${target.start_time}.$nonce" }
-    let begun = try begin_in(folder, prefix, recordings, target, recorder, gathered, demands)
+    let begun = try begin_in(folder, prefix, recordings, target, recorder, gathered, demands, handed)
     match move begun {
         .Ok(made) => move made
         .Err(refused) => {
@@ -271,34 +285,19 @@ priv fn session_number(start_time: u64) -> u64 needs { std.sys.Fs } fails { publ
     if boot.is_empty() { fail failed("$BOOT_ID can't be read, so the session gets no number of its own") }
     number_of(boot, start_time)
 }
-/// A recording goes on with a session that it has only when everything about it is as before. After an update another recorder comes to the same game: that session gets a
-/// number of its own, or the campaign would have to go on in another file.
-fn number_beside(sessions: [str], usual: u64, start: record.records.Session) -> u64 needs { Files } fails { publish.Failed } {
+/// All the fields must match to go on with the same session. Use them for the number even
+/// when the first recorder has removed its session folder or recorded elsewhere.
+fn number_for(usual: u64, start: record.records.Session) -> u64 fails { publish.Failed } {
     let now = start.clone()
     now.id = usual
-    for session in sessions {
-        let before = try configured(session)
-        if before is .Ok(own) && own.start.id == usual && own.start != now {
-            let encoded = std.bytes.Bytes.new()
-            now.put(mut encoded) catch { invalid => fail failed(invalid.why) }
-            return number_of(exe.build.hex(std.crypto.sha256(encoded.view_of())), usual)
-        }
-    }
-    usual
-}
-/// The sessions of the same game that lie beside this one: their folders begin with the same number.
-priv fn sessions_beside(folder: str) -> Vec<str> needs { Files } {
-    let (own, above) = (game.text.path_name(folder), game.text.parent_path(folder) ?? "")
-    let dash = std.bytes.find_byte(std.bytes.of_str(own), 0, own.len(), '-')
-    let game_of = "${own[..dash]}-"
-    let listed = try std.sys.Fs.list(above)
-    let .Ok(entries) = listed else { return [] }
-    [path_in(above, entry.name) for entry in entries if entry.kind is .Dir && entry.name != own && entry.name.starts_with(game_of)]
+    let encoded = std.bytes.Bytes.new()
+    now.put(mut encoded) catch { invalid => fail failed(invalid.why) }
+    number_of(exe.build.hex(std.crypto.sha256(encoded.view_of())), usual)
 }
 /// Of 63 bits, so that it is a whole number to every reader of JSON.
 fn number_of(boot: str, start_time: u64) -> u64 { std.bytes.load_u64_le(std.crypto.sha256(std.bytes.of_str("$boot $start_time")), 0) >> 1 }
 
-priv fn begin_in(folder: str, prefix: str, recordings: str, target: ProcessOf, recorder: Recorder, gathered: GatheredNews, demands: Demands) -> (Session, Events) needs { System } fails { publish.Failed } {
+priv fn begin_in(folder: str, prefix: str, recordings: str, target: ProcessOf, recorder: Recorder, gathered: GatheredNews, demands: Demands, handed: [HandedSession]) -> (Session, Events) needs { System } fails { publish.Failed } {
     let bin = path_in(folder, "bin")
     std.sys.Fs.make_dir_all(bin) catch { refused => fail failed(words_for(bin, refused)) }
     let library_hash = recorder.lay_library(folder)?
@@ -306,19 +305,52 @@ priv fn begin_in(folder: str, prefix: str, recordings: str, target: ProcessOf, r
     let identity = record.records.take_identity(gathered.identity, mut at) catch { invalid => fail failed(invalid.why) }
     identity.collector_hash = library_hash
     let start = record.records.Session { id: 0, process_id: target.pid, process_start_time: target.start_time, qpc_frequency: counter_frequency()?, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity }
-    start.id = number_beside(sessions_beside(folder), session_number(target.start_time)?, start)?
+    start.id = number_for(session_number(target.start_time)?, start)?
     let encoded = std.bytes.Bytes.new()
     start.put(mut encoded) catch { invalid => fail failed(invalid.why) }
     create_failure_witness(folder, start.id, start.process_start_time)?
-    let value = configuration(folder, prefix, recordings, start.id, encoded.into_vec(), gathered, demands)
+    let value = configuration(folder, prefix, recordings, start.id, encoded.into_vec(), gathered, demands, left_branches(game.text.parent_path(folder) ?? "", recordings, handed))
+    if !handed.is_empty() { let _ = game.json.put(mut value, publish.session.HANDED_OVER, handed_json(handed)?) }
     let events = Events.create(prefix)?
     errdefer events.close()
     events.idle.set()?
     publish.session.write_json(path_in(folder, CONFIGURATION), value)?
     (Session { folder: folder.clone(), configured: Configured { value, start } }, move events)
 }
+/// What `collector.core.HandedOver` reads.
+priv fn handed_json(handed: [HandedSession]) -> std.json.Value fails { publish.Failed } {
+    let all: Vec<std.json.Value> = []
+    for own in handed {
+        let told = own.told.encode() catch { invalid => fail failed(invalid.why) }
+        let campaigns: Vec<str> = [campaign.campaign.clone() for campaign in own.told.campaigns]
+        all.push(game.json.object([("session", game.json.of_text(own.name)), ("campaigns", game.json.of_texts(campaigns)), ("told", game.json.list([game.json.of_u64(byte.to_u64()) for byte in told]))]))
+    }
+    game.json.list(move all)
+}
+/// The highest branch of each campaign in the journals of sessions that wait for their end. The collector numbers its own behind them, so no session behind this one has the same. What was
+/// handed over names its own, and a session that records into another folder has nothing to do with this one.
+priv fn left_branches(sessions: str, recordings: str, handed: [HandedSession]) -> Vec<(str, u64)> needs { Files, std.sys.Stdio } {
+    let left: Vec<(str, u64)> = []
+    for session in std.sys.Fs.list(sessions) ?? [] {
+        if !(session.kind is .Dir) || handed.any({ own => own.name == session.name }) { continue }
+        let folder = path_in(sessions, session.name)
+        for campaign in std.sys.Fs.list(folder) ?? [] {
+            if !(campaign.kind is .Dir) || !record.witness.is_campaign_uuid(std.bytes.of_str(campaign.name)) { continue }
+            if (record.journal.segments(path_in(folder, campaign.name)) ?? []).is_empty() { continue }
+            if (try configured(folder)) is .Ok(own) && (try own.recordings()) is .Ok(target) && !record.settings.same_path(target, recordings) { break }
+            let highest = try record.journal.highest_branch(path_in(folder, campaign.name))
+            match highest {
+                .Ok(.Some(last)) => if left.find_index({ known => known.0 == campaign.name }) is .Some(at) { left[at].1 = std.num.max(left[at].1, last) } else { left.push((campaign.name.clone(), last)) }
+                .Ok(.None) => ()
+                // Its branches get free numbers when they are taken in.
+                .Err(refused) => std.sys.Stdio.eprintln("The branches of an earlier session can't be read: ${words_for(path_in(folder, campaign.name), refused)}")
+            }
+        }
+    }
+    left
+}
 /// What the collector is told. Every key is one that it reads.
-fn configuration(folder: str, prefix: str, recordings: str, id: u64, start: Vec<u8>, gathered: GatheredNews, demands: Demands) -> std.json.Value needs { std.sys.Env } {
+fn configuration(folder: str, prefix: str, recordings: str, id: u64, start: Vec<u8>, gathered: GatheredNews, demands: Demands, left: [(str, u64)]) -> std.json.Value needs { std.sys.Env } {
     let bytes = [game.json.of_u64(byte.to_u64()) for byte in start]
     let members: Vec<(str, std.json.Value)> = [
         ("session_id", game.json.of_u64(id)), ("output_dir", game.json.of_text(folder)), ("replay_dir", game.json.of_text(recordings)), ("session_start", game.json.list(move bytes))
@@ -327,6 +359,7 @@ fn configuration(folder: str, prefix: str, recordings: str, id: u64, start: Vec<
         ("mod_descriptors", game.json.of_texts(gathered.mod_descriptors)), ("game_score", game.json.of_bool(demands.game_score)), ("operation_outcomes", game.json.of_bool(demands.operation_outcomes)), ("politics_capture", game.json.of_bool(demands.politics_capture))
         ("scripted_maps", gathered.scripted_maps.clone()), ("without_history", game.json.list([]))
     ]
+    if !left.is_empty() { members.push((publish.session.LEFT_BRANCHES, game.json.list([game.json.object([("campaign", game.json.of_text(campaign)), ("last", game.json.of_u64(last))]) for (campaign, last) in left]))) }
     if std.sys.Env.var("BATTLEPLAN_WORKER_SAMPLER") is .Some(asked) { members.push(("worker_sampler", game.json.of_text(asked))) }
     if std.sys.Env.var("BATTLEPLAN_MAP_EVENTS") is .Some(families) { members.push(("map_events", game.json.of_texts(map_families(families)))) }
     if demands.alloc_fault is .Some(fault) { members.push(("alloc_fault", fault.json())) }

@@ -1,0 +1,675 @@
+/// What makes the finished form out of the plain one, in the optimiser's own order: an earlier step may hide from a rule what a later one
+/// would show it, and the arithmetic would differ.
+namespace shade.hlsl
+
+/// Leaves only what an output, a thrown away pixel or the way to them needs.
+priv struct Needs {
+    steps: Vec<bool>
+    blocks: Vec<bool>
+    frames: Vec<bool>
+    open: Vec<u32> = []
+    /// Stores to a local variable by variable: the first, and by store the next one.
+    first: Vec<u32>
+    next: Vec<u32>
+}
+
+fn Needs.add(mut needs: Needs, i: u32) {
+    if needs.steps[i.to_u64()] { return }
+    needs.steps[i.to_u64()] = true
+    needs.open.push(i)
+}
+
+/// A block is needed: what ends it, or where the ways that part there meet, and the frame that it stands in.
+priv fn Needs.add_block(mut needs: Needs, m: Draft, block: u32, is_named: bool) {
+    let own = m.blocks[block.to_u64()]
+    if !m.reaches(block) { return }
+    let is_new = !needs.blocks[block.to_u64()]
+    if !is_new && is_named { return }
+    needs.blocks[block.to_u64()] = true
+    if own.frame == .None { needs.add(own.end) } else if is_new { needs.add_block(m, own.merge, true) }
+    if own.frame == .Loop && !is_named { needs.add_frame(m, block) }
+    if m.shape.inside[block.to_u64()] != NONE { needs.add_frame(m, m.shape.inside[block.to_u64()]) }
+}
+
+priv fn Needs.add_frame(mut needs: Needs, m: Draft, header: u32) {
+    let own = m.blocks[header.to_u64()]
+    needs.add(own.end)
+    if needs.frames[header.to_u64()] { return }
+    needs.frames[header.to_u64()] = true
+    needs.add_block(m, header, true)
+    needs.add_block(m, own.merge, true)
+    if own.frame == .Loop { needs.add_block(m, own.again, true) }
+    for target in [own.merge, own.again] {
+        if target == NONE || !m.reaches(target) { continue }
+        for from in m.leading_to(target) {
+            if from == header || !m.is_above(header, from) { continue }
+            needs.add(m.blocks[from.to_u64()].end)
+            if m.blocks[from.to_u64()].frame != .None { needs.add_frame(m, from) }
+        }
+    }
+}
+
+fn Draft.drop_unneeded(mut m: Draft) {
+    m.find_ways()
+    let (steps, blocks) = (m.steps.len(), m.blocks.len())
+    let needs = Needs { steps: Vec.filled(steps, false), blocks: Vec.filled(blocks, false), frames: Vec.filled(blocks, false), first: Vec.filled(steps, NONE), next: Vec.filled(steps, NONE) }
+    needs.add_block(m, m.shape.ways[0], true)
+    for block in m.shape.ways {
+        let i = m.blocks[block.to_u64()].first
+        while i != NONE {
+            if m.op(i) == STORE {
+                let v = m.root(m.a(i, 0))
+                if m.is_local(v) {
+                    needs.next[i.to_u64()] = needs.first[v.to_u64()]
+                    needs.first[v.to_u64()] = i
+                } else {
+                    needs.add(i)
+                }
+            }
+            i = m.step(i).after
+        }
+        let end = m.blocks[block.to_u64()].end
+        if m.op(end) == DISCARD || m.op(end) == RETURN { needs.add(end) }
+    }
+    while !needs.open.is_empty() {
+        let i = needs.open[needs.open.len() - 1]
+        needs.open.truncate(needs.open.len() - 1)
+        let own = m.step(i)
+        for k in 0..own.count { if m.step(m.a(i, k)).block != NONE { needs.add(m.a(i, k)) } }
+        if own.op == PHI { for k in 0..own.extra { needs.add_block(m, m.x(i, k), true) } }
+        if own.block != NONE {
+            needs.add_block(m, own.block, false)
+            if m.blocks[own.block.to_u64()].end == i && m.blocks[own.block.to_u64()].frame != .None { needs.add_frame(m, own.block) }
+        }
+        if own.op == LOAD {
+            let v = m.root(m.a(i, 0))
+            let store = needs.first[v.to_u64()]
+            while store != NONE {
+                needs.add(store)
+                store = needs.next[store.to_u64()]
+            }
+        }
+    }
+    for at in 0..m.order.len() {
+        let block = m.order[at]
+        let i = m.blocks[block.to_u64()].first
+        while i != NONE {
+            let after = m.step(i).after
+            if !needs.steps[i.to_u64()] { m.drop(i) }
+            i = after
+        }
+        let own = m.blocks[block.to_u64()]
+        if own.frame != .None && !needs.steps[own.end.to_u64()] {
+            m.end_with(block, BRANCH, [], [own.merge])
+            m.blocks[block.to_u64()].frame = .None
+        }
+    }
+    m.drop_unreached()
+}
+
+/// Carries constants along the ways that can be taken, also through the rounds of a loop.
+fn Draft.carry_constants(mut m: Draft) {
+    m.find_ways()
+    m.values = Vec.filled(m.steps.len(), NONE)
+    // By place in `Shapes.from` whether that way can be taken, and by block whether any to it can.
+    let taken: Vec<bool> = Vec.filled(m.shape.from.len(), false)
+    let reached: Vec<bool> = Vec.filled(m.blocks.len(), false)
+    reached[m.shape.ways[0].to_u64()] = true
+    let changed = true
+    while changed {
+        changed = false
+        for at in 0..m.shape.ways.len() {
+            let block = m.shape.ways[at]
+            if !reached[block.to_u64()] { continue }
+            let i = m.blocks[block.to_u64()].first
+            while i != NONE {
+                if i.to_u64() < m.values.len() && m.values[i.to_u64()] != VARIES {
+                    let value = m.carried(i, block, taken)
+                    let old = m.values[i.to_u64()]
+                    if value != NONE && value != old {
+                        m.values[i.to_u64()] = if old != NONE { VARIES } else { value }
+                        changed = true
+                    }
+                }
+                i = m.step(i).after
+            }
+            for to in m.taken_from(block) {
+                for k in m.shape.marks[to.to_u64()].to_u64()..m.shape.marks[to.to_u64() + 1].to_u64() {
+                    if m.shape.from[k] == block && !taken[k] {
+                        taken[k] = true
+                        reached[to.to_u64()] = true
+                        changed = true
+                    }
+                }
+            }
+        }
+    }
+    let values = std.mem.replace(mut m.values, [])
+    for at in 0..values.len() { if values[at] != NONE && values[at] != VARIES { m.replace(at.to_u32(), values[at]) } }
+}
+
+/// What is known of a value: a constant, `VARIES`, or `NONE` when nothing is yet.
+priv fn Draft.carried_value(m: Draft, i: u32) -> u32 {
+    if m.is_known(i) { return i }
+    if m.op(i) == UNDEFINED || m.op(i) == VARIABLE || i.to_u64() >= m.values.len() { return VARIES }
+    m.values[i.to_u64()]
+}
+
+priv fn Draft.carried(mut m: Draft, i: u32, block: u32, taken: Vec<bool>) -> u32 {
+    let own = m.step(i)
+    if own.op == PHI {
+        let value = NONE
+        for k in m.shape.marks[block.to_u64()].to_u64()..m.shape.marks[block.to_u64() + 1].to_u64() {
+            if !taken[k] { continue }
+            for at in 0..own.count {
+                if m.x(i, at) != m.shape.from[k] { continue }
+                let one = m.carried_value(m.a(i, at))
+                if one == NONE || one == value { continue }
+                if one == VARIES || value != NONE { return VARIES }
+                value = one
+            }
+        }
+        return value
+    }
+    if own.op == COPY { return m.carried_value(m.a(i, 0)) }
+    if !m.can_fold(i) { return VARIES }
+    let value = m.result(i)
+    if value != NONE { return value }
+    let is_open = false
+    for k in 0..own.count {
+        let one = m.carried_value(m.a(i, k))
+        if one == VARIES { return VARIES }
+        if one == NONE { is_open = true }
+    }
+    if is_open { NONE } else { VARIES }
+}
+
+/// The blocks that the end of a block can lead to by what is known.
+priv fn Draft.taken_from(m: Draft, block: u32) -> Vec<u32> {
+    let end = m.blocks[block.to_u64()].end
+    let op = m.op(end)
+    if op != BRANCH_IF && op != SWITCH { return m.leads_to(block) }
+    let value = m.carried_value(m.a(end, 0))
+    if value == NONE { return [] }
+    if value == VARIES { return m.leads_to(block) }
+    [m.way_for(end, m.bits(value))].to_vec()
+}
+
+/// Where a branch or a switch leads with these bits.
+priv fn Draft.way_for(m: Draft, end: u32, bits: u32) -> u32 {
+    if m.op(end) == BRANCH_IF { return m.x(end, if bits != 0 { 0 } else { 1 }) }
+    for k in 0..(m.step(end).extra - 1) / 2 { if m.x(end, k * 2 + 1) == bits { return m.x(end, k * 2 + 2) } }
+    m.x(end, 0)
+}
+
+/// A branch whose condition stands fixed leads one way.
+fn Draft.drop_untaken(mut m: Draft) {
+    m.find_ways()
+    let ways = m.shape.ways.clone()
+    for block in ways {
+        let own = m.blocks[block.to_u64()]
+        let op = m.op(own.end)
+        if op != BRANCH_IF && op != SWITCH { continue }
+        let (condition, is_turned) = (m.a(own.end, 0), false)
+        while m.op(condition) == NOT {
+            condition = m.a(condition, 0)
+            is_turned = !is_turned
+        }
+        if !m.is_known(condition) { continue }
+        let bits = if is_turned { 1 - m.bits(condition) } else { m.bits(condition) }
+        let to = m.way_for(own.end, bits)
+        if op == SWITCH && m.is_left_from_inside(block) {
+            // Ways out of the frame begin deeper in it, so the frame has to stay.
+            if m.step(own.end).extra > 1 { m.end_with(block, SWITCH, [m.a(own.end, 0)], [to]) }
+            continue
+        }
+        m.end_with(block, BRANCH, [], [to])
+        if own.frame != .Loop { m.blocks[block.to_u64()].frame = .None }
+    }
+    m.drop_unreached()
+}
+
+/// Whether a way out of a frame begins inside another frame.
+priv fn Draft.is_left_from_inside(m: Draft, header: u32) -> bool {
+    let merge = m.blocks[header.to_u64()].merge
+    if merge == NONE { return false }
+    for from in m.leading_to(merge) {
+        if from == header || !m.reaches(from) { continue }
+        let over = m.shape.inside[from.to_u64()]
+        if over != header && over != NONE || m.blocks[from.to_u64()].frame != .None { return true }
+    }
+    false
+}
+
+/// Whether the order of two operands means nothing.
+priv fn is_even(op: u32) -> bool {
+    match op {
+        ADD | ADD_WHOLE | MULTIPLY | MULTIPLY_WHOLE | DOT | SAME_TRUTH | OTHER_TRUTH | OR | AND | EQUAL_WHOLE | UNEQUAL_WHOLE => true
+        OR_BITS | XOR_BITS | AND_BITS => true
+        _ => op >= EQUAL && op <= UNEQUAL + 1
+    }
+}
+
+/// By step one that must have the same value, the first that is one of them; `NONE` where nothing can be said.
+priv fn Draft.number_values(m: Draft) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(m.steps.len(), NONE)
+    let size: u64 = 256
+    while size < m.steps.len() * 2 { size *= 2 }
+    let slots: Vec<u32> = Vec.filled(size, NONE)
+    for block in m.order {
+        let i = m.blocks[block.to_u64()].first
+        while i != NONE {
+            out[i.to_u64()] = m.number_of(i, out, mut slots)
+            i = m.step(i).after
+        }
+    }
+    out
+}
+
+priv fn same_value(out: Vec<u32>, i: u32) -> u32 { if out[i.to_u64()] != NONE { out[i.to_u64()] } else { i } }
+
+priv fn Draft.number_of(m: Draft, i: u32, out: Vec<u32>, mut slots: Vec<u32>) -> u32 {
+    let own = m.step(i)
+    match own.op {
+        VARIABLE | SAMPLED_IMAGE | STORE => return i
+        LOAD => {
+            let v = m.root(m.a(i, 0))
+            if m.holds_picture(own.ty) || m.op(v) != VARIABLE || m.storage(v) > IN_BLOCK { return i }
+        }
+        COPY => if out[m.a(i, 0).to_u64()] != NONE { return out[m.a(i, 0).to_u64()] }
+        PHI => {
+            let first = same_value(out, m.a(i, 0))
+            let is_one = out[m.a(i, 0).to_u64()] != NONE
+            for k in 1..own.count { if same_value(out, m.a(i, k)) != first { is_one = false } }
+            if is_one { return first }
+        }
+        _ => ()
+    }
+    let hash = mixed(mixed(29, own.op), own.ty)
+    let turns = is_even(own.op) && same_value(out, m.a(i, 0)) > same_value(out, m.a(i, 1))
+    for k in 0..own.count { hash = mixed(hash, same_value(out, m.a(i, if turns { 1 - k } else { k }))) }
+    for k in 0..own.extra { hash = mixed(hash, m.x(i, k)) }
+    let mask = slots.len() - 1
+    let slot = hash & mask
+    while slots[slot] != NONE {
+        if m.is_same_step(slots[slot], i, out, turns) { return slots[slot] }
+        slot = (slot + 1) & mask
+    }
+    slots[slot] = i
+    i
+}
+
+/// Whether two steps do the same with the same values. `turns`: the second one's two operands change places.
+priv fn Draft.is_same_step(m: Draft, one: u32, other: u32, out: Vec<u32>, turns: bool) -> bool {
+    let (a, b) = (m.step(one), m.step(other))
+    if a.op != b.op || a.ty != b.ty || a.count != b.count || a.extra != b.extra { return false }
+    let first_turns = is_even(a.op) && same_value(out, m.a(one, 0)) > same_value(out, m.a(one, 1))
+    for k in 0..a.count { if same_value(out, m.a(one, if first_turns { 1 - k } else { k })) != same_value(out, m.a(other, if turns { 1 - k } else { k })) { return false } }
+    for k in 0..a.extra { if m.x(one, k) != m.x(other, k) { return false } }
+    true
+}
+
+/// What every way here has worked out already isn't worked out again.
+fn Draft.do_once(mut m: Draft) {
+    m.find_ways()
+    let numbers = m.number_values()
+    // By number the first step that has it, and by step the next one of the same number.
+    let (first, next): (Vec<u32>, Vec<u32>) = (Vec.filled(numbers.len(), NONE), Vec.filled(numbers.len(), NONE))
+    for at in 0..m.shape.ways.len() {
+        let block = m.shape.ways[at]
+        let i = m.blocks[block.to_u64()].first
+        while i != NONE {
+            let after = m.step(i).after
+            let number = numbers[i.to_u64()]
+            if m.op(i) != STORE && number != NONE {
+                let (one, last) = (first[number.to_u64()], NONE)
+                while one != NONE && !m.is_above(m.step(one).block, block) {
+                    last = one
+                    one = next[one.to_u64()]
+                }
+                if one != NONE {
+                    m.replace(i, one)
+                    m.drop(i)
+                } else if last == NONE {
+                    first[number.to_u64()] = i
+                } else {
+                    next[last.to_u64()] = i
+                }
+            }
+            i = after
+        }
+    }
+}
+
+/// Which steps the rules still have to look at.
+priv struct Round {
+    open: Vec<u32> = []
+    is_open: Vec<bool>
+    is_seen: Vec<bool>
+    is_meeting: Vec<bool>
+}
+
+fn Round.grow(mut round: Round, count: u64) {
+    while round.is_open.len() < count {
+        round.is_open.push(false)
+        round.is_seen.push(false)
+        round.is_meeting.push(false)
+    }
+}
+
+/// A step has changed: who uses it is looked at again, and what it newly uses for the first time.
+priv fn Draft.has_changed(mut m: Draft, i: u32, is_first: bool, mut round: Round) {
+    m.settle(i)
+    round.grow(m.steps.len())
+    for user in m.users_of(i) {
+        if is_first && !round.is_meeting[user.to_u64()] || round.is_open[user.to_u64()] { continue }
+        round.is_open[user.to_u64()] = true
+        round.open.push(user)
+    }
+    for k in 0..m.count(i) {
+        let value = m.a(i, k)
+        if round.is_seen[value.to_u64()] { continue }
+        round.is_seen[value.to_u64()] = true
+        round.open.push(value)
+    }
+    if m.op(i) == COPY {
+        m.replace(i, m.a(i, 0))
+        round.is_open[i.to_u64()] = true
+    }
+}
+
+/// Applies the rules to every step in the order of the ways, and then again to whatever that changed.
+fn Draft.simplify(mut m: Draft) {
+    m.find_ways()
+    let count = m.steps.len()
+    let round = Round { is_open: Vec.filled(count, false), is_seen: Vec.filled(count, false), is_meeting: Vec.filled(count, false) }
+    let copies: Vec<u32> = []
+    for at in 0..m.shape.ways.len() {
+        let block = m.blocks[m.shape.ways[at].to_u64()]
+        let i = block.first
+        while i != NONE {
+            round.is_seen[i.to_u64()] = true
+            if m.op(i) == PHI { round.is_meeting[i.to_u64()] = true }
+            if m.op(i) == COPY || m.op(i) != STORE && m.fold(i) {
+                m.has_changed(i, true, mut round)
+                if m.op(i) == COPY { copies.push(i) }
+            }
+            i = m.step(i).after
+        }
+        round.grow(m.steps.len())
+        round.is_seen[block.end.to_u64()] = true
+    }
+    let at: u64 = 0
+    while at < round.open.len() {
+        let i = round.open[at]
+        at += 1
+        round.is_open[i.to_u64()] = false
+        round.is_seen[i.to_u64()] = true
+        if m.step(i).block == NONE || ends_block(m.op(i)) || m.op(i) == VARIABLE || m.op(i) == STORE { continue }
+        if m.op(i) == COPY || m.fold(i) {
+            m.has_changed(i, false, mut round)
+            if m.op(i) == COPY { copies.push(i) }
+        }
+    }
+    for i in copies { m.drop(i) }
+}
+
+/// Whether each component of a step follows from the same component of its operands.
+priv fn is_by_component(op: u32) -> bool {
+    match op {
+        PHI | COPY | SELECT => true
+        XOR_BITS => false
+        VECTOR_TIMES_MATRIX | MATRIX_TIMES_VECTOR | MATRIX_TIMES_MATRIX | DOT | SCALE_MATRIX => false
+        LENGTH | DISTANCE | CROSS | NORMALIZE | REFLECT => false
+        _ => op >= REAL_TO_UNSIGNED && op <= UNSIGNED_TO_REAL || op >= NEGATE_WHOLE && op <= SCALE || op >= SAME_TRUTH && op <= 200 || op > GLSL
+    }
+}
+
+/// Which components of each value somebody reads, one bit for each.
+priv struct Reads {
+    parts: Vec<u8>
+    is_known: Vec<bool>
+    open: Vec<(u32, u8)> = []
+}
+
+fn Reads.add(mut reads: Reads, m: Draft, i: u32, parts: u8) {
+    if !m.is_plain(m.ty(i)) { return }
+    let own = i.to_u64()
+    if reads.is_known[own] && parts & ~reads.parts[own] == 0 { return }
+    reads.is_known[own] = true
+    reads.parts[own] = reads.parts[own] | parts
+    reads.open.push((i, reads.parts[own]))
+}
+
+priv fn Reads.add_all(mut reads: Reads, m: Draft, i: u32, parts: u8) {
+    for k in 0..m.count(i) {
+        let value = m.a(i, k)
+        reads.add(m, value, if m.is_vector(m.ty(value)) { parts } else { 1 })
+    }
+}
+
+/// Leaves out what is put into a component that nobody reads.
+fn Draft.drop_unread_parts(mut m: Draft) {
+    let count = m.steps.len()
+    let reads = Reads { parts: Vec.filled(count, 0u8), is_known: Vec.filled(count, false) }
+    for block in m.order {
+        let own = m.blocks[block.to_u64()]
+        let i = own.first
+        while i != NONE {
+            if m.ty(i) == NONE || !m.is_plain(m.ty(i)) || m.op(i) == VARIABLE || m.op(i) == CHAIN { reads.add_all(m, i, 15) }
+            i = m.step(i).after
+        }
+        reads.add_all(m, own.end, 15)
+    }
+    let at: u64 = 0
+    while at < reads.open.len() {
+        let (i, parts) = reads.open[at]
+        at += 1
+        reads.pass_on(m, i, parts)
+    }
+    for at in 0..m.order.len() {
+        let i = m.blocks[m.order[at].to_u64()].first
+        while i != NONE {
+            let after = m.step(i).after
+            let own = i.to_u64()
+            if own < count && reads.is_known[own] && m.op(i) != VARIABLE && m.op(i) != CHAIN {
+                let parts = reads.parts[own]
+                if parts == 0 {
+                    let nothing = m.undefined(m.ty(i))
+                    m.replace(i, nothing)
+                    m.drop(i)
+                } else if m.op(i) == INSERT {
+                    let bit = 1u8 << m.x(i, 0).to_u8()
+                    if parts & bit == 0 { m.replace(i, m.a(i, 1)) } else if parts & ~bit == 0 && m.op(m.a(i, 1)) != UNDEFINED {
+                        let nothing = m.undefined(m.ty(i))
+                        m.become(i, INSERT, [m.a(i, 0), nothing], [m.x(i, 0)])
+                        m.settle(i)
+                    }
+                }
+            }
+            i = after
+        }
+    }
+}
+
+/// What a step reads of its operands when these components of it are read.
+priv fn Reads.pass_on(mut reads: Reads, m: Draft, i: u32, parts: u8) {
+    match m.op(i) {
+        EXTRACT => if m.is_plain(m.ty(m.a(i, 0))) { reads.add(m, m.a(i, 0), 1u8 << m.x(i, 0).to_u8()) }
+        INSERT => {
+            let bit = 1u8 << m.x(i, 0).to_u8()
+            reads.add(m, m.a(i, 1), parts & ~bit)
+            if parts & bit != 0 { reads.add(m, m.a(i, 0), 1) }
+        }
+        SHUFFLE => {
+            let (width, first, second): (u32, u8, u8) = (m.width(m.ty(m.a(i, 0))), 0, 0)
+            for k in 0..m.step(i).extra {
+                let at = m.x(i, k)
+                if parts >> k.to_u8() & 1 == 0 || at == UNGIVEN { continue }
+                if at < width { first = first | 1u8 << at.to_u8() } else { second = second | 1u8 << (at - width).to_u8() }
+            }
+            reads.add(m, m.a(i, 0), first)
+            reads.add(m, m.a(i, 1), second)
+        }
+        CONSTRUCT => {
+            let at: u32 = 0
+            for k in 0..m.count(i) {
+                let value = m.a(i, k)
+                let width = m.width(m.ty(value))
+                reads.add(m, value, parts >> at.to_u8() & ((1u8 << width.to_u8()) - 1))
+                at += width
+            }
+        }
+        _ => reads.add_all(m, i, if is_by_component(m.op(i)) { parts } else { 15 })
+    }
+}
+
+/// Whether a step may be done though its way isn't taken.
+priv fn is_harmless(op: u32) -> bool {
+    match op {
+        UNDEFINED | LOAD | CHAIN | SHUFFLE | CONSTRUCT | EXTRACT | INSERT | COPY | SELECT => true
+        _ => op >= REAL_TO_UNSIGNED && op <= UNSIGNED_TO_REAL || op >= NEGATE_WHOLE && op <= DOT || op >= ANY && op <= AT_LEAST + 1 || op >= SHIFT_RIGHT && op <= NOT_BITS
+    }
+}
+
+priv fn Draft.can_lift(m: Draft, i: u32, block: u32) -> bool {
+    let own = m.step(i)
+    if own.block == NONE || m.is_above(own.block, block) { return true }
+    if !is_harmless(own.op) { return false }
+    for k in 0..own.count { if !m.can_lift(m.a(i, k), block) { return false } }
+    true
+}
+priv fn Draft.lift(mut m: Draft, i: u32, block: u32) {
+    let own = m.step(i)
+    if own.block == NONE || m.is_above(own.block, block) { return }
+    for k in 0..own.count { m.lift(m.a(i, k), block) }
+    m.take_out(i)
+    m.append(block, i)
+}
+
+/// Ways that part only to come together with one of two values each become a choice between the values.
+fn Draft.choose_values(mut m: Draft) {
+    m.find_ways()
+    let numbers = m.number_values()
+    for at in 0..m.order.len() {
+        let block = m.order[at]
+        if !m.reaches(block) { continue }
+        let from = m.leading_to(block).to_vec()
+        if from.len() != 2 || m.is_above(block, from[0]) || m.is_above(block, from[1]) || !m.reaches(from[0]) || !m.reaches(from[1]) { continue }
+        let header = m.meeting(from[0], from[1])
+        let own = m.blocks[header.to_u64()]
+        if m.op(own.end) != BRANCH_IF || own.frame != .Choice || own.merge != block { continue }
+        m.choose_at(block, header, numbers)
+    }
+}
+
+priv fn Draft.choose_at(mut m: Draft, block: u32, header: u32, numbers: Vec<u32>) {
+    let end = m.blocks[header.to_u64()].end
+    let (condition, first) = (m.a(end, 0), m.x(end, 0))
+    // The first step that is no meeting, before which the choices go.
+    let place = m.blocks[block.to_u64()].first
+    while place != NONE && m.op(place) == PHI { place = m.step(place).after }
+    if place == NONE { place = m.blocks[block.to_u64()].end }
+    let i = m.blocks[block.to_u64()].first
+    while i != NONE && m.op(i) == PHI {
+        let after = m.step(i).after
+        let ty = m.ty(i)
+        let meets_again = false
+        for user in m.users_of(i) { if m.op(user) == PHI && m.step(user).block == block { meets_again = true } }
+        if !m.is_plain(ty) || meets_again || m.count(i) != 2 {
+            i = after
+            continue
+        }
+        let from = m.x(i, 0)
+        let is_first = if first == block { from == header } else { m.is_above(first, from) }
+        let (yes, no) = if is_first { (m.a(i, 0), m.a(i, 1)) } else { (m.a(i, 1), m.a(i, 0)) }
+        let (x, y) = (m.step(yes).block, m.step(no).block)
+        let (is_yes_there, is_no_there) = (x == NONE || m.is_above(x, block), y == NONE || m.is_above(y, block))
+        if m.number_beside(numbers, yes) != NONE && m.number_beside(numbers, yes) == m.number_beside(numbers, no) {
+            let value = if is_yes_there { yes } else if is_no_there { no } else if m.can_lift(yes, header) { yes } else if m.can_lift(no, header) { no } else { NONE }
+            if value != NONE {
+                m.lift(value, header)
+                m.replace(i, value)
+                m.drop(i)
+            }
+        } else if is_yes_there && is_no_there {
+            let chosen = condition
+            if m.is_vector(ty) {
+                let width = m.width(ty)
+                let truths = m.vector(TRUTH, width)
+                chosen = m.make_before(place, CONSTRUCT, truths, [condition; 4][..width.to_u64()], [])
+            }
+            let choice = m.make_before(place, SELECT, ty, [chosen, yes, no], [])
+            m.replace(i, choice)
+            m.drop(i)
+        }
+        i = after
+    }
+}
+
+/// What a value is known to equal, itself for a constant.
+priv fn Draft.number_beside(m: Draft, numbers: Vec<u32>, i: u32) -> u32 {
+    if m.is_known(i) || i.to_u64() >= numbers.len() { return i }
+    numbers[i.to_u64()]
+}
+
+/// The plain form of a stage becomes its finished one. Where DXC goes over a stage twice, variables that are written part by part are out of
+/// the rules' sight the first time.
+fn Draft.finish(mut m: Draft, goes_twice: bool) {
+    m.renumber()
+    m.drop_untaken()
+    if goes_twice {
+        m.forward_in_blocks()
+        m.forward_single_stores()
+        m.drop_unneeded()
+        m.split_variables()
+        m.forward_in_blocks()
+        m.forward_single_stores()
+        m.drop_unneeded()
+        m.to_values()
+        m.join_chains()
+        m.drop_unneeded()
+        m.carry_constants()
+        m.drop_untaken()
+        m.simplify()
+        m.drop_unneeded()
+        m.read_through_copies()
+        m.drop_unread_parts()
+        m.drop_unneeded()
+        m.renumber()
+    }
+    m.drop_unneeded()
+    m.forward_in_blocks()
+    m.forward_single_stores()
+    m.drop_unneeded()
+    m.split_variables()
+    m.move_whole()
+    m.forward_in_blocks()
+    m.forward_single_stores()
+    m.drop_unneeded()
+    m.to_values()
+    m.drop_unneeded()
+    m.carry_constants()
+    m.drop_unneeded()
+    m.drop_untaken()
+    m.do_once()
+    m.join_chains()
+    m.simplify()
+    m.split_variables()
+    m.move_whole()
+    m.forward_in_blocks()
+    m.forward_single_stores()
+    m.drop_unneeded()
+    m.to_values()
+    m.drop_unneeded()
+    m.drop_unread_parts()
+    m.drop_untaken()
+    m.simplify()
+    m.choose_values()
+    m.read_through_copies()
+    m.drop_unneeded()
+    m.do_once()
+    m.drop_untaken()
+    m.simplify()
+    m.drop_unneeded()
+}

@@ -13,6 +13,8 @@ pub struct Strikes {
     priv types: Vec<i64> = []
 }
 
+priv const IMPACT_HOUR: map.hour.NumberColumn = map.hour.number(.NuclearStrikes, "hour")
+priv const IMPACT_ORDER: map.hour.NumberColumn = map.hour.number(.NuclearStrikes, "impact_order")
 priv const STRUCK: map.hour.NumberColumn = map.hour.number(.NuclearStrikes, "province")
 priv const NUKE_TYPE: map.hour.NumberColumn = map.hour.number(.NuclearStrikes, "nuke_type")
 
@@ -46,12 +48,18 @@ pub fn Strikes.build(mut out: Strikes, given: map.layers.run.LayerGiven) needs {
     low_keys(strikes, rows, mut out.ids)
     let provinces = strikes.numbers(STRUCK)?.of_rows(rows, NO_NUMBER, mut out.provinces)
     let types = strikes.numbers(NUKE_TYPE)?.of_rows(rows, NO_NUMBER, mut out.types)
+    let hours = strikes.numbers(IMPACT_HOUR)?
+    let order = strikes.numbers(IMPACT_ORDER)?
     let basis = given.world.basis()
     let unplaced: u64 = 0
     for at in 0..rows.len() {
         if provinces[at] == NO_NUMBER || types[at] == NO_NUMBER { continue }
         let province = provinces[at].to_u32()
-        if impact_place(basis, province) is .Some(place) { out.impacts.push(map.models.Impact.of(out.ids[at], province, types[at].to_u32(), place)) } else { unplaced += 1 }
+        let .Some(place) = impact_place(basis, province) else { unplaced += 1; continue }
+        let own = map.models.Impact.of(out.ids[at], province, types[at].to_u32(), place)
+        let row = rows[at].to_u64()
+        if hours.value(row) is .Some(hour) && order.value(row) is .Some(number) { own.reported = .Some((hour.to_i32(), number.to_u64())) }
+        out.impacts.push(own)
     }
     out.impacts.sort_by { a, b => a.id.cmp(b.id) }
     if map.models.strikes_unplaced(unplaced) is .Some(line) { out.refused.push(line) }

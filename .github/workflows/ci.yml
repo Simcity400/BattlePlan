@@ -16,7 +16,6 @@ permissions:
   contents: read
 
 env:
-  BATTLEPLAN_LINUX_DXC_URL: ${{ vars.BATTLEPLAN_LINUX_DXC_URL }}
   PYTHONUTF8: '1'
 
 jobs:
@@ -90,10 +89,8 @@ jobs:
           BASE: ${{ steps.tier.outputs.base }}
           EXACT: ${{ steps.tier.outputs.exact }}
           EVERYTHING: ${{ steps.tier.outputs.everything }}
-          DRAFT: ${{ github.event.pull_request.draft && '--draft' || '' }}
+          DRAFT: ${{ github.event.pull_request.draft && !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release/')) && '--draft' || '' }}
           TESTED: ${{ steps.tier.outputs.tested && '--tested' || '' }}
-          BATTLEPLAN_BLOOD_WINDOWS_URL: ${{ vars.BATTLEPLAN_BLOOD_WINDOWS_URL }}
-          BATTLEPLAN_BLOOD_LINUX_URL: ${{ vars.BATTLEPLAN_BLOOD_LINUX_URL }}
           BATTLEPLAN_WINDOWS_BUILD_RUNNER: ${{ vars.BATTLEPLAN_WINDOWS_BUILD_RUNNER }}
           BATTLEPLAN_LINUX_BUILD_RUNNER: ${{ vars.BATTLEPLAN_LINUX_BUILD_RUNNER }}
         run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING $DRAFT $TESTED --github-output "$GITHUB_OUTPUT"
@@ -129,8 +126,6 @@ jobs:
           for file in $REQUIREMENTS; do python -m pip install --only-binary=:all: -r "$file"; done
       - if: matrix.target != ''
         uses: ./.github/actions/blood
-        env:
-          BATTLEPLAN_BLOOD_ARCHIVE: ${{ vars[format('BATTLEPLAN_BLOOD_{0}_URL', matrix.target)] }}
         with:
           target: ${{ matrix.target }}
           packages: ${{ matrix.packages || 'build' }}

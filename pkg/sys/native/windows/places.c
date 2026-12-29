@@ -95,6 +95,8 @@ static uint64_t flush_folder_of(const wchar_t *path) {
     return answer;
 }
 
+/* ReplaceFile keeps the file it actually displaced, even if a second program
+   replaced the original since we read it. Never overwrite a recovery copy. */
 uint64_t sys_place_keep(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length,
                         const uint8_t *previous, size_t previous_length) {
     uint32_t refusal = 0;
@@ -111,6 +113,7 @@ uint64_t sys_place_keep(const uint8_t *from, size_t from_length, const uint8_t *
             answer = flush_folder_of(target);
         } else {
             answer = GetLastError();
+            /* Windows may have moved the original before refusing the new file. */
             if (answer == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2)
                 MoveFileExW(saved, target, MOVEFILE_WRITE_THROUGH);
         }
@@ -121,6 +124,8 @@ uint64_t sys_place_keep(const uint8_t *from, size_t from_length, const uint8_t *
     return answer;
 }
 
+/* After ReplaceFileW, a share-delete writer may still have the old object.
+   Opening it without FILE_SHARE_WRITE tests for that writer. */
 int32_t sys_place_no_writers(const uint8_t *path, size_t length) {
     uint32_t refusal = 0;
     wchar_t *name = whole_path(path, length, &refusal);

@@ -1,6 +1,6 @@
 /// The windows of the game that stand by themselves, written down for the comparison with the Rust app: designers of equipment and divisions, organisations, events and the refusal.
 ///
-/// `parity_designs RECORDING GAME USER CACHE OUT CASES DXC [FULL] [FRESH] [TIMED] [ALONE] [GOING]`
+/// `parity_designs RECORDING GAME USER CACHE OUT CASES [FULL] [FRESH] [TIMED] [ALONE] [GOING]`
 ///
 /// CASES is a list that reference/main.rs has chosen and clicked through; its head says what a line holds. OUT gets the same lines as the Rust side writes. Without FRESH one window of each kind
 /// serves all its cases one after the other, as an open window serves clicks and hours; with it each case gets a new one. FULL writes each sprite whole and not as a number. TIMED only writes the windows and tells how long the last writing of each took: for a list that holds its cases
@@ -10,17 +10,17 @@ namespace parity_designs
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let args = std.os.args()
-    if args.len() < 7 {
-        std.sys.Stdio.eprintln("usage: RECORDING GAME USER CACHE OUT CASES DXC [FULL] [FRESH] [TIMED]")
+    if args.len() < 6 {
+        std.sys.Stdio.eprintln("usage: RECORDING GAME USER CACHE OUT CASES [FULL] [FRESH] [TIMED]")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } {
         if (try run(args)) is .Err(broken) {
             std.sys.Stdio.eprintln("refused: ${broken.why}")
             return 1
         }
         0
-    } }
+    }
 }
 
 struct Broken { why: str }
@@ -68,7 +68,7 @@ priv fn with_campaign(open: campaign.open.Campaign, args: Vec<str>) needs { All 
     let decode = match campaign.art.decode_of(files) { .Ok(held) => held, .Err(why) => fail Broken { why } }
     let layers = files.layers() catch { refused => fail Broken { why: refused.why } }
     let map_size = campaign.art.map_size_in(layers) catch { failure => fail Broken { why: failure.why } }
-    let shaders = shade.Store.open(args[6], .Some("${args[3]}/shaders"))
+    let shaders = shade.Store.open(.Some("${args[3]}/shaders"))
     let bench = Bench {
         on: open.recording, kept: open.held_columns(), line: open.lines[line], files, shaders, stop, map_size, decode
         is_full: args.contains("FULL"), is_fresh: args.contains("FRESH"), is_timed: args.contains("TIMED"), is_alone: args.contains("ALONE"), is_going: args.contains("GOING"), without_dlc: (whole(std.sys.Env.var("DP_NO_DLC") ?? "0") ?? 0).to_u32()

@@ -31,6 +31,7 @@ priv fn hour(mut unit: Unit, stretch: collector.projection.Stretch, at: collecto
     let _ = collector.characters.portraits.begin(at.look * 2 + 1)
     provide { engine.equipment.PreImages.Logged } { unit.characters.walk(at, .None, mut times) }
     unit.advisors.walk(at, mut times)
+    unit.abilities.each_picture() { mut picture => picture.begins_alone() }
     unit.abilities.walk(at, mut times)
     unit.headquarters.walk(at, roots, source, mut times)
     collector.characters.portraits.end_images()

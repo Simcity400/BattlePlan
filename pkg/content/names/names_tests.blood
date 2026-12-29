@@ -251,6 +251,29 @@ priv fn given(skills: content.names.unit_leader.skills.Skills, level: i32, categ
     let headquarters = if skills.headquarters_modifiers(.Attack, level, category) is .Some(modifiers) { content.politics.amounts(modifiers) } else { "-" }
     "$field | $headquarters"
 }
+test "changing one commander table leaves experience and the other skills independent" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-skills")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        for cost in [false, true] {
+            let key = if cost { "leader_skills" } else { "leader_attack_skills" }
+            let known = admirals(folder.join(key)?, "leader_skills = { 2 = { type = navy cost = 125 } } leader_defense_skills = { 1 = { type = navy modifier = { other_mod = 0.7 } } }")?
+            let changed: Map<str, str> = Map.new()
+            changed.insert(key.clone(), "made.txt changed")
+            known.skills.check_tables(content.layers.reach.Catalogue.of(.None, changed))
+            if cost {
+                assert known.skills.next_required_experience(1, 2) is .None
+                assert given(known.skills, 1, 2) == "made_mod=10000 | other_mod=20000 third_mod=100000"
+            } else {
+                assert known.skills.next_required_experience(1, 2) == .Some(.Some(125))
+                assert given(known.skills, 1, 2) == "! | -"
+            }
+            assert known.skills.component_modifiers(.Defense, 1, 2)? is .Some(_)
+            let rows = known.skills.components()?
+            assert rows.any({ row => row.0 == .Defense }) && rows.any({ row => row.0 == .Attack }) == cost
+        }
+    }
+}
 test "an admiral's traits draw new levels to a skill, and a level gives something else from a headquarters" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
@@ -296,8 +319,12 @@ test "characters that are defined twice and differently are not known" {
         assert role.cost == .Some(20_000_000)
         let lookup = found.to_static_lookup()
         let army = ""
-        if lookup.small_portraits("made_one") is .Ok(.Some(own)) { for one in own { if one.0 == 1 { army = std.text.join(one.1.names().to_vec_cloned(), "+") } else { assert one.1 == .Missing } } }
+        if lookup.small_portraits("made_one") is .Ok(.Some(own)) {
+            assert own.len() == 1
+            for one in own { if one.0 == 1 { army = std.text.join(one.1.names().to_vec_cloned(), "+") } else { assert one.1 == .Missing } }
+        }
         assert army == "made_picture"
+        assert lookup.small_portraits("made_two") is .Ok(.None)
     }
 }
 test "after a character that cannot be read on nobody can say who is not there" {

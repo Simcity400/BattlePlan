@@ -19,8 +19,11 @@
     python tools/blood.py NAME ...                tools/blood/NAME.py, with the compiler on its PATH; it takes its own
                                                   tickets (`import blood`, then `with blood.ticket(...)`)
 
-The graphics library is wgpu-native. `WGPU=bgpu python tools/blood.py libs` puts ours in its place, which is built once for
-everybody (tools/blood/bgpu.py), and the same without the word puts it back. No program is built anew for either.
+Before checking, testing or building, the tool checks native calls against the installed libraries. The build also checks imports
+against the files beside the finished program.
+
+The graphics library is our own, built once for everybody (tools/blood/bgpu.py). `WGPU=wgpu-native python tools/blood.py libs` puts
+wgpu-native in its place, and the same without the word puts ours back. No program is built anew for either.
 
 The files that are joined from each unit's pieces (tools/blood/join.py) are brought up to date before every command that
 runs the compiler, so what is checked, tested and built always holds every piece.
@@ -68,6 +71,7 @@ from check_support import git_common_dir, workspace
 import glibc
 import join
 import libraries
+import native_names
 import started
 import tickets
 from tickets import Refused
@@ -81,13 +85,17 @@ ELSEWHERE = {"build", "check", "lint", "test"}
 PROGRAMS = {"battleplan": "battleplan", "cli": "battleplan-cli", "recorder": "battleplan-recorder", "collector": "collector"}
 OWN_TOOLS = {"inputshim": "inputshim", "inputshim-inject": "inputshim-inject"}
 LIBRARIES = {"collector", "inputshim"}
+# The two that go with the native Linux game: the folder below apps and the file. tools/blood/linux.py builds them with that game's numbers.
 NATIVE = {"linux-recorder": ("recorder_linux", "battleplan-linux-recorder"), "linux-collector": ("collector_linux", "libbattleplan_collector.so")}
 LINUX_PROGRAMS = {"linux-app": "battleplan", "linux-cli": "cli", **{name: folder for name, (folder, _) in NATIVE.items()}}
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 SETTINGS = {"from": "", "warm": "", "boat": "", "quiet": "", "heavy": "2", "card": "2"}
 FRESH_STORE = ".blood-fresh"
 FINAL = ("--lto", "thin")
+# BMI2 has its own CPU bit. Even the AVX2 route has not asked for it.
 BMI2 = rb"\t(?:bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx)[lq]?\b"
+# Include instructions that only touch mask registers or control state.
+# The old protected-mode instructions VERR and VERW have no vector operands.
 WIDE = re.compile(rb"\tv(?!err\b|erw\b)\w+\b|\tk\w+\b|" + BMI2)
 
 
@@ -168,19 +176,20 @@ def toolchain():
 
 def environment(folder, compiles=True, **more):
     """`compiles`: for the compiler, which takes a quarter of the computer beside others. A script gets no such limit, or the app that it starts would be timed with four threads (27 December)."""
+    # The compiler keeps the verdict of a test whose code stays the same, also that of one that could not begin: fourteen tests of the app failed for days after their DLLs were on PATH.
     if os.name == "nt":
         more.setdefault("BLOOD_NO_VERDICT_CACHE", "1")
     if (folder / "pkgs").is_dir():
         more.setdefault("BLOOD_PKG_CACHE", (folder / "pkgs").as_posix())
     if sys.platform == "linux":
-        paths = [str(TREE / "pkg/wgpu/lib"), str(TREE / "build/shader-compiler")]
+        paths = [str(TREE / "pkg/wgpu/lib")]
         if os.environ.get("LD_LIBRARY_PATH"):
             paths.append(os.environ["LD_LIBRARY_PATH"])
         more.setdefault("LD_LIBRARY_PATH", os.pathsep.join(paths))
     dlls = sorted({str(path.parent) for path in libraries.dlls(TREE)}) if os.name == "nt" else []
     limits = {} if not compiles or "timing" in tickets.held() else {"BLOOD_JOBS": "4", "BLOOD_THREADS": "4"}
     return {"BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "0", **limits, **os.environ, "BLOOD_NO_RELR": "1", "BLOOD_STD_STORE": str(folder / "std-store"),
-            "PATH": os.pathsep.join([str(folder), *dlls, str(TREE / "build/shader-compiler"), os.environ.get("PATH", "")]), **more}
+            "PATH": os.pathsep.join([str(folder), *dlls, os.environ.get("PATH", "")]), **more}
 
 
 def located(arguments, tree=None):
@@ -204,6 +213,8 @@ def kind(command, arguments):
 def compiler(command, arguments, needs=None, tree=None, **more):
     """Run in the app's workspace, or in `tree` for a library with a workspace of its own."""
     where = tree or TREE
+    if tree is None and command in ("build", "check", "test"):
+        native_names.check(TREE)
     if command == "build":
         more["BLOOD_NO_RELR"] = "1"
     if command in ELSEWHERE and os.environ.pop("BLOOD_RT_GUARD", None) and command == "test":
@@ -222,7 +233,7 @@ def compiler(command, arguments, needs=None, tree=None, **more):
         if more.get("FRESH"):
             shutil.rmtree(where / FRESH_STORE, ignore_errors=True)
             store = ["--db", FRESH_STORE]
-        with libraries.beside_tests(libraries.dlls(TREE)) if command == "test" and os.name == "nt" else contextlib.nullcontext({}) as laid:
+        with libraries.beside_tests(libraries.for_tests(TREE)) if command == "test" else contextlib.nullcontext({}) as laid:
             return tickets.run([str(folder / PARTS[0]), *store, command, *located(arguments, tree)], environment(folder, **laid, **more), cwd=where)
 
 
@@ -355,6 +366,8 @@ def setup(arguments):
     return 0
 
 
+# `core_keep_wide` in apps/collector/native/stubs.S keeps the upper halves of the game's registers over a tap, behind its own question
+# whether the processor has AVX. The finished DLL names no function, so this one is known by all it does with them: 33 instructions, in this order.
 CORE_KEEP_WIDE = [*(("vextractf128", {f"ymm{number}"}) for number in range(16)), ("vzeroupper", set()), *(("vinsertf128", {f"ymm{number}"}) for number in range(16))]
 
 
@@ -374,6 +387,7 @@ def native_watch_wide():
             *every("zmm"), end, *every("ymm"), *every("xmm")]
 
 
+# What each library may do with registers that an older processor lacks.
 KEEPS_WIDE = {"collector": CORE_KEEP_WIDE, "linux-collector": native_watch_wide()}
 
 
@@ -392,7 +406,11 @@ def without(allowed, found):
     return found
 
 
+# Compiled code for a processor with AVX lies in the section `wide`, and its first four instructions are the only door: they ask a number for which
+# the processor and the system were asked (pkg/collector/native/list.c). Nothing else of the program may lead in there.
 DOOR = re.compile(r"cmpl\t\$0x1, \S+\(%rip\)\s+# (0x[0-9a-f]+).*\nje\t(0x\w+).*\njg\t(0x\w+).*\njmp\t(0x\w+).*")
+# EVEX can encode an unmasked operation on xmm or ymm too. Only segment
+# and address-size overrides can precede the prefix in a valid instruction.
 EVEX = re.compile(r"^[0-9a-f]+:\s+(?:(?:26|2e|36|3e|64|65|67)\s+)*62\s")
 
 
@@ -409,6 +427,7 @@ def behind_the_door(start, end, lines, choices):
     wrong = []
     for line in lines[4:]:
         at = int(line.partition(":")[0], 16)
+        # Both ways lie one behind the other, and whoever has AVX2 alone gets nothing wider.
         if (re.search(BMI2, line.encode())
                 or at < min(avx2, avx512) and WIDE.search(line.encode())
                 or avx2 <= at and not avx2 < avx512 <= at and (EVEX.match(line) or re.search(r"%zmm|%k\d", line))):
@@ -418,11 +437,9 @@ def behind_the_door(start, end, lines, choices):
 
 def wide_exports(program, start, end):
     """PE exports use 32-bit RVAs, including those without names."""
-    headers = subprocess.run([llvm("llvm-objdump"), "-p", str(program)], capture_output=True, text=True)
-    base = re.search(r"^ImageBase\s+([0-9a-f]+)", headers.stdout, re.M)
-    if headers.returncode or not base:
-        raise Refused(f"llvm-objdump could not read the PE headers of {program}")
-    table = headers.stdout.partition("Export Table:")[2]
+    headers = native_names.pe_headers(program)
+    base = re.search(r"^ImageBase\s+([0-9a-fA-F]+)", headers, re.M)
+    table = headers.partition("Export Table:")[2]
     if not table:
         return []
     exports = re.findall(r"^\s*\d+\s+(0x[0-9a-f]+)\b", table, re.M)
@@ -453,6 +470,8 @@ def from_outside(start, end, lines, data):
     return wrong
 
 
+# list_compares initializes list_widest by storing the return value of
+# best_way. Match both ends of that call even in the stripped DLL.
 CPU_STORE = re.compile(rb"\tmovl\t%eax, \S*\(%rip\)\s+# (0x[0-9a-f]+)")
 
 
@@ -494,6 +513,7 @@ def wide_code(program, allowed=()):
         raise Refused(f"llvm-objdump could not read {program}")
     wrong = without(allowed, wide)
     if end:
+        # A direct call has to enter before xgetbv and reach cpuid without a return.
         choices = {word for target, word in stores if any(before < target <= read for before, read in probes)}
         wrong.extend(behind_the_door(start, end, inside, choices))
         wrong.extend(from_outside(start, end, wide + others, Path(program).read_bytes()))
@@ -560,11 +580,11 @@ def checked_output(path, linux):
 
 
 def linux_libraries(folder):
-    """The recorder and the desktop both link wgpu. The stand-in archive is for tests only."""
+    """The recorder and the desktop both ship the shared graphics library."""
     source = TREE / "pkg" / "wgpu" / "lib" / "libwgpu_native.so"
     if glibc.check_file(source, require_elf=True):
         return 1
-    for path in (folder / "libdxcompiler.so", *folder.glob("libSDL3.so*")):
+    for path in folder.glob("libSDL3.so*"):
         if path.is_file() and glibc.check_file(path, require_elf=True):
             return 1
     with tempfile.TemporaryDirectory(dir=folder) as temp:
@@ -610,9 +630,11 @@ def build(arguments):
     out.parent.mkdir(parents=True, exist_ok=True)
     entry = [package, "--emit", "cdylib"] if library else [f"{package}.main"]
     if name == "linux-app":
+        # The sandbox queues this workspace member with the large builds.
         entry = ["apps/battleplan"]
     if linux:
         entry.extend(["--target", LINUX_TARGET])
+    # The nested native build checks the executable before returning.
     if name in ("linux-app", "linux-recorder") and linux_libraries(out.parent):
         return 1
     command = [*entry, *arguments[1:], *settings, "-o", str(out)]
@@ -629,21 +651,22 @@ def build(arguments):
     if code == 0:
         stamp.finish(out, name, made, dev="--dev" in arguments)
         if name in ("battleplan", "linux-app", "recorder", "linux-recorder"):
-            lay_libraries(out.parent)
+            shipped = lay_libraries(out.parent)
+            if not linux and out.suffix == ".exe":
+                native_names.check_beside(out, shipped)
     return code or wide_instructions(out, KEEPS_WIDE.get(name, ())) or checked_output(out, linux)
 
 
 def lay_libraries(folder):
-    """The libraries that the app is linked with, beside it, or it starts nowhere but in a package. One that is there already
-    stays, because a running app holds it open."""
+    """Lay the libraries beside the program, skipping identical files held open by a running app."""
     from packages import libraries
 
     sources = libraries(ROOT)
-    sources.update({p.name: p for p in (TREE / "build/shader-compiler").glob(f"*{LIBRARY}")})
     for name, source in sources.items():
         laid = folder / name
         if name.endswith(LIBRARY) and source.is_file() and not (laid.is_file() and filecmp.cmp(source, laid, shallow=False)):
             shutil.copy2(source, laid)
+    return sources
 
 
 def under_ticket(arguments):

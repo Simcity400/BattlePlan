@@ -73,14 +73,20 @@ pub struct IdeaNameSweep {
     common: Map<u32, CommonRow>, rows: Vec<OwnRow>, own_places: Map<(u32, u32, Option<u32>), u64>
     /// Which country's names rest on which character and which word of the game, by those.
     characters: Vec<(u32, u32)>, lexical: Vec<(u32, u32)>, are_read: bool
+    /// How many looks and texts were given out already (`shed`). The sweep asks for texts again and keeps them.
+    gone_looks: u32, given_texts: u64
 }
 pub fn IdeaNameSweep.new() -> IdeaNameSweep {
     IdeaNameSweep {
         found: IdeaNamings.nothing(), words: Map.new(), looks: Map.new(), standing: Standing.nobody(), is_stale: true, countries: [], places: Map.new(), holders: [], common: Map.new(), rows: []
-        own_places: Map.new(), characters: [], lexical: [], are_read: false
+        own_places: Map.new(), characters: [], lexical: [], are_read: false, gone_looks: 0, given_texts: 0
     }
 }
-pub fn IdeaNameSweep.found(mut sweep: IdeaNameSweep) -> IdeaNamings { std.mem.replace(mut sweep.found, IdeaNamings.nothing()) }
+pub fn IdeaNameSweep.found(mut sweep: IdeaNameSweep) -> IdeaNamings {
+    let found = std.mem.replace(mut sweep.found, IdeaNamings.nothing())
+    if sweep.given_texts > 0 { found.texts = found.texts.slice(sweep.given_texts, found.texts.len()) }
+    found
+}
 impl facts.sweep.Sweep for IdeaNameSweep {
     fn reads(_sweep: IdeaNameSweep) -> Vec<facts.kit.Field> { active_ideas_name_reads() }
     fn hour(mut sweep: IdeaNameSweep, mut past: facts.sweep.Past) {
@@ -102,6 +108,13 @@ impl facts.sweep.Sweep for IdeaNameSweep {
     fn wake(_sweep: IdeaNameSweep) -> i32 { std.i32.MAX }
     fn remembers(_sweep: IdeaNameSweep) -> i32 { std.i32.MAX }
     fn end(mut _sweep: IdeaNameSweep, _through: i32) {}
+    fn shed(mut sweep: IdeaNameSweep) -> Option<Vec<u8>> {
+        if sweep.found.looks.len() * std.mem.size_of<NameLook>() + sweep.found.events.len() * std.mem.size_of<NameEvent>() < facts.sweep.WORTH_SHEDDING { return .None }
+        let texts = sweep.found.texts.slice(sweep.given_texts, sweep.found.texts.len())
+        sweep.given_texts = sweep.found.texts.len()
+        sweep.gone_looks += sweep.found.looks.len().to_u32()
+        facts.sweep.part_of(IdeaNamings { looks: std.mem.take(mut sweep.found.looks), events: std.mem.take(mut sweep.found.events), texts })
+    }
 }
 priv fn IdeaNameSweep.number_of(mut sweep: IdeaNameSweep, word: str) -> u32 {
     if sweep.words.get_cloned(word) is .Some(at) { return at }
@@ -301,7 +314,7 @@ priv fn IdeaNameSweep.look_of(mut sweep: IdeaNameSweep, tables: facts.kit.Tables
         }
     }
     if sweep.looks.get_cloned(look) is .Some(at) { return at }
-    let at = sweep.found.looks.len().to_u32()
+    let at = sweep.gone_looks + sweep.found.looks.len().to_u32()
     sweep.found.looks.push(look)
     sweep.looks.insert(look, at)
     at

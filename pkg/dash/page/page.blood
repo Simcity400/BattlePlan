@@ -82,6 +82,8 @@ pub struct Shown {
     pub map_widget: Option<MapWidget> = .None
     pub held: Option<settings.pages.PlacementId> = .None
     pub pictured: Option<Pictured> = .None
+    /// How far down a page that is turned to was scrolled, in pixels; nothing for one that stays as far down as the page before it.
+    pub offset: Option<f32> = .None
 }
 /// The boxes of an arranged page in whole pixels. `origin`: where its grid begins in the window, `scale`: pixels of a point.
 /// Asked when the page, its width or the scale changed; 21 roundings.
@@ -109,14 +111,30 @@ struct Leaf {
     is_leaving: bool = false
     held: Option<settings.pages.PlacementId> = .None
     is_arranged: bool = false
+    lays_beside: bool = false
+    /// `Page.visits` when it was shown last, 0 for one that was only made ready, none once its pictures have been given back (`Page.let_go_of_one`). `is_readied`: it is made ready while something else is shown (ready.blood), until it is seen.
+    seen: Option<u64> = .None
+    is_readied: bool = false
 }
 
-/// The pages of a window. Pages that were shown before keep their sheets, answers and what was opened in them, but not the tables behind the
-/// answers, so that going back costs about as much as a turn; they end with the campaign or with `clear`.
+/// The pages of a window. Pages that were shown before keep their sheets, their answers and what was opened in them, and so do those that were made ready before anybody has seen them (ready.blood): whoever turns to one has all of it
+/// in the next picture. They end with the campaign, with `clear`, or one by one where there is no memory for them (`let_go_of_one`).
 pub struct Page {
     /// The shown one is at `at`, unless there is none.
     leaves: Vec<Leaf> = []
     at: u64 = 0
+    /// Whether dear widgets are laid out by somebody beside the turns (laid.blood), those that wait to be sent there, the number of the last one, and how many builds have come back since the last `build`.
+    lays_beside: bool = false
+    lays: Vec<LayJob> = []
+    lay_ticket: u64 = 0
+    laid_built: u32 = 0
+    /// How often another page or another campaign was turned to: what somebody did before that was meant for widgets that are not there any more, whatever their numbers are.
+    visits: u64 = 0
+    /// The next `build` belongs to the same turn as the last one (`fit_rows`).
+    builds_again: bool = false
+    /// The next `send` also takes one page that was made ready to the card.
+    sends_ready: bool = false
+    left: campaign.open.Left = campaign.open.Left {}
     stands: Vec<Stand> = []
     nobody: views.shared.World
     /// Sheets that the next `send` takes from the card.
@@ -151,8 +169,12 @@ pub fn Page.clear(mut page: Page) {
     let map_body = page.map_body.clone()
     let counted = page.counted
     if !page.is_blank() { counted.generation += 1 }
-    page = Page { gone, map_body, counted, ..Page.new() }
+    // A widget that is still away is never taken for one of the pages that come.
+    page = Page { gone, map_body, counted, lay_ticket: page.lay_ticket, visits: page.visits + 1, ..Page.new() }
 }
+pub fn Page.visits(page: Page) -> u64 { page.visits }
+/// What pages that were left have let go of, to be freed beside the frames.
+pub fn Page.take_left(mut page: Page) -> campaign.open.Left { std.mem.replace(mut page.left, campaign.open.Left {}) }
 fn Page.is_blank(page: Page) -> bool { page.leaves.is_empty() }
 
 /// Takes over what stands on the page. Compares it with what stood there; a widget that is new or has other options loses only its own
@@ -167,12 +189,15 @@ pub fn Page.show(mut page: Page, shown: Shown, cx: widget.core.Cx) {
     page.area = shown.area
     page.scale = cx.tokens.scale.factor()
     page.height = shown.height
+    if is_turned && shown.offset is .Some(to) { page.offset = to }
     // Another page may be shorter.
     page.offset = page.offset.clamp(0.0, page.most_offset())
     page.expanded = shown.expanded
     if page.expand_keys != shown.expand_keys { page.expand_keys = shown.expand_keys.clone() }
     let least = cx.styles.chrome.stack_least_height
     let own = page.at
+    // It is seen, whatever was shown before it: a map as well. From here on nobody gives its pictures out in slices.
+    page.leaves[own].is_readied = false
     let is_other = !page.leaves[own].holds(shown)
     if is_other { page.leaves[own].arrange(shown, least, mut page.gone) }
     if is_turned && !shares { page.counted.generation += 1 } else if is_other { page.counted.arranged += 1 }
@@ -193,14 +218,47 @@ priv fn Page.turn_to(mut page: Page, known: Option<u64>, shown: Shown) {
         let before = page.at
         // Nothing on it is pointed at any more, and nobody waits for what it had asked.
         page.leaves[before].leave_play()
-        for tile in mut page.leaves[before].tiles { tile.let_go() }
-        for field in mut page.leaves[before].fields { field.rest() }
+        for tile in mut page.leaves[before].tiles { tile.let_go(); tile.bodies.catch_up() }
+        for field in mut page.leaves[before].fields { field.rest(mut page.left) }
     }
     page.hovered = .None
-    if known is .Some(at) { page.at = at } else {
-        page.leaves.push(Leaf { place: shown.place.to_owned(), icons: std.BTreeMap.new(), widgets: shown.catalogue.widgets, presets: 0, role: shown.role })
-        page.at = page.leaves.len() - 1
+    page.visits += 1
+    page.at = page.leaf_at(known, shown)
+    for field in mut page.leaves[page.at].fields { field.is_turned_to = true }
+    page.leaves[page.at].seen = .Some(page.visits)
+}
+/// The place of a page among those that are kept, at the end for a new one.
+fn Page.leaf_at(mut page: Page, known: Option<u64>, shown: Shown) -> u64 {
+    if known is .Some(at) { return at }
+    page.leaves.push(Leaf { place: shown.place.to_owned(), icons: std.BTreeMap.new(), widgets: shown.catalogue.widgets, presets: 0, role: shown.role, seen: .Some(0) })
+    page.leaves.len() - 1
+}
+/// Gives back what a page holds that nobody sees, the one that was shown longest ago first and those that never were before all others. Whether there was one that isn't still at work.
+pub fn Page.let_go_of_one(mut page: Page) -> bool {
+    let oldest: Option<(u64, u64)> = .None
+    for n in 0..page.leaves.len() {
+        let .Some(seen) = page.leaves[n].seen else { continue }
+        if n == page.at || page.leaves[n].fields.any({ field => field.away is .Some(_) }) || page.leaves[n].tiles.any({ tile => tile.is_out() }) { continue }
+        if oldest is .Some(own) && own.1 <= seen { continue }
+        oldest = .Some((n, seen))
     }
+    let .Some((at, _)) = oldest else { return false }
+    page.rest_leaf(at)
+    page.leaves[at].is_readied = false
+    true
+}
+/// Gives back the sheets, models and answers of a page that is not shown.
+fn Page.rest_leaf(mut page: Page, previous: u64) {
+    page.leaves[previous].seen = .None
+    page.leaves[previous].leave_play()
+    for tile in mut page.leaves[previous].tiles {
+        if tile.sheet is .Some(id) {
+            page.gone.push(id)
+            tile.sheet = .None
+        }
+        tile.let_go_of_picture()
+    }
+    for field in mut page.leaves[previous].fields { field.let_go(mut page.left) }
 }
 /// A hosted widget shared by both pages goes along with its sheet and its choices. A map, a standalone message and a preview each have a picture of their own.
 priv fn Page.carry(mut page: Page, previous: u64, shown: Shown) {
@@ -221,21 +279,40 @@ priv fn Page.carry(mut page: Page, previous: u64, shown: Shown) {
     }
     if old.len() != count {
         page.leaves[previous].is_arranged = false
-        for field in mut page.leaves[own].fields { field.is_due = true }
+        // The carried widgets may have been showing another country, even in the same hour.
+        for field in mut page.leaves[own].fields { field.is_due = true; field.seen = .None }
     }
     page.leaves[previous].tiles = move old
 }
 /// The pointer and the keyboard have left the widget with its page.
-priv fn Tile.let_go(mut tile: Tile) {
+fn Tile.let_go(mut tile: Tile) {
     tile.bodies.spare = []
     if move std.mem.replace(mut tile.made, .None) is .Some(own) { tile.made = .Some(own.without_spares()) }
+    if tile.is_out() { tile.late.leaves = true; return }
     for table in mut tile.bodies.tables { let _ = table.widget.leave(tile.given); return }
     let _ = tile.bodies.widget.leave(tile.given)
+}
+priv fn Tile.let_go_of_picture(mut tile: Tile) {
+    tile.bodies.let_go_of_picture()
+    tile.made = .None
+    tile.coming = []
+    tile.before = []
+    tile.incoming = []
+    tile.shown_hour = .None
+    tile.next_hour = .None
+    tile.is_ahead = false
+    tile.is_make_due = true
+    tile.is_ask_due = true
+    tile.is_told = false
+    tile.told = draw.marks.Stamp { bits: 0 }
+    tile.exact = .Idle
+    // Nothing stands there any more, and whoever comes back is told so until something does.
+    if tile.lone is .None && !tile.is_map { tile.say_body(.Loading { label: .Loading, label_shown: false }) }
 }
 
 /// Whether nothing has to be arranged anew. Boxes, the expanded widget's growth and what a campaign says are not part of it. A step that an
 /// input of this turn made into another view, or out of it, is.
-priv fn Leaf.holds(leaf: Leaf, shown: Shown) -> bool {
+fn Leaf.holds(leaf: Leaf, shown: Shown) -> bool {
     leaf.is_arranged && !leaf.tiles.any({ tile => tile.has_other_view() }) && leaf.role == shown.role && leaf.is_editing == shown.is_editing && leaf.widgets == shown.catalogue.widgets && leaf.presets == shown.catalogue.presets.len() && leaf.saved.view_of() == shown.placements
         && leaf.place == shown.place && leaf.pictured == shown.pictured && leaf.icons == shown.icons && same_previews(leaf.previews, shown.previews)
 }
@@ -246,7 +323,7 @@ priv fn same_previews(before: [Preview], now: [Preview]) -> bool {
 }
 /// Finds for each widget the tile it had, with all that is in it, and gives new ones to the others. The further views of stacks stand behind
 /// the widgets, and previews behind all.
-priv fn Leaf.arrange(mut leaf: Leaf, shown: Shown, least: f32, mut gone: Vec<draw.card.SheetId>) {
+fn Leaf.arrange(mut leaf: Leaf, shown: Shown, least: f32, mut gone: Vec<draw.card.SheetId>) {
     let is_dressed_anew = leaf.icons != shown.icons || leaf.widgets != shown.catalogue.widgets || leaf.role != shown.role || has_role(leaf.pictured) != has_role(shown.pictured) || leaf.presets != shown.catalogue.presets.len()
     let by = Placing { kinds: shown.kinds, catalogue: shown.catalogue, icons: shown.icons, role: shown.role, has_role: has_role(shown.pictured) }
     let (all, _) = dash.stack.with_panes(shown.kinds, shown.catalogue, shown.placements, shown.rects, least)
@@ -278,7 +355,7 @@ priv fn Leaf.arrange(mut leaf: Leaf, shown: Shown, least: f32, mut gone: Vec<dra
 fn Tile.redress(mut tile: Tile, by: Placing) { let own = tile.saved.clone(); tile.place_as(own, by) }
 
 /// Says where everything lies, and how many have moved. It moves nothing on the card yet.
-priv fn Leaf.put(mut leaf: Leaf, shown: Shown, offset: f32, least: f32, cx: widget.core.Cx, map_body: value.body.Body) -> u64 {
+fn Leaf.put(mut leaf: Leaf, shown: Shown, offset: f32, least: f32, cx: widget.core.Cx, map_body: value.body.Body) -> u64 {
     let moved: u64 = 0
     if leaf.around != shown.around {
         leaf.around = shown.around.to_owned()
@@ -379,6 +456,7 @@ pub fn Page.fit_rows(mut page: Page, f: draw.style.FrameStyle) -> bool {
         tile.wants_options = true
         is_new = true
     }
+    page.builds_again = is_new
     is_new
 }
 /// `rect`: on the page, `spot`: in the window.
@@ -392,7 +470,7 @@ fn Tile.size(mut tile: Tile, rect: draw.marks.Rect, spot: draw.marks.Rect, clip:
     tile.given.height = spot.height()
 }
 
-priv fn listing(tile: Tile, kinds: dash.kinds.Kinds) -> WidgetAt { WidgetAt { placement: tile.id, title: tile.head.title.clone(), name: tile.name(kinds), rect: tile.spot, is_map: tile.is_map && tile.lone is .None, role: if tile.lone is .None { tile.role } else { .None } } }
+fn listing(tile: Tile, kinds: dash.kinds.Kinds) -> WidgetAt { WidgetAt { placement: tile.id, title: tile.head.title.clone(), name: tile.name(kinds), rect: tile.spot, is_map: tile.is_map && tile.lone is .None, role: if tile.lone is .None { tile.role } else { .None } } }
 /// Brings the list of widgets to where they lie now. No memory unless one came or went.
 fn Page.list(mut page: Page) {
     let own = page.at
@@ -420,6 +498,17 @@ pub fn Page.send(mut page: Page, mut store: draw.card.Store, card: wgpu.Card, mu
     for id in page.gone { store.remove(id) }
     page.gone.clear()
     if page.is_blank() { return refused }
+    if std.mem.replace(mut page.sends_ready, false) { page.send_ready(mut store, card, mut ring, mut frame, text)? }
+    let unheld: Vec<glyph.InkedGlyph> = []
+    let known_glyphs = text.glyph_count()
+    for tile in page.leaves[page.at].tiles {
+        if tile.is_hidden || tile.is_out() { continue }
+        let has_table = false
+        for table in tile.bodies.tables { has_table = true; store.collect_unheld(tile.sheet, table.widget.kept.sheet, known_glyphs, mut unheld) }
+        if !has_table { store.collect_unheld(tile.sheet, tile.bodies.widget.kept.sheet, known_glyphs, mut unheld) }
+    }
+    store.warm_letters(text, unheld)
+    defer store.clear_warm()
     for tile in mut page.leaves[page.at].tiles {
         if tile.is_hidden && tile.sheet is .None { continue }
         let placement = tile.placement()
@@ -432,7 +521,7 @@ pub fn Page.send(mut page: Page, mut store: draw.card.Store, card: wgpu.Card, mu
         }
         let .Some(id) = tile.sheet else { continue }
         store.place(id, placement)
-        if tile.is_hidden { continue }
+        if tile.is_hidden || tile.is_out() { continue }
         let sent: Result<(), draw.card.Refused> = .Ok(())
         let has_table = false
         for table in mut tile.bodies.tables { has_table = true; sent = put(mut store, card, mut ring, mut frame, id, mut table.widget.kept.sheet, text)? }
@@ -447,7 +536,7 @@ pub fn Page.send(mut page: Page, mut store: draw.card.Store, card: wgpu.Card, mu
     refused
 }
 /// What the card refuses is only one widget's trouble; a card that is lost is everybody's.
-priv fn put(mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: draw.card.SheetId, mut sheet: draw.marks.Sheet, text: glyph.Text) -> Result<(), draw.card.Refused> needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+fn put(mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: draw.card.SheetId, mut sheet: draw.marks.Sheet, text: glyph.Text) -> Result<(), draw.card.Refused> needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
     store.update(card, mut ring, mut frame, id, mut sheet, text) catch {
         draw.card.Refused { why } => return .Err(draw.card.Refused { why })
         wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
@@ -496,6 +585,7 @@ pub fn Page.lose_card(mut page: Page) {
     for leaf in mut page.leaves {
         for tile in mut leaf.tiles {
             tile.sheet = .None
+            if tile.is_out() { tile.late.card = true; continue }
             for table in mut tile.bodies.tables { table.widget.forget() }
             tile.bodies.widget.forget()
         }

@@ -1,0 +1,81 @@
+/// The spending of political and command power cut by country (`facts.sweep.Leafy`). A leaf has the charges, gains, focuses and the coverage of its country, and the items, looks and texts that these name.
+namespace facts.politics
+
+impl facts.sweep.Leafy for Spending {
+    fn nothing() -> Spending { Spending.nothing() }
+    fn say(mut found: Spending, move texts: Vec<Vec<u8>>, move _spans: facts.kit.SpanRows) { found.texts = texts }
+    fn remember(mut named: Spending, mut _open: facts.sweep.OpenSpans, part: Spending) {
+        named.items.append_move(part.items.clone())
+        named.looks.append_copy(part.looks)
+        named.texts.append_move(part.texts.clone())
+    }
+    fn share(part: Spending, named: Spending, _open: facts.sweep.OpenSpans, mut leaves: facts.sweep.Leaves<Spending>) {
+        for number in named.items.len() - part.items.len()..named.items.len() { let _ = item_in(mut leaves, named, number.to_u32()) }
+        for one in part.charges {
+            let (at, item) = item_in(mut leaves, named, one.item)
+            leaves.all[at].found.charges.push(FoundCharge { item, ..one })
+        }
+        for one in part.focuses {
+            let at = leaves.of(one.payer)
+            let item = if one.item == REFUND { REFUND } else { item_in(mut leaves, named, one.item).1 }
+            let focus = leaves.all[at].text(named.texts, one.focus)
+            leaves.all[at].found.focuses.push(FoundFocus { item, focus, ..one })
+        }
+        for one in part.gains {
+            let at = leaves.of(one.payer)
+            leaves.all[at].found.gains.push(one)
+        }
+        for one in part.running {
+            let at = leaves.of(one.payer)
+            leaves.all[at].found.running.push(one)
+        }
+        for one in part.covers {
+            let at = leaves.of(one.payer)
+            let why = leaves.all[at].text(named.texts, one.why)
+            leaves.all[at].found.covers.push(FoundCover { why, ..one })
+        }
+        if part.dark.is_empty() && part.strays.is_empty() { return }
+        let at = leaves.of_all()
+        for one in part.dark {
+            let coverage = leaves.all[at].text_if(named.texts, one.coverage)
+            let charges = leaves.all[at].text_if(named.texts, one.charges)
+            let gains = leaves.all[at].text_if(named.texts, one.gains)
+            leaves.all[at].found.dark.push(FoundDark { coverage, charges, gains, ..one })
+        }
+        leaves.all[at].found.strays.append_copy(part.strays)
+    }
+    fn settle(mut found: Spending) { found.settle() }
+}
+/// The leaf of an item's payer, and the item's number in it. It is put there when it is new, with what it names.
+priv fn item_in(mut leaves: facts.sweep.Leaves<Spending>, named: Spending, number: u32) -> (u64, u32) {
+    let item = named.items[number.to_u64()].clone()
+    let at = leaves.of(item.payer)
+    if leaves.all[at].thing(number) is .Some(place) { return (at, place) }
+    let token = leaves.all[at].text(named.texts, item.token)
+    let seat = leaves.all[at].text_if(named.texts, item.seat)
+    let text = leaves.all[at].text(named.texts, item.subject.text)
+    let with = leaves.all[at].text(named.texts, item.subject.with)
+    let aim = leaves.all[at].text(named.texts, item.aimed.text)
+    let look = if item.state == 0 { look_in(mut leaves, at, named, item.look) } else { 0 }
+    let own = FoundItem { token, seat, subject: FoundSaid { text, with, ..item.subject }, aimed: FoundAim { text: aim, ..item.aimed }, look, ..item }
+    let place = leaves.all[at].put_thing(number, own, leaves.all[at].found.items.len())
+    if place.to_u64() == leaves.all[at].found.items.len() { leaves.all[at].found.items.push(own) }
+    (at, place)
+}
+/// The number of how a payer looked, among the few looks of his leaf.
+priv fn look_in(mut leaves: facts.sweep.Leaves<Spending>, at: u64, named: Spending, number: u32) -> u32 {
+    let look = named.looks[number.to_u64()]
+    let tag = leaves.all[at].text_if(named.texts, look.tag)
+    let ruling = leaves.all[at].text_if(named.texts, look.ruling)
+    let called: Option<[u32; 3]> = .None
+    if look.look is .Some(own) {
+        let cosmetic = leaves.all[at].text(named.texts, own[0])
+        let name_tag = leaves.all[at].text(named.texts, own[1])
+        let original = leaves.all[at].text(named.texts, own[2])
+        called = .Some([cosmetic, name_tag, original])
+    }
+    let own = PayerLook { tag, look: called, ruling }
+    if leaves.all[at].found.looks.find_index({ held => held == own }) is .Some(place) { return place.to_u32() }
+    leaves.all[at].found.looks.push(own)
+    leaves.all[at].found.looks.len().to_u32() - 1
+}

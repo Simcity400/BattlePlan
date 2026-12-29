@@ -1,0 +1,411 @@
+/// A stage between its text and its words: blocks of steps, each of which makes one value from others. A step's number names its value.
+/// Constants are steps that stand in no block.
+namespace shade.hlsl
+
+/// No value, no step, no block.
+const NONE: u32 = 0
+/// A part of a vector that nothing gives.
+const UNGIVEN: u32 = 0xffff_ffff
+
+/// What a type is. A number as it stands in the text has a type of its own until something gives it one.
+@derive(Copy, Eq)
+enum Shape {
+    Void
+    Truth
+    Signed
+    Unsigned
+    Real
+    WrittenWhole
+    WrittenReal
+    Vector
+    Matrix
+    List
+    Record
+    Picture
+    Sampler
+    Sampled
+}
+
+/// `part` is the type of a component, a row or an element; of a picture 0 for a flat one and 1 for a cube. A record has `count` members from
+/// `first` on in `Draft.members`.
+@derive(Copy)
+struct Type {
+    shape: Shape
+    part: u32 = 0
+    count: u32 = 0
+    first: u32 = 0
+    name: u32 = 0
+}
+
+@derive(Copy)
+struct Member {
+    name: u32
+    ty: u32
+    /// The word behind the colon, or `NONE`.
+    semantic: u32
+}
+
+/// The types that every draft begins with.
+const VOID: u32 = 1
+const TRUTH: u32 = 2
+const SIGNED: u32 = 3
+const UNSIGNED: u32 = 4
+const REAL: u32 = 5
+const WRITTEN_WHOLE: u32 = 6
+const WRITTEN_REAL: u32 = 7
+const FLAT_PICTURE: u32 = 8
+const CUBE_PICTURE: u32 = 9
+const SAMPLER: u32 = 10
+const FLAT_SAMPLED: u32 = 11
+const CUBE_SAMPLED: u32 = 12
+
+/// `at` is where its operands stand in `Draft.pool`: `count` values, then `extra` plain numbers. The place of a variable and of a chain has
+/// the type of what lies there.
+@derive(Copy)
+struct Step {
+    op: u32
+    ty: u32
+    at: u32
+    count: u32
+    extra: u32
+    block: u32 = 0
+    before: u32 = 0
+    after: u32 = 0
+    /// The operands that `Draft.heads` knows of.
+    held_at: u32 = 0
+    held: u32 = 0
+    /// Its place in the order that rules look at steps in.
+    turn: u32 = 0
+}
+
+@derive(Copy, Eq)
+enum Frame {
+    None
+    Choice
+    Loop
+}
+
+/// A block of steps. `merge` is where the ways that part at its end come together again, `again` where a loop begins its next round.
+@derive(Copy)
+struct Block {
+    first: u32 = 0
+    last: u32 = 0
+    /// The step that ends it.
+    end: u32 = 0
+    frame: Frame = .None
+    merge: u32 = 0
+    again: u32 = 0
+    loop_control: u32 = 0
+}
+
+struct Draft {
+    types: Vec<Type>
+    members: Vec<Member>
+    steps: Vec<Step>
+    pool: Vec<u32>
+    /// For each place in `pool` that is known as a use: the step it belongs to and its neighbours among the uses of the same value,
+    /// each one more than the place.
+    users: Vec<u32>
+    next_use: Vec<u32>
+    last_use: Vec<u32>
+    /// By value its first use, one more than the place.
+    heads: Vec<u32>
+    /// The first block is no block.
+    blocks: Vec<Block>
+    /// The blocks in the order of the text.
+    order: Vec<u32>
+    /// Constants by what they are.
+    constants: Table
+    undefined: Vec<u32> = []
+    /// A constant came to something that no compiler promises.
+    is_unsure: bool = false
+    turn: u32 = 0
+    /// While constants are carried along the ways: by step the constant it comes to, `VARIES`, or `NONE` as long as nothing is known.
+    values: Vec<u32> = []
+    shape: Shapes
+}
+
+/// Steps found again by what they are made of.
+struct Table {
+    slots: Vec<u32>
+    count: u64 = 0
+}
+
+fn Table.new(size: u64) -> Table { Table { slots: Vec.filled(size, NONE) } }
+
+fn mixed(hash: u64, word: u32) -> u64 { (hash ^ word.to_u64()).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23) }
+
+fn Draft.new() -> Draft {
+    let types = [Type { shape: .Void }, Type { shape: .Void }, Type { shape: .Truth }, Type { shape: .Signed }, Type { shape: .Unsigned }, Type { shape: .Real }, Type { shape: .WrittenWhole }, Type { shape: .WrittenReal }].to_vec()
+    for part in 0u32..2 { types.push(Type { shape: .Picture, part }) }
+    types.push(Type { shape: .Sampler })
+    for part in [FLAT_PICTURE, CUBE_PICTURE] { types.push(Type { shape: .Sampled, part }) }
+    let nothing = Step { op: 0, ty: 0, at: 0, count: 0, extra: 0 }
+    Draft { types, members: [], steps: [nothing].to_vec(), pool: [], users: [], next_use: [], last_use: [], heads: [0u32].to_vec(), blocks: [Block {}].to_vec(), order: [], constants: Table.new(1024), shape: Shapes {} }
+}
+
+fn Draft.type_at(m: Draft, ty: u32) -> Type { m.types[ty.to_u64()] }
+
+fn Draft.type_of(mut m: Draft, shape: Shape, part: u32, count: u32) -> u32 {
+    for at in 1..m.types.len() {
+        let own = m.types[at]
+        if own.shape == shape && own.part == part && own.count == count { return at.to_u32() }
+    }
+    m.types.push(Type { shape, part, count })
+    (m.types.len() - 1).to_u32()
+}
+
+/// A vector of `part`, or `part` itself for one.
+fn Draft.vector(mut m: Draft, part: u32, count: u32) -> u32 { if count == 1 { part } else { m.type_of(.Vector, part, count) } }
+fn Draft.is_vector(m: Draft, ty: u32) -> bool { m.types[ty.to_u64()].shape == .Vector }
+/// The type of a component, or the type itself.
+fn Draft.component(m: Draft, ty: u32) -> u32 {
+    let own = m.types[ty.to_u64()]
+    if own.shape == .Vector { own.part } else { ty }
+}
+fn Draft.width(m: Draft, ty: u32) -> u32 {
+    let own = m.types[ty.to_u64()]
+    if own.shape == .Vector { own.count } else { 1 }
+}
+fn Draft.is_real(m: Draft, ty: u32) -> bool { m.component(ty) == REAL }
+fn is_number(ty: u32) -> bool { ty >= TRUTH && ty <= WRITTEN_REAL }
+/// Whether numbers alone stand in it, one or a vector of them.
+fn Draft.is_plain(m: Draft, ty: u32) -> bool { is_number(m.component(ty)) }
+
+/// How many parts a type has, and the type of one.
+fn Draft.part_count(m: Draft, ty: u32) -> u32 { m.types[ty.to_u64()].count }
+fn Draft.part_type(m: Draft, ty: u32, at: u32) -> u32 {
+    let own = m.types[ty.to_u64()]
+    if own.shape == .Record { m.members[(own.first + at).to_u64()].ty } else { own.part }
+}
+
+/// Whether a picture or a sampler stands somewhere in it.
+fn Draft.holds_picture(m: Draft, ty: u32) -> bool {
+    let own = m.types[ty.to_u64()]
+    match own.shape {
+        .Picture | .Sampler | .Sampled => true
+        .Record => {
+            for at in 0..own.count { if m.holds_picture(m.members[(own.first + at).to_u64()].ty) { return true } }
+            false
+        }
+        .List => m.holds_picture(own.part)
+        _ => false
+    }
+}
+
+fn Draft.step(m: Draft, i: u32) -> Step { m.steps[i.to_u64()] }
+fn Draft.op(m: Draft, i: u32) -> u32 { m.steps[i.to_u64()].op }
+fn Draft.ty(m: Draft, i: u32) -> u32 { m.steps[i.to_u64()].ty }
+fn Draft.count(m: Draft, i: u32) -> u32 { m.steps[i.to_u64()].count }
+/// One of the values a step takes.
+fn Draft.a(m: Draft, i: u32, k: u32) -> u32 { m.pool[(m.steps[i.to_u64()].at + k).to_u64()] }
+/// One of its plain numbers.
+fn Draft.x(m: Draft, i: u32, k: u32) -> u32 {
+    let own = m.steps[i.to_u64()]
+    m.pool[(own.at + own.count + k).to_u64()]
+}
+fn Draft.values_of(m: Draft, i: u32) -> [u32] from { m } {
+    let own = m.steps[i.to_u64()]
+    m.pool.view_of()[own.at.to_u64()..(own.at + own.count).to_u64()]
+}
+fn Draft.extras_of(m: Draft, i: u32) -> [u32] from { m } {
+    let own = m.steps[i.to_u64()]
+    m.pool.view_of()[(own.at + own.count).to_u64()..(own.at + own.count + own.extra).to_u64()]
+}
+
+priv fn Draft.lay(mut m: Draft, values: [u32], extras: [u32]) -> u32 {
+    let at = m.pool.len()
+    for value in values { m.pool.push(value) }
+    for own in extras { m.pool.push(own) }
+    for _ in 0..values.len() + extras.len() {
+        m.users.push(NONE)
+        m.next_use.push(0)
+        m.last_use.push(0)
+    }
+    at.to_u32()
+}
+
+/// A new step that stands in no block yet.
+fn Draft.make(mut m: Draft, op: u32, ty: u32, values: [u32], extras: [u32]) -> u32 {
+    let at = m.lay(values, extras)
+    m.turn += 1
+    m.steps.push(Step { op, ty, at, count: values.len().to_u32(), extra: extras.len().to_u32(), turn: m.turn })
+    m.heads.push(0)
+    let i = (m.steps.len() - 1).to_u32()
+    m.settle(i)
+    i
+}
+
+/// Makes a step another one. Its uses are only counted anew by `settle`, because rules look at how often a value is used.
+fn Draft.become(mut m: Draft, i: u32, op: u32, values: [u32], extras: [u32]) {
+    let at = m.lay(values, extras)
+    let own = i.to_u64()
+    m.steps[own].op = op
+    m.steps[own].at = at
+    m.steps[own].count = values.len().to_u32()
+    m.steps[own].extra = extras.len().to_u32()
+}
+
+priv fn Draft.link(mut m: Draft, slot: u32, i: u32) {
+    let (place, value) = (slot.to_u64(), m.pool[slot.to_u64()].to_u64())
+    let head = m.heads[value]
+    m.users[place] = i
+    m.last_use[place] = 0
+    m.next_use[place] = head
+    if head != 0 { m.last_use[(head - 1).to_u64()] = slot + 1 }
+    m.heads[value] = slot + 1
+}
+
+priv fn Draft.unlink(mut m: Draft, slot: u32) {
+    let place = slot.to_u64()
+    if m.users[place] == NONE { return }
+    let (last, next) = (m.last_use[place], m.next_use[place])
+    if last != 0 { m.next_use[(last - 1).to_u64()] = next } else { m.heads[m.pool[place].to_u64()] = next }
+    if next != 0 { m.last_use[(next - 1).to_u64()] = last }
+    m.users[place] = NONE
+}
+
+/// Forgets what a step uses.
+fn Draft.forget(mut m: Draft, i: u32) {
+    let own = m.step(i)
+    for k in 0..own.held { m.unlink(own.held_at + k) }
+    m.steps[i.to_u64()].held = 0
+}
+
+/// Notes what a step uses now.
+fn Draft.settle(mut m: Draft, i: u32) {
+    m.forget(i)
+    let own = m.step(i)
+    for k in 0..own.count { m.link(own.at + k, i) }
+    m.steps[i.to_u64()].held_at = own.at
+    m.steps[i.to_u64()].held = own.count
+}
+
+/// Every use of a value is one of another from now on.
+fn Draft.replace(mut m: Draft, old: u32, new: u32) {
+    let slot = m.heads[old.to_u64()]
+    while slot != 0 {
+        let place = (slot - 1).to_u64()
+        let (next, i) = (m.next_use[place], m.users[place])
+        m.unlink(slot - 1)
+        m.pool[place] = new
+        m.link(slot - 1, i)
+        slot = next
+    }
+}
+
+fn Draft.uses(m: Draft, i: u32) -> u32 {
+    let (slot, count): (u32, u32) = (m.heads[i.to_u64()], 0)
+    while slot != 0 {
+        count += 1
+        slot = m.next_use[(slot - 1).to_u64()]
+    }
+    count
+}
+
+/// The steps that use a value, each once, in the order of their turns.
+fn Draft.users_of(m: Draft, i: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let slot = m.heads[i.to_u64()]
+    while slot != 0 {
+        let user = m.users[(slot - 1).to_u64()]
+        if !out.contains(user) { out.push(user) }
+        slot = m.next_use[(slot - 1).to_u64()]
+    }
+    if out.len() > 1 { out.sort_by { a, b => m.steps[a.to_u64()].turn.cmp(m.steps[b.to_u64()].turn) } }
+    out
+}
+
+/// Puts a step at the end of a block.
+fn Draft.append(mut m: Draft, block: u32, i: u32) {
+    let last = m.blocks[block.to_u64()].last
+    m.steps[i.to_u64()].block = block
+    m.steps[i.to_u64()].before = last
+    m.steps[i.to_u64()].after = NONE
+    if last == NONE { m.blocks[block.to_u64()].first = i } else { m.steps[last.to_u64()].after = i }
+    m.blocks[block.to_u64()].last = i
+}
+
+/// Puts a step before another, or at the end of its block when that one ends the block.
+fn Draft.put_before(mut m: Draft, place: u32, i: u32) {
+    let block = m.step(place).block
+    if m.blocks[block.to_u64()].end == place {
+        m.append(block, i)
+        return
+    }
+    let before = m.step(place).before
+    m.steps[i.to_u64()].block = block
+    m.steps[i.to_u64()].before = before
+    m.steps[i.to_u64()].after = place
+    m.steps[place.to_u64()].before = i
+    if before == NONE { m.blocks[block.to_u64()].first = i } else { m.steps[before.to_u64()].after = i }
+}
+
+fn Draft.put_first(mut m: Draft, block: u32, i: u32) {
+    let first = m.blocks[block.to_u64()].first
+    if first == NONE { m.append(block, i) } else { m.put_before(first, i) }
+}
+
+/// Takes a step out of its block.
+fn Draft.take_out(mut m: Draft, i: u32) {
+    let own = m.step(i)
+    if own.block == NONE { return }
+    let block = own.block.to_u64()
+    if own.before == NONE { m.blocks[block].first = own.after } else { m.steps[own.before.to_u64()].after = own.after }
+    if own.after == NONE { m.blocks[block].last = own.before } else { m.steps[own.after.to_u64()].before = own.before }
+    m.steps[i.to_u64()].block = NONE
+}
+
+/// Takes a step out for good.
+fn Draft.drop(mut m: Draft, i: u32) {
+    m.forget(i)
+    m.take_out(i)
+}
+
+fn Draft.new_block(mut m: Draft) -> u32 {
+    m.blocks.push(Block {})
+    (m.blocks.len() - 1).to_u32()
+}
+
+/// Ends a block with a step.
+fn Draft.end_with(mut m: Draft, block: u32, op: u32, values: [u32], extras: [u32]) {
+    let old = m.blocks[block.to_u64()].end
+    if old != NONE { m.forget(old) }
+    let i = m.make(op, NONE, values, extras)
+    m.steps[i.to_u64()].block = block
+    m.blocks[block.to_u64()].end = i
+}
+
+/// A new step in the place before another.
+fn Draft.make_before(mut m: Draft, place: u32, op: u32, ty: u32, values: [u32], extras: [u32]) -> u32 {
+    let i = m.make(op, ty, values, extras)
+    m.put_before(place, i)
+    i
+}
+
+/// Turns in the order in which the steps stand, as if the draft had been read anew.
+fn Draft.renumber(mut m: Draft) {
+    m.turn = 0
+    for at in 0..m.order.len() {
+        let block = m.blocks[m.order[at].to_u64()]
+        let i = block.first
+        while i != NONE {
+            m.turn += 1
+            m.steps[i.to_u64()].turn = m.turn
+            i = m.step(i).after
+        }
+        m.turn += 1
+        m.steps[block.end.to_u64()].turn = m.turn
+    }
+}
+
+/// The variable that a place belongs to.
+fn Draft.root(m: Draft, i: u32) -> u32 {
+    let own = i
+    while m.op(own) == CHAIN || m.op(own) == COPY { own = m.a(own, 0) }
+    own
+}
+
+/// The storage class of a variable.
+fn Draft.storage(m: Draft, i: u32) -> u32 { m.x(i, 0) }
+fn Draft.is_local(m: Draft, i: u32) -> bool { m.op(i) == VARIABLE && m.storage(i) == IN_FUNCTION }

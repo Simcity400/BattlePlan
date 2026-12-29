@@ -26,27 +26,27 @@ pub const REGION_WEATHER: collector.timing.Watch = collector.timing.Watch.of(.Re
 
 // ---- On the game's threads ----
 
-pub fn recalculate_equipment_stats_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
-pub fn refit_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
-pub fn rebuild_experience_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+pub fn recalculate_equipment_stats_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+pub fn refit_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+pub fn rebuild_experience_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { SHIP_PARTS.touch_also(call.arguments[0]); true }
 /// The first argument is the manager of all bases, the second the ship.
-pub fn add_carrier_air_base_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[1]); true }
+pub fn add_carrier_air_base_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { SHIP_PARTS.touch_also(call.arguments[1]); true }
 pub fn destroy_air_base_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
     SHIP_PARTS.touch_also(call.arguments[0])
     collector.observe.changes.air_bases.base_destroyed(call.arguments[0])
     true
 }
 /// The medals of a ship lie in the store of its history, which divisions have too.
-pub fn rebuild_medal_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+pub fn rebuild_medal_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } {
     SHIP_PARTS.touch_also(call.arguments[0])
     collector.observe.changes.divisions.UNIT_HISTORIES.touch_also(call.arguments[0])
     true
 }
 /// The doctrines that count for a task force.
-pub fn rebuild_doctrine_tree_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
-pub fn rebuild_region_weather_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { REGION_WEATHER.touch_also(call.arguments[0]); true }
-pub fn bind_fleet_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
-pub fn reset_reserve_fleet_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+pub fn rebuild_doctrine_tree_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+pub fn rebuild_region_weather_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { REGION_WEATHER.touch_also(call.arguments[0]); true }
+pub fn bind_fleet_leader_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+pub fn reset_reserve_fleet_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { SHIP_PARTS.touch_also(call.arguments[0]); true }
 
 // ---- For the capture (K17) ----
 
@@ -109,7 +109,7 @@ priv fn Ships.refuse(mut ships: Ships, why: str) {
 ///
 ///     let goes_on = ships.walk(at, forces.pointers(), forces.ships(), forces.tasks(), went.ships, mut times)
 ///
-/// As many pointers as rows, or the table is unavailable for this hour: then the count left a ship out. False when a thread that helped has trapped, and the capture is given up.
+/// As many pointers as rows, or the table is unavailable for this hour: then the count left a ship out. False when there was no memory for the jobs, and the capture is given up.
 pub fn Ships.walk(mut ships: Ships, at: collector.projection.At, pointers: [u64], rows: [engine.ship.ShipRow], tasks: [engine.ship.TaskForceFields], counted: engine.memory.Outcome, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     ships.look = at.look
     ships.is_read = false
@@ -334,9 +334,8 @@ priv fn read_task(ship: u64) -> engine.ship.TaskForceFields needs { engine.memor
 
 /// Goes through all task forces and their ships, and answers what has to be read of them.
 priv fn Ships.look_over(mut ships: Ships, rows: [engine.ship.ShipRow], tasks: [engine.ship.TaskForceFields], is_vouched: bool, touched: Touched, stale: Touched) -> Vec<Duty> needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
-    let since = ships.since
+    let heard = Heard.since(ships.since)
     let memo = engine.ship.OrganisationMemo.new()
-    let trees = Trees { country: 0, is_same: false }
     let guard: Option<(u16, bool)> = .None
     let duties: Vec<Duty> = []
     let next_task: u64 = 0
@@ -346,14 +345,15 @@ priv fn Ships.look_over(mut ships: Ships, rows: [engine.ship.ShipRow], tasks: [e
         let fields = if at_task < tasks.len() { tasks[at_task] } else { read_task(ships.vessels[first].pointer)? }
         if at_task < tasks.len() { next_task = at_task + 1 }
         let stands = Stands {}
-        if is_vouched { stands = ships.forces[place].look(fields, touched, since, mut trees, mut memo) } else { ships.forces[place].fields = fields }
+        if is_vouched { stands = ships.forces[place].look(fields, touched, heard, mut memo) } else { ships.forces[place].fields = fields }
         let asks: Vec<Ask> = []
         for i in first..end {
             let vessel = ships.vessels[i]
             let wanted: Option<Wanted> = .None
-            if !is_vouched || !vessel.is_whole || vessel.is_touched(touched, stale) {
+            let is_stale = vessel.is_stale(stale)
+            if !is_vouched || !vessel.is_whole || is_stale || vessel.is_touched(touched) {
                 let known: Option<Body> = if vessel.place is .Some(at) { .Some(std.mem.replace(mut ships.shelf[at.to_u64()], Body.nothing())) } else { .None }
-                wanted = .Some(.Read { known: move known, may_keep: is_vouched && !touched.has(vessel.base) })
+                wanted = .Some(.Read { known: move known, may_keep: is_vouched && !touched.has(vessel.base), has_designs: is_vouched && vessel.is_whole && !is_stale })
             } else {
                 if vessel.ordinal != rows[i].roster_ordinal { ships.renumber(i, rows[i].roster_ordinal) }
                 if !(guard is .Some(seen) && seen.0 == vessel.guard) { guard = .Some((vessel.guard, (try engine.ship.Ship.organisation_modifier_guard_matches(vessel.guard, mut memo)) == .Ok(true))) }
@@ -400,7 +400,7 @@ priv fn Ships.take(mut ships: Ships, move done: DutyDone) -> Option<Duty> {
         if ships.sum_of(i) is .Some(.Sum(own)) { asks.push(Ask { vessel: i, pointer: vessel.pointer, id: vessel.id, class_id: 0, ordinal: vessel.ordinal, wanted: .Sum(own) }) }
     }
     if asks.is_empty() { return .None }
-    .Some(Duty { place, force: now, stands: Stands { country: true, doctrine: true, land: true, weather: true, fleet: true, support: now.fields.influences_count == .Some(0), is_whole: true }, asks: move asks })
+    .Some(Duty { place, force: now, stands: Stands { country: true, doctrine: true, land: true, weather: true, fleet: true, support: true, is_whole: true }, asks: move asks })
 }
 priv fn Ships.put_sum(mut ships: Ships, vessel: u64, value: i64, own: Option<engine.ship.OrganisationOperands>) {
     let .Some(place) = ships.vessels[vessel].place else { return }

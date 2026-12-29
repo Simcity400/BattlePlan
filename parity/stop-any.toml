@@ -1,0 +1,103 @@
+how = """
+Stop within a second, however many hours still wait (29 December 2026). Before: blood/stop-1s c3f9a33e3f (`new`). After: branch blood/stop-any. Four processors of a shared sandbox (taskset -c 0-3), load 7 to 30.
+
+  recorder-app/ends.py HELPER ROOM OUT every=20 wait=HOURS ways=hand leaves=300 [who=dev] [load=MARK | let=no] [cut=0,50,.. [power=IMAGE:MOUNT]] [same=PROGRAM than=RECORDING]    so many hours wait at the end; killed so many ms behind the word that it is saved; every cell held
+                                                                                                     against a recording without a wait
+  parity_finish_1s end FOLDER RECORDING FACTS over=1                                                   the writer alone: what a waiting hour takes, part by part
+  parity_finish_1s same A B, check FILE                                                              every cell of every hour, logs, words, facts and what is noted of the sessions; the findings against a sweep
+"""
+tray_way = """
+Until 29 December, 03:00, ends.py ended a session only as `dev record` does. The tray's recorder lets loads in one by one, and its Stop still took every waiting hour (found by the unit's reader). Since then
+ends.py ends it the tray's way unless who=dev is said. Every hour behind Stop, war, 1,030 hours, 300 ms of the collector counted in, by turns, load 6 to 11, s from the last hour to saved:
+  every=20 wait=1000   before 14.95 4.10   after 0.57 0.54
+  every=20 wait=300    before  4.45 4.12   after 0.67 0.50
+  a load that nobody has decided about yet: 0.77, asked about after 0.31
+  the game closed, 14 and 1,000 wait: 0.60 0.58
+NOT under a second on a busy machine: two such runs at once, 10 of 22 ends took 1.02 to 1.78 s, 7 of them with the recordings on a loop device. Joined with NEXT9 fc1805e50a, one run while the load rose from 6 to 14:
+14 wait 0.60 0.56 0.74 (load 6 to 8); 1,000 wait 1.28 1.03 1.93 (9 to 12); one hour, all there is, 2.53 1.67 1.49 (12); a load that nobody has decided about 1.98 to 2.73 (12 to 14). The hours were the same 1,030 in all
+11 ends held against the first one, three of them killed.
+"""
+folders = ["pkg/record/session", "pkg/record/write", "pkg/publish/live", "pkg/publish/session", "pkg/recorder/session", "pkg/recorder/tools", "pkg/tray/state", "pkg/tray/panel", "pkg/tray/program"]
+
+when_do_hours_wait = """
+From the recorder.log of the real plays. NEXT8 (next8/run01 and run02, war, 20 stops): 0 to 12 hours waited on 4, 8 and 16 threads, 0.31 to 0.96 s from Stop to saved, 1.45 once, of which the collector's flush was 1.1.
+That is a second's worth of play: the writer rests for a second between two looks. After 1,729 and 1,747 hours it was 1 hour.
+Many waited once: decades/real2 (NEXT5b, 74,295 hours, 796 MB), 1,624 hours at the end, at most 335 of them already taken over; 54 s. WHY is not proven. The log has no line for it, the recorder had taken 38 ms of a processor
+an hour in the last ten minutes instead of 8 to 18, and a compaction that is put in behind 22 years takes 0.5 to 5 s at full speed (finish-1s), more beside a game. The log tells it from now on: `The writer was held up for ..`
+and `When the end was asked for .. hours waited`.
+A session of one hour (next8, `warm ours`, a program that has kept nothing yet): 4.0 and 6.8 s, of which the game's definitions 1.1 and 1.5, the collector's letting go 1.6 and 3.3.
+"""
+
+cost = """
+FROM THE LAST HOUR TO SAVED, through the recorder's helper under Wine, war, the collector's 300 ms counted in, s. "All in it": until every hour that waited is in the recording.
+  quiet sandbox (load 2 to 6)   before              after               all in it
+  14 of 409 wait                                    0.45
+  395 of 409                    4.55 2.30           0.45 0.46           1.7 2.1
+  1,000 of 1,030                                    0.45 0.52 0.48      4.0 4.2 3.6   (3.6 to 4.2 ms an hour)
+  one hour, all there is        1.24 1.06 1.08      0.49 0.69 0.54
+  busy sandbox (load 9 to 13)
+  14                            0.75 0.83 1.18      0.61 0.57 0.58      0.9 to 1.2
+  100                                               0.61 0.57 0.79      1.9 to 2.6
+  395                                               0.64 0.59 0.64      4.3 to 5.0
+  409, nothing written yet      7.68 6.84           0.84 0.91 1.39      3.7 to 4.8
+  one hour                      3.14 2.91 3.85      1.80 2.17 3.52      NOT under a second there
+  the game closed, 14                               0.68 0.54
+  NOT EXPLAINED: of the twelve ends in the run with the kills two took 1.29 and 2.87 s, one behind the other; neither packing (0.06) nor naming (0.10) has it. The other ten took 0.45 to 0.54.
+  NOT PLAYED: 1,624 hours. The first step asks the clock and not the number. Nothing of this has been played in the real game, where the collector takes 0.1 to 0.5 s, 1.1 once.
+A program that has kept nothing yet waits at its first hour for the game's definitions besides (next8: 1.1 and 1.5 s): its session of one hour stays over a second.
+
+AN HOUR THAT WAITS, war, 408 of them behind the first, the writer alone, ms an hour by turns: before 6.6 6.8 5.3, after 5.5 4.8 4.1. Its parts before: writing the hour's tables 3.7 to 4.0, what is worked out 1.6 to 1.8, taking over 1.0 to 1.1, reading
+the journal 0.03. Under Wine twice that. Writing was the dearest: its tables are written side by side now, 2.4 to 2.5.
+THE FIRST HOUR of a run, war, definitions kept, the writer alone: before 717 1,019 897 ms, after 566 561 828; writing it 375 563 435, after 161 160 276.
+THE SAME BYTES on one processor and on four, 409 hours and one hour.
+"""
+
+[[case]]
+name = "later"
+kind = "test"
+what = "publish/session/later_tests: saved with 1, 40 and 430 of 460 hours in it, then all: the same as without a wait; broken off at ten places of the second step; hours that wait to be saved are not told as saved"
+
+[[case]]
+name = "killed"
+kind = "digests"
+what = "the helper killed 0 to 2,700 ms behind the word that the recording is saved, ten times, with 290 to 403 of 409 hours still to come, and once with 946 of 1,030: the next start ends the session, and the file holds the same hours, cell by cell. 2 ends that were not killed: the same"
+
+[[case]]
+name = "tray-end"
+kind = "test"
+what = "recorder/session/helper_tests, with a clock that gives no time: the tray's order saves behind one hour of 460, and 459 are told as left; the load that only later hours tell of is asked about in the second step; a campaign that somebody discards goes with its journal and nothing comes back. Each fails with the old fault planted"
+
+[[case]]
+name = "later-loads"
+kind = "test"
+what = "publish/session/later_tests: a load that only the waiting hours tell of, let in, refused, left without an answer, and one that could not be decided: then the journal stays and the next end has all 460 hours. helper_tests: Adding.next asks the owner and writes the answer into the session"
+
+[[case]]
+name = "unwritten"
+kind = "test"
+what = "recorder/session/helper_tests: a load whose decision could not be written down (disk full) is asked about anew, and the campaign stays owed with its journal. Before, the second question was answered with `decided`, the helper took the load for a refused one, and its hours went with the journal"
+
+[[case]]
+name = "tray-killed"
+kind = "digests"
+what = "the tray's way with 975 to 1,027 of 1,030 hours still to come: the helper killed at ten places 0 to 3,500 ms behind the word that it is saved, and the power taken from an ext4 disk at the same ten: 20 of 20 hold the same 1,030 hours behind the next start"
+
+[[case]]
+name = "findings"
+kind = "digests"
+what = "of a recording that was saved while 312 hours waited 54 findings are as by a sweep; map-engaged is made by the pass, as without a wait. After a kill all 55 are the pass's, as behind every recorder that was taken over"
+
+[[case]]
+name = "side-by-side"
+kind = "digests"
+what = "the war's 409 hours and its first hour written on one processor and on four: the same bytes"
+
+[[case]]
+name = "nobody-else"
+kind = "test"
+what = "recorder/session/take_over_tests: while a helper adds hours nobody else begins with them, and whoever comes when it is gone saves what somebody had saved"
+
+[[case]]
+name = "panel"
+kind = "test"
+what = "tray/state and tray/panel: `1204 Hours Being Added` on a saved recording, until they are in it"

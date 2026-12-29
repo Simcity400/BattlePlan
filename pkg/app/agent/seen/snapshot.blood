@@ -73,7 +73,7 @@ priv fn widget_json(parts: Parts, page: dash.page.Page, at: u64) -> std.json.Val
     let (body, reason): (Option<str>, Option<str>) = (.None, .None)
     if page.body(at) is .Some(now) {
         body = .Some(now.kind().name())
-        reason = now.reason()
+        if !(now is .NotRecorded { .. } | .NotApplicable { .. }) { reason = now.reason() }
     }
     let drawn = [game.json.object([("fact", game.json.of_text(fact.fact)), ("shown", game.json.of_text(match fact.shown { .Exact => "exact", .Missing => "missing", .Withheld => "withheld" })), ("subject", game.json.of_text(fact.subject))]) for fact in page.drawn_facts(at)]
     let marks: Vec<std.json.Value> = []

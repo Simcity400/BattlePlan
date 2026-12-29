@@ -1,0 +1,78 @@
+/// What lets a part rest and what wakes it, at the one place that decides it: the parts of a capture with a made-up game of two countries, of which the abilities look at one number.
+namespace collector.capture.sampling
+
+priv const TABLE: record.tables.Table = .ActiveAbilities
+priv const LOOKED_AT: u64 = FIRST + engine.country.Country.COMMAND_POWER.offset
+/// How the part tells its table when it is called.
+@derive(Copy, Eq)
+priv enum Telling { Whole, Unavailable }
+
+/// An hour of the abilities alone, as the capture plays it. Whether they rested.
+priv fn play_abilities(mut parts: Parts, made: engine.country.Made, mut known: engine.intel.CountryMemory, at: collector.projection.At, stretch: collector.projection.Stretch, telling: Telling) -> bool needs { Around } {
+    let is_resting = false
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        known.prepare(GAME)
+        provide { engine.memory.Known.Countries(known) } {
+            parts.people.abilities.each_picture() { mut picture => picture.compare_by_reading() }
+            let rests = parts.ask_who_rests(at, Owed.nothing(), collector.air.Hooks { places: false, preferences: false, crews: false }, stretch)
+            is_resting = rests.has(.Abilities)
+            if !is_resting { parts.people.abilities.each_picture() { mut picture => { let _ = picture.piece(1) { mut log => { let _ = log.take(LOOKED_AT, 8, 1) } } } } }
+            let hour = collector.spool.Hour.new(collector.spool.Head { campaign: b"one".to_vec(), hour: at.hour, load_signal: 1, world: 1, lost_before: 0, qpc: 1, stretch: 1 }, .Full)
+            parts.resting.carry(rests, mut hour)
+            let told: collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> = if is_resting { .NotRead } else if telling == .Whole { .Whole([]) } else { .Unavailable("not this time") }
+            hour.tell(TABLE, move told, { move rows => .ActiveAbilities(rows) })
+            let carried: Option<i32> = if hour.given(TABLE) is .Same { since } { .Some(since) } else { .None }
+            assert carried == (if is_resting { .Some(at.hour - 1) } else { .None })
+            parts.resting.told(rests, hour)
+            parts.people.abilities.each_picture() { mut picture => picture.settled() }
+        }
+    }
+    is_resting
+}
+
+test "a part is called again behind a load, a lost hour, a refusal and another country, and whenever anything that it goes by is another one" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let parts = Parts.new(.Full, config()?, no_numbers())?
+        let made = two_countries()
+        let known = engine.intel.CountryMemory.new()
+        let stretch = since(10)
+        assert !play_abilities(mut parts, made, mut known, collector.projection.At { is_forced: true, ..hour(10) }, stretch, .Whole)
+        for number in [11i32, 12] { assert play_abilities(mut parts, made, mut known, hour(number), stretch, .Whole) }
+        // A number.
+        made.put_64(LOOKED_AT, 7)
+        assert !play_abilities(mut parts, made, mut known, hour(13), stretch, .Whole)
+        assert play_abilities(mut parts, made, mut known, hour(14), stretch, .Whole)
+        // It couldn't be told, so it is asked again although nothing is another one.
+        made.put_64(LOOKED_AT, 8)
+        assert !play_abilities(mut parts, made, mut known, hour(15), stretch, .Unavailable)
+        assert !play_abilities(mut parts, made, mut known, hour(16), stretch, .Whole)
+        assert play_abilities(mut parts, made, mut known, hour(17), stretch, .Whole)
+        // Hour 18 was never captured.
+        assert !play_abilities(mut parts, made, mut known, hour(19), stretch, .Whole)
+        assert play_abilities(mut parts, made, mut known, hour(20), stretch, .Whole)
+        // A load, and a frame that was lost.
+        for (number, is_other_world) in [(21i32, true), (23, false)] {
+            parts.forget(is_other_world)
+            assert !play_abilities(mut parts, made, mut known, hour(number), stretch, .Whole)
+            assert play_abilities(mut parts, made, mut known, hour(number + 1), stretch, .Whole)
+        }
+        // A third country comes into being, is made anew at another place, and is gone.
+        for (number, place) in [(25i32, 0x9000u64), (27, 0xa000), (29, 0)] {
+            made.put_64(0x2018, place)
+            made.put_32(0x210c, if place == 0 { 0 } else { 3 })
+            if place != 0 {
+                made.put_table(place, engine.country.Country.VTABLE_RVA)
+                made.put_32(place + engine.country.Country.ID.offset, 3)
+            }
+            for list in [(engine.world.GameState.COUNTRIES.offset, 0x2000u64), (engine.world.GameState.COUNTRY_LINKS.offset, 0x2100), (engine.world.GameState.COUNTRY_TAGS.offset, TAGS)] { made.put_list(GAME + list.0, list.1, 4) }
+            assert !play_abilities(mut parts, made, mut known, hour(number), stretch, .Whole)
+            assert play_abilities(mut parts, made, mut known, hour(number + 1), stretch, .Whole)
+        }
+        // The recording's writer has refused the last hour of the table, and an hour is asked for whole.
+        stretch.refuse(TABLE, 30)
+        assert !play_abilities(mut parts, made, mut known, hour(31), stretch, .Whole)
+        assert play_abilities(mut parts, made, mut known, hour(32), stretch, .Whole)
+        assert !play_abilities(mut parts, made, mut known, collector.projection.At { is_forced: true, ..hour(33) }, stretch, .Whole)
+        assert parts.resting.rested == [11u64, 0, 0, 0, 0]
+    }
+}

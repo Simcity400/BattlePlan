@@ -1,0 +1,124 @@
+/// What is read many at a time says the same as one after the other.
+namespace record.file
+
+@overflow(wrap)
+priv fn next_of(mut seed: u64) -> u64 {
+    seed = seed * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407
+    seed >> 24
+}
+priv fn push_number(mut out: Vec<u8>, number: u64) {
+    let rest = number
+    while rest >= 0x80 { out.push((rest & 0x7f).to_u8() | 0x80); rest = rest >> 7 }
+    out.push(rest.to_u8())
+}
+priv fn zigged(number: i64) -> u64 { ((number.to_u64() << 1) ^ (number >> 63).to_u64()) }
+
+test "marks tell the same states and counts for many cells as for each" {
+    let seed: u64 = 7
+    for count in [0u64, 1, 3, 4, 5, 31, 32, 33, 64, 100, 257, 1_024] {
+        for kind in 0..5u64 {
+            let bits: Vec<u8> = []
+            for _ in 0..(count + 3) / 4 { bits.push(match kind { 0 => 0, 1 => 0xff, 2 => next_of(mut seed).to_u8(), 3 => if next_of(mut seed) % 5 == 0 { next_of(mut seed).to_u8() } else { 0xff }, _ => if next_of(mut seed) % 5 == 0 { next_of(mut seed).to_u8() } else { 0 } }) }
+            let marks = Marks { marked: true, bits }
+            let alone = [marks.state(at) for at in 0..count]
+            assert marks.states(count) == alone
+            for from in [0u64, 1, 4, 32, 40, 63] {
+                for to in [count, count.saturating_sub(1), count / 2] {
+                    if from <= to { assert marks.carried(from, to) == [state for state in alone[from..to] if state.carries()].len() }
+                }
+            }
+            // The numbers of those that carry one go to their cells, behind what stood there before.
+            let numbers: Vec<i64> = [-1, -2]
+            let carried = marks.carried(0, count)
+            for at in 0..carried { numbers.push(at.to_i64() + 100) }
+            spread(mut numbers, 2, carried, marks, count)
+            let want: Vec<i64> = [-1, -2]
+            let next: i64 = 100
+            for state in alone { if state.carries() { want.push(next); next += 1 } else { want.push(0) } }
+            assert numbers == want
+        }
+    }
+    assert Marks.none().states(3) == [State.Value, State.Value, State.Value] && Marks.none().carried(2, 9) == 7
+}
+
+test "a long number is the same wherever it stands, also at the very end, and one of more than 64 bits is refused" {
+    let numbers: Vec<u64> = [0, 1, 127, 128, 300, 16_383, 16_384, std.u32.MAX.to_u64(), (1u64 << 56) - 1, 1u64 << 56, 1u64 << 63, std.u64.MAX]
+    for shift in 6..64u64 { numbers.push((1u64 << shift) - 1); numbers.push(1u64 << shift); numbers.push(0x5a5a_a5a5_5a5a_a5a5 >> (63 - shift)) }
+    for behind in 0..9u64 {
+        for number in numbers {
+            let bytes: Vec<u8> = []
+            push_number(mut bytes, number)
+            let length = bytes.len()
+            for at in 0..behind { bytes.push(if at % 2 == 0 { 0xff } else { 3 }) }
+            let c = Cursor.over(bytes)
+            assert c.varint()? == number && c.position() == length
+        }
+    }
+    let wide = Cursor.over(b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x02\x00\x00")
+    assert (try wide.varint()) is .Err(_)
+    let short = Cursor.over(b"\xff\xff")
+    assert (try short.varint()) is .Err(_)
+    let shorter = Cursor.over(b"\x80\x80\x80\x80\x80\x80\x80\x80")
+    assert (try shorter.varint()) is .Err(_)
+}
+
+test "keys are read eight at a time as they are one by one" {
+    let seed: u64 = 11
+    for count in [1u64, 7, 8, 9, 40, 1_000] {
+        for wide in 0..3u64 {
+            // Lanes of small steps, of some large ones, and of large ones alone.
+            let keys: Vec<Key> = [Key { high: 0, low: 0 } for _ in 0..count]
+            let raw: Vec<u8> = [0x0f]
+            for lane in 0..4u64 {
+                let (own, word): (Vec<u8>, u32) = ([], 0)
+                for at in 0..count {
+                    let step = if wide == 0 || (wide == 1 && next_of(mut seed) % 11 > 0) { (next_of(mut seed) % 120).to_i64() - 55 } else { (next_of(mut seed) % 4_000_000_000).to_i64() - 2_000_000_000 }
+                    push_number(mut own, zigged(step))
+                    word = word.wrapping_add(step.to_u32())
+                    let part = word.to_u64() << (lane % 2 * 32)
+                    if lane < 2 { keys[at].low |= part } else { keys[at].high |= part }
+                }
+                push_number(mut raw, own.len())
+                raw.push_bytes(own)
+            }
+            let (c, read): (Cursor, Vec<Key>) = (Cursor.over(raw), [Key { high: 1, low: 2 }])
+            read_split_keys(mut c, count, true, mut read)?
+            assert read[0] == Key { high: 1, low: 2 } && read.view_of()[1..] == keys.view_of() && c.remaining() == 0
+        }
+    }
+    // A step that no lane has is refused among the eight as well.
+    let raw: Vec<u8> = [0x01, 12, 0, 0, 0]
+    push_number(mut raw, zigged(1i64 << 40))
+    raw.push_bytes([0u8, 0, 0])
+    let (c, read): (Cursor, Vec<Key>) = (Cursor.over(raw), [])
+    assert (try read_split_keys(mut c, 7, true, mut read)) is .Err(_)
+}
+
+/// Hears of one row, or of all.
+priv struct Hearer { only: Option<u64>, told: Vec<str> }
+impl Watcher for Hearer {
+    fn hears(watcher: Hearer) -> bool { let _ = watcher.told.len(); true }
+    fn passes(watcher: Hearer, row: u64) -> bool { watcher.only is .Some(own) && own != row }
+    fn opened(mut watcher: Hearer, plane: Plane, hour: i32) { let _ = (watcher.told.len(), plane.len(), hour) }
+    fn number(mut watcher: Hearer, row: u64, hour: i32, number: i64) { watcher.told.push("$row at $hour: $number") }
+    fn bytes(mut watcher: Hearer, row: u64, hour: i32, value: [u8]) { watcher.told.push("$row at $hour: ${value.len()} bytes") }
+    fn emptied(mut watcher: Hearer, row: u64, hour: i32, state: State, reason: i64) { watcher.told.push("$row at $hour: ${if state == .Missing { "missing" } else { "gone" }} $reason") }
+}
+
+test "a row whose numbers grow with the hours is passed over, however many of them are written" {
+    // Rows 2, 5 and 6 change every hour. Of 2 the third cell is missing and the last one counts anew, of 6 the second is not there.
+    let body = b"\x03\x02\x04\x03\x02\x01\x03\x01\x10\xc0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x14\x06\x0e\xc8\x01\x02\x04"
+    let raw: Vec<u8> = [4, 1, 9, body.len().to_u8()]
+    raw.push_bytes(body)
+    let replay = Replay { after: 10, through: 20, changes: 9, upto: 20, wanted: EVERY_CHUNK }
+    for (only, rows) in [(Option<u64>.None, 0u64), (.Some(2), 2), (.Some(5), 5), (.Some(6), 6), (.Some(7), 7)] {
+        let (plane, watcher) = (Plane.with_capacity(.Number, 7), Hearer { only, told: [] })
+        plane.replay(raw, .Compact, replay, mut watcher)?
+        let want: Vec<str> = []
+        if rows == 0 || rows == 2 { for line in ["2 at 11: 10", "2 at 12: 11", "2 at 13: missing 3", "2 at 14: 7"] { want.push("$line") } }
+        if rows == 0 || rows == 5 { for line in ["5 at 11: 100", "5 at 12: 101"] { want.push("$line") } }
+        if rows == 0 || rows == 6 { for line in ["6 at 11: 1", "6 at 12: gone 0", "6 at 13: 2"] { want.push("$line") } }
+        assert watcher.told == want
+        if rows == 0 || rows == 5 { assert plane.number(5) == 101 }
+    }
+}

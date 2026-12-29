@@ -27,8 +27,7 @@ fn State.keep_draw_buffer(mut s: State, b: DrawBuffer) { if b.is_metadata { s.in
 fn add_checked_draw(
     mut s: State, g: Gear, mut w: Work, mut draws: IndirectDrawBatcher, buffer: u32, offset: u64, family: DrawCommandFamily, limit: u64, instance_limit: u64,
 ) -> PoolPlace needs { bgpu_hal.Gpu, std.Log } fails { RenderPassErrorInner } {
-    // D3D12 needs room for the constants it adds.
-    let stride = family.args_size() + (if s.facts.info.backend is .Dx12 { 12 } else { 0 })
+    let stride = family.args_size()
     let place = draws.add(s.facts.adapter_limits, buffer, s.buffers.items[buffer.to_u64()].size, offset, family is .DrawIndexed, stride, limit, instance_limit)
     if place.buffer.to_u64() >= w.draw_buffers.len() && s.internals.indirect is .Some(v) {
         w.draw_buffers.push(try { take_draw_buffer(mut s, g, v, false)? } catch { e => fail RenderPassErrorInner.Device(DeviceError.from_hal(e)) })

@@ -122,3 +122,17 @@ priv fn is_exercising(state: u64, countries: engine.country.CountryReader, seed:
     let steps = if level is .Some(found) { found } else { experience_level(seed.pointer, held, mut memo)? }
     steps < maximum
 }
+
+/// For whoever keeps the rows of divisions: of one in training that is what it was, only whether it still learns can be another answer.
+pub struct ExerciseReader { priv memo: ExerciseMemo }
+pub fn ExerciseReader.new() -> ExerciseReader { ExerciseReader { memo: new_exercise_memo() } }
+/// Works out anew whether the division learns from its training, from its experience, strength and deployment and from who plays its country. Answers whether the row is another one now, `.None` when it can't be read: then the division has to be read as a new one.
+pub fn StatusRow.takes_exercise(mut row: StatusRow, state: u64, countries: engine.country.CountryReader, seed: DivisionSeed, mut reader: ExerciseReader) -> Option<bool> needs { engine.memory.Game } {
+    let training: Option<Result<u8, engine.memory.Refused>> = if seed.selected is .Some(selected) { selected.training.clone() } else { .None }
+    let is_training = (try training_of(seed.orders_group ?? 0, training, mut reader.memo)).ok()? != 0
+    let learns = false
+    if is_training { learns = (try is_exercising(state, countries, seed, seed.experience, .Some(row.maximum_hit_points), mut reader.memo)).ok()? }
+    if row.exercising == flag(learns) { return .Some(false) }
+    row.exercising = flag(learns)
+    .Some(true)
+}

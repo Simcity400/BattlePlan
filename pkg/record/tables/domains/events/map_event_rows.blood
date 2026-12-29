@@ -69,6 +69,8 @@ pub struct MapEventsRow {
     pub next_sequence: u64
     @record.rows.Row(nested: true) pub health: [MapEventFamilyHealth; 8]
     @record.rows.Row(nested: true) pub events: Vec<MapEvent>
+    /// One number for each critical shore bombardment in events, in the same order as NuclearStrikes.impact_order.
+    @record.rows.Row(nested: true) pub bombardment_order: record.rows.Recorded<Vec<u64>>
 }
 
 /// What the map shows for a moment. The order is the recorded number and the place in `MapEventsRow.health`.
@@ -242,8 +244,11 @@ priv fn check_map_events(row: MapEventsRow) fails { record.Invalid } {
     if row.from_hour > row.to_hour || row.first_sequence > row.next_sequence { fail record.Invalid { why: "map event interval boundaries reversed" } }
     for health in row.health { health.check()? }
     let before: u64 = 0
+    let hits: u64 = 0
     for event in row.events {
+        if event.payload is .CriticalShoreBombardment(_) { hits += 1 }
         if event.sequence <= before || event.sequence >= row.next_sequence { fail record.Invalid { why: "map event outside its interval or out of order" } }
         before = event.sequence
     }
+    if row.bombardment_order is .Value(order) && hits != order.len() { fail record.Invalid { why: "bombardment count and order disagree" } }
 }

@@ -53,11 +53,16 @@ pub struct ProjectsFound {
     pub dark: Vec<facts.kit.DarkHours>
     pub lexical_dark: Vec<facts.kit.DarkHours> = []
     pub texts: Vec<Vec<u8>> = []
+    pub later: Vec<ProjectLater> = []
 }
+/// How a project of an earlier part stands since. Only parts have them (`ProjectSweep.shed`).
+@derive(Copy, Eq, record.rows.Value)
+pub struct ProjectLater { pub project: u32, pub row: FoundProjectRow }
 pub fn ProjectsFound.nothing() -> ProjectsFound { ProjectsFound { projects: [], cells: facts.kit.HeldList.of<FoundProjectCell>([]), outputs: facts.kit.HeldList.of<FoundProjectOutput>([]), buildings: [], dark: [], lexical_dark: [], texts: [] } }
 impl facts.sweep.Lasting for ProjectsFound {
     fn name() -> str { "construction-projects" }
-    fn version() -> u32 { 3 }
+    /// 4: `later`, by which a part says how the projects of earlier ones went on.
+    fn version() -> u32 { 4 }
     fn is_sound(found: ProjectsFound, first: i32, through: i32) -> bool {
         let count = found.projects.len()
         for at in 1..std.num.max(count, 1) { if (found.projects[at].hour, found.projects[at].line) <= (found.projects[at - 1].hour, found.projects[at - 1].line) { return false } }
@@ -70,6 +75,25 @@ impl facts.sweep.Lasting for ProjectsFound {
         found.projects.all({ one => one.hour >= first && one.hour <= through && one.left > one.hour }) && cells.all({ one => one.project.to_u64() < count && one.column.to_u64() < PROJECT_COLUMNS.len() && one.hour >= first && one.hour <= through })
             && outputs.all({ one => one.project.to_u64() < count && one.hour >= first && one.hour <= through })
             && are_dark_sound(found.dark, 1, first, through) && are_dark_sound(found.lexical_dark, found.texts.len(), first, through)
+    }
+    fn joined(mut parts: Vec<ProjectsFound>) -> Option<ProjectsFound> {
+        let (all, all_cells, all_outputs): (ProjectsFound, Vec<FoundProjectCell>, Vec<FoundProjectOutput>) = (ProjectsFound.nothing(), [], [])
+        for part in move std.mem.take(mut parts) {
+            let ProjectsFound { projects, cells, outputs, buildings, dark, lexical_dark, texts, later } = part
+            for own in later {
+                if own.project.to_u64() >= all.projects.len() { return .None }
+                all.projects[own.project.to_u64()] = own.row
+            }
+            all.projects.append_move(projects)
+            all_cells.append_move(cells.rows())
+            all_outputs.append_move(outputs.rows())
+            all.buildings.append_move(buildings)
+            all.dark.append_move(dark)
+            all.lexical_dark.append_move(lexical_dark)
+            all.texts = texts
+        }
+        all.put_in_order(move all_cells, move all_outputs)
+        .Some(all)
     }
     fn memory(found: ProjectsFound) -> u64 {
         let bytes = facts.sweep.list_bytes(found.projects) + found.cells.memory() + found.outputs.memory() + facts.sweep.list_bytes(found.buildings) + facts.sweep.list_bytes(found.dark) + facts.sweep.list_bytes(found.lexical_dark) + facts.sweep.texts_bytes(found.texts)
@@ -164,6 +188,7 @@ const CENSUS_READ: u64 = 24
 const FIRST_REPAIR: u64 = 25
 const LEFT_UNBUILT: u64 = 26
 priv const HOURS_A_STEP: i32 = 24
+priv const NO_PROJECT: FoundProjectRow = FoundProjectRow { hour: 0, line: 0, slot: .None, has_owner: false, left: std.i32.MAX, unseen: false, builds: std.i32.MAX, repairs: std.i32.MAX }
 
 /// The last day on which something was put in by an hour that is not before the one of the entry: its own, or whole days later.
 fn FoundProjectOutput.day_before(output: FoundProjectOutput, hour: i32) -> i32 { output.hour + (hour - output.hour) / HOURS_A_STEP * HOURS_A_STEP }
@@ -175,7 +200,7 @@ fn FoundProjectOutput.at(output: FoundProjectOutput, hour: i32) -> Option<i64> {
 
 /// A project that stands in the table. `outputs`: its last entries, for new levels and for repairs.
 @derive(Copy)
-priv struct StandingProject { project: u32, cells: [Option<i64>; 27], outputs: [FoundProjectOutput; 2] }
+priv struct StandingProject { project: u32, row: FoundProjectRow, cells: [Option<i64>; 27], outputs: [FoundProjectOutput; 2] }
 /// What of the projects a sweep tells. `Heads`: who began when, for whom and until when, which one column of the table says. `Rows`: everything of the projects with these line numbers. `Of`: of those of these countries.
 priv enum ProjectScope { Whole, Heads, Rows(Vec<u64>), Of(facts.sweep.CountriesAsked) }
 pub struct ProjectSweep {
@@ -184,6 +209,8 @@ pub struct ProjectSweep {
     /// `ProjectsFound.cells` and `outputs` in the order in which they came.
     cells: Vec<FoundProjectCell>
     outputs: Vec<FoundProjectOutput>
+    /// How many projects were given out already (`shed`).
+    gone: u32
     holders: facts.sweep.Holders
     /// By row of the table.
     standing: std.BTreeMap<u32, StandingProject>
@@ -198,18 +225,26 @@ pub fn ProjectSweep.new() -> ProjectSweep { ProjectSweep.over(.Whole) }
 pub fn ProjectSweep.of_heads() -> ProjectSweep { ProjectSweep.over(.Heads) }
 /// `lines`: in rising order.
 pub fn ProjectSweep.of_rows(lines: [u64]) -> ProjectSweep { ProjectSweep.over(.Rows(lines.to_vec())) }
-priv fn ProjectSweep.over(move scope: ProjectScope) -> ProjectSweep { ProjectSweep { scope: move scope, found: ProjectsFound.nothing(), cells: [], outputs: [], holders: facts.sweep.Holders.nothing(), standing: std.BTreeMap.new(), growing: [[] for _ in 0..24u64], buildings: Set.new(), is_dark: false, wake: std.i32.MAX } }
+priv fn ProjectSweep.over(move scope: ProjectScope) -> ProjectSweep { ProjectSweep { scope: move scope, found: ProjectsFound.nothing(), cells: [], outputs: [], gone: 0, holders: facts.sweep.Holders.nothing(), standing: std.BTreeMap.new(), growing: [[] for _ in 0..24u64], buildings: Set.new(), is_dark: false, wake: std.i32.MAX } }
 priv fn hour_of_day(hour: i32) -> u64 { game.number.div_euclid(hour.to_i64(), 24).wrapping_mul(-24).wrapping_add(hour.to_i64()).to_u64() }
 pub fn ProjectSweep.found(mut sweep: ProjectSweep) -> ProjectsFound {
     let found = std.mem.replace(mut sweep.found, ProjectsFound.nothing())
     let cells = std.mem.replace(mut sweep.cells, [])
-    cells.sort_by_key { one => (one.project, one.hour) }
-    found.cells = facts.kit.HeldList.of(cells)
     let outputs = std.mem.replace(mut sweep.outputs, [])
-    outputs.sort_by_key { one => (one.project, one.hour) }
-    found.outputs = facts.kit.HeldList.of(outputs)
-    found.buildings.sort_by_key { one => one.token }
+    found.put_in_order(move cells, move outputs)
     found
+}
+priv fn ProjectsFound.put_in_order(mut found: ProjectsFound, move cells: Vec<FoundProjectCell>, move outputs: Vec<FoundProjectOutput>) {
+    let (own, puts) = (move cells, move outputs)
+    own.sort_by_key { one => (one.project, one.hour) }
+    found.cells = facts.kit.HeldList.of(own)
+    puts.sort_by_key { one => (one.project, one.hour) }
+    found.outputs = facts.kit.HeldList.of(puts)
+    found.buildings.sort_by_key { one => one.token }
+}
+/// How a project stands from now on.
+priv fn ProjectSweep.put_project(mut sweep: ProjectSweep, project: u32, row: FoundProjectRow) {
+    if project >= sweep.gone { sweep.found.projects[(project - sweep.gone).to_u64()] = row } else { sweep.found.later.push(ProjectLater { project, row }) }
 }
 impl facts.sweep.Sweep for ProjectSweep {
     fn reads(sweep: ProjectSweep) -> Vec<facts.kit.Field> {
@@ -280,6 +315,22 @@ impl facts.sweep.Sweep for ProjectSweep {
         let lex_last = sweep.found.lexical_dark.len()
         if lex_last > 0 && sweep.found.lexical_dark[lex_last - 1].last == std.i32.MAX { sweep.found.lexical_dark[lex_last - 1].last = through }
     }
+    /// The words are looked for again and stay for the last part.
+    fn shed(mut sweep: ProjectSweep) -> Option<Vec<u8>> {
+        let found: view ProjectsFound = sweep.found
+        let weight = found.projects.len() * std.mem.size_of<FoundProjectRow>() + sweep.cells.len() * std.mem.size_of<FoundProjectCell>() + sweep.outputs.len() * std.mem.size_of<FoundProjectOutput>() + found.later.len() * std.mem.size_of<ProjectLater>()
+        if weight < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, ProjectsFound.nothing())
+        sweep.gone += part.projects.len().to_u32()
+        // Dark hours that go on are ended later.
+        sweep.found.dark = facts.sweep.open_dark(mut part.dark)
+        sweep.found.lexical_dark = facts.sweep.open_dark(mut part.lexical_dark)
+        sweep.found.texts = std.mem.take(mut part.texts)
+        let (cells, outputs): (Vec<FoundProjectCell>, Vec<FoundProjectOutput>) = (std.mem.take(mut sweep.cells), std.mem.take(mut sweep.outputs))
+        part.cells = facts.kit.HeldList.of(cells)
+        part.outputs = facts.kit.HeldList.of(outputs)
+        facts.sweep.part_of(part)
+    }
 }
 priv fn ProjectSweep.note_lexical(mut sweep: ProjectSweep, tables: facts.kit.Tables, hour: i32) {
     let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
@@ -321,8 +372,7 @@ priv fn ProjectSweep.expect(mut sweep: ProjectSweep, row: u32, hour: i32) {
 priv fn ProjectSweep.leave(mut sweep: ProjectSweep, row: u32, hour: i32, unseen: bool) {
     sweep.stop_growing(row, hour)
     let .Some(own) = sweep.standing.get_cloned(row) else { return }
-    sweep.found.projects[own.project.to_u64()].left = hour
-    sweep.found.projects[own.project.to_u64()].unseen = unseen
+    sweep.put_project(own.project, FoundProjectRow { left: hour, unseen, ..own.row })
     let _ = sweep.standing.remove(row)
 }
 /// Notes what is another in a row than it was, or everything of a project that is new.
@@ -333,13 +383,14 @@ priv fn ProjectSweep.look(mut sweep: ProjectSweep, tables: facts.kit.Tables, row
     if is_heads { cells[PROJECT_OWNER] = table.number(PROJECT_COLUMNS[PROJECT_OWNER], row) } else { for column in 0..PROJECT_COLUMNS.len() { cells[column] = table.number(PROJECT_COLUMNS[column], row) } }
     let held = sweep.standing.get_cloned(row)
     let nothing = FoundProjectOutput { project: 0, hour, repairs: false, value: .None, step: 0 }
-    let own: StandingProject = held ?? StandingProject { project: sweep.found.projects.len().to_u32(), cells: [Option.None; 27], outputs: [nothing, nothing] }
+    let own: StandingProject = held ?? StandingProject { project: sweep.gone + sweep.found.projects.len().to_u32(), row: NO_PROJECT, cells: [Option.None; 27], outputs: [nothing, nothing] }
     let is_new = held is .None
     if is_new {
         let country = small_token(cells[PROJECT_OWNER])
         let slot: Option<u32> = .None
         if country != 0 { for one in sweep.holders.slots_of(country) { if slot is .None && sweep.holders.held(one) { slot = .Some(one) } } }
-        sweep.found.projects.push(FoundProjectRow { hour, line: table.key(row).low, slot, has_owner: country != 0, left: std.i32.MAX, unseen: false, builds: std.i32.MAX, repairs: std.i32.MAX })
+        own.row = FoundProjectRow { hour, line: table.key(row).low, slot, has_owner: country != 0, ..NO_PROJECT }
+        sweep.found.projects.push(own.row)
         own.outputs = [FoundProjectOutput { project: own.project, ..nothing }, FoundProjectOutput { project: own.project, repairs: true, ..nothing }]
     }
     if is_heads { if is_new { sweep.standing.insert(row, own) }; return }
@@ -357,10 +408,11 @@ priv fn ProjectSweep.look(mut sweep: ProjectSweep, tables: facts.kit.Tables, row
         sweep.put_output(mut own, place, hour, now, step)
         if step != 0 { sweep.growing[hour_of_day(hour)].push(row) }
     }
-    let project = sweep.found.projects[own.project.to_u64()]
+    let project = own.row
     if project.builds == std.i32.MAX && [LEVELS_LEFT, LEVELS_BUILT, UNKNOWN_NEW, BUILT_RAW].any({ column => (cells[column] ?? 0) > 0 }) { project.builds = hour }
     if project.repairs == std.i32.MAX && (cells[FIRST_REPAIR] is .Some(_) || [REPAIRS_LEFT, LEVELS_REPAIRED, UNKNOWN_REPAIRS, REPAIRED_RAW].any({ column => (cells[column] ?? 0) > 0 })) { project.repairs = hour }
-    sweep.found.projects[own.project.to_u64()] = project
+    if project != own.row { sweep.put_project(own.project, project) }
+    own.row = project
     own.cells = cells
     sweep.standing.insert(row, own)
     if cells[PROJECT_TYPE] is .Some(_) { sweep.name_building(tables, small_token(cells[PROJECT_TYPE]), hour) }

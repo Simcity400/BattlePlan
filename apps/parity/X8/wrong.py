@@ -70,6 +70,7 @@ def run(side, wrong, given):
     pairs = [(line, right) for line, right in zip(every, right_answers(given.reference.resolve(), folder, every), strict=True)
              if not given.kinds or line.split("\t")[0] in given.kinds]
     if side == "blood":
+        # Blood refuses all others, whatever is wrong with it.
         opaque = {film: is_opaque(folder / film) for film in {line.split("\t")[2] for line, _ in pairs}}
         pairs = [(line, right) for line, right in pairs if opaque[line.split("\t")[2]]]
     lines, want = map(list, zip(*pairs))

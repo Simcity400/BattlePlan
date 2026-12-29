@@ -268,13 +268,26 @@ priv fn yard(targets: u32, coming: u32) -> engine.memory.Image {
     engine.memory.Image.new([
         engine.memory.Stretch { address: 0x1000, bytes: header.into_vec() }
         engine.memory.Stretch { address: 0x2000, bytes: Vec.zeroed_u8(engine.events.DecisionRuntime.EXPLICIT_TARGETS.offset + 8) }
+        engine.memory.Stretch { address: 0x3000, bytes: status_with([]) }
+        engine.memory.Stretch { address: 0x4000, bytes: status_with([1, 2, 3, 4, 5]) }
         engine.memory.Stretch { address: 0x10_0000, bytes: move country }
     ])
+}
+/// A status in which each of these lists holds one decision.
+priv fn status_with(lists: [u8]) -> Vec<u8> {
+    let status: Vec<u8> = Vec.zeroed_u8(0x200)
+    for list in lists { std.bytes.store_u32_le_slice(mut status, engine.events.DecisionRuntime.HEADERS[list].offset + 12, 1) }
+    status
 }
 /// Whether the short way is enough for that half, and what it leaves for the second.
 priv fn alone(spot: Spot, is_after: bool, arguments: [u64; 4], kept: [u64; 2], targets: u32, coming: u32) -> (bool, [u64; 2]) needs { collector.slots.Native } {
     let seen = Seen { arguments: [arguments[0], arguments[1], arguments[2], arguments[3], 0, 0, 0, 0], result: 0, kept, registers: [0; 16], stack: 0 }
     provide { engine.memory.Memory.Recorded(yard(targets, coming)) } { (act_alone(spot, is_after, mut seen), seen.kept) }
+}
+priv fn tapped_alone(spot: Spot, register: collector.core.Register, status: u64) -> bool needs { collector.slots.Native } {
+    let seen = Seen { arguments: [0; 8], result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
+    seen.registers[std.arena.Ordinal.index(register)] = status
+    provide { engine.memory.Memory.Recorded(yard(0, 0)) } { act_alone(spot, false, mut seen) }
 }
 test "a call that changes nothing needs no lock, and every other one goes the long way" {
     let old: [u64; 2] = [0x14cb7000000005, 2]
@@ -303,7 +316,46 @@ test "a call that changes nothing needs no lock, and every other one goes the lo
         collector.slots.Local.EventFeedReenable.store(0)
         assert alone(.HourlyDecisions, true, country, [0x77, 0], 0, 0).0 && collector.slots.Local.EventFeedReenable.load() == 0x77
         collector.slots.Local.EventFeedReenable.store(0)
-        assert !alone(.TimedPass, false, country, old, 0, 0).0
+
+        let (nothing, some, nowhere): ([u64; 4], [u64; 4], [u64; 4]) = ([0x3000, 0, 0, 0], [0x4000, 0, 0, 0], [0x9000, 0, 0, 0])
+        for spot in [Spot.TimedPass, .TargetedPass, .TargetedTimedPass, .RemovalPass] {
+            assert alone(spot, false, nothing, old, 0, 0) == (true, [0; 2]) && alone(spot, true, nothing, [0; 2], 0, 0).0
+            assert !alone(spot, false, some, old, 0, 0).0 && !alone(spot, false, nowhere, old, 0, 0).0 && !alone(spot, true, some, [1, 1], 0, 0).0
+        }
+        // The timers of the status at hand are told as over, and those of no other one.
+        collector.slots.Local.EventFeedReenable.store(0x3000)
+        assert !alone(.TakenPass, false, nothing, old, 0, 0).0 && alone(.TakenPass, false, some, old, 0, 0).0
+        collector.slots.Local.EventFeedReenable.store(0)
+        assert alone(.TakenPass, false, nothing, old, 0, 0).0
+        for (spot, register) in [(Spot.HourlyReenableBegins, collector.core.Register.Rbp), (.RefreshReenableBegins, .R14)] {
+            assert tapped_alone(spot, register, 0x3000) && !tapped_alone(spot, register, 0x4000) && !tapped_alone(spot, register, 0x9000)
+            collector.slots.Local.EventFeedReenable.store(0x3000)
+            assert !tapped_alone(spot, register, 0x3000)
+            collector.slots.Local.EventFeedReenable.store(0)
+        }
+    }
+}
+/// The game's threads fill the countries' lists of targets all at once. Under one lock they waited for each other in 70 of 100 hours, and each time the thread that tells was raised above the game for it.
+test "what the game does on all its threads at once needs nothing that they share" {
+    provide {
+        collector.memory.Keeping, collector.slots.Native, engine.memory.Memory.Recorded(yard(9, 0)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Collected()
+    } {
+        let _ = collector.memory.prepare_texts()
+        for spot in [Spot.CountryCandidate, .StateCandidates, .GlobalStates, .OwnedStates, .ControlledStates, .RelatedStates, .CandidatesFiltered, .CandidatesFinal, .DelayedPass, .HourlyDecisions, .TimedPass] {
+            for is_after in [false, true] {
+                let seen = Seen { arguments: [0x1000, 0x2000, 0, 0x1000, 0, 0, 0, 0], result: 0, kept: [7 | 1 << 32, 1], registers: [0; 16], stack: 0 }
+                assert act_unaided(spot, is_after, mut seen)
+            }
+        }
+        // It is told all the same: the list has grown from seven to nine.
+        let _ = collector.observe.events.notes.Told.taken()
+        let grown = Seen { arguments: [0x1000, 0, 0, 0, 0, 0, 0, 0], result: 0, kept: [7 | 1 << 32, 0], registers: [0; 16], stack: 0 }
+        assert act_unaided(.CountryCandidate, true, mut grown) && !collector.observe.events.notes.Told.taken().is_empty()
+        // Whoever keeps or asks whose a decision is goes behind the lock, and finds what the first half has left.
+        for spot in [Spot.WarTied, .DelayedScheduled, .TargetedActivated, .TimersErased, .AppendTaken, .CleanTargeted, .TimedSelection, .DelayedGoes, .MissionAppended] {
+            let seen = Seen { arguments: [0x1000; 8], result: 0, kept: [5, 6], registers: [0; 16], stack: 0 }
+            assert !act_unaided(spot, false, mut seen) && seen.kept == [5, 6] && collector.observe.events.notes.Told.taken().is_empty()
+        }
     }
 }
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)

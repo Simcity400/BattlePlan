@@ -1,0 +1,103 @@
+namespace map.layers.forces
+
+priv const MINE_RULES: MineRules = MineRules { cutoff: 810.0f32, ratio: 100000, cluster: 3, coast: 8 }
+
+test "mine figures take our full count and the enemy count after naval intelligence" {
+    let hand = map.layers.counters.HandHour.new()
+    hand.three_countries()
+    hand.table(.NavalRegionalMines, [7u64 << 33 | 20, 7u64 << 33 | 1u64 << 32 | 12, 9u64 << 33 | 20, 9u64 << 33 | 1u64 << 32 | 12])
+    hand.numbers(.NavalRegionalMines, "amount", [0, 2500000, 0, 5000000])
+    hand.table(.CountryCounterInputs, [7, 9])
+    hand.all(.CountryCounterInputs, "owned_state_count", 1)
+    let none = map.layers.counters.laid<record.rows.Recorded<Option<Option<i64>>>>(.Value(.Some(.None)))?
+    hand.bytes(.CountryCounterInputs, "mines_effect_reduction", [none.clone(), none])
+    hand.table(.Capitulation, [9])
+    hand.all(.Capitulation, "capitulated", 0)
+    hand.table(.CountryIntel, [7u64 << 32 | 2, 9u64 << 32 | 1])
+    hand.numbers(.CountryIntel, "navy", [60000, 10000])
+    provide { std.sys.MemFs, codec.zstd.Library } { hand.done()? }
+    let frame = map.reads.frame_of(hand.look(), map.cards.MINE_SHARE_READS)?
+    let parts = map.world.Parts.nothing()
+    let links = record.derive.Links.of([(4u32, 3u32), (7u32, 1u32), (9u32, 2u32)])
+    let rows = map.cards.RowsGiven { world: parts.bare(), frame, links }
+    provide { lua.Native } {
+        let text = "NDefines = {
+            NNavy = { NAVAL_MINES_IN_REGION_MAX = 100, NAVAL_MINES_INTEL_DIFF_FACTOR = 0.4 },
+            NIntel = { NAVY_INTEL_MINE_DAMAGE_REDUCTION_FACTOR_MIN_INTEL_FOR_BONUS = 0, NAVY_INTEL_MINE_DAMAGE_REDUCTION_FACTOR_MAX_INTEL_FOR_BONUS = 1 },
+            NGraphics = { NAVAL_MINES_DISTANCE_CUTOFF = 720, NAVAL_MINES_COUNT_TO_VISUAL_ASPECT = 0.12, NAVAL_MINES_CLUMPING = 2, NAVAL_MINES_CLUMP_NEAR_TERRITORY = 9 }
+        }"
+        let defines = content.defines_values.Defines.load([("mines.lua", std.bytes.of_str(text))])?
+        let rules = MineRules.read(defines)?
+        let (maximum, amounts) = map.cards.mine_amounts(rows, defines, 1, [9], [12, 13])?
+        assert amounts == [[2500000i64, 4000000i64], [0i64, 0i64]]
+        assert rules.cutoff == 720.0f32 && rules.cluster == 2 && rules.coast == 9
+        assert rules.count(maximum, false) == 12
+        assert rules.count(amounts[0][0], true) == 3 && rules.count(amounts[0][1], true) == 5
+    }
+}
+
+test "mine counts round as fixed5 and keep one figure for a whole mine only" {
+    let rules = MineRules { ratio: 5000, ..MINE_RULES }
+    assert rules.count(99999, true) == 0 && rules.count(100000, true) == 1
+    assert rules.count(100000, false) == 0
+    assert rules.count(2999999, true) == 1 && rules.count(3000000, true) == 2
+}
+
+test "mine sites use even coordinates from the south, skip lakes and land neighbours, and stop at the seam" {
+    let ids: Vec<u32> = Vec.filled(48, 1u32)
+    ids[40] = 2
+    ids[44] = 3
+    let picture = content.map.raster.ProvincePicture.of(8, 6, ids)
+    let grid = MineGrid.read(map.base.ProvinceMap.over(picture), [1u8, 0u8, 1u8, 2u8])
+    let coasts = [MineCoast { province: 1, near: [false, false] }]
+    let patches = grid.patches(coasts)
+    assert patches.len() == 1 && patches[0].cells.len() == 7
+    assert patches[0].cells[0] == (0u32, 6u32) && patches[0].cells[1] == (2u32, 4u32)
+    assert grid.by_province[3].is_empty()
+}
+
+test "a mine increases its neighbours' weight, and the next side gets no occupied cells" {
+    let patch = MinePatch { near: [false, true], cells: [(0, 0), (0, 2), (0, 4), (2, 0)], weights: [1, 1, 1, 1] }
+    patch.reset(1, 8)
+    assert patch.total == 36 && patch.draw(9, 3) == .Some((0u32, 0u32))
+    assert patch.weights == [0i32, 12i32, 9i32, 12i32] && patch.total == 33
+    patch.reset(0, 8)
+    assert patch.total == 3 && patch.draw(0, 3) == .Some((2u32, 0u32))
+    assert patch.weights == [0i32, 0i32, 4i32, 4i32]
+}
+
+test "the enemy's full allotment comes first, both sides use one regional stream and jitter by slot" {
+    let picture = content.map.raster.ProvincePicture.of(8, 2, [1u32; 16])
+    let grid = MineGrid.read(map.base.ProvinceMap.over(picture), [1u8, 0u8])
+    let heights = map.base.HeightField { width: 8, height: 2, values: [0u8; 16] }
+    let field = MineRegion { area: 4, coasts: [MineCoast { province: 1, near: [false, false] }] }
+    field.scatter(grid, MINE_RULES, 1, heights)
+    assert field.positions[0].len() == 1 && field.positions[1].len() == 1
+    assert field.positions[1][0].position == [4.4f32, map.base.WATER_HEIGHT, 1.0f32]
+    assert field.positions[0][0].position == [2.4f32, map.base.WATER_HEIGHT, 1.0f32]
+    assert field.positions[0][0].rotation == 0.5646323f32
+    let mines = Mines {}
+    let wanted: Vec<map.units.EntityId> = []
+    mines.entities(mut wanted)
+    let placed: Vec<map.models.Placed> = []
+    mines.place(map.units.Stock.new(), MINE_RULES.cutoff, mut placed)
+    assert wanted.is_empty() && placed.is_empty()
+}
+
+test "a visual mod with invalid mine clumping names the fallback and fails in strict mode" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-mines")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.script.sample_mount(folder.path(), [])?
+        defer content.script.close_sample(move mount)
+        let layers = mount.layers()
+        let text = "NDefines = { NGraphics = { NAVAL_MINES_DISTANCE_CUTOFF = 810, NAVAL_MINES_COUNT_TO_VISUAL_ASPECT = 1, NAVAL_MINES_CLUMPING = 3, NAVAL_MINES_CLUMP_NEAR_TERRITORY = 8 } }"
+        let base = content.defines_values.Defines.load([("base.lua", std.bytes.of_str(text))])?
+        let bad = content.defines_values.Defines.load([("mod.lua", std.bytes.of_str(text.replace("= 3,", "= -1,")))])?
+        let chosen = mine_rules(layers, .Some(bad), base)
+        assert chosen is .Ok(rules) && rules == MINE_RULES
+        let notes = layers.notes.so_far()
+        assert notes.fallbacks.contains("graphics defines for the naval mines (negative naval mine clumping is unsupported)")
+        assert mine_rules(layers.strictly(), .Some(bad), base) is .Err(_)
+    }
+}

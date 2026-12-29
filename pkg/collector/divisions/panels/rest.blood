@@ -1,0 +1,799 @@
+/// What of the divisions of a part has to be read in this hour, and what rests: that says what it said, but for what runs on in it. What is read of a division falls into eight pieces (`CONDITION` ..), and each of them rests by itself.
+///
+/// **A piece rests while nothing that it is made of can be another one.** Who says so:
+///
+/// | What of a division | Who says that it is what it was |
+/// |---|---|
+/// | what lies in itself, why it can't follow its order among that, the provinces of its ways, its battles, its men | the pass, over the census. It says which stretch of the division is another one, and only the pieces that go by that are read (`OF_STRETCH`) |
+/// | what runs on: attrition, digging in, supply, way done, fuel | nobody: it is taken over from its seed (`run_on`), and compared |
+/// | whether its way leads from land to land | the census; worked out when the way is another one (`takes_organisation`) |
+/// | its organisation, where it is slowed by the lack of it | nobody: compared with the threshold (`may_be_slowed`), and below it worked out (`takes_organisation`) |
+/// | its name, template, history, losses, equipment | the hooks (`Heard`), by its address and those of what it has |
+/// | its numbers | the hook, by its address. The game sums them up far more often than they change, so they alone are read then, and its rows take what hangs on them (`take_sums`) |
+/// | whether it has an order | the pass, over the orders of its army and of the army group above (owners.blood); put into its row |
+/// | its commander and what is known of him | the census; what he adds, the hook on his modifiers |
+/// | its country: who that is, and from which attrition on its divisions suffer | the pass, over what that is read from (owners.blood) |
+/// | the group of names of its template | the same |
+/// | how used it is to heat and cold | looked at every hour; when it is another one, only what hangs on that is worked out anew |
+/// | whether the railway takes it | the pass, over what the railway goes by (`Rails`); asked every hour, of those that are to go by rail |
+/// | whether it learns from its training | worked out every hour, of those that train |
+/// | the last province of its history | looked at every hour, for each that has any |
+/// | what its battles say of the side it is on and of where they are | asked every hour, once for each battle (`knows_battles`) |
+/// | how fast ships carry it on its way | the speeds of the hour, when its row is told (`Speeds.at_sea`) |
+///
+/// **What hangs on more than that is restless** and is read every hour: the way of a division that sails without one, the state of one that fights a border war, and what couldn't be read. So is all of every division in an hour in
+/// which one of the hooks can't vouch.
+///
+/// **That this list is whole is proved and not only believed.** Of the divisions that rest a slice is read all the same in each hour (`SLICES`), so that all of each is within a day, and held against what it would have said resting. One that differs is told as it was read, its table is named in
+/// the status, and no division rests from then on. What a hook vouches for (numbers, name, history, equipment, what a commander adds) isn't read anew in a slice, so a hook that misses something isn't found there. A comparison finds that too: it reads all
+/// of them in every hour, and as if nobody had ever seen them (`Panels.proves_everything`).
+namespace collector.divisions.panels
+
+/// `Slices`: divisions rest, and a slice of them is read all the same. `All`: none rests. `Proofs`: every one that rests is read all the same.
+@derive(Copy, Eq)
+enum LooksAt { Slices, All, Proofs }
+/// Each division is looked at within so many hours.
+priv const SLICES: u64 = 24
+
+/// What is read of a division, piece by piece. Its state and its numbers.
+const CONDITION: u16 = 1
+const CALLED: u16 = 2
+/// What it and its officer have learnt, whom it has lost, and what it is changing away from.
+const SERVICE: u16 = 4
+/// What its commander adds to digging in and to speed, and what he forbids.
+const LEADERSHIP: u16 = 8
+/// Its men. Nothing but the census has a say in them.
+const MANPOWER: u16 = 16
+const HISTORY: u16 = 32
+/// Where its numbers come from.
+const SOURCES: u16 = 64
+/// Its way, its battles and its transports.
+const MARCH: u16 = 128
+const EVERYTHING: u16 = 255
+/// How many there are.
+const PIECES: u64 = 8
+/// Which pieces go by each stretch of `DivisionSeed.STILL` and the list that it heads. The first is where it stands, where it came from and its way: of its state only the organisation goes by that, and it is worked out without the rest. Whether it learns from its training goes by its men as well, and is worked out in every hour.
+const OF_STRETCH: [u16; 20] = [
+    MARCH | SOURCES, MARCH, MARCH, MANPOWER
+    EVERYTHING, CONDITION, CONDITION | LEADERSHIP | SOURCES, EVERYTHING, EVERYTHING, 0, 0, 0, CONDITION | MARCH | MANPOWER, CALLED
+    EVERYTHING, 0, 0, 0, 0, EVERYTHING
+]
+/// The stretches of which the rows say each word as it stands, so that nothing is read for them: how urgent its way is, whether it withdraws and can't follow its order; whether the map shows it, its theatre, why it can't, its exile and the mark of the railway; its queued actions; how far it can dig in and its strength;
+/// its days without supply; its model and what it is used to; its longest grace. The seven zeros above.
+const IN_WORDS: u32 = 0x7_8e00
+/// The one with its army.
+const ITS_ARMY: u32 = 0x40
+/// The one with what it is used to.
+const ITS_CLIMATE: u32 = 0x2_0000
+/// The stretch with its way.
+priv const ITS_WAY: u32 = 1
+fn pieces_of(changes: u32) -> u16 {
+    if changes == collector.divisions.WHOLE { return EVERYTHING }
+    let pieces: u16 = if changes & collector.divisions.TARGET != 0 { MARCH } else { 0 }
+    for i in 0..OF_STRETCH.len() { if changes >> i.to_u32() & 1 != 0 { pieces |= OF_STRETCH[i] } }
+    pieces
+}
+/// By the pieces, for the status.
+pub const PIECE_NAMES: [str; 8] = ["condition", "called", "service", "leadership", "manpower", "history", "sources", "march"]
+
+/// Why something of a division is read in this hour, for the status: the first reason that was found. `.Rests`: nothing is.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Waking {
+    Rests
+    /// Nobody can vouch for any of them: the first hour, one with other divisions, one in which a hook was blind.
+    Unvouched
+    /// The census calls it another one.
+    Another
+    /// Restless for its way: in a battle that says something else than before or that couldn't be read, to go by rail when nobody can say whether it is or when the railway says something else than before, carried by ships.
+    Battle
+    Rail
+    Ships
+    /// Its speed or the steps of its way can't be read.
+    Speed
+    Steps
+    /// Restless for something that couldn't be read of it.
+    Unread
+    /// Restless for its state: a border war, or something of it that couldn't be read.
+    State
+    /// Restless for its commander.
+    Led
+    /// Restless for its country.
+    Owner
+    /// Restless for what it is used to.
+    Climate
+    /// Restless for others who speak in its row, or who go by its address.
+    Shared
+    /// A hook told of it, or of something that it has.
+    Hook
+    /// Its commander is another one.
+    Commander
+    /// Its country or its template's group of names is another one.
+    Common
+    /// What it is used to or the last province of its history is another one, or nobody can say whether it learns.
+    Watched
+    /// It got an order or has none any more.
+    Order
+    /// What runs on in it can't be taken over.
+    Running
+    /// It would have rested, and is held against what it would have said.
+    Proof
+}
+/// By `Waking`, for the status.
+pub const WAKINGS: [str; 21] = ["rests", "unvouched", "another", "battle", "rail", "ships", "speed", "steps", "unread", "state", "led", "owner", "climate", "shared", "hook", "commander", "common", "watched", "order", "running", "proof"]
+/// Which pieces of a division are read, and why any is.
+@derive(Copy, Eq)
+priv struct Awake { pieces: u16, why: Waking }
+priv const RESTS: Awake = Awake { pieces: 0, why: .Rests }
+/// The first reason stands.
+priv fn Awake.wakes(mut awake: Awake, pieces: u16, why: Waking) {
+    awake.pieces |= pieces
+    if awake.why == .Rests { awake.why = why }
+}
+
+struct Rest {
+    ties: Vec<Tie>
+    /// Whom the commander's armies named, by the places of the divisions.
+    priv selected: Vec<Option<engine.army.ArmyLeaderSelected>>
+    owners: Vec<Owner>
+    priv owner_places: Map<u64, u32>
+    groups: Vec<Group>
+    priv group_places: Map<u64, u32>
+    /// What the divisions are used to, as the game keeps it.
+    priv weights: Vec<u8>
+    /// The place of each division by its address, and by those of its name, its history and its pool: what the hooks tell of.
+    priv places: Map<u64, u32>
+    /// Under which addresses each stands there, and whether another one stands under one of them too.
+    priv names: Vec<[u64; 6]>
+    priv is_double: Vec<bool>
+    /// Who has an order, of the hour at hand; and of the divisions that were read in it whether their ways have a step from land to land.
+    orders: Vec<Result<bool, engine.memory.Refused>>
+    marches: Vec<Option<bool>>
+}
+/// Places in `Rest.names`.
+priv const DIVISION_ITSELF: u64 = 0
+priv const ITS_OFFICER: u64 = 5
+/// What a division hangs on, in a few words, for they are gone through every hour.
+@derive(Copy)
+struct Tie {
+    /// What of it is read every hour, and why.
+    restless: Awake
+    marches: Option<bool>
+    /// Whether it is in a battle.
+    fights: bool
+    /// Whether its army is in training.
+    trains: bool
+    /// What the railway said to it, `.Unreached` for one that has no such way before it.
+    railway: game.values.strategic_action.StrategicAction
+    owner: u32
+    group: u32
+    leader: u64
+    /// The last entry of its career, 0 for none, and how many provinces it names.
+    last: u64
+    provinces: u32
+    /// Where the game keeps what it is used to, how many bytes, and where our copy lies.
+    climate: u64
+    length: u32
+    copy: u32
+}
+priv const NOBODY: u32 = std.u32.MAX
+priv const UNKNOWN: Tie = Tie { restless: Awake { pieces: EVERYTHING, why: .Unread }, marches: .None, fights: false, trains: false, railway: .Unreached, owner: NOBODY, group: NOBODY, leader: 0, last: 0, provinces: 0, climate: 0, length: 0, copy: 0 }
+
+fn Rest.new() -> Rest { Rest { ties: [], selected: [], owners: [], owner_places: Map.new(), groups: [], group_places: Map.new(), weights: [], places: Map.new(), names: [], is_double: [], orders: [], marches: [] } }
+/// Nothing is known of any of the divisions, however many they are now.
+priv fn Rest.clear(mut rest: Rest, count: u64) {
+    rest.ties = Vec.filled(count, UNKNOWN)
+    rest.selected = Vec.filled(count, Option<engine.army.ArmyLeaderSelected>.None)
+    rest.owners = []
+    rest.owner_places = Map.new()
+    rest.groups = []
+    rest.group_places = Map.new()
+    rest.weights = []
+    rest.places = Map.new()
+    rest.names = Vec.filled(count, [0u64; 6])
+    rest.is_double = Vec.filled(count, false)
+}
+/// These pieces are read again in the next hour, whatever is known of them. What this hour tells of them is `Part.says_other`.
+fn Rest.keeps_awake(mut rest: Rest, place: u64, pieces: u16) { if place < rest.ties.len() { rest.ties[place].restless.wakes(pieces, .Shared) } }
+/// What is known of the way of a division, as far as it is the one that it was.
+fn Rest.march_of(rest: Rest, place: u64) -> Option<bool> { if place < rest.ties.len() { rest.ties[place].marches } else { .None } }
+
+/// The places of the divisions of which something is read, rising, with the pieces of each, and what those that are read as a proof would have said. `why` and `read` count the reasons and the pieces.
+struct Woken { who: Vec<u64>, priv pieces: Vec<u16>, why: [u64; 21], read: [u64; 8], priv proofs: Vec<Before> }
+/// Those of which one of these pieces is read.
+fn Woken.of(woken: Woken, pieces: u16) -> Vec<u64> { [woken.who[k] for k in 0..woken.who.len() if woken.pieces[k] & pieces != 0] }
+priv fn Woken.new(move awake: Vec<Awake>, move proofs: Vec<Before>) -> Woken {
+    let (why, read): ([u64; 21], [u64; 8]) = ([0; 21], [0; 8])
+    for one in awake {
+        why[std.arena.Ordinal.index(one.why)] += 1
+        for piece in 0..PIECES { if one.pieces >> piece.to_u16() & 1 != 0 { read[piece] += 1 } }
+    }
+    Woken { who: [i for i in 0..awake.len() if awake[i].pieces != 0], pieces: [one.pieces for one in awake if one.pieces != 0], why, read, proofs: move proofs }
+}
+struct Before {
+    place: u64
+    /// Which pieces rested.
+    rested: u16
+    status: Option<engine.army.StatusRow>
+    movement: engine.army.MovementRow
+    way: Vec<u32>
+    other_way: Vec<u32>
+    battles: Vec<engine.army.MapCombatReference>
+    land: Option<(bool, Vec<engine.land.DivisionLandInputsContributor>)>
+    shown: Shown
+    /// All that was kept of it, when it is read as if nobody had ever seen it. One or none.
+    kept: Vec<Kept>
+}
+/// What of a division stands neither in its state nor in a list of its own.
+@derive(Eq)
+struct Shown { ordinal: Option<u32>, dig_in: Option<i64>, commander: Option<[Option<i64>; 6]>, ban: Option<engine.army.RetreatBanRow>, career: Option<i32>, pending: Option<u64>, transport_speed: Option<i64>, leg: Option<(u32, u32)>, selection: Option<[u64; 3]>, refusal: Option<str> }
+/// Whether these pieces say the same in the row of `DivisionStatus`.
+priv fn Shown.has_same_status(shown: Shown, other: Shown, pieces: u16) -> bool {
+    if pieces & CONDITION != 0 && shown.ordinal != other.ordinal { return false }
+    if pieces & LEADERSHIP != 0 && (shown.dig_in != other.dig_in || shown.commander != other.commander) { return false }
+    if pieces & SERVICE != 0 && (shown.career != other.career || shown.pending != other.pending) { return false }
+    pieces & SOURCES == 0 || shown.selection == other.selection
+}
+priv fn Kept.shown(kept: Kept) -> Shown {
+    Shown {
+        ordinal: kept.ordinal, dig_in: kept.dig_in, commander: kept.commander, ban: kept.ban, career: kept.career, pending: kept.pending, transport_speed: kept.transport_speed, leg: kept.leg, selection: kept.source.selection, refusal: kept.source.refusal.clone()
+    }
+}
+
+/// Says who is read in this hour, and brings what runs on into the rows of the others. In a recording of the map only the ways count.
+fn Part.wake(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, heard: Heard, said: Said, edits: Option<[u64]>, has_other_leaders: bool) -> Woken needs { collector.core.Reading } {
+    let count = seeds.len()
+    if hour.has_status { part.ask_orders(seeds, hour, said) }
+    if hour.looks_at == .All || !part.may_rest(count, hour, heard, edits) {
+        part.others = .None
+        part.rest.clear(count)
+        return Woken.new(Vec.filled(count, Awake { pieces: hour.all_pieces(), why: .Unvouched }), [])
+    }
+    let awake: Vec<Awake> = [part.rest.ties[i].restless for i in 0..count]
+    // Those whose rows are others now though nothing of them is read.
+    let used_to_other: Vec<u64> = []
+    for i in 0..count {
+        let changes = part.changes[i]
+        if changes == 0 { continue }
+        let pieces = pieces_of(changes) & hour.all_pieces()
+        if pieces != 0 { awake[i].wakes(pieces, .Another) }
+        if changes & ITS_WAY != 0 { part.rest.ties[i].marches = .None }
+        if changes & IN_WORDS != 0 { part.take_words(i, seeds[i], hour, mut awake, mut used_to_other) }
+    }
+    // And those that have other numbers, are used to another climate, learn from their training now or no more, have another place in their country's list, or an order now or none.
+    if hour.has_status {
+        let summed = part.wake_touched(heard, edits, mut awake)
+        let others = part.take_sums(seeds, summed, hour, mut awake)
+        if has_other_leaders { for i in 0..count { if part.rest.selected[i] != seeds[i].selected { awake[i].wakes(CONDITION | LEADERSHIP | SOURCES, .Commander) } } }
+        part.wake_shared(said, mut awake)
+        used_to_other.append_move(part.take_climates(seeds, mut awake))
+        used_to_other.append_move(move others)
+        // Whoever stood behind one that went has another place in the list of his country.
+        for i in 0..count { if part.kept[i].ordinal != seeds[i].country_ordinal {
+            part.kept[i].ordinal = seeds[i].country_ordinal
+            used_to_other.push(i)
+        } }
+        part.take_exercises(seeds, hour, mut awake, mut used_to_other)
+        part.ask_railway(seeds, hour, mut awake)
+        part.rest.wake_lived(mut awake)
+        // Asked for all, whether somebody was touched or not.
+        for i in 0..count {
+            if awake[i].pieces & CONDITION != 0 { continue }
+            if part.rest.orders[i] is .Ok(has_one) { if part.status[0].rows[i].takes_order(has_one) { used_to_other.push(i) } } else { awake[i].wakes(CONDITION, .Order) }
+        }
+    }
+    part.ask_battles(seeds, hour, mut awake)
+    let others = part.run_on(seeds, hour, mut awake)
+    for i in used_to_other { others[i] = OTHER }
+    part.others = .Some(move others)
+    let proofs = part.choose_proofs(hour, mut awake)
+    Woken.new(move awake, move proofs)
+}
+/// Whether what is known of all divisions together is of the hour before, and somebody vouches for what the hooks tell of.
+priv fn Part.may_rest(part: Part, count: u64, hour: Hour, heard: Heard, edits: Option<[u64]>) -> bool {
+    if part.is_moved || part.told_at == 0 || part.changes.len() != count || part.rest.ties.len() != count { return false }
+    if part.movement.len() != 1 || part.movement[0].rows.len() != count { return false }
+    if !hour.has_status { return part.status.is_empty() }
+    if part.told_at != hour.since || hour.at.is_forced || edits.is_none() || part.status.len() != 1 || part.status[0].rows.len() != count || part.land.len() != 1 || part.land[0].rows.len() != count { return false }
+    heard.stats.is_vouched() && heard.progression.is_vouched() && heard.histories.is_vouched() && heard.experience.is_vouched() && heard.pools.is_vouched() && heard.lives.is_vouched() && heard.leaders.is_vouched()
+}
+
+/// Whom the hooks have told of. Answers those whose numbers were summed up again. Whether a division learns from its training hangs on what it knows, and is worked out in every hour (`take_exercises`).
+priv fn Part.wake_touched(mut part: Part, heard: Heard, edits: Option<[u64]>, mut awake: [Awake]) -> Vec<u64> needs { collector.core.Reading } {
+    let summed: Vec<u64> = []
+    for name in heard.stats.names() {
+        let .Some(place) = part.rest.places.lookup(name) else { continue }
+        // A name is told of by the address of its member, and has no say in the numbers.
+        if part.rest.names[place.to_u64()][DIVISION_ITSELF] == name { summed.push(place.to_u64()) } else { awake[place.to_u64()].wakes(CALLED, .Hook) }
+    }
+    part.rest.wake_named(heard.progression.names(), CONDITION | CALLED | SERVICE, mut awake)
+    // The game writes down losses and what an officer learns in every hour of a battle, and there is nothing of that in the history.
+    for name in heard.histories.names() { if part.rest.places.lookup(name) is .Some(at) { awake[at.to_u64()].wakes(if part.rest.is_of_service(at.to_u64(), name) { SERVICE } else { HISTORY }, .Hook) } }
+    part.rest.wake_named(heard.experience.names(), SERVICE, mut awake)
+    part.rest.wake_named(heard.pools.names(), SOURCES, mut awake)
+    if !heard.lives.names().is_empty() { for i in 0..awake.len() { if part.kept[i].source.designs.any({ one => !heard.lives.is_same(one.pointer) }) { awake[i].wakes(SOURCES, .Hook) } } }
+    if edits is .Some(written) && !written.is_empty() {
+        part.rest.wake_named(written, HISTORY, mut awake)
+        for i in 0..awake.len() { if awake[i].pieces & HISTORY == 0 && part.kept[i].history.has_edited(written) { awake[i].wakes(HISTORY, .Hook) } }
+    }
+    if heard.leaders.names().is_empty() { return summed }
+    let others = part.changed_leaders(heard)
+    if others.is_empty() { return summed }
+    // Also what is kept of a leader who has no division here now, or it would count again once he gets one.
+    for leader in heard.leaders.names() { if others.contains(leader) { let _ = part.bans_of.remove(leader) } }
+    part.terms.retain({ _set, known => !others.contains(known.0) })
+    for i in 0..awake.len() { if part.rest.ties[i].leader != 0 && others.contains(part.rest.ties[i].leader) { awake[i].wakes(LEADERSHIP, .Hook) } }
+    summed
+}
+/// Of the leaders whose modifiers the game has summed up again those who say something else now, or of whom nothing is known here. It sums them up whenever a headquarters moves, and mostly they come out as before.
+priv fn Part.changed_leaders(part: Part, heard: Heard) -> Set<u64> needs { collector.core.Reading } {
+    let others: Set<u64> = Set.new()
+    let memo = engine.world.DefinitionMemo.try_with_capacity(2)
+    for leader in heard.leaders.names() {
+        let is_same = false
+        if part.bans_of.lookup(leader) is .Some(before) { if (try engine.army.RetreatBans.read(leader, memo)) is .Ok(now) { is_same = now == before } }
+        if !is_same { others.insert(leader) }
+    }
+    for (set, known) in part.terms.entries() {
+        if heard.leaders.is_same(known.0) || others.contains(known.0) { continue }
+        if (try engine.army.ArmyLeader.entrenchment(set)).ok() != .Some(known.1) { others.insert(known.0) }
+    }
+    others
+}
+/// Reads the numbers of those whose sums the game has made again, and brings what hangs on them into their rows: the most strength and organisation that they can have, and their speed. One whose numbers can't be read is read as a new one. Answers those that say something else now.
+priv fn Part.take_sums(mut part: Part, seeds: [engine.army.DivisionSeed], summed: [u64], hour: Hour, mut awake: [Awake]) -> Vec<u64> needs { collector.core.Reading } {
+    let others: Vec<u64> = []
+    let blocks: Vec<u64> = [seeds[i].stat_block ?? 0 for i in summed]
+    let maxima: Vec<Result<engine.army.DivisionMaxima, engine.memory.Refused>> = []
+    engine.army.SubUnitDefinition.stage_division_maxima(blocks, mut maxima)
+    for k in 0..summed.len() {
+        let i = summed[k]
+        // Whose state is read in any case gets its numbers there.
+        let is_known = blocks[k] != 0 && part.kept[i].stat_block == blocks[k] && awake[i].pieces & CONDITION == 0
+        let most: Option<engine.army.DivisionMaxima> = if is_known && maxima[k] is .Ok(found) { .Some(found) } else { .None }
+        let .Some(most) = most else {
+            awake[i].wakes(CONDITION | MARCH, .Hook)
+            continue
+        }
+        let .Ok(numbers) = try engine.army.SubUnitDefinition.capture_attack_stats(blocks[k], .Some(most)) else {
+            awake[i].wakes(CONDITION | MARCH, .Hook)
+            continue
+        }
+        part.kept[i].summed_at = hour.at.look
+        part.kept[i].maxima = .Some(most)
+        let is_other = part.kept[i].numbers.is_empty() || part.kept[i].numbers[0] != numbers
+        if is_other { part.kept[i].keep_numbers([numbers.clone()], hour.at.look) }
+        if part.status[0].rows[i].takes_maxima(most) { is_other = true }
+        if part.kept[i].speed is .Some(speed) { if part.movement[0].rows[i].takes_speed(speed) { is_other = true } } else { awake[i].wakes(MARCH, .Hook) }
+        if is_other { others.push(i) }
+    }
+    others
+}
+/// Whether a hook that names this address has told of a division's losses or of its officer, and not of its history.
+priv fn Rest.is_of_service(rest: Rest, place: u64, name: u64) -> bool { name == rest.names[place][DIVISION_ITSELF] || name == rest.names[place][ITS_OFFICER] }
+priv fn Rest.wake_named(rest: Rest, names: [u64], pieces: u16, mut awake: [Awake]) { for name in names { if rest.places.lookup(name) is .Some(at) { awake[at.to_u64()].wakes(pieces, .Hook) } } }
+
+/// Wakes those that go by something shared that is another one than in the hour before, and keeps what it is now.
+priv fn Part.wake_shared(mut part: Part, said: Said, mut awake: [Awake]) {
+    let (has_other_owner, has_other_group): (Vec<bool>, Vec<bool>) = ([], [])
+    for one in mut part.rest.owners {
+        let now = said.owner(one.roster, one.lent)
+        has_other_owner.push(now != .Some(one))
+        if now is .Some(known) { one = known }
+    }
+    for one in mut part.rest.groups {
+        let is_other = !said.has_group(one)
+        has_other_group.push(is_other)
+        if is_other && said.group_of(one.template) is .Some(known) { one = move known }
+    }
+    if !has_other_owner.any({ one => one }) && !has_other_group.any({ one => one }) { return }
+    for i in 0..awake.len() {
+        let tie = part.rest.ties[i]
+        if tie.owner != NOBODY && has_other_owner[tie.owner.to_u64()] { awake[i].wakes(EVERYTHING, .Common) }
+        if tie.group != NOBODY && has_other_group[tie.group.to_u64()] { awake[i].wakes(CALLED, .Common) }
+    }
+}
+/// Brings the words of a division into its rows (`IN_WORDS`). With another mark of the railway more hangs on it than these.
+priv fn Part.take_words(mut part: Part, place: u64, seed: engine.army.DivisionSeed, hour: Hour, mut awake: [Awake], mut others: Vec<u64>) needs { engine.memory.Game } {
+    if seed.strategic_redeployment != .Some(part.movement[0].rows[place].strategic_redeployment) { awake[place].wakes((CONDITION | MARCH) & hour.all_pieces(), .Another) }
+    if awake[place].pieces & MARCH == 0 { if part.movement[0].rows[place].takes_words(seed) is .Some(is_other) { if is_other { others.push(place) } } else { awake[place].wakes(MARCH, .Another) } }
+    if !hour.has_status || awake[place].pieces & CONDITION != 0 { return }
+    if part.status[0].rows[place].takes_words(seed) is .Some(is_other) { if is_other { others.push(place) } } else { awake[place].wakes(CONDITION, .Another) }
+}
+/// Compares what each is used to, which lies outside of the census and no hook tells of. Answers those that look or go otherwise now.
+priv fn Part.take_climates(mut part: Part, seeds: [engine.army.DivisionSeed], mut awake: [Awake]) -> Vec<u64> needs { engine.memory.Game } {
+    part.rest.fetch(awake)
+    let changed: Vec<u64> = []
+    let reader = engine.army.ClimateReader.new()
+    let now: [u8; 512] = [0; 512]
+    for i in 0..awake.len() {
+        let tie = part.rest.ties[i]
+        if awake[i].pieces & CONDITION != 0 { continue }
+        if part.changes[i] & ITS_CLIMATE != 0 {
+            // The list may lie elsewhere, or be of another length.
+            let now = tie
+            let is_other: Option<bool> = if part.rest.keep_climate(seeds[i], tie, mut now) { part.status[0].rows[i].takes_climate(seeds[i], mut reader) } else { .None }
+            part.rest.ties[i] = now
+            if is_other is .Some(shows) { if shows { changed.push(i) } } else { awake[i].wakes(CONDITION, .Watched) }
+            continue
+        }
+        if tie.length == 0 { continue }
+        let (length, copy) = (tie.length.to_u64(), tie.copy.to_u64())
+        let is_read = engine.memory.read_bytes(tie.climate, mut now[..length])
+        if is_read && now[..length] == part.rest.weights[copy..copy + length] { continue }
+        if is_read && part.status[0].rows[i].takes_climate(seeds[i], mut reader) is .Some(is_other) {
+            sys.bytes.copy(mut part.rest.weights[copy..copy + length], now[..length])
+            if is_other { changed.push(i) }
+        } else { awake[i].wakes(CONDITION, .Watched) }
+    }
+    changed
+}
+/// Works out whether those that train still learn, which hangs on more than the census has: on who plays their country, their strength, their experience and whether they are deployed. Those whose row is another one now join `others`.
+priv fn Part.take_exercises(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, mut awake: [Awake], mut others: Vec<u64>) needs { collector.core.Reading } {
+    // One or none: made for the first that trains.
+    let countries: Vec<engine.country.CountryReader> = []
+    let reader = engine.army.ExerciseReader.new()
+    for i in 0..awake.len() {
+        if !part.rest.ties[i].trains || awake[i].pieces & CONDITION != 0 { continue }
+        if countries.is_empty() && (try engine.country.CountryReader.new(hour.at.game)) is .Ok(found) { countries.push(found) }
+        let learns: Option<bool> = if countries.is_empty() { .None } else { part.status[0].rows[i].takes_exercise(hour.at.game, countries[0], seeds[i], mut reader) }
+        if learns is .Some(is_other) { if is_other { others.push(i) } } else { awake[i].wakes(CONDITION, .Watched) }
+    }
+}
+/// Asks the railway once more for all that are to take it, and wakes those to whom it says something else.
+priv fn Part.ask_railway(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, mut awake: [Awake]) needs { collector.core.Reading } {
+    let asked: Vec<u64> = [i for i in 0..awake.len() if !(part.rest.ties[i].railway is .Unreached) && awake[i].pieces & (CONDITION | MARCH) != CONDITION | MARCH]
+    for i in asked { seeds[i].hint_railway() }
+    for i in asked { if seeds[i].railway(hour.at.game, mut part.railway) != part.rest.ties[i].railway { awake[i].wakes(CONDITION | MARCH, .Rail) } }
+}
+/// Asks each battle once more for all that are in it, and wakes those whose rows say something else of it.
+priv fn Part.ask_battles(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, mut awake: [Awake]) needs { engine.memory.Game } {
+    let asked: Vec<u64> = [i for i in 0..awake.len() if part.rest.ties[i].fights && awake[i].pieces & MARCH == 0]
+    if asked.is_empty() { return }
+    for i in asked { seeds[i].hint_battles() }
+    let is_ready = (try part.geometry.begin(hour.at.game)).is_ok()
+    if is_ready { part.geometry.hold_identities(hour.at.world) }
+    let reader = engine.army.BattleReader.new()
+    for i in asked { if !is_ready || !part.movement[0].knows_battles(i, hour.at.game, seeds[i], mut part.geometry, mut reader) { awake[i].wakes(MARCH, .Battle) } }
+}
+/// Looks whether the last entry of a career names another province.
+priv fn Rest.wake_lived(rest: Rest, mut awake: [Awake]) needs { engine.memory.Game } {
+    let lived: Vec<u64> = [i for i in 0..awake.len() if awake[i].pieces & HISTORY == 0 && rest.ties[i].last != 0]
+    let last: Vec<u64> = [rest.ties[i].last for i in lived]
+    let counts = engine.land.UnitHistory.province_counts(last)
+    for n in 0..lived.len() { if !(counts[n] is .Ok(provinces) && provinces == rest.ties[lived[n]].provinces) { awake[lived[n]].wakes(HISTORY, .Watched) } }
+}
+/// Fetches them all, for they lie far apart.
+priv fn Rest.fetch(rest: Rest, awake: [Awake]) needs { engine.memory.Game } { for i in 0..awake.len() { if awake[i].pieces & CONDITION == 0 && rest.ties[i].length != 0 { engine.memory.Memory.hint(rest.ties[i].climate, rest.ties[i].length.to_u64()) } } }
+
+/// Takes over what runs on. Answers whose rows may be others now.
+priv fn Part.run_on(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, mut awake: [Awake]) -> Vec<u8> needs { collector.core.Reading } {
+    let threshold: Option<i64> = if hour.has_status { engine.army.low_organisation() } else { .None }
+    let others: Vec<u8> = Vec.filled(seeds.len(), OTHER)
+    for i in 0..seeds.len() {
+        let (moves, lives): (Option<bool>, Option<bool>) = (.None, .None)
+        let is_slower = false
+        if awake[i].pieces & MARCH == 0 {
+            moves = part.movement[0].rows[i].runs_on(seeds[i])
+            if moves.is_none() { awake[i].wakes(MARCH, .Running) }
+        }
+        if !hour.has_status { lives = .Some(false) } else if awake[i].pieces & CONDITION == 0 {
+            // Whom the lack of it slows, or may slow now, is asked for his organisation besides.
+            let slows: Option<bool> = .Some(false)
+            let has_other_way = part.changes[i] & ITS_WAY != 0
+            if has_other_way || (!part.is_carried(i) && part.status[0].rows[i].may_be_slowed(seeds[i], part.rest.ties[i].marches, threshold)) {
+                slows = part.status[0].rows[i].takes_organisation(hour.at.game, seeds[i], mut part.rest.ties[i].marches, mut part.railway)
+            }
+            if slows is .Some(is_slowed) { if part.status[0].rows[i].runs_on(seeds[i]) is .Some(has_run) {
+                lives = .Some(has_run)
+                is_slower = is_slowed
+            } }
+            if lives.is_none() { awake[i].wakes(CONDITION, .Running) }
+        }
+        if awake[i].pieces != 0 || is_slower { continue }
+        if moves is .Some(has_moved) && lives is .Some(has_lived) { others[i] = (if has_moved { MOVES } else { 0 }) | (if has_lived { LIVES } else { 0 }) }
+    }
+    others
+}
+
+/// Whether the railway takes it, as it has said in this hour (`ask_railway`): then the lack of organisation slows nothing.
+priv fn Part.is_carried(part: Part, place: u64) -> bool { if part.rest.ties[place].railway is .Available(inputs) { !inputs.blocked() && part.status[0].rows[place].movement_organisation == .Some(.None) } else { false } }
+
+/// Wakes what is read as a proof, and keeps what it would have said.
+priv fn Part.choose_proofs(mut part: Part, hour: Hour, mut awake: [Awake]) -> Vec<Before> {
+    let is_all = hour.looks_at == .Proofs
+    let slice = game.number.rem_euclid_i32(hour.at.hour, SLICES.to_i32()).to_u64()
+    let proofs: Vec<Before> = []
+    for i in 0..awake.len() {
+        let rested = hour.all_pieces() & ~awake[i].pieces
+        if rested == 0 || (!is_all && (part.first + i) % SLICES != slice) { continue }
+        awake[i].wakes(rested, .Proof)
+        let before = Before { rested, ..part.before(i) }
+        // Its way is walked again.
+        if rested & CONDITION != 0 { part.rest.ties[i].marches = .None }
+        if is_all && hour.has_status {
+            let old = std.mem.replace(mut part.kept[i], Kept.new(part.kept[i].pointer, part.kept[i].division))
+            // A recorded game has the officer only where today's app has read him.
+            part.kept[i].experience = old.experience
+            part.kept[i].officer = old.officer
+            part.kept[i].supply = std.mem.take(mut old.supply)
+            part.kept[i].supply_at = old.supply_at
+            // What is read in any case goes on from what it was.
+            part.kept[i].takes(mut old, ~rested)
+            before.kept.push(move old)
+        }
+        proofs.push(move before)
+    }
+    if is_all {
+        part.wishes = Wishes.new()
+        part.bans_of = Map.new()
+        part.terms = Map.new()
+    }
+    proofs
+}
+fn Part.before(part: Part, place: u64) -> Before {
+    let movement: view engine.army.DivisionMovement = part.movement[0]
+    let row: view engine.army.MovementRow = movement.rows[place]
+    let status: Option<engine.army.StatusRow> = if part.status.is_empty() { .None } else { .Some(part.status[0].rows[place].clone()) }
+    let land: Option<(bool, Vec<engine.land.DivisionLandInputsContributor>)> = if part.land.is_empty() { .None } else { .Some(part.land[0].men_of(place)) }
+    Before {
+        place, rested: 0, status, movement: row.to_owned(), way: movement.paths[row.path_start..row.path_start + row.path_len].to_vec(), other_way: movement.paths[row.alternate_start..row.alternate_start + row.alternate_len].to_vec(), battles: if row.combat_references is .Some(.Ok(span)) { movement.combat_references[span.start..span.start + span.length].to_vec() } else { [] }, land, shown: part.kept[place].shown(), kept: []
+    }
+}
+priv fn Land.men_of(land: Land, place: u64) -> (bool, Vec<engine.land.DivisionLandInputsContributor>) {
+    let row = land.rows[place]
+    (row.naval_transfer, land.contributors.view_of()[row.start..row.start + row.len].to_vec())
+}
+
+/// Everybody is read. Holds the proofs against what was found, and notes on what those who were read hang now. One table that was refused, and all are read again in the next hour.
+fn Part.goes_to_rest(mut part: Part, seeds: [engine.army.DivisionSeed], mut woken: Woken, hour: Hour) needs { collector.core.Reading } {
+    let is_whole = part.found.movement.is_none() && (!hour.has_status || (part.found.status.is_none() && part.found.bans.is_none() && part.found.land.is_none() && part.found.sources.is_none() && !part.found.has_stranger))
+    if !is_whole {
+        part.others = .None
+        part.told_at = 0
+        return
+    }
+    part.told_at = hour.at.look
+    let proofs = std.mem.take(mut woken.proofs)
+    for before in move proofs { part.prove(move before, hour) }
+    let countries = (try engine.country.CountryReader.new(hour.at.game)).ok()
+    let (keys, bytes): (engine.army.GroupKeys, Vec<u8>) = (engine.army.GroupKeys.new(), [])
+    // The state was read of these, in this order.
+    let next: u64 = 0
+    for k in 0..woken.who.len() {
+        let (i, pieces) = (woken.who[k], woken.pieces[k])
+        if hour.has_status && pieces & ~LIGHT == 0 && part.rest.ties[i].restless == RESTS && !part.rest.is_double[i] {
+            part.tie_again(i, seeds[i], pieces, hour)
+            continue
+        }
+        let tie = Tie { restless: RESTS, ..UNKNOWN }
+        if restless_way(part.movement[0].rows[i], hour) is .Some(why) { tie.restless.wakes(MARCH, why) }
+        tie.fights = part.movement[0].rows[i].combat_count != 0
+        if hour.has_status {
+            tie.marches = part.rest.ties[i].marches
+            if pieces & CONDITION != 0 {
+                tie.marches = part.rest.marches[next]
+                next += 1
+            }
+            part.tie_down(mut tie, i, seeds[i], pieces, countries, mut keys, mut bytes)
+            // A division that stands keeps the mark of the railway from its last journey.
+            if part.movement[0].rows[i].path_len != 0 { tie.asks_railway(seeds[i], hour, mut part.railway) }
+            part.rest.selected[i] = seeds[i].selected.clone()
+        }
+        part.rest.ties[i] = tie
+        if hour.has_status { part.enter(i, seeds[i].pointer) }
+    }
+}
+/// Of whom nothing else was read, and who had rested altogether, all other ties are what they were.
+priv const LIGHT: u16 = SERVICE | MANPOWER | HISTORY | SOURCES | MARCH
+priv fn Part.tie_again(mut part: Part, place: u64, seed: engine.army.DivisionSeed, pieces: u16, hour: Hour) needs { collector.core.Reading } {
+    let tie = part.rest.ties[place]
+    let unread = part.kept[place].unread() & pieces
+    if unread != 0 { tie.restless.wakes(unread, .Unread) }
+    if pieces & HISTORY != 0 { part.note_last(mut tie, place) }
+    if pieces & MARCH != 0 {
+        let row: view engine.army.MovementRow = part.movement[0].rows[place]
+        if restless_way(row, hour) is .Some(why) { tie.restless.wakes(MARCH, why) }
+        tie.fights = row.combat_count != 0
+        tie.railway = .Unreached
+        let (goes, sails) = (row.path_len != 0, row.naval_transfer != 0)
+        if goes && !sails && tie.marches.is_none() { tie.restless.wakes(CONDITION, .Steps) }
+        if goes { tie.asks_railway(seed, hour, mut part.railway) }
+    }
+    part.rest.ties[place] = tie
+    // Its medals may lie elsewhere now.
+    if pieces & HISTORY != 0 { part.enter(place, seed.pointer) }
+}
+/// Notes the last entry of its career.
+priv fn Part.note_last(part: Part, mut tie: Tie, place: u64) {
+    let career: view Vec<Lived> = part.kept[place].history.career
+    tie.last = 0
+    tie.provinces = 0
+    if career.is_empty() { return }
+    tie.last = career[career.len() - 1].address
+    tie.provinces = career[career.len() - 1].row.provinces.len().to_u32()
+}
+/// Notes what the railway has said in this hour to a division with a way before it, if it is to go by rail.
+priv fn Tie.asks_railway(mut tie: Tie, seed: engine.army.DivisionSeed, hour: Hour, mut reader: engine.army.OrganisationReader) needs { collector.core.Reading } {
+    if seed.strategic_redeployment is .Some(mark) { if mark != 0 { tie.railway = seed.railway(hour.at.game, mut reader) } } else { tie.restless.wakes(CONDITION | MARCH, .Rail) }
+}
+/// Why what a row says of the way hangs on others: on a battle that couldn't be read, the ships that carry the division, or on its speed, for which only the hooks of a full recording vouch.
+priv fn restless_way(row: engine.army.MovementRow, hour: Hour) -> Option<Waking> {
+    if row.naval_transfer != 0 && hour.sails_unasked(row) { return .Some(.Ships) }
+    if !(row.combat_references is .Some(.Ok(_))) { return .Some(.Battle) }
+    if row.path_len != 0 && (!hour.has_status || row.base_speed.is_none()) { .Some(.Speed) } else { .None }
+}
+
+/// Notes on what a division hangs of which these pieces were read just now.
+priv fn Part.tie_down(mut part: Part, mut tie: Tie, place: u64, seed: engine.army.DivisionSeed, pieces: u16, countries: Option<engine.country.CountryReader>, mut keys: engine.army.GroupKeys, mut bytes: Vec<u8>) needs { collector.core.Reading } {
+    let copied = part.rest.ties[place]
+    let kept: view Kept = part.kept[place]
+    let row: view engine.army.StatusRow = part.status[0].rows[place]
+    let way: view engine.army.MovementRow = part.movement[0].rows[place]
+    let unread = kept.unread()
+    if unread != 0 { tie.restless.wakes(unread, .Unread) }
+    if is_restless_state(row) { tie.restless.wakes(CONDITION, .State) }
+    let led = unclear_of(seed)
+    if led != 0 { tie.restless.wakes(led, .Led) }
+    if way.path_len != 0 && way.naval_transfer == 0 && tie.marches.is_none() { tie.restless.wakes(CONDITION, .Steps) }
+    tie.trains = trains(seed)
+    tie.leader = leader_of(seed)
+    part.note_last(mut tie, place)
+    let (template, threshold) = (kept.name.template_asked(), row.attrition_threshold)
+    if countries is .Some(reader) && seed.roster_owner is .Some(roster) && seed.expeditionary_owner is .Some(lent) { tie.owner = part.rest.owner_of(reader, roster, lent, threshold) }
+    let has_owner = tie.owner != NOBODY && part.rest.owners[tie.owner.to_u64()].country.is_some() && part.rest.owners[tie.owner.to_u64()].link.is_some()
+    if !has_owner { tie.restless.wakes(EVERYTHING, .Owner) }
+    if template is .Some(known) { tie.group = part.rest.group_of(known, mut keys, mut bytes) }
+    // What rests was looked at in this hour already.
+    if pieces & CONDITION == 0 {
+        tie.climate = copied.climate
+        tie.length = copied.length
+        tie.copy = copied.copy
+    } else if !part.rest.keep_climate(seed, copied, mut tie) { tie.restless.wakes(CONDITION, .Climate) }
+}
+/// What couldn't be read of it is tried again every hour, and what goes at any time is looked at.
+priv fn Kept.unread(kept: Kept) -> u16 {
+    let pieces: u16 = 0
+    if kept.numbers.is_empty() || kept.maxima.is_none() { pieces |= CONDITION }
+    if kept.experience.is_none() || kept.officer.is_none() || kept.career.is_none() || kept.pending.is_none() { pieces |= SERVICE }
+    if kept.dig_in.is_none() || kept.commander.is_none() { pieces |= LEADERSHIP }
+    if kept.name.is_restless() { pieces |= CALLED }
+    if !kept.history.is_read { pieces |= HISTORY }
+    if kept.source.refusal.is_some() || kept.source.pool_refusal.is_some() || kept.source.selection.is_none() { pieces |= SOURCES }
+    pieces
+}
+priv fn is_restless_state(row: engine.army.StatusRow) -> bool { row.camouflage.is_none() || row.weather_factor.is_none() || row.border_combat_stats.is_some() || row.movement_organisation.is_none() }
+/// What of a division is read every hour because of its commander: all that he has a say in, when it can't be said whom it follows.
+priv fn unclear_of(seed: engine.army.DivisionSeed) -> u16 {
+    let all = CONDITION | LEADERSHIP | SOURCES
+    if (seed.orders_group ?? 0) == 0 { return 0 }
+    let .Some(selected) = seed.selected else { return all }
+    if !(selected.training is .Some(.Ok(_))) { return all }
+    let .Some(.Ok(leader)) = selected.leader else { return all }
+    let .Ok(block) = selected.block else { return all }
+    if leader == 0 && block.is_some() { all } else { 0 }
+}
+/// Whether its army is in training. Whoever can't say it is read every hour (`unclear_of`).
+priv fn trains(seed: engine.army.DivisionSeed) -> bool {
+    if (seed.orders_group ?? 0) == 0 { return false }
+    let .Some(selected) = seed.selected else { return false }
+    if selected.training is .Some(.Ok(flag)) { flag != 0 } else { false }
+}
+/// Somebody whom the list has says what was looked up in this hour.
+priv fn Rest.owner_of(mut rest: Rest, countries: engine.country.CountryReader, roster: u32, lent: u32, threshold: i64) -> u32 needs { engine.memory.Game } {
+    let name = pair_of(roster, lent)
+    if rest.owner_places.lookup(name) is .Some(at) { return at }
+    let at = rest.owners.len().to_u32()
+    rest.owner_places.insert(name, at)
+    rest.owners.push(owner_now(countries, roster, lent, .Some(threshold)))
+    at
+}
+priv fn Rest.group_of(mut rest: Rest, template: u64, mut keys: engine.army.GroupKeys, mut bytes: Vec<u8>) -> u32 needs { engine.memory.Game } {
+    if rest.group_places.lookup(template) is .Some(at) { return at }
+    let at = rest.groups.len().to_u32()
+    rest.group_places.insert(template, at)
+    rest.groups.push(group_now(template, mut keys, mut bytes))
+    at
+}
+/// Copies what a division is used to. `before` says where our copy of it lay. False when it can't be read, or is more than we compare.
+priv fn Rest.keep_climate(mut rest: Rest, seed: engine.army.DivisionSeed, before: Tie, mut tie: Tie) -> bool needs { engine.memory.Game } {
+    let .Some(data) = seed.acclimatization else { return false }
+    let .Some(entries) = engine.memory.List.from_header(data[engine.parts.AcclimatizationData.DATA.offset..], engine.parts.AcclimatizationEntry.STRIDE) else { return false }
+    let length = entries.count.to_u64() * engine.parts.AcclimatizationEntry.STRIDE
+    tie.climate = 0
+    tie.length = 0
+    if length == 0 { return true }
+    let now: [u8; 512] = [0; 512]
+    if length > now.len() || !engine.memory.read_bytes(entries.data, mut now[..length]) { return false }
+    tie.climate = entries.data
+    tie.length = length.to_u32()
+    tie.copy = before.copy
+    if before.length != tie.length {
+        tie.copy = rest.weights.len().to_u32()
+        rest.weights.resize_u8(rest.weights.len() + length, 0)
+    }
+    let at = tie.copy.to_u64()
+    sys.bytes.copy(mut rest.weights[at..at + length], now[..length])
+    true
+}
+/// Enters a division under all addresses by which the hooks tell of it. Two under one address both stay awake, for only one can stand there.
+priv fn Part.enter(mut part: Part, place: u64, pointer: u64) {
+    let names = [pointer, part.kept[place].name.member, part.kept[place].history.store, pointer.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset), pointer.wrapping_add(engine.parts.UnitHistory.DIVISION_HISTORY.offset), pointer.wrapping_add(engine.parts.UnitHistory.OFFICER.offset)]
+    if part.rest.names[place] != names {
+        part.rest.names[place] = names
+        for name in names {
+            if name == 0 { continue }
+            if part.rest.places.lookup(name) is .Some(other) && other.to_u64() != place {
+                part.rest.is_double[other.to_u64()] = true
+                part.rest.is_double[place] = true
+                part.rest.keeps_awake(other.to_u64(), EVERYTHING)
+            }
+            part.rest.places.insert(name, place.to_u32())
+        }
+    }
+    if part.rest.is_double[place] { part.rest.keeps_awake(place, EVERYTHING) }
+}
+
+/// Holds what the pieces of a division that rested would have said against what was read of them.
+priv fn Part.prove(mut part: Part, move before: Before, hour: Hour) {
+    let (place, rested) = (before.place, before.rested)
+    let now = part.before(place)
+    let wrong: Vec<str> = []
+    if rested & MARCH != 0 {
+        // Where the lists lie says nothing.
+        let way = engine.army.MovementRow { path_start: before.movement.path_start, alternate_start: before.movement.alternate_start, combat_references: before.movement.combat_references.clone(), ..now.movement.clone() }
+        if before.movement != way || before.way != now.way || before.other_way != now.other_way || before.battles != now.battles || before.shown.transport_speed != now.shown.transport_speed || before.shown.leg != now.shown.leg { wrong.push("DivisionMovement") }
+    }
+    if hour.has_status {
+        if (rested & CONDITION != 0 && before.status != now.status) || !before.shown.has_same_status(now.shown, rested) { wrong.push("DivisionStatus") }
+        if rested & MANPOWER != 0 && before.land != now.land { wrong.push("DivisionLandInputs") }
+        if rested & LEADERSHIP != 0 && before.shown.ban != now.shown.ban { wrong.push("DivisionRetreatBans") }
+        if rested & SOURCES != 0 && before.shown.refusal != now.shown.refusal { wrong.push("DivisionPanelSources") }
+    }
+    let Before { kept, .. } = move before
+    for old in move kept {
+        let new: view Kept = part.kept[place]
+        if rested & CONDITION != 0 && (old.numbers != new.numbers || old.maxima != new.maxima || old.speed != new.speed) { wrong.push("DivisionPanelStats") }
+        if rested & CALLED != 0 && (old.name.member != new.name.member || old.name.naming != new.name.naming || old.name.custom != new.name.custom || old.name.group != new.name.group || old.name.text != new.name.text) { wrong.push("DivisionStatus") }
+        // The memory of a recorded game has a history only where today's app has read it. So in a comparison one that can't be read anew proves nothing; in the game it is another one.
+        let is_missing = hour.looks_at == .Proofs && old.history.refusal.is_none() && new.history.refusal.is_some()
+        if rested & HISTORY != 0 && !is_missing && !old.history.says_the_same(new.history) { wrong.push("DivisionHistory") }
+        if rested & SOURCES != 0 && (old.source.designs != new.source.designs || old.source.pool_refusal != new.source.pool_refusal) { wrong.push("DivisionPanelSources") }
+        // The same is no news: it keeps the hours in which it was told. Both kinds of experience are of this hour, if it is their hour.
+        let (experience, officer, mine) = (part.kept[place].experience, part.kept[place].officer, move old)
+        if wrong.is_empty() { part.kept[place].takes(mut mine, rested) }
+        part.kept[place].experience = experience
+        part.kept[place].officer = officer
+    }
+    if !wrong.is_empty() { part.others = .None }
+    part.found.wrong.append_move(move wrong)
+}
+/// Takes over these pieces of what another reading has kept of the same division. The supply is a sample of its own and stays.
+priv fn Kept.takes(mut kept: Kept, mut other: Kept, pieces: u16) {
+    if pieces & CONDITION != 0 {
+        kept.stat_block = other.stat_block
+        kept.maxima = other.maxima
+        kept.speed = other.speed
+        kept.numbers = std.mem.take(mut other.numbers)
+        kept.numbers_at = other.numbers_at
+        kept.summed_at = other.summed_at
+        kept.ordinal = other.ordinal
+    }
+    if pieces & CALLED != 0 { std.mem.swap(mut kept.name, mut other.name) }
+    if pieces & SERVICE != 0 {
+        kept.experience = other.experience
+        kept.officer = other.officer
+        kept.career = other.career
+        kept.pending = other.pending
+    }
+    if pieces & LEADERSHIP != 0 {
+        kept.dig_in = other.dig_in
+        kept.commander = other.commander
+        kept.ban = other.ban
+    }
+    if pieces & HISTORY != 0 { std.mem.swap(mut kept.history, mut other.history) }
+    if pieces & SOURCES != 0 { std.mem.swap(mut kept.source, mut other.source) }
+    if pieces & MARCH != 0 {
+        kept.transport_speed = other.transport_speed
+        kept.leg = other.leg
+    }
+}

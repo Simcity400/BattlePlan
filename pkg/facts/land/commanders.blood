@@ -245,6 +245,7 @@ impl facts.sweep.Sweep for CommanderSweep {
         sweep.was_battles = battles_ok
     }
     fn wake(_sweep: CommanderSweep) -> i32 { std.i32.MAX }
+    fn goes_back(_sweep: CommanderSweep) -> bool { true }
     fn remembers(_sweep: CommanderSweep) -> i32 { std.i32.MAX }
     fn end(mut sweep: CommanderSweep, through: i32) { let _ = (sweep.prior, through) }
 }

@@ -1,6 +1,6 @@
 /// Every window over the map from one program, for the comparison with the Rust app.
 ///
-/// `parity_map_windows GAME USER CACHE OUT DXC RECORDING HOUR CASES [WIDTH HEIGHT [TAG]]`. TAG is the country that looks, the recording's own player without it.
+/// `parity_map_windows GAME USER CACHE OUT RECORDING HOUR CASES [WIDTH HEIGHT [TAG]]`. TAG is the country that looks, the recording's own player without it.
 ///
 /// CASES is a file with a window in each line, OUT a folder that gets a file for each, as reference/dump.rs writes them:
 ///
@@ -23,17 +23,17 @@ namespace parity_map_windows
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
-    if args.len() < 8 {
-        std.sys.Stdio.eprintln("usage: GAME USER CACHE OUT DXC RECORDING HOUR CASES [WIDTH HEIGHT [TAG]]")
+    if args.len() < 7 {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE OUT RECORDING HOUR CASES [WIDTH HEIGHT [TAG]]")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } { provide { map.world.PartReader.Own } {
         if (try run(args)) is .Err(broken) {
             std.sys.Stdio.eprintln("refused: ${broken.why}")
             return 1
         }
         0
-    } } }
+    } }
 }
 
 struct Broken { why: str }
@@ -63,13 +63,13 @@ priv fn run(args: Vec<str>) needs { All } fails { Broken } {
     // The program of the game that the recording was made with, as the app takes it.
     if move recorded is .Some(tables) { installed = exe.tables.Installed { tables, read_whole: true } }
     let screen: [u32; 2] = [1280, 720]
-    if args.len() > 9 && number_of(args[8]) is .Some(width) && number_of(args[9]) is .Some(height) { screen = [width.to_u32(), height.to_u32()] }
-    let country: map.layers.run.Country = if args.len() > 10 { .Tag(args[10].clone()) } else { .Recorded }
+    if args.len() > 8 && number_of(args[7]) is .Some(width) && number_of(args[8]) is .Some(height) { screen = [width.to_u32(), height.to_u32()] }
+    let country: map.layers.run.Country = if args.len() > 9 { .Tag(args[9].clone()) } else { .Recorded }
     let ask = map.world.LoadAsk {
         user_dir: args[1].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: screen, interface: true }
     }
-    let shaders = shade.Store.open(args[4], .Some("${args[2]}/shaders"))
+    let shaders = shade.Store.open(.Some("${args[2]}/shaders"))
     let read = try load_basis(move mount, ask, shaders)
     match move read {
         .Err(failure) => {
@@ -88,7 +88,7 @@ priv fn run(args: Vec<str>) needs { All } fails { Broken } {
 priv fn mounted(args: Vec<str>) -> (content.layers.Mount, Option<exe.tables.Tables>) needs { All } fails { Broken } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let on = record.file.Recording.open_runs(args[5], .Today, mut unpacker) catch { _ => fail Broken { why: "cannot open ${args[5]}" } }
+    let on = record.file.Recording.open_runs(args[4], .Today, mut unpacker) catch { _ => fail Broken { why: "cannot open ${args[4]}" } }
     let read = try on.container.fact("session facts", mut unpacker)
     let bytes: Vec<u8> = match move read { .Ok(.Some(fact)) => fact.bytes.clone(), .Ok(.None) => [], .Err(_) => [] }
     on.close()
@@ -131,13 +131,13 @@ priv fn with_card(bench: Bench) needs { All } fails { Broken } {
 priv fn with_recording(bench: Bench, mut card: wgpu.Card) needs { All } fails { Broken } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let opened = try record.file.Recording.open_runs(bench.args[5], .Today, mut unpacker)
+    let opened = try record.file.Recording.open_runs(bench.args[4], .Today, mut unpacker)
     match move opened {
-        .Err(_) => fail Broken { why: "cannot open ${bench.args[5]}" }
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[4]}" }
         .Ok(on) => {
             on.hold_epochs()
-            if bench.args[7] is "first-picture" | "film" | "options" | "preview" | "switch" | "open" {
-                let seen = match bench.args[7] { "first-picture" => try first_picture(bench, on, mut card), "open" => try opened_windows(bench, on, mut card), _ => try film(bench, on, mut card) }
+            if bench.args[6] is "first-picture" | "film" | "options" | "preview" | "switch" | "open" {
+                let seen = match bench.args[6] { "first-picture" => try first_picture(bench, on, mut card), "open" => try opened_windows(bench, on, mut card), _ => try film(bench, on, mut card) }
                 on.close()
                 if seen is .Err(broken) { fail Broken { why: broken.why.clone() } }
                 return

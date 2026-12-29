@@ -144,12 +144,14 @@ pub fn CampaignHistory.tracker_for(history: CampaignHistory, session: record.rec
 pub struct RecordsCheck {
     pub warnings: Vec<str>
     pub damaged_parts: u64
+    /// Warnings about the recording's history whose hours are whole, not counted as damage.
+    pub history_warnings: Vec<str> = []
 }
 
 /// Refuses records that contradict each other in a way that no hour could be trusted, and takes out gaps and controls that nobody can
 /// read, with a warning for each kind.
 pub fn check_records(mut records: record.records.CampaignRecords, identity: record.identity.Identity, campaign: [u8]) -> RecordsCheck fails { record.Invalid } {
-    let check = RecordsCheck { warnings: [], damaged_parts: 0 }
+    let check = RecordsCheck { warnings: [], damaged_parts: 0, history_warnings: [] }
     if records.sessions.is_empty() { fail invalid("replay has no sessions") }
     for i in 0..records.sessions.len() {
         let is_twice = records.sessions[..i].any({ held => held.id == records.sessions[i].id })
@@ -167,8 +169,7 @@ pub fn check_records(mut records: record.records.CampaignRecords, identity: reco
         let starts: u64 = 0
         for own in begun { if own == session.id { starts += 1 } }
         if starts < 2 { continue }
-        check.warnings.push("Session ${session.id} of the game names $starts branches as its beginning. All of them are shown.")
-        check.damaged_parts += 1
+        check.history_warnings.push("Session ${session.id} of the game names $starts branches as its beginning. All of them are shown.")
     }
     let branches = records.branches.clone()
     let known = [gap.clone() for gap in records.gaps if branches.any({ start => start.id == gap.branch })]

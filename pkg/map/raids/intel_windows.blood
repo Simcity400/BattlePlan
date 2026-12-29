@@ -430,7 +430,7 @@ pub fn IntelWindows.present(mut windows: IntelWindows, now: map.counters.naval.P
     if windows.kits.is_empty() { return }
     let counters = try now.world.land_counters()
     let land: Option<view map.counters.land.LandCounters> = match counters { .Ok(own) => .Some(own), .Err(_) => .None }
-    let ask = IntelAsk { given: now.given(), viewport: windows.viewport, tick: map.counters.naval.tick_of(mut windows.last, now.time), stamp: now.art_stamp(), regions: now.wants_hits, made, land, faces: if land is .Some(own) { own.portraits.version } else { 0 } }
+    let ask = IntelAsk { given: now.given(), viewport: windows.viewport, tick: map.gui.files.Tick.since(mut windows.last, now.time), stamp: now.art_stamp(), regions: now.wants_hits, made, land, faces: if land is .Some(own) { own.portraits.version } else { 0 } }
     let number = windows.number ?? batch.new_view()
     windows.number = .Some(number)
     for own in mut windows.held { own.is_seen = false }

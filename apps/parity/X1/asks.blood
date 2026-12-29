@@ -159,6 +159,34 @@ priv fn timed(mut marks: Marks, ask: wgpu.CardAsk) needs { wgpu.Gpu, std.sys.Std
     let read = card.read_buffer(times, 16)?
     let (from, to) = (std.bytes.load_u64_le(read, 0), std.bytes.load_u64_le(read, 8))
     marks.mark(from > 0 && to > from && card.tick() > 0.0, "the card's clock went from $from to $to around a pass, ${card.tick()} ns a step")?
+    if card.has(wgpu.Feature.TIMES_WITHIN_PASSES) {
+        timed_inside(mut marks, mut card)?
+    } else {
+        say("NOTE this card takes no times inside a pass")?
+    }
+}
+
+/// A query in a render pass must land in its own slot between the encoder's two readings.
+priv fn timed_inside(mut marks: Marks, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let picture = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 4, height: 4 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.RENDER_ATTACHMENT })?
+    defer picture.release()
+    let view = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    defer view.release()
+    let set = card.new_queries(.Timestamp, 3)?
+    defer set.release()
+    let times = card.new_buffer(wgpu.BufferAsk { size: 24, usage: wgpu.BufferUsage.QUERY_RESOLVE | wgpu.BufferUsage.COPY_SRC })?
+    defer times.release()
+    let encoder = card.encoder()
+    encoder.time(set, 0)
+    let pass = encoder.render("", [wgpu.ColorAttachment { view, load: .Clear }], .None)
+    pass.time(set, 1)
+    wgpu.RenderPass.end(move pass)
+    encoder.time(set, 2)
+    encoder.resolve(set, 0, 3, times, 0)
+    let _ = card.send_one(encoder.finish()?)?
+    let read = card.read_buffer(times, 24)?
+    let (before, inside, after) = (std.bytes.load_u64_le(read, 0), std.bytes.load_u64_le(read, 8), std.bytes.load_u64_le(read, 16))
+    marks.mark(before > 0 && before <= inside && inside <= after, "timestamp $inside inside a render pass between $before and $after")?
 }
 
 /// A compute pass that takes as long as it is told to.

@@ -1,0 +1,113 @@
+/// Rows straight out of the planes of a table's columns, for whoever wants many of them: no cell is laid down in between.
+namespace record.rows
+
+/// A column that rows take their cells from.
+@derive(Copy)
+pub struct ColumnCells {
+    is_number: bool
+    states: [record.file.State]
+    numbers: [i64]
+    plane: view record.file.Plane
+}
+priv fn ColumnCells.of(plane: record.file.Plane) -> ColumnCells {
+    assert plane.starts_at_the_first_row()
+    ColumnCells { is_number: plane.kind == .Number, states: plane.states.view_of(), numbers: plane.numbers.view_of(), plane }
+}
+
+/// The columns that rows are made of. `places`: for each column of the row where it stands among them, or `UNREAD`. The field of one that nobody read stays blank.
+pub struct RowColumns { places: Vec<u64>, columns: Vec<ColumnCells> }
+/// A row has 64 columns at most.
+priv const UNREAD: u64 = 64
+priv fn RowColumns.mask(own: RowColumns) -> u64 {
+    let mask: u64 = 0
+    for column in 0..own.places.len() { if own.places[column] < UNREAD { mask |= 1u64 << column } }
+    mask
+}
+
+/// The columns of `T`: those of `mask` in `planes`, one behind the other.
+pub fn columns_read<T: Row>(planes: [record.file.Plane], mask: u64) -> RowColumns from { planes } {
+    let next: u64 = 0
+    let places: Vec<u64> = []
+    for column in 0..Row.columns<T>().len() {
+        if mask >> column & 1 == 0 { places.push(UNREAD); continue }
+        places.push(next)
+        next += 1
+    }
+    RowColumns { places, columns: [ColumnCells.of(planes[at]) for at in 0..next] }
+}
+/// The same where `planes` has one for every column.
+pub fn columns_among<T: Row>(planes: [record.file.Plane], mask: u64) -> RowColumns from { planes } {
+    RowColumns { places: [if mask >> column & 1 == 1 && column < planes.len() { column } else { UNREAD } for column in 0..Row.columns<T>().len()], columns: [ColumnCells.of(planes[at]) for at in 0..planes.len()] }
+}
+/// Some of the planes, in this order, for a row that has only those columns.
+pub fn columns_of(planes: [record.file.Plane], columns: [u16]) -> RowColumns from { planes } {
+    RowColumns { places: [at for at in 0..columns.len()], columns: [ColumnCells.of(planes[column.to_u64()]) for column in columns] }
+}
+
+@cold
+priv fn not_there() -> record.Invalid { record.Invalid { why: "uncatalogued absent row field" } }
+
+@inline
+pub fn ColumnCells.state(cells: ColumnCells, place: u64) -> record.file.State { if place < cells.states.len() { cells.states[place] } else { .Absent } }
+/// As `Cells.number` reads the cell.
+@inline
+pub fn ColumnCells.number(cells: ColumnCells, place: u64) -> i64 fails { record.Invalid } {
+    let state = cells.state(place)
+    if state == .Value && cells.is_number { return cells.numbers[place] }
+    if state == .Unrecorded || state == .Absent { fail not_there() }
+    0
+}
+@inline
+pub fn ColumnCells.optional(cells: ColumnCells, place: u64) -> Option<i64> fails { record.Invalid } { if cells.state(place) == .Missing { .None } else { .Some(cells.number(place)?) } }
+@inline
+pub fn ColumnCells.lacks(cells: ColumnCells, place: u64) -> bool { cells.state(place) is .Unrecorded | .Absent }
+pub fn ColumnCells.bytes(cells: ColumnCells, place: u64) -> [u8] from { cells } { cells.plane.bytes(place) }
+/// The bytes of a cell that must have some.
+@inline
+pub fn ColumnCells.value(cells: ColumnCells, place: u64) -> [u8] from { cells } fails { record.Invalid } {
+    match cells.state(place) {
+        .Value => cells.bytes(place)
+        .Missing => fail record.Invalid { why: "a missing cell in a bytes column" }
+        .Unrecorded | .Absent => fail not_there()
+    }
+}
+
+/// The cell for a type that only knows `Cells`.
+pub fn take_through_cells<T: ?Discard + Cell>(column: ColumnCells, place: u64) -> T from {} fails { record.Invalid } {
+    let cells = Cells.with_capacity(1)
+    cells.push_from(column.plane, place)
+    Cell.take(cells, 0)?
+}
+pub fn take_nested_at<T: Value>(cells: ColumnCells, place: u64) -> T from {} fails { record.Invalid } {
+    if cells.lacks(place) { return Value.lacking<T>()? }
+    nested_of(cells.value(place)?)?
+}
+
+pub fn take_code_at<T: std.arena.Ordinal>(cells: ColumnCells, place: u64, cases: u64, refusal: str) -> T from {} fails { record.Invalid } {
+    let number = cells.number(place)?.to_u64()
+    if number >= cases { fail record.Invalid { why: refusal.clone() } }
+    std.arena.Ordinal.of(number)
+}
+
+/// A row for each of `places`, with the key that `key_of` tells for its number among them. As `row_from_cells` makes them one by one, with the same words for one that can't be made.
+pub fn rows_from_planes<T: Row>(columns: RowColumns, places: [u32], key_of: u64 -> record.file.Key) -> Vec<T> from {} fails { record.Invalid } {
+    let (rows, mask): (Vec<T>, u64) = (Vec.with_capacity(places.len()), columns.mask())
+    for at in 0..places.len() {
+        let own = key_of(at)
+        let key = uint.U128.from_halves(own.high, own.low)
+        let row: T = blank_row(key)?
+        if (try Row.take_from(mut row, columns.places, columns.columns, places[at].to_u64())) is .Err(refused) { fail refusal_of<T>(key, columns, places[at].to_u64(), refused) }
+        Row.settle(mut row)
+        Row.check_read(row, mask)?
+        rows.push(move row)
+    }
+    rows
+}
+/// The words that name the cell.
+@cold
+priv fn refusal_of<T: Row>(key: uint.U128, columns: RowColumns, place: u64, refused: record.Invalid) -> record.Invalid {
+    let cells = Cells.with_capacity(columns.places.len())
+    for at in columns.places { if at < UNREAD { cells.push_from(columns.columns[at].plane, place) } else { cells.push(.Absent, 0) } }
+    let again: Result<T, record.Invalid> = try row_from_cells(key, columns.mask(), cells)
+    if again is .Err(why) { why.clone() } else { refused.clone() }
+}

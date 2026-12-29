@@ -135,11 +135,11 @@ pub fn Counters.read(basis: map.world.Basis, mut notes: Vec<str>) -> Counters ne
     let (ideologies, _) = content.names.ideologies.read(layers)?
     let keys = try script.texts.sub_units.unit_keys(layers)
     Counters {
-        kinds, land, ports, standing, areas, middles, sites, terrain: basis.combat_terrain()?, land_battle: LandBattleRules.read(rules)?
+        kinds, land, ports, standing, areas, middles, sites, terrain: basis.combat_terrain()?, land_battle: LandBattleRules.read(basis.drawing_rules())?
         attrition: told(try map.reads.counters.AttritionContent.read(rules, basis.terrain)), ground_crews: told(try ground_crew_rules(rules)), air_log_timeout: told(try rules.int32("NGame", "AIR_LOG_TIMEOUT_HOURS"))
         subunit_tokens: match move keys { .Ok(own) => .Ok(content.tables.table_access.TokenKeys.new(own.to_vec_cloned())), .Err(failure) => .Err(failure.why.clone()) }
         wing_types: if basis.names.names.sub_units is .Some(units) { .Ok(units.clone()) } else { .Err("the kinds of sub-units were not read") }, ideologies
-        aggression: rules.fixed5_array("NNavy", "AGGRESSION_SETTINGS_VALUES")?, port_missions: map.reads.counters.PortMissionDefines.read(rules), supply_grace: told(try rules.int32("NMilitary", "SUPPLY_GRACE"))
+        aggression: basis.drawing_rules().fixed5_array("NNavy", "AGGRESSION_SETTINGS_VALUES")?, port_missions: map.reads.counters.PortMissionDefines.read(rules), supply_grace: told(try rules.int32("NMilitary", "SUPPLY_GRACE"))
         comms_max_distance: told(try rules.int32("NMilitary", "COMMS_MAX_DISTANCE")), dig_in_factor: told(try rules.fixed5("NMilitary", "DIG_IN_FACTOR"))
         ability_comms_scaling: told(try rules.fixed5_array("NMilitary", "ABILITY_COMMS_SCALING")), ability_no_hq_scaling: told(try rules.fixed5("NMilitary", "ABILITY_NO_HQ_SCALING"))
     }

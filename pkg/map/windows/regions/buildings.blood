@@ -12,11 +12,9 @@ const NO_BUILDING: str = "GFX_no_building"
 const NO_INTEL: str = "GFX_building_intel_icon"
 priv const DAMAGED_OVERLAY: i64 = 3
 priv const WHOLE_HEALTH: i64 = 10_000_000
-priv const SLOT_NO_INTEL_HOVER: str = "state view shared slot hover without intelligence: its estimate of the state's factories from the observed country's intelligence is not ported"
-priv const SLOT_EMPTY_HOVER: str = "state view empty shared slot hover: its slot modifier breakdown is not recorded"
 priv const MAX_LEVEL: str = "the building's current maximum level is not recorded"
-priv const ENABLED: str = "state view building pictures' enabled state: whether the observed country can construct each needs the building's current maximum level, which is not recorded"
-priv const BUILDING_TOOLTIP: str = "state view building tooltip: it gives the building's current maximum level, which is not recorded"
+priv const ENABLED: str = "state view building pictures' enabled state: the observed country's construction permissions are not recorded"
+priv const BUILDING_TOOLTIP: str = "state view building tooltip: its full construction conditions are not recorded"
 priv const GRIDS: [str; 5] = ["state_building_entries", "state_shared_slot_building_entries", "province_building_entries", "province_custom_icon_building_entries", "building_modifiers_icon"]
 
 // Rules on plain numbers
@@ -70,8 +68,12 @@ fn shared_slots(inputs: record.tables.domains.economy.StateBuildingInputRow, own
     if base > 0 { base = local_factor.wrapping_add(100_000).wrapping_add(global_factor).wrapping_mul(base) / 100_000 }
     std.num.min(std.num.max((base / 100_000).to_i32().wrapping_add(inputs.extra_shared_slots), 0), most)
 }
+/// The game scales each part separately, and scales the sum before any part is rounded.
+@derive(Copy, Eq)
+struct Energy { efficiency: i64, infrastructure: i64, total: i64, military: i64, dockyards: i64, civilian: i64 }
+
 /// The energy that the factories of a state take. `buildings` are those at work, with their levels.
-fn energy_usage(inputs: record.tables.domains.economy.StateBuildingInputRow, controller: u32, infrastructure: i64, buildings: [(i16, content.names.buildings.FactoryFlags)]) -> i64 fails { content.Refused } {
+fn energy_usage(inputs: record.tables.domains.economy.StateBuildingInputRow, controller: u32, infrastructure: i64, buildings: [(i16, content.names.buildings.FactoryFlags)]) -> Energy fails { content.Refused } {
     if inputs.controller != controller { fail map.cards.refused("its building inputs were read for another controller") }
     let refused = "a factory energy modifier was refused when read"
     let factories = map.cards.present(inputs.local_factories, refused)?
@@ -81,12 +83,20 @@ fn energy_usage(inputs: record.tables.domains.economy.StateBuildingInputRow, con
     let factor = map.cards.present(inputs.factory_energy_factor, refused)?
     let a = std.num.max(factories.wrapping_add(100_000), 0)
     let b = std.num.max(local.wrapping_add(100_000).wrapping_add(country).wrapping_add(infrastructure.wrapping_mul(100_000).wrapping_mul(per_infrastructure) / 100_000), 0)
-    let sum = 0i64
+    let (military, dockyards, civilian) = (0i64, 0i64, 0i64)
     for own in buildings {
         let each = own.0.to_i64().wrapping_mul(b).wrapping_mul(a) / 100_000
-        for counts in [own.1.military(), own.1.naval(), own.1.civilian()] { if counts { sum = sum.wrapping_add(each) } }
+        if own.1.military() { military = military.wrapping_add(each) }
+        if own.1.naval() { dockyards = dockyards.wrapping_add(each) }
+        if own.1.civilian() { civilian = civilian.wrapping_add(each) }
     }
-    sum.wrapping_mul(factor) / 100_000
+    Energy {
+        efficiency: b, infrastructure
+        total: military.wrapping_add(dockyards).wrapping_add(civilian).wrapping_mul(factor) / 100_000
+        military: military.wrapping_mul(factor) / 100_000
+        dockyards: dockyards.wrapping_mul(factor) / 100_000
+        civilian: civilian.wrapping_mul(factor) / 100_000
+    }
 }
 
 /// One slot of the row of shared slots: a level of a building by its place among the kinds, or nothing.
@@ -149,8 +159,7 @@ priv fn buildings_of(world: map.world.World) -> view content.names.buildings.Bui
 }
 
 /// The energy that a state takes, in the game's fixed numbers.
-fn state_energy(desk: map.windows.land_combat.host.Desk, state: record.tables.domains.world.StateRow) -> i64 fails { content.Refused } {
-    let inputs = building_inputs(desk, state.id)?
+fn state_energy(desk: map.windows.land_combat.host.Desk, state: record.tables.domains.world.StateRow, inputs: record.tables.domains.economy.StateBuildingInputRow) -> Energy fails { content.Refused } {
     let types = buildings_of(desk.world)?
     let standing = standing_in(desk.frame, .StateBuildings, state.id)?
     let infrastructure = 0i64
@@ -276,8 +285,7 @@ fn Facts.show_buildings(facts: Facts, mut out: map.windows.land_combat.host.Bind
     match own {
         .Ok(rows) => {
             if !rows.is_empty() { is_refused = true }
-            let shown = without_levels(mut out, rows, "state view building level: $MAX_LEVEL")
-            fill_grid(mut out, facts.sheet, "state_building_entries", STATE_BUILDING, shown)
+            fill_grid(mut out, facts.sheet, "state_building_entries", STATE_BUILDING, rows)
         }
         .Err(refusal) => withhold_named(mut out, facts.sheet, ["state_building_entries"], "state view state buildings: ${refusal.why}")
     }
@@ -285,8 +293,7 @@ fn Facts.show_buildings(facts: Facts, mut out: map.windows.land_combat.host.Bind
     match here {
         .Ok(rows) => {
             if !rows.plain.is_empty() { is_refused = true }
-            let shown = without_levels(mut out, rows.plain, "state view province building level: $MAX_LEVEL")
-            fill_grid(mut out, facts.sheet, "province_building_entries", PROVINCE_BUILDING, shown)
+            fill_grid(mut out, facts.sheet, "province_building_entries", PROVINCE_BUILDING, rows.plain)
             fill_grid(mut out, facts.sheet, "province_custom_icon_building_entries", LANDMARK, rows.landmarks)
         }
         .Err(refusal) => withhold_named(mut out, facts.sheet, ["province_building_entries", "province_custom_icon_building_entries"], "state view province buildings: ${refusal.why}")
@@ -294,11 +301,59 @@ fn Facts.show_buildings(facts: Facts, mut out: map.windows.land_combat.host.Bind
     if is_refused { out.refuse(ENABLED) }
     yard.show_modifiers(mut out)
 }
-/// The rows without the text of their level, which the recording cannot tell.
-priv fn without_levels(mut out: map.windows.land_combat.host.Bindings, rows: [map.windows.land_combat.host.Values], why: str) -> Vec<map.windows.land_combat.host.Values> {
-    let own = rows.to_vec()
-    for row in mut own { out.withhold_in(mut row, ["level"], why) }
-    own
+/// State rows use the construction ceiling for every viewer (141e4a1a0). Only the
+/// clicked province switches ceilings for another country (141e49a00).
+fn capacity(level: i32, maximum: i32, ours: bool, say: (i32, i32) -> str fails E) -> str fails E {
+    let text = say(level, maximum)?
+    if ours && level > 0 && level == maximum { "\u{11}G$text\u{11}!" } else { text }
+}
+
+priv fn Facts.capacity(facts: Facts, level: i32, maximum: i32, ours: bool) -> str fails { content.Refused } {
+    capacity(level, maximum, ours) { value, most =>
+        facts.say("CAPACITY", [("VAL", .Int32(value)), ("MAX", .Int32(most))])?
+    }?
+}
+
+fn limits_of(recorded: record.rows.Recorded<Option<record.tables.domains.world.StateBuildingLimits>>) -> view record.tables.domains.world.StateBuildingLimits from { recorded } fails { content.Refused } {
+    match recorded {
+        .NotRecorded => fail map.cards.refused(MAX_LEVEL)
+        .Value(.None) => fail map.cards.refused("the state's building limits were refused when read")
+        .Value(.Some(limits)) => limits
+    }
+}
+
+fn province_limits_of(recorded: record.rows.Recorded<Option<Vec<record.tables.domains.world.ProvinceLimits>>>, id: u32) -> view record.tables.domains.world.StateBuildingLimits from { recorded } fails { content.Refused } {
+    let .Value(read) = recorded else { fail map.cards.refused(MAX_LEVEL) }
+    let .Some(groups) = read else { fail map.cards.refused("the provincial limits were refused when read") }
+    let found: Option<u64> = .None
+    for i in 0..groups.len() {
+        if groups[i].provinces.contains(id) {
+            if found.is_some() { fail map.cards.refused("more than one set of building limits for province $id") }
+            found = .Some(i)
+        }
+    }
+    let .Some(index) = found else { fail map.cards.refused("the limits for province $id were unavailable when read") }
+    groups[index].values
+}
+
+fn shown_maximum(limit: record.tables.domains.world.StateBuildingLimit, provincial: bool, ours: bool) -> i32 {
+    if provincial && !ours { limit.current } else { limit.maximum }
+}
+
+priv fn Yard.level_text(yard: Yard, kind: content.names.buildings.BuildingType, level: i16) -> str fails { content.Refused } {
+    let facts = yard.facts
+    let provincial = kind.provincial()
+    let limits = if provincial { province_limits_of(facts.state.province_limits, facts.province.id)? } else { limits_of(facts.state.building_limits)? }
+    let ours = facts.slot(limits.country)? == facts.ours()
+    let found: Option<record.tables.domains.world.StateBuildingLimit> = .None
+    for entry in limits.entries {
+        if std.text.eq_ignore_ascii_case(map.cards.token_word(facts.frame(), entry.building_type)?, kind.name) {
+            if found.is_some() { fail map.cards.refused("more than one limit for ${kind.name}") }
+            found = .Some(entry)
+        }
+    }
+    let .Some(limit) = found else { fail map.cards.refused("the maximum for ${kind.name} was unavailable when read") }
+    facts.capacity(level.to_i32(), shown_maximum(limit, provincial, ours), ours)?
 }
 
 /// A picture with its bar of damage.
@@ -306,13 +361,18 @@ priv fn Yard.building_row(yard: Yard, mut out: map.windows.land_combat.host.Bind
     let values = map.windows.land_combat.host.Values.new()
     values.set_frame("building_picture", frame_of(kind.icon_frame.to_i64()))
     let (level, healthy) = levels_of(row)
+    let text = try yard.level_text(kind, level)
+    match text {
+        .Ok(own) => values.set_text("level", own.clone())
+        .Err(refusal) => out.withhold_in(mut values, ["level"], "state view building level: ${refusal.why}")
+    }
     values.set_frame("damage_bar", frame_of(damage_share(level, healthy)))
     yard.damage_hover(mut out, mut values, level, healthy)
     untold(mut out, mut values, ["building_picture", "level_bg"])
     values
 }
 priv fn levels_of(row: Option<record.tables.domains.economy.BuildingRow>) -> (i16, i16) { if row is .Some(own) { (own.level, own.healthy_level) } else { (0i16, 0i16) } }
-/// The hover of a building's picture tells its highest level, which nobody recorded.
+/// The complete tooltip also needs the construction conditions.
 priv fn untold(mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, paths: [str]) {
     values.refuse_hovers(paths)
     out.refuse(BUILDING_TOOLTIP)
@@ -352,6 +412,11 @@ priv fn Yard.state_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindin
 priv fn Yard.railway_row(yard: Yard, mut out: map.windows.land_combat.host.Bindings, icon: i64, damage: Result<Railway, content.Refused>) -> map.windows.land_combat.host.Values {
     let values = map.windows.land_combat.host.Values.new()
     values.set_frame("building_picture", frame_of(icon))
+    let capacity_text = try yard.facts.railway_capacity()
+    match capacity_text {
+        .Ok(text) => values.set_text("level", text.clone())
+        .Err(refusal) => out.withhold_in(mut values, ["level"], "state view railway level: ${refusal.why}")
+    }
     match damage {
         .Ok(own) => {
             values.set_frame("damage_bar", frame_of(own.damage.wrapping_mul(100) / 100_000))
@@ -367,6 +432,38 @@ priv fn Yard.railway_row(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     values
 }
 
+/// The state view (1417e86b0) takes the best indexed level outside cooldown.
+/// Damage uses the supply network, which can reach a different set of provinces.
+fn railway_peak(row: record.tables.domains.land.RailCooldownRow, hour: i32) -> i32 fails { content.Refused } {
+    if row.cooldown_ticks > 0 { return 0 }
+    if row.selection_hour != .Value(.Some(hour)) { fail map.cards.refused("the railway levels were not sampled this hour") }
+    let .Value(.Some(inputs)) = row.selection else { fail map.cards.refused("the railway inputs are unavailable") }
+    let .Some(levels) = inputs.levels else { fail map.cards.refused("the indexed railway levels were refused when read") }
+    let peak = 0i32
+    for level in levels { peak = std.num.max(peak, level) }
+    peak
+}
+
+priv fn Facts.railway_capacity(facts: Facts) -> str fails { content.Refused } {
+    let frame = facts.frame()
+    map.cards.told(try frame.check_complete(.RailCooldowns))?
+    let peak = 0i32
+    for id in facts.members()? {
+        if map.cards.told(try frame.find_by<record.tables.domains.land.RailCooldownRow>(id.to_u64()))? is .Some(row) {
+            peak = std.num.max(peak, railway_peak(row, frame.hour)?)
+        }
+    }
+    let standing = standing_in(frame, .ProvinceBuildings, facts.province.id)?
+    let country = facts.province.controller
+    if facts.state.province_limits is .NotRecorded {
+        for row in standing.rows { if row.country.to_i32() > 0 { country = row.country; break } }
+    } else { country = province_limits_of(facts.state.province_limits, facts.province.id)?.country }
+    if peak == 0 { peak = levels_of(standing.of(RAILWAY)).0.to_i32() }
+    // 1409f66f0 clamps the define before the window reads it.
+    let maximum = map.cards.lent(part_of(facts.desk.world)?.railway_maximum)?.to_owned()
+    facts.capacity(peak, std.num.max(maximum, 1), facts.slot(country)? == facts.ours())?
+}
+
 // Shared slots
 
 /// Who may see the buildings in the slots, and whether the state is ours.
@@ -380,14 +477,18 @@ priv fn Yard.shared_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     let unlocked = shared_slots(building_inputs(facts.desk, facts.state.id)?, facts.state.owner, most)?
     let shared: Vec<view content.names.buildings.BuildingType> = []
     let levels: Vec<i16> = []
+    let converting: Vec<i16> = []
+    let queues = queue_entries(facts.state.slot_queues)?
     for name in yard.types.declaration_order {
         let kind = yard.kind(name)?
         if kind.provincial() || !kind.shares_slots || yard.is_hidden(kind)? { continue }
-        let (level, _) = levels_of(standing.of(kind.name))
+        let row = standing.of(kind.name)
+        let (occupied, conversions) = if queues is .Some(own) { slot_levels(row, own.entries)? } else { (levels_of(row).0, 0i16) }
         shared.push(kind)
-        levels.push(level)
+        levels.push(occupied)
+        converting.push(conversions)
     }
-    yard.check_queue(shared)?
+    if queues.is_none() { yard.check_queue(shared)? }
     let controller = facts.slot(facts.state.controller)?
     let sees = facts.desk.vision.seen.shares_vision_proven(controller) catch { unknown => fail map.cards.refused(unknown.clause()) }
     // By name, the first building that belongs to somebody says whose the state's buildings are.
@@ -403,14 +504,59 @@ priv fn Yard.shared_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     let sees_status: Result<bool, content.Refused> = (try facts.desk.vision.seen.shares_vision_proven(whose)).map_err({ move unknown => map.cards.refused(unknown.clause()) })
     let sight = SlotSight { sees, enabled: controller == facts.ours(), sees_status }
     let rows: Vec<map.windows.land_combat.host.Values> = []
+    let empty = if sees { try facts.slot_hover(true) } else { try facts.factory_estimate(queues, controller) }
     for slot in slot_fill(levels, unlocked, most) {
         if sees && slot is .Level { kind, index } {
-            if standing.of(shared[kind].name) is .Some(row) { rows.push(yard.level_row(mut out, shared[kind], row, index, sight)) }
-        } else { rows.push(empty_row(mut out, slot == SharedSlot.Empty { unlocked: true }, sight)) }
+            if standing.of(shared[kind].name) is .Some(row) { rows.push(yard.level_row(mut out, shared[kind], row, index, converting[kind], sight)) }
+        } else { rows.push(empty_row(mut out, slot == SharedSlot.Empty { unlocked: true }, sight, empty)) }
     }
     rows
 }
-/// Levels that are being built stand in the slots too, and the recording does not tell how many.
+fn queue_entries(recorded: record.rows.Recorded<Option<record.tables.domains.world.SlotQueues>>) -> Option<view record.tables.domains.world.SlotQueues> from { recorded } fails { content.Refused } {
+    match recorded {
+        .NotRecorded => .None
+        .Value(.None) => fail map.cards.refused("the shared building queues were refused when read")
+        .Value(.Some(queues)) => .Some(queues)
+    }
+}
+
+/// 1414d0f60 salts the monthly estimate with the state ID and 0x240.
+/// 141e47fa0 displays one less than its rounded lower bound, at least zero.
+fn known_factories(planned: i32, intel: i64, seed: u32, state: u32, hour: i32, limits: [i64; 3]) -> i32 {
+    let salt = seed.wrapping_add(state).wrapping_add(0x240)
+    let range = map.base.guessed_count(planned, intel, salt, hour, limits)
+    std.num.max(range[0].wrapping_sub(1), 0)
+}
+
+priv fn Facts.factory_estimate(facts: Facts, queues: Option<view record.tables.domains.world.SlotQueues>, controller: u32) -> str fails { content.Refused } {
+    let .Some(own) = queues else { fail map.cards.refused("the shared levels before conversions were not recorded") }
+    let desk = facts.desk
+    let rules = desk.world.basis().rules
+    let maxima = rules.fixed5_array("NIntel", "COUNTRY_LEVEL_INTEL_MAXIMUMS") catch { why => fail map.cards.refused(why.why) }
+    if maxima.is_empty() { fail map.cards.refused("NIntel has no civilian maximum") }
+    let limits: [i64; 3] = [0, 0, 0]
+    let names = ["CIVILIAN_PRODUCTION_RANGE_INTEL_MIN", "CIVILIAN_PRODUCTION_RANGE_INTEL_MAX", "CIVILIAN_PRODUCTION_INTEL_RANGE_AT_LOWEST_INTEL"]
+    for i in 0..names.len() {
+        limits[i] = rules.fixed5("NIntel", names[i]) catch { why => fail map.cards.refused(why.why) }
+    }
+    let intel = civilian_intel(desk, controller, maxima[0])?
+    let clocks = map.cards.told(try desk.frame.complete<record.tables.domains.world.ClockRow>())?
+    if clocks.len() != 1 { fail map.cards.refused("the factory estimate needs one Clock row") }
+    let count = known_factories(own.planned, intel, clocks[0].seed.to_u32(), facts.state.id, desk.frame.hour, limits)
+    if count == 0 { return facts.say("STATE_BUILDING_NO_KNOWN_FACTORIES", [])? }
+    facts.say("STATE_BUILDING_SOME_KNOWN_FACTORIES", [("AMOUNT", .Int32(count))])?
+}
+fn slot_levels(row: Option<record.tables.domains.economy.BuildingRow>, queues: [record.tables.domains.world.SlotQueue]) -> (i16, i16) fails { content.Refused } {
+    let .Some(building) = row else { return (0, 0) }
+    let held: Option<(i16, i16)> = .None
+    for queue in queues {
+        if queue.building_type != building.building_type { continue }
+        if held.is_some() || queue.occupied < 0 || queue.converting < 0 { fail map.cards.refused("invalid shared building queue") }
+        held = .Some((queue.occupied, queue.converting))
+    }
+    held ?? (building.level, 0)
+}
+/// Older recordings can still show the slots when there is no applicable queue.
 priv fn Yard.check_queue(yard: Yard, shared: [view content.names.buildings.BuildingType]) fails { content.Refused } {
     let frame = yard.facts.frame()
     for row in map.cards.told(try frame.complete<record.tables.domains.economy.BuildingConstructionRow>())? {
@@ -420,7 +566,7 @@ priv fn Yard.check_queue(yard: Yard, shared: [view content.names.buildings.Build
     }
 }
 /// A slot with one level of a building that we may see.
-priv fn Yard.level_row(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType, row: record.tables.domains.economy.BuildingRow, index: i16, sight: SlotSight) -> map.windows.land_combat.host.Values {
+priv fn Yard.level_row(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType, row: record.tables.domains.economy.BuildingRow, index: i16, converting: i16, sight: SlotSight) -> map.windows.land_combat.host.Values {
     let values = map.windows.land_combat.host.Values.new()
     let enabled = sight.enabled
     let picture = frame_of(kind.icon_frame.to_i64())
@@ -430,6 +576,14 @@ priv fn Yard.level_row(yard: Yard, mut out: map.windows.land_combat.host.Binding
         own.sprite = .Some(SLOT_STRIP.clone())
         own.frame = .Some(picture)
     })
+    if index > row.level {
+        values.hide("damage_bar")
+        let overlay = if index.to_i32() <= row.level.to_i32() + converting.to_i32() { 2 } else { 1 }
+        values.set_frame("building_status_overlay", frame_of(overlay))
+        untold(mut out, mut values, ["building_picture"])
+        values.hide("remove")
+        return values
+    }
     let health = level_health(row.level, row.healthy_level, row.partial_health, index)
     values.set_frame("damage_bar", frame_of(level_damage(health)))
     if row.healthy_level < index { values.set_frame("building_status_overlay", frame_of(DAMAGED_OVERLAY)) } else { values.hide("building_status_overlay") }
@@ -446,7 +600,7 @@ priv fn Yard.level_row(yard: Yard, mut out: map.windows.land_combat.host.Binding
     values
 }
 /// A slot without a building, or one of which we know nothing.
-priv fn empty_row(mut out: map.windows.land_combat.host.Bindings, unlocked: bool, sight: SlotSight) -> map.windows.land_combat.host.Values {
+priv fn empty_row(mut out: map.windows.land_combat.host.Bindings, unlocked: bool, sight: SlotSight, text: Result<str, content.Refused>) -> map.windows.land_combat.host.Values {
     let values = map.windows.land_combat.host.Values.new()
     let sprite = if sight.sees { NO_BUILDING.clone() } else { NO_INTEL.clone() }
     let picture = frame_of(if !sight.sees || unlocked { 1 } else { 2 })
@@ -459,8 +613,7 @@ priv fn empty_row(mut out: map.windows.land_combat.host.Bindings, unlocked: bool
     })
     values.hide("building_status_overlay")
     values.hide("damage_bar")
-    values.refuse_hovers(["building_picture"])
-    out.refuse(if sight.sees { SLOT_EMPTY_HOVER } else { SLOT_NO_INTEL_HOVER })
+    told_in(mut out, mut values, "building_picture", text.clone(), "state view empty shared slot hover")
     values.hide("remove")
     values
 }
@@ -573,7 +726,7 @@ priv fn Yard.frames_of(yard: Yard, sprite: str) -> i64 {
     if !desk.has_sprite(sprite) { return 1 }
     let .Some(art) = desk.words.art else { return 1 }
     let .Some(id) = art.find(std.bytes.of_str(sprite)) else { return 1 }
-    if art.sprite(id) is .Some(info) { info.frames.to_i64() } else { 1 }
+    if desk.words.sprite(art, id) is .Some(info) { info.frames.to_i64() } else { 1 }
 }
 
 // What buildings do for the state

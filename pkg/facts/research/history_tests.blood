@@ -76,7 +76,8 @@ test "hours that nobody can tell end every span, and nothing is seen to begin be
     let blind = assignments(.NotRecorded, [work(0, 5, "tanks", 90, .None, .None, STILL_ACTIVE, 100)])
     let slot = inputs(true, 0)
     let found = research_run([(100, research_tables(assigned, coverage(50, 60), 100, slot)), (110, research_tables(blind, coverage(50, 60), 100, slot)), (120, research_tables(assigned, coverage(50, 60), 100, slot))], 200)
-    assert found.spans.dark == [facts.kit.DarkHours { first: 110, last: 119, why: 0 }] && std.text.from_utf8_lossy(found.spans.reasons[0]) == "This was not recorded at this hour"
+    let told = found.spans.rows()
+    assert told.dark == [facts.kit.DarkHours { first: 110, last: 119, why: 0 }] && std.text.from_utf8_lossy(told.reasons[0]) == "This was not recorded at this hour"
     assert found.spans.len() == 8 && found.spans.rows().spans.all({ span => !span.began && (span.last == 109 || span.first == 120) })
 }
 

@@ -3,14 +3,15 @@
 ///     names-4.exe open CAMPAIGN GAME USER CACHE OUT read|kept|keep   every text, for a comparison byte for byte; `kept` takes what lies there, `keep` writes it as well
 ///     names-4.exe kinds GAME USER CACHE OUT CAMPAIGN now|later|settle WORDS   every name that a definition gives (`kinds.blood`)
 ///     names-4.exe keeper GAME USER CACHE OUT CAMPAIGN MS                      how long the app's keeper is busy behind the first picture (`keeper.blood`)
+///     names-4.exe beside GAME USER CACHE OUT CAMPAIGN alone|turns|threads     what the comparison of the files costs whoever reads beside it (`beside.blood`)
 ///     names-4.exe losses GAME USER CACHE MOD EVERY              changes one file of the mod after the other (every EVERYth), and puts it back
 namespace parity_names_and_gaps
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.threads.Native, content.layers.Readers, lua.Native, sys.maths.C } {
         let (stop, lines): (content.layers.Stop, Vec<str>) = (content.layers.Stop.new(), [])
-        let done = match args[0] { "losses" => try losses(args), "kinds" => try kinds(args, stop, mut lines), "keeper" => try keeper(args, stop), _ => try opened(args) }
+        let done = match args[0] { "losses" => try losses(args), "kinds" => try kinds(args, stop, mut lines), "keeper" => try keeper(args, stop), "beside" => try read_with(args, stop), _ => try opened(args) }
         if !lines.is_empty() && (try std.sys.Fs.write(args[4], std.bytes.of_str(std.text.join(lines, "\n")))) is .Err(_) { return 1 }
         if done is .Err(why) {
             std.sys.Stdio.eprintln(why.why)

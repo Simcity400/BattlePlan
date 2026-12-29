@@ -14,6 +14,8 @@ pub struct Sprites {
     readings: Vec<std.sync.Atomic<u32>>
     /// How many have come, also such as brought nothing: whoever waited for a picture that no file has goes on without it then.
     arrived: u64 = 0
+    /// How many are at work who read by themselves what they look for in vain (`Sprites.claim`).
+    claims: Vec<std.sync.Atomic<u32>> = [std.sync.Atomic.new(0u32)]
     /// Which files all of it comes from: with the visual mods, or the recording's alone.
     sees: content.layers.Sees
 }
@@ -218,7 +220,34 @@ pub fn Sprites.window_art(part: Sprites, countries: Option<view CountryFlags>, w
 }
 
 /// What somebody looked for in vain, or asked for ahead, read beside the drawing.
-pub linear struct SpriteArrival { read: Delivery, small: FlagDelivery, medium: FlagDelivery, large: FlagDelivery, for_later: bool = false }
+///
+/// `is_unlit`: nothing of it lies on the card yet, and whoever puts it into the still map does that first (`lay`).
+pub linear struct SpriteArrival { read: Delivery, small: FlagDelivery, medium: FlagDelivery, large: FlagDelivery, for_later: bool = false, is_unlit: bool = false }
+/// What it brings of a sprite, for whoever writes a window with it before it has arrived. None: it doesn't have it.
+pub fn SpriteArrival.sprite(own: SpriteArrival, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.SpriteInfo> from { own } { if own.read.of(sprite) is .Some(found) { .Some(found.info) } else { .None } }
+pub fn SpriteArrival.sheet(own: SpriteArrival, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if own.read.of(sprite) is .Some(found) { .Some(found.sheet) } else { .None } }
+/// Whether nobody has to wait for the sprite any more: it has it, or has found out that no file gives it.
+pub fn SpriteArrival.settles(own: SpriteArrival, sprite: map.gui.files.SpriteId) -> bool { own.read.of(sprite) is .Some(_) || own.read.nowhere.contains(sprite.at) }
+/// So many bytes of the pieces for the card it fills.
+fn SpriteArrival.room(own: SpriteArrival, part: Sprites) -> u64 {
+    let sum: u64 = 0
+    for image in own.read.images { sum += map.base.picture_room(image) }
+    for (count, cell) in [(own.small.texels.len(), part.small_flags.pages.cell), (own.medium.texels.len(), part.medium_flags.pages.cell), (own.large.texels.len(), part.large_flags.pages.cell)] { sum += count * map.base.level_room(.Rgba8Unorm, cell[0], cell[1]) }
+    sum
+}
+/// Puts it on the card, for one that isn't there yet. One that the card refuses must not `arrive`: its flags would stand in pages that nobody made.
+pub fn SpriteArrival.lay(mut own: SpriteArrival, part: Sprites, card: wgpu.Card) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    if !own.is_unlit { return }
+    own.is_unlit = false
+    let uploads = map.base.Uploads.new(card)
+    own.light(part, card, mut uploads) catch {
+        fault => {
+            uploads.discard()
+            fail fault
+        }
+    }
+    uploads.close()?
+}
 
 /// Nobody wants it any more. Its reading stays counted, for the still map can't be reached from here: one that goes on without it has to `forget_readings`, or it waits for this for ever.
 pub fn SpriteArrival.discard(move own: SpriteArrival) needs { wgpu.Gpu } {
@@ -238,10 +267,16 @@ priv fn SpriteArrival.light(mut own: SpriteArrival, part: Sprites, card: wgpu.Ca
 
 /// Whether a sprite or a flag was looked for in vain, or a flag asked for, since the last `read_asked`: whether there is something to be read. A look in every picture.
 pub fn Sprites.is_asked(part: Sprites) -> bool { has_bits(part.art.asked) || part.small_flags.is_asked() || part.medium_flags.is_asked() || part.large_flags.is_asked() }
+/// Whether a speculative background write looked for a sprite that is not here yet.
+pub fn Sprites.is_asked_later(part: Sprites) -> bool { has_bits(part.art.asked_later) }
 /// A picture of any map waits for its marks, then for the reading that took them, until `arrive`. A closed window never takes marks.
 pub fn Sprites.is_waiting(part: Sprites) -> bool { part.is_asked() || bits_of(part.readings[0]) != 0 }
 /// Whether somebody reads some of them just now: only one may at a time.
 pub fn Sprites.is_reading(part: Sprites) -> bool { has_bits(part.readings) }
+/// Whoever writes a window that somebody waits for brings its pictures along. From here to `unclaim` nobody else reads what is looked for in vain, or the window would come without its pictures and be written once more behind them.
+pub fn Sprites.claim(part: Sprites) { count_up(part.claims[0]) }
+pub fn Sprites.unclaim(part: Sprites) { count_down(part.claims[0]) }
+pub fn Sprites.is_claimed(part: Sprites) -> bool { has_bits(part.claims) }
 /// What was looked for in vain and nobody has begun to read: sprites by name, flags by their size.
 pub fn Sprites.asked_names(part: Sprites) -> str {
     let names: Vec<str> = []
@@ -267,10 +302,17 @@ pub fn Sprites.has_unread(part: Sprites) -> bool { part.art.has_unread() }
 
 /// Reads what was asked for since the last time, with `more`, and puts it on the card. It waits for files and for the card, so it runs on a
 /// thread that doesn't draw, one at a time.
-pub fn Sprites.read_asked(part: Sprites, basis: map.world.Basis, shaders: view shade.Store, card: wgpu.Card, move more: Wanted) -> SpriteArrival needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
+///
+/// `leaves_card`: somebody waits for just these. While the task that draws shows a picture it holds the card until the screen takes that, 10 ms, and whoever sends something waits as long. So what fits into one piece is
+/// left to that task, which puts it on the card when it puts it into the still map (`SpriteArrival.lay`).
+pub fn Sprites.read_asked(part: Sprites, basis: map.world.Basis, shaders: view shade.Store, card: wgpu.Card, move more: Wanted, leaves_card: bool = false) -> SpriteArrival needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
     let mounted = basis.layers()
     let from = ArtGiven.of(basis, part.stack(mounted), shaders)
     let out = part.read_from(from, move more)?
+    if leaves_card && out.room(part) <= map.base.PIECE {
+        out.is_unlit = true
+        return out
+    }
     errdefer { part.end_reading(out.for_later); out.discard() }
     let uploads = map.base.Uploads.new(card)
     out.light(part, card, mut uploads) catch {
@@ -289,6 +331,8 @@ fn Sprites.read_from(part: Sprites, from: ArtGiven, move more: Wanted) -> Sprite
     if !more.for_later {
         for sprite in part.art.take_asked() { let _ = more.sprites.insert(part.art.name(sprite).to_vec()) }
         part.art.want_again(mut more)
+    } else {
+        for sprite in part.art.take_asked_later() { let _ = more.sprites.insert(part.art.name(sprite).to_vec()) }
     }
     let read = part.art.read(from, more, false)?
     let overlay: view Option<Vec<u8>> = part.overlay

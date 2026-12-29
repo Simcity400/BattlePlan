@@ -50,7 +50,7 @@ priv struct AircraftParts {
 pub fn Aircraft.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Aircraft needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis = given.basis
     let layers = basis.layers()
-    let rules: view content.defines_values.Defines = basis.rules
+    let rules: view content.defines_values.Defines = basis.drawing_rules()
     let made = layers.artwork("aircraft") { stack => try read_aircraft(basis, stack) }
     let most_mines: i64 = if made is .Ok(own) && own.sorties is .Ok(sorties) { sorties.mine_maximum_raw } else { 0 }
     let ranges = range_defines(rules)?
@@ -113,7 +113,7 @@ priv fn range_defines(rules: content.defines_values.Defines) -> map.reads.air.Ra
 
 priv fn read_aircraft(basis: map.world.Basis, stack: content.layers.Layers) -> AircraftParts needs { map.world.Loading } fails { content.Failure } {
     let art: Option<view content.defines_values.Defines> = if stack.shows_visual_mods() { basis.art_rules.get_view(0) } else { .None }
-    let rules: view content.defines_values.Defines = basis.rules
+    let rules: view content.defines_values.Defines = basis.drawing_rules()
     let (planes, one_word) = declared_planes(basis.names.equipment, map.ground.models_of(basis, stack)?.roster)?
     let rocket = stack.graphics_define("aircraft rockets", art, rules, { own => read_or(try own.number("NAirGfx", "ROCKET_SPEED"), "NDefines.NAirGfx.ROCKET_SPEED is unreadable") })
     let rocket_speed: Result<f32, str> = match move rocket { .Ok(speed) => .Ok(speed.to_f32()), .Err(failure) => .Err(failure.why.clone()) }

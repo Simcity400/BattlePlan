@@ -1,0 +1,29 @@
+/// Who looks at a recording while it is still being written. Its hours wait in the collector's journal as long as the game takes all that it can get, so whoever shows them has to say so.
+namespace recorder.session
+
+/// Held by a program that shows a recording which is still being written: as long as it does, its hours come while the game runs, whatever that costs the game.
+pub const SHOWN_LOCK: str = "shown.lock"
+/// Says so for a folder of recordings, until it is let go of. Nothing when another program does already: then ask again now and then, for that one may end.
+pub fn show_hours(recordings: str) -> Option<HoursShown> needs { Files } {
+    match move (try try_alone(path_in(recordings, SHOWN_LOCK))) {
+        .Ok(.Some(own)) => .Some(HoursShown { own: move own })
+        .Ok(.None) | .Err(_) => .None
+    }
+}
+pub linear struct HoursShown { priv own: Alone }
+pub fn HoursShown.end(move shown: HoursShown) needs { Files } {
+    let HoursShown { own } = move shown
+    own.release()
+}
+fn are_hours_shown(recordings: str) -> bool needs { Files } {
+    let path = path_in(recordings, SHOWN_LOCK)
+    if !is_there(path) { return false }
+    match move (try try_alone(path)) {
+        .Ok(.Some(own)) => {
+            own.release()
+            false
+        }
+        .Ok(.None) => true
+        .Err(_) => false
+    }
+}

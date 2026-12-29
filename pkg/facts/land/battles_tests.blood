@@ -231,7 +231,7 @@ test "point 108: battle unnamed in first run gets numbered in later run when pla
     let found = [run_with(0, before), run_with(1, after)]
     provide { facts.kit.Plain(.Ok(12)) } {
         found[0].battle_join = joined_battles(found, 0, 1000, .None)
-        if facts.all.lent(found[0].battle_join) is .Some(j0) { assert j0.numbers[0].number == 0 }
+        if facts.all.lent(found[0].battle_join) is .Some(j0) { assert j0.numbers[0].from == std.i32.MAX }
         let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1010, handed: 1010 }, shown: 1010 }
         let .Some(join) = joined_battles(found, 1, 1010, .Some(way)) else { assert false; return }
         found[1].battle_join = .Some(join)
@@ -462,7 +462,9 @@ test "a battle that both runs saw begin in the hour of a load is one battle, and
         // Where the line leaves the first run before that hour, its battles of the hour are not in the list and take no number.
         let earlier = facts.all.GoesOn { shown: 1009, ..way }
         let .Some(alone) = joined_battles(found, 1, 1010, .Some(earlier)) else { assert false; return }
-        assert alone.rows == [0u32, 1] && alone.log.born[0].id == 1 && alone.numbers[0].number == 2
+        assert alone.rows == [0u32, 1] && alone.log.born[0].id == 1
+        found[1].battle_join = .Some(move alone)
+        assert number_at_hour(found, 1, 0, 1012) == .Some(2)
     }
 }
 /// The same battle told with everything looked at in every hour.
@@ -513,4 +515,35 @@ test "battles with one number are the same unless the place or the countries of 
     let own = BattleMark { province: 300, sides: [[5, 8], [6]] }
     assert own.is_of(own) && own.is_of(BattleMark { province: 0, sides: [[8], []] }) && own.is_of(BattleMark { province: 300, sides: [[], [6, 9]] })
     assert !own.is_of(BattleMark { province: 301, sides: [[5], [6]] }) && !own.is_of(BattleMark { province: 300, sides: [[9], [6]] }) && !own.is_of(BattleMark { province: 300, sides: [[6], [5]] })
+}
+
+/// Two runs as they are told about some combats alone: of the others there is what a leaf of nobody has.
+priv fn told_about(first: LandBattles, second: LandBattles, left: i32, combats: [u64]) -> Vec<facts.all.Found> {
+    let (one, other) = (facts.sweep.Whose.nobody(first, 1000, .None), facts.sweep.Whose.nobody(second, left + 1, .Some(left)))
+    let _ = facts.sweep.Whose.look_back(mut other, 0, 1000, left, first)
+    let own: Vec<LandBattles> = [facts.sweep.Whose.about_these(first, combats), facts.sweep.Whose.about_these(second, combats)]
+    assert facts.sweep.Whose.shares(mut own, [0, 1], [one, other])
+    [run_with(0, own[0]), run_with(1, own[1])]
+}
+test "a battle has the same number where of the others only the hour and the place are known, also behind a load that ends one of them" {
+    // All at one place. 79 is gone behind the load and 80 goes on, so 82 and 83 are the fourth and the fifth.
+    let first = battles_of(0, [(78, 1003, 1005), (79, 1004, std.i32.MAX), (80, 1006, std.i32.MAX), (81, 1008, 1009)], 1010)
+    let second = battles_of(1, [(80, 1011, std.i32.MAX), (82, 1013, 1014), (83, 1015, std.i32.MAX)], 1020)
+    let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1011, handed: 1010 }, shown: 1010 }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        // Its number in hours 1010, 1012 and 1016, 0 where it has not begun.
+        let cases: Vec<(Vec<u64>, u64, u32, [i64; 3])> = [([81], 0, 3, [4, 3, 3]), ([83], 1, 1, [0, 0, 5]), ([80, 82], 1, 0, [0, 0, 4]), ([78, 79, 80, 81, 82, 83], 0, 2, [3, 2, 2])]
+        for (combats, run, row, numbers) in cases {
+            for found in [[run_with(0, first.clone()), run_with(1, second.clone())].to_vec(), told_about(first, second, 1010, combats)] {
+                let own = found.clone()
+                own[0].battle_join = joined_battles(own, 0, 1000, .None)
+                let join = joined_battles(own, 1, 1011, .Some(way))
+                own[1].battle_join = move join
+                let hours: [i32; 3] = [1010, 1012, 1016]
+                for at in 0..3u64 { if numbers[at] > 0 { assert number_at_hour(own, run, row, hours[at]) == .Some(numbers[at]) } }
+            }
+        }
+        // It holds no more of them than it needs.
+        assert facts.all.lent(told_about(first, second, 1010, [83])[1].land_battles) is .Some(held) && held.battles.len() == 2 && held.rows_seen() == 3
+    }
 }

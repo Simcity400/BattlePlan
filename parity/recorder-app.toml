@@ -109,6 +109,9 @@ name = "content"
 kind = "bytes"
 what = "the check before a recording: how many files and bytes are covered, the mounts and descriptors that are expected, what map modes ask of the collector; the plain game and a large mod with map modes of its own. Not compared here: the digests of the layers (C1 does)"
 
+# Milliseconds from the order to the answer, ours : Rust, both in turn, first with an empty cache folder, then the median of three (smallest to
+# largest). Ours with the start of its helper, Rust's without the start of a program. What is left of ours is the helper's start (0.2 s on Windows) and
+# the tables of the game's program.
 [[cost]]
 what = "Windows, the plain game, five rounds, before what map modes ask was kept (it asks nothing); a computer that others filled"
 table = "6,378 : 9,041, later 2,424 (867 to 4,577) : 1,579 (1,018 to 11,160). The check alone 234, 227, 2,334, 3,089 : 1,059, 11,159, 1,017, 2,099. NOT shown faster: the start of a program swings by seconds here"
@@ -139,7 +142,8 @@ case = "panel"
 line = "the list scrolls along when the keyboard or a screen reader goes to a recording out of sight"
 shown = "pkg/tray/panel/window.blood: the keyboard and a screen reader reach every recording in a long list, and it scrolls along"
 reason = "in the Rust panel Tab goes on to the rows below too, but the list stays where it is, so nobody sees which recording Enter would open (recorder-app/src/view.rs has no scroll_to; egui does not do it by itself)"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 case = "recovered"

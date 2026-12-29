@@ -222,7 +222,7 @@ fn Telling.selected_party_name(telling: Telling, mut w: Work, country: u32, ideo
 }
 
 /// The character of a scope: himself, or whose commander's role it is.
-fn Telling.character(telling: Telling, mut w: Work, scope: script.triggers.Scope) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+fn Telling.character(telling: Telling, mut w: Work, scope: script.triggers.Scope) -> Option<view script.triggers.CharacterRow> from { telling } fails { content.Refused } {
     let id: u32 = match scope {
         .Character(own) => own
         .Leader(reference) => {
@@ -237,7 +237,7 @@ fn Telling.character(telling: Telling, mut w: Work, scope: script.triggers.Scope
     }
     telling.character_row(mut w, id)?
 }
-fn Telling.character_row(telling: Telling, mut w: Work, id: u32) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+fn Telling.character_row(telling: Telling, mut w: Work, id: u32) -> Option<view script.triggers.CharacterRow> from { telling } fails { content.Refused } {
     telling.whole(mut w, .Characters)?
     let rows = telling.texts.given.world.rows.characters
     if script.triggers.at_number(rows, id) is .Some(at) { .Some(rows[at]) } else { .None }
@@ -248,7 +248,7 @@ fn Telling.leader_row(telling: Telling, mut w: Work, reference: u64) -> Option<v
     if script.triggers.at_key(rows, uint.U128.from_u64(reference)) is .Some(at) { .Some(rows[at]) } else { .None }
 }
 /// The character that an operand names, by a scope or by his token among those of the country, also the retired. Without one: that of the scope.
-fn Telling.character_target(telling: Telling, mut w: Work, operand: Option<Vec<u8>>, scopes: script.triggers.Scopes) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+fn Telling.character_target(telling: Telling, mut w: Work, operand: Option<Vec<u8>>, scopes: script.triggers.Scopes) -> Option<view script.triggers.CharacterRow> from { telling } fails { content.Refused } {
     if operand is .Some(name) {
         if telling.scoped_scope(mut w, name, scopes)? is .Some(selected) && telling.character(mut w, selected)? is .Some(own) { return .Some(own) }
         if telling.roster_country(mut w, scopes)? is .Some(country) && telling.token_of(mut w, name)? is .Some(token) {
@@ -287,7 +287,7 @@ priv fn Telling.in_service(telling: Telling, mut w: Work, list: [record.tables.d
     }
     if first is .Some(own) { .Some(own.1) } else { .None }
 }
-fn Telling.character_name(telling: Telling, row: record.tables.domains.intelligence.CharacterRow) -> str fails { content.Refused } { telling.stored(row.name, "character ${row.id} name")? }
+fn Telling.character_name(telling: Telling, row: script.triggers.CharacterRow) -> str fails { content.Refused } { telling.stored(row.name, "character ${row.id} name")? }
 /// By his number; 0 is nobody.
 fn Telling.character_label(telling: Telling, mut w: Work, id: u32) -> str fails { content.Refused } {
     if id == 0 { return "" }

@@ -36,7 +36,7 @@ struct Sought {
 }
 /// `seek`: the clock's number of its jumps (`game.time.Sample.generation`).
 @derive(Copy, Eq)
-struct AskedHour { line: u64, seek: u64, hour: i32, pace: Pace }
+pub struct AskedHour { pub line: u64, pub seek: u64, pub hour: i32, pub pace: Pace }
 /// Whether somebody has gone to this hour, and the clock has not played up to it (app.rs: `generation_changed`, `sample_jumped`). Where time stood and stands, whatever is another hour was somebody's wish: a widget's that was
 /// pinned to another one, or the newest hour of a recording that grows.
 fn Sought.is_led(own: Sought, asked: AskedHour) -> bool {
@@ -137,6 +137,8 @@ pub struct Marked {
     pub wings: [u64]
     /// The task forces and the air bases under the pointer: how far their planes fly, and their missions in another colour.
     pub pointed_forces: [u64]
+    /// All guns in the stack under the pointer, in counter order.
+    pub pointed_guns: [u64]
     pub pointed_bases: [u64]
     /// State and kind of the air base whose range is shown.
     pub pointed_base: Option<(u32, i32)> = .None
@@ -152,7 +154,7 @@ pub struct Marked {
 ///
 /// ```blood
 /// // a step of a drag
-/// let marked = map.view.Marked { units: selection.units, fleets: selection.fleets, wings: selection.wings, pointed_forces, pointed_bases }
+/// let marked = map.view.Marked { units: selection.units, fleets: selection.fleets, wings: selection.wings, pointed_forces, pointed_guns, pointed_bases }
 /// let turn = map.view.ViewTurn { hour, pace: .Jumps, clocks, camera, target: motion.target(), options, marked, interface: true }
 /// ```
 @derive(Copy)

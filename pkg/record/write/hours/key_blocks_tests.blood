@@ -1,0 +1,118 @@
+namespace record.write.hours
+
+/// A whole key block is made over two commits. One row goes and comes again, long after its keys went to disk.
+test "the recorder leaves a resting block of keys in the file and finds a returning row at its old number" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let store = record.columnar.store.Store.new([record.columnar.store.TableShape { name: "events", columns: [], kinds: [.I32], is_log: false, keeps_last: false, freezes: false }])
+        let caller: [u8; 12] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let count = record.write.KEY_ROWS
+        {
+            store.begin_run(100)
+            let recorded: Vec<Recorded> = [Recorded.of(0, .Recorded(900), [.I32], false, .Hourly, .Full)]
+            let writer = HourWriter.create(std.sys.Fs.open("keys", .ReadWriteCreate)?, record.write.LIVE_RULES, RECORDING, move recorded)?
+            defer writer.close()
+            writer.begin_run(0, 7, record.file.RunStart { first: 100, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+            for hour in 100..105i32 {
+                store.begin_hour(hour, [])?
+                store.set_status(0, .Complete, true, .Some(hour), true)?
+                store.open(0)
+                if hour <= 101 {
+                    let from = (hour - 100).to_u64() * (count / 2)
+                    for row in from..from + count / 2 {
+                        let slot = store.insert(0, uint.U128.from_u64(row))?
+                        store.write(0, slot, 0, .Number(row.to_i64()))?
+                    }
+                }
+                if hour == 103 {
+                    // The first deletion clears the writer's slot. The second looks up the key.
+                    store.delete(0, 7)?
+                    let slot = store.insert(0, uint.U128.from_u64(7))?
+                    assert slot == 7
+                    store.write(0, slot, 0, .Number(507))?
+                    store.delete(0, slot)?
+                }
+                if hour == 104 {
+                    let slot = store.insert(0, uint.U128.from_u64(7))?
+                    store.write(0, slot, 0, .Number(1007))?
+                }
+                store.end_hour()?
+                writer.hour(mut store, hour)?
+                writer.commit(store, caller)?
+                if hour == 102 { assert writer.file.held().keys == 0 }
+                if hour == 103 { assert !writer.file.runs[0].states[0].is_alive(7) }
+            }
+            assert writer.file.runs[0].states[0].rows() == count
+            assert writer.file.runs[0].states[0].is_alive(7)
+            assert writer.file.runs[0].states[0].cell(7, 0)? is .Number(1007)
+            let beside = Compactions.of("keys", 1, 0, 0, .ByReader)
+            // Begun, and put in.
+            for _ in 0..2u64 {
+                let _ = beside.after_commit(mut writer, .None)?
+                writer.commit(store, caller)?
+            }
+            assert beside.ended.any({ ended => ended is .Installed { .. } })
+        }
+
+        // A resumed writer takes its keys from the compacted file. The next return is from the second half of the original block.
+        let container = record.file.Container.open("keys", .Today)?
+        defer container.close()
+        let resumed = HourWriter.resume(std.sys.Fs.open("keys", .ReadWrite)?, container, record.write.LIVE_RULES, RECORDING, [Recorded.of(0, .Recorded(900), [.I32], false, .Hourly, .Full)])?
+        defer resumed.close()
+        let _ = resumed.rebuild(container, mut store) { _ => () }?
+        let key = uint.U128.from_u64(count - 1)
+        for hour in 105..108i32 {
+            store.begin_hour(hour, [])?
+            store.set_status(0, .Complete, true, .Some(hour), true)?
+            store.open(0)
+            if hour == 105 {
+                let slot = store.rows(0).find(key)
+                store.delete(0, slot.to_u32())?
+            }
+            if hour == 107 {
+                let slot = store.insert(0, key)?
+                store.write(0, slot, 0, .Number(2007))?
+            }
+            store.end_hour()?
+            resumed.hour(mut store, hour)?
+            resumed.commit(store, caller)?
+            if hour == 106 { assert resumed.file.held().keys == 0 }
+        }
+        assert resumed.file.runs[0].states[0].rows() == count
+        assert resumed.file.runs[0].states[0].cell((count - 1).to_u32(), 0)? is .Number(2007)
+        assert resumed.file.runs[0].states[0].cell(7, 0)? is .Number(1007)
+        resumed.finish_run(caller)?
+    }
+}
+
+test "a run after a load can bring back keys compressed against the earlier run" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("loads", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        for run in 0..2u32 {
+            let at = writer.begin_run(run, record.file.RunStart { first: 0, ..record.file.RunStart.nowhere() })?
+            let place = writer.declare(at, record.write.table_of(.Recorded(3), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)]))?
+            writer.runs[at].states[0].leave_keys()
+            for key in 0..record.write.KEY_ROWS {
+                let row = writer.runs[at].states[0].born(record.file.Key { high: 0, low: key * key * 7_919 })?
+                writer.runs[at].states[0].set(row, 0, .Number(key.to_i64()))?
+            }
+            writer.end_hour(at, 0)?
+            writer.commit()?
+            if run == 0 {
+                writer.finish_run(run, [])?
+                continue
+            }
+            writer.end_hour(at, 1)?
+            writer.commit()?
+            assert writer.held().keys == 0
+            let .Some(begun) = writer.begin_compaction(0, false)? else { assert false; return }
+            let image = writer.lay_out_here("loads", begun, record.write.Manner { ends: false, groups: .ByReader, budget: 0 })?
+            assert writer.compact(image, 0)? is .Installed { .. }
+            assert writer.runs[at].directory.tables[0].key_blocks[0].section.extent.codec == .ZstdOn
+            let key = record.file.Key { high: 0, low: 7 * 7 * 7_919 }
+            writer.bring_keys(at, place, [key])?
+            assert writer.runs[at].states[0].row_of(key)? == .Some(7)
+            writer.finish_run(run, [])?
+        }
+    }
+}

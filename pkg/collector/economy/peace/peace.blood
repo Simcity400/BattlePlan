@@ -76,6 +76,12 @@ const SETTLED: collector.slots.Root<Shelf> = collector.slots.Root.at(.PeaceSettl
 /// Before the hooks are placed. False: no memory.
 pub fn open() -> bool needs { collector.slots.Native } { SETTLED.open(Shelf.with_room()) }
 pub fn close() needs { collector.slots.Native } { SETTLED.close() }
+/// Another shelf in place of one that a trap has spoilt. False: no memory.
+pub fn mend() -> bool needs { collector.slots.Native } {
+    if !SETTLED.is_lost() { return true }
+    SETTLED.close()
+    open()
+}
 
 pub struct Peace {
     /// The settlements of this hour, or of one whose frame isn't staged yet. The hook fills another shelf meanwhile, and gets this one back empty.

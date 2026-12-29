@@ -91,3 +91,153 @@ test "Store.lend_art renders a full-size 1920x1080 target on paper without shrin
         assert store.version > version && store.lent_written > written
     }
 }
+
+test "glass that was worked out for an earlier picture looks as in a picture painted anew" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let frame = draw.Frame.new()
+        defer draw.Frame.close(move frame, mut ring)
+        let text = glyph.Text.open(.BuiltIn)
+        defer glyph.Text.close(move text)
+        let store = Store.open(card, .Bgra8Unorm)?
+        defer Store.close(move store)
+        let picture = Picture.open(card, store, 100, 70)?
+        defer Picture.close(move picture)
+        let (glass, over) = (draw.marks.Sheet.new(), draw.marks.Sheet.new())
+        let key = draw.marks.Key { bits: 7 }
+        let look = draw.marks.Glass {
+            tint: draw.marks.Rgba.from_hex(0x203040).with_alpha(0.4), flat_tint: draw.marks.Rgba.from_hex(0x203040), highlight: draw.marks.Rgba.from_hex(0xffffff).with_alpha(0.1), edge: draw.marks.Rgba.from_hex(0xffffff).with_alpha(0.2)
+            edge_width: 1.0, blur: 4.0, source: .Backdrop
+        }
+        glass.out.part(key, draw.marks.Stamp { bits: 1 }) { out => out.glass(key.child(1u8), draw.marks.Rect.from_size(5.0, 4.0, 80.0, 60.0), 8.0, look) }
+        over.out.part(key, draw.marks.Stamp { bits: 1 }) { out => out.rect(key.child(1u8), draw.marks.Rect.from_size(10.0, 10.0, 12.0, 30.0), draw.marks.RectStyle.filled(draw.marks.Rgba.from_hex(0x4080c0))) }
+        glass.settle(draw.marks.Fades { enter: 0.0, exit: 0.0 })
+        over.settle(draw.marks.Fades { enter: 0.0, exit: 0.0 })
+        let lower = store.add(Placement { rect: draw.marks.Rect.from_size(0.0, 0.0, 100.0, 70.0) })?
+        let upper = store.add(Placement { rect: draw.marks.Rect.from_size(0.0, 0.0, 100.0, 70.0) })?
+        store.update(card, mut ring, mut frame, lower, mut glass, text)?
+        store.update(card, mut ring, mut frame, upper, mut over, text)?
+        let ground = GroundLook {
+            canvas: draw.marks.Rgba.from_hex(0x102030), lights: [Light { box: [0.1f32, 0.1f32, 0.6f32, 0.9f32], color: draw.marks.Rgba.from_hex(0xc08040) }], lit: true, light_blur: 6.0, saturation: 1.2
+            pattern: .Some(GroundPattern { kind: .Grid, ink: draw.marks.Rgba.from_hex(0xffffff).with_alpha(0.3), scale: 1.0 }), glass_blur: 4.0
+        }
+        let with = Drawing { ground, glass: true, clock: 0.0 }
+        let steps = [Step.Sheet { id: lower, cut: draw.Area.of(0, 0, 100, 70), behind: .Ground }, Step.Sheet { id: upper, cut: draw.Area.of(0, 0, 100, 70), behind: .Ground }]
+        let same = true
+        // What lies over the glass goes on: below its old place the glass has to show again. Then the glass itself is another one.
+        for turn in 0u32..4 {
+            store.place(upper, Placement { rect: draw.marks.Rect.from_size(turn.to_f32() * 13.0, turn.to_f32() * 5.0, 100.0, 70.0) })
+            if turn == 3 { store.place(lower, Placement { rect: draw.marks.Rect.from_size(6.0, 2.0, 100.0, 70.0) }) }
+            let _ = picture.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
+            let anew = Picture.open(card, store, 100, 70)?
+            defer Picture.close(move anew)
+            let _ = anew.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
+            if picture.rows() != anew.rows() { same = false }
+        }
+        assert same && picture.paper[0].panes[0].len() == 1
+        assert frame.send(mut card, mut ring)? is .None
+    }
+}
+
+test "a picture with live glass paints only what is new where no glass looks at it, and looks as one painted anew" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let frame = draw.Frame.new()
+        defer draw.Frame.close(move frame, mut ring)
+        let text = glyph.Text.open(.BuiltIn)
+        defer glyph.Text.close(move text)
+        let store = Store.open(card, .Bgra8Unorm)?
+        defer Store.close(move store)
+        let picture = Picture.open(card, store, 800, 600)?
+        defer Picture.close(move picture)
+        let (glass, dot) = (draw.marks.Sheet.new(), draw.marks.Sheet.new())
+        let key = draw.marks.Key { bits: 7 }
+        let look = draw.marks.Glass {
+            tint: draw.marks.Rgba.from_hex(0x203040).with_alpha(0.4), flat_tint: draw.marks.Rgba.from_hex(0x203040), highlight: draw.marks.Rgba.from_hex(0xffffff).with_alpha(0.1), edge: draw.marks.Rgba.from_hex(0xffffff).with_alpha(0.2)
+            edge_width: 1.0, blur: 4.0, source: .Live
+        }
+        glass.out.part(key, draw.marks.Stamp { bits: 1 }) { out => out.glass(key.child(1u8), draw.marks.Rect.from_size(10.0, 10.0, 80.0, 30.0), 8.0, look) }
+        dot.out.part(key, draw.marks.Stamp { bits: 1 }) { out => out.rect(key.child(1u8), draw.marks.Rect.from_size(0.0, 0.0, 12.0, 14.0), draw.marks.RectStyle.filled(draw.marks.Rgba.from_hex(0x4080c0))) }
+        glass.settle(draw.marks.Fades { enter: 0.0, exit: 0.0 })
+        dot.settle(draw.marks.Fades { enter: 0.0, exit: 0.0 })
+        let lower = store.add(Placement { rect: draw.marks.Rect.from_size(600.0, 500.0, 20.0, 20.0) })?
+        let upper = store.add(Placement { rect: draw.marks.Rect.from_size(0.0, 0.0, 800.0, 600.0) })?
+        store.update(card, mut ring, mut frame, lower, mut dot, text)?
+        store.update(card, mut ring, mut frame, upper, mut glass, text)?
+        let with = Drawing { ground: GroundLook.plain(draw.marks.Rgba.from_hex(0x102030)), glass: true, clock: 0.0 }
+        let all = draw.Area.of(0, 0, 800, 600)
+        let steps = [Step.Sheet { id: lower, cut: all, behind: .Ground }, Step.Line, Step.Sheet { id: upper, cut: all, behind: .Line }]
+        let (same, whole): (bool, Vec<bool>) = (true, [])
+        // Far from the glass, then below it, then away from there: the glass shows both.
+        for place in [[600.0f32, 500.0f32], [610.0f32, 500.0f32], [640.0f32, 520.0f32], [40.0f32, 20.0f32], [640.0f32, 520.0f32], [650.0f32, 520.0f32]] {
+            store.place(lower, Placement { rect: draw.marks.Rect.from_size(place[0], place[1], 20.0, 20.0) })
+            let _ = picture.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
+            whole.push(picture.desk.areas == [all].to_vec())
+            let anew = Picture.open(card, store, 800, 600)?
+            defer Picture.close(move anew)
+            let _ = anew.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
+            if picture.rows() != anew.rows() { same = false }
+        }
+        assert same && whole == [true, false, false, true, true, false].to_vec()
+    }
+}
+
+test "where a pane goes and the others are blurred by themselves from then on, they look as painted anew" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let frame = draw.Frame.new()
+        defer draw.Frame.close(move frame, mut ring)
+        let text = glyph.Text.open(.BuiltIn)
+        defer glyph.Text.close(move text)
+        let store = Store.open(card, .Bgra8Unorm)?
+        defer Store.close(move store)
+        let picture = Picture.open(card, store, 1000, 200)?
+        defer Picture.close(move picture)
+        let key = draw.marks.Key { bits: 7 }
+        let look = draw.marks.Glass {
+            tint: draw.marks.Rgba.from_hex(0x203040).with_alpha(0.1), flat_tint: draw.marks.Rgba.from_hex(0x203040), highlight: draw.marks.Rgba.from_hex(0xffffff).with_alpha(0.1), edge: draw.marks.Rgba.from_hex(0xffffff).with_alpha(0.2)
+            edge_width: 1.0, blur: 1.0, source: .Live
+        }
+        let (edge, four, fifth) = (draw.marks.Sheet.new(), draw.marks.Sheet.new(), draw.marks.Sheet.new())
+        edge.out.part(key, draw.marks.Stamp { bits: 1 }) { out => out.rect(key.child(1u8), draw.marks.Rect.from_size(62.0, 0.0, 60.0, 200.0), draw.marks.RectStyle.filled(draw.marks.Rgba.from_hex(0xffffff))) }
+        // Five regions are one too many, so the two at the left share the wider blur until the fifth is gone.
+        four.out.part(key, draw.marks.Stamp { bits: 1 }) { out =>
+            out.glass(key.child(1u8), draw.marks.Rect.from_size(50.0, 60.0, 24.0, 32.0), 2.0, draw.marks.Glass { blur: 1.0, ..look })
+            out.glass(key.child(2u8), draw.marks.Rect.from_size(140.0, 60.0, 24.0, 32.0), 2.0, draw.marks.Glass { blur: 14.0, ..look })
+            out.glass(key.child(3u8), draw.marks.Rect.from_size(400.0, 60.0, 24.0, 32.0), 2.0, draw.marks.Glass { blur: 5.0, ..look })
+            out.glass(key.child(4u8), draw.marks.Rect.from_size(650.0, 60.0, 24.0, 32.0), 2.0, draw.marks.Glass { blur: 3.0, ..look })
+        }
+        fifth.out.part(key, draw.marks.Stamp { bits: 1 }) { out => out.glass(key.child(1u8), draw.marks.Rect.from_size(900.0, 60.0, 24.0, 32.0), 2.0, draw.marks.Glass { blur: 2.0, ..look }) }
+        edge.settle(draw.marks.Fades { enter: 0.0, exit: 0.0 })
+        four.settle(draw.marks.Fades { enter: 0.0, exit: 0.0 })
+        fifth.settle(draw.marks.Fades { enter: 0.0, exit: 0.0 })
+        let place = Placement { rect: draw.marks.Rect.from_size(0.0, 0.0, 1000.0, 200.0) }
+        let (lower, upper, last) = (store.add(place)?, store.add(place)?, store.add(place)?)
+        store.update(card, mut ring, mut frame, lower, mut edge, text)?
+        store.update(card, mut ring, mut frame, upper, mut four, text)?
+        store.update(card, mut ring, mut frame, last, mut fifth, text)?
+        let with = Drawing { ground: GroundLook.plain(draw.marks.Rgba.from_hex(0x000000)), glass: true, clock: 0.0 }
+        let all = draw.Area.of(0, 0, 1000, 200)
+        let steps = [Step.Sheet { id: lower, cut: all, behind: .Ground }, Step.Line, Step.Sheet { id: upper, cut: all, behind: .Line }, Step.Sheet { id: last, cut: all, behind: .Line }]
+        let (same, spots): (Vec<bool>, Vec<u64>) = ([], [])
+        for fade in [1.0f32, 0.0f32, 1.0f32] {
+            store.place(last, Placement { fade, ..place })
+            let _ = picture.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
+            spots.push(picture.desk.regions.len())
+            let anew = Picture.open(card, store, 1000, 200)?
+            defer Picture.close(move anew)
+            let _ = anew.draw_on_paper(card, mut ring, mut frame, mut store, with, steps, [])?
+            same.push(picture.rows() == anew.rows())
+        }
+        assert same == [true, true, true] && spots == [4, 4, 4]
+    }
+}

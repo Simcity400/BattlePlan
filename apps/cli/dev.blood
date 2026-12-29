@@ -22,8 +22,10 @@ fn dev(words: [str]) -> u8 needs { Developing } {
         .Err(refused) => failed(if refused.command is .Some(command) { command.name() } else { "dev" }, refused.failure)
     }
 }
-/// Only `dev inspect --characters` runs in the small offline CLI; plain `dev inspect` and `--coverage` go to the recorder.
-fn uses_offline_inspect(args: [str]) -> bool { args.any({ word => word == "--characters" }) }
+/// Kept journals and character searches also work without a recorder installed.
+fn uses_offline_inspect(args: [str]) -> bool {
+    (args.len() == 1 && record.journal.is_kept_segment(args[0])) || args.any({ word => word == "--characters" })
+}
 
 priv fn overview() -> u8 needs { std.sys.Stdio } {
     let out = "battleplan-cli dev: developer tools (unstable: no JSON stability promise; replies carry \"unstable\": true).\n\n"

@@ -333,7 +333,7 @@ pub fn RulingGroups.read(frame: record.derive.Frame) -> RulingGroups fails { con
 }
 
 /// The template that the game made a character from. `spelled` is how the token `template_tag` is written, if the hour has it.
-pub fn built_template(character: record.tables.domains.intelligence.CharacterRow, spelled: Result<Option<Vec<u8>>, str>) -> content.names.characters.BuiltTemplate fails { content.Refused } {
+pub fn built_template(character: script.triggers.CharacterRow, spelled: Result<Option<Vec<u8>>, str>) -> content.names.characters.BuiltTemplate fails { content.Refused } {
     let id = character.id
     if character.template_present == 0 { fail refused("character $id holds no template (recorded template is null)") }
     let token = character.template_tag

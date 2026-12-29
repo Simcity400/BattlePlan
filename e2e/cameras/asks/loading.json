@@ -3,7 +3,7 @@
  "from": [],
  "folders": {"world": "map-world"},
  "steps": [
-  {"play": [{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"hold-map": "layers"}, {"app": {"Go": "Map"}}, {"until-map": {"held": "layers", "seen": "reached", "seconds": 60.0}}, 40, {"snapshot": "loading"}, {"full-screen": true}, 40, {"snapshot": "whole"}, {"full-screen": false}, 40, {"release-map": "layers"}, "settle", 40], "size": "1280x720", "points": true, "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+  {"play": [{"app": {"Go": "Analytics"}}, {"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"hold-map": "layers"}, {"app": {"Go": "Map"}}, {"until-map": {"held": "layers", "seen": "reached", "seconds": 60.0}}, 40, {"snapshot": "loading"}, {"full-screen": true}, 40, {"snapshot": "whole"}, {"full-screen": false}, 40, {"release-map": "layers"}, "settle", 40], "size": "1280x720", "points": true, "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
    "so": [
     "plates = lambda seen: [part.bounds for part in seen.accessibility if part.label == 'Loading Map' and part.bounds]",
     "all_of = lambda seen: set([text for part in seen.accessibility for text in (part.label, part['value']) if text])",
@@ -14,7 +14,7 @@
     "abs(alone[1] - 360) <= 1 and 0 <= alone[0] - 640 <= 24",
     "not on(it, 'Loading Map')"]},
   {"fresh": "pointed"},
-  {"play": [{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"hold-map": "layers"}, {"app": {"Go": "Map"}}, {"until-map": {"held": "layers", "seen": "reached", "seconds": 60.0}}, 40, {"snapshot": "before"}, {"move": "$(spot)"}, 2, {"move": ["$(spot[0] + 1)", "$(spot[1])"]}, 40, {"snapshot": "pointed"}, {"move": [4, 700]}, {"release-map": "layers"}, "settle", 40], "size": "1280x720", "points": true, "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+  {"play": [{"app": {"Go": "Analytics"}}, {"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"hold-map": "layers"}, {"app": {"Go": "Map"}}, {"until-map": {"held": "layers", "seen": "reached", "seconds": 60.0}}, 40, {"snapshot": "before"}, {"move": "$(spot)"}, 2, {"move": ["$(spot[0] + 1)", "$(spot[1])"]}, 40, {"snapshot": "pointed"}, {"move": [4, 700]}, {"release-map": "layers"}, "settle", 40], "size": "1280x720", "points": true, "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
    "so": [
     "len(all_of(pointed) - all_of(before)) > 0 and on(pointed, 'Loading Map')",
     "not on(it, 'Loading Map')"]}

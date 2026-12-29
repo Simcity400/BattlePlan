@@ -5,6 +5,7 @@ namespace tray.linux
 shareable service There {
     fn name() -> str
     fn profile() -> str
+    fn data() -> str
     /// Which run of the recorder. Nothing while none answers.
     fn generation() -> Option<str>
     fn meets(generation: str)
@@ -17,12 +18,13 @@ shareable service There {
     fn close()
 }
 priv struct Kept { generation: Option<str> = .None, snapshot: tray.state.Snapshot = tray.state.Snapshot {} }
-layer There.Live(move at: str, move whose: str): There {
+layer There.Live(move at: str, move whose: str, move data_folder: str): There {
     let kept: Mutex<Kept> = Mutex.new<Kept>(Kept {})
     let is_closed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
 
     fn name() -> str { at.clone() }
     fn profile() -> str { whose.clone() }
+    fn data() -> str { data_folder.clone() }
     fn generation() -> Option<str> { kept.with { mut own => own.generation.clone() } }
     fn meets(generation: str) { kept.with { mut own => own.generation = .Some(generation.clone()) } }
     fn loses() { kept.with { mut own => own = Kept {} } }
@@ -46,7 +48,7 @@ fn ask_there(command: str, args: [(str, std.json.Value)], in_this_run: bool) -> 
     let generation: Option<str> = if in_this_run { There.generation() } else { .None }
     if in_this_run && generation.is_none() { fail tray.state.Fault.said(STOPPED) }
     let given: Vec<(str, std.json.Value)> = [(own.0.clone(), own.1.clone()) for own in args]
-    let wire = request(command, There.profile(), generation, move given)
+    let wire = request(command, There.profile(), There.data(), generation, move given)
     let until = std.sys.Clock.now() + COMES_BACK
     loop {
         match (try ask_within(There.name(), wire, ANSWERS, { => There.is_closing() })) {

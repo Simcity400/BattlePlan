@@ -114,17 +114,18 @@ fn SeaRows.bring(mut own: SeaRows, given: CardGiven, province: u32, area: u32, s
     }
     let ids: Vec<u64> = []
     for one in registers { for id in one.1 { ids.push(id) } }
-    let sails = own.bring_forces(given, ids, mut tokens)
+    let sails = own.bring_forces(given, ids, mut tokens) catch { _ => return .Nothing }
     own.near.add(given, [record.derive.RowsAsked.of(SEA_WORDS, tokens)])
     if !sails { return .Card }
-    own.bring_ties(given)
+    own.bring_ties(given) catch { _ => return .Nothing }
     .Straits
 }
 /// The task forces and all others of their fleets, with their ships, orders and commanders. The words that they need go into `tokens`. True: one of them is a strike force.
-priv fn SeaRows.bring_forces(mut own: SeaRows, given: CardGiven, registered: [u64], mut tokens: Vec<u64>) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+/// Refused where a list can't be read that says which rows these are: the rules go through the rows that they find, and none would look like none there.
+priv fn SeaRows.bring_forces(mut own: SeaRows, given: CardGiven, registered: [u64], mut tokens: Vec<u64>) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
     let _ = own.near.lists.fill_wanted(given.on, given.kept, given.moment.at, FLEET_LISTS)
-    let (forces, fleets) = fleets_of(own.near.lists.frame, registered)
-    let ships = keys_with(own.near.lists.frame, .Ships, "task_force", forces)
+    let (forces, fleets) = fleets_of(own.near.lists.frame, registered)?
+    let ships = keys_with(own.near.lists.frame, .Ships, "task_force", forces)?
     own.near.add_whole(given, FORCE_SMALL)
     own.near.add(given, [
         record.derive.RowsAsked.of(FORCES, forces), record.derive.RowsAsked.of(FORCE_STATES, forces), record.derive.RowsAsked.of(FORCE_AREAS, forces), record.derive.RowsAsked.of(ORDERS, forces)
@@ -132,13 +133,13 @@ priv fn SeaRows.bring_forces(mut own: SeaRows, given: CardGiven, registered: [u6
     ])
     let frame: view record.derive.Frame = own.near.rows.frame
     let (sails, slots): (bool, Vec<u32>) = (false, [])
-    for id in forces {
-        let .Some(row) = row_in<record.tables.domains.naval.TaskForceRow>(frame, id) else { continue }
-        if row.mission == map.counters.naval.STRIKERS { sails = true }
+    let (kinds, rosters) = (frame.told_column(.TaskForces, "mission")?, frame.told_column(.TaskForces, "roster_owner")?)
+    for place in 0..kinds.len() {
+        if kinds.number(place) == map.counters.naval.STRIKERS.to_i64() { sails = true }
         // By the number that stands for all numbers of its slot, which is that of Countries.
-        if own.near.rows.links.slot(row.roster_owner) is .Some(slot) { slots.push(slot) }
+        if own.near.rows.links.slot(rosters.number(place).to_u32()) is .Some(slot) { slots.push(slot) }
     }
-    if (try frame.told_column(.Ships, "class_id")) is .Ok(kinds) { for place in 0..kinds.len() { tokens.push(kinds.number(place).to_i32().to_u32().to_u64()) } }
+    if (try frame.told_column(.Ships, "class_id")) is .Ok(classes) { for place in 0..classes.len() { tokens.push(classes.number(place).to_i32().to_u32().to_u64()) } }
     if (try frame.column(.ModifierDefinitions, "token")) is .Ok(names) { for key in map.counters.naval.MISSION_TERMS { if names.find(key.to_u64()) is .Some(place) { tokens.push(names.number(place).to_u32().to_u64()) } } }
     tokens.sort()
     tokens.dedup()
@@ -147,12 +148,13 @@ priv fn SeaRows.bring_forces(mut own: SeaRows, given: CardGiven, registered: [u6
     own.near.add(given, [record.derive.RowsAsked.pairs(WITNESSES, witnesses)])
     sails
 }
-/// For the ways through straits: the ports, how the countries stand to each other, and who holds the shores of the straits.
-priv fn SeaRows.bring_ties(mut own: SeaRows, given: CardGiven) needs { record.file.Reading, std.tasks.Tasks } {
+/// For the ways through straits: the ports, how the countries stand to each other, and who holds the shores of the straits. Refused without the ports, for a sea without any has shorter ways.
+priv fn SeaRows.bring_ties(mut own: SeaRows, given: CardGiven) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
     let at = given.moment.at
     if !(own.ported is .Some((run, held)) && run == at.run && held.holds(at.hour)) {
         let held = own.near.lists.fill_wanted(given.on, given.kept, at, PORT_LIST)
-        own.ports = (try map.counters.naval.ports_in(own.near.lists.frame)).ok() ?? []
+        own.ported = .None
+        own.ports = map.counters.naval.ports_in(own.near.lists.frame)?
         own.ported = .Some((at.run, held))
     }
     let _ = own.ties.fill_wanted(given.on, given.kept, at, TIE_TABLES)
@@ -167,21 +169,21 @@ priv fn strait_shores(world: map.world.World) -> Vec<u64> {
     shores
 }
 /// All task forces of the fleets that these are in, and the fleets.
-priv fn fleets_of(frame: record.derive.Frame, registered: [u64]) -> (Vec<u64>, Vec<u64>) {
+fn fleets_of(frame: record.derive.Frame, registered: [u64]) -> (Vec<u64>, Vec<u64>) fails { record.Invalid } {
     let fleets: Vec<u64> = []
-    if (try frame.column(.TaskForces, "fleet")) is .Ok(column) { for id in registered { if column.find(id) is .Some(place) { fleets.push(column.number(place).to_u64()) } } }
+    let column = frame.column(.TaskForces, "fleet")?
+    for id in registered { if column.find(id) is .Some(place) { fleets.push(column.number(place).to_u64()) } }
     fleets.sort()
     fleets.dedup()
-    let forces = keys_with(frame, .TaskForces, "fleet", fleets)
+    let forces = keys_with(frame, .TaskForces, "fleet", fleets)?
     // One that is not there is asked for all the same: that it isn't has to be known.
     for id in registered { if !forces.contains(id) { forces.push(id) } }
     (move forces, move fleets)
 }
 /// The keys of the rows that have one of these numbers in a column. `wanted` rises or is short.
-priv fn keys_with(frame: record.derive.Frame, table: record.tables.Table, name: str, wanted: [u64]) -> Vec<u64> {
+fn keys_with(frame: record.derive.Frame, table: record.tables.Table, name: str, wanted: [u64]) -> Vec<u64> fails { record.Invalid } {
     let sorted = wanted.to_vec()
     sorted.sort()
-    let read = try frame.column(table, name)
-    let .Ok(column) = read else { return [] }
+    let column = frame.column(table, name)?
     [column.keys()[place].low for place in 0..column.len() if holds(sorted, column.number(place).to_u64())]
 }

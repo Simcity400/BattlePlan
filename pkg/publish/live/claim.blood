@@ -71,32 +71,37 @@ priv fn write_on(move fd: std.os.Fd, container: record.file.Container, move tabl
         fail .Recording(why)
     } }
     let done: Result<u64, Failed> = if packs.is_some() && added.is_nothing() { .Ok(0) } else { try add(mut file, container, added) }
+    if added.keeps_date && done is .Err(_) {
+        if (try file.file.cancel_append()) is .Err(why) { done = .Err(.Recording(why)) }
+    }
     let unpacked: Option<str> = .None
+    let damaged: u64 = 0
     if packs is .Some(stop) && done is .Ok(_) && kept is .Some(own) {
-        let packed = try pack(mut file.file, own, container.path, replaces_findings(container, added), stop)
+        let packed = try pack(mut file.file, own, container.path, stop, mut damaged)
         if packed is .Err(why) { unpacked = .Some(why.text()) }
     }
     if added.keeps_date { file.file.set_date(date) }
     let newest = file.file.newest()
     file.close()
     if move kept is .Some(own) { std.sys.Fs.close_quiet(move own) }
-    Revised { revision: newest, left_out: done?, unpacked }
+    Revised { revision: newest, left_out: done?, damaged, unpacked }
 }
 
-/// Findings of another version leave the old ones behind as bytes that nobody names, in the part that is packed already.
-priv fn replaces_findings(container: record.file.Container, added: Added) -> bool { added.found.any({ table => container.root.forms.any({ form => form.name == table.name && form.version != table.version }) }) }
-
 /// Packs, compares both states of the file, and gives the old one up. What can't be packed, for a reason that lies in the recording, is noted and told this once.
-priv fn pack(mut file: record.write.Writer, fd: std.os.Fd, path: str, whole: bool, stop: record.write.Stop) needs { publish.Outside } fails { Failed } {
+priv fn pack(mut file: record.write.Writer, fd: std.os.Fd, path: str, stop: record.write.Stop, mut damaged: u64) needs { publish.Outside } fails { Failed } {
     if stop.is_asked() { return }
     {
         let now = same_container(fd, path)?
         defer now.close()
-        file.note_packing(now) catch { why => fail .Recording(why) }
+        damaged = file.note_packing(now, stop) catch { why => {
+            if why is .Stopped { return }
+            file.cancel_append() catch { other => fail .Recording(other) }
+            fail .Recording(why)
+        } }
     }
     let old = same_container(fd, path)?
     defer old.close()
-    let done = try packed_and_proven(mut file, fd, old, whole, stop)
+    let done = try packed_and_proven(mut file, fd, old, stop)
     match done {
         .Ok(is_done) => file.note_packed(is_done, old) catch { why => fail .Recording(why) }
         .Err(.Recording(.Stopped)) => ()
@@ -108,8 +113,8 @@ priv fn pack(mut file: record.write.Writer, fd: std.os.Fd, path: str, whole: boo
 }
 
 /// False when it stays as it is because packing saves nothing.
-priv fn packed_and_proven(mut file: record.write.Writer, fd: std.os.Fd, old: record.file.Container, whole: bool, stop: record.write.Stop) -> bool needs { publish.Outside } fails { Failed } {
-    let begun = file.pack_behind(old, whole, stop) catch { why => fail .Recording(why) }
+priv fn packed_and_proven(mut file: record.write.Writer, fd: std.os.Fd, old: record.file.Container, stop: record.write.Stop) -> bool needs { publish.Outside } fails { Failed } {
+    let begun = file.pack_behind(old, stop) catch { why => fail .Recording(why) }
     let .Some(packing) = begun else { return false }
     let proof = try is_the_same(fd, old, stop)
     if proof is .Err(why) {

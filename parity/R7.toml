@@ -41,7 +41,8 @@ line = "first migration with an unreadable old recorder file and no shared folde
 lines = 0
 shown = "pkg/settings/files/files_tests.blood checks that no shared file appears on refusal and the next read migrates the chosen folder. The files comparison still reports all differences."
 reason = "crates/replay-settings/src/shared_folders.rs from_recorder and migrate publish unset folders on failure. A temporary lock can permanently hide both choices. FolderStore.migrate now reports the failure and retries migration on the next read."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 case = "vectors"

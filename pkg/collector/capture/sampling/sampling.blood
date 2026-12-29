@@ -16,6 +16,7 @@
 ///     roots of the armies -> headquarters, groups, theatres at sea · orders -> plans -> transports
 ///     census -> divisions, provinces with units, models, viewers of the air, speeds -> panels · equipment, new divisions, icons
 ///     states and provinces -> who fights in a border war -> panels
+///     orders, countries -> who rests in this hour (resting.blood) -> everybody who may
 ///     fleets -> ships, repairs of fleets · bases -> repairs in ports · battles on land along with their progress
 ///     everybody else
 ///
@@ -47,6 +48,8 @@ pub struct HourRead {
     /// For all parts but those of `DailyPart`, which are told with `HourRead.at_of`.
     pub at: collector.projection.At
     pub owed: Owed
+    /// Whoever wasn't called, and isn't called to tell either.
+    pub rests: Rests
     pub clock: engine.world.GameStateClock<Vec<u8>>
     pub counters: engine.army.AllocationCounters
     pub events: Vec<collector.core.Event>

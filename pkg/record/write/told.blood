@@ -1,0 +1,73 @@
+/// What the hours of a run say while they are written, for whoever follows them beside the writer: the same changes that go into the file, without reading it.
+namespace record.write
+
+/// A cell as it stands after a change. `number` is the reason of a missing one, and of a value in bytes its place among them.
+@derive(Copy)
+pub struct ToldCell { pub hour: i32, pub row: u32, pub number: i64, pub state: record.file.State }
+
+/// The changes of one column in the order of their hours, each a real one.
+pub struct ToldColumn {
+    pub kind: record.file.ColumnKind
+    pub list: Vec<ToldCell>
+    /// The values in bytes, one behind the other, and where each of them ends.
+    pub heap: Vec<u8>
+    pub ends: Vec<u64>
+}
+pub fn ToldColumn.none(kind: record.file.ColumnKind) -> ToldColumn { ToldColumn { kind, list: [], heap: [], ends: [] } }
+pub fn ToldColumn.add(mut told: ToldColumn, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    if told.kind != .Bytes || state != .Value { told.list.push(ToldCell { hour, row: row.to_u32(), number, state }); return }
+    told.list.push(ToldCell { hour, row: row.to_u32(), number: told.ends.len().to_i64(), state })
+    told.heap.push_bytes(bytes)
+    told.ends.push(told.heap.len())
+}
+fn ToldColumn.add_cell(mut told: ToldColumn, row: u64, hour: i32, cell: Cell) {
+    match cell {
+        .Number(number) => told.add(row, hour, .Value, number, [])
+        .Bytes(bytes) => told.add(row, hour, .Value, 0, bytes)
+        .Missing(reason) => told.add(row, hour, .Missing, reason.to_i64(), [])
+        .Unrecorded => told.add(row, hour, .Unrecorded, 0, [])
+        .Absent => told.add(row, hour, .Absent, 0, [])
+    }
+}
+
+/// A table whose hours somebody follows, and which of its columns. Whether a row is there is always told. `once`: those of which he wants the first hour alone.
+@derive(Eq)
+pub struct Followed { pub table: record.file.TableId, pub columns: Vec<u16>, pub once: Vec<u16> }
+
+/// What came of one table since it was told last.
+pub struct ToldTable {
+    pub table: record.file.TableId
+    /// The keys of rows that were never there before, in the order of their numbers.
+    pub keys: Vec<record.file.Key>
+    /// Whether a row is there, and then the columns that are followed.
+    pub alive: ToldColumn
+    pub columns: Vec<(u16, ToldColumn)>
+    pub standings: Vec<record.file.StandingRun>
+    /// Of a log, the rows that came.
+    pub rows: Option<record.file.LogRows>
+}
+/// Everything up to an hour, and nothing that was told before.
+pub struct Told { pub through: i32, pub tables: Vec<ToldTable> }
+
+/// From now on the run tells of these tables. One that was gone on with (`Writer.resume`) tells only what comes from here on.
+pub fn OpenRun.follow(mut run: OpenRun, followed: [Followed]) {
+    for wanted in followed {
+        let .Some(place) = run.place(wanted.table) else { continue }
+        match place {
+            .State(at) => run.states[at.to_u64()].follow(wanted)
+            .Log(at) => run.logs[at.to_u64()].follow()
+        }
+    }
+}
+/// What the run has to tell since the last time. It is asked behind an hour that ended.
+pub fn OpenRun.take_told(mut run: OpenRun) -> Told {
+    let told = Told { through: run.next() - 1, tables: [] }
+    for at in 0..run.places.len() {
+        let table = run.directory.tables[at].table
+        match run.places[at] {
+            .State(place) => if run.states[place.to_u64()].take_told(table) is .Some(own) { told.tables.push(own) }
+            .Log(place) => if run.logs[place.to_u64()].take_told(table) is .Some(own) { told.tables.push(own) }
+        }
+    }
+    told
+}

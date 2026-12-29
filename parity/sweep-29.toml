@@ -1,0 +1,24 @@
+
+[[allowed]]
+where = "politics.government-changes, version, count, gaps and reasons (commands/every-dataset, commands/every-dataset-of-a-war)"
+ours = "version 4: an hour in which the recorder saw only a part of the governments (PoliticsCaptureCoverage.streams without GOVERNMENT) is a gap, and the count is a lower bound with that reason"
+rust = "version 3: the same changes with an exact count and no gap"
+why = "crates/native-politics/src/government_changes.rs doesn't read PoliticsCaptureCoverage, so a change that nobody observed is counted as none. Ours keeps every change that was seen (facts/politics/countries_tests.blood, a partly covered hour)."
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
+
+[[allowed]]
+where = "air.aces, the reason of an ace whose country is unknown (commands/every-dataset, the recording with damaged texts)"
+ours = "This ace's country is not known at this hour, and This country is not known at this hour for its wing"
+rust = "This recording does not hold this ace's country, and This was not available at this hour"
+why = "The ace has a country link that says nothing at the hour (NO_COUNTRY_LINK of crates/native-air/src/aces.rs:76). crates/views/src/registry.rs:32 says of it that the whole recording doesn't hold it. The same cells are unknown in both; only the reason differs."
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
+
+[[allowed]]
+where = "politics.idea-names, the reason of an advisor whose name can't be read and whose category is unknown (commands/every-dataset)"
+ours = "the unreadable politics content, which is why no seat and no character can be looked up"
+rust = "The character in this advisor seat was not found in the recording, so the idea's game name is shown"
+why = "The content reader refused the file (missing NDefines.NCharacter.OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU), and both say so in the neighbouring cell. Nobody looked for the character, so it was not missed."
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"

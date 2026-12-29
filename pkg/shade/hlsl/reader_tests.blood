@@ -1,0 +1,397 @@
+/// The reader on made-up stages: the order of arithmetic, what is refused and how it is said.
+namespace shade.hlsl
+
+/// The steps of a pixel stage whose `main` returns `value`, by their opcodes, once the stage is finished.
+priv fn finished(before: str, value: str) -> Writer fails { Refused } {
+    let w = draft_of("cbuffer own : register(b1) {\nfloat4 a;\nfloat3 b;\nfloat c;\nint n;\n}\n${before}float4 main() : SV_TARGET { return $value; }\n", true)?
+    w.m.finish(w.goes_twice)
+    w
+}
+
+/// Opcodes of everything that reckons, in the order of the text.
+priv fn reckoning(w: Writer) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for block in w.m.order {
+        let i = w.m.blocks[block.to_u64()].first
+        while i != NONE {
+            let op = w.m.op(i)
+            if op >= REAL_TO_UNSIGNED && op <= DOT || op >= SAME_TRUTH && op <= NOT_BITS || op > GLSL { out.push(op) }
+            i = w.m.step(i).after
+        }
+    }
+    out
+}
+
+/// The real constants that the reckoning of a stage takes.
+priv fn numbers_in(w: Writer) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for block in w.m.order {
+        let i = w.m.blocks[block.to_u64()].first
+        while i != NONE {
+            for k in 0..w.m.count(i) { if w.m.op(i) != CONSTRUCT && w.m.op(w.m.a(i, k)) == CONSTANT && w.m.ty(w.m.a(i, k)) == REAL { out.push(w.m.value(w.m.a(i, k))) } }
+            i = w.m.step(i).after
+        }
+    }
+    out
+}
+
+priv fn why_not(text: str) -> str {
+    let made = try compile(text, true)
+    match made {
+        .Ok(_) => "read"
+        .Err(refused) => refused.why
+    }
+}
+
+test "arithmetic comes in the order that DXC gives it" {
+    // A division by a constant is a product, and constants meet before what varies.
+    let w = finished("", "float4( ( c - 2793.0f ) / 5632.0f, c * 0.5f * 0.25f, ( c + 0.5f ) - 2048.0f, 1 )")?
+    assert reckoning(w) == [SUBTRACT, MULTIPLY, MULTIPLY, ADD]
+    assert numbers_in(w) == [2793.0f32, 0.000177556823f32, 0.125f32, -2047.5f32]
+    // Written numbers are reckoned wide: a third times three is one, which leaves nothing to do.
+    assert reckoning(finished("", "( c * ( 1.0 / 3.0 * 3.0 ) ).xxxx")?).is_empty()
+    // A product that only a sum needs gives up its common factor; one that is needed again doesn't.
+    assert reckoning(finished("", "( a.x * a.y + a.x * a.z ).xxxx")?) == [ADD, MULTIPLY]
+    assert reckoning(finished("float f() { float p = a.x * a.y; return p + a.x * a.z - p * p; }\n", "f().xxxx")?) == [MULTIPLY, MULTIPLY, ADD, MULTIPLY, SUBTRACT]
+}
+
+test "a vector times a number is one step, which the rules leave alone" {
+    let w = finished("", "( a * 2 ) * 3")?
+    assert reckoning(w) == [SCALE, SCALE]
+    assert reckoning(finished("", "( a * a.x ) * float4( 2, 2, 2, 2 )")?) == [SCALE, MULTIPLY]
+}
+
+test "a choice of scales becomes a choice by as many truths as there are components" {
+    let w = finished("", "float4(1, 2, 3, 4) * (c > 0 ? 2.0f : 3.0f)")?
+    let found = false
+    for i in 1..w.m.steps.len() {
+        let step = i.to_u32()
+        if w.m.op(step) != SELECT || w.m.step(step).block == NONE { continue }
+        assert w.m.width(w.m.ty(w.m.a(step, 0))) == w.m.width(w.m.ty(step))
+        if w.m.width(w.m.ty(step)) == 4 { found = true }
+    }
+    assert found
+}
+
+test "ways, loops, early returns and what functions change come out as values" {
+    let before = "void turn( inout float x, out float y ) { y = x; x = 2; }\nfloat early( float x ) { if ( x > 1 ) return 1; if ( x > c ) { return c; } return x; }\n"
+    let w = finished("${before}float sum() { float s = 0; for ( int i = 0; i < 3; ++i ) { if ( a.x > i ) break; s += a[i]; } float t; turn( s, t ); return s + t + early( t ); }\n", "sum().xxxx")?
+    for block in w.m.order {
+        let i = w.m.blocks[block.to_u64()].first
+        while i != NONE {
+            // Nothing local is left but by its value.
+            assert !w.m.is_local(i)
+            i = w.m.step(i).after
+        }
+    }
+    let _ = w.print()?
+}
+
+test "macros are written out as the language says" {
+    let w = finished("#define TWICE( x ) ( x * 2.0f )\n#define ONE TWICE( 0.5f )\n#define c c + ONE\n#if defined( ONE ) && !defined( TWO )\n#define PICK( n ) a##n\n#else\nnothing\n#endif\nstatic const float a1 = 4;\n", "( c - PICK( 1 ) ).xxxx")?
+    assert reckoning(w) == [ADD] && numbers_in(w) == [-3.0f32]
+}
+
+test "what the reader doesn't know it says with the file and the line" {
+    assert why_not("#line 7 \"gfx/FX/a.shader\"\nfloat4 main() : SV_TARGET\n{ while ( true ) {} }\n") == "gfx/FX/a.shader:8: the word while, which isn't known"
+    assert why_not("float4 main() : SV_TARGET { return firstbitlow( 3 ); }") == "line 1: the function firstbitlow with 1 values, which isn't known"
+    assert why_not("float4 main() : SV_TARGET { return nobody; }") == "line 1: nobody, which nothing declares"
+    assert why_not("\nfloat4 main() : SV_TARGET { float3 x = 1; return x; }") == "line 2: float3 in the place of float4"
+    assert why_not("double d;\nfloat4 main() : SV_TARGET { return 1; }") == "line 1: a type that isn't known: double"
+    assert why_not("float4 main() : SV_TARGET { const float x = 1; x += 1; return x; }") == "line 1: x can't be given a value"
+    assert why_not("float f( float x ) { return f( x ); }\nfloat4 main() : SV_TARGET { return f( 1 ); }") == "line 1: f calls itself"
+    assert why_not("#ifdef __OF_NOBODY\n#endif\nfloat4 main() : SV_TARGET { return 1; }") == "line 1: a question for __OF_NOBODY"
+    assert why_not("float4 main() : SV_TARGET { return 1; }") == "read"
+    // A broken text ends in a refusal too, wherever it is cut.
+    let whole = "#define F( x ) x\nstruct S { float4 a; };\nfloat4 main( float2 p : TEXCOORD0 ) : SV_TARGET { S s; s.a = F( p.xyxy ); for ( int i = 0; i < 2; ++i ) { s.a.x += i; } if ( s.a.x > 1 ) discard; return s.a; }"
+    assert why_not(whole) == "read"
+    for at in 0..whole.len() { assert why_not(whole[..at].clone()) != "read" }
+}
+
+/// Where each member of the first block of constants begins, and how far apart the parts of the lists stand.
+priv fn places(members: str, value: str) -> (Vec<u32>, Vec<u32>) fails { Refused } {
+    let words = compile("cbuffer own : register(b1) {\n$members\n}\nfloat4 main() : SV_TARGET { return $value; }\n", true)?
+    let (at, places, steps): (u64, Vec<u32>, Vec<u32>) = (5, [], [])
+    while at < words.len() {
+        if words[at] & 0xffff == 72 && words[at + 3] == 35 { places.push(words[at + 4]) }
+        if words[at] & 0xffff == 71 && words[at + 2] == 6 { steps.push(words[at + 3]) }
+        at += (words[at] >> 16).to_u64()
+    }
+    (places, steps)
+}
+
+test "a matrix that isn't square lies column by column among the constants" {
+    let none: Vec<u32> = []
+    // Four columns of three, and the last one leaves room for a number behind it.
+    assert places("float3x4 m;\nfloat next;", "next.xxxx")? == ([0u32, 60].to_vec(), none.clone())
+    assert places("float4x3 m;\nfloat4 next;", "next")? == ([0u32, 48].to_vec(), none.clone())
+    assert places("float2x4 m;\nfloat2 next;", "next.xyxy")? == ([0u32, 56].to_vec(), none.clone())
+    assert places("float4x3 m[2];\nfloat3x4 n[2];\nfloat next;", "m[1][0].xyzx + n[1][0] + next")? == ([0u32, 96, 220].to_vec(), [48u32, 64].to_vec())
+    assert why_not("cbuffer own : register(b1) { bool b[3]; }\nfloat4 main() : SV_TARGET { return 1; }") == "line 1: b has a type that isn't known among constants"
+    assert why_not("struct S { float4 a; };\ncbuffer own : register(b1) { S s; }\nfloat4 main() : SV_TARGET { return 1; }") == "line 2: s has a type that isn't known among constants"
+}
+
+test "truths among the constants lie there as whole numbers, whatever else a stage has" {
+    for members in ["bool q;", "bool2 q;", "bool3 q;", "bool4 q;"] {
+        let words = compile("cbuffer own : register(b1) { float c; $members }\nfloat4 main() : SV_TARGET { return c; }", true)?
+        let at: u64 = 5
+        while at < words.len() {
+            // A truth is no type that a block may hold.
+            assert words[at] & 0xffff != 20
+            at += (words[at] >> 16).to_u64()
+        }
+    }
+}
+
+test "a module says what DXC's say of who made it" {
+    assert compile("float4 main() : SV_TARGET { discard; return 1; }", true)?[2] == 0x000e_0000
+}
+
+/// Which of two functions takes values that are made of constants from outside.
+priv fn pick(first: str, second: str, value: str) -> str {
+    let text = "cbuffer own : register(b1) { int k; uint w; bool q; float x; float2 v; float4x4 m; }\nfloat f( $first ) { return 3; }\nfloat f( $second ) { return 5; }\nfloat4 main() : SV_TARGET { return f( $value ).xxxx; }"
+    let made = try draft_of(text, true)
+    match made {
+        .Err(refused) => refused.why
+        .Ok(w) => {
+            w.m.finish(w.goes_twice)
+            let three = w.m.real(3.0f32)
+            let all = w.m.same(w.m.vector(REAL, 4), three)
+            let stored: u32 = 0
+            for i in 1..w.m.steps.len() { if w.m.op(i.to_u32()) == STORE && w.m.step(i.to_u32()).block != NONE { stored = w.m.a(i.to_u32(), 1) } }
+            if stored == all { "the first" } else { "the second" }
+        }
+    }
+}
+
+test "of several functions the one is taken that DXC takes" {
+    let even = "line 4: several functions f fit as well"
+    assert pick("int a", "float a", "w") == "the first" && pick("uint a", "float a", "k") == "the first" && pick("bool a", "float a", "k") == "the first"
+    assert pick("int a", "float2 a", "x") == "the second" && pick("float2 a", "float a", "k") == "the second" && pick("uint a", "int4 a", "k") == "the second"
+    assert pick("int a", "float a", "q") == even && pick("int a", "uint a", "1") == even && pick("int a", "uint a", "x") == even
+    assert pick("int a", "float a", "x") == "the second" && pick("float a", "bool a", "1") == "the second" && pick("int a", "float a", "0.5") == "the second"
+    let inward = "float f( inout uint a, int b ) { return a; }\nfloat f( inout bool a, float b ) { return b; }\nfloat4 main() : SV_TARGET { int k = 1; return f( k, k ); }"
+    assert why_not(inward) == "line 3: several functions f fit as well"
+    // The dearest change counts, not how many there are.
+    assert pick("uint a, uint b", "int a, int b", "k, w") == "the second" && pick("float a, int b", "bool a, bool b", "k, k") == "the second"
+    assert pick("float4x4 a", "float2 a", "x") == even && pick("float4x4 a", "float2 a", "v") == "the second" && pick("float4x4 a", "float2 a", "m") == "the first"
+    assert why_not("float lerp( float a, int b, int c ) { return a; }\nfloat4 main() : SV_TARGET { return lerp( 1.0f, 2.0f, 1 ); }") == "line 2: lerp, which the language has too, takes other values"
+    assert numbers_in(finished("float lerp( float x, float y, float z ) { return x * 7; }\n", "lerp( c, c, c ).xxxx")?) == [7.0f32]
+}
+
+priv fn which(condition: str) -> str { why_not("#if $condition\nfloat4 main() : SV_TARGET { return 1; }\n#else\nfloat4 main() : SV_TARGET { return no; }\n#endif") }
+
+test "conditions of the macros know signs, and what they can't answer they refuse" {
+    let is_not = "line 4: no, which nothing declares"
+    assert which("0u - 1 > 0") == "read" && which("0 - 1 > 0") == is_not && which("-1 > 0u") == "read" && which("( 0u - 1 ) / 2 > 5") == "read" && which("-7 / 2 == -3") == "read"
+    assert which("0xffffffffffffffff > 0") == "read" && which("( 1u > 0 ) - 2 > 0") == is_not && which("0u - 1 == -1") == "read"
+    assert which("__LINE__ == 1") == "line 1: a question for __LINE__" && which("ANY == 0") == "read"
+    // A number keeps its spelling where words are joined.
+    assert why_not("#define PICK( n ) c##n\nstatic const float c16 = 1;\nfloat4 main() : SV_TARGET { return PICK( 0x10 ); }") == "line 3: c0x10, which nothing declares"
+    assert why_not("#define PICK( n ) c##n\nstatic const float c0x10 = 1;\nfloat4 main() : SV_TARGET { return PICK( 0x10 ); }") == "read"
+}
+
+priv fn deep(count: u64, open: str, close: str) -> str { why_not("float4 main() : SV_TARGET { return ${std.text.repeat(open, count)}1${std.text.repeat(close, count)}; }") }
+
+/// The first number of the constant that a stage gives.
+priv fn given_by(statements: str) -> str {
+    let made = try draft_of("cbuffer own : register(b1) { float c; bool q; }\nfloat4 main() : SV_TARGET { $statements }", true)
+    match made {
+        .Err(refused) => refused.why
+        .Ok(w) => {
+            w.m.finish(w.goes_twice)
+            let stored: u32 = 0
+            for i in 1..w.m.steps.len() { if w.m.op(i.to_u32()) == STORE && w.m.step(i.to_u32()).block != NONE { stored = w.m.a(i.to_u32(), 1) } }
+            if w.m.is_unsure { "unsure" } else if !w.m.is_known(stored) { "a step" } else { "${w.m.value(w.m.a(stored, 0))}" }
+        }
+    }
+}
+
+/// The number that a value from outside is multiplied with.
+priv fn first_number(statements: str) -> f32 fails { Refused } {
+    let w = draft_of("cbuffer own : register(b1) { float c; bool q; }\nfloat4 main() : SV_TARGET { $statements }", true)?
+    w.m.finish(w.goes_twice)
+    let out = numbers_in(w)
+    for k in 0..out.len() { if out[k] != 3.0f32 && out[k] != 0.0f32 && out[k] != 1.0f32 { return out[k] } }
+    -1.0f32
+}
+
+test "written numbers and truths beside one another come to what DXC makes of them" {
+    assert given_by("return mul( int2( 1, 2 ), float2( 0.25, 0.25 ) );") == "0.75" && given_by("return true ? ( 1 < 2 ) : 0.25;") == "1.0" && given_by("return true ? ( !0 ) : 0.25;") == "1.0"
+    assert given_by("return saturate( ( 1 < 2 ) + 0.0 );") == "1.0" && given_by("return max( true, false ) / 2;") == "0.5"
+    // A body without brackets has a scope of its own.
+    assert given_by("float a = 0.25; if ( false ) float a = 0.75; else return a; return 0.75;") == "0.25"
+    assert given_by("float a = 0.25; for ( int i = 0; i < 1; ++i ) float a = 7; return a;") == "0.25"
+    // Written numbers stay as wide as they are written until something makes a float of them, and are cut then.
+    assert given_by("return 0.001 + saturate( 0.0 ) == 0.001f;") == "0.0"
+    assert given_by("return ( 3u ? 0.1 : floor( 0.1 ) ) == 0.1f;") == "1.0" && given_by("return dot( 1.0 / 3.0, 1 ) == 1.0f / 3.0f;") == "0.0"
+    assert given_by("uint a = 1.0f - 3; return a;") == "unsure" && given_by("return clamp( 0.5f, 2, true );") == "line 2: clamp between ends that stand the wrong way round" && given_by("int a = 0; return 5 / a;") == "unsure"
+}
+
+test "clamp waits for the upper end even when the value lies below the lower end" {
+    assert given_by("int b = 0; return clamp( 2, 7, b );") == "0.0"
+    assert given_by("uint b = 0; return clamp( 2u, 7u, b );") == "0.0"
+    assert given_by("float b = 0; return clamp( 2.0f, 7.0f, b );") == "0.0"
+    assert given_by("int b = 9; return clamp( 2, 7, b );") == "7.0"
+    assert given_by("return clamp( 2.0f, 7.0f, c );") == "a step"
+}
+
+test "masks take the shifted frame and comparisons on either side" {
+    assert given_by("int packed = 224; return packed >> 2 + 1 & 15;") == "12.0"
+    assert given_by("int packed = -8; return packed >> 2;") == "-2.0"
+    assert given_by("int packed = -8; return packed >> 2u;") == "-2.0"
+    assert given_by("uint packed = 32; return packed >> 1 & 16;") == "16.0"
+    assert given_by("return 3 < 4 & 5 > 2;") == "1.0"
+    assert given_by("return 3 < 4 & 5 < 2;") == "0.0"
+}
+
+test "the hint belongs to the loop it precedes" {
+    let w = finished("float sum() { float s = c; [loop] for (int i = 0; i < 3; ++i) { [unroll] for (int j = 0; j < 2; ++j) s += a[i+j]; } return s; }\n", "sum().xxxx")?
+    let hints: Vec<u32> = []
+    for at in w.m.order {
+        let block = w.m.blocks[at.to_u64()]
+        if block.frame == .Loop { hints.push(block.loop_control) }
+    }
+    assert hints == [2, 1]
+    assert why_not("float4 main() : SV_TARGET { [loop] return 1; }").contains("a loop attribute before")
+}
+
+test "a clipped pixel cannot return from inside a loop" {
+    let no_shadow = finished("float4 shadow() { clip(-1.f); return float4(1,1,1,1); }\n", "shadow()")?
+    let first = no_shadow.m.order[0]
+    assert no_shadow.m.op(no_shadow.m.blocks[first.to_u64()].end) == DISCARD
+    let source = "cbuffer own : register(b1) { float x; }\nfloat4 main() : SV_TARGET { [unroll] for (int i = 0; i < 3; ++i) { if (x > i) { clip(-1); return 0; } } return 1; }"
+    let _ = compile(source, true)?
+    assert why_not("float4 main() : SV_TARGET { for (int i = 0; i < 3; ++i) { return 0; } return 1; }").contains("a return inside a loop")
+}
+
+test "the sign is a whole number and a shorter vector drops trailing columns" {
+    let w = finished("", "sign(c).xxxx")?
+    assert reckoning(w) == [SIGN_REAL, REAL_TO_SIGNED, SIGNED_TO_REAL]
+    let short = finished("cbuffer other : register(b2) { float4x4 m; }\n", "mul(m, b)")?
+    let cast = finished("cbuffer other : register(b2) { float4x4 m; }\n", "mul((float4x3)m, b)")?
+    let matrix = short.print()?
+    assert matrix == cast.print()?
+}
+
+test "written whole numbers of more than 32 bits are refused, wherever they come from" {
+    let why = "line 2: a written whole number of more than 32 bits"
+    for value in ["0x20000000000001 == 0x20000000000000", "3000000000", "0xffffffff", "-0x80000001", "2147483647 + 1", "-2147483647 - 2", "65536 * 65536", "min( 1, 0xffffffffffffffff )", "l[0x100000001]", "( 0x80000000 / 2 )"] { assert given_by("float l[3] = { 1, 2, 3 }; return $value;") == why }
+    assert given_by("return 2147483647 - 2147483646;") == "1.0" && given_by("return -2147483647 - 1 < 0;") == "1.0" && given_by("return 0xffffffffu == 4294967295.0f;") == "1.0" && given_by("return 0x1000001 == 0x1000000;") == "0.0"
+}
+
+test "what never changes is known where a choice by it keeps a number as it is written" {
+    // Made a float of it is the one above; cut off, as in a choice that isn't known, the one below.
+    for way in ["const bool n = true; return ( n ? 0.1 : 3 ) * c;", "const float n = 0; return ( !n ? 0.1 : 3 ) * c;", "return ( ( false && q ) ? 3 : 0.1 ) * c;", "return ( ( true || q ) ? 0.1 : 3 ) * c;", "return ( ( true ? true : q ) ? 0.1 : 3 ) * c;", "return ( !( false ? 0u : (int)0.5 ) ? 0.1 : 3 ) * c;"] { assert first_number(way)? == 0.1f32 }
+    for way in ["bool n = true; return ( n ? 0.1 : 3 ) * c;", "return ( ( q && false ) ? 3 : 0.1 ) * c;"] { assert first_number(way)? == 0.099999994f32 }
+}
+
+test "a local that never changes is asked once what it is, however many use it" {
+    // Each uses the one before twice, so whoever asks anew at each use asks two to the power of 2,000 times.
+    for (first, next, last) in [("const float a0 = 1;", "NAME * NAME", "NAME > 0"), ("const bool a0 = true;", "NAME && NAME", "NAME"), ("const float a0 = 1;", "NAME > 0 ? NAME : NAME", "NAME"), ("const float a0 = 1.5;", "(int)( NAME + NAME ) / 2 + 0.5", "NAME == 1.5")] {
+        let rows = "$first"
+        for k in 1..2000 { rows.push(" ${if first.starts_with("const bool") { "const bool" } else { "const float" }} a$k = ${next.replace("NAME", "a${k - 1}")};") }
+        assert first_number("$rows return ( ${last.replace("NAME", "a1999")} ? 0.1 : 3 ) * c;")? == 0.1f32
+    }
+}
+
+test "the variable of a loop lives on in the block around it" {
+    // Loops that end before they begin come to a constant.
+    assert given_by("int i = 7; float r = 0; { for ( int i = 4; i < 3; ++i ) ; r = i; } return r * 10 + i;") == "47.0"
+    assert given_by("int j = 7; float r = 0; { for ( int i = 4, j = 5; i < 3; ++i ) ; r = j; } return r * 10 + j;") == "57.0"
+    // The body without brackets of something else is a block of its own.
+    assert given_by("int i = 7; if ( true ) for ( int i = 4; i < 3; ++i ) ; return i;") == "7.0" && given_by("int i = 7; for ( int k = 0; k < 2; ++k ) for ( int i = 0; i < 3; ++i ) ; return i;") == "7.0"
+    // What a variable begins with sees the variable itself, in which nothing stands yet.
+    assert given_by("int i = 7; { int i = i; return i; }") == "a step" && given_by("int i = 7; { int j = i; return j; }") == "7.0"
+    assert declared("static const int i = 7; float f( float a ) { for ( int i = 4; i < 3; ++i ) a += 1; return a + i * 10; }", "f( 1 ) + i * 100") == "741.0"
+    assert why_not("float4 main() : SV_TARGET { { for ( int i = 0; i < 3; ++i ) ; } return i; }") == "line 1: i, which nothing declares"
+}
+
+test "which of two truths is the larger is refused, and whether they are the same isn't" {
+    let why = "line 1: which of two truths is the larger"
+    for mark in ["<", ">", "<=", ">="] {
+        assert why_not("float4 main( float2 p : TEXCOORD0 ) : SV_TARGET { return ( p.x > 0.5 ) $mark ( p.y > 0.5 ); }") == why
+        assert why_not("float4 main( float2 p : TEXCOORD0 ) : SV_TARGET { return ( ( p > 0.5 ) $mark ( p.x > 0.5 ) ).xyxy; }") == why
+    }
+    // DXC knows the rest of a division while it reads, but no rule makes a constant of it.
+    for rest in ["2.0 % 1.5 == 0.5", "5.0f % 4.0f == 1.0f", "3.0 % 2.0 > 0", "2.0 % 1.5 == 0.1"] { assert given_by("const bool b = ( $rest ); return ( !b < b ) ? 1 : 0;") == "line 2: which of two truths is the larger" }
+    assert given_by("const bool b = ( 5 % 4 == 1 ); return ( !b < b ) ? 1 : 0;") == "1.0" && given_by("const bool b = (bool)(uint)-1; return ( !b < b ) ? 1 : 0;") == "1.0"
+    assert why_not("float4 main( float2 p : TEXCOORD0 ) : SV_TARGET { return ( p.x > 0.5 ) == ( p.y > 0.5 ); }") == "read" && why_not("float4 main( float2 p : TEXCOORD0 ) : SV_TARGET { return ( p.x > 0.5 ) < 1; }") == "read"
+}
+
+/// The number that a stage gives whose functions and constants are declared in a certain order.
+priv fn declared(text: str, value: str) -> str {
+    let made = try draft_of("$text\nfloat4 main() : SV_TARGET { return $value; }", true)
+    match made {
+        .Err(refused) => refused.why
+        .Ok(w) => {
+            w.m.finish(w.goes_twice)
+            let stored: u32 = 0
+            for i in 1..w.m.steps.len() { if w.m.op(i.to_u32()) == STORE && w.m.step(i.to_u32()).block != NONE { stored = w.m.a(i.to_u32(), 1) } }
+            if !w.m.is_known(stored) { "a step" } else { "${w.m.value(w.m.a(stored, 0))}" }
+        }
+    }
+}
+
+test "a place that comes to lie behind the end of a list is refused" {
+    assert given_by("float l[3] = { 1, 2, 3 }; int i = 1; l[i] = 5; i += 4; l[i] = 7; return l[0];") == "unsure"
+    assert given_by("float4 v = 1; int i = 3; v[i] = 5; ++i; return v[i];") == "unsure" && given_by("float4 v = 1; int i = 2; v[i] = 5; ++i; v[i] = 6; return v[i];") == "6.0"
+    let why = "a constant that no compiler promises: a real number that a whole one doesn't hold, nothing divided by nothing, a whole number by nothing, or a place behind the end of a list"
+    assert why_not("float4 main() : SV_TARGET { float l[3] = { 1, 2, 3 }; int i = 1; i += 4; l[i] = 7; return l[0]; }") == why
+}
+
+test "vectors of one are refused, wherever they come from" {
+    assert why_not("cbuffer own : register(b1) { float c; float4 u; }\nfloat4 main() : SV_TARGET { return lerp( u, 1, normalize( c ) ); }") == "line 2: normalize of a single number"
+    assert why_not("cbuffer own : register(b1) { float c; }\nfloat4 main() : SV_TARGET { return reflect( c, 2.0f ); }") == "line 2: reflect of a single number"
+    assert why_not("float4 main() : SV_TARGET { return float1( 1 ); }") == "line 1: the function float1 with 1 values, which isn't known"
+    assert why_not("cbuffer own : register(b1) { float1 c; }\nfloat4 main() : SV_TARGET { return c; }") == "line 1: a type that isn't known: float1"
+}
+
+test "a function knows what is declared before it" {
+    let (real, asks, whole) = ("float f( float a ) { return 1; }", "float g( int k ) { return f( k ); }", "float f( int a ) { return 2; }")
+    assert declared("$real $asks $whole", "g( 1 )") == "1.0" && declared("$real $whole $asks", "g( 1 )") == "2.0" && declared("float f( int a ); $real $asks $whole", "g( 1 )") == "2.0"
+    assert declared("float f( float a ); $asks $whole $real", "g( 1 )") == "1.0" && declared("$asks $real", "g( 1 )") == "line 1: the function f with 1 values, which isn't known"
+    assert declared("float g( float k ) { return saturate( k ); } float saturate( float a ) { return a * 8; }", "g( 1.25f )") == "1.0" && declared("float saturate( float a ) { return a * 8; } float g( float k ) { return saturate( k ); }", "g( 1.25f )") == "10.0"
+    assert declared("float g() { return K; } static const float K = 2;", "g()") == "line 1: K, which nothing declares" && declared("static const float K = K;", "K") == "line 1: K, which nothing declares"
+    // A variable hides the constant of its name from the size of a list.
+    assert why_not("static const int N = 2;\nfloat4 main() : SV_TARGET { const int N = 4; float a[N]; a[0] = 1; return a[0]; }") == "line 2: a list whose size isn't a plain number"
+}
+
+test "a component of a written number is still a written one" {
+    assert given_by("return ( 0.5 ).x + 0.3 == 0.79999995f;") == "1.0" && given_by("return ( ( 3 ).xx + 0.1f ).x == 3 + 0.1f;") == "1.0"
+    assert given_by("return ( 0.1 ).xxxx * c;") == "line 2: xxxx of a written number that a float doesn't hold" && given_by("return ( 16777217 ).x;") == "line 2: x of a written number that a float doesn't hold" && given_by("return ( 0.5 ).xxx.y + 0.3 == 0.79999995f;") == "1.0"
+    assert given_by("return ( 0.1f ).xxxx == 0.1f;") == "1.0"
+    // Beside a vector a sum of written numbers is worked out before it is cut, beside a single number after that.
+    assert given_by("return ( ( 1.0 ).xx + 1.0 / 3.0 ).x == 1.33333325f;") == "1.0" && given_by("return ( ( 1.0 ).xx * ( 0.75 / 1e-3 ) ).x == 750.00006f;") == "1.0" && given_by("return max( ( -1.0 ).xx, 1.0 / 3.0 ).x == 0.333333313f;") == "1.0" && given_by("return ( 1.0 ).x + 1.0 / 3.0 == 1.33333337f;") == "1.0"
+}
+
+test "what stands behind a known truth is still done, as the game does it" {
+    assert given_by("int i = 1; bool b = false && ( ++i > 0 ); return i;") == "2.0" && given_by("int i = 1; float b = true ? 3 : i--; return i;") == "0.0"
+}
+
+test "both halves of sincos read what stands there then" {
+    // DXC writes the angle down twice, and both read what stands there then.
+    assert given_by("float a = 1.5f; float b; float d; sincos( a++, b, d ); return a;") == "3.5" && given_by("float a = 0; float b; sincos( a, a, b ); return b;") == "1.0"
+}
+
+test "what no number holds is refused, and so is what is too deep" {
+    assert why_not("float4 main() : SV_TARGET { uint a = -1.5; return a; }") == "line 1: a written number that uint doesn't hold"
+    assert why_not("float4 main() : SV_TARGET { int a = 1e20; return a; }") == "line 1: a written number that int doesn't hold"
+    assert why_not("float4 main() : SV_TARGET { int a = -0.5; uint b = 4294967295.0; return a + b; }") == "read"
+    let too_deep = "line 1: brackets in one another, more than 256 deep"
+    assert deep(250, "(", ")") == "read" && deep(100_000, "(", ")") == too_deep && deep(100_000, "- ", "") == too_deep && deep(100_000, "(float)", "") == too_deep
+    // A row of marks is as deep as it is long, whoever wrote it out.
+    for (between, count) in [(" + c", 5000u64), (", c", 5000), (" * c", 5000), (".xxxx", 5000)] { assert why_not("cbuffer own : register(b1) { float c; }\nfloat4 main() : SV_TARGET { return ( c${std.text.repeat(between, count)} ); }") == "line 2: brackets in one another, more than 256 deep" }
+    assert why_not("cbuffer own : register(b1) { float c; }\nfloat4 main() : SV_TARGET { return c${std.text.repeat(" + c", 200)}; }") == "read"
+    let (functions, constants) = ("float f0( float a ) { return a; }\n", "static const float K0 = 1;\n")
+    for k in 1..2000 {
+        functions.push("float f$k( float a ) { return f${k - 1}( a ); }\n")
+        constants.push("static const float K$k = K${k - 1};\n")
+    }
+    assert why_not("${functions}float4 main() : SV_TARGET { return f1999( 1 ); }").ends_with(": functions in one another, more than 512 statements and marks deep")
+    assert why_not("${constants}float4 main() : SV_TARGET { return K1999; }").ends_with(": functions in one another, more than 512 statements and marks deep")
+    assert why_not("static const int N = N;\nfloat4 main() : SV_TARGET { float l[N]; return 1; }") == "line 2: a list whose size isn't a plain number"
+    let blocks = "float4 main() : SV_TARGET ${std.text.repeat("{", 5000)} return 1; ${std.text.repeat("}", 5000)}"
+    assert why_not(blocks) == too_deep
+    assert why_not("#if ${std.text.repeat("(", 5000)}1${std.text.repeat(")", 5000)}\n#endif\nfloat4 main() : SV_TARGET { return 1; }") == too_deep
+}

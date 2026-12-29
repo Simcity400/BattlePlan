@@ -34,8 +34,6 @@ struct Books {
     roster: Vec<engine.memory.Country>
     /// Countries that are to be read again as a whole, with the market that they belong to.
     pending: Shelf<(engine.memory.Country, u64)>
-    /// Countries whose market has changed and which nobody has found in the game.
-    strangers: Set<u32>
     wants: Shelf<engine.production.MarketLedgerDemand>
     agreement_marks: Shelf<Mark>
     contract_marks: Shelf<Mark>
@@ -53,7 +51,7 @@ struct Books {
 }
 fn Books.new() -> Books {
     Books {
-        countries: Shelf.new(), contracts: Shelf.new(), agreements: Shelf.new(), roster: [], pending: Shelf.new(), strangers: Set.new(), wants: Shelf.new()
+        countries: Shelf.new(), contracts: Shelf.new(), agreements: Shelf.new(), roster: [], pending: Shelf.new(), wants: Shelf.new()
         agreement_marks: Shelf.new(), contract_marks: Shelf.new(), admissions: Shelf.new(), unsure_agreements: Set.new(), unsure_contracts: Set.new(), fuelled: [], fuel_hour: .None
         changed: [[], [], []], refusals: [.None, .None, .None]
     }
@@ -253,10 +251,22 @@ priv fn Books.reset_country(mut books: Books, country: u32) {
     let _ = books.wants.take(key)
     books.changed[COUNTRIES].push(key)
 }
+/// The game has no country with this number any more. What it had agreed ends by its own events.
+fn Books.forget_country(mut books: Books, country: u32) {
+    let key = country_key(country)
+    let _ = books.countries.take(key)
+    let _ = books.pending.take(key)
+    let _ = books.wants.take(key)
+    books.changed[COUNTRIES].push(key)
+}
 /// The country couldn't be read. That costs the table this hour, and the country is read as a whole in the next.
 fn Books.refuse_country(mut books: Books, country: u32, why: str) {
     books.refuse(COUNTRIES, why)
     let key = country_key(country)
     if books.countries.place(key) is .Some(at) { if !books.pending.has(key) { let _ = books.pending.put(key, (books.countries.all[at].identity, books.countries.all[at].manager)) } }
-    else if !books.pending.has(key) { let _ = books.strangers.insert(country) }
+}
+/// Something has changed and nobody can say whose it is. That costs the table this hour, and all countries are read as a whole in the next.
+fn Books.refuse_all_countries(mut books: Books, why: str) {
+    books.refuse(COUNTRIES, why)
+    for held in books.countries.all.clone() { books.refuse_country(held.identity.id, why) }
 }

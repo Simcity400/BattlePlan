@@ -27,7 +27,7 @@ pub struct ThreatChange { pub added: Option<i64>, pub until: Option<i32>, pub un
 /// The finding. `threats` by the rows of `log`.
 @derive(Eq, record.rows.Value)
 pub struct Threats { pub log: facts.kit.LogRows, pub threats: Vec<FoundThreat>, pub changes: Vec<ThreatChange>, pub texts: Vec<Vec<u8>> }
-priv fn Threats.nothing() -> Threats { Threats { log: facts.kit.LogRows.nothing(), threats: [], changes: [], texts: [] } }
+fn Threats.nothing() -> Threats { Threats { log: facts.kit.LogRows.nothing(), threats: [], changes: [], texts: [] } }
 impl facts.sweep.Lasting for Threats {
     fn memory(found: Threats) -> u64 { facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.threats) + facts.sweep.list_bytes(found.changes) + facts.sweep.texts_bytes(found.texts) }
     fn name() -> str { "threats" }

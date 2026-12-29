@@ -190,7 +190,7 @@ fn drawn(figure: value.Value<value.number.Fixed>, format: value.format.Format) -
     if figure is .Absent { gap: .Pending, .. } { return value.missing.BUSY.clone() }
     let .Some(amount) = figure.figure() else { return value.missing.BLANK.clone() }
     let .Ok(text) = try value.format.format_shown(amount, format) else { return value.missing.BLANK.clone() }
-    if figure is .Part { bound: .AtLeast, .. } { "$text${value.format.AT_LEAST}" } else { text }
+    text
 }
 /// Hundred-thousandths of a figure.
 fn raw5(figure: value.number.Fixed) -> game.number.Wide {

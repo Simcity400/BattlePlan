@@ -27,8 +27,11 @@ pub struct Regions {
     seas: Result<map.windows.naval_combat.Seas, str>
     /// How many shared slots a state can have at most.
     shared_slots: Result<i32, str>
+    railway_maximum: Result<i32, str>
     /// Which part of its people a state gives that is no core of its owner.
     non_core_manpower: Result<i64, str>
+    max_non_core_manpower: Result<i64, str>
+    yearly_growth: Result<i64, str>
     /// How much is known of enemy ships and convoys: the most that counts, then from where on, until where, and how wide a guess is.
     ship_intel: Result<[i64; 4], str>
     convoy_intel: Result<[i64; 3], str>
@@ -81,6 +84,9 @@ fn Regions.read(basis: map.world.Basis) -> Regions needs { content.Reading } {
     let dynamic = worded(try content.politics.dynamic_modifiers.read(layers, basis.names.names))
     Regions {
         seas: seas_of(basis), shared_slots: map.cards.whole_define(basis.rules, "NBuildings", "MAX_SHARED_SLOTS"), non_core_manpower: map.cards.fixed_define(basis.rules, "NCountry", "LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_FACTOR")
+        max_non_core_manpower: map.cards.fixed_define(basis.rules, "NCountry", "MAX_NON_CORE_MANPOWER_FACTOR")
+        yearly_growth: map.cards.fixed_define(basis.rules, "NCountry", "POPULATION_YEARLY_GROWTH_BASE")
+        railway_maximum: map.cards.whole_define(basis.rules, "NSupply", "MAX_RAILWAY_LEVEL")
         ship_intel: worded(try ship_intel_of(basis.rules)), convoy_intel: worded(try convoy_intel_of(basis.rules)), fuel_penalty: map.cards.fixed_define(basis.rules, "NAir", "MISSION_EFFICIENCY_MULT_AT_LACK_OF_FUEL")
         cipher: worded(try cipher_of(basis.rules)), cipher_modifiers: blocks.one(cipher_at), owner_modifiers: blocks.several(owner_at, OWNER_MODIFIERS.len())
         weather_modifiers: [blocks.named(at, wanted[at]) for at in 0..weathers], sea_modifiers: blocks.by_name(weathers, seas), icon_modifiers: blocks.by_name(icon_at, icons)
@@ -174,18 +180,22 @@ pub struct RegionRoom {
 pub fn RegionRoom.new() -> RegionRoom { RegionRoom { temperatures: map.cards.Temperatures.new(), ways: map.counters.naval.SeaWays.new() } }
 
 /// The columns of the window of a state, besides those that names of countries, resources and temperatures need.
-priv const STATE_READS: [record.derive.Reads; 28] = [
+priv const STATE_READS: [record.derive.Reads; 33] = [
+    record.derive.Reads { table: .Clock, columns: "seed" }
+    record.derive.Reads { table: .ResourceRights, columns: "holder" }
     record.derive.Reads { table: .Provinces, columns: "state owner controller victory_points" }, record.derive.Reads { table: .ProvinceNames, columns: "name" }
-    record.derive.Reads { table: .States, columns: "owner controller custom_name owner_name population marked_owners" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .States, columns: "owner controller custom_name owner_name population manpower_available manpower_locked category marked_owners controller_weights building_limits province_limits slot_queues" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .CountryIntel, columns: "civilian" }
     record.derive.Reads { table: .StateBuildings, columns: "*" }, record.derive.Reads { table: .ProvinceBuildings, columns: "*" }, record.derive.Reads { table: .StateBuildingInputs, columns: "*" }
     record.derive.Reads { table: .BuildingConstruction, columns: "building_type target_state" }, record.derive.Reads { table: .TrainInventory, columns: "controller_access" }
-    record.derive.Reads { table: .RailCooldowns, columns: "building_bound" }, record.derive.Reads { table: .RailEdges, columns: "level" }
+    record.derive.Reads { table: .RailCooldowns, columns: "building_bound cooldown_ticks selection selection_hour" }, record.derive.Reads { table: .RailEdges, columns: "level" }
     record.derive.Reads { table: .RaidTargetStatuses, columns: "scope.building_type scope.building_location scope.building_flags scope.building_country detected" }
     record.derive.Reads { table: .StateResistance, columns: "country level compliance active" }, record.derive.Reads { table: .StateOccupationLaws, columns: "name" }
     record.derive.Reads { table: .OccupationSettings, columns: "default_law_present law group_laws fallback_law" }, record.derive.Reads { table: .StateGarrisons, columns: "garrison_required" }
     record.derive.Reads { table: .CountryTemplateState, columns: "garrisons" }, record.derive.Reads { table: .DivisionTemplateIcons, columns: "priority_unit_name custom_icon custom_icon_nato country display_name" }
     record.derive.Reads { table: .StateDynamicModifiers, columns: "token scope_country" }, record.derive.Reads { table: .StateCores, columns: "*" }
-    record.derive.Reads { table: .StateBaseResources, columns: "amount" }, record.derive.Reads { table: .StateResources, columns: "pool" }, record.derive.Reads { table: .StateResourceInputs, columns: "gate" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "recruitment_modifiers" }, record.derive.Reads { table: .CountryStabilityInputs, columns: "recruitment_ratio" }
+    record.derive.Reads { table: .StateBaseResources, columns: "amount" }, record.derive.Reads { table: .StateResources, columns: "pool" }, record.derive.Reads { table: .StateResourceInputs, columns: "gate local_manpower local_noncore_manpower recruitment_add recruitment_factor" }
     record.derive.Reads { table: .WeatherProvinces, columns: "*" }, record.derive.Reads { table: .WeatherRegions, columns: "light_rain heavy_rain snow blizzard sandstorm arctic_water custom_sea" }
     record.derive.Reads { table: .Factions, columns: "name template_token" }, record.derive.Reads { table: .FactionMembers, columns: "faction" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
 ]
@@ -213,8 +223,8 @@ priv const AIR_READS: [record.derive.Reads; 21] = [
 /// The columns that the window of a selection is read from, besides `map.windows.land_combat.host.DESK_READS`. Nothing for a selection that is none of the three. A list made anew with each call: for the
 /// thread that reads, never for the loop of a frame.
 ///
-/// The window of a state that holds a province of a strait's rule needs `strait_reads` as well. The window of a sea region also asks when NavalSupremacy was read, which no column tells: whoever makes the frame
-/// notes it at each hour (`record.derive.note_sampled`), or who rules the sea is refused.
+/// The window of a state that holds a province of a strait's rule needs `strait_reads` as well. A state with recorded sources and a sea region both need the sample hours
+/// noted in the frame by `WindowRoom` before they can give their breakdowns or say who rules the sea.
 ///
 /// ```blood
 /// let asked = reads(.State(province))          // provinces, states, buildings, resistance, weather and so on

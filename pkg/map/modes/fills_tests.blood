@@ -1,5 +1,20 @@
 namespace map.modes
 
+test "a gradient holds changes until the deadline, but a new layer and a seek draw immediately" {
+    let clock = GradientClock {}
+    clock.begin(.Some(1.0f32), 0.125f32)
+    assert !clock.defer(true)
+    clock.begin(.Some(1.0625f32), 0.125f32)
+    assert !clock.defer(false) && !clock.pending
+    assert clock.defer(true) && clock.pending && clock.delay == 0.0625f32
+    clock.begin(.Some(1.125f32), 0.125f32)
+    assert !clock.defer(true) && !clock.pending
+    clock.begin(.Some(0.0f32), 0.125f32)
+    assert !clock.defer(true)
+    clock.begin(.None, 0.125f32)
+    assert !clock.defer(true)
+}
+
 priv const FIELD: map.base.FieldDefines = map.base.FieldDefines {
     center: 2.0f32, country_thickness: [4.0f32, 20.0f32], country_area: [100.0f32, 1100.0f32], strategic_thickness: 10.0f32, optimization_range: 30.0f32, navy_neutral: [1, 2, 3], mode_thickness_max: 12.0f32
 }

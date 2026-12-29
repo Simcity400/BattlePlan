@@ -10,6 +10,10 @@ pub struct Lent {
     pub beside: Option<view Beside>
     /// Where the game, the player's folder and the cache are, for a recording whose facts name installed files.
     pub installed: view content.layers.ResolveOptions
+    /// Nothing: a run ends without its findings.
+    pub finder: Option<view Finder> = .None
+    /// Nothing: whoever needs the game's definitions reads them when they are needed.
+    pub foreseen: Option<view Foreseen> = .None
 }
 
 /// One for a recorder, for all its campaigns. `work` runs on a task of its own until `end`:
@@ -89,13 +93,15 @@ priv fn laid_out(path: str, of: record.file.RevisionPlace, begun: record.write.B
     record.write.lay_out(container, begun, manner, go_on)?
 }
 
-priv fn Beside.goes_on(beside: Beside, pace: record.session.Pace, number: u64) -> bool needs { std.sys.Clock } {
-    if !beside.wants(number) { return false }
-    let waiting = beside.state.with { mut state => state.waiting }
-    if waiting == 0 { let _ = pace.step(.Beside) }
-    true
+priv fn Beside.goes_on(beside: Beside, pace: record.session.Pace, number: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    // From the game's last hour on nothing is put in any more, and whoever waits for this one is wanted elsewhere.
+    if !beside.wants(number) || pace.manner() == .Foreground { return false }
+    if !beside.is_awaited(number) { let _ = pace.step_unless(.Beside, { => beside.is_awaited(number) }) }
+    beside.wants(number) && pace.manner() != .Foreground
 }
 
+/// A writer stands and waits for an image, or doesn't want this one any more.
+priv fn Beside.is_awaited(beside: Beside, number: u64) -> bool { beside.state.with { mut state => state.waiting > 0 || state.has_ended || state.unwanted.contains(number) } }
 priv fn Beside.wants(beside: Beside, number: u64) -> bool { beside.state.with { mut state => !state.has_ended && !state.unwanted.contains(number) } }
 
 /// Hands a compaction of the recording at `path` over. Nothing when nobody works any more; then it is laid out at the next commit.

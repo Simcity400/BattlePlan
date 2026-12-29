@@ -411,6 +411,7 @@ pub struct SidesDrawing {
 }
 pub fn SidesDrawing.new() -> SidesDrawing { SidesDrawing { books: [], boards: [], tally: Tally.nothing(0), operands: game.air.Operands.new(), lines: Map.new(), is_unkeyed: false } }
 impl facts.sweep.Drawing for SidesDrawing {
+    fn is_plain(_drawing: SidesDrawing) -> bool { true }
     fn looks_at(_drawing: SidesDrawing) -> Vec<facts.kit.Field> { sides_reads() }
     /// When a truce runs out.
     fn wake(drawing: SidesDrawing) -> i32 { if drawing.books.is_empty() { std.i32.MAX } else { drawing.books[0].held.until } }

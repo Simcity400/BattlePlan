@@ -122,12 +122,19 @@ priv fn Lexer.next(mut lexer: Lexer) -> Option<Lexed> fails { content.Failure } 
     }
     .Some(Lexed { offset: at, what })
 }
-priv fn ends_word(byte: u8) -> bool { is_space(byte) || byte is '{' | '}' | '=' | '<' | '>' | '"' | '#' }
+/// Spaces and `{ } = < > " #`: asked for every byte, so those below 64 are bits of one number.
+@inline
+fn ends_word(byte: u8) -> bool { if byte < 64 { WORD_ENDS >> byte.to_u64() & 1 == 1 } else { byte is '{' | '}' } }
+priv const WORD_ENDS: u64 = 0x7000_000D_0000_3600
 
 /// The text behind the quote at `start`.
 priv fn Lexer.quoted(mut lexer: Lexer, start: u64) -> Vec<u8> fails { content.Failure } {
     let bytes = lexer.bytes
-    let out: Vec<u8> = []
+    // Nearly every text is as it stands.
+    let to = lexer.position
+    while to < bytes.len() && !(bytes[to] is 0 | '"' | '\\') { to += 1 }
+    let out = bytes[lexer.position..to].to_vec()
+    lexer.position = to
     while lexer.position < bytes.len() {
         let offset = lexer.position
         let byte = bytes[offset]

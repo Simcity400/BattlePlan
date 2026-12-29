@@ -379,3 +379,39 @@ test "drop_gone_focus clears focus when a control leaves the screen and keeps fo
     r.drop_gone_focus(with_find, mut kept)
     assert r.focused == .Some(key("sidebar search"))
 }
+
+priv fn mode_popup() -> Layer {
+    let own = Layer { cover: .Some(draw.marks.Rect.of(0.0, 40.0, 120.0, 120.0)), holds_tab: true, is_popup: true, ..Layer.new(key("countries")) }
+    own.places = [place("top", 0.0, 40.0, Sense.CLICK), place("choose", 30.0, 40.0, Sense.CLICK), place("groups", 60.0, 40.0, Sense.CLICK), place("count", 0.0, 70.0, Sense.CLICK)]
+    own.choices = [Choice { keys: [key("top"), key("choose"), key("groups")], chosen: .Some(key("top")) }]
+    own
+}
+
+test "N122: Home, End, and arrow keys enter a pointer-opened popup without a row walk instead of staying stuck on the widget" {
+    // Sequence 1: pointer focuses widget -> popup opens -> Home, Down, Down.
+    let (r, layers) = (Router.new(), page())
+    let _ = after(mut r, layers, [.Moved(point(5.0, 55.0)), button(5.0, 55.0, true), button(5.0, 55.0, false)], 1.0)
+    assert r.focused == .Some(key("widget")) && !r.is_led_by_keys
+    layers.push(mode_popup())
+    let t0 = after(mut r, layers, [press(.Home, false)], 1.1)
+    assert r.focused == .Some(key("top")) && r.is_led_by_keys
+    assert !t0.any({ one => one is .Into { what: .Key { .. }, .. } }) && t0.any({ one => one is .Into { key: on, what: .Focused(false) } && on == key("widget") })
+    let t1 = after(mut r, layers, [press(.Down, false)], 1.2)
+    assert r.focused == .Some(key("choose")) && t1.any({ one => one is .Chosen(k) && k == key("choose") })
+    let t2 = after(mut r, layers, [press(.Down, false)], 1.3)
+    assert r.focused == .Some(key("groups")) && t2.any({ one => one is .Chosen(k) && k == key("groups") })
+
+    // Sequence 2: pointer focuses widget -> popup opens -> direct Down advances from the chosen segment.
+    let (r2, layers2) = (Router.new(), page())
+    let _ = after(mut r2, layers2, [.Moved(point(5.0, 55.0)), button(5.0, 55.0, true), button(5.0, 55.0, false)], 2.0)
+    layers2.push(mode_popup())
+    let d0 = after(mut r2, layers2, [press(.Down, false)], 2.1)
+    assert r2.focused == .Some(key("choose")) && d0.any({ one => one is .Chosen(k) && k == key("choose") })
+
+    // Sequence 3: End enters at the last stop of a pointer-opened popup.
+    let (r3, layers3) = (Router.new(), page())
+    let _ = after(mut r3, layers3, [.Moved(point(5.0, 55.0)), button(5.0, 55.0, true), button(5.0, 55.0, false)], 3.0)
+    layers3.push(mode_popup())
+    let _ = after(mut r3, layers3, [press(.End, false)], 3.1)
+    assert r3.focused == .Some(key("count"))
+}

@@ -19,3 +19,31 @@ test "a later file of defines changes what an earlier one says" {
         assert broken is .None
     }
 }
+
+test "missing game defines use the native initial value and warn once for each name requested" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-defines")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.script.sample_mount(folder.join("rules")?, [("common/defines/rules.lua", "NDefines = { NGraphics = { SUN_HEIGHT = 17, BORDER_WIDTH = 'broken' } }")])?
+        defer content.script.close_sample(move mount)
+        let own = for_display(mount.layers())?
+        assert own.number("NGraphics", "GRADIENT_BORDERS_REFRESH_FREQ")? == 0.0
+        assert own.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION")? == 0
+        assert own.numbers("NGraphics", "AMBIENT_LIGHT_POS_X")? == [0.0, 0.0, 1.0]
+        assert own.numbers("NGraphics", "STRATEGIC_NAVY_COLOR_NEUTRAL")? == [0.0, 0.0, 0.0, 0.0]
+        assert !own.boolean("NMapMode", "SHOW_DEPLOYED_GENERAL_FRONT_LINES")?
+        assert own.numbers("NGame", "GAME_SPEED_SECONDS")?.is_empty()
+        assert own.text("NGame", "OIL_RESOURCE")? == ""
+        assert own.number("NGraphics", "SUN_HEIGHT")? == 17.0
+        assert (try own.number("NGraphics", "BORDER_WIDTH")) is .Err(_)
+        let other = own.clone()
+        assert other.number("NGraphics", "GRADIENT_BORDERS_REFRESH_FREQ")? == 0.0
+        let warnings: Vec<str> = []
+        mount.notes.so_far().append_to(mut warnings)
+        assert warnings.len() == 7
+        assert warnings.any({ line => line.contains("NDefines.NGraphics.GRADIENT_BORDERS_REFRESH_FREQ") })
+        assert warnings.any({ line => line.contains("NDefines.NGame.MAX_SCRIPTED_LOC_RECURSION") })
+        other.without_index("the recording's files changed")
+        assert (try other.number("NGraphics", "GRADIENT_BORDERS_REFRESH_FREQ")) is .Err(_)
+    }
+}

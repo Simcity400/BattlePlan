@@ -20,6 +20,7 @@ struct NameBook {
 }
 priv const ALWAYS: i32 = std.i32.MIN
 fn NameBook.new() -> NameBook { NameBook { run: NO_RUN, held: no_hour(0), places: Map.new(), texts: [], arts: [], paints: [], lists: [], hours: [] } }
+fn NameBook.is_empty(book: NameBook) -> bool { book.hours.is_empty() }
 /// Nothing was lacking when the names that stand in it were given.
 fn NameBook.is_whole_so_far(mut book: NameBook) { book.whole = book.hours.len() }
 /// More of the game's files is there, of the same ones: only what was named with something lacking is asked for again.
@@ -138,8 +139,23 @@ fn NameBook.some_of(book: NameBook, answer: Answer, rows: [u32], at: record.file
     let known: Vec<u32> = [row for row in rows if book.find(answer, row, at.hour) is .Some(_)]
     let (_, fresh) = few.look_up(answer, known, at.hour)
     let places: Vec<u32> = [book.find(answer, row, at.hour) ?? 0 for row in fresh]
-    few.take_in(book.names_at(places, at.hour), places.len(), at, book.held)
+    let more = book.names_at(places, at.hour)
+    more.held = book.held
+    few.take_in(move more, places.len(), at, book.held)
     few
+}
+/// Merges known names for `rows` from `other` into `book`, skipping rows already known at `at.hour`.
+fn NameBook.take_from(mut book: NameBook, other: NameBook, answer: Answer, rows: [u32], at: record.file.RunHour) {
+    if other.run != at.run || !other.held.holds(at.hour) || other.hours.is_empty() { return }
+    let _ = book.open_at(at)
+    let available: Vec<u32> = [row for row in rows if other.find(answer, row, at.hour) is .Some(_)]
+    if available.is_empty() { return }
+    let (_, fresh) = book.look_up(answer, available, at.hour)
+    if fresh.is_empty() { return }
+    let places: Vec<u32> = [other.find(answer, row, at.hour) ?? 0 for row in fresh]
+    let more = other.names_at(places, at.hour)
+    more.held = other.held
+    book.take_in(move more, places.len(), at, other.held)
 }
 priv fn NameBook.find(book: NameBook, answer: Answer, row: u32, hour: i32) -> Option<u32> {
     let place = book.places.get_cloned(answer.id_bytes(row))?

@@ -9,6 +9,8 @@ priv layer NoFilms: app.agent.Films {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign } {
         let (variables, words) = (std.sys.Env.snapshot(), std.os.args())
-        provide { app.agent.Taken(variables), NoFilms } { app.agent.cli(words, "0.0.0") }
+        // Each comparison runs in its own directory. Keep the supplied recording name in the reply.
+        let folder: Option<str> = if words.len() >= 2 && words[0] == "data" && words[1] == "read" { .Some("") } else { .None }
+        provide { app.agent.Taken(variables), NoFilms } { app.agent.cli(words, "0.0.0", folder) }
     }
 }

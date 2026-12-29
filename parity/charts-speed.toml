@@ -1,5 +1,14 @@
 folders = ["pkg/campaign/content", "pkg/campaign/open", "pkg/facts/all", "pkg/facts/kit", "pkg/facts/production", "pkg/facts/world", "pkg/script/triggers", "apps/parity/charts-speed"]
 
+# `parity_charts_speed RECORDING - GAME USER CACHE datasets|views|parts|opening PART PARTS FROM [NAME ..]` (its head says what each prints). It compares nothing with
+# the Rust app: it times ours and shows with `parts` that no dataset asks for a part of the game's files that `campaign/content/page_parts.blood` does not name.
+#
+# Compared after texts read only the tables and columns that they look at (program of 7814154785 or, where nothing below it changed since, of 916f23dd20):
+# - `parity_charts named` against the app's kept replies: long8, history 7, one hour, 83 datasets of politics, diplomacy, research, intelligence, factions and spending: 80 equal, the other three are entries
+#   of charts.toml; feed, event choices and decisions at 31 hours of long8 and 48 of uk8: equal but for one hour of the feed (60820082) and a hidden event of uk8 (60817752), both of charts-rest.
+# - S1's comparison, uk8, three neighbouring hours, some 1,800 blocks with their lines in full, plain and linked: 0 differ.
+# - damaged-uk8, politics.focus, 24 hours from 60816990: every name is the one that somebody tells who has told nothing before.
+# NOT timed: the Rust app in turn with ours. Its chart command writes no time for a single chart; the figures of it below are those of the reader and the lead.
 
 [[cost]]
 what = "first page of forty rows with their names, long8, columns held, one round on a busy computer; before: the optimised program of charts-content b91d5b689f"
@@ -37,30 +46,39 @@ kind = "parts"
 recordings = ["long8"]
 blood = ["{recording}", "-", "{game}", "{user}", "{cache}", "parts", "0", "1", "0"]
 
+# The lines of the months are drawn in another way than the rows of an hour (`months_at`, equal to the Rust app by charts.toml): each step is held against the rows of
+# its first and its last hour, and the highest that it holds against the row of a month's last hour, where one ends in it. Fails with 1 when one differs.
 [[case]]
 name = "months"
 kind = "parts"
 recordings = ["long8"]
 blood = ["{recording}", "7", "{game}", "{user}", "{cache}", "lines", "0", "1", "0", "production.spending-months"]
 
+# A page that is turned while its findings are being made, against a new board: a chart must keep nothing of what was said before it could be told. Dockyard
+# Spending, Military Factory IC and Army Losses of long8 said Not Recorded for that (the app at d900a8f619).
 [[case]]
 name = "early"
 kind = "parts"
 recordings = ["long8"]
 blood = ["{recording}", "7", "{game}", "{user}", "{cache}", "early", "0", "1", "0", "production.spending-months", "land.losses-months"]
 
+# One bit changed in each section of the columns that move every day, in a copy that lies in memory: every country and party keeps what stands still.
+# The Rust app reads only the columns that a text asks for as well (dashboard-text/src/scripted_text.rs:49, properties.rs:50); it was not run on such a copy.
 [[case]]
 name = "hurt"
 kind = "parts"
 recordings = ["fixture8"]
 blood = ["{recording}", "hurt"]
 
+# Searches of a worker against those in the turn that asks, with what each turn and each search took. The page opens 16,196 hours before the last one and goes
+# there: names have to be made ahead in both hours, or it fails.
 [[case]]
 name = "search"
 kind = "parts"
 recordings = ["long8"]
 blood = ["{recording}", "7", "{game}", "{user}", "{cache}", "search", "0", "1", "0", "politics.event-choices:road to victory", "politics.feed:germany", "politics.decisions:germany"]
 
+# No first answer and no step behind it may take longer than the Rust app's (485 to 576 ms for the months on one sandbox).
 [[case]]
 name = "budget"
 kind = "parts"

@@ -22,13 +22,11 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.spec = rpw.load_shipped_spec()
         prebuilt = helpers.create_synthetic_prebuilt(self.root / "bin", "0.1.2", "Alpha")
-        dxc_zip = helpers.create_synthetic_dxc_zip(self.root / "dxc.zip")
         self.pack_out = self.root / "pack"
         self.manifest = rpw.pack_windows(
             version="0.1.2",
             out_dir=self.pack_out,
             prebuilt_dir=prebuilt,
-            dxc_archive=dxc_zip,
             stage_only=True,
             allow_unpinned_fixtures=True,
         )
@@ -47,7 +45,7 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
             require_gui_subsystem=True,
         )
         self.assertEqual(problems, [])
-        self.assertEqual(report["verified_payload_count"], 10)
+        self.assertEqual(report["verified_payload_count"], 8)
 
     def test_release_checks_the_compiled_versions_even_with_matching_resources(self):
         version = self.manifest["version"]
@@ -57,9 +55,11 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
         def answer(command, **options):
             self.assertEqual(command[1:], ["--version"])
             self.assertEqual(command[0].parent, self.stage)
+            self.assertNotIn("GROQ_API_KEY", options["env"])
+            self.assertEqual(options["env"]["TEMP"], str(self.root / "version-profile"))
             return subprocess.CompletedProcess(command, 0, replies[command[0].stem], "")
 
-        with mock.patch.object(subprocess, "run", side_effect=answer):
+        with mock.patch.dict(os.environ, GROQ_API_KEY="fixture"), mock.patch.object(subprocess, "run", side_effect=answer):
             self.assertEqual(rsw.compiled_versions(self.stage, version, self.root), replies)
             for name, reply in replies.items():
                 with self.subTest(name=name), self.assertRaisesRegex(rsw.SmokeError, name):
@@ -68,6 +68,29 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
                         rsw.compiled_versions(self.stage, version, self.root)
                     finally:
                         replies[name] = reply
+
+    def test_repacking_even_one_other_library_fails_against_the_tested_build(self):
+        self.manifest["fixture_mode"] = False
+        tested = rsw.packages.runtime_hashes(self.stage, self.spec)
+        self.assertEqual(set(tested), {"wgpu_native.dll", "SDL3.dll"})
+        self.manifest["tested_libraries"] = tested
+        for entry in self.spec["entries"]:
+            if entry["path"] in tested and entry["origin"] != "blood":
+                entry["sha256"] = tested[entry["path"]]
+        self.assertEqual(rsw.validate_manifest_against_spec(self.manifest, self.spec), [])
+        for name in tested:
+            with self.subTest(name):
+                other = dict(tested, **{name: "0" * 64})
+                self.manifest["tested_libraries"] = other
+                problems = rsw.validate_manifest_against_spec(self.manifest, self.spec)
+                self.assertTrue(any(name in issue and "tested" in issue for issue in problems), problems)
+        del self.manifest["tested_libraries"]
+        self.assertTrue(rsw.validate_manifest_against_spec(self.manifest, self.spec))
+
+    def test_missing_import_stops_the_package_before_running_the_programs(self):
+        with mock.patch.object(rsw.native_names, "check_beside", side_effect=rsw.native_names.Refused("missing wgpuDraw")):
+            with self.assertRaisesRegex(rsw.SmokeError, "missing wgpuDraw"):
+                rsw.check_imports(self.stage, self.spec)
 
     def test_release_refuses_stale_numeric_versions_under_current_version_strings(self):
         for name in ("battleplan.exe", "battleplan-cli.exe", "battleplan-recorder.exe", "collector.dll"):
@@ -80,9 +103,9 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
 
     def test_relisting_stale_libraries_does_not_override_the_release_pins(self):
         self.manifest["fixture_mode"] = False
+        self.manifest["tested_libraries"] = rsw.packages.runtime_hashes(self.stage, self.spec)
         _, issues = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=False)
-        for name in ("SDL3.dll", "wgpu_native.dll", "dxcompiler.dll", "dxil.dll"):
-            self.assertTrue(any(name in issue and "pinned" in issue for issue in issues), issues)
+        self.assertTrue(any("SDL3.dll" in issue and "pinned" in issue for issue in issues), issues)
         for entry in self.spec["entries"]:
             if entry["path"].endswith(".dll") and entry["origin"] != "blood":
                 entry["sha256"] = rpw.sha256_file(self.stage / entry["path"])
@@ -90,9 +113,9 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
         self.assertEqual(issues, [])
 
     def test_missing_file_is_named(self):
-        (self.stage / "dxil.dll").unlink()
+        (self.stage / "SDL3.dll").unlink()
         _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=False)
-        self.assertIn("missing W5 (dxil.dll)", problems)
+        self.assertIn("missing W12 (SDL3.dll)", problems)
 
     def test_a_stale_collector_or_a_program_in_a_library_slot_fails_even_with_matching_hashes(self):
         other = helpers.create_synthetic_prebuilt(self.root / "old", "0.1.1", "Alpha")
@@ -106,6 +129,19 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
                 _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec,
                                                          is_extracted_installer=False, require_resources=True)
                 self.assertTrue(any(name in issue and problem in issue for issue in problems), problems)
+
+    def test_a_collector_stamped_as_an_application_fails_even_with_a_matching_hash(self):
+        path = self.stage / "collector.dll"
+        data = bytearray(path.read_bytes())
+        offset = data.index(b"\xbd\x04\xef\xfe\x00\x00\x01\x00") + 9 * 4
+        self.assertEqual(data[offset:offset + 4], b"\x02\x00\x00\x00")
+        data[offset] = 1
+        path.write_bytes(data)
+        entry = next(item for item in self.manifest["entries"] if item["path"] == path.name)
+        entry["sha256"] = rpw.sha256_bytes(data)
+        _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec,
+                                                  is_extracted_installer=False, require_resources=True)
+        self.assertTrue(any(path.name in issue and "dwFileType" in issue for issue in problems), problems)
 
     def test_extra_non_binary_file_and_legacy_licenses_are_refused(self):
         (self.stage / "notes.txt").write_text("extra", encoding="utf-8")
@@ -123,7 +159,7 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
         original = path.read_bytes()
         path.write_bytes(original[:-1] + (b"X" if original[-1:] != b"X" else b"Y"))
         _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=False)
-        self.assertTrue(any("W6 (LICENSE): sha256" in p for p in problems), problems)
+        self.assertTrue(any("W4 (LICENSE): sha256" in p for p in problems), problems)
 
     def test_unlisted_nsis_internal_is_refused(self):
         (self.stage / "uninstall.exe").write_bytes(helpers.build_synthetic_pe(machine=0x014C))
@@ -139,12 +175,12 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
         windowed = helpers.build_synthetic_pe(is_dll=False, subsystem=2, direct_imports=["KERNEL32.dll"])
         (self.stage / "battleplan-cli.exe").write_bytes(windowed)
         for entry in self.manifest["entries"]:
-            if entry["id"] == "W11":
+            if entry["id"] == "W9":
                 entry["size"] = len(windowed)
                 entry["sha256"] = rpw.sha256_bytes(windowed)
         _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=False, require_resources=True)
-        self.assertIn("W11 (battleplan-cli.exe): PE subsystem is gui, expected cui", problems, "a windowed CLI returns before its work is done")
-        self.assertIn("W11 (battleplan-cli.exe): missing embedded RT_VERSION resource", problems)
+        self.assertIn("W9 (battleplan-cli.exe): PE subsystem is gui, expected cui", problems, "a windowed CLI returns before its work is done")
+        self.assertIn("W9 (battleplan-cli.exe): missing embedded RT_VERSION resource", problems)
 
     def test_wrong_name_in_w1_version_resource_fails_when_required(self):
         cases = (

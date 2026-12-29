@@ -8,6 +8,7 @@ import numpy
 from PIL import Image
 
 NEAR = 24
+# As many pixels may differ: egui sets a dot, a ring that turns or the last row of a flag a part of a pixel elsewhere.
 FEW = 80
 ours, rust = map(pathlib.Path, sys.argv[1:3])
 

@@ -1,4 +1,33 @@
-﻿
+﻿<#
+.SYNOPSIS
+Ready-to-run disposable-VM judge for BattlePlan's first update from Rust to Blood, rollback,
+open-app coordination, and full-disk safety (open-points #310 & #165; T3.md section 5 point 4).
+
+.DESCRIPTION
+Run ONLY inside a disposable Windows x64 VM, Windows Sandbox, or throwaway Windows user profile.
+NEVER run on a developer or user workstation. Refuses unconditionally if BattlePlan folders or
+owned/legacy registry keys already exist; there is no override switch.
+
+Checks in order:
+  1. Fresh install & uninstall of the Blood setup via packaging/windows/disposable-install-check.ps1,
+     then cleans only the expected `agent\sessions\setup-test` session directory it left behind and
+     verifies the profile is clean again before step 2.
+  2. Legacy migration of the Blood setup via packaging/windows/disposable-migration-check.ps1.
+  3. Upgrade from last Rust nightly setup -> Blood setup -> downgrade to Rust -> upgrade to Blood
+     (two full round-trips), checking exact installed files, hashes, registry keys, shortcuts,
+     preserved settings/recordings, and strictly failing if Rust downgrade leaves SDL3.dll or
+     wgpu_native.dll behind (Point 165). For an old setup remove Blood first, keeping user data.
+  4. Mid-write failure: use -RollbackFaultInstaller built by prove_windows.py --vm-fault.
+     Check the saved copy of the staged app, all original files and absence of both new DLLs.
+     Each step can also run by itself with -Step N on a fresh disposable profile.
+  5. Open app and recorder coordination: starts the installed app and recorder, verifies BOTH
+     are still alive before setup launches, runs Blood setup with /S /P, verifies setup closed
+     the original PIDs via their control pipes and relaunched new instances from $installDir.
+  6. Optional full-disk check (-FullDiskInstallDir on a tiny disposable VHDX/volume): verifies
+     the target volume exists, is writable, and has strictly less free space than the Blood
+     payload, then confirms NSIS fails with 1603/2 and leaves zero Blood files (including
+     SDL3.dll and wgpu_native.dll) or recovery-* folders behind.
+#>
 [CmdletBinding()]
 param(
     [string]$RustInstaller,
@@ -164,6 +193,7 @@ function Assert-RollbackEvidence {
     Assert-Condition ($BloodDigests.ContainsKey('battleplan.exe')) "Blood manifest digests missing battleplan.exe."
     Assert-Condition ($BloodDigests['battleplan.exe'] -ne $BeforeDigests['battleplan.exe']) "Blood battleplan.exe digest equals Rust baseline; rollback cannot be distinguished."
 
+    # New setups leave the installed names alone until commit. The witness comes from the staged app.
     $bytesChangedDuring = $false
     foreach ($tracked in @('battleplan.exe', 'SDL3.dll')) {
         if (-not $DuringDigests.ContainsKey($tracked)) { continue }
@@ -323,6 +353,7 @@ $uninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BattlePl
 if ($Step -in 'all', '3', '4') { $rustManifestObj = Get-Content -LiteralPath $RustManifest -Raw | ConvertFrom-Json }
 $bloodManifestObj = Get-Content -LiteralPath $BloodManifest -Raw | ConvertFrom-Json
 
+# Step 1 & 2: Disposable install & legacy migration scripts (unchanged, driven by manifest).
 if ($Step -in 'all', '1') {
     $installCheck = Join-Path $RepoRoot 'packaging\windows\disposable-install-check.ps1'
     & $installCheck -Installer $BloodInstaller -Manifest $BloodManifest
@@ -338,6 +369,7 @@ if ($Step -in 'all', '2') {
     Write-Output "PASS 2: legacy migration checks passed."
 }
 
+# Step 3: Rust -> Blood -> Rust -> Blood (twice) with preserved user settings & recordings.
 if ($Step -in 'all', '3') {
     $recSentinel = Join-Path $localData 'captures\keep-me.battleplan'
     $setSentinel = Join-Path $roamingData 'settings.json'
@@ -362,6 +394,7 @@ if ($Step -in 'all', '3') {
         }
         $down = Start-Process -WindowStyle Hidden -FilePath $RustInstaller -ArgumentList '/S /P' -Wait -PassThru
         Assert-Condition ($down.ExitCode -eq 0) "Round $round Blood->Rust downgrade failed (exit $($down.ExitCode))"
+        # Strict: fails if Rust downgrade leaves SDL3.dll or wgpu_native.dll behind (Point 165).
         Assert-ManifestFiles -InstallDir $installDir -ManifestObj $rustManifestObj
         Assert-Condition ((Get-Content -LiteralPath $recSentinel -Raw).Trim() -eq 'sentinel-recording') "Round $round lost recording"
         Assert-Condition ((Get-Content -LiteralPath $setSentinel -Raw).Trim() -eq '{"version":2,"document":{}}') "Round $round lost settings"
@@ -369,6 +402,7 @@ if ($Step -in 'all', '3') {
     Write-Output "PASS 3: Rust <-> Blood round-trip upgrade and downgrade passed twice with zero leftover DLLs."
 }
 
+# The fault occurs after the app and both new DLLs have entered the transaction.
 if ($Step -in 'all', '4') {
     if ($Step -eq '4') {
         $p = Start-Process -WindowStyle Hidden -FilePath $RustInstaller -ArgumentList '/S' -Wait -PassThru
@@ -379,6 +413,8 @@ if ($Step -in 'all', '4') {
     $bloodDigests = Get-ManifestDigests -ManifestObj $bloodManifestObj
     $during = [System.Collections.Generic.HashSet[string]]::new()
     $fail = Start-Process -WindowStyle Hidden -FilePath $RollbackFaultInstaller -ArgumentList '/S /P' -PassThru
+    # An older fault setup writes a text digest. It only counts alongside an
+    # independent observation of that digest in the installed program.
     if ($RollbackProofFile -like '*.txt') {
         $installed = Join-Path $installDir 'battleplan.exe'
         while (-not $fail.HasExited) {
@@ -396,6 +432,7 @@ if ($Step -in 'all', '4') {
     Write-Output "PASS 4: Interrupted publication kept every Rust file byte-for-byte and left both new DLLs out."
 }
 
+# Step 5: Upgrade to Blood while app and recorder are running (alive before setup, closed via control pipes, relaunched).
 if ($Step -in 'all', '5') {
     $upFinal = Start-Process -WindowStyle Hidden -FilePath $BloodInstaller -ArgumentList '/S /P' -Wait -PassThru
     Assert-Condition ($upFinal.ExitCode -eq 0) "Blood install before open-app test failed"
@@ -408,6 +445,7 @@ if ($Step -in 'all', '5') {
         $appProc.Refresh()
         $recProc.Refresh()
         Assert-OpenAppsAliveBeforeSetup -AppAlive (-not $appProc.HasExited) -RecorderAlive (-not $recProc.HasExited)
+        # -Wait also waits for the two programs setup has just relaunched.
         $overOpen = Start-Process -WindowStyle Hidden -FilePath $BloodInstaller -ArgumentList '/S /P' -PassThru
         $overOpen.WaitForExit()
         Assert-Condition ($overOpen.ExitCode -eq 0) "Upgrade over open app and recorder failed (exit $($overOpen.ExitCode))"
@@ -440,9 +478,11 @@ if ($Step -in 'all', '5') {
     Write-Output "PASS 5: Setup verified open app & recorder alive before start, closed them via control pipes, and relaunched new instances."
 }
 
+# Step 6: Optional full-disk check on a tiny disposable volume.
 if ($FullDiskInstallDir -and $Step -in 'all', '6') {
     $space = Assert-FullDiskPrecondition -FullDiskInstallDir $FullDiskInstallDir -BloodManifestObj $bloodManifestObj
     Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $FullDiskInstallDir 'battleplan.exe'))) "FullDiskInstallDir already holds battleplan.exe before full-disk check."
+    # Verify target parent is writable for a 0-byte probe so failure is ENOSPC, not permission denied.
     $probeParent = Split-Path -Path $FullDiskInstallDir -Parent
     $writeProbe = Join-Path $probeParent ('.bp-write-probe-' + [Guid]::NewGuid().ToString('N'))
     try {
@@ -460,6 +500,7 @@ if ($FullDiskInstallDir -and $Step -in 'all', '6') {
     }
 }
 
+# Clean uninstall of the disposable test install.
 if ($Step -in 'all', '3', '4', '5') {
     $un = Start-Process -WindowStyle Hidden -FilePath (Join-Path $installDir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
     Assert-Condition ($un.ExitCode -eq 0) "Final disposable uninstall failed"

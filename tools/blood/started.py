@@ -19,14 +19,18 @@ import time
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "local")]
 
 NORMAL = 0x20
+# On 26 December 2026 an app under test grew to 38 GB and took the computer down with everything on it. The Rust app never needed 3 GB for a page.
 MEMORY = 8 << 30
+# On 28 December 2026 an app and a command line of different ages began each other without end. The parts of the sweep need 12 at the most.
 PROCESSES = 64
 ENDS_WITHIN = 30
 TURN = 180
 YOUNG = 45
 GIB = 1 << 30
 SPARE, SHARE = 6 * GIB, 4 * GIB
+# What each closed job of this process took at the most, for whoever plans how many fit beside each other.
 PEAKS = []
+# What notes the functions that the programs run (touched.py), or None.
 WATCH = None
 
 
@@ -37,6 +41,16 @@ def promised():
 
         return machine.memory_status(machine.kernel32(), strict=False).available_file
     return next(int(line.split()[1]) << 10 for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemAvailable"))
+
+
+def idle():
+    """The time that the processors had nothing to do and all their time so far, in one unit. (0, 0) where that is not known."""
+    if os.name == "nt":
+        import machine
+
+        return machine.system_times(machine.kernel32(), strict=False)[:2]
+    fields = [int(part) for part in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]]
+    return fields[3] + fields[4], sum(fields)
 
 
 def room(young):
@@ -94,7 +108,7 @@ class Limits:
         while self.job.k.GetQueuedCompletionStatus(self.port, c.byref(code), c.byref(key), c.byref(pid), 0xFFFFFFFF):
             if not key.value:
                 return
-            if code.value in (3, 10):
+            if code.value in (3, 10):  # JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT
                 self.hit = f"{PROCESSES} processes" if code.value == 3 else f"{self.gib} GiB memory"
                 self.job.terminate()
                 return
@@ -113,7 +127,7 @@ def process_memory_limit(memory_gib=None):
 
 class Programs:
     def __init__(self, memory_gib=None):
-        self.started, self.job = [], None
+        self.started, self.job, self.took = [], None, None
         self.limit = None
         if os.name == "nt":
             import machine
@@ -148,7 +162,7 @@ class Programs:
 
     def worked(self):
         """The seconds of a processor that they have used so far, those that have ended included. Known on Windows only; elsewhere 0."""
-        return self.job.usage()[0] if self.job is not None else 0
+        return self.took if self.took is not None else self.job.usage()[0] if self.job is not None else 0
 
     def peak(self):
         """The most memory that they had together so far, in bytes. Known on Windows only; elsewhere 0."""
@@ -175,7 +189,8 @@ class Programs:
                 raise RuntimeError("Windows job still has live processes after termination")
         finally:
             if self.job is not None:
-                PEAKS.append(self.peak())
+                self.took, peak = self.job.usage()
+                PEAKS.append(peak)
                 try:
                     if self.limit:
                         self.limit.close()

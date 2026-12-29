@@ -1,0 +1,187 @@
+/// Makes the findings of a run beside its hours. The writer hands over what each hour changed, and somebody on a task of his own goes along (`recorder.after.find_beside`). What he is done
+/// with comes back in parts, which the writer puts into the recording as soon as he hears of them, and the last one of each finding when the run ends. So little of what
+/// grows with a campaign waits for its end.
+///
+/// A run whose findings could not be made so ends without them, and `recorder.after.complete` makes them.
+///
+/// The looks of the map are made there too, a part for every so many hours (`record.looks.PART_HOURS`), out of what the file holds once a compaction has begun: until the next commit nothing
+/// of it moves. Nobody waits for the last hours: whoever opens the recording works those out.
+namespace publish.live
+
+/// What is said of one run, by the number that `Finder` gave it.
+pub struct FinderJob { pub key: u64, pub step: FinderStep }
+pub enum FinderStep {
+    /// It begins, with its tables as they were declared. A campaign has one run at a time, so whatever was made of another one of it is let go.
+    Begins { campaign: Vec<u8>, declared: record.file.RunDirectory }
+    /// It goes on behind the hours that the recording at `path` holds in its first `length` bytes.
+    GoesOn { campaign: Vec<u8>, path: str, length: u64, run: u32 }
+    Hours(record.write.Told)
+    /// The looks from hour `from` on to the last one that the recording at `path` had at `place`.
+    Looks { path: str, place: record.file.RevisionPlace, run: u32, from: i32, rules: record.looks.Rules }
+    /// It ended with this hour, and its writer waits for the last parts and for `Ended`.
+    Ends(i32)
+}
+pub enum FinderAnswer {
+    Parts(Vec<record.write.FoundPart>)
+    /// A part of the looks and the hour behind it, or nothing if the read failed.
+    Looks(Option<(Vec<u8>, i32)>)
+    /// The read succeeded but these hours lack inputs the map needs.
+    IncompleteLooks
+    /// What the file had when the run was taken up is read as far as the recorder may move it.
+    Opened
+    /// All hours are gone through that the file had when the run was taken up.
+    CaughtUp
+    /// Nothing comes any more. Without the last parts nobody could make the findings.
+    Ended
+}
+priv struct Answer { key: u64, answer: FinderAnswer }
+
+/// One for a recorder, for all its campaigns. It has to be closed, but isn't marked `linear`: the compiler lends no value with that mark to a task.
+pub struct Finder {
+    jobs: std.sync.Channel<FinderJob>
+    answers: std.sync.Channel<Answer>
+    /// What has to be told of every run, and the findings that are made of it.
+    followed: Vec<record.write.Followed>
+    /// The findings, and the looks behind them.
+    names: Vec<record.write.FoundName>
+    last: std.sync.Atomic<u64>
+    /// What came for a writer while another one listened: every campaign of a session keeps its writer until the recording stops.
+    post: std.sync.Mutex<Post>
+    /// Reset and requested under the same lock as the key that owns it.
+    pub gives_up: record.write.Stop
+}
+/// `left`: the runs that nobody listens for any more. `is_over`: no writer tells anything any more.
+priv struct Post {
+    kept: Vec<Answer>, left: Vec<u64>, is_over: bool, going: Option<u64>
+    /// The writer waits for one run at a time. It wants the last findings but can leave the map to the viewer.
+    ending: Option<u64> = .None
+    is_ending: bool = false
+}
+/// `followed`, `names`: `facts.all.followed` and `facts.all.found_names`, with that of the looks (`record.looks.PARTS_NAME`) behind them.
+pub fn Finder.new(move followed: Vec<record.write.Followed>, move names: Vec<record.write.FoundName>) -> Finder {
+    Finder { jobs: std.sync.Channel.unbounded<FinderJob>(), answers: std.sync.Channel.unbounded<Answer>(), followed, names, last: std.sync.Atomic.new(0u64), post: std.sync.Mutex.new<Post>(Post { kept: [], left: [], is_over: false, going: .None }), gives_up: record.write.Stop.new() }
+}
+
+/// The next job, for whoever does them. Nothing once `end` was called.
+pub fn Finder.next(finder: Finder) -> Option<FinderJob> {
+    let came = try finder.jobs.recv()
+    match move came { .Ok(job) => .Some(move job), .Err(_) => .None }
+}
+/// Every `Ends` is answered with `Ended` in the end, and every `GoesOn` with `CaughtUp`.
+pub fn Finder.answer(finder: Finder, key: u64, move answer: FinderAnswer) { let _ = finder.answers.send(Answer { key, answer }) }
+/// Before the hours of a run are gone through that its file has. False when nobody waits for them any more; as long as they are read `gives_up` says so.
+pub fn Finder.goes_through(finder: Finder, key: u64) -> bool {
+    finder.post.with({ mut post =>
+        post.going = .Some(key)
+        let wanted = !post.is_over && post.ending != .Some(key) && !post.left.contains(key)
+        if wanted { finder.gives_up.again() } else { finder.gives_up.ask() }
+        wanted
+    })
+}
+/// Whether the writer stands and waits for the last findings of a run.
+pub fn Finder.is_awaited(finder: Finder) -> bool { finder.post.with({ mut post => post.is_over || post.is_ending }) }
+/// They are there.
+fn Finder.has_ended(finder: Finder) { finder.post.with({ mut post => post.is_ending = false }) }
+/// Nobody listens for a run any more.
+fn Finder.leave(finder: Finder, key: u64) {
+    finder.post.with({ mut post =>
+        post.left.push(key)
+        post.kept.retain { answer => answer.key != key }
+        if post.going == .Some(key) { finder.gives_up.ask() }
+    })
+}
+/// No writer tells anything any more.
+pub fn Finder.end(finder: Finder) {
+    finder.post.with({ mut post =>
+        post.is_over = true
+        finder.gives_up.ask()
+    })
+    std.sync.Channel.close(finder.jobs)
+}
+pub fn Finder.close(move finder: Finder) {
+    let Finder { jobs, answers, post, .. } = move finder
+    let _ = std.sync.Mutex.into_inner(move post)
+    jobs.release()
+    answers.release()
+}
+
+/// A run that somebody makes the findings of.
+@derive(Copy)
+struct FollowedRun {
+    key: u64, is_caught_up: bool
+    /// Whether nothing in the file may move yet, because its end is still to be read.
+    holds_file: bool = false
+    /// Its looks: how many parts there are, the hour that the next one begins with, and whether it is being made. Nothing where none can be added.
+    looks: Option<(u64, i32)> = .None
+    makes_looks: bool = false
+}
+
+fn Finder.tell(finder: Finder, key: u64, move step: FinderStep) {
+    if step is .Ends(_) {
+        // Catch-up is over before the writer sends Ends. Only the map can still
+        // be reading the file, or have a read waiting in front of Ends.
+        finder.post.with({ mut post =>
+            post.ending = .Some(key)
+            post.is_ending = true
+            if post.going == .Some(key) { finder.gives_up.ask() }
+        })
+    }
+    let _ = finder.jobs.send(FinderJob { key, step })
+}
+/// A number for a run that somebody writes.
+fn Finder.key(finder: Finder) -> u64 { finder.last.fetch_add(1, .Relaxed) + 1 }
+
+/// The next answer for a run. All writers stand on one task: whoever listens puts what is for the others where they look first.
+priv fn Finder.next_for(finder: Finder, key: u64, waits: bool) -> Option<FinderAnswer> {
+    let kept = finder.post.with({ mut post => post.take(key) })
+    if move kept is .Some(told) { return .Some(move told) }
+    loop {
+        let came: Option<Answer> = if waits { let one = try finder.answers.recv(); (move one).ok() } else { finder.answers.try_recv().ok() }
+        let .Some(answer) = move came else { return .None }
+        if answer.key == key {
+            let Answer { answer: told, .. } = answer
+            return .Some(move told)
+        }
+        let _ = finder.post.with({ mut post => post.keep(answer); true })
+    }
+}
+priv fn Post.take(mut post: Post, key: u64) -> Option<FinderAnswer> {
+    let at = post.kept.find_index({ answer => answer.key == key })?
+    let found: Option<FinderAnswer> = .None
+    let place: u64 = 0
+    for own in move std.mem.replace(mut post.kept, []) {
+        if place == at { let Answer { answer, .. } = own; found = .Some(move answer) } else { post.kept.push(move own) }
+        place += 1
+    }
+    found
+}
+priv fn Post.keep(mut post: Post, move answer: Answer) { if !post.left.contains(answer.key) { post.kept.push(move answer) } }
+
+/// What came of a run since the last time: its parts, and whether it was the end. Only a call that `waits` waits, for the end.
+fn Finder.heard(finder: Finder, mut run: FollowedRun, waits: bool) -> (Vec<record.write.FoundPart>, bool) {
+    let parts: Vec<record.write.FoundPart> = []
+    loop {
+        let came = finder.next_for(run.key, waits)
+        let .Some(told) = move came else { return (parts, false) }
+        match move told {
+            .Parts(more) => parts.append_move(more)
+            .IncompleteLooks => {
+                run.makes_looks = false
+                run.looks = .None
+            }
+            .Looks(made) => {
+                run.makes_looks = false
+                // A compaction can move a section during the read. Only a complete
+                // part advances the cursor. The next commit can ask again.
+                let .Some((count, _)) = run.looks else { continue }
+                if move made is .Some((bytes, next)) {
+                    parts.push(record.write.FoundPart { finding: (finder.names.len() - 1).to_u32(), number: count, is_last: false, bytes })
+                    run.looks = .Some((count + 1, next))
+                }
+            }
+            .Opened => run.holds_file = false
+            .CaughtUp => { run.is_caught_up = true; run.holds_file = false }
+            .Ended => return (parts, true)
+        }
+    }
+}

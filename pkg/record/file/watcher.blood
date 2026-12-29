@@ -6,12 +6,18 @@ pub trait Watcher {
     fn hears(watcher: Self) -> bool
     /// A row of which it never wants to hear. What changes in it may be passed over, and the cells that come back may have it as it was.
     fn passes(watcher: Self, row: u64) -> bool { let _ = watcher; let _ = row; false }
+    /// Of a row's changes up to this hour it needs the last one alone, so those before it may be passed over.
+    fn lasts_until(watcher: Self) -> i32 { let _ = watcher; std.i32.MIN }
     /// Whether it asks a plane for its cells by the plane's own functions alone, never by its lists: then the rows in front that are not there are not made (`decode_snapshot`).
     fn skips_front(watcher: Self) -> bool { let _ = watcher; false }
+    /// All that it is told from here on lies in later hours than what it was told so far.
+    fn hours_go_on(mut watcher: Self) { let _ = watcher }
     /// An epoch opens with these cells.
     fn opened(mut watcher: Self, plane: Plane, hour: i32)
     /// The changes after it, each row's in the order of their hours.
     fn number(mut watcher: Self, row: u64, hour: i32, number: i64)
+    /// Changes of a row in these hours, ascending, to these numbers.
+    fn numbers(mut watcher: Self, row: u64, hours: [i32], numbers: [i64]) { for at in 0..hours.len() { watcher.number(row, hours[at], numbers[at]) } }
     /// Changes of a row in these hours, ascending, whose number grows by as much as the hours do: `number` in the first of them. Some columns have
     /// hundreds of millions of such changes, and whoever makes little of them need not look at each.
     fn counts_up(mut watcher: Self, row: u64, hours: [i32], number: i64) { for hour in hours { watcher.number(row, hour, number.wrapping_add(hour.to_i64() - hours[0].to_i64())) } }
@@ -35,4 +41,22 @@ impl Watcher for Unwatched {
     fn number(mut watcher: Unwatched, row: u64, hour: i32, number: i64) { let _ = (row, hour, number) }
     fn bytes(mut watcher: Unwatched, row: u64, hour: i32, value: [u8]) { let _ = (row, hour, value.len()) }
     fn emptied(mut watcher: Unwatched, row: u64, hour: i32, state: State, reason: i64) { let _ = (row, hour, state, reason) }
+}
+
+/// Hears nothing either, and needs the cells of some rows alone.
+pub struct OnlyRows { priv wanted: Vec<bool> }
+/// `rows`: ascending, by their number in the run. The first row that is decoded has the number `first`.
+pub fn OnlyRows.of(rows: [u32], first: u64) -> OnlyRows {
+    let wanted: Vec<bool> = if rows.is_empty() { [] } else { Vec.filled(rows[rows.len() - 1].to_u64() + 1 - first, false) }
+    for row in rows { wanted[row.to_u64() - first] = true }
+    OnlyRows { wanted }
+}
+impl Watcher for OnlyRows {
+    fn hears(watcher: OnlyRows) -> bool { let _ = watcher.wanted.len(); false }
+    @inline
+    fn passes(watcher: OnlyRows, row: u64) -> bool { row >= watcher.wanted.len() || !watcher.wanted[row] }
+    fn opened(mut watcher: OnlyRows, plane: Plane, hour: i32) { let _ = (watcher.wanted.len(), plane.len(), hour) }
+    fn number(mut watcher: OnlyRows, row: u64, hour: i32, number: i64) { let _ = (watcher.wanted.len(), row, hour, number) }
+    fn bytes(mut watcher: OnlyRows, row: u64, hour: i32, value: [u8]) { let _ = (watcher.wanted.len(), row, hour, value.len()) }
+    fn emptied(mut watcher: OnlyRows, row: u64, hour: i32, state: State, reason: i64) { let _ = (watcher.wanted.len(), row, hour, state, reason) }
 }

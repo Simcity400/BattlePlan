@@ -352,6 +352,8 @@ priv fn push_country_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables,
 }
 /// What is worked out once for the designs of an answer, by the word of their type or of their equipment.
 priv struct TypesMade { reworks: Map<u32, (i64, u16)>, targets: Vec<ReworkTargets>, kinds: Map<(u32, bool), i64> }
+/// The recorded capital ship flag takes precedence over the type's category.
+priv const CAPITAL_SHIP: i64 = 64
 /// What `MODEL_KIND` holds for a design: the category that `facts.shared.Designs` gives it.
 priv fn TypesMade.kind(mut types: TypesMade, tables: facts.kit.Tables, variant: u64) -> i64 needs { facts.kit.Content } {
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)

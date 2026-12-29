@@ -27,14 +27,15 @@ pub enum Admit {
 @derive(Eq)
 pub enum Admits {
     Everything
-    /// Those that follow one of the `admitted` loads. `is_over`: nobody will decide about the others any more, so they are left out.
-    Loads { admitted: Vec<i64>, refused: Vec<i64>, is_over: bool }
+    /// Those that follow one of the `admitted` loads. `is_over`: the journal tells no more, so a branch without a load is left out. `asks`: somebody still decides about the other loads; nobody
+    /// does when it is over and this is false, and then they are left out.
+    Loads { admitted: Vec<i64>, refused: Vec<i64>, is_over: bool, asks: bool }
 }
 
 pub fn Admits.answer(admits: Admits, asked: Asked) -> Admit {
-    let .Loads { admitted, refused, is_over } = admits else { return .Write }
+    let .Loads { admitted, refused, is_over, asks } = admits else { return .Write }
     let .Some(load) = asked.load else { return if asked.is_last || (is_over && asked.is_hour) { .Skip } else { .Wait } }
-    if admitted.contains(load) { .Write } else if is_over || refused.contains(load) { .Skip } else { .Wait }
+    if admitted.contains(load) { .Write } else if refused.contains(load) || (is_over && !asks) { .Skip } else { .Wait }
 }
 
 /// Where the game facts come from that the recording has to carry.
@@ -76,6 +77,8 @@ pub struct Orders {
     pub facts: FactsFrom
     /// The pack is still being made. No hour is written before it is there.
     pub is_packing_facts: bool
+    /// The recording has its place among the others already, though more of it comes: then the journal's segments go behind each commit, also when the session is over.
+    pub is_placed: bool = false
     /// The session has ended: nothing is held back for a game any more.
     pub is_over: bool
     pub rhythm: Rhythm

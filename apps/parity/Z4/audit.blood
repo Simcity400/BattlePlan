@@ -88,8 +88,7 @@ priv fn audit(path: str, sample: str) needs { record.file.Reading, std.tasks.Tas
     for run in on.runs {
         let number = run.directory.run
         let .Some(branch) = on.records.branch_of(number) else { fail Problem { why: "no branch for run $number" } }
-        let .Some(place) = on.records.branches.find_index({ one => one.branch == branch }) else { fail Problem { why: "no session for run $number" } }
-        let session = on.records.branches[place].session
+        let session = game_session(on.records, branch)?
         for hour in run.directory.first..=run.directory.through {
             let all = sample == "all" || chosen.contains(hour) || hour == run.directory.first || hour == run.directory.through
             let read = if all { checked_rows(on, run, tables, hour)? } else { checked_rows(on, run, [.Clock, .Campaign], hour)? }

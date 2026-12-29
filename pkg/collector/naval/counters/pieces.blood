@@ -18,10 +18,19 @@ struct Pieces {
     /// The places on the shelf in the order of the walk, and those whose number of the way is to be read from the picture.
     priv order: Vec<u32>
     priv under_way: Vec<u32>
-    /// Whether any row is another one since the lists were made.
-    has_changed: bool
+    /// Whether the lists have to be made anew: a fleet is another one, or the task forces are, or their order.
+    priv has_changed: bool
+    /// Else the places on the shelf of which something is another one since the lists were made.
+    priv renewed: Vec<u32>
+    /// By the places on the shelf: where a task force stands in the lists, and where its mission does, `NO_MISSION` for none.
+    priv listed_at: Vec<Listed>
+    /// So many rows of the lists were put where another one stood.
+    priv replaced: u64
 }
-fn Pieces.new() -> Pieces { Pieces { picture: collector.raw.Picture.new("TaskForceCounterInputs, FleetCounterInputs, TaskForceMapMotion, TaskForceMissions"), navies: collector.world.map.Navies.new(), fleets: Map.new(), shelf: [], places: Map.new(), order: [], under_way: [], has_changed: true } }
+@derive(Copy)
+priv struct Listed { row: u32, mission: u32 }
+priv const NO_MISSION: u32 = std.u32.MAX
+fn Pieces.new() -> Pieces { Pieces { picture: collector.raw.Picture.new("TaskForceCounterInputs, FleetCounterInputs, TaskForceMapMotion, TaskForceMissions"), navies: collector.world.map.Navies.new(), fleets: Map.new(), shelf: [], places: Map.new(), order: [], under_way: [], has_changed: true, renewed: [], listed_at: [], replaced: 0 } }
 fn Pieces.each_picture(mut pieces: Pieces, visit: (mut collector.raw.Picture) -> ()) { visit(mut pieces.picture) }
 fn Pieces.forget(mut pieces: Pieces) {
     pieces.picture.forget()
@@ -31,6 +40,8 @@ fn Pieces.forget(mut pieces: Pieces) {
     pieces.places.clear()
     pieces.order.clear()
     pieces.under_way.clear()
+    pieces.renewed.clear()
+    pieces.listed_at.clear()
     pieces.has_changed = true
 }
 
@@ -42,24 +53,18 @@ priv const FAULT: u32 = 1
 priv const NO_NUMBER: u32 = 2
 
 /// Behind the closed gate, and behind the pass that has compared everything. `stands`: what was read of an arrival may still count (`Arrivals.begin`).
+///
+/// While the fleets have the task forces that they had, only what differs is asked for. In any other hour each piece is, so that the picture knows who is gone.
 fn Pieces.look(mut pieces: Pieces, game: u64, mut arrivals: engine.ship.Arrivals, stands: bool, certify: u64 -> Option<(u64, u64)>, leaders: u64 -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if pieces.navies.look(mut pieces.picture, game)? { pieces.has_changed = true }
     pieces.under_way.clear()
+    if pieces.look_at_fleets(game)? {
+        pieces.has_changed = true
+    } else if pieces.look_at_others(game, mut arrivals, stands, certify, leaders)? { return }
     let order: Vec<u32> = Vec.with_capacity(pieces.order.len())
     for i in 0..pieces.navies.countries().len() {
-        let owner = pieces.navies.countries()[i].pointer
         for place in 0..pieces.navies.fleets(i).len() {
             let fleet = pieces.navies.fleets(i)[place]
-            let read: Option<engine.ship.FleetCounterPiece> = look_at_fleet(mut pieces.picture, fleet)?
-            if move read is .Some(found) {
-                let _ = pieces.fleets.insert(fleet, move found)
-                pieces.has_changed = true
-            }
-            let tasks: Vec<u64> = []
-            if pieces.fleets.get_view(fleet) is .Some(known) {
-                if known.owner != owner { fail engine.memory.Refused { why: "fleet owner differs from country roster" } }
-                tasks = known.tasks.clone()
-            }
+            let tasks: Vec<u64> = if pieces.fleets.get_view(fleet) is .Some(known) { known.tasks.clone() } else { [] }
             for task in tasks { order.push(pieces.look_at_task(game, task, fleet, mut arrivals, stands, certify, leaders)?) }
         }
     }
@@ -68,6 +73,74 @@ fn Pieces.look(mut pieces: Pieces, game: u64, mut arrivals: engine.ship.Arrivals
         pieces.order = move order
         pieces.has_changed = true
         pieces.tidy()
+    }
+}
+/// Whether any fleet is another one, or none that was kept stands.
+priv fn Pieces.look_at_fleets(mut pieces: Pieces, game: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_moved = pieces.navies.look(mut pieces.picture, game)?
+    for i in 0..pieces.navies.countries().len() {
+        for place in 0..pieces.navies.fleets(i).len() {
+            let fleet = pieces.navies.fleets(i)[place]
+            let read: Option<engine.ship.FleetCounterPiece> = look_at_fleet(mut pieces.picture, fleet)?
+            if move read is .Some(found) {
+                let _ = pieces.fleets.insert(fleet, move found)
+                is_moved = true
+            }
+        }
+    }
+    if !is_moved { return false }
+    for i in 0..pieces.navies.countries().len() {
+        let owner = pieces.navies.countries()[i].pointer
+        for fleet in pieces.navies.fleets(i) { if pieces.fleets.get_view(fleet) is .Some(known) && known.owner != owner { fail engine.memory.Refused { why: "fleet owner differs from country roster" } } }
+    }
+    true
+}
+/// What was read anew of a task force, by the key of its piece.
+priv enum Read { Counter(Result<engine.ship.TaskForceCounterPiece, engine.memory.Refused>), Way(Result<engine.ship.WayPiece, engine.memory.Refused>), Arrival(engine.ship.Arrival) }
+
+/// The task forces are those of the hour before. False when the picture can't say what differs.
+priv fn Pieces.look_at_others(mut pieces: Pieces, game: u64, mut arrivals: engine.ship.Arrivals, stands: bool, certify: u64 -> Option<(u64, u64)>, leaders: u64 -> Option<(u64, u64)>) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for one in pieces.shelf {
+        let is_still = if one.arrival is .Some(before) { stands && arrivals.stands(one.task, before, certify, leaders) } else { false }
+        if !is_still { pieces.picture.walk_again(one.task + ITS_ARRIVAL) }
+    }
+    let read: Vec<(u64, Read)> = []
+    let .Some(others) = read_others(mut pieces.picture, game, mut arrivals, certify, leaders, mut read) else { return false }
+    for (key, seen) in others {
+        if key & 3 != ITS_WAY { continue }
+        if pieces.places.lookup(key - ITS_WAY) is .Some(place) { pieces.under_way.push(place) }
+    }
+    // Both are in the order of the walk. A comparison walks the others as well, only to see that nothing differs.
+    let walked: Vec<u64> = [key for (key, seen) in others if seen == .Walked]
+    let next: u64 = 0
+    for (key, found) in move read {
+        if next == walked.len() || walked[next] != key { continue }
+        next += 1
+        let .Some(place) = pieces.places.lookup(key & ~3) else { fail engine.memory.Refused { why: "task force counter was not kept" } }
+        let at = place.to_u64()
+        pieces.renewed.push(place)
+        match move found {
+            .Counter(counter) => {
+                let now = (move counter)?
+                if now.fleet != pieces.shelf[at].counter.fleet { fail engine.memory.Refused { why: "task force parent differs from fleet roster" } }
+                // Its fleet names it by its reference.
+                if now.id != pieces.shelf[at].counter.id { pieces.has_changed = true }
+                pieces.shelf[at].counter = move now
+            }
+            .Way(way) => pieces.shelf[at].way = (move way)?
+            .Arrival(arrival) => pieces.shelf[at].arrival = .Some(move arrival)
+        }
+    }
+    true
+}
+priv fn read_others(mut picture: collector.raw.Picture, game: u64, mut arrivals: engine.ship.Arrivals, certify: u64 -> Option<(u64, u64)>, leaders: u64 -> Option<(u64, u64)>, mut read: Vec<(u64, Read)>) -> Option<Vec<(u64, collector.raw.Seen)>> needs { engine.memory.Game } {
+    picture.again() { key, mut log =>
+        let task = key & ~3
+        read.push((key, match key & 3 {
+            ITS_WAY => .Way(walk_way(game, task, mut log))
+            ITS_ARRIVAL => .Arrival(walk_arrival(task, mut arrivals, certify, leaders, mut log))
+            _ => .Counter(walk_counter(game, task, mut log))
+        }))
     }
 }
 priv fn Pieces.look_at_task(mut pieces: Pieces, game: u64, task: u64, fleet: u64, mut arrivals: engine.ship.Arrivals, stands: bool, certify: u64 -> Option<(u64, u64)>, leaders: u64 -> Option<(u64, u64)>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -141,56 +214,100 @@ priv fn look_at_fleet(mut picture: collector.raw.Picture, fleet: u64) -> Option<
 }
 priv fn look_at_counter(mut picture: collector.raw.Picture, game: u64, task: u64) -> Option<engine.ship.TaskForceCounterPiece> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let read: Vec<Result<engine.ship.TaskForceCounterPiece, engine.memory.Refused>> = []
-    let seen = picture.piece(task) { mut log =>
-        provide { engine.memory.Memory.Noting() } {
-            read.push(try engine.ship.TaskForce.read_counter(game, task))
-            log.add(collector.raw.Noted.taken())
-        }
-        if read[read.len() - 1] is .Err(_) { log.fail_tables(FAULT) }
-    }
+    let seen = picture.piece(task) { mut log => read.push(walk_counter(game, task, mut log)) }
     if seen == .Same { return .None }
     for one in move read { return .Some((move one)?) }
     .None
 }
+priv fn walk_counter(game: u64, task: u64, mut log: collector.raw.Log) -> Result<engine.ship.TaskForceCounterPiece, engine.memory.Refused> needs { engine.memory.Game } {
+    let read = provide { engine.memory.Memory.Noting() } {
+        let found = try engine.ship.TaskForce.read_counter(game, task)
+        log.add(collector.raw.Noted.taken())
+        found
+    }
+    if read is .Err(_) { log.fail_tables(FAULT) }
+    read
+}
 /// Its number is only copied, and lies at the beginning.
 priv fn look_at_way(mut picture: collector.raw.Picture, game: u64, task: u64) -> (collector.raw.Seen, Option<engine.ship.WayPiece>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let read: Vec<Result<engine.ship.WayPiece, engine.memory.Refused>> = []
-    let seen = picture.piece(task + ITS_WAY) { mut log =>
-        let _ = log.take(task + engine.ship.TaskForce.WAY_DONE, 8, NO_NUMBER)
-        provide { engine.memory.Memory.Noting() } {
-            read.push(try engine.ship.TaskForce.read_way(game, task))
-            log.add(collector.raw.Noted.taken())
-        }
-        if read[read.len() - 1] is .Err(_) { log.fail_tables(FAULT) }
-    }
+    let seen = picture.piece(task + ITS_WAY) { mut log => read.push(walk_way(game, task, mut log)) }
     if seen != .Walked { return (seen, .None) }
     for one in move read { return (seen, .Some((move one)?)) }
     (seen, .None)
 }
-/// It is read twice: what others share is asked for the first time, and then stands in no log.
+priv fn walk_way(game: u64, task: u64, mut log: collector.raw.Log) -> Result<engine.ship.WayPiece, engine.memory.Refused> needs { engine.memory.Game } {
+    let _ = log.take(task + engine.ship.TaskForce.WAY_DONE, 8, NO_NUMBER)
+    let read = provide { engine.memory.Memory.Noting() } {
+        let found = try engine.ship.TaskForce.read_way(game, task)
+        log.add(collector.raw.Noted.taken())
+        found
+    }
+    if read is .Err(_) { log.fail_tables(FAULT) }
+    read
+}
 priv fn look_at_arrival(mut picture: collector.raw.Picture, task: u64, mut arrivals: engine.ship.Arrivals, certify: u64 -> Option<(u64, u64)>, leaders: u64 -> Option<(u64, u64)>) -> Option<engine.ship.Arrival> needs { engine.memory.Game } {
     let read: Vec<engine.ship.Arrival> = []
-    let seen = picture.piece(task + ITS_ARRIVAL) { mut log =>
-        let _ = arrivals.read(task, certify, leaders)
-        provide { engine.memory.Memory.Noting() } {
-            read.push(arrivals.read(task, certify, leaders))
-            log.add(collector.raw.Noted.taken())
-        }
-    }
+    let seen = picture.piece(task + ITS_ARRIVAL) { mut log => read.push(walk_arrival(task, mut arrivals, certify, leaders, mut log)) }
     if seen == .Same { return .None }
     for one in move read { return .Some(move one) }
     .None
 }
+/// It is read twice: what others share is asked for the first time, and then stands in no log.
+priv fn walk_arrival(task: u64, mut arrivals: engine.ship.Arrivals, certify: u64 -> Option<(u64, u64)>, leaders: u64 -> Option<(u64, u64)>, mut log: collector.raw.Log) -> engine.ship.Arrival needs { engine.memory.Game } {
+    let _ = arrivals.read(task, certify, leaders)
+    provide { engine.memory.Memory.Noting() } {
+        let found = arrivals.read(task, certify, leaders)
+        log.add(collector.raw.Noted.taken())
+        found
+    }
+}
 
-/// The gate is open again: brings the ways to this hour, and makes the lists from which the tables are told, unless they are what they were.
-fn Pieces.lay_out(mut pieces: Pieces, mut into: Lists) fails { engine.memory.Refused } {
-    for place in pieces.under_way {
+/// Which rows of the lists may be others than those of the hour before, by their places. `.None`: any.
+struct Others { counters: Vec<bool>, motion: Vec<bool>, missions: Vec<bool> }
+
+/// The gate is open again: brings the lists from which the tables are told to this hour.
+fn Pieces.lay_out(mut pieces: Pieces, mut into: Lists) -> Option<Others> fails { engine.memory.Refused } {
+    let under_way = std.mem.take(mut pieces.under_way)
+    for place in under_way {
         let task = pieces.shelf[place.to_u64()].task
         let number: Option<i64> = if pieces.picture.has_failed(task + ITS_WAY, NO_NUMBER)? { .None } else { .Some(std.bytes.load_i64_le(pieces.picture.bytes(task + ITS_WAY)?, 0)) }
         pieces.shelf[place.to_u64()].way.row.movement_numerator = number
     }
-    pieces.under_way.clear()
-    if !pieces.has_changed { return }
+    let renewed = std.mem.take(mut pieces.renewed)
+    // As many as there are lie behind the lists then, and nobody points there.
+    if pieces.has_changed || pieces.replaced > pieces.order.len() || pieces.have_missions_moved(renewed) {
+        pieces.lay_all(mut into)
+        return .None
+    }
+    let others = Others { counters: Vec.filled(pieces.order.len(), false), motion: Vec.filled(pieces.order.len(), false), missions: Vec.filled(into.missions.rows.len(), false) }
+    for place in renewed {
+        let listed = pieces.listed_at[place.to_u64()]
+        let row = listed.row.to_u64()
+        // Its counter, its way and its arrival may all be new.
+        if others.counters[row] { continue }
+        let one = pieces.shelf[place.to_u64()]
+        into.found.replace(row, one.counter.counter)
+        if listed.mission != NO_MISSION {
+            into.missions.replace(listed.mission.to_u64(), one.counter.mission)
+            others.missions[listed.mission.to_u64()] = true
+        }
+        into.motion.replace(row, one.counter.id, one.way)
+        if one.arrival is .Some(arrival) { into.motion.rows[row].fresh = .Some(arrival.inputs.clone()) }
+        others.counters[row] = true
+        others.motion[row] = true
+        pieces.replaced += 1
+    }
+    for place in under_way {
+        let row = pieces.listed_at[place.to_u64()].row.to_u64()
+        into.motion.rows[row].movement_numerator = pieces.shelf[place.to_u64()].way.row.movement_numerator
+        others.motion[row] = true
+    }
+    .Some(move others)
+}
+/// Whether one of these has a mission that had none, or the other way round.
+priv fn Pieces.have_missions_moved(pieces: Pieces, renewed: [u32]) -> bool { renewed.any({ place => pieces.shelf[place.to_u64()].counter.mission.rows.is_empty() != (pieces.listed_at[place.to_u64()].mission == NO_MISSION) }) }
+priv fn Pieces.lay_all(mut pieces: Pieces, mut into: Lists) {
     into = Lists.new()
     for i in 0..pieces.navies.countries().len() {
         for at in pieces.navies.fleets(i) {
@@ -200,12 +317,17 @@ fn Pieces.lay_out(mut pieces: Pieces, mut into: Lists) fails { engine.memory.Ref
             let _ = into.areas.insert(fleet.id, FleetAreas { numbers: fleet.regions.clone() })
         }
     }
-    for place in pieces.order {
-        let one = pieces.shelf[place.to_u64()]
+    pieces.listed_at = Vec.filled(pieces.shelf.len(), Listed { row: 0, mission: NO_MISSION })
+    for i in 0..pieces.order.len() {
+        let at = pieces.order[i].to_u64()
+        let one = pieces.shelf[at]
+        let missions = into.missions.rows.len()
         into.found.append(one.counter.counter)
         into.missions.append(one.counter.mission)
         into.motion.append(one.counter.id, one.way)
         if one.arrival is .Some(arrival) { into.motion.rows[into.motion.rows.len() - 1].fresh = .Some(arrival.inputs.clone()) }
+        pieces.listed_at[at] = Listed { row: i.to_u32(), mission: if into.missions.rows.len() == missions { NO_MISSION } else { missions.to_u32() } }
     }
+    pieces.replaced = 0
     pieces.has_changed = false
 }

@@ -161,6 +161,6 @@ fn Temp.destroy(move t: Temp, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } 
         }
         .QuerySet(q) => g.hal.destroy_query_set(q),
         .Draws(b) => s.keep_draw_buffer(b),
-        .KeptCopy { keeper, raw, extras } => give_back_copy(mut s, mut g, keeper, raw, extras),
+        .KeptCopy { keeper, raw, extras } => give_back_copy(mut g, keeper, raw, extras),
     }
 }

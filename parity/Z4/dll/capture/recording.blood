@@ -26,7 +26,7 @@ priv struct Frame {
     forts_carried: bool
     /// False when nobody hears of new names.
     knows_names: bool
-    /// The kept picture of the same rows held something else than they do.
+    /// The kept picture of the same rows held something else than they do, or a kept text another one than its event names.
     is_other_picture: bool
     changed: Vec<Row>
     built: Vec<Row>

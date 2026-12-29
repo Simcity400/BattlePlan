@@ -37,6 +37,12 @@ priv fn Texts.outside(texts: Texts, mut x: Expander, raw: str, about: About) -> 
     }
 }
 priv fn Texts.holder(texts: Texts, mut x: Expander, tag: str) -> u32 fails { content.Refused } {
+    if texts.oracle is .Some(oracle) {
+        if oracle.tag_at(tag, texts.given.world.rows.hour, texts.oracle_run) is .Some((slot, held)) {
+            x.oracle_held = x.oracle_held.and(held)
+            return slot
+        }
+    }
     let found = texts.given.world.country(mut x.notes, tag)
     found ?? { fail refused("no country holds the tag $tag at this hour") }
 }

@@ -204,6 +204,7 @@ fn Strand.take(mut strand: Strand, move told: Told) needs { std.sys.Clock, sys.m
         .Volumes(mix) => strand.engine.set_mix(mix)
         .Quiet => {
             strand.engine.silence()
+            strand.engine.evict(0.0)
             strand.view_id = .None
             strand.close_device()
         }

@@ -1,5 +1,7 @@
 folders = ["pkg/views/production", "pkg/widget/bars", "pkg/facts/kit"]
 
+# apps/parity/judged-widgets (`build parity_judged_widgets.main`) says in words what any widget shows: RECORDING GAME USER CACHE HOURS KIND/VIEW[:OPTION=VALUE] ..
+# The pictures are the judge's (tools/blood/judge.py); its looks widgets-bars, widgets-charts and widgets-tables show these widgets.
 
 [[allowed]]
 where = "production.produced-models as Ships Produced, view Mix: which group is opened into its types, the order of types and designs, and the main design of a type (long8, history 7, 60801000)"

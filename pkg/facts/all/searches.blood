@@ -76,36 +76,77 @@ pub fn search(on: record.file.Recording, kept: record.hour.Kept, found: [Found],
 pub enum Looking { Whole(SearchedPage), Short(Option<SearchedPage>) }
 /// The same for somebody who waits for it, whatever log it is. The texts of a page can stand in some hundred hours, each told from the world of its own, and he sees a dozen of its rows: so `says` gets the page as soon as those are told, with all other texts waiting.
 /// `has_all`: whether nothing of the game's files was lacking so far. It is asked once the rows are chosen, for which rows the game shows can hang on it, and once more when all of them have asked for everything that they are named with, before a single world is read.
+/// A log that is searched is named whole before its rows are chosen, so there that is asked before its worlds are read. Names that were given with something lacking don't stay in the index: the same search once more asks for them again.
 pub fn search_in_steps(on: record.file.Recording, kept: record.hour.Kept, found: [Found], line: record.hour.Line, loads: [i32], due: SearchDue, mut out: Answers, goes_on: () -> bool, has_all: () -> bool, says: (move SearchedPage) -> ()) -> Looking needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    if due.is_ahead() { let next = names_ahead(on, kept, found, line, due, mut out, goes_on)?; return .Whole(SearchedPage { due: due.clone(), page: no_page(due.question.dataset, record.file.RunHour { run: 0, hour: due.hour }), book: facts.kit.NameBook.new(), next }) }
-    pages(on, kept, found, line, loads, [due.question.clone()], due.hour, mut out)?
-    // Rows below others are not in the index.
-    let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[0].page.answer.keys.len()]
+    if due.is_ahead() { let next = names_ahead(on, kept, found, line, due, mut out, goes_on, has_all)?; return .Whole(SearchedPage { due: due.clone(), page: no_page(due.question.dataset, record.file.RunHour { run: 0, hour: due.hour }), book: facts.kit.NameBook.new(), next }) }
+    pages_named(on, kept, found, line, loads, [due.question.clone()], due.hour, mut out, false)?
+    if !due.question.ask.sift.is_plain() && has_all() && facts.kit.Content.awaits_worlds() {
+        // Everything else is there. What waits for its world is named with it, and what is told already is only looked up.
+        out.drop_untold()
+        pages_named(on, kept, found, line, loads, [due.question.clone()], due.hour, mut out, true)?
+    }
     if !has_all() {
-        out.pages.clear()
+        out.drop_untold()
         return .Short(.None)
     }
+    for own in mut out.index { own.book.is_whole_so_far() }
+    // Rows below others are not in the index.
+    let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[0].page.answer.keys.len()]
     if rows.is_empty() { return .Whole(out.take_found(due, false)) }
-    let own = out.pages[0].book.clone()
-    name_what_is_told(on, kept, found, mut out, 0, rows)?
-    if !has_all() {
-        facts.kit.Content.forget_worlds()
-        return .Short(.Some(out.take_found(due, true)))
-    }
-    if facts.kit.Content.awaits_worlds() {
-        let first = seen_first(out.pages[0].page, due.question.ask)
-        if first.len() < rows.len() {
+    let first = seen_first(out.pages[0].page, due.question.ask)
+    if first.len() < rows.len() {
+        let before_first = out.pages[0].book.clone()
+        name_what_is_told(on, kept, found, mut out, 0, first)?
+        if !has_all() {
             facts.kit.Content.forget_worlds()
-            out.pages[0].book = move own
-            let _ = page_names(on, kept, found, mut out, 0, first)?
-            own = out.pages[0].book.clone()
-            name_what_is_told(on, kept, found, mut out, 0, rows)?
-            says(out.found_so_far(due))
+            return .Short(.Some(out.take_found(due, true)))
         }
-        out.pages[0].book = move own
-        let _ = page_names(on, kept, found, mut out, 0, rows)?
+        if facts.kit.Content.awaits_worlds() {
+            out.pages[0].book = move before_first
+            let _ = page_names(on, kept, found, mut out, 0, first)?
+            if !has_all() {
+                facts.kit.Content.forget_worlds()
+                return .Short(.Some(out.take_found(due, true)))
+            }
+        }
+        out.remember_in_index(0, true)
+        let own = out.pages[0].book.clone()
+        name_what_is_told(on, kept, found, mut out, 0, rows)?
+        if !has_all() {
+            facts.kit.Content.forget_worlds()
+            let part = out.take_found(due, true)
+            says(part.clone())
+            return .Short(.Some(part))
+        }
+        if facts.kit.Content.awaits_worlds() {
+            says(out.found_so_far(due))
+            out.pages[0].book = move own
+            let _ = page_names(on, kept, found, mut out, 0, rows)?
+            if !has_all() {
+                facts.kit.Content.forget_worlds()
+                return .Short(.Some(out.take_found(due, true)))
+            }
+        }
+    } else {
+        let own = out.pages[0].book.clone()
+        name_what_is_told(on, kept, found, mut out, 0, rows)?
+        if !has_all() {
+            facts.kit.Content.forget_worlds()
+            return .Short(.Some(out.take_found(due, true)))
+        }
+        if facts.kit.Content.awaits_worlds() {
+            out.pages[0].book = move own
+            let _ = page_names(on, kept, found, mut out, 0, rows)?
+        }
     }
+    out.remember_in_index(0, has_all())
     .Whole(out.take_found(due, false))
+}
+/// Lets go of the page and of the names that something was lacking for.
+priv fn Answers.drop_untold(mut out: Answers) needs { facts.kit.Content } {
+    facts.kit.Content.forget_worlds()
+    for own in mut out.index { own.book.keep_whole() }
+    out.pages.clear()
 }
 priv fn Answers.found_so_far(out: Answers, due: SearchDue) -> SearchedPage { SearchedPage { due: due.clone(), page: out.pages[0].page.clone(), book: out.pages[0].book.clone(), moments: out.pages[0].moments.clone(), is_part: true } }
 /// The only page that stands there, which goes with it.

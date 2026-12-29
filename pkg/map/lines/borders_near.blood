@@ -1,0 +1,129 @@
+/// The borders that a picture can show. The whole lists of a view hold every border of the map, a million triangles and more, and near the ground hardly any of them is seen: then these are drawn in their
+/// place, in the same order, for strips overlap and blend.
+namespace map.lines
+
+/// By class what is drawn plainly, then for each of the other reasons the same again.
+priv const GROUPS: u64 = 24
+/// How far, in pixels of the map, a strip may reach beyond its points.
+priv const BESIDE: f32 = 2.0
+/// Where they would take more bytes than this, the whole lists are drawn. They serve some ten pictures of a camera that moves.
+priv const NEAR_BYTES: u64 = 2_097_152
+priv const SIGHT_USAGE: u64 = wgpu.BufferUsage.INDEX | wgpu.BufferUsage.STORAGE
+
+/// Corners of triangles that are drawn together.
+@derive(Copy, Eq)
+struct NearDraw { first: u32 = 0, count: u32 = 0 }
+
+struct NearBorders {
+    /// For which piece of the map and which copies `strips` were found.
+    held: Option<map.base.Footing> = .None
+    copies: Vec<f32> = []
+    /// Whether they are drawn. Where a picture shows too many, the whole lists are.
+    is_drawn: bool = false
+    strips: Vec<u32> = []
+    /// While they are found: from the south to the north how far to the west and to the east the piece reaches.
+    rows: Vec<[f32; 2]> = []
+    draws: [NearDraw; 24] = [NearDraw {}; 24]
+    buffer: map.base.Growing = map.base.Growing { label: "borders in sight", usage: SIGHT_USAGE }
+    /// The triangles that the card lays before the next picture.
+    jobs: StripJobs = StripJobs {}
+}
+
+fn NearBorders.release(mut near: NearBorders) needs { wgpu.Gpu } {
+    near.jobs.release()
+    near.buffer.release()
+}
+
+fn NearBorders.drawn(near: NearBorders, class: u32, reason: u8) -> NearDraw { near.draws[reason.to_u64() * 6 + class.to_u64()] }
+
+/// Finds and counts what is seen `now`, unless what is there serves. `is_anew`: a strip has another list than before. Whether other commands draw them.
+fn NearBorders.follow(mut near: NearBorders, laid: BorderStrips, list_of: [u8], is_anew: bool, copies: [f32], now: Option<map.base.Footing>, program: map.base.Program, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let was_drawn = near.is_drawn
+    let .Some(seen) = now else {
+        near.held = .None
+        near.is_drawn = false
+        return was_drawn
+    }
+    let stands = map.ground.same_floats(near.copies, copies) && near.held is .Some(held) && held.serves(seen)
+    if stands && !(is_anew && was_drawn) { return false }
+    if !stands {
+        let held = seen.farther()
+        near.copies.clear()
+        for offset in copies { near.copies.push(offset) }
+        near.held = .Some(held)
+        near.is_drawn = near.find(laid, held)
+    }
+    if !near.is_drawn { return was_drawn }
+    let before = near.draws
+    let used = near.lay(laid, list_of)
+    let is_new = near.buffer.fit(card, std.num.max(used * 4, 4), 65536)?
+    near.jobs.settle(program, near.buffer.buffer(), card, mut writes)?
+    is_new || !was_drawn || near.draws != before
+}
+
+/// Finds the strips on the piece. False when they take more than `most` bytes. A camera that comes down from afar asks this in each picture, so the piece is measured once in rows and not for each of 30,000 strips.
+fn NearBorders.find(mut near: NearBorders, laid: BorderStrips, piece: map.base.Footing, most: u64 = NEAR_BYTES) -> bool {
+    near.strips.clear()
+    near.rows.clear()
+    let ends = piece.ends()
+    let step = ((ends[3] - ends[1]) / MOST_ROWS).max(LEAST_ROW)
+    let edge = ends[1]
+    while edge <= ends[3] {
+        let next = edge + step
+        near.rows.push(piece.span(edge, next) ?? [std.f32.MAX, std.f32.MIN])
+        edge = next
+    }
+    let (words, last): (u64, f32) = (0, (near.rows.len() - 1).to_f32())
+    for at in 0..laid.ends.len() {
+        let own = laid.ends[at]
+        let (south, north) = (own[1] - BESIDE, own[3] + BESIDE)
+        if north < ends[1] || south > ends[3] { continue }
+        let (west, east) = (std.f32.MAX, std.f32.MIN)
+        for row in ((south - ends[1]) / step - ROW_SLIP).clamp(0.0f32, last).to_u64()..((north - ends[1]) / step + ROW_SLIP).clamp(0.0f32, last).to_u64() + 1 {
+            west = west.min(near.rows[row][0])
+            east = east.max(near.rows[row][1])
+        }
+        let is_near = false
+        for offset in near.copies { if own[2] + offset + BESIDE >= west && own[0] + offset - BESIDE <= east { is_near = true } }
+        if !is_near { continue }
+        near.strips.push(at.to_u32())
+        words += triangle_words(laid.strips[at].points.to_u32()).to_u64() * 2
+        if words * 4 > most { return false }
+    }
+    true
+}
+/// A row is so many pixels of the map high, or more where the piece reaches to the horizon. A strip counts for the next one as well where its end lies this near to it.
+priv const LEAST_ROW: f32 = 16.0
+priv const MOST_ROWS: f32 = 256.0
+priv const ROW_SLIP: f32 = 0.01
+
+/// Lays out their draws and tells the card which strips belong to each. Answers how many words all of them take.
+fn NearBorders.lay(mut near: NearBorders, laid: BorderStrips, list_of: [u8]) -> u64 {
+    let next: [u32; 24] = [0; 24]
+    let stretch: u64 = 0
+    for at in near.strips {
+        while at >= laid.stretches[stretch].first + laid.stretches[stretch].count { stretch += 1 }
+        let list = list_of[at.to_u64()]
+        if list == NOWHERE { continue }
+        let group = group_of(laid.stretches[stretch].kind, list)
+        next[group] = next[group] + (laid.strips[at.to_u64()].points.to_u32() - 1) * ListKind.Words.pair_words()
+    }
+    let used: u32 = 0
+    for group in 0..GROUPS {
+        near.draws[group] = NearDraw { first: used, count: next[group] }
+        next[group] = used
+        used += near.draws[group].count
+    }
+    stretch = 0
+    for at in near.strips {
+        while at >= laid.stretches[stretch].first + laid.stretches[stretch].count { stretch += 1 }
+        let list = list_of[at.to_u64()]
+        if list == NOWHERE { continue }
+        let (group, strip) = (group_of(laid.stretches[stretch].kind, list), laid.strips[at.to_u64()])
+        near.jobs.add(.Words, laid.stretches[stretch].base.to_u32() + strip.first.to_u32(), strip.points.to_u32(), next[group])
+        next[group] = next[group] + (strip.points.to_u32() - 1) * ListKind.Words.pair_words()
+    }
+    used.to_u64()
+}
+@inline
+priv fn group_of(kind: StripKind, list: u8) -> u64 { (list / 3).to_u64() * 6 + (if kind == .Land { (list % 3).to_u64() } else { kind.class().to_u64() }) }

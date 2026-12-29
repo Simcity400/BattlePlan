@@ -429,3 +429,9 @@ test "the first ships of the country 0 bring in the recorded wars of the others"
 test "recorded wars that end in the middle stop the sea's control and say so" { provide { std.sys.Host, codec.zstd.Library } { play("naval_broken")? } }
 
 test "rockets are not counted on over a cell of the world's row that nobody recorded" { provide { std.sys.Host, codec.zstd.Library } { play("rockets_gap")? } }
+
+test "a strange original tag in reserved country naming counts as not recorded" { provide { std.sys.Host, codec.zstd.Library } { play("reserved_original_tag")? } }
+
+test "a strange original tag in country appearance stops looks in the Rust app's words" { provide { std.sys.Host, codec.zstd.Library } { play("appearance_broken_tag")? } }
+
+test "a broken nested cell in autonomy stops looks in the Rust app's words" { provide { std.sys.Host, codec.zstd.Library } { play("autonomy_broken")? } }

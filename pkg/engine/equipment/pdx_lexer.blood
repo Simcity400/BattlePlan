@@ -116,6 +116,8 @@ priv fn count_at(header: [u8], at: u64) -> u32 fails { engine.memory.Refused } {
 pub fn PreparedWitness.maximum(witness: PreparedWitness) -> u32 { witness.maximum }
 pub fn PreparedWitness.static_maximum(witness: PreparedWitness) -> u32 { witness.static_maximum }
 pub fn PreparedWitness.table(witness: PreparedWitness) -> u64 { witness.table }
+/// Whether between `before` and this one words were added and nothing else happened. The game gives a new word the next number and never writes to one that is there (`CPdxLexer::add_dynamic_token_impl`, the only one that adds any), also when it lays the table down elsewhere.
+pub fn PreparedWitness.goes_on(witness: PreparedWitness, before: PreparedWitness) -> bool { witness.static_maximum == before.static_maximum && witness.dynamic_count > before.dynamic_count }
 
 /// Fails when somebody has added a word since `before`.
 pub fn PdxLexer.unchanged(before: PreparedWitness) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -125,20 +127,20 @@ pub fn PdxLexer.unchanged(before: PreparedWitness) needs { engine.memory.Game } 
 @derive(Copy, Eq, Default)
 pub struct PdxLexerRow { pub token: u32, pub text_start: u64, pub text_len: u64 }
 
-/// Pushes all words in the order of their numbers, and their letters onto `text`. After a failure neither has grown.
-pub fn PdxLexer.walk(mut rows: Vec<PdxLexerRow>, mut text: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Pushes all words from the number `first` on, in the order of their numbers, and their letters onto `text`. After a failure neither has grown.
+pub fn PdxLexer.walk(first: u32, mut rows: Vec<PdxLexerRow>, mut text: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let rows_before = rows.len()
     let text_before = text.len()
-    let done = try copy_words(mut rows, mut text)
+    let done = try copy_words(first, mut rows, mut text)
     if done.is_err() {
         rows.truncate(rows_before)
         text.truncate(text_before)
     }
     done?
 }
-priv fn copy_words(mut rows: Vec<PdxLexerRow>, mut text: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn copy_words(first: u32, mut rows: Vec<PdxLexerRow>, mut text: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let (names, before) = TokenNames.witnessed()?
-    for token in 0..=before.maximum {
+    for token in first..=before.maximum {
         let word = names.text(token)?
         let text_start = text.len()
         engine.memory.push_bytes(word.source, word.length, mut text, "lexer token bytes unreadable")?

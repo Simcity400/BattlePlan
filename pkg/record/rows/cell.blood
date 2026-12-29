@@ -19,13 +19,15 @@ pub struct CodeAttrs {
     pub refusal: str = ""
 }
 
-@deriver(record.rows.derive_code, attrs: record.rows.CodeAttrs, uses: [record.rows.Kind, record.rows.first_code, record.rows.put_code, record.rows.take_code, record.rows.code_is_held])
+@deriver(record.rows.derive_code, attrs: record.rows.CodeAttrs, uses: [record.rows.Kind, record.rows.first_code, record.rows.put_code, record.rows.take_code, record.rows.take_code_at, record.rows.code_is_held])
 pub trait Cell {
     fn kind() -> Kind
     fn blank() -> Self from {}
     /// Appends the cell of the next column.
     fn put(x: Self, mut cells: Cells) fails { record.Invalid }
     fn take(cells: Cells, column: u64) -> Self from {} fails { record.Invalid }
+    /// The same out of a column that many rows take from.
+    fn take_at(cells: ColumnCells, place: u64) -> Self from {} fails { record.Invalid } { take_through_cells<Self>(cells, place)? }
     fn may_lack() -> bool { false }
     /// Whether the cell of a slot says the same.
     fn is_held(x: Self, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool { is_put_as(x, held, slot, texts) }
@@ -36,6 +38,7 @@ impl Cell for u8 {
     fn blank() -> u8 { 0 }
     fn put(x: u8, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
     fn take(cells: Cells, column: u64) -> u8 fails { record.Invalid } { cells.number(column)?.to_u8() }
+    fn take_at(cells: ColumnCells, place: u64) -> u8 fails { record.Invalid } { cells.number(place)?.to_u8() }
     fn is_held(x: u8, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
 }
 
@@ -44,6 +47,7 @@ impl Cell for i8 {
     fn blank() -> i8 { 0 }
     fn put(x: i8, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
     fn take(cells: Cells, column: u64) -> i8 fails { record.Invalid } { cells.number(column)?.to_i8() }
+    fn take_at(cells: ColumnCells, place: u64) -> i8 fails { record.Invalid } { cells.number(place)?.to_i8() }
     fn is_held(x: i8, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
 }
 
@@ -52,6 +56,7 @@ impl Cell for u16 {
     fn blank() -> u16 { 0 }
     fn put(x: u16, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
     fn take(cells: Cells, column: u64) -> u16 fails { record.Invalid } { cells.number(column)?.to_u16() }
+    fn take_at(cells: ColumnCells, place: u64) -> u16 fails { record.Invalid } { cells.number(place)?.to_u16() }
     fn is_held(x: u16, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
 }
 
@@ -60,6 +65,7 @@ impl Cell for i16 {
     fn blank() -> i16 { 0 }
     fn put(x: i16, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
     fn take(cells: Cells, column: u64) -> i16 fails { record.Invalid } { cells.number(column)?.to_i16() }
+    fn take_at(cells: ColumnCells, place: u64) -> i16 fails { record.Invalid } { cells.number(place)?.to_i16() }
     fn is_held(x: i16, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
 }
 
@@ -68,6 +74,7 @@ impl Cell for u32 {
     fn blank() -> u32 { 0 }
     fn put(x: u32, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
     fn take(cells: Cells, column: u64) -> u32 fails { record.Invalid } { cells.number(column)?.to_u32() }
+    fn take_at(cells: ColumnCells, place: u64) -> u32 fails { record.Invalid } { cells.number(place)?.to_u32() }
     fn is_held(x: u32, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
 }
 
@@ -76,6 +83,7 @@ impl Cell for i32 {
     fn blank() -> i32 { 0 }
     fn put(x: i32, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
     fn take(cells: Cells, column: u64) -> i32 fails { record.Invalid } { cells.number(column)?.to_i32() }
+    fn take_at(cells: ColumnCells, place: u64) -> i32 fails { record.Invalid } { cells.number(place)?.to_i32() }
     fn is_held(x: i32, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
 }
 
@@ -84,6 +92,7 @@ impl Cell for u64 {
     fn blank() -> u64 { 0 }
     fn put(x: u64, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
     fn take(cells: Cells, column: u64) -> u64 fails { record.Invalid } { cells.number(column)?.to_u64() }
+    fn take_at(cells: ColumnCells, place: u64) -> u64 fails { record.Invalid } { cells.number(place)?.to_u64() }
     fn is_held(x: u64, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
 }
 
@@ -92,6 +101,7 @@ impl Cell for i64 {
     fn blank() -> i64 { 0 }
     fn put(x: i64, mut cells: Cells) fails { record.Invalid } { cells.push_number(x) }
     fn take(cells: Cells, column: u64) -> i64 fails { record.Invalid } { cells.number(column)? }
+    fn take_at(cells: ColumnCells, place: u64) -> i64 fails { record.Invalid } { cells.number(place)? }
     fn is_held(x: i64, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x) }
 }
 
@@ -100,6 +110,7 @@ impl Cell for bool {
     fn blank() -> bool { false }
     fn put(x: bool, mut cells: Cells) fails { record.Invalid } { cells.push_number(if x { 1 } else { 0 }) }
     fn take(cells: Cells, column: u64) -> bool fails { record.Invalid } { cells.number(column)? != 0 }
+    fn take_at(cells: ColumnCells, place: u64) -> bool fails { record.Invalid } { cells.number(place)? != 0 }
     fn is_held(x: bool, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_truth(slot, x) }
 }
 
@@ -108,6 +119,7 @@ impl Cell for Option<i32> {
     fn blank() -> Option<i32> { .None }
     fn put(x: Option<i32>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
     fn take(cells: Cells, column: u64) -> Option<i32> fails { record.Invalid } { if cells.optional(column)? is .Some(value) { .Some(value.to_i32()) } else { .None } }
+    fn take_at(cells: ColumnCells, place: u64) -> Option<i32> fails { record.Invalid } { if cells.optional(place)? is .Some(value) { .Some(value.to_i32()) } else { .None } }
     fn is_held(x: Option<i32>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_optional(slot, if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
 }
 
@@ -116,6 +128,7 @@ impl Cell for Option<u32> {
     fn blank() -> Option<u32> { .None }
     fn put(x: Option<u32>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
     fn take(cells: Cells, column: u64) -> Option<u32> fails { record.Invalid } { if cells.optional(column)? is .Some(value) { .Some(value.to_u32()) } else { .None } }
+    fn take_at(cells: ColumnCells, place: u64) -> Option<u32> fails { record.Invalid } { if cells.optional(place)? is .Some(value) { .Some(value.to_u32()) } else { .None } }
     fn is_held(x: Option<u32>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_optional(slot, if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
 }
 
@@ -124,6 +137,7 @@ impl Cell for Option<i64> {
     fn blank() -> Option<i64> { .None }
     fn put(x: Option<i64>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(x) }
     fn take(cells: Cells, column: u64) -> Option<i64> fails { record.Invalid } { cells.optional(column)? }
+    fn take_at(cells: ColumnCells, place: u64) -> Option<i64> fails { record.Invalid } { cells.optional(place)? }
     fn is_held(x: Option<i64>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_optional(slot, x) }
 }
 
@@ -132,6 +146,7 @@ impl Cell for Option<u64> {
     fn blank() -> Option<u64> { .None }
     fn put(x: Option<u64>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
     fn take(cells: Cells, column: u64) -> Option<u64> fails { record.Invalid } { if cells.optional(column)? is .Some(value) { .Some(value.to_u64()) } else { .None } }
+    fn take_at(cells: ColumnCells, place: u64) -> Option<u64> fails { record.Invalid } { if cells.optional(place)? is .Some(value) { .Some(value.to_u64()) } else { .None } }
     fn is_held(x: Option<u64>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_optional(slot, if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
 }
 
@@ -140,8 +155,11 @@ impl Cell for Vec<u8> {
     fn blank() -> Vec<u8> { [] }
     fn put(x: Vec<u8>, mut cells: Cells) fails { record.Invalid } { cells.push_bytes(x) }
     fn take(cells: Cells, column: u64) -> Vec<u8> fails { record.Invalid } { cells.value(column)?.to_vec() }
+    fn take_at(cells: ColumnCells, place: u64) -> Vec<u8> fails { record.Invalid } { cells.value(place)?.to_vec() }
     fn is_held(x: Vec<u8>, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool { holds_text(held, slot, texts, x) }
 }
+
+priv fn text_of(stored: [u8]) -> str fails { record.Invalid } { std.text.from_utf8_slice(stored) catch { std.Malformed { .. } => fail record.Invalid { why: "invalid UTF-8 string" } } }
 
 /// A text column refuses bytes that are not text.
 impl Cell for str {
@@ -152,9 +170,9 @@ impl Cell for str {
         cells.push(.Value, 0)
     }
     fn take(cells: Cells, column: u64) -> str fails { record.Invalid } {
-        let stored = cells.value(column)?
-        std.text.from_utf8_slice(stored) catch { std.Malformed { .. } => fail record.Invalid { why: "invalid UTF-8 string" } }
+        text_of(cells.value(column)?)?
     }
+    fn take_at(cells: ColumnCells, place: u64) -> str fails { record.Invalid } { text_of(cells.value(place)?)? }
     fn is_held(x: str, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool { holds_text(held, slot, texts, std.bytes.of_str(x)) }
 }
 
@@ -167,6 +185,10 @@ impl Cell for Vec<u32> {
     }
     fn take(cells: Cells, column: u64) -> Vec<u32> fails { record.Invalid } {
         let stored = cells.value(column)?
+        [std.bytes.load_u32_le(stored, i * 4) for i in 0..stored.len() / 4]
+    }
+    fn take_at(cells: ColumnCells, place: u64) -> Vec<u32> fails { record.Invalid } {
+        let stored = cells.value(place)?
         [std.bytes.load_u32_le(stored, i * 4) for i in 0..stored.len() / 4]
     }
     fn is_held(x: Vec<u32>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.is_recorded(slot) && {
@@ -186,6 +208,10 @@ impl Cell for Vec<u64> {
     }
     fn take(cells: Cells, column: u64) -> Vec<u64> fails { record.Invalid } {
         let stored = cells.value(column)?
+        [std.bytes.load_u64_le(stored, i * 8) for i in 0..stored.len() / 8]
+    }
+    fn take_at(cells: ColumnCells, place: u64) -> Vec<u64> fails { record.Invalid } {
+        let stored = cells.value(place)?
         [std.bytes.load_u64_le(stored, i * 8) for i in 0..stored.len() / 8]
     }
     fn is_held(x: Vec<u64>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.is_recorded(slot) && {

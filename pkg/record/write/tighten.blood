@@ -107,7 +107,7 @@ fn Writer.copy_beside(mut writer: Writer, container: record.file.Container, leav
 }
 
 /// What the recorder left for itself at the last commit.
-fn caller_state(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<Vec<u8>> needs { record.file.Reading } fails { NotWritten } {
+pub fn caller_state(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<Vec<u8>> needs { record.file.Reading } fails { NotWritten } {
     let entry = container.named(RESUME_NAME, mut unpacker) catch { why => fail .Held(why) }
     let .Some(raw) = entry else { return .None }
     let held = record.write.hours.ResumeEntry.decode(raw) catch { why => fail .Held(why) }
@@ -330,10 +330,9 @@ fn smaller_on(move alone: Pressed, raw: [u8], base: Option<record.file.Extent>, 
     move alone
 }
 
-fn Tightener.base_of(tightener: Tightener, names: [u64]) -> Option<record.file.Extent> {
-    for name in names {
-        if tightener.bases.get_cloned(name) is .Some(extent) { return .Some(extent) }
-    }
+fn Tightener.base_of(tightener: Tightener, names: [u64]) -> Option<record.file.Extent> { base_among(tightener.bases, names) }
+fn base_among(bases: Map<u64, record.file.Extent>, names: [u64]) -> Option<record.file.Extent> {
+    for name in names { if bases.get_cloned(name) is .Some(extent) { return .Some(extent) } }
     .None
 }
 

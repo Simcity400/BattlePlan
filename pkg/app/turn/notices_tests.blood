@@ -1,11 +1,12 @@
 namespace app.turn
 
-priv layer CaughtBuild(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+priv layer CaughtBuild(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
     fn send(move work: Work) { let _ = works.send(move work) }
     fn order(move work: InstalledWork) { let _ = move work }
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { task.close() }
+    fn lay(move task: LayTask) { task.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(_window: Option<wgpu.Window>) {}
@@ -84,7 +85,7 @@ priv fn deliver_build_content(mut a: App, role: settings.campaigns.Role, token: 
     files.close()
     unpacker.close()
     let queue: Vec<settings.app.AppEvent> = []
-    a.take_piece(Piece { of: role, token, what: .Content { own: move own, told, is_answer: false } }, mut queue)
+    a.take_piece(Piece { of: role, token, what: .Content { own: move own, telling: Vec.new_linear(), told, is_answer: false } }, mut queue)
     a.drain(move queue)
 }
 priv fn open_build_fixture(mut own: App, role: settings.campaigns.Role, rec_path: str, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> settings.machine.Token needs { Drawing, record.file.Reading, std.tasks.Tasks } fails { campaign.open.NotStarted } {
@@ -135,7 +136,7 @@ priv fn mismatch_notices(a: App) -> Vec<str> {
     }
     out
 }
-priv fn details_mismatch_lines(mut a: App) -> Vec<str> needs { Drawing } {
+priv fn details_mismatch_lines(mut a: App, prefix: str = "This recording was made with game 1.19.5.0 (") -> Vec<str> needs { Drawing } {
     a.clock.now += 0.1
     a.clock.dt = 0.1
     a.show_bars()
@@ -153,13 +154,60 @@ priv fn details_mismatch_lines(mut a: App) -> Vec<str> needs { Drawing } {
     let tree = a.ui.spoken.whole()
     let out: Vec<str> = []
     for node in tree.nodes {
-        if node.value is .Some(text) && text.starts_with("This recording was made with game 1.19.5.0 (") { out.push(text.clone()) }
+        if node.value is .Some(text) && text.starts_with(prefix) { out.push(text.clone()) }
     }
     out
 }
 
+test "an open Details menu hears a missing game rule first used after the keeper has answered" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        let role = settings.campaigns.Role { number: 0 }
+        let folder = std.r#test.TempDir.with_prefix("battleplan-details-rules")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let rec_path = "$root/r.battleplan"
+        std.sys.Fs.make_dir_all("$root/game/common/defines")?
+        std.sys.Fs.make_dir_all("$root/game/dlc")?
+        std.sys.Fs.make_dir_all("$root/user")?
+        std.sys.Fs.write("$root/user/settings.txt", b"language=\"l_english\"\n")?
+        std.sys.Fs.write("$root/user/dlc_load.json", b"{\"disabled_dlcs\":[],\"enabled_mods\":[]}")?
+        std.sys.Fs.write("$root/game/common/defines/base.lua", b"NDefines = { NGame = { GAME_SPEED_SECONDS = { 2, 1, 0.5, 0.25, 0 } } }")?
+        write_build_fixture_first(rec_path, b"build")?
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "1.0.0" }
+        let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+        let files = campaign.content.Files.installed(places, stop, mut memory)?
+        defer files.close()
+        let host = app.simulator.host.Host.new()
+        defer host.close()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        defer works.release()
+        defer orders.release()
+        defer making.close_drain { move left => left.discard() }
+        provide { CaughtBuild(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = notices_app("$root/app")
+            defer own.close()
+            let token = open_build_fixture(mut own, role, rec_path, works, orders, making)?
+            let .Some(records) = own.own.held[0].campaign.records() else { assert false; return }
+            let rules = content.defines.for_display(files.layers()?)?
+            let news = campaign.content.Content.nothing(files)
+            let told = campaign.content.told_by(files, news, records)
+            let queue: Vec<settings.app.AppEvent> = []
+            own.take_piece(Piece { of: role, token, what: .Content { own: move news, telling: Vec.new_linear(), told, is_answer: false } }, mut queue)
+            own.drain(move queue)
+            own.follow_head()
+            let key = "NDefines.NGame.MAX_SCRIPTED_LOC_RECURSION"
+            assert details_mismatch_lines(mut own, key).is_empty()
+            let depth = rules.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION")?
+            assert depth == 0
+            let lines = details_mismatch_lines(mut own, key)
+            assert lines.len() == 1 && lines[0].contains("built-in value")
+            assert details_mismatch_lines(mut own, key) == lines
+        } }
+    }
+}
+
 test "matched, changed and restored game builds show one mismatch notice in Details and keep it across a follow" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let role = settings.campaigns.Role { number: 0 }
         let folder = std.r#test.TempDir.with_prefix("battleplan-details-build")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -177,7 +225,7 @@ test "matched, changed and restored game builds show one mismatch notice in Deta
         defer works.release()
         defer orders.release()
         defer making.close_drain { move left => left.discard() }
-        provide { CaughtBuild(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { CaughtBuild(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = notices_app("$root/app")
             defer own.close()
             let token = open_build_fixture(mut own, role, rec_path, works, orders, making)?
@@ -230,7 +278,7 @@ test "matched, changed and restored game builds show one mismatch notice in Deta
 }
 
 test "a game build mismatch notice changed or cleared while a follow fails settles in Details" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let role = settings.campaigns.Role { number: 0 }
         let folder = std.r#test.TempDir.with_prefix("battleplan-details-follow-fail")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -248,7 +296,7 @@ test "a game build mismatch notice changed or cleared while a follow fails settl
         defer works.release()
         defer orders.release()
         defer making.close_drain { move left => left.discard() }
-        provide { CaughtBuild(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { CaughtBuild(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = notices_app("$root/app")
             defer own.close()
             let token = open_build_fixture(mut own, role, rec_path, works, orders, making)?

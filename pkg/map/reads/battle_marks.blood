@@ -102,7 +102,9 @@ pub fn BattleMarks.next_ahead(marks: BattleMarks, on: record.file.Recording, fir
 priv const SHORTLY: i32 = 600
 
 /// Finds it out: all of it at once where the recording holds the marks or where it is one hour, else for as long as `goes_on` says yes (`MarksFold.follow`). Nothing here changes meanwhile. It belongs on a thread of its own.
-pub fn BattleMarks.follow(marks: BattleMarks, on: record.file.Recording, due: MarksDue, goes_on: () -> bool) -> MarksNews needs { record.file.Reading, std.tasks.Tasks } {
+pub fn BattleMarks.follow(marks: BattleMarks, on: record.file.Recording, due: MarksDue, goes_on: () -> bool) -> MarksNews needs { record.file.Reading, std.tasks.Tasks } { marks.follow_unless(on, due, goes_on, std.sync.Atomic.new(false)) }
+/// The same for an hour that somebody may leave: the battles of one can take most of a second, and whoever is at another hour by then waits for that one. Once `left` is set, which nobody takes back before this has ended, no hour is told at all.
+pub fn BattleMarks.follow_unless(marks: BattleMarks, on: record.file.Recording, due: MarksDue, goes_on: () -> bool, left: std.sync.Atomic<bool>) -> MarksNews needs { record.file.Reading, std.tasks.Tasks } {
     let nothing = MarksNews { run: due.at.run, piece: record.derive.engaged.MarksWriter.new(due.at.run, due.at.hour).done(), fold: .None, settled: .None }
     let .Some(own) = on.run(due.at.run) else { return nothing }
     let run: view record.file.RunDirectory = own.directory
@@ -112,15 +114,18 @@ pub fn BattleMarks.follow(marks: BattleMarks, on: record.file.Recording, due: Ma
     if fold is .None && record.derive.engaged.marks_in_file(on, run, due.at.hour, if due.goes_on || due.through > due.at.hour { run.through } else { due.at.hour }) is .Some(piece) { return MarksNews { piece, ..nothing } }
     if fold is .Some(before) && before.next() == due.at.hour {
         let going = before.clone()
-        let piece = going.follow(on, due.through, due.at.hour, goes_on)
+        let piece = going.follow_unless(on, due.through, due.at.hour, goes_on, left)
+        if left.load(.Acquire) { return nothing }
         return MarksNews { piece, fold: .Some(going), ..nothing }
     }
     let known = marks.settled_of(run.run)
     let settled: Settled = known ?? .NotBefore(run.first)
     let is_open = if settled is .NotBefore(hour) { known is .None || hour < due.at.hour } else { false }
-    if is_open { settled = if record.derive.engaged.settled_in(on, run, due.at.hour) is .Some(hour) { .From(hour) } else { .NotBefore(due.at.hour) } }
+    if is_open { settled = if record.derive.engaged.settled_unless(on, run, due.at.hour, left) is .Some(hour) { .From(hour) } else { .NotBefore(due.at.hour) } }
+    if left.load(.Acquire) { return nothing }
     let begun = record.derive.engaged.MarksFold.back_from(on, run, due.at.hour, if settled is .From(hour) { .Some(hour) } else { .None })
-    let piece = begun.follow(on, due.through, due.at.hour, goes_on)
+    let piece = begun.follow_unless(on, due.through, due.at.hour, goes_on, left)
+    if left.load(.Acquire) { return nothing }
     MarksNews { piece, fold: .Some(begun), settled: .Some(settled), ..nothing }
 }
 priv fn BattleMarks.settled_of(marks: BattleMarks, run: u32) -> Option<Settled> { if marks.settled.find_index({ own => own.0 == run }) is .Some(at) { .Some(marks.settled[at].1) } else { .None } }

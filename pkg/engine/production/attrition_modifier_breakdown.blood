@@ -28,11 +28,11 @@ pub struct AttritionModifierBreakdownRoot { pub accumulator: u64, pub key: u32, 
 pub struct RawNode { pub children: u32, pub value: i64, pub name: [u64; 2] }
 
 /// A node lies in an object that points at it with this much before it.
-priv const NODE_IN_OBJECT: u64 = 0x10
+pub const NODE_IN_OBJECT: u64 = 0x10
 @derive(Copy)
-priv struct ModifierNode {}
-const ModifierNode.CHILDREN: engine.memory.Field<ModifierNode, engine.memory.List> = engine.memory.Field { offset: 0x18 }
-const ModifierNode.NAME: engine.memory.Field<ModifierNode, engine.memory.Text> = engine.memory.Field { offset: 0x48 }
+pub struct ModifierNode {}
+pub const ModifierNode.CHILDREN: engine.memory.Field<ModifierNode, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+pub const ModifierNode.NAME: engine.memory.Field<ModifierNode, engine.memory.Text> = engine.memory.Field { offset: 0x48 }
 
 /// A tree in the order in which it is walked. The order is the same for every key, so it is read once: what depends on the
 /// key is read when a key first asks for it, and `end` is why the walk could go no further.

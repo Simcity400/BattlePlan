@@ -74,6 +74,7 @@ priv fn FocusFound.put_in_order(mut found: FocusFound) {
     found.paces.sort_by_key { own => (own.country, own.at) }
 }
 
+
 /// A focus in a list that the sweep follows.
 @derive(Copy, Eq)
 priv struct Listed { focus: u32, hour: Option<i32>, origin: Option<u32> }
@@ -85,8 +86,8 @@ priv struct FocusTrack {
     focus: Option<u32>, progress: Option<i64>, gain: Option<i64>, steady: bool, since: i32, pace: Option<u64>
 }
 /// `places`: by country, its place among the tracks. A country that went leaves its track unused. `asked`: only these countries are looked at.
-pub struct FocusSweep { found: FocusFound, words: Map<str, u32>, tracks: Vec<FocusTrack>, places: Map<u32, u64>, has_begun: bool, is_dark: bool, due: i32, asked: Option<facts.sweep.CountriesAsked> = .None }
-pub fn FocusSweep.new() -> FocusSweep { FocusSweep { found: FocusFound.nothing(), words: Map.new(), tracks: [], places: Map.new(), has_begun: false, is_dark: true, due: std.i32.MAX } }
+pub struct FocusSweep { found: FocusFound, words: Map<str, u32>, tracks: Vec<FocusTrack>, places: Map<u32, u64>, has_begun: bool, is_dark: bool, due: i32, has_shed: bool, kept_paces: u64, gone_first: u32, given_texts: u64, asked: Option<facts.sweep.CountriesAsked> = .None }
+pub fn FocusSweep.new() -> FocusSweep { FocusSweep { found: FocusFound.nothing(), words: Map.new(), tracks: [], places: Map.new(), has_begun: false, is_dark: true, due: std.i32.MAX, has_shed: false, kept_paces: 0, gone_first: 0, given_texts: 0 } }
 pub fn FocusSweep.found(mut sweep: FocusSweep) -> FocusFound { std.mem.replace(mut sweep.found, FocusFound.nothing()) }
 priv const FOCUS_DAY: i32 = 24
 priv const NEVER_STEPPED: i32 = std.i32.MIN
@@ -117,7 +118,31 @@ impl facts.sweep.Sweep for FocusSweep {
     fn remembers(_sweep: FocusSweep) -> i32 { std.i32.MAX }
     fn end(mut sweep: FocusSweep, through: i32) {
         facts.sweep.close(mut sweep.found.unread, through.saturating_add(1))
-        sweep.found.put_in_order()
+        // The last of several parts is put in order with the others.
+        if sweep.has_shed { sweep.found.texts = sweep.found.texts.slice(sweep.given_texts, sweep.found.texts.len()) } else { sweep.found.put_in_order() }
+    }
+    /// The pace of a focus that goes on stays. The words are looked for again, so the sweep keeps them and gives out the new ones.
+    fn shed(mut sweep: FocusSweep) -> Option<Vec<u8>> {
+        let weight = (sweep.found.paces.len() - sweep.kept_paces) * std.mem.size_of<FoundPace>() + sweep.found.done.len() * std.mem.size_of<FoundDone>()
+        if weight < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, FocusFound.nothing())
+        let goes_on: Vec<bool> = [false for _ in part.paces]
+        for track in mut sweep.tracks {
+            if track.pace is .Some(at) {
+                goes_on[at] = true
+                track.pace = .Some(sweep.found.paces.len())
+                sweep.found.paces.push(part.paces[at])
+            }
+        }
+        sweep.kept_paces = sweep.found.paces.len()
+        part.paces = [part.paces[at] for at in 0..part.paces.len() if !goes_on[at]]
+        sweep.gone_first += part.first.len().to_u32()
+        sweep.found.unread = facts.sweep.open_dark(mut part.unread)
+        sweep.found.texts = part.texts.clone()
+        part.texts = part.texts.slice(sweep.given_texts, part.texts.len())
+        sweep.given_texts = sweep.found.texts.len()
+        sweep.has_shed = true
+        facts.sweep.part_of(part)
     }
 }
 /// Takes in the countries whose focus or list moved, or all of them.
@@ -266,7 +291,7 @@ priv fn FocusSweep.date(mut sweep: FocusSweep, at: u64, numbers: [u32], hour: i3
     let next: Vec<Listed> = []
     if is_first {
         for number in numbers {
-            next.push(Listed { focus: number, hour: .None, origin: .Some(sweep.found.first.len().to_u32()) })
+            next.push(Listed { focus: number, hour: .None, origin: .Some(sweep.gone_first + sweep.found.first.len().to_u32()) })
             sweep.found.first.push(FirstDone { country, at: hour, focus: number })
         }
         // An empty list says so with an entry of its own: the one that the runs before had is over.

@@ -49,6 +49,7 @@ fn net_of(special_total: i64, production_demand: i64) -> i64 {
 pub struct CountryParts { pub of: CountryPart, holders: facts.sweep.Holders, owners: Map<u32, u32> }
 pub fn CountryParts.new(of: CountryPart) -> CountryParts { CountryParts { of, holders: facts.sweep.Holders.nothing(), owners: Map.new() } }
 impl facts.sweep.Drawing for CountryParts {
+    fn is_plain(_drawing: CountryParts) -> bool { true }
     fn looks_at(drawing: CountryParts) -> Vec<facts.kit.Field> { drawing.of.reads() }
     fn put_lines(mut drawing: CountryParts, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
 }

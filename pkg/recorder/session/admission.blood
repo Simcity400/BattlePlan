@@ -27,16 +27,30 @@ fn Admission.is_new(mut admission: Admission, at: CampaignLoad) -> bool {
     admission.seen.push(at.clone())
     true
 }
-/// Decides about a load. `refusal` says why it stays out, if it does. Whether it was let in.
+/// Decides about a load. `refusal` says why it stays out, if it does. Whether it was let in. One that can't be written down is not decided: whoever asks again is answered anew, for the helper takes
+/// a load without a decision for a refused one, and its hours go.
 fn Admission.decide(mut admission: Admission, at: CampaignLoad, refusal: Option<publish.session.Refusal>) -> bool needs { System } fails { publish.Failed } {
     let .Some(why) = refusal else {
-        admission.admitted.admit(admission.places, at.campaign, at.load)?
+        let done = try admission.admitted.admit(admission.places, at.campaign, at.load)
+        if done is .Err(refused) {
+            admission.seen.retain { own => own != at }
+            fail failed(refused.why)
+        }
         return true
     }
     if (try admission.admitted.refuse(admission.places, at.campaign, at.load, why)) is .Err(refused) {
         std.sys.Stdio.eprintln("Load ${at.load} of campaign ${at.campaign}: its refusal could not be recorded: ${refused.why}")
     }
     false
+}
+/// Asks the owner about loads that the helper met in the journals, and answers it.
+fn Admission.answer(mut admission: Admission, loads: [LoadNews]) -> Order needs { System, Owner } {
+    for own in loads {
+        let at = CampaignLoad { campaign: own.campaign.clone(), load: own.load }
+        if !admission.is_new(at) { continue }
+        if (try admission.decide(at, Owner.admit(at.campaign, own.recorded))) is .Err(refused) { return .Undecidable(refused.why.clone()) }
+    }
+    .Decided
 }
 /// The campaigns of which a load was let in.
 fn Admission.campaigns(admission: Admission) -> Vec<str> { admission.admitted.loads.keys_cloned() }

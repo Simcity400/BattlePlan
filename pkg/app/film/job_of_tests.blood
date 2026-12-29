@@ -18,8 +18,17 @@ priv fn check_preview(job: settings.export.Job, lent: AppLent, source: content.s
     let frozen = app.base.map_settings(source, choices)
     let saved = Recipe.of(film, AppLent { settings: frozen, ..lent }, .Dialog, nowhere())?
     assert preview.settings.graphics == saved.settings.graphics
-    assert preview.settings.graphics.day_night == (on && setting is .DayNight)
-    assert preview.settings.graphics.show_allied_plans == (on && setting is .ShowAlliedPlans)
+    if setting is .DayNight { assert preview.settings.graphics.day_night == on }
+    if setting is .ShowAlliedPlans { assert preview.settings.graphics.show_allied_plans == on }
+    if on && setting is .DayNight {
+        let plain = lent.settings.to_owned()
+        plain.graphics.day_night = false
+        let before = Recipe.shown(job, AppLent { settings: plain, ..lent })?
+        assert !before.fits(lent)
+        assert before.draws_like(preview) && before.loads_same_maps(preview)
+        before.settings.graphics.full_resolution = !preview.settings.graphics.full_resolution
+        assert !before.draws_like(preview) && !before.loads_same_maps(preview)
+    }
 }
 
 test "the first preview after either pop-out switch draws with the graphics of the film" {
@@ -44,8 +53,8 @@ test "the first preview after either pop-out switch draws with the graphics of t
         let first = own.step(.Export(.Preview))?
         let .Export(.RenderPreview { token: initial, .. }) = first[0] else { assert false; return }
         let _ = own.step(.Export(.PreviewShown(settings.map.Answer { token: initial })))?
-        for setting in [settings.choices.Switch.DayNight, .ShowAlliedPlans] {
-            for on in [true, false] {
+        for setting in settings.choices.Switch.ALL {
+            for on in [true, false, true] {
                 let _ = own.step(.MapChoice(.Switch(setting, .Some(on))))?
                 assert own.export().configuring() is .Some(open) && open.preview is .Stale
                 let effects = own.step(.Export(.Preview))?

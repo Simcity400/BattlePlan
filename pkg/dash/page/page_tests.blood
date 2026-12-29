@@ -267,7 +267,7 @@ test "other names have every widget of the campaign made once more, and no other
         page.leaves[0].tiles.push(move tile)
         for of in [StandOf.Page, StandOf.Own(5)] { page.stands.push(Stand { role, era: 3, line: 0, of, world: views.shared.World.nobody(), tables: facts.kit.Tables.none() }) }
     }
-    let _ = page.field_of(track)
+    let _ = page.field_of(track, 0)
     assert page.stands.len() == 4 && !page.leaves[0].tiles[0].is_make_due
     let before = track.names()
     let named = Track { naming: 1, ..track }
@@ -283,12 +283,40 @@ test "other names have every widget of the campaign made once more, and no other
     named.naming = 1
     named.era = 3
     named.line = 0
-    let _ = page.field_of(named)
+    let _ = page.field_of(named, 0)
     assert page.stands.len() == 2 && page.stands.all({ stand => stand.role == other })
     assert page.leaves[0].tiles[0].is_make_due && page.leaves[0].tiles[0].is_ask_due && !page.leaves[0].tiles[1].is_make_due
     page.leaves[0].tiles[0].is_make_due = false
-    let _ = page.field_of(named)
+    let _ = page.field_of(named, 0)
     assert !page.leaves[0].tiles[0].is_make_due && page.leaves[0].fields.len() == 1
+}
+
+test "a ready searcher survives more names on the same files and moves to another page of the same campaign" {
+    let (kinds, catalogue) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
+    let follow: dash.countries.Follow = .Player
+    let role = settings.campaigns.Role { number: 0 }
+    let track = Track { kinds, catalogue, role, era: 3, line: 0, branch: 0, extent: game.time.Extent { first: 0, last: 900 }, follow, groups: [] }
+    let page = Page.new()
+    for name in ["first", "second"] {
+        page.leaves.push(Leaf { place: place_named(name), icons: std.BTreeMap.new(), widgets: catalogue.widgets, presets: 0, role })
+    }
+    page.at = 0
+    let at0 = page.field_of(track, 5)
+    page.leaves[0].fields[at0].search = .Ready(campaign.open.Searcher.nothing())
+    // Same files (`called == 5`) with newer naming keeps the ready searcher.
+    track.naming = 1
+    let _ = page.field_of(track, 5)
+    assert page.leaves[0].fields[at0].search is .Ready(_)
+    // Turning to another page of the same campaign borrows the ready searcher.
+    page.at = 1
+    let at1 = page.field_of(track, 5)
+    let borrowed = page.borrow_searcher(1, role, 3, 0, 5)
+    assert page.leaves[0].fields[at0].search is .Empty
+    page.leaves[1].fields[at1].search = .Ready(move borrowed)
+    // Different files (`called == 6`) drops it.
+    track.naming = 2
+    let _ = page.field_of(track, 6)
+    assert page.leaves[1].fields[at1].search is .Empty
 }
 test "a widget with other options begins anew, one with something hidden goes on" {
     let (kinds, catalogue) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
@@ -571,6 +599,21 @@ test "turning pages keeps the shared widget and retires the one with different o
         let back = ui.route.Layer.new(draw.marks.Key.of("page"))
         page.places(mut back)
         assert [place.rect for place in back.places if place.key == key] == [rects[0]]
+        // Both widgets showed the first country. The shared one comes back with the second country's picture.
+        let country: dash.countries.Follow = .Country(settings.campaigns.Pick { tag: "BBB", slot: 2 })
+        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent: game.time.Extent { first: 0, last: 20 }, follow: country, groups: [] }
+        for tile in mut page.leaves[0].tiles {
+            tile.country = .Some(widget.core.CountryChip { label: "AAA" })
+            tile.shown_hour = .Some(7)
+            tile.say_body(.Picture)
+        }
+        page.show(second, kit.cx())
+        page.leaves[1].tiles[1].country = .Some(widget.core.CountryChip { label: "BBB" })
+        page.leaves[1].tiles[1].say_body(.Picture)
+        page.show(first, kit.cx())
+        page.leaves[0].tiles[1].is_hidden = true
+        page.show_played(track, Moment.resting(7))
+        assert !(page.leaves[0].tiles[1].given.body is .Picture)
     }
 }
 test "at 150 percent a widget is met, said and pressed where it is drawn" {
@@ -935,7 +978,7 @@ test "an event feed counts once on its worker during playback and does not recou
         // Replace the names while the old answer is still in flight.
         page.leaves[0].fields[0].name_anew(1)
         assert page.search_job(role, own, 2, false) is .Some(_)
-        page.leaves[0].fields[0].rest()
+        page.leaves[0].fields[0].rest(mut page.left)
         if move first is .Some((job, searcher)) {
             let found = searcher.search(own.recording, move job, record.write.Stop.new(), { => true })?
             page.searched(role, 1, own, .Some((move found, move searcher)))
@@ -955,13 +998,40 @@ test "an event feed counts once on its worker during playback and does not recou
         let .Some((again, worker)) = move retry else { assert false; return }
         let answer = worker.search(own.recording, move again, record.write.Stop.new(), { => true })?
         page.searched(role, 3, own, .Some((move answer, move worker)))
-        page.leaves[0].fields[0].rest()
+        page.leaves[0].fields[0].rest(mut page.left)
         assert page.leaves[0].fields[0].search is .Ready(_)
         assert page.facts(kinds, 0).table is .Some(after) && after.counts.is_empty()
         for step in [2i32, 3] {
             let _ = own.turn(0, campaign.open.PageHour { hour: hour + step, is_playing: true }, mut page.leaves[0].fields[0].board)
             assert page.search_job(role, own, 2, true) is .None
         }
+    }
+}
+test "names that come for a part of a page reach the widget whose search brings them, and the page is being named until that has all" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { sys.maths.C64, value.missing.Met.Nowhere, std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let own = finished_campaign()?
+        defer own.close()
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let page = Page.new()
+        page.show(Shown { kinds, place: place_named("one"), catalogue, role, placements: [a_widget(1)], rects: [draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0)], area, height: 300.0, icons, around, previews: [] }, kit.cx())
+        page.leaves[0].fields.push(Field.new(role, 2, 0))
+        page.leaves[0].fields[0].board.search_beside()
+        let ask = facts.kit.PageAsk { limit: 20, moments: .Some(facts.politics.FeedKinds.usual().bits) }
+        page.leaves[0].fields[0].board.ask([campaign.open.WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .FeedMoments, ask }] } }])
+        let _ = own.turn(0, campaign.open.PageHour { hour: own.lines[0].stretches[0].first }, mut page.leaves[0].fields[0].board)
+        let .Some((job, searcher)) = move page.search_job(role, own, 1, false) else { assert false; return }
+        let found = searcher.search(own.recording, move job, record.write.Stop.new(), { => true })?
+        // Those of a search that the page has given up are nobody's.
+        page.searched_in_part(role, 2, own, found.clone())
+        assert !page.is_naming()
+        page.searched_in_part(role, 1, own, found.clone())
+        assert page.is_naming() && page.leaves[0].fields[0].search is .Busy(held) && held == 1
+        page.searched(role, 1, own, .Some((move found, move searcher)))
+        assert !page.is_naming() && page.leaves[0].fields[0].search is .Ready(_)
     }
 }
 test "an event feed drops stale counts and recounts when live follow changes the campaign state" {
@@ -1156,5 +1226,55 @@ test "what can be chosen is that of the hour of the menu, also for a widget that
             let .Some(stand) = page.stands.find_index({ held => held.of is .Offered }) else { assert false; return }
             assert page.stands[stand].at is .Some(at) && at.hour == hour
         }
+    }
+}
+
+test "a page that was left stays whole until its memory is wanted, and then keeps what the user did on it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { sys.maths.C, sys.maths.C64, std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, value.missing.Met.Nowhere, widget.family.Halves, widget.family.Shown1 } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let own = campaign.open.Campaign.start(campaign.open.Opening { path: "r.battleplan", joins: std.BTreeMap.new() }, record.write.Stop.new())?
+        defer own.close()
+        own.prepare([facts.all.Dataset.Factories])?
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let .Some(factories) = catalogue.placement(settings.pages.ViewRef { kind: "factories", view: "race" }, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+        let .Some(other) = catalogue.placement(settings.pages.ViewRef { kind: "factories", view: "race" }, settings.pages.PlacementId { number: 2 }, .None) else { assert false; return }
+        let extent = game.time.Extent { first: own.lines[0].stretches[0].first, last: own.lines[0].through() }
+        let kit = Kit.new()
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let first = Shown { kinds, place: place_named("one"), catalogue, role, placements: [factories], rects: [area], area, height: 600.0, icons, around, previews: [] }
+        let second = Shown { kinds, place: place_named("two"), catalogue, role, placements: [other], rects: [area], area, height: 600.0, icons, around, previews: [] }
+        let page = Page.new()
+        page.show(first, kit.cx())
+        let follow: dash.countries.Follow = .Player
+        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
+        assert page.read(track, own, Moment.resting(extent.first)) == .Answered
+        assert !page.leaves[0].fields[0].board.given.of.is_empty()
+        let tbl = widget.table.Table.new()
+        tbl.show(widget.table.Source.nothing())
+        page.leaves[0].tiles[0].bodies.tables.push(move tbl)
+        page.leaves[0].tiles[0].bodies.widget.list.scroll = widget.core.Scroll.resting(40.0)
+        page.show(second, kit.cx())
+        assert !page.leaves[0].fields[0].board.given.of.is_empty()
+        page.show(first, kit.cx())
+        assert !page.lacks_thought(track, own, Moment.resting(extent.first))
+        assert page.read(track, own, Moment.resting(extent.first)) == .Rested
+        page.show(second, kit.cx())
+        page.leaves[0].fields[0].away = .Some(3)
+        assert !page.let_go_of_one()
+        page.leaves[0].fields[0].away = .None
+        assert page.let_go_of_one() && !page.let_go_of_one()
+        assert page.leaves[0].fields[0].board.tables_held() == 0
+        assert page.leaves[0].fields[0].board.given.of.is_empty()
+        assert !page.leaves[0].tiles[0].bodies.tables[0].has_source()
+        assert page.leaves[0].tiles[0].made is .None
+        assert page.leaves[0].tiles[0].bodies.widget.list.scroll.at() == 40.0
+        // Returning rebuilds cleanly.
+        page.show(first, kit.cx())
+        assert page.read(track, own, Moment.resting(extent.first)) == .Answered
+        assert !page.leaves[0].fields[0].board.given.of.is_empty()
+        assert page.leaves[0].tiles[0].bodies.widget.list.scroll.at() == 40.0
     }
 }

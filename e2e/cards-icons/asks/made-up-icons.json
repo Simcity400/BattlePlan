@@ -33,7 +33,8 @@
     "lit(it.path) == {'naval result'}"]},
   {"sweep": [[727, 163], [600, 200]], "as": "no_cards", "optional": ["727,163"],
    "so": [
-    "'PROV_TOOLTIP_LOCATION_OWNER' in it['600,200'].title",
+    "it['600,200'].title == 'PROV_TOOLTIP_LOCATION_HEADERPROV_TOOLTIP_LOCATION_STATE'",
+    "it['600,200'].lines[0] == 'PROV_TOOLTIP_LOCATION_OWNER'",
     "'Zed Gun Emplacement' not in [card.title for card in it.values()]"]},
   [["app", "hover", "at:110,700"]],
   [["app", "settings", "--set", "map.baseIcons=on", "--set", "map.navalMarkers=off"]],

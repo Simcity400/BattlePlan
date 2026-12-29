@@ -1,0 +1,122 @@
+/// Sweeps that go along while a run is written. The recorder tells what each hour changes, so nothing is read back from the file and the end finds them where the run ends.
+namespace facts.sweep
+
+/// Before the first hour of a run. `run`: its tables as they were declared.
+pub fn Passage.beside<S: Sweep>(move sweeps: Vec<S>, run: record.file.RunDirectory) -> Passage<S> {
+    let tables = wanted_by(sweeps)
+    let starting: Vec<facts.kit.TableAt> = []
+    for wanted in tables { starting.push(no_rows_yet(wanted, run)) }
+    let keyed: Vec<bool> = [run.table(.Recorded(wanted.table)) is .Some(_) for wanted in tables]
+    let passage = Passage.starting(move sweeps, run, move tables, move starting, move keyed, std.i32.MAX)
+    passage.go_on_beside()
+    passage
+}
+/// From here on nothing is read from the file, so nothing of it can be damaged.
+pub fn Passage.go_on_beside<S: Sweep>(mut passage: Passage<S>) {
+    passage.held = []
+    passage.past.beside = true
+    for walk in mut passage.walks {
+        walk.readable = Readable { stretches: [(passage.first, std.i32.MAX)] }
+        walk.held = []
+    }
+    passage.find_walks()
+}
+priv fn no_rows_yet(wanted: facts.kit.Wanted, run: record.file.RunDirectory) -> facts.kit.TableAt {
+    let .Some(directory) = run.table(.Recorded(wanted.table)) else {
+        let never = facts.kit.TableAt.nothing(wanted.table, .Unavailable)
+        never.is_in_run = false
+        return never
+    }
+    if directory.shape == .Log { return facts.kit.TableAt.log(wanted) }
+    let planes: Vec<record.file.Plane> = [record.file.Plane.with_capacity(field.kind(), 0) for field in wanted.fields]
+    facts.kit.TableAt.with(wanted, .Complete, [], record.file.Plane.with_capacity(.Number, 0), move planes)
+}
+
+/// What the sweeps want to be told of a run: their columns, and those that they look at in its first hour alone.
+pub fn followed<S: Sweep>(sweeps: [S]) -> Vec<record.write.Followed> {
+    let always: Vec<facts.kit.Field> = []
+    for sweep in sweeps { for field in sweep.reads() { always.push(field) } }
+    [record.write.Followed { table: .Recorded(wanted.table), columns: [field.column for field in wanted.fields], once: [field.column for field in wanted.fields if !always.contains(field)] } for wanted in wanted_by(sweeps)]
+}
+
+/// Takes what the recorder told of the hours behind the last ones, and calls the sweeps for them. `run`: as it was declared.
+pub fn Passage.take<S: Sweep>(mut passage: Passage<S>, run: record.file.RunDirectory, move told: record.write.Told, stop: record.write.Stop) fails { record.write.NotWritten } {
+    let record.write.Told { through, tables } = move told
+    let kept = std.num.min(passage.remembered, passage.passed ?? passage.first)
+    let is_first = passage.passed is .None
+    let at_first: Vec<(u64, record.file.Standing)> = []
+    for table in move tables {
+        let record.write.ToldTable { table: id, keys, alive, columns, standings, rows } = table
+        let .Recorded(number) = id else { continue }
+        let .Some(at) = passage.tables.find_index({ wanted => wanted.table == number }) else { continue }
+        if !passage.keyed[at] { continue }
+        for standing in standings { if is_first && standing.from <= passage.first { at_first.push((at, standing.standing)) } else { passage.stand_from(at, standing.from, facts.kit.stand_of(standing.standing)) } }
+        if move rows is .Some(own) {
+            let .Some(log) = passage.past.logs.find_index({ held => held.table == at }) else { continue }
+            let gone = passage.past.logs[log].let_go(kept)
+            passage.past.tables.held[at].let_go(gone)
+            let _ = passage.past.tables.held[at].take_rows(run, own, mut passage.past.logs[log].born)
+            continue
+        }
+        passage.add_keys(at, run, move keys)
+        passage.hear_told(at, ALIVE, move alive)
+        for column in move columns {
+            let (field, changes) = column
+            if passage.tables[at].fields.find_index({ wanted => wanted.column == field }) is .Some(plane) { passage.hear_told(at, plane.to_u32(), move changes) }
+        }
+    }
+    if is_first {
+        // One that says nothing of itself stands as the file would have it.
+        for table in 0..passage.tables.len() {
+            if !passage.keyed[table] { continue }
+            let own = at_first.find_index({ one => one.0 == table })
+            let now = if own is .Some(place) { at_first[place].1 } else if run.table(.Recorded(passage.tables[table].table)) is .Some(directory) { directory.standing_at(passage.first) } else { continue }
+            passage.stand_from(table, passage.first, facts.kit.stand_of(now))
+        }
+    }
+    passage.standings.sort_by { a, b => a.hour.cmp(b.hour) }
+    passage.go_to(through, stop)?
+    if is_first { passage.close_first(); passage.find_walks() }
+}
+/// The table stands so from an hour on, for those who look at it.
+priv fn Passage.stand_from<S: Sweep>(mut passage: Passage<S>, table: u64, hour: i32, stand: facts.kit.Stand) {
+    let number = passage.tables[table].table
+    for sweep in 0..passage.sweeps.len() {
+        if !passage.seen[sweep].tables.any({ own => own.table == number }) { continue }
+        if hour > passage.first && !passage.seen[sweep].always.any({ field => field.table == number }) { continue }
+        let now = Standing { stand, is_damaged: false }
+        if now == passage.stands[sweep][table] { continue }
+        passage.standings.push(SweepStanding { hour, sweep, table, now })
+        passage.stands[sweep][table] = now
+    }
+}
+/// Notes where each column's walk stands. Those of the first hour alone go behind it.
+priv fn Passage.find_walks<S: Sweep>(mut passage: Passage<S>) {
+    passage.walk_of = [[0u32 for _ in 0..wanted.fields.len() + 1] for wanted in passage.tables]
+    for at in 0..passage.walks.len() {
+        let (table, plane) = (passage.walks[at].table, passage.walks[at].plane)
+        passage.walk_of[table][plane_place(plane)] = at.to_u32() + 1
+    }
+}
+@inline
+priv fn plane_place(plane: u32) -> u64 { if plane == ALIVE { 0 } else { plane.to_u64() + 1 } }
+/// Rows that were never there before get their places behind the others.
+priv fn Passage.add_keys<S: Sweep>(mut passage: Passage<S>, table: u64, run: record.file.RunDirectory, move keys: Vec<record.file.Key>) {
+    if keys.is_empty() { return }
+    if !passage.past.tables.held[table].only.is_empty() { for key in keys { passage.looks[table].named.push(passage.past.tables.held[table].only.any({ range => range.holds(key) })) } }
+    passage.looks[table].count += keys.len()
+    let count = keys.len()
+    passage.past.tables.held[table].add_keys(keys)
+    let .Some(directory) = run.table(.Recorded(passage.tables[table].table)) else { return }
+    for plane in 0..passage.tables[table].fields.len() {
+        if passage.past.is_closed(table, plane.to_u32()) || directory.column(.Value(passage.tables[table].fields[plane].column)) is .Some(_) { continue }
+        for _ in 0..count { passage.past.tables.held[table].planes[plane].push_unrecorded() }
+    }
+}
+priv fn Passage.hear_told<S: Sweep>(mut passage: Passage<S>, table: u64, plane: u32, move told: record.write.ToldColumn) {
+    if told.list.is_empty() { return }
+    let place = passage.walk_of[table][plane_place(plane)]
+    if place == 0 { return }
+    let at = place.to_u64() - 1
+    passage.walks[at].changes.go_on_with(Changes.told(move told, passage.looks[table]))
+}

@@ -49,14 +49,11 @@ pub struct Installations {
     priv volunteers: VolunteerRoom
     /// The version of the world that tokens and places were looked up with.
     priv world_of: Option<u64>
-    /// How much of what takes long is made for an hour (`prepare`).
-    priv prepared: u64
-    priv prepared_for: Option<map.hour.Shown>
 }
 pub fn Installations.nothing() -> Installations {
     Installations {
         naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), refused_tokens: [], homes: .Ok([]), gaps: [], bonds: Bonds.nothing(), harbors: HarborRoom.nothing(), buildings: BuildingRoom.nothing(), world_of: .None
-        places: LocationRoom { made_of: .None, gaps: [], rows: [], bytes: [], found: [], later: [] }, volunteers: VolunteerRoom.nothing(), prepared: 0, prepared_for: .None
+        places: LocationRoom { made_of: .None, gaps: [], rows: [], bytes: [], found: [], later: [] }, volunteers: VolunteerRoom.nothing()
     }
 }
 
@@ -129,32 +126,17 @@ pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGi
 }
 
 /// What takes long and is kept until one of its tables changes: who is bound to whom, which token stands for which building, where locations and headquarters are.
-/// The first time that is some ms, so the icons come some pictures later when nobody has seen any yet.
-priv const PREPARED: u64 = 4
-priv const FIRST_STEPS: u64 = 1_000_000
-priv const STILL_WORKING: str = "The installations are still being worked out"
 priv fn Installations.prepare(mut out: Installations, given: map.layers.run.LayerGiven, places: BuildingPlaces) fails { map.hour.Withheld } {
     let hour = given.hour
-    let done = if out.prepared_for == .Some(hour.shown()) { out.prepared } else { 0 }
-    out.prepared_for = .Some(hour.shown())
-    let begun = std.perf.now_ns()
-    for step in 0..PREPARED {
-        if step == 0 {
-            out.bonds.read_links(hour)?
-            out.bonds.read_numbers(hour)?
-            out.bonds.read_relations(hour)?
-            out.bonds.read_access(hour)?
-        } else if step == 1 {
-            if out.buildings.read_tokens(hour, places)? { out.refused_tokens = out.buildings.tokens().refused.clone() }
-        } else if step == 2 { out.read_locations(hour, given.world.basis())? } else if recorded(hour, .ProvinceBuildings)? is .Some(table) && !(has_headquarters(hour)? == .Some(false)) { out.buildings.find_sites(hour, places, BuildingsAt.of(table)?)? }
-        if step < done { continue }
-        out.prepared = step + 1
-        if given.may_come_later() && std.perf.now_ns() - begun >= FIRST_STEPS {
-            given.leaves_rest()
-            fail map.hour.Withheld { why: STILL_WORKING }
-        }
+    out.bonds.read_links(hour)?
+    out.bonds.read_numbers(hour)?
+    out.bonds.read_relations(hour)?
+    out.bonds.read_access(hour)?
+    if out.buildings.read_tokens(hour, places)? { out.refused_tokens = out.buildings.tokens().refused.clone() }
+    out.read_locations(hour, given.world.basis())?
+    if recorded(hour, .ProvinceBuildings)? is .Some(table) && !(has_headquarters(hour)? == .Some(false)) {
+        out.buildings.find_sites(hour, places, BuildingsAt.of(table)?)?
     }
-    out.prepared = 0
 }
 
 /// Which province each of our fleets calls home. One without a home is in no list.

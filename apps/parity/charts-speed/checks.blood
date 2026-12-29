@@ -157,7 +157,11 @@ fn searched(on: Beside, known: campaign.content.Content, mut own: campaign.open.
             let due = drawing.due()
             pair.turns.push(us(timer))
             let _ = turned?
-            if due is .Some(texts) { let _ = drawing.take(known.tell_due(working, on.recording, own.held_columns(), texts)) }
+            if due is .Some(texts) {
+                let _ = known.tell_due(working, on.recording, own.held_columns(), texts, { => true }) { move told =>
+                    let _ = drawing.take(told)
+                }
+            }
             // It takes a second look to know that the page rests.
             let .Some(work) = move job else { if due is .None { idle += 1 }; if idle > 1 { break }; continue }
             idle = 0

@@ -327,6 +327,7 @@ priv fn FactoryCount.note_fields(count: FactoryCount, mut needed: [bool; 23]) {
     if count is .Used(use_of) { needed[USED_FROM + std.arena.Ordinal.index(use_of)] = true }
 }
 impl facts.sweep.Drawing for FactoriesDrawing {
+    fn is_plain(_drawing: FactoriesDrawing) -> bool { true }
     fn looks_at(drawing: FactoriesDrawing) -> Vec<facts.kit.Field> { drawing.fields.clone() }
     fn put_lines(mut drawing: FactoriesDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let table: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_FACTORIES)
@@ -381,7 +382,8 @@ const TREES: facts.kit.Field = facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("tre
 @derive(Copy, Eq)
 pub struct CivilianSpeed { pub unpowered: i64, pub powered: i64 }
 pub fn CivilianSpeed.read() -> Result<CivilianSpeed, str> needs { facts.kit.Content } {
-    let (.Ok(unpowered), .Ok(powered)) = (facts.kit.Content.define_fixed5("NProduction", "BASE_FACTORY_SPEED"), facts.kit.Content.define_fixed5("NProduction", "POWERED_FACTORY_SPEED")) else { return .Err("The game's factory speed could not be read from the recording's game content") }
+    let unpowered = facts.kit.Content.define_fixed5("NProduction", "BASE_FACTORY_SPEED")?
+    let powered = facts.kit.Content.define_fixed5("NProduction", "POWERED_FACTORY_SPEED")?
     .Ok(CivilianSpeed { unpowered, powered })
 }
 /// Every factory puts out the same, whatever power there is: then no country need be asked.

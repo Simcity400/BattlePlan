@@ -2,7 +2,6 @@
 
 import argparse
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
@@ -12,11 +11,9 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
-import zipfile
 
 import yaml
 
@@ -196,14 +193,12 @@ class Runners(unittest.TestCase):
 
     def test_the_plan_is_written_for_the_workflow_and_a_draft_holds_the_tests_back(self):
         ctx, decisions, _ = self.planned(["pkg/core/a.blood", "src/a"])
-        hosted = {"BATTLEPLAN_BLOOD_LINUX_URL": "https://example.invalid/kit", "BATTLEPLAN_LINUX_DXC_URL": "https://example.invalid/dxc"}
-        for draft, tested, names, held, archives in ((False, False, ["lint 1/1", "test 1/2", "test 2/2", "all"], "false", hosted), (True, False, ["lint 1/1", "all"], "true", hosted), (False, True, [], "false", hosted),
-                                                     (False, False, ["all"], "false", {**hosted, "BATTLEPLAN_LINUX_DXC_URL": ""}), (False, False, ["all"], "false", dict.fromkeys(hosted, ""))):
+        for draft, tested, names, held in ((False, False, ["lint 1/1", "test 1/2", "test 2/2", "all"], "false"),
+                                            (True, False, ["lint 1/1", "all"], "true"), (False, True, [], "false")):
             with tempfile.TemporaryDirectory() as folder:
                 args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False, draft=draft, tested=tested, github_output=Path(folder, "output"))
-                with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), patch.dict(ci.os.environ, {**archives, "GITHUB_STEP_SUMMARY": str(Path(folder, "summary"))}), contextlib.redirect_stdout(io.StringIO()) as printed:
+                with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(ci.changes(args), 0)
-                self.assertEqual(("::warning title=Blood was not compiled::" in printed.getvalue(), Path(folder, "summary").exists()), (not all(archives.values()),) * 2)
                 said = dict(line.split("=", 1) for line in Path(folder, "output").read_text(encoding="utf-8").splitlines())
             self.assertEqual(([leg["name"] for leg in json.loads(said["run"])], said["held"], said["base"]), (names, held, "base"))
 
@@ -249,11 +244,6 @@ class Repository(unittest.TestCase):
         for system in ("windows", "linux"):
             env = {**candidate["env"], **candidate["jobs"][system]["env"]}
             self.assertEqual(env["PROFILE"], "release", system)
-
-    def test_editing_a_graphics_patch_alone_checks_the_windows_package_pin(self):
-        pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
-        job = next(job for job in pipeline.jobs if job.name == "packages")
-        self.assertTrue(ci.matcher(job.inputs)("libs/wgpu-native/wait-unlocked.patch"))
 
     def test_windows_checks_lint_and_exercises_the_built_program_with_both_tables(self):
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
@@ -303,7 +293,7 @@ class Repository(unittest.TestCase):
             self.assertEqual((row["target"], row["packages"]), (group["target"], group.get("packages", "build")))
             self.assertIn(f"vars.BATTLEPLAN_{group['target'].upper()}_BUILD_RUNNER || '{group['runs-on']}'", row["runs_on"])
         action = yaml.safe_load((ROOT / ".github" / "actions" / "blood" / "action.yml").read_text(encoding="utf-8"))
-        restored = next(step["with"] for step in action["runs"]["steps"] if step.get("if") == "inputs.store != ''")
+        restored = next(step["with"] for step in action["runs"]["steps"] if step.get("if") == "inputs.store != ''" and step["with"]["path"] == ".blood")
         saved = warm["steps"][-1]["with"]
         self.assertEqual((saved["path"], saved["key"].replace("matrix.", "inputs.")), (restored["path"], restored["key"]))
         self.assertTrue(restored["key"].startswith(restored["restore-keys"].strip()))
@@ -383,71 +373,6 @@ class Repository(unittest.TestCase):
             self.assertEqual(len(Path(folder, "asked").read_text(encoding="utf-8").splitlines()), 1, "one question, however long the history is")
             for name, found in (("the run did not pass", outputs("push", green=parent)), ("the parent is not green", outputs("push", green=older, passed="7")), ("nightly", outputs("schedule", green=parent, passed="7"))):
                 self.assertNotIn("tested", found, name)
-
-
-class Downloads(unittest.TestCase):
-    def test_offline_dxc_checks_the_archive_and_both_cached_windows_dlls(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            archive = root / "dxc.zip"
-            with zipfile.ZipFile(archive, "w") as files:
-                for name in ci.SHADER_COMPILER_FILES["windows"]:
-                    files.writestr(name, name)
-            data = archive.read_bytes()
-            pin = ci.Download("https://example.invalid/dxc.zip", ci.file_sha256(archive))
-            with patch.dict(ci.SHADER_COMPILER, windows=pin), patch.object(ci.check_support, "git_common_dir", return_value=root), \
-                    patch("urllib.request.urlopen", side_effect=AssertionError("network")):
-                def stage():
-                    return ci.stage_shader_compiler(root / "out", root / "log", "windows", folders=[root], offline=True)
-
-                archive.write_bytes(data + b"changed")
-                self.assertEqual(stage(), 1)
-                self.assertFalse((root / "out").exists())
-                archive.write_bytes(data)
-                self.assertEqual(stage(), 0)
-                dll, = (root / "blood/shader-compiler").glob("windows-*/dxil.dll")
-                dll.write_bytes(b"changed")
-                self.assertEqual(stage(), 0)
-                self.assertEqual(dll.read_bytes(), b"bin/x64/dxil.dll")
-
-    def test_a_download_is_tried_again_and_other_bytes_are_refused(self):
-        with tempfile.TemporaryDirectory() as folder:
-            pin = ci.Download("https://example.invalid", hashlib.sha256(b"dxc").hexdigest())
-            for failures, body, expected in ((3, b"dxc", 0), (4, b"dxc", 1), (0, b"other", 1)):
-                out = io.BytesIO()
-                with patch("urllib.request.urlopen", side_effect=[OSError("504")] * failures + [io.BytesIO(body)]), patch.object(ci.time, "sleep") as slept:
-                    self.assertEqual(ci.download_pinned("DXC", pin, Path(folder) / "archive", out), expected)
-                self.assertEqual(([call.args[0] for call in slept.call_args_list], b"mismatch" in out.getvalue()), ([2, 8, 30][:failures], body == b"other"))
-
-    def test_the_pinned_compiler_lies_beside_the_program_or_nothing_does(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root, zipped, tarred = Path(folder), io.BytesIO(), io.BytesIO()
-            with zipfile.ZipFile(zipped, "w") as files:
-                for name in ci.SHADER_COMPILER_FILES["windows"]:
-                    files.writestr(name, name)
-            member = ci.SHADER_COMPILER["linux"].member
-            with tarfile.open(fileobj=tarred, mode="w:gz") as files:
-                info = tarfile.TarInfo(member)
-                info.size = 3
-                files.addfile(info, io.BytesIO(b"lib"))
-            digest = lambda data: hashlib.sha256(data).hexdigest()
-            pins = {"windows": ci.Download("w", digest(zipped.getvalue())), "linux": ci.Download("l", digest(tarred.getvalue()), member, digest(b"lib"))}
-            answers = {"w": zipped.getvalue(), "l": tarred.getvalue()}
-            with patch.object(ci, "SHADER_COMPILER", pins), patch.object(ci.check_support, "git_common_dir", return_value=root), \
-                    patch("urllib.request.urlopen", side_effect=lambda address, timeout: io.BytesIO(answers[address])) as fetched:
-                for platform, names in (("windows", ["dxcompiler.dll", "dxil.dll"]), ("linux", ["libdxcompiler.so"])):
-                    for beside in ("one", "two"):
-                        self.assertEqual(ci.stage_shader_compiler(root / platform / beside, root / "log", platform), 0)
-                        self.assertEqual(sorted(path.name for path in (root / platform / beside).iterdir()), names)
-                self.assertEqual(fetched.call_count, 2, "once for all worktrees")
-                kept, = (root / "blood" / "shader-compiler").glob("linux-*/libdxcompiler.so")
-                kept.unlink()
-                kept.write_bytes(b"other")
-                self.assertEqual(ci.stage_shader_compiler(root / "three", root / "log", "linux"), 0)
-                self.assertEqual((root / "three" / "libdxcompiler.so").read_bytes(), b"lib")
-                pins["windows"] = ci.Download("l", pins["linux"].sha256)
-                self.assertEqual(ci.stage_shader_compiler(root / "four", root / "log", "windows"), 1)
-                self.assertIn(b"is missing bin/x64/dxcompiler.dll", (root / "log").read_bytes())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,34 @@
+/// Can the judge of a shared hour see a wrong recording? A wrong value is put into the hour that starting has read, and nothing else is changed. The answer has to be another one than without it.
+namespace parity_z4
+
+/// `TABLE KEY COLUMN VALUE`, several with `|` between them: VALUE is a number, or `@KEY` for the cell of another row, or `COLUMN VALUE` is `row gone`.
+priv fn plant(mut side: Vec<Result<record.hour.TableRows, record.hour.TableRefused>>, text: str) fails { Problem } {
+    for one in text.split("|") {
+        let words = one.split(" ")
+        if words.len() != 4 { fail Problem { why: "a planted value is TABLE KEY COLUMN VALUE, got '$one'" } }
+        let .Some(at) = record.file.TABLE_NAMES.find_index({ name => name == words[0] }) else { fail Problem { why: "no table is called ${words[0]}" } }
+        let table: record.tables.Table = std.arena.Ordinal.of(at)
+        let .Ok(rows) = side[at].clone() else { fail Problem { why: "starting has no rows of ${words[0]}" } }
+        let place = place_of(rows, words[1])?
+        if words[2] == "row" {
+            rows.rows = [row for row in rows.rows if row.to_u64() != place]
+        } else {
+            let .Some(column) = table.columns().find_index({ known => known.name == words[2] }) else { fail Problem { why: "${words[0]} has no column ${words[2]}" } }
+            if words[3].starts_with("@") {
+                let from = place_of(rows, words[3][1..])?
+                let whole = record.file.Plane.with_capacity(rows.columns[column].kind, rows.keys.len())
+                for row in 0..rows.keys.len() { whole.push_cell(rows.columns[column], if row == place { from } else { row }) catch { refused => fail Problem { why: refused.text() } } }
+                rows.columns[column] = move whole
+            } else {
+                if rows.columns[column].kind != .Number || rows.columns[column].state(place) != .Value { fail Problem { why: "$one: the cell holds no number" } }
+                rows.columns[column].numbers[place] = whole_number(words[3])?.to_i64()
+            }
+        }
+        side[at] = .Ok(move rows)
+    }
+}
+
+priv fn place_of(rows: record.hour.TableRows, key: str) -> u64 fails { Problem } {
+    for row in rows.rows { if told_key(rows.keys[row.to_u64()]) == key { return row.to_u64() } }
+    fail Problem { why: "no row has the key $key" }
+}

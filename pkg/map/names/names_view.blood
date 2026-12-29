@@ -3,7 +3,7 @@
 /// A picture, behind the hour's layers:
 ///
 ///     let fade = if moves_by_itself { fade.step(camera, seconds) } else { NamesFade.settled(camera) }        // settled in every drag frame
-///     let again = names_view.prepare(names, NamesGiven { camera, size, copies, fade, regions, sprites }, card, mut constants, mut writes)?
+///     let again = names_view.prepare(names, NamesGiven { camera, size, copies, fade, regions, sprites, lists }, card, mut constants, mut writes)?
 ///     constants.settle(card, mut writes)?
 ///     let _ = names_view.bind(sprites, passes, constants, card)?
 ///     names_view.draw(constants, mut pass)                                  // in the scene, behind the late arrows and before the sky
@@ -48,6 +48,8 @@ pub struct NamesGiven {
     pub regions: RegionNames
     /// Has the pages of the letters.
     pub sprites: view map.gui.sprites.Sprites
+    /// How many `Names` there are that this view can be given by turns: those of the hour on screen and of each that somebody makes beside it.
+    pub lists: u64
 }
 
 /// The names of areas in one view.
@@ -101,11 +103,11 @@ pub fn NamesView.prepare(mut view_: NamesView, names: Names, given: NamesGiven, 
     view_.is_shared = names.are_the_same()
     view_.runs.begin()
     if given.fade.far != 0.0f32 {
-        if view_.far.send(names.far.writing, card, mut writes)? { again = true }
+        if view_.far.send(names.far.writing, given.lists, card, mut writes)? { again = true }
         view_.runs.add_seen(names.far, view_.sides, given.regions, west, 0, [blocks[0], blocks[1]])
     }
     if 1.0f32 - given.fade.far != 0.0f32 {
-        let is_other = if view_.is_shared { view_.far.send(names.far.writing, card, mut writes)? } else { view_.near.send(names.near.writing, card, mut writes)? }
+        let is_other = if view_.is_shared { view_.far.send(names.far.writing, given.lists, card, mut writes)? } else { view_.near.send(names.near.writing, given.lists, card, mut writes)? }
         if is_other { again = true }
         view_.runs.add_seen(names.near_ground(), view_.sides, given.regions, west, 1, [blocks[2], blocks[3]])
     }
@@ -169,11 +171,29 @@ pub fn NamesView.draw(view_: NamesView, constants: map.base.Constants, mut pass:
     for at in 0..view_.runs.runs.len() {
         let key = view_.runs.runs[at].key
         let is_other_land = if before is .Some(last) { last.turn != key.turn } else { true }
-        if is_other_land { pass.set_vertex(0, (if key.turn == 0 || view_.is_shared { view_.far.vertices.buffer() } else { view_.near.vertices.buffer() }).whole()) }
+        if is_other_land { pass.set_vertex(0, (if key.turn == 0 || view_.is_shared { view_.far.buffer() } else { view_.near.buffer() }).whole()) }
         view_.made[0].set_run(key, before, constants, mut pass)
         view_.runs.draw(at, mut pass)
         before = .Some(key)
     }
+}
+
+/// The lists of letters that the card has, of afar and near the ground, and their bytes. For whoever measures.
+pub fn NamesView.held(view_: NamesView) -> [(u64, u64); 2] { [view_.far.held(), view_.near.held()] }
+
+/// Staging bytes needed by `write_direct`.
+pub fn NamesView.direct_bytes(view_: NamesView) -> u64 { view_.far.direct_bytes() + view_.near.direct_bytes() }
+
+/// Writes pending country and region letter vertices straight into `piece` and records their copies.
+pub fn NamesView.write_direct(view_: NamesView, names: Names, mut piece: wgpu.Piece, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    view_.far.write_direct(names.far.writing, mut piece, mut encoder)
+    view_.near.write_direct(names.near.writing, mut piece, mut encoder)
+}
+
+/// Clears pending direct writes after they have been written or abandoned.
+pub fn NamesView.forget_direct(mut view_: NamesView) {
+    view_.far.forget_direct()
+    view_.near.forget_direct()
 }
 
 /// A picture did not reach the card: the next one brings everything.

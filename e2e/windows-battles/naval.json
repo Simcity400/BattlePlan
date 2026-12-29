@@ -11,7 +11,7 @@
   ["app", "widget", "Naval Battles", "--option", "country=ENG", "--timeout", "120"],
   ["app", "widget", "Naval Battles", "--expand", "--timeout", "120"],
   {"keep": "naval-battle-table"},
-  ["app", "click", "at:600,240"],
+  {"click": "Eastern Mediterranean Sea", "in": "Naval Battles", "role": "row"},
   {"keep": "naval-battle"},
   ["app", "key", "Escape"],
   ["app", "widget", "Naval Battles", "--restore"],

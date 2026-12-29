@@ -37,6 +37,7 @@ put("viewer-native-gui/src/lazy_icons.rs", [
 ])
 put("viewer-native-gui/src/native_resources.rs", [("                    images.push(GuiSource::deferred_stack(source_layers, recorded, name.to_vec(), self.decode, &texture.image));\n                    id\n                };\n", "                    images.push(GuiSource::deferred_stack(source_layers, recorded, name.to_vec(), self.decode, &texture.image));\n                    id\n                };\n                if self.uploads.is_some() { viewer_gpu::textures::told::late(id, String::from_utf8_lossy(name).into_owned()) }\n")])
 put("viewer-combat/src/lib.rs", [("mod tooltips;\n", "mod tooltips;\npub mod values;\n")])
+# The app's own still pictures leave the hovers out; here they are asked for, so that their texts are written down too.
 put("viewer/src/app.rs", [("mod minimap;\n", "pub(crate) mod minimap;\n")])
 put("viewer/src/app/picker.rs", [("        viewer_combat::TextScale::default(),\n        false,\n        options.presentation_time,\n", "        viewer_combat::TextScale::default(),\n        std::env::var_os(\"MW_OUT\").is_some(),\n        options.presentation_time,\n")])
 put("viewer/src/app/find_view.rs", [(".draw(&document.combat, &state, extent, false, options.presentation_time, true, None, &mut drawn, &mut window_refused)", ".draw(&document.combat, &state, extent, std::env::var_os(\"MW_OUT\").is_some(), options.presentation_time, true, None, &mut drawn, &mut window_refused)")])

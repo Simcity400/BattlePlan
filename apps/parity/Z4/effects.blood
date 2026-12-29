@@ -1,0 +1,328 @@
+/// What an order behind the last look has done, worked out from both recordings: which cells it changed, and to what. A cell that differs otherwise than the order explains
+/// isn't settled here and stays wrong. The address behind a rule is the game's function that it follows.
+namespace parity_z4
+
+priv const TO_MARKET: str = "NInternationalMarket::CMarketStockpileEquipmentTransferCommand"
+priv const HEADQUARTERS: str = "CDeployArmyHqCommand"
+priv const NEW_FLEET: str = "CCreateFleetCommand"
+priv const NEW_TEMPLATE: str = "CCreateDivisionTemplateCommand"
+priv const DECISION: str = "CSelectDecisionCommand"
+/// The hour of the day at whose end political power grows.
+priv const LAST_HOUR: u32 = 23
+
+fn Ordered.count(ordered: Ordered, country: u32, kind: str) -> u64 {
+    let sum: u64 = 0
+    for one in ordered.countries.lookup(country) ?? [] { if one.kind == kind { sum += one.count } }
+    sum
+}
+
+/// Answers for single cells and rows, by the name of `cell_name`.
+struct Settled { answers: Map<str, Verdict> = Map.new() }
+priv fn cell_name(table: record.tables.Table, key: record.file.Key, column: str) -> str { "${table.name()} ${told_key(key)} $column" }
+priv fn low_key(low: u64) -> record.file.Key { record.file.Key { high: 0, low } }
+fn Settled.settle(mut settled: Settled, table: record.tables.Table, key: record.file.Key, column: str, move verdict: Verdict) { let _ = settled.answers.insert(cell_name(table, key, column), move verdict) }
+fn Settled.answer(settled: Settled, table: record.tables.Table, key: record.file.Key, column: str) -> Option<Verdict> {
+    if settled.answers.is_empty() { return .None }
+    settled.answers.lookup(cell_name(table, key, column))
+}
+
+priv fn all_of<T: record.rows.Row>(side: [Result<record.hour.TableRows, record.hour.TableRefused>], table: record.tables.Table, mut cells: record.rows.Cells) -> Vec<T> fails { record.Invalid } {
+    let out: Vec<T> = []
+    if side[table.id().to_u64()] is .Ok(rows) { for place in rows.rows { out.push(rows.typed(place.to_u64(), mut cells)?) } }
+    out
+}
+
+priv fn observe_effects(
+    mut ctx: SharedContext, a: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    b: [Result<record.hour.TableRows, record.hour.TableRefused>], next: [Option<record.hour.TableRows>]
+) fails { record.Invalid } {
+    if ctx.ending_is_today || ctx.starting_is_today { return }
+    let .Ok(ordered) = ctx.ordered.clone() else { return }
+    let cells = record.rows.Cells.new()
+    for country in ordered.countries.keys_view() {
+        if country == 0 { continue }
+        if ordered.has(country, TO_MARKET) { sent_to_market(mut ctx.settled, country, a, b, next, mut cells)? }
+        if ordered.has(country, HEADQUARTERS) { headquarters(mut ctx.settled, country, ordered.count(country, HEADQUARTERS), ctx.owners, a, b, mut cells)? }
+        if ordered.has(country, NEW_FLEET) { new_fleets(mut ctx.settled, country, ordered.count(country, NEW_FLEET), a, b, mut cells)? }
+        if ordered.has(country, NEW_TEMPLATE) { new_templates(mut ctx.settled, country, ordered.count(country, NEW_TEMPLATE), a, b, mut cells)? }
+        if ordered.has(country, DECISION) { decided(mut ctx.settled, country, ctx.slot, a, b, next, mut cells)? }
+    }
+    new_commanders(mut ctx.settled, ordered, a, b, mut cells)?
+    reserve_trees(mut ctx.settled, a, b, mut cells)?
+    unit_speeds(mut ctx.settled, ordered, a, b, mut cells)?
+}
+
+/// What moves between the stockpile and the market leaves the one as it enters the other (141a6b330). Convoys moved so make the game count them anew: until then it has no number, and whether it has any is undecided.
+priv fn sent_to_market(
+    mut settled: Settled, country: u32, a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    next: [Option<record.hour.TableRows>], mut cells: record.rows.Cells
+) fails { record.Invalid } {
+    let id = country.to_u64()
+    let .Some(old) = sampled<record.tables.domains.world.CountryRow>(a, .Countries, id, mut cells)? else { return }
+    let .Some(now) = sampled<record.tables.domains.world.CountryRow>(b, .Countries, id, mut cells)? else { return }
+    let .Some(before) = old.convoys_raw else { return }
+    if now.convoys_raw == old.convoys_raw { return }
+    let .Some(here) = sampled<record.tables.domains.economy.CountryMarketRow>(a, .CountryMarket, id, mut cells)? else { return }
+    let .Some(there) = sampled<record.tables.domains.economy.CountryMarketRow>(b, .CountryMarket, id, mut cells)? else { return }
+    let counted = now.convoys_raw
+    if counted.is_none() && neighbour<record.tables.domains.world.CountryRow>(next, .Countries, id, mut cells)? is .Some(later) { counted = later.convoys_raw }
+    let .Some(after) = counted else { return }
+    let amounts: Map<u64, i64> = Map.new()
+    for one in there.inventory.items { let _ = amounts.insert(one.variant, (amounts.lookup(one.variant) ?? 0) + one.amount_raw) }
+    for one in here.inventory.items { let _ = amounts.insert(one.variant, (amounts.lookup(one.variant) ?? 0) - one.amount_raw) }
+    let is_balanced = false
+    for variant in amounts.keys_view() { if before - (amounts.lookup(variant) ?? 0) == after && after != before { is_balanced = true } }
+    if !is_balanced { return }
+    let why = if now.convoys_raw.is_none() { "the game counts its convoys anew, and an hour later they lack what the market holds more" } else { "they lack exactly what the market holds more" }
+    settled.settle(.Countries, low_key(id), "convoys_raw", .Open("country $country moved equipment between stockpile and market: $why; need which equipment moved"))
+    if now.convoys_raw.is_some() { return }
+    let undecided: Vec<u64> = []
+    for row in all_of<record.tables.domains.economy.EquipmentAvailabilityRow>(b, .EquipmentAvailability, mut cells)? {
+        if row.country != country || row.state != record.tables.domains.economy.EquipmentAvailabilityRow.UNDECIDED { continue }
+        let key = record.rows.Row.key(row).low_u64()
+        if sampled<record.tables.domains.economy.EquipmentAvailabilityRow>(a, .EquipmentAvailability, key, mut cells)? is .Some(was) && was.state != row.state { undecided.push(key) }
+    }
+    if undecided.len() == 1 { settled.settle(.EquipmentAvailability, low_key(undecided[0]), "state", .Open("country $country has no number of convoys until the game counts them anew; need whether this kind is convoys")) }
+}
+
+/// A headquarters costs the command power of its template, takes the country's next number and stands with its army until it is deployed (140c4db00, 140c77d30, 140d761f0).
+priv fn headquarters(
+    mut settled: Settled, country: u32, count: u64, owners: Owners, a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>], mut cells: record.rows.Cells
+) fails { record.Invalid } {
+    let id = country.to_u64()
+    let groups: Vec<u64> = []
+    let cost: i64 = 0
+    for now in all_of<record.tables.domains.presentation.OrdersGroupCounterInputRow>(b, .OrdersGroupCounterInputs, mut cells)? {
+        if owners.objects.lookup(now.group) != .Some(country) { continue }
+        let .Some(old) = sampled<record.tables.domains.presentation.OrdersGroupCounterInputRow>(a, .OrdersGroupCounterInputs, now.group, mut cells)? else { continue }
+        if old.template_context == now.template_context { continue }
+        let .Value(.Some(fresh)) = now.template_context else { return }
+        if fresh.deployment.is_none() || (old.template_context is .Value(.Some(was)) && was.deployment.is_some()) { return }
+        let .Some(icon) = sampled<record.tables.domains.presentation.DivisionTemplateIconRow>(b, .DivisionTemplateIcons, fresh.target, mut cells)? else { return }
+        let .Value(.Some(settings)) = icon.settings else { return }
+        if icon.country != country.to_i32() { return }
+        cost += settings.command_power_cost
+        groups.push(now.group)
+    }
+    if groups.len() != count { return }
+    for group in groups { settled.settle(.OrdersGroupCounterInputs, low_key(group), "template_context", .Open("country $country deploys the headquarters of this army with a template of its own; need the equipment that it asked for")) }
+    let paid = "the command power of the template with which country $country deploys a headquarters"
+    if sampled<record.tables.domains.world.CountryRow>(a, .Countries, id, mut cells)? is .Some(old) && sampled<record.tables.domains.world.CountryRow>(b, .Countries, id, mut cells)? is .Some(now)
+        && old.command_power_raw - now.command_power_raw == cost { settled.settle(.Countries, low_key(id), "command_power_raw", .Right(paid.clone())) }
+    if sampled<record.tables.domains.politics.CountryCommandPowerRow>(a, .CountryCommandPower, id, mut cells)? is .Some(old) && sampled<record.tables.domains.politics.CountryCommandPowerRow>(b, .CountryCommandPower, id, mut cells)? is .Some(now)
+        && now.allocated_command_power_raw - old.allocated_command_power_raw == cost { settled.settle(.CountryCommandPower, low_key(id), "allocated_command_power_raw", .Right(paid.clone())) }
+    if sampled<record.tables.domains.land.CountryTemplateStateRow>(a, .CountryTemplateState, id, mut cells)? is .Some(old) && sampled<record.tables.domains.land.CountryTemplateStateRow>(b, .CountryTemplateState, id, mut cells)? is .Some(now)
+        && now.next_hq_order.to_i64() - old.next_hq_order.to_i64() == count.to_i64() { settled.settle(.CountryTemplateState, low_key(id), "next_hq_order", .Right("one number for each headquarters that country $country ordered")) }
+}
+
+/// A new fleet takes the game's next number and the task forces that the order names out of their old fleets (1413e9300).
+priv fn new_fleets(
+    mut settled: Settled, country: u32, count: u64, a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>], mut cells: record.rows.Cells
+) fails { record.Invalid } {
+    let .Some(clock) = sampled<record.tables.domains.world.ClockRow>(a, .Clock, 0, mut cells)? else { return }
+    let .Some(later) = sampled<record.tables.domains.world.ClockRow>(b, .Clock, 0, mut cells)? else { return }
+    let .Some(first) = clock.navy_id else { return }
+    let .Some(last) = later.navy_id else { return }
+    let own: Vec<u64> = []
+    let new: Vec<u64> = []
+    for fleet in all_of<record.tables.domains.naval.FleetRow>(b, .Fleets, mut cells)? {
+        if fleet.owner != country { continue }
+        own.push(fleet.id)
+        if sampled<record.tables.domains.naval.FleetRow>(a, .Fleets, fleet.id, mut cells)?.is_some() { continue }
+        let number = (fleet.id >> 32).to_i64()
+        if number <= first.to_i64() || number > last.to_i64() { return }
+        new.push(fleet.id)
+    }
+    if new.is_empty() || new.len() > count { return }
+    let forces: Map<u64, Vec<u64>> = Map.new()
+    let moved: Vec<(u64, u64)> = []
+    for force in all_of<record.tables.domains.naval.TaskForceRow>(b, .TaskForces, mut cells)? {
+        let all = forces.lookup(force.fleet) ?? []
+        all.push(force.id)
+        let _ = forces.insert(force.fleet, all)
+        if force.roster_owner != country || !new.contains(force.fleet) { continue }
+        if sampled<record.tables.domains.naval.TaskForceRow>(a, .TaskForces, force.id, mut cells)? is .Some(old) && old.fleet != force.fleet { moved.push((force.id, force.fleet)) }
+    }
+    let listed: Set<u64> = Set.new()
+    for fleet in own {
+        let .Some(now) = sampled<record.tables.domains.presentation.FleetCounterInputRow>(b, .FleetCounterInputs, fleet, mut cells)? else { continue }
+        let mine = now.task_forces.clone()
+        let named = forces.lookup(fleet) ?? []
+        mine.sort_unstable()
+        named.sort_unstable()
+        if mine != named { continue }
+        let _ = listed.insert(fleet)
+        if sampled<record.tables.domains.presentation.FleetCounterInputRow>(a, .FleetCounterInputs, fleet, mut cells)? is .Some(old) {
+            let stay = [force for force in old.task_forces if named.contains(force)]
+            let left = [force for force in old.task_forces if !named.contains(force)]
+            if stay == now.task_forces && left.all({ force => moved.any({ one => one.0 == force }) }) { settled.settle(.FleetCounterInputs, low_key(fleet), "task_forces", .Right("without the task forces that went to a new fleet of country $country")) }
+        }
+    }
+    for fleet in new {
+        if !listed.contains(fleet) || (forces.lookup(fleet) ?? []).is_empty() { continue }
+        let why = "country $country made a fleet, its number is the game's next and its list the task forces that name it; need the forces that the order names"
+        for table in [record.tables.Table.Fleets, .FleetCounterInputs, .NavalRepairFleets] { settled.settle(table, low_key(fleet), "added", .Open(why.clone())) }
+    }
+    for (force, fleet) in moved { if listed.contains(fleet) { settled.settle(.TaskForces, low_key(force), "fleet", .Open("country $country made this fleet, which lists the task force too; need the forces that the order names")) } }
+    if sampled<record.tables.domains.wars.CountryGameScoreInputRow>(b, .CountryGameScoreInputs, country.to_u64(), mut cells)? is .Some(score) {
+        let ids = [one.fleet for one in score.fleets]
+        ids.sort_unstable()
+        own.sort_unstable()
+        if ids == own && score.fleets.all({ one => one.error.is_empty() && one.task_forces == .Some((forces.lookup(one.fleet) ?? []).len().to_i32()) }) {
+            settled.settle(.CountryGameScoreInputs, low_key(country.to_u64()), "fleets", .Right("all fleets of country $country, each with the number of task forces that name it"))
+        }
+    }
+}
+
+priv fn new_templates(
+    mut settled: Settled, country: u32, count: u64, a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>], mut cells: record.rows.Cells
+) fails { record.Invalid } {
+    let new: Vec<u64> = []
+    for template in all_of<record.tables.base.DivisionTemplateRow>(b, .DivisionTemplates, mut cells)? {
+        if template.owner == country && sampled<record.tables.base.DivisionTemplateRow>(a, .DivisionTemplates, template.template, mut cells)?.is_none() { new.push(template.template) }
+    }
+    if new.len() > count { return }
+    for id in new {
+        let .Some(icon) = sampled<record.tables.domains.presentation.DivisionTemplateIconRow>(b, .DivisionTemplateIcons, id, mut cells)? else { continue }
+        if icon.country != country.to_i32() { continue }
+        for table in [record.tables.Table.DivisionTemplates, .DivisionTemplateIcons] { settled.settle(table, low_key(id), "added", .Open("country $country made a template; need what the order holds")) }
+    }
+}
+
+/// A decision takes its cost, does what it is written to do and lets the game work out the country's modifiers anew (1411e83d0, 14077ee20, 14077f250, 140723ab0). All of this stands an hour later.
+priv fn decided(
+    mut settled: Settled, country: u32, slot: u32, a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    next: [Option<record.hour.TableRows>], mut cells: record.rows.Cells
+) fails { record.Invalid } {
+    let id = country.to_u64()
+    if sampled<record.tables.domains.world.CountryRow>(b, .Countries, id, mut cells)? is .Some(now) && neighbour<record.tables.domains.world.CountryRow>(next, .Countries, id, mut cells)? is .Some(later) {
+        if slot == LAST_HOUR { settled.settle(.Countries, low_key(id), "political_power_raw", .Open("country $country took a decision, and power grows at the next hour; need its cost and effects")) }
+        else if now.political_power_raw == later.political_power_raw { settled.settle(.Countries, low_key(id), "political_power_raw", .Open("country $country took a decision, and the value stands an hour later; need its cost and effects")) }
+    }
+    if sampled<record.tables.domains.politics.CapitulationRow>(b, .Capitulation, id, mut cells)? is .Some(now) && neighbour<record.tables.domains.politics.CapitulationRow>(next, .Capitulation, id, mut cells)? is .Some(later)
+        && now.surrender_limit_modifier == later.surrender_limit_modifier { settled.settle(.Capitulation, low_key(id), "surrender_limit_modifier", .Open("country $country took a decision, which works out its modifiers anew, and the value stands an hour later; need their sources")) }
+    if sampled<record.tables.domains.presentation.CountryCounterInputRow>(b, .CountryCounterInputs, id, mut cells)? is .Some(now) && neighbour<record.tables.domains.presentation.CountryCounterInputRow>(next, .CountryCounterInputs, id, mut cells)? is .Some(later)
+        && now.recruitment_modifiers == later.recruitment_modifiers { settled.settle(.CountryCounterInputs, low_key(id), "recruitment_modifiers", .Open("country $country took a decision, which works out its modifiers anew, and the value stands an hour later; need their sources")) }
+    for member in all_of<record.tables.domains.politics.PowerBalanceMemberRow>(b, .PowerBalanceMembers, mut cells)? {
+        if member.country != country { continue }
+        let at = member.record.to_u64()
+        let .Some(old) = sampled<record.tables.domains.politics.PowerBalanceRow>(a, .PowerBalances, at, mut cells)? else { continue }
+        let .Some(now) = sampled<record.tables.domains.politics.PowerBalanceRow>(b, .PowerBalances, at, mut cells)? else { continue }
+        let .Some(later) = neighbour<record.tables.domains.politics.PowerBalanceRow>(next, .PowerBalances, at, mut cells)? else { continue }
+        // It leans to the side to which it moved last.
+        let side = if now.value_raw > old.value_raw { now.right.clone() } else { now.left.clone() }
+        if now.balance != old.balance || now.value_raw == old.value_raw || now.trending != side || later != now { continue }
+        for column in ["value_raw", "trending"] { settled.settle(.PowerBalances, low_key(at), column, .Open("country $country took a decision, the balance moved to the side that it leans to and stands so an hour later; need the decision's effects")) }
+    }
+}
+
+/// Who commands a division in battle is the leader of its army.
+priv fn new_commanders(
+    mut settled: Settled, ordered: Ordered, a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>], mut cells: record.rows.Cells
+) fails { record.Invalid } {
+    let table = record.tables.Table.LandCombatDivisions
+    let .Ok(before) = a[table.id().to_u64()] else { return }
+    let .Ok(after) = b[table.id().to_u64()] else { return }
+    for place in after.rows {
+        let at = place.to_u64()
+        let .Some(there) = before.row_of(after.keys[at]) else { continue }
+        let old: record.tables.domains.land.LandCombatDivisionRow = before.typed(there, mut cells)?
+        let now: record.tables.domains.land.LandCombatDivisionRow = after.typed(at, mut cells)?
+        if old.commander == now.commander || old.division != now.division { continue }
+        let .Some(was) = sampled<record.tables.domains.land.DivisionRow>(a, .Divisions, old.division, mut cells)? else { continue }
+        let .Some(unit) = sampled<record.tables.domains.land.DivisionRow>(b, .Divisions, now.division, mut cells)? else { continue }
+        if !["CSetArmyLeaderCommand", "COrderAssignCommand", "COrderUnassignCommand", "COrderGroupCommand"].any({ kind => ordered.has(unit.roster_owner, kind) }) { continue }
+        let left = if sampled<record.tables.domains.land.OrdersGroupRow>(a, .OrdersGroups, was.orders_group, mut cells)? is .Some(group) { group.leader } else { 0 }
+        let right = if sampled<record.tables.domains.land.OrdersGroupRow>(b, .OrdersGroups, unit.orders_group, mut cells)? is .Some(group) { group.leader } else { 0 }
+        if old.commander != left || now.commander != right { continue }
+        settled.settle(table, after.keys[at], "commander", .Right("the leader of the army in which the division stands, before and after the order of country ${unit.roster_owner}"))
+        let aligned = record.tables.domains.land.LandDivisionContext { leader_modifier_kind: now.context.leader_modifier_kind, leader_modifiers: now.context.leader_modifiers.clone(), ..old.context.clone() }
+        if aligned == now.context { settled.settle(table, after.keys[at], "context", .Open("another leader commands the division; need his modifiers")) }
+    }
+}
+
+/// The recorder tells the modifiers of whoever has a division in reserve (`Battles.reserve_sources`), so the rows go with the last of them.
+priv fn reserve_trees(
+    mut settled: Settled, a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>], mut cells: record.rows.Cells
+) fails { record.Invalid } {
+    let asked: [Set<(u8, u64)>; 2] = [Set.new(), Set.new()]
+    for (which, side) in [(0u64, a), (1, b)] {
+        for row in all_of<record.tables.domains.land.LandCombatDivisionRow>(side, .LandCombatDivisions, mut cells)? {
+            if row.role != 2 { continue }
+            if row.context.leader_modifier_kind != 0 { let _ = asked[which].insert((row.context.leader_modifier_kind, row.commander)) }
+            if sampled<record.tables.domains.land.DivisionRow>(side, .Divisions, row.division, mut cells)? is .Some(unit) {
+                for owner in [unit.roster_owner, unit.logical_owner, unit.expeditionary_owner] { let _ = asked[which].insert((0, owner.to_u64())) }
+            }
+        }
+    }
+    let table = record.tables.Table.ReserveModifierTrees
+    let .Ok(before) = a[table.id().to_u64()] else { return }
+    let .Ok(after) = b[table.id().to_u64()] else { return }
+    for place in before.rows {
+        let key = before.keys[place.to_u64()]
+        let source = (key.high.to_u8(), key.low)
+        if after.row_of(key).is_none() && asked[0].contains(source) && !asked[1].contains(source) { settled.settle(table, key, "removed", .Right("its last division in reserve has left the battle")) }
+    }
+}
+
+/// The recorder tells what speeds a kind of battalion for a country that has a division with such battalions on its way by land (`Demands.entries`).
+priv fn unit_speeds(
+    mut settled: Settled, ordered: Ordered, a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>], mut cells: record.rows.Cells
+) fails { record.Invalid } {
+    let table = record.tables.Table.CountryUnitSpeedEntries
+    let .Ok(before) = a[table.id().to_u64()] else { return }
+    let .Ok(after) = b[table.id().to_u64()] else { return }
+    let gone = [before.keys[place.to_u64()] for place in before.rows if after.row_of(before.keys[place.to_u64()]).is_none()]
+    if gone.is_empty() { return }
+    let asked: [Set<(u32, u32)>; 2] = [Set.new(), Set.new()]
+    for (which, side) in [(0u64, a), (1, b)] {
+        for way in all_of<record.tables.domains.land.DivisionMovementRow>(side, .DivisionMovement, mut cells)? {
+            if way.path_total == 0 || way.strategic_redeployment != 0 || way.naval_transfer != 0 { continue }
+            let .Some(unit) = sampled<record.tables.domains.land.DivisionRow>(side, .Divisions, way.division, mut cells)? else { continue }
+            let .Some(icon) = sampled<record.tables.domains.presentation.DivisionTemplateIconRow>(side, .DivisionTemplateIcons, unit.template, mut cells)? else { continue }
+            let .Value(.Some(keys)) = icon.speed_keys else { continue }
+            for key in keys { let _ = asked[which].insert((if unit.expeditionary_owner != 0 { unit.expeditionary_owner } else { unit.roster_owner }, key)) }
+        }
+    }
+    for key in gone {
+        let (country, kind) = ((key.low >> 32).to_u32(), key.low.to_u32())
+        let marched = ["CMoveCommand", "CMassMoveCommand", "CCancelMovementCommand", "CMassCancelMovementCommand", "CStrategicRedeploymentCommand"].any({ one => ordered.has(country, one) })
+        if marched && asked[0].contains((country, kind)) && !asked[1].contains((country, kind)) { settled.settle(table, key, "removed", .Right("the country's last division with such battalions has left its way by land")) }
+    }
+}
+
+/// The casualties of the wars that ended while a recording ran stay in its totals. The one that began later has never seen these wars.
+priv fn ended_wars(
+    a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>], seen: Map<(u32, u32, i32), record.tables.domains.world.WarRelationRow>, mut cells: record.rows.Cells
+) -> bool fails { record.Invalid } {
+    let slots: Map<u32, u32> = Map.new()
+    for row in all_of<record.tables.domains.world.CountryRow>(a, .Countries, mut cells)? { let _ = slots.insert(row.id, row.canonical_slot) }
+    let more: Map<u32, (i64, i64)> = Map.new()
+    for war in seen.keys_view() {
+        let .Some(row) = seen.lookup(war) else { continue }
+        let still = sampled<record.tables.domains.world.WarRelationRow>(a, .WarRelations, war.0.to_u64() << 32 | war.1.to_u64(), mut cells)?
+        if still is .Some(now) && now.start_hour == war.2 { continue }
+        for (country, taken, dealt) in [(war.0, row.first_casualties, row.second_casualties), (war.1, row.second_casualties, row.first_casualties)] {
+            let .Some(slot) = slots.lookup(country) else { return false }
+            let sum = more.lookup(slot) ?? (0, 0)
+            let _ = more.insert(slot, (sum.0 + dealt, sum.1 + taken))
+        }
+    }
+    let left = all_of<record.tables.derived.CasualtyTotalRow>(a, .CasualtyTotals, mut cells)?
+    let right: Map<(u32, u32), record.tables.derived.CasualtyTotalRow> = Map.new()
+    for row in all_of<record.tables.derived.CasualtyTotalRow>(b, .CasualtyTotals, mut cells)? { let _ = right.insert((row.slot, row.id), row) }
+    for row in left {
+        let .Value(dealt) = row.dealt else { return false }
+        let .Value(taken) = row.taken else { return false }
+        let base: (i64, i64) = (0, 0)
+        if right.remove((row.slot, row.id)) is .Some(fresh) {
+            if fresh.unknown != row.unknown || fresh.partial != row.partial { return false }
+            let .Value(given) = fresh.dealt else { return false }
+            let .Value(lost) = fresh.taken else { return false }
+            base = (given, lost)
+        } else if row.partial != 0 || row.unknown != .Value(0) { return false }
+        let sum = more.remove(row.slot) ?? (0, 0)
+        if dealt - base.0 != sum.0 || taken - base.1 != sum.1 { return false }
+    }
+    right.is_empty() && more.is_empty()
+}

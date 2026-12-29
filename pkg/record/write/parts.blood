@@ -6,8 +6,14 @@ namespace record.write
 /// `name` begins with `FINDING`. `version`: that of what makes it.
 @derive(Eq)
 pub struct FoundName { pub name: str, pub version: u32 }
-/// `number`: its place among the parts of the finding, from 0.
-pub struct FoundPart { pub finding: u32, pub number: u64, pub is_last: bool, pub bytes: Vec<u8> }
+/// `number`: its place among the parts of the finding, from 0. `leaves`: in the place of `bytes`, for a log whose name begins with `LEAVES`.
+pub struct FoundPart { pub finding: u32, pub number: u64, pub is_last: bool, pub bytes: Vec<u8>, pub leaves: Vec<LeafRow> = [] }
+
+/// How the names of the logs begin whose rows are the whole steps of a chart (`facts.all.step_tables`).
+pub const STEPS: str = "finding.steps-"
+fn is_steps(name: str) -> bool { name.starts_with(STEPS) }
+/// Whether the log of this name is one that a last part ends. The looks of the map and the steps of charts have none: each of their rows stands for its hours, whatever comes behind it.
+pub fn has_last_part(name: str) -> bool { name.starts_with(FINDING) && name != record.looks.PARTS_NAME && !is_steps(name) }
 
 /// The key of the last row. The others have 0.
 priv const LAST_PART: u64 = 1
@@ -29,18 +35,22 @@ pub fn Writer.put_parts(mut writer: Writer, at: u64, names: [FoundName], parts: 
     writer.file.usable()?
     let waiting: Vec<Waiting> = []
     for part in parts { writer.take_part(at, names[part.finding.to_u64()].name, part, mut waiting)? }
-    let done = try writer.store_all(at, waiting)
+    let done = try writer.store_all(at, waiting, { => false })
     writer.or_shut(move done)?
 }
 priv fn Writer.take_part(mut writer: Writer, at: u64, name: str, part: FoundPart, mut waiting: Vec<Waiting>) fails { NotWritten } {
     let place: Option<TableAt> = if writer.forms.find_index({ form => form.name == name }) is .Some(form) { writer.runs[at].place(.Form(form.to_u16())) } else { .None }
     let .Some(.Log(log)) = place else { fail .Misused { why: "$name was not declared in the run" } }
-    let held = writer.runs[at].logs[log.to_u64()].rows()
+    let is_cut = is_leaves(name)
+    let held = writer.runs[at].logs[log.to_u64()].rows() / (if is_cut { LEAF_ROWS } else { 1 })
     if part.number < held { return }
     if part.number > held { fail .Misused { why: "part ${part.number} of $name comes where part $held is next" } }
     let hour = writer.runs[at].next() - 1
-    let _ = writer.runs[at].logs[log.to_u64()].born(hour, record.file.Key { high: 0, low: if part.is_last { LAST_PART } else { 0 } }, [.Bytes(part.bytes)])?
-    writer.runs[at].logs[log.to_u64()].flush(mut waiting)?
+    if is_cut { writer.runs[at].logs[log.to_u64()].take_leaves(hour, part.leaves, mut waiting)? } else { writer.runs[at].logs[log.to_u64()].take_part(hour, part, mut waiting)? }
+}
+priv fn LogTable.take_part(mut log: LogTable, hour: i32, part: FoundPart, mut waiting: Vec<Waiting>) fails { NotWritten } {
+    let _ = log.born(hour, record.file.Key { high: 0, low: if part.is_last { LAST_PART } else { 0 } }, [.Bytes(part.bytes)])?
+    log.flush(mut waiting)?
 }
 
 /// A restart must reproduce both the contents and the cuts of the earlier writer's parts. Keep only a check per part while it catches up.
@@ -61,17 +71,25 @@ pub fn unfinished_parts(container: record.file.Container, table: record.file.Tab
 
 /// The parts of a finding that ended, in their order. Nothing when it has not, or when one of them can't be read.
 pub fn parts_in(container: record.file.Container, table: record.file.TableDirectory) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
-    let (parts, has_ended) = rows_read(container, table)?
+    let (parts, has_ended) = rows_read(container, table, 0)?
     if has_ended { .Some(parts) } else { .None }
 }
 /// The rows of such a log, whether it has ended or not. Nothing when one of them can't be read.
 pub fn parts_so_far(container: record.file.Container, table: record.file.TableDirectory) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
     if table.shape == .Log && table.log_blocks.is_empty() { return .Some([]) }
-    .Some(rows_read(container, table)?.0)
+    .Some(rows_read(container, table, 0)?.0)
 }
-priv fn rows_read(container: record.file.Container, table: record.file.TableDirectory) -> Option<(Vec<Vec<u8>>, bool)> needs { record.file.Reading, std.tasks.Tasks } {
+/// The same of those that were written in hour `from` or later, with whatever lies in one block with the first of them. None of them is read twice, nor any other.
+pub fn parts_since(container: record.file.Container, table: record.file.TableDirectory, from: i32) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
+    let first = table.log_blocks.view_of().partition_point({ block => block.last < from })
+    if table.shape == .Log && first == table.log_blocks.len() { return .Some([]) }
+    .Some(rows_read(container, table, first)?.0)
+}
+/// `first`: the first block that is read.
+priv fn rows_read(container: record.file.Container, table: record.file.TableDirectory, first: u64) -> Option<(Vec<Vec<u8>>, bool)> needs { record.file.Reading, std.tasks.Tasks } {
     if table.shape != .Log || table.log_blocks.is_empty() || !table.amendments.is_empty() { return .None }
-    let blocks: Vec<u64> = [at for at in 0..table.log_blocks.len()]
+    let blocks: Vec<u64> = [at for at in first..table.log_blocks.len()]
+    let before = table.log_blocks[first].first_row
     let read = std.tasks.par_map_dynamic(blocks, 1) { at =>
         let unpacker = container.unpacker()
         defer unpacker.close()
@@ -81,7 +99,7 @@ priv fn rows_read(container: record.file.Container, table: record.file.TableDire
     let has_ended = false
     for block in read {
         let .Some(rows) = block else { return .None }
-        if rows.first_row != parts.len() || rows.columns.len() != 1 || rows.columns[0].kind != .Bytes { return .None }
+        if rows.first_row != before + parts.len() || rows.columns.len() != 1 || rows.columns[0].kind != .Bytes { return .None }
         for row in 0..rows.born.len() {
             if has_ended || rows.columns[0].state(row) != .Value { return .None }
             has_ended = rows.keys[row].low == LAST_PART

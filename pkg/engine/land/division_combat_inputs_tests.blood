@@ -67,8 +67,8 @@ priv fn put_recruit_leader(mut made: engine.ship.MadeGame, key: u32, value: i64)
 priv struct Drill { row: DivisionCombatInputsRow, names: Vec<u8> }
 priv fn drill_of(made: engine.ship.MadeGame, is_postern: bool) -> Result<Drill, engine.memory.Refused> {
     let names: Vec<u8> = []
-    let groups = engine.army.GroupKeys.new()
-    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } { try DivisionCombatInputs.capture_stats(RECRUIT, RECRUIT_HANDLE, mut groups, mut names) }
+    let sources = CombatSources.new()
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } { try DivisionCombatInputs.capture_stats(RECRUIT, RECRUIT_HANDLE, mut sources, mut names) }
     match read {
         .Ok(row) => .Ok(Drill { row, names: move names })
         .Err(refused) => .Err(refused.clone())
@@ -181,7 +181,8 @@ priv fn exile_of(made: engine.ship.MadeGame) -> Result<Exile, engine.memory.Refu
 priv fn read_exile() -> Exile needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(0x5000)?
     let tags: Vec<u32> = []
-    let row = DivisionCombatInputs.capture_exile(countries, RECRUIT, mut tags)?
+    let sources = CombatSources.new()
+    let row = DivisionCombatInputs.capture_exile(countries, mut sources, RECRUIT, mut tags)?
     Exile { row, tags: move tags }
 }
 /// The division stands in a state with two cores, and one country occupies its home.

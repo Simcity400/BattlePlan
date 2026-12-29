@@ -58,10 +58,13 @@ pub struct OwnWarsSweep {
     places: Map<WarRelation, u32>
     /// The last hour that it was led through, once that is over.
     through: i32 = std.i32.MIN
+    /// How many relations were given out already (`shed`), and how many are in the scenes since then.
+    gone: u32
+    shown: u64
     /// Only the overviews of these countries are reckoned.
     asked: Option<facts.sweep.CountriesAsked> = .None
 }
-pub fn OwnWarsSweep.new() -> OwnWarsSweep { OwnWarsSweep { found: OwnWars.nothing(), stands: Stands.nothing(), now: OverviewNow.nothing(), is_dark: true, views: Map.new(), places: Map.new() } }
+pub fn OwnWarsSweep.new() -> OwnWarsSweep { OwnWarsSweep { found: OwnWars.nothing(), stands: Stands.nothing(), now: OverviewNow.nothing(), is_dark: true, views: Map.new(), places: Map.new(), gone: 0, shown: 0 } }
 pub fn OwnWarsSweep.found(mut sweep: OwnWarsSweep) -> OwnWars { std.mem.replace(mut sweep.found, OwnWars.nothing()) }
 priv const OWN_TABLES: [facts.kit.Table; 4] = [facts.kit.COUNTRY_LINKS, facts.kit.WAR_RELATIONS, facts.kit.WAR_OWNED_RELATIONS, facts.kit.FACTION_MEMBERS]
 impl facts.sweep.Sweep for OwnWarsSweep {
@@ -100,6 +103,15 @@ impl facts.sweep.Sweep for OwnWarsSweep {
     fn end(mut sweep: OwnWarsSweep, through: i32) {
         facts.sweep.close(mut sweep.found.dark, through.saturating_add(1))
         sweep.through = through
+    }
+    fn shed(mut sweep: OwnWarsSweep) -> Option<Vec<u8>> {
+        if sweep.found.scenes.len() * std.mem.size_of<FoundOwnScene>() + sweep.shown * std.mem.size_of<u32>() + sweep.found.relations.len() * std.mem.size_of<WarRelation>() < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, OwnWars.nothing())
+        sweep.gone += part.relations.len().to_u32()
+        sweep.shown = 0
+        sweep.found.reasons = std.mem.take(mut part.reasons)
+        sweep.found.dark = facts.sweep.open_dark(mut part.dark)
+        facts.sweep.part_of(part)
     }
 }
 impl facts.sweep.Parted for OwnWarsSweep {
@@ -194,7 +206,10 @@ priv fn OwnWarsSweep.look_at(mut sweep: OwnWarsSweep, changed: Set<u32>, hour: i
             wars.push(FoundOwnWar { oldest: war.oldest, relations })
         }
         let is_same = if sweep.views.get_view(slot) is .Some(view) { view.wars == wars } else { wars.is_empty() }
-        if !is_same { sweep.found.scenes.push(FoundOwnScene { hour, slot, wars: wars.clone() }) }
+        if !is_same {
+            for war in wars { sweep.shown += war.relations.len() + 8 }
+            sweep.found.scenes.push(FoundOwnScene { hour, slot, wars: wars.clone() })
+        }
         sweep.views.insert(slot, OwnView { wars, looked_at })
     }
 }
@@ -207,7 +222,7 @@ priv fn is_among_any(looked_at: [u32], changed: Set<u32>) -> bool {
 }
 priv fn OwnWarsSweep.place_of(mut sweep: OwnWarsSweep, relation: WarRelation) -> u32 {
     if sweep.places.get_cloned(relation) is .Some(place) { return place }
-    let place = sweep.found.relations.len().to_u32()
+    let place = sweep.gone + sweep.found.relations.len().to_u32()
     sweep.places.insert(relation, place)
     sweep.found.relations.push(relation)
     place

@@ -39,7 +39,7 @@ priv fn Mount.original_defines(mount: Mount) -> Option<Definitions> needs { std.
 /// compared with the keeper finds behind the pages (`prepare_defines`).
 fn Layers.compare_defines(layers: Layers, mut defines: content.defines_values.Defines) needs { std.sys.Fs } {
     if !(layers.sees is .Recorded | .RecordedOnly) { return }
-    let gap = layers.mount.definition_gap()
+    let gap = layers.definition_gap()
     if layers.mount.names_withheld is .None && gap is .None { return }
     if layers.mount.original_defines() is .Some(known) {
         defines.compare(known, defines.marks())

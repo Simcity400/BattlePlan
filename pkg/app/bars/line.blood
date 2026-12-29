@@ -63,7 +63,6 @@ pub struct Line {
     pub hours: Hours
     pub gaps: Vec<(f64, f64)> = []
     pub loads: Vec<Load> = []
-    pub doubts: Vec<record.records.Doubt> = []
     pub bands: Vec<Band> = []
     pub framings: Vec<f64> = []
     pub says_hour: bool = false
@@ -74,7 +73,7 @@ pub fn Line.of_history(role: settings.campaigns.Role, branch: settings.campaigns
     let loaded: Vec<i32> = []
     if branch.fork is .Some(hour) { loaded.push(hour) }
     for join in branch.joins { loaded.push(join.at) }
-    Line { key: draw.marks.Key.of(("timeline", role.number, branch.id)), hours, gaps: gaps_of(branch.gaps, hours), loads: loads_of(loaded), doubts: branch.doubts.clone() }
+    Line { key: draw.marks.Key.of(("timeline", role.number, branch.id)), hours, gaps: gaps_of(branch.gaps, hours), loads: loads_of(loaded) }
 }
 /// Gaps as a line draws them: half an hour wider on both sides, and none beyond its ends.
 pub fn gaps_of(gaps: [game.time.Extent], hours: Hours) -> Vec<(f64, f64)> { [((gap.first.to_f64() - 0.5).max(hours.first), (gap.last.to_f64() + 0.5).min(hours.last)) for gap in gaps] }
@@ -84,24 +83,13 @@ pub fn loads_of(hours: [i32]) -> Vec<Load> { [Load { hour: hour.to_f64(), text: 
 fn gap_text(gap: (f64, f64)) -> str { "${value.missing.RECORDING_GAP} · ${value.date.format_date_time(gap.0.ceil().to_i32())}–${value.date.format_date_time(gap.1.floor().to_i32())}" }
 /// The hour that a place on a line shows: the one that has begun, as playback has it. Dates, tips, marks and speech of every line go by it.
 fn shown_hour(position: f64) -> i32 { position.floor().to_i32() }
-/// What is said of marked hours, in tips and to a screen reader: `3 Sep 1939 · 04:00 · Read late. Some values may be too new.`
-fn mark_text(first: i32, last: i32, how: record.records.Lateness) -> str {
-    let date = value.date.format_date_time(first)
-    if last != first { date.push("–${value.date.format_date_time(last)}") }
-    "$date · ${how.words()}"
-}
-/// `mark_text` of the hour at a place on the line, if it is marked.
-fn Line.mark_said(line: Line, position: f64) -> Option<str> {
-    let hour = shown_hour(position)
-    .Some(mark_text(hour, hour, record.records.doubt_at(line.doubts, hour).how?))
-}
 /// What a screen reader hears of an hour on it: `3 Sep 1939 · 04:00`, and in a gap that nothing was recorded and from when to when.
 /// Makes a text, so ask when the hour is another one.
 pub fn Line.said(line: Line, position: f64) -> str {
     let hour = shown_hour(position)
     let date = value.date.format_date_time(hour)
     for gap in line.gaps { if gap.0.ceil().to_i32() <= hour && hour <= gap.1.floor().to_i32() { return "$date · ${gap_text(gap)}" } }
-    line.mark_said(position) ?? date
+    date
 }
 fn Line.is_in_gap(line: Line, hour: f64) -> bool {
     for gap in line.gaps { if hour > gap.0 && hour < gap.1 { return true } }
@@ -119,11 +107,6 @@ fn Line.feed(line: Line, mut d: draw.marks.Digest) {
     }
     d.u64(line.loads.len())
     for load in line.loads { d.u64(load.hour.to_bits()) }
-    d.u64(line.doubts.len())
-    for mark in line.doubts {
-        d.u32(mark.first.to_u32())
-        d.u32(mark.last.to_u32())
-    }
     d.u64(line.bands.len())
     for band in line.bands {
         d.u64(band.first.to_bits())
@@ -415,7 +398,6 @@ fn turn_wheel(at: draw.marks.Point, by: draw.marks.Point, unit: window.input.Whe
 pub fn LineHold.look(hold: LineHold, router: ui.route.Router, line: Line, now: Playhead, keys: LineKeys, g: Geometry, c: draw.style.ChromeStyle) -> LineLook {
     let look = LineLook { has_ring: router.has_ring(keys.line) || router.has_ring(keys.knob) }
     if !now.is_on {
-        if line.hours.first == line.hours.last && !line.doubts.is_empty() && (router.is_hovered(keys.line) || router.is_hovered(keys.knob)) { look.hover = .Some(g.left) }
         return look
     }
     look.is_knob_hovered = router.is_hovered(keys.knob)
@@ -485,7 +467,7 @@ pub struct Ruler {
     priv times: Vec<draw.text.Line> = []
     /// The date where the pointer is, and which one it is; a gap is `IN_GAP`.
     priv tip: draw.text.Line = draw.text.Line {}
-    priv tip_says: Option<(i64, Option<record.records.Lateness>, f32)> = .None
+    priv tip_says: Option<(i64, f32)> = .None
 }
 pub fn Ruler.new() -> Ruler { Ruler {} }
 const IN_GAP: i64 = 1 << 40
@@ -561,8 +543,7 @@ fn Ruler.fit(mut ruler: Ruler, line: Line, g: Geometry, with: Look) needs { draw
     ruler.ticks.clear()
     ruler.words.clear()
     for gap in line.gaps {
-        let (from, to) = (g.x_of(gap.0), g.x_of(gap.1))
-        if to >= g.left && from <= g.right { ruler.holes.push((from, to)) }
+        if g.gap_span(gap, c) is .Some(span) { ruler.holes.push(span) }
     }
     ruler.holes.sort_by({ a, b => game.number.total_cmp_f32(a.0, b.0) })
 
@@ -636,47 +617,19 @@ fn Ruler.draw_bars(ruler: Ruler, mut out: draw.marks.Out, g: Geometry, film: Fil
         if k < ruler.holes.len() { from = ruler.holes[k].1 + c.line_gap_clear }
     }
 }
-/// Where marked hours are painted, from the left edge of the box. An hour goes from its beginning to that of the next one (`shown_hour`). `is_widened`: they are much narrower than a
-/// pixel, or cut off by an end of the line, and painted as wide as `width`.
-@derive(Copy)
-struct MarkSpan { left: f32, right: f32, is_widened: bool }
-fn Geometry.mark_span(g: Geometry, mark: record.records.Doubt, width: f32) -> Option<MarkSpan> {
-    let (begin, end) = (g.x_of(mark.first.to_f64()), g.x_of(mark.last.to_f64() + 1.0))
-    if end <= g.left || begin > g.right { return .None }
-    let (from, to) = (begin.max(g.left), end.min(g.right))
-    if to - from >= width { return .Some(MarkSpan { left: from, right: to, is_widened: false }) }
-    let right = (from + width).min(g.right)
-    .Some(MarkSpan { left: (right - width).max(g.left), right, is_widened: true })
+/// Reserve a full stripe on both timelines even when a missing hour is narrower than a pixel.
+fn Geometry.gap_span(g: Geometry, gap: (f64, f64), c: draw.style.ChromeStyle) -> Option<(f32, f32)> {
+    let (from, to) = (g.x_of(gap.0), g.x_of(gap.1))
+    if to < g.left || from > g.right { return .None }
+    let least = c.line_hatch_pitch.max(c.line_mark_width).min(g.right - g.left)
+    let left = from.max(g.left).min(g.right - least)
+    .Some((left, to.min(g.right).max(left + least)))
 }
-/// The marked hour under the pointer, and how it was read. `x`: from the left edge of the box. All that is painted of a widened mark takes the pointer; beside any other the hour itself counts.
-fn Line.mark_at(line: Line, g: Geometry, x: f32, width: f32) -> Option<(i32, record.records.Lateness)> {
-    if line.doubts.is_empty() { return .None }
-    let pointed = g.hour_of(x)
-    let own = shown_hour(pointed)
-    if record.records.doubt_at(line.doubts, own).how is .Some(how) { return .Some((own, how)) }
-    let best = std.f64.INFINITY
-    let found: Option<(i32, record.records.Lateness)> = .None
-    for mark in line.doubts {
-        let .Some(span) = g.mark_span(mark, width) else { continue }
-        if !span.is_widened || x < span.left || x > span.right { continue }
-        let hour = std.num.clamp(own, mark.first, mark.last)
-        let distance = (pointed - hour.to_f64()).abs()
-        if distance < best || distance == best && mark.how == .HalfDone {
-            best = distance
-            found = .Some((hour, mark.how))
-        }
-    }
-    found
-}
-
-/// Paints the marked hours. `y`: the middle of the bar below the upper edge of the box.
-fn Line.draw_doubts(line: Line, mut out: draw.marks.Out, g: Geometry, y: f32, colour: draw.marks.Rgba, with: Look) {
+fn Geometry.draw_gap(g: Geometry, mut out: draw.marks.Out, span: (f32, f32), k: u64, y: f32, opacity: f32, with: Look) {
     let c = with.c()
-    let high = c.line_gap_height * 0.5
-    for k in 0..line.doubts.len() {
-        let .Some(span) = g.mark_span(line.doubts[k], c.line_mark_width) else { continue }
-        out.rect(draw.marks.Key.of(("doubt", k)), on_line(g, span.left, y - high, span.right, y + high, with.scale), filled(colour))
-    }
+    let s = with.scale
+    let area = on_line(g, span.0, y - c.line_gap_height, span.1, y + c.line_gap_height, s)
+    out.hatch(draw.marks.Key.of(("gap", k)), area, draw.marks.Hatch { pitch: c.line_hatch_pitch * s, width: c.line_hatch_stroke * s, radius: c.line_hatch_radius * s, line: with.cx.ink(.TextPrimary).faded(opacity), ground: with.cx.ink(.GlassPanelFlat).with_alpha(1.0).faded(opacity) })
 }
 
 /// The gaps, the stretches in a colour of their own, the saves, and the hours for which a camera was set. The one at the place `on` is full.
@@ -684,18 +637,12 @@ fn Ruler.draw_marks(ruler: Ruler, mut out: draw.marks.Out, line: Line, on: Optio
     let c = with.c()
     let s = with.scale
     let high = c.line_gap_height * 0.5
-    for k in 0..ruler.holes.len() {
-        let hole = ruler.holes[k]
-        let from = hole.0.max(g.left)
-        let to = hole.1.min(g.right).max(from + c.line_mark_width)
-        out.hatch(draw.marks.Key.of(("gap", k)), on_line(g, from, c.line_base_y - high, to, c.line_base_y + high, s), draw.marks.Hatch { pitch: c.line_hatch_pitch * s, width: c.line_hatch_stroke * s, radius: c.line_hatch_radius * s, line: with.cx.ink(c.shell_hatch).faded(opacity), ground: draw.marks.Rgba.TRANSPARENT })
-    }
-    line.draw_doubts(mut out, g, c.line_base_y, shade(with, c.warning_mark, opacity, dim), with)
     for k in 0..line.bands.len() {
         let band = line.bands[k]
         let (from, to) = (g.x_of(band.first).max(g.left), g.x_of(band.last).min(g.right))
         if to > from { out.rect(draw.marks.Key.of(("band", k)), on_line(g, from, c.line_base_y - high, to, c.line_base_y + high, s), filled(shade(with, band.colour, opacity, c.export_band_opacity))) }
     }
+    for k in 0..ruler.holes.len() { g.draw_gap(mut out, ruler.holes[k], k, c.line_base_y, opacity, with) }
     let dot = c.line_load_dot_size * 0.5
     for k in 0..line.loads.len() {
         let x = (g.x_of(line.loads[k].hour) * s).round() / s
@@ -811,19 +758,16 @@ pub fn Ruler.draw_knob(mut ruler: Ruler, mut out: draw.marks.Out, line: Line, no
     let x = hover.clamp(g.left, g.right)
     let pointed = g.hour_of(x)
     let is_gap = line.is_in_gap(pointed)
-    let mark: Option<(i32, record.records.Lateness)> = if is_gap { .None } else { line.mark_at(g, x, c.line_mark_width) }
-    let doubt: Option<record.records.Lateness> = if mark is .Some((_, how)) { .Some(how) } else { .None }
-    let says: i64 = if is_gap { IN_GAP } else if mark is .Some((at, _)) { at.to_i64() } else { shown_hour(pointed).to_i64() }
-    let tip_key = (says, doubt, g.box.width())
+    let says: i64 = if is_gap { IN_GAP } else { shown_hour(pointed).to_i64() }
+    let tip_key = (says, g.box.width())
     if ruler.tip_says != .Some(tip_key) {
-        let words = if doubt is .Some(how) { mark_text(says.to_i32(), says.to_i32(), how) } else if is_gap { value.missing.RECORDING_GAP.clone() } else { value.date.format_date_time(says.to_i32()) }
+        let words = if is_gap { value.missing.RECORDING_GAP.clone() } else { value.date.format_date_time(says.to_i32()) }
         let room = (g.box.width() - 2.0 * c.line_tip_pad_x).max(0.0) * s
         ruler.tip = with.cx.shape(words, c.line_tick_major_font, .Some(room))
         ruler.tip_says = .Some(tip_key)
     }
     d.f32(x)
     d.u64(says.to_u64())
-    d.u8(match doubt { .None => 0, .Some(.Newer) => 1, .Some(.HalfDone) => 2 })
     d.f32(g.box.x0)
     d.f32(g.box.x1)
     out.part(part_key("tip"), d.stamp()) { out => ruler.draw_tip(mut out, g, x, dim, opacity, with) }
@@ -936,7 +880,6 @@ pub fn say_line(mut group: ui.spoken.Group, label: str, line: Line, now: Playhea
         let .Some(rect) = load_box(line.loads[at].hour, g, c) else { continue }
         let _ = group.say(ui.route.Place { key: keys.load(at), rect, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.Label, line.loads[at].text), .None)
     }
-    line.say_doubts(mut group, g, keys, c.line_base_y + c.line_base_y, c)
     if line.gaps.is_empty() || !now.is_on { return }
     let list = group.say(ui.route.Place { key: keys.line.child("gaps"), rect: g.box, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.List, RECORDING_GAPS), .None)
     for at in 0..line.gaps.len() {
@@ -944,16 +887,5 @@ pub fn say_line(mut group: ui.spoken.Group, label: str, line: Line, now: Playhea
         let (from, to) = (g.box.x0 + g.x_of(gap.0), g.box.x0 + g.x_of(gap.1))
         let rect = draw.marks.Rect.of(from.min(to - c.line_mark_width), g.box.y0, to.max(from + c.line_mark_width), g.box.y0 + c.line_base_y + c.line_base_y)
         let _ = group.say(ui.route.Place { key: keys.line.child(("gap", at)), rect, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.ListItem, gap_text(gap)), .Some(list))
-    }
-}
-/// Says the marked hours as a list. `height`: that of the bar's part of the box.
-fn Line.say_doubts(line: Line, mut group: ui.spoken.Group, g: Geometry, keys: LineKeys, height: f32, c: draw.style.ChromeStyle) {
-    if line.doubts.is_empty() { return }
-    let list = group.say(ui.route.Place { key: keys.line.child("doubts"), rect: g.box, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.List, UNCERTAIN_HOURS), .None)
-    for at in 0..line.doubts.len() {
-        let mark = line.doubts[at]
-        let .Some(span) = g.mark_span(mark, c.line_mark_width) else { continue }
-        let rect = draw.marks.Rect.of(g.box.x0 + span.left, g.box.y0, g.box.x0 + span.right, g.box.y0 + height)
-        let _ = group.say(ui.route.Place { key: keys.line.child(("doubt", at)), rect, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.ListItem, mark_text(mark.first, mark.last, mark.how)), .Some(list))
     }
 }

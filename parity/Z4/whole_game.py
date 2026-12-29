@@ -32,11 +32,15 @@ These three are played when nobody asks for others. The others, each in a game o
   R11 the recorder's program is ended by force while hours are played, and started again: it takes the session over, no hour is missing
   R12 a new campaign with a mod of our own: recorded with its name; then a DLC is switched off behind the recorder's back, and it must
       not say that the game runs without it
-  R13 a trap in the 50th hour (needs a bin_rehearsal): the game plays on, and the recording says why it ends
-  R14 the reading of one hour ends behind its clock (needs a bin_rehearsal, as R15 and R16 do): one gap by that clock, the hour behind it whole, the game plays on
+  R13 a trap in the 50th hour (needs a bin_rehearsal): that hour is lost by name, and the recording goes on
+  R19 a seam of two of our recordings at every hour of the day, for `shared`: a table that is read once a day, or a country at a time, is only judged where two recordings meet at its own hour. Five
+      minutes in the war. --seams-minutes N (12) ends it earlier.
+  R14 the reading of one hour ends behind its clock (needs a bin_rehearsal, as R15 to R18 do): one gap by that clock, the hour behind it whole, the game plays on
   R15 another save is loaded of which nothing but the clock can be read, then the first one again (--other-save, both loads by --clicks or at the desk): its hours
       are missing in a branch of their own, or in the recording of its campaign, and nothing is missing in the first
   R16 in one hour the writer refuses relations, research and stability: they are missing in that hour, and all of it is there in the next one
+  R17 a trap spoils the list of the hours that wait: the recording ends, and the recorder begins again by itself
+  R18 Stop is pressed while hours wait, and a trap breaks the saving off: what was written is saved, and the recorder doesn't come again
   C1  --commands changes of the game's speed, each by a key and each seen in the game's memory, as USA in one paused hour: the recording
       holds every one of them, by its player. --desk MINUTES: then somebody plays by hand, and the kinds of his commands are listed
   D1  another recorder comes while today's records: it is refused in words, and the first loses no hour. Then a recorder with another DLL
@@ -56,6 +60,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "tools" / "blood"), str(HERE.parents[1] / "tools")]
@@ -65,9 +70,17 @@ from game import DAY, MINUS, PLUS, Outcome, Stop
 from recordings import History, World, TABLES, audit, read_recording, require_loads, require_takeover
 
 STEPS = ["R1", "R3", "R2"]
-OTHERS = ["R3b", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15", "R16", "C1", "D1"]
-SPOILT = {"RelationOpinions", "RelationTuples", "ResearchTechnologies", "CountryStabilityInputs", "CountryStabilityLines"}
-UNREAD = "collector queue overflow"
+OTHERS = ["R3b", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15", "R16", "R17", "R18", "R19", "C1", "D1"]
+SPOILT = {"RelationOpinions", "RelationTuples", "ResearchTechnologies", "CountryStabilityInputs", "CountryStabilityLines"}  # run.py, with_hours_unread
+RECOVERED_30 = frozenset({
+    "CountryIntel", "LogisticsEquipment", "StateBaseResources", "AirStatistics", "DecisionCounts", "ProductionLines",
+    "Stockpiles", "ResearchSlots", "UnitLeaderTraitExperience", "StateBuildingInputs", "CountryExperience", "HubMotorization",
+    "DisruptedSupply", "PurchaseContracts", "PreferredTactics", "SunkShips", "OperationTokens", "AirAces",
+    "PeaceConferences", "SubunitDesigns", "SunkConvoys", "LendLeaseEquipment", "TrainInventory", "SupplyNodes",
+    "AvailableAdvisors", "StateCores", "StateResources", "Focus", "CompletedFocuses", "CountryStabilityInputs",
+})
+RECOVERED = SPOILT | RECOVERED_30
+UNREAD = "collector queue overflow"  # the words of today's app for an hour that nobody read
 MOD = "BattlePlan proof"
 CLOSE = 0x10
 
@@ -162,6 +175,14 @@ def one_gap(spans, gaps, session, first, last):
     return lost if spans == [(session, first, lost - 1), (session, lost + 1, last)] and first < lost < last else None
 
 
+SPOILT_LIST = "the hours that wait to be written: a trap has spoilt it"
+
+
+def begun_again(spans, session, first, trapped, again, last):
+    """Whether a trap has cost its own hour and those until somebody recorded again, and no other: every hour from `first` to the one before `trapped` is there, and every one from `again`, at which the game stood when the recorder came back, to `last`."""
+    return trapped < again <= last and spans == [(session, first, trapped - 1), (session, again, last)]
+
+
 def unread_world(files, session, first, second, third):
     """What is wrong with the recordings of three worlds of which the second was left unread. `files`: (runs, gaps) of each recording. A world: its first and last hour."""
     runs = sorted(run for own, _ in files for run in own)
@@ -170,6 +191,7 @@ def unread_world(files, session, first, second, third):
     gaps = [(number, gap) for number, (_, own) in enumerate(files) for gap in own]
     if {gap[4] for _, gap in gaps} != {UNREAD} or {gap[0] for _, gap in gaps} != {session}:
         return f"the second world isn't told as unread: {gaps}"
+    # A paused world is shown before an hour of it ends, so its first number may be missing or not.
     lost = [hour for _, gap in gaps for hour in range(gap[2], gap[3] + 1)]
     if lost not in ([*range(second[0] + 1, second[1] + 1)], [*range(second[0], second[1] + 1)]):
         return f"hours {second[0]} to {second[1]} of the second world are to be missing, once each: {lost}"
@@ -178,8 +200,9 @@ def unread_world(files, session, first, second, third):
     return None
 
 
-WATCHED_SINCE = {"CombatLogState": {"prune_observed"}, "LandEventCoverage": {"epoch", "from_hour"}, "MapEvents": {"epoch"}, "EquipmentLossCoverage": {"land"}, "FeedEvents": {"a row only there"},
-                 "EventFeedHistory": {"coverage", "counts", "events", "script_tokens", "script_scopes"}}
+# What says since when a recorder has watched the game, and not how the game is: behind a gap another moment than for one that has only just come.
+# EventFeedHistory and FeedEvents are judged semantically by `parity_z4 compared-gap` (feed.blood), never suppressed by column name here.
+WATCHED_SINCE = {"CombatLogState": {"prune_observed"}, "LandEventCoverage": {"epoch", "from_hour"}, "MapEvents": {"epoch"}, "EquipmentLossCoverage": {"land"}}
 
 
 def behind_a_gap(said, hour):
@@ -190,12 +213,12 @@ def behind_a_gap(said, hour):
     return [f"{kind} {detail}" for kind, detail in found if not (cell := re.match(r"(\w+)\.(.+?): \d+, first ", detail)) or cell[2] not in WATCHED_SINCE.get(cell[1], ())]
 
 
-def behind_a_refusal(said, hour):
-    """What the hour behind a refusal contradicts of a fresh reading, and what of the refused tables stays without an answer (`parity_z4 shared`). Of the others many stay open: only the recording knows what was before."""
+def behind_a_refusal(said, hour, tables=RECOVERED):
+    """What the hour behind a refusal contradicts of a fresh reading, and what of the refused/recovered tables stays without an answer (`parity_z4 shared`)."""
     found = verdicts(said, hour)
     if found is None:
         return ["the comparison is incomplete"]
-    return [f"{kind} {detail}" for kind, detail in found if kind == "WRONG" or re.match(r"\w+", detail)[0] in SPOILT]
+    return [f"{kind} {detail}" for kind, detail in found if kind == "WRONG" or re.match(r"\w+", detail)[0] in tables]
 
 
 def refused_at(said):
@@ -295,7 +318,7 @@ class Whole(first_runs.Run):
     def recording(self, what, seams=()):
         made = recordings_in(self.folder)
         self.expect(len(made) == 1, f"{what} made one recording: {[one.name for one in made]}", stop=True)
-        info, self.histories = read_recording(self, made[0], sample=self.doing in ("R2", "R4"), seams=seams)
+        info, self.histories = read_recording(self, made[0], sample=self.doing in ("R2", "R4", "R19"), seams=seams)
         return made[0], info
 
     def world(self):
@@ -439,6 +462,7 @@ class Whole(first_runs.Run):
         end = next(hour for hour in range(first + 1, first + 32 * DAY) if first_runs.date_of(hour).endswith(".1.1"))
         self.say(f"== R4: over the month's end at {first_runs.date_of(end)}, then the same paused hour read anew")
         self.expect(self.attach("ship", name="month"), "it records", stop=True)
+        # Leave a day to slow down. At top speed even one clock query can span several slots.
         target = end + DAY + self.asked.ends_at
         self.play(target - DAY - first)
         self.slow_down()
@@ -727,13 +751,14 @@ class Whole(first_runs.Run):
         first = self.present()["hour"]
         self.expect(self.attach("rehearsal", "hour:50", name="trap"), "it records", stop=True)
         self.play(5 * DAY)
-        self.left(complains=True)
-        why = self.status().get("error") or ""
-        self.expect("trap" in why, f"the status says why: {why or 'nothing'}")
+        status = self.status()
+        self.expect("trap" in (status.get("worker_panic") or "") and not status.get("error") and status["capture"].get("readings_broken") == 1 and status.get("dropped_frames") == 1,
+                    f"the status names it, one hour is lost and the recording goes on: {status.get('worker_panic')}, {status.get('error')}, {status.get('dropped_frames')}")
+        self.detach()
+        self.left()
         made, info = self.recording("ours")
         last = info["span"]["last"]["hour"] - first
-        self.expect(40 <= last < 50, f"the hours before it are recorded, and none after: the last is number {last}")
-        self.is_unbroken(made, first, first + last)
+        self.expect(last >= 5 * DAY - 1, f"the hours behind it are recorded in the same run: the last is number {last}")
         self.goes_on("behind the trap")
 
     def rehearse(self, fault, name):
@@ -792,7 +817,7 @@ class Whole(first_runs.Run):
         if last != lost + 1:
             self.misses(f"the hour right behind hour {lost} is compared: the game stopped only at {last}")
         else:
-            self.stands_whole(behind_a_gap, last, "compared", made[0], self.read_anew(last))
+            self.stands_whole(behind_a_gap, last, "compared-gap", made[0], self.read_anew(last))
         self.goes_on("behind an hour that was given up")
 
     def r15(self):
@@ -845,12 +870,85 @@ class Whole(first_runs.Run):
         if last != min(refused) + 1:
             self.misses(f"the hour right behind hour {min(refused)} is compared: the game stopped only at {last}")
         else:
-            self.stands_whole(behind_a_refusal, last, "shared", made[0], self.read_anew(last), "ours", "ours", ordered_behind(made[0]))
+            must_answer = RECOVERED | set().union(*refused.values())
+            self.stands_whole(lambda said, at: behind_a_refusal(said, at, must_answer), last, "shared", made[0], self.read_anew(last), "ours", "ours", ordered_behind(made[0]))
         self.goes_on("behind a refusal")
+
+    def r17(self):
+        self.say("== R17: a trap spoils the list of the hours that wait, and the recorder begins again by itself")
+        session, first = self.game.session_id(), self.present()["hour"]
+        self.rehearse("queue:30", "spoilt list")
+        broken, trapped = self.session().name, first + 29
+        self.slow_down()
+        self.play(trapped - 1 - first)
+        self.expect(self.present()["hour"] == trapped - 1, f"the game stands an hour before the trap: {self.present()['hour']}, {trapped - 1}", stop=True)
+        # With nothing in the list the trap has only its own hour to spoil.
+        self.wait(lambda: self.status().get("last_hour") == trapped - 1, 180, "every hour before the trap is written")
+        self.play(2)
+        again = self.present()["hour"]
+        if self.session().name != broken:
+            raise Stop("the recorder came back before the game stood still: nobody knows the hour at which it began")
+        self.wait(lambda: self.recorder.poll() is not None or self.session().name != broken and self.status().get("state") == "recording", 300, "the recorder records again")
+        self.expect(self.recorder.poll() is None, f"nobody has to press Record: {self.log().strip()[-300:]}", stop=True)
+        self.expect(SPOILT_LIST in self.log(), f"it was the list that a trap has spoilt: {self.failed_tries()}")
+        # Fewer than 30: the library that comes again fails at its own thirtieth hour.
+        self.play(12)
+        last = self.present()["hour"]
+        self.detach()
+        self.left()
+        made = recordings_in(self.folder)
+        self.expect(len(made) == 1, f"it made one recording: {[one.name for one in made]}", stop=True)
+        runs, _ = self.hours_in(made[0])
+        self.expect(begun_again(runs, session, first, trapped, again, last), f"hours {first} to {trapped - 1} are there and {again} to {last}, and only {trapped} to {again - 1} are not", stop=True)
+        self.goes_on("behind a list that a trap has spoilt")
+
+    def r18(self):
+        self.say("== R18: Stop is pressed, and a trap breaks the saving off")
+        session, first = self.game.session_id(), self.present()["hour"]
+        self.rehearse("stopped:30", "trap behind Stop")
+        broken = self.session().name
+        self.play(2 * DAY)
+        self.detach()
+        self.left(complains=True)
+        self.expect(": trap: " in self.log(), f"the recorder tells of the trap: {self.log().strip()[-300:]}")
+        self.expect(self.session().name == broken and not self.failed_tries(), f"and doesn't come again behind a Stop: {self.session().name}, {self.failed_tries()}", stop=True)
+        made = recordings_in(self.folder)
+        self.expect(len(made) == 1, f"what it had is saved: {[one.name for one in made]}", stop=True)
+        runs, _ = self.hours_in(made[0])
+        self.expect(runs == [(session, first, first + 28)], f"with every hour before the trap and no other, {first} to {first + 28}: {runs}")
+        self.goes_on("behind a Stop that a trap has broken off")
+
+    def r19(self):
+        """Our recordings one behind the other in one game, each longer than a day, so that every slice and every daily table has had its turn. Where two meet, both have read what is due at that hour of the day."""
+        self.say("== R19: a seam at every hour of the day, ours then ours")
+        begun, met, late = self.present()["hour"], set(), None
+        until = time.monotonic() + self.asked.seams_minutes * 60
+        while len(met) < DAY and time.monotonic() < until:
+            self.expect(self.attach("ship", name=f"ours {len(met):02}"), "it records", stop=True)
+            hour = self.present()["hour"]
+            stood = hour
+            while stood - hour <= DAY or stood % DAY in met:
+                asked = hours_to_seam(stood, met, late or 0, max(DAY + 1 - (stood - hour), 1))
+                self.play(asked)
+                played = self.present()["hour"] - stood
+                late, stood = min(played - asked, DAY if late is None else late), stood + played
+            made, _ = self.ours_ends()
+            self.is_unbroken(made, hour, stood)
+            met.add(stood % DAY)
+        self.expect(self.attach("ship", name="ours last"), "it records", stop=True)
+        hour = self.present()["hour"]
+        self.play(2)
+        made, _ = self.ours_ends()
+        self.is_unbroken(made, hour, self.present()["hour"])
+        if missing := sorted(set(range(DAY)) - met):
+            self.misses(f"no seam at the hours {missing} within {self.asked.seams_minutes:g} minutes")
+        self.say(f"INFO {len(met)} hours of the day in {self.present()['hour'] - begun} hours of the game. Judge them with: whole_game.py shared {self.out}")
 
     def c1(self):
         self.say(f"== C1: {self.asked.commands} commands of a player in one paused hour")
         self.expect(self.attach("ship", name="commands"), "it records", stop=True)
+        # He plays the save's own country, as a user does. The console's `tag` behind `observe` changes who plays, and the game's list of players, from which both
+        # recorders take the country of a command, goes on naming none.
         self.expect(not (now := self.who_plays()).alone, f"somebody plays: {now.said}", stop=True)
         hour = self.present()["hour"]
         seen, unheard, begun = 0, 0, time.monotonic()
@@ -949,6 +1047,7 @@ class Whole(first_runs.Run):
         self.with_hooks = first_runs.families_in((self.made / "hooks.def").read_text(encoding="utf-8"))
         _, listed, _ = self.ask_program(self.made / "parity_z4.exe", "sites", self.asked.game, self.made / "hooks.def", timeout=900)
         self.placeless = first_runs.absent_in(listed)
+        # Each has a game of its own: R3 compares the hour of the save, and R1 has played on behind it.
         for step in (step for step in STEPS + OTHERS if step in steps):
             self.doing = f"starting the game for {step}"
             nobody_plays()
@@ -1024,7 +1123,7 @@ def shared_result(code, said, hour):
 def session_kind(name):
     """Infers 'ours' or 'today' from a session folder name such as '01 ours 16' or '02 today 4'."""
     words = set(re.findall(r"[a-z]+", name.lower()))
-    if words & {"ours", "ship", "last"}:
+    if words & {"ours", "ship", "last", "level"}:
         return "ours"
     if "today" in words:
         return "today"
@@ -1154,6 +1253,11 @@ def shared_cmd(asked):
         print(line)
     print(f"{outcome.label} {len(pairs)} shared-hour pairs in {run_dir.name} (report: {report})")
     return outcome
+
+
+def hours_to_seam(hour, met, late, least):
+    """After how many hours from `hour` on, `least` or more, the pause key is pressed, so that the recording ends at an hour of the day where none has met another yet. The game takes the key `late` hours later, or more: the least that was seen, for then that hour comes as often as the game is quick."""
+    return next(ahead for ahead in range(least, least + DAY) if (hour + ahead + late) % DAY not in met)
 
 
 def nobody_plays(seconds=300):
@@ -1328,6 +1432,10 @@ def judge_cases():
     played.histories = [one, one]
     played.is_unbroken("duplicate", 100, 110)
     yield "a duplicate history fails", played.bad == 2
+    played.bad = 0
+    played.histories = [replace(one, last=123)]
+    played.is_unbroken("R10 dropped final hour", 100, 124)
+    yield "R10 dropping the final hour fails", played.bad == 1
     yield refuses("missing prefix", "differs from hours", check_index, "cut", [dict(line, joins=[])], [split])
     yield refuses("duplicate tip", "duplicate branch", check_index, "duplicate", [line, line], [split])
     yield refuses("swapped join", "broken branch join", check_index, "swap",
@@ -1387,13 +1495,16 @@ def judge_cases():
         yield f"R14 {what} fails", one_gap(runs, gaps, 9, 100, 106 if what != "the last hour" else 105) is None
     totals = lambda verb, *of: f"{verb} v2 hour 5: {TABLES - sum(of)} same, {of[0]} ruled raw, {of[1]} WRONG, {of[2]} OPEN, {TABLES} tables"
     apart = lambda table, column: f"DIFFERS {table}: 1 wrong, 0 open, 0 right by a rule; 1 rows here and 1 there\n    WRONG {column}: 1, first 0x0: here 1, there 0\n"
-    since = "".join(apart(table, column) for table, column in (("CombatLogState", "prune_observed"), ("MapEvents", "epoch"), ("FeedEvents", "a row only there")))
-    yield "R14 what only says since when somebody has watched is no fault", behind_a_gap(since + totals("compared", 0, 3, 0), 5) == []
+    since = "".join(apart(table, column) for table, column in (("CombatLogState", "prune_observed"), ("MapEvents", "epoch")))
+    yield "R14 what only says since when somebody has watched is no fault", behind_a_gap(since + totals("compared", 0, 2, 0), 5) == []
     for what, reply in [
-        ("another column of such a table", since.replace("epoch", "kind") + totals("compared", 0, 3, 0)),
-        ("such a column of another table", since.replace("MapEvents", "States") + totals("compared", 0, 3, 0)),
-        ("a table that isn't there", since + "MISSING States: no rows\n" + totals("compared", 0, 4, 0)),
-        ("an open table", since + "OTHER REASON States: here one, there another\n" + totals("compared", 0, 3, 1)),
+        ("another column of such a table", since.replace("epoch", "kind") + totals("compared", 0, 2, 0)),
+        ("such a column of another table", since.replace("MapEvents", "States") + totals("compared", 0, 2, 0)),
+        ("a dropped recovery-hour FeedEvents row", since + apart("FeedEvents", "a row only there") + totals("compared", 0, 3, 0)),
+        ("a dropped or edited EventFeedHistory event", since + apart("EventFeedHistory", "events") + totals("compared", 0, 3, 0)),
+        ("an edited EventFeedHistory script scope", since + apart("EventFeedHistory", "script_scopes") + totals("compared", 0, 3, 0)),
+        ("a table that isn't there", since + "MISSING States: no rows\n" + totals("compared", 0, 3, 0)),
+        ("an open table", since + "OTHER REASON States: here one, there another\n" + totals("compared", 0, 2, 1)),
         ("no answer", ""),
     ]:
         yield f"R14 {what} fails", len(behind_a_gap(reply, 5)) == 1
@@ -1401,8 +1512,24 @@ def judge_cases():
     yield "R16 the refused tables alone need an answer", behind_a_refusal(untold("ShipModels", "PowerSpendGains"), 5) == []
     for what, reply in [("a refused table without an answer", untold("ShipModels", "RelationTuples")), ("a contradiction elsewhere", mixed), ("no answer", "")]:
         yield f"R16 {what} fails", len(behind_a_refusal(reply, 5)) == 1
+    yield "T097 30 recovered tables pass when exact and reject every single-table mutation or open recovery by default", (
+        behind_a_refusal(untold("ShipModels", "PowerSpendGains"), 5) == []
+        and all(
+            len(behind_a_refusal(untold(tbl), 5)) == 1
+            and len(behind_a_refusal(
+                f"WRONG {tbl}: 1 wrong, 0 open, 0 right by a rule; 1 ending, 1 starting\n    WRONG cell: 1, first 0x1\n"
+                + totals("shared", 0, 1, 0), 5)) == 1
+            for tbl in sorted(RECOVERED)
+        )
+    )
     worlds, read = ((100, 124), (200, 212), (90, 114)), [(9, 100, 124), (9, 90, 114)]
     own = [(9, 2, 201, 212, UNREAD)]
+    yield "R17 one recording broken off and one behind it", begun_again([(9, 100, 128), (9, 131, 143)], 9, 100, 129, 131, 143)
+    for what, runs in [("nobody began again", [(9, 100, 128)]), ("the hour before the trap", [(9, 100, 127), (9, 131, 143)]), ("the first hour", [(9, 101, 128), (9, 131, 143)]),
+                       ("the first hour of the new beginning", [(9, 100, 128), (9, 132, 143)]), ("the last hour", [(9, 100, 128), (9, 131, 142)]), ("one hour long after the trap", [(9, 100, 135), (9, 137, 143)]),
+                       ("no hour at all", [(9, 100, 143)]), ("the trapped hour told as there", [(9, 100, 129), (9, 131, 143)]), ("an hour twice", [(9, 100, 128), (9, 128, 143)]),
+                       ("another game", [(9, 100, 128), (8, 131, 143)]), ("three pieces", [(9, 100, 128), (9, 131, 134), (9, 136, 143)])]:
+        yield f"R17 {what} fails", not begun_again(runs, 9, 100, 129, 131, 143)
     yield "R15 a world of the same campaign and one of another", unread_world([(read, own)], 9, *worlds) is None and unread_world([(read, []), ([], own)], 9, *worlds) is None
     for what, files, why in [
         ("a lost world in silence", [(read, [])], "isn't told"),
@@ -1433,6 +1560,7 @@ def judge_cases():
             yield f"a status with lost parts {lost_parts} fails {bad} times", run.bad == bad
         path = Path(folder) / "lent.battleplan"
         path.write_bytes(b"held")
+        # R6 needs an exclusive borrower even when the live writer shares all access.
         with first_runs.Kept(path, writing=True).file:
             yield refuses("R6 even a shared writer prevents the loan probe", "32", first_runs.Kept, path, 0)
         import msvcrt
@@ -1458,7 +1586,6 @@ def judge_cases():
 
 
 def pace_cases():
-    from types import SimpleNamespace
     from unittest.mock import patch
     import pace
 
@@ -1489,10 +1616,50 @@ def pace_cases():
             yield "pace refuses a missing boundary", pace.shared_hours(run) == Outcome.FAIL
         found = [dict(one, name=one["folder"], kind=one["arm"]) for one in plays]
         yield "pace compares adjacent recordings", len(pace_pairs(found, plays)) == 1
-        last = [dict(found[0], arm="last", name="01 last 4", folder="01 last 4", kind=session_kind("01 last 4")), found[1]]
-        yield "pace compares the recorder before this one as ours", [a["kind"] for a, _, _ in pace_pairs(last, last)] == ["ours"]
+        for arm in ("last", "level"):
+            other = [dict(found[0], arm=arm, name=f"01 {arm} 4", folder=f"01 {arm} 4", kind=session_kind(f"01 {arm} 4")), found[1]]
+            yield f"pace compares the recorder of the arm {arm} as ours", [a["kind"] for a, _, _ in pace_pairs(other, other)] == ["ours"]
         yield "pace skips an unrecorded stretch", not pace_pairs(found, [plays[0], {"arm": "none"}, plays[1]])
         yield "pace skips separate games", not pace_pairs(found, [dict(one, fresh=True) for one in plays])
+
+
+class PretendedSeams(Whole):
+    """R19 without a game: a clock that stops some hours after it is asked to."""
+
+    def __init__(self, lateness):
+        self.asked, self.out = SimpleNamespace(seams_minutes=1), Path("RUN")
+        self.lateness, self.keys, self.clock, self.said, self.made, self.unsound = lateness, 0, 60816000, [], [], []
+
+    def say(self, text): self.said.append(text)
+    def misses(self, what): self.unsound.append(what)
+    def expect(self, ok, what, stop=False): self.unsound += [] if ok else [what]
+    def present(self): return {"hour": self.clock, "paused": True}
+    def is_unbroken(self, made, first, last): self.expect(made == (first, last), f"{made} covers {first} to {last}")
+
+    def attach(self, flavour, name=None):
+        self.began = self.clock
+        self.expect(session_kind(name) == "ours", f"{name} is judged as ours")
+        return flavour == "ship"
+
+    def play(self, hours):
+        self.clock += hours + self.lateness[self.keys % len(self.lateness)]
+        self.keys += 1
+        if self.keys > 200:
+            raise Stop("the seams never meet the last hour")
+
+    def ours_ends(self, seams=()):
+        self.made.append((self.began, self.clock))
+        return self.made[-1], {}
+
+
+def seam_cases():
+    for lateness in ((0,), (2,), (3, 1, 2), (0, 3)):
+        run = PretendedSeams(lateness)
+        run.r19()
+        *days, last = run.made
+        met = {b % DAY for _, b in days}
+        yield (f"R19 meets every hour of the day in {len(days)} recordings and {run.keys} pauses, each longer than a day and right behind the other, when the pause comes {lateness} hours late",
+               not run.unsound and len(days) == len(met) == DAY and all(b - a > DAY for a, b in days) and all(one[1] == other[0] for one, other in zip(run.made, run.made[1:])) and run.keys <= 80 and last[1] > last[0])
 
 
 def check(_=None):
@@ -1528,6 +1695,7 @@ def check(_=None):
     before = {"hours": 24, "worlds": 1, "last_hour": 124, "campaign": "a", "spool_work": {"columnar": [{"hours": 25}]}}
     seen = dict(before, worlds=2)
     cases = [
+        *seam_cases(),
         ("a paused load writes one frame while the number of ended hours stands still",
          not loaded_frame(before, seen, 124) and loaded_frame(before, dict(seen, campaign="b"), 124)
          and loaded_frame(before, dict(seen, spool_work={"columnar": [{"hours": 26}]}), 124)),
@@ -1551,7 +1719,7 @@ def main(words):
     verbs.add_parser("check")
     for name in ("--programs", "--dll", "--out"):
         made.add_argument(name, required=True)
-    made.add_argument("--rehearsal", help="our DLL as `run.py stage ship-rehearsal` makes it, for R13 to R16")
+    made.add_argument("--rehearsal", help="our DLL as `run.py stage ship-rehearsal` makes it, for R13 to R18")
     made.add_argument("--last", help="bin_ship of an earlier OUT")
     identity.build_options(made)
     for name in ("--out", "--game", "--save", "--profiles"):
@@ -1565,6 +1733,7 @@ def main(words):
     played.add_argument("--commands", type=int, default=1800)
     played.add_argument("--desk", type=float, default=0)
     played.add_argument("--ends-at", type=int, default=0, choices=range(DAY))
+    played.add_argument("--seams-minutes", type=float, default=12)
     shared = verbs.add_parser("shared")
     shared.add_argument("run_dir")
     shared.add_argument("--parity")

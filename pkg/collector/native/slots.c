@@ -19,8 +19,15 @@ uint64_t slots_local_load(uint32_t at) { return locals[at]; }
 void slots_local_store(uint32_t at, uint64_t value) { locals[at] = value; }
 static void (*_Atomic turns_away)(void);
 void slots_turn_away(void (*how)(void)) { atomic_store(&turns_away, how); }
+static void (*_Atomic when_held_up)(void);
+void slots_when_held_up(void (*how)(void)) { atomic_store(&when_held_up, how); }
+void slots_held_up(void) {
+    void (*how)(void) = atomic_load(&when_held_up);
+    if (how) how();
+}
 void slots_pause(uint32_t tries) {
     if (tries < 64) { YieldProcessor(); return; }
+    slots_held_up();
     void (*how)(void) = atomic_load(&turns_away);
     if (how) how();
     SwitchToThread();

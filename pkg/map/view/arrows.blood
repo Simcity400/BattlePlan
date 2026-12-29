@@ -13,10 +13,12 @@ pub struct Arrows {
     pub effect: shade.Effect
     /// The one of the words along the arrows.
     pub labels: shade.Effect
-    /// The round signs on the ground, or why one kind is not shown: radar, how far planes reach, planes on their way to another base.
+    /// The round signs on the ground, or why one kind is not shown: radar, how far planes reach, planes on their way to another base, railway guns.
     pub radar: Result<SignLook, str>
     pub air_range: Result<SignLook, str>
     pub air_transfer: Result<SignLook, str>
+    pub general_plate: Result<SignLook, str>
+    pub gun_range: Result<SignLook, str>
     /// The arrows that show where selected units go.
     pub moving: MovingLooks
     /// By type, then by `Ribbon.choice`. A type that nothing is drawn with has none.
@@ -59,10 +61,12 @@ struct SignAsk {
     colors: [str; 3]
     speed: Option<str>
 }
-const SIGNS: [SignAsk; 3] = [
+const SIGNS: [SignAsk; 5] = [
     SignAsk { item: "radar symbol", symbol: "radar", colors: ["RADAR_RANGE_COLOR", "RADAR_RANGE_ALLIED_COLOR", "RADAR_RANGE_SELECTED_COLOR"], speed: .Some("RADAR_ROTATION_SPEED") }
     SignAsk { item: "air range symbol", symbol: "air_range", colors: ["AIR_RANGE_INDICATOR_DEFAULT_COLOR", "AIR_RANGE_INDICATOR_NO_WINGS_COLOR", "AIR_RANGE_INDICATOR_DEFAULT_COLOR"], speed: .Some("AIR_RANGE_INDICATOR_ROTATION_SPEED") }
     SignAsk { item: "air transfer progress symbol", symbol: "air_transfer_progress", colors: ["AIR_TRANSFER_ARROW_COLOR", "AIR_TRANSFER_ARROW_COLOR", "AIR_TRANSFER_ARROW_COLOR"], speed: .None }
+    SignAsk { item: "deployed general base plate", symbol: "deployed_general_base_plate", colors: ["DEPLOYED_GENERAL_BASE_PLATE_COLOR", "DEPLOYED_GENERAL_BASE_PLATE_COLOR", "DEPLOYED_GENERAL_BASE_PLATE_COLOR"], speed: .None }
+    SignAsk { item: "railway gun range symbol", symbol: "railway_gun_range", colors: ["RAILWAY_GUN_RANGE_INDICATOR_DEFAULT_COLOR", "RAILWAY_GUN_RANGE_INDICATOR_DEFAULT_COLOR", "RAILWAY_GUN_RANGE_INDICATOR_DEFAULT_COLOR"], speed: .Some("RAILWAY_GUN_RANGE_INDICATOR_ROTATION_SPEED") }
 ]
 
 /// What a file says of a `symbolType`.
@@ -132,7 +136,7 @@ priv fn read_sign(basis: map.world.Basis, shown: content.layers.Layers, stack: c
     let document = content.parser.parse(stack.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?)?
     let kind = sign_type(document, ask.symbol)?
     let picture = arrow_picture(stack, kind.texture, basis.decode)?
-    let (colors, step) = match move stack.graphics_define("radar symbols", art_rules_of(basis, shown), basis.rules, { rules => try sign_rules(rules, ask) }) {
+    let (colors, step) = match move stack.graphics_define("radar symbols", art_rules_of(basis, shown), basis.drawing_rules(), { rules => try sign_rules(rules, ask) }) {
         .Ok(own) => own
         .Err(failure) => fail failure
     }
@@ -164,6 +168,7 @@ priv struct ReadArrows {
 fn drawn_types() -> Vec<str> {
     let out: Vec<str> = []
     for name in DRAWN { out.push(name.clone()) }
+    for name in map.view.ribbons.GENERAL_LINES { out.push(name.clone()) }
     for kind in content.raids.RaidArrowKind.ALL { out.push(kind.arrow_type()) }
     out.push(map.view.ribbons.TRADE_ROUTE.clone())
     out
@@ -182,9 +187,14 @@ priv const UNHASHED: str = "Battle-plan arrows and their textures are read from 
 /// Reads with the files of the visual mods or, where that is asked, only with the recording's.
 priv fn read_arrows(basis: map.world.Basis, layers: content.layers.Layers) -> ReadArrows needs { map.world.Loading } fails { content.Failure } {
     let types = map.view.ribbons.ArrowTypes.parse(layers.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?)?
-    let orders = match move layers.graphics_define("battle-plan arrows", art_rules_of(basis, layers), basis.rules, { rules => try map.view.ribbons.OrderDefines.read(rules) }) {
+    let orders = match move layers.graphics_define("battle-plan arrows", art_rules_of(basis, layers), basis.drawing_rules(), { rules => try map.view.ribbons.OrderDefines.read(rules) }) {
         .Ok(own) => own
         .Err(failure) => fail failure
+    }
+    let notes: Vec<str> = []
+    match move layers.graphics_define("deployed generals", art_rules_of(basis, layers), basis.drawing_rules(), { rules => try map.view.ribbons.GeneralDefines.read(rules) }) {
+        .Ok(own) => orders.generals = own
+        .Err(failure) => notes.push("Deployed generals: ${failure.why}")
     }
     let wanted: std.BTreeSet<str> = std.BTreeSet.new()
     for name in drawn_types() {
@@ -199,12 +209,12 @@ priv fn read_arrows(basis: map.world.Basis, layers: content.layers.Layers) -> Re
     wanted.for_each { name => names.push(name.clone()) }
     let pictures = std.tasks.par_map(names) { name => try arrow_picture(layers, name, basis.decode) }
     let signs = read_signs(basis, layers)
-    let raids: Result<content.raids.RaidGraphicsDefines, str> = match move layers.graphics_define("raid arrows", art_rules_of(basis, layers), basis.rules, { rules => try content.raids.RaidGraphicsDefines.read(rules) }) {
+    let raids: Result<content.raids.RaidGraphicsDefines, str> = match move layers.graphics_define("raid arrows", art_rules_of(basis, layers), basis.drawing_rules(), { rules => try content.raids.RaidGraphicsDefines.read(rules) }) {
         .Ok(own) => .Ok(own)
         .Err(failure) => .Err(failure.why.clone())
     }
     let looks: Vec<Vec<Option<[u64; 2]>>> = Vec.filled(types.rows.len(), [])
-    let out = ReadArrows { types, orders, execution: map.view.ribbons.ExecutionDefines.read(basis.rules), raids, names, pictures, spare: [], looks, signs, notes: [] }
+    let out = ReadArrows { types, orders, execution: map.view.ribbons.ExecutionDefines.read(basis.rules), raids, names, pictures, spare: [], looks, signs, notes }
     out.place_looks(layers, basis.decode)
     out.notes.push(UNHASHED.clone())
     out
@@ -261,7 +271,7 @@ priv fn both_pictures(layers: content.layers.Layers, mask: str, pattern: str, de
 
 priv fn ReadArrows.place_of(read: ReadArrows, name: str) -> u64 { std.slice.partition_point(read.names, { own => own < name }) }
 
-/// The three signs side by side.
+/// The map symbols read side by side.
 priv fn read_signs(basis: map.world.Basis, layers: content.layers.Layers) -> Vec<Result<ReadSign, str>> needs { map.world.Loading } {
     let below = layers.without_overlays()
     std.tasks.par_map(SIGNS) { ask =>
@@ -296,7 +306,7 @@ priv fn arrow_effect(given: map.world.LoadGiven, pass: str, file: str) -> shade.
     given.effect(map.world.ProgramAsk { file: file.clone(), techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader $pass: 1 refused pass: $why" } }
 }
 
-/// Reads the types, their pictures, the rules and the three signs. What is missing for one type or sign leaves only that out and is told in `notes`,
+/// Reads the types, their pictures, the rules and the round signs. What is missing for one type or sign leaves only that out and is told in `notes`,
 /// in the app's words.
 pub fn Arrows.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Arrows needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view map.world.Basis = given.basis
@@ -312,7 +322,7 @@ pub fn Arrows.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mu
     let moving = MovingLooks.load(given, mut uploads)?
     let out = Arrows {
         types: read.types.clone(), orders: read.orders, execution: read.execution.clone(), raids: read.raids.clone(), effect, labels
-        radar: .Err(""), air_range: .Err(""), air_transfer: .Err(""), moving, looks: [], held: []
+        radar: .Err(""), air_range: .Err(""), air_transfer: .Err(""), general_plate: .Err(""), gun_range: .Err(""), moving, looks: [], held: []
     }
     errdefer out.release()
     // A picture may be a mask here and a pattern there, and a card reads the two in different ways.
@@ -333,6 +343,8 @@ pub fn Arrows.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mu
     out.radar = out.sign(read.signs[0], given.card, mut uploads)?
     out.air_range = out.sign(read.signs[1], given.card, mut uploads)?
     out.air_transfer = out.sign(read.signs[2], given.card, mut uploads)?
+    out.general_plate = out.sign(read.signs[3], given.card, mut uploads)?
+    out.gun_range = out.sign(read.signs[4], given.card, mut uploads)?
     out
 }
 

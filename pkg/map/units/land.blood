@@ -13,6 +13,8 @@ pub struct LandStack {
     /// The slot of its owner.
     pub owner: u32
     pub oldest: u64
+    pub standing_turn: record.rows.Recorded<Option<u32>> = .NotRecorded
+    pub figure_clock: Option<record.tables.domains.land.FigureClock> = .None
     /// Its way, with what `UnitRoute.place` said of it. None where the recording has no movement for it.
     pub route: Option<map.reads.routes.UnitRoute>
     pub placing: Option<map.reads.routes.Placing>
@@ -29,9 +31,15 @@ pub struct LandStack {
 
 /// Why a stack has no figure although it has a model.
 @derive(Copy, Eq)
-pub enum Unplaced { NoPlace, Exercise }
+pub enum Unplaced { NoPlace, Exercise, Turn }
 /// None for a stack that the report counts among those without a place (`ModelReport.unanchored`).
-pub fn Unplaced.reason(why: Unplaced) -> Option<str> { if why == .Exercise { .Some("division exercise is unavailable this hour") } else { .None } }
+pub fn Unplaced.reason(why: Unplaced) -> Option<str> {
+    match why {
+        .NoPlace => .None
+        .Exercise => .Some("division exercise is unavailable this hour")
+        .Turn => .Some("standing turn is unavailable this hour")
+    }
+}
 
 /// A quarter of a turn: meshes look along another axis than headings are reckoned from.
 pub const MESH_FORWARD: f32 = 1.5707964
@@ -73,12 +81,21 @@ pub fn land_figure(stack: LandStack, entity: EntityId, world: Option<map.reads.r
     if position is .None && place(stack.province, map.base.STANDSTILL) is .Some(standing) { position = .Some(map.reads.routes.Position.still(standing)) }
     let .Some(found) = position else { fail Unplaced.NoPlace }
     let .Some(play) = deed(stack.route, kind, goes, stack) else { fail Unplaced.Exercise }
-    let turn = map.models.hash_rotation(stack.province.wrapping_mul(2654435761) ^ stack.owner)
-    let instance = map.models.Instance { position: found.standing, rotation: turn, scale: stack.scale, play, seed: stack.oldest.to_u32() ^ (stack.oldest >> 32).to_u32(), has_looks: true, looks_move: stack.looks_move }
-    if found.motion is .Some(motion) {
-        instance.position = motion.at
-        instance.rotation = motion.heading + MESH_FORWARD
+    let turn = if found.motion is .Some(motion) {
+        motion.heading + MESH_FORWARD
+    } else if kind == map.base.STANDSTILL && (play == .Idle || play == .Training) && stack.standing_turn is .Value(sample) {
+        let .Some(bits) = sample else { fail Unplaced.Turn }
+        let heading = std.f32.from_bits(bits)
+        if !heading.is_finite() { fail Unplaced.Turn }
+        heading + MESH_FORWARD
+    } else {
+        map.models.hash_rotation(stack.province.wrapping_mul(2654435761) ^ stack.owner)
     }
+    let instance = map.models.Instance { position: found.standing, rotation: turn, scale: stack.scale, play, seed: stack.oldest.to_u32() ^ (stack.oldest >> 32).to_u32(), has_looks: true, looks_move: stack.looks_move }
+    if stack.figure_clock is .Some(clock) {
+        instance.observed = play.observed(clock.name, clock.variation, clock.age, clock.position)
+    }
+    if found.motion is .Some(motion) { instance.position = motion.at }
     (Standing { entity, unit: .Division(stack.oldest), occupant: stack.oldest, province: stack.province, order: kind, part: 0, origin: found.standing, instance }, found)
 }
 

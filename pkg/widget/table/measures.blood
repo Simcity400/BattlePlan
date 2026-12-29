@@ -290,13 +290,101 @@ pub fn Measures.words(mut m: Measures, basis: Basis, column: u64, words: NamePar
     if m.held(column, .Words(words)) is .Some(width) { return width }
     let width: f32 = 0.0
     match words {
-        .Whole => for row in 0..basis.model.rows.len() { let own = m.columns[column].whole_width(basis, row, column); width = width.max(own) }
-        .Placed => for row in basis.placed { let own = m.columns[column].whole_width(basis, row, column); width = width.max(own) }
-        .Name => for row in basis.placed { let own = m.columns[column].main_width(basis, row, column); width = width.max(own) }
+        .Whole => {
+            let all_rows = [row for row in 0..basis.model.rows.len()]
+            m.columns[column].fill_whole_widths(basis, all_rows, column)
+            for row in 0..basis.model.rows.len() { width = width.max(m.columns[column].whole[row]) }
+        }
+        .Placed => {
+            m.columns[column].fill_whole_widths(basis, basis.placed, column)
+            for row in basis.placed { width = width.max(m.columns[column].whole[row]) }
+        }
+        .Name => {
+            m.columns[column].fill_main_widths(basis, basis.placed, column)
+            for row in basis.placed { width = width.max(m.columns[column].main[row]) }
+        }
         .Least => if basis.model.is_log() { return m.words(basis, column, .First) } else { let own = m.columns[column].cell_cuts(basis, column); width = own }
-        .First | .Plain => for row in basis.placed { let own = m.columns[column].first_width(basis, row, column, words is .Plain); width = width.max(own) }
+        .First | .Plain => {
+            let is_plain = words is .Plain
+            m.columns[column].fill_first_widths(basis, basis.placed, column, is_plain)
+            for row in basis.placed { width = width.max(if is_plain { m.columns[column].plain[row] } else { m.columns[column].first[row] }) }
+        }
     }
     m.keep(column, .Words(words), width)
+}
+priv fn ColumnMeasures.fill_first_widths(mut own: ColumnMeasures, basis: Basis, rows: [u64], column: u64, is_plain: bool) needs { draw.text.Measure } {
+    let held = if is_plain { own.plain.len() } else { own.first.len() }
+    if held == 0 { if is_plain { own.plain = Vec.filled(basis.model.rows.len(), -1.0f32) } else { own.first = Vec.filled(basis.model.rows.len(), -1.0f32) } }
+    let need_rows: Vec<u64> = []
+    let need_words: Vec<str> = []
+    for row in rows {
+        let before = if is_plain { own.plain[row] } else { own.first[row] }
+        if before >= 0.0 { continue }
+        if cell_name(basis.model.rows[row].cells[column]) is .Some(name) {
+            need_rows.push(row)
+            need_words.push(first_of(name, is_plain))
+        } else if is_plain { own.plain[row] = 0.0 } else { own.first[row] = 0.0 }
+    }
+    if !need_words.is_empty() {
+        let widths = basis.cx.widths(need_words, basis.cx.styles.table.name_font)
+        for i in 0..need_rows.len() {
+            if is_plain { own.plain[need_rows[i]] = widths[i] } else { own.first[need_rows[i]] = widths[i] }
+        }
+    }
+}
+priv fn ColumnMeasures.fill_main_widths(mut own: ColumnMeasures, basis: Basis, rows: [u64], column: u64) needs { draw.text.Measure } {
+    if own.main.is_empty() { own.main = Vec.filled(basis.model.rows.len(), -1.0f32) }
+    let need_rows: Vec<u64> = []
+    let need_words: Vec<str> = []
+    for row in rows {
+        if own.main[row] >= 0.0 { continue }
+        if cell_name(basis.model.rows[row].cells[column]) is .Some(name) {
+            need_rows.push(row)
+            need_words.push(name)
+        } else { own.main[row] = 0.0 }
+    }
+    if !need_words.is_empty() {
+        let widths = basis.cx.widths(need_words, basis.cx.styles.table.name_font)
+        for i in 0..need_rows.len() { own.main[need_rows[i]] = widths[i] }
+    }
+}
+priv fn ColumnMeasures.fill_whole_widths(mut own: ColumnMeasures, basis: Basis, rows: [u64], column: u64) needs { draw.text.Measure } {
+    if own.whole.is_empty() { own.whole = Vec.filled(basis.model.rows.len(), -1.0f32) }
+    let unmeasured: Vec<u64> = []
+    for row in rows { if own.whole[row] < 0.0 { unmeasured.push(row) } }
+    if unmeasured.is_empty() { return }
+    own.fill_main_widths(basis, unmeasured, column)
+    let st = basis.cx.styles.table
+    let note_rows: Vec<(u64, f32)> = []
+    let note_words: Vec<str> = []
+    let sub_rows: Vec<u64> = []
+    let sub_words: Vec<str> = []
+    for row in unmeasured {
+        own.whole[row] = own.main[row]
+        match basis.model.rows[row].cells[column] {
+            .Text { note, .. } => if note is .Some(words) { note_rows.push((row, 0.0)); note_words.push(" · ${words.text()}") }
+            .Who(who) => {
+                let person = who.view()
+                if person.note is .Some(words) { note_rows.push((row, st.bar_gap)); note_words.push("${words.text()}") }
+                if person.sub is .Some(sub) { if sub.measured() is .Some(text) { sub_rows.push(row); sub_words.push("${text.text()}") } }
+            }
+            _ => {}
+        }
+    }
+    if !note_words.is_empty() {
+        let widths = basis.cx.widths(note_words, st.note_font)
+        for i in 0..note_rows.len() {
+            let (row, gap) = note_rows[i]
+            own.whole[row] = own.main[row] + (gap + widths[i])
+        }
+    }
+    if !sub_words.is_empty() {
+        let widths = basis.cx.widths(sub_words, st.sub_font)
+        for i in 0..sub_rows.len() {
+            let row = sub_rows[i]
+            own.whole[row] = own.whole[row].max(widths[i])
+        }
+    }
 }
 /// The widest of the names as short as they can be told from each other.
 pub fn ColumnMeasures.cell_cuts(mut own: ColumnMeasures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure, value.missing.Met } {
@@ -390,11 +478,12 @@ pub fn Measures.lead(mut m: Measures, basis: Basis, column: u64) -> f32 {
 /// The names of total rows that stand there without a picture.
 pub fn Measures.total_name(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
     if m.held(column, .TotalName) is .Some(width) { return width }
-    let widest: f32 = 0.0
+    let texts: Vec<str> = []
     for row in basis.model.rows {
         if !row.info.is_total { continue }
-        if row.cells[column] is .Who(who) { let own = who.view(); if own.art is .None { if said_text(own.name) is .Some(name) { widest = widest.max(basis.cx.width(name, .BodyStrong)) } } }
+        if row.cells[column] is .Who(who) { let own = who.view(); if own.art is .None { if said_text(own.name) is .Some(name) { texts.push(name) } } }
     }
+    let widest = draw.text.Measure.widest(texts, basis.cx.letters(.BodyStrong))
     m.keep(column, .TotalName, widest.min(basis.cx.styles.table.text_width).ceil())
 }
 pub fn Measures.is_flagged(mut m: Measures, basis: Basis, column: u64) -> bool {
@@ -869,27 +958,44 @@ pub fn Measures.fraction_slot(mut m: Measures, basis: Basis, column: u64) -> f32
     if m.held(column, .Fraction) is .Some(width) { return width }
     let role = basis.figure_role(column)
     let form = m.whole_form(basis, column)
-    let widest: f32 = 0.0
+    let slash = basis.cx.width("/", role)
+    let left_words: Vec<str> = []
+    let right_words: Vec<str> = []
+    let has_right: Vec<bool> = []
     for row in basis.placed {
         let facts = compose(basis.model, row, column)
         let .Figure { amount, of, .. } = facts.shape else {
-            if value_item(basis.model, row, column) is .Some(item) { widest = widest.max(basis.cx.width(drawn_figure(basis.model, row, column, item, form), role)) }
+            if value_item(basis.model, row, column) is .Some(item) {
+                left_words.push(drawn_figure(basis.model, row, column, item, form))
+                has_right.push(false)
+            }
             continue
         }
-        let tail: f32 = if of is .Some(whole) { basis.cx.width("/", role) + basis.cx.width(whole.text.drawn, role) } else { 0.0 }
-        widest = widest.max(basis.cx.width(drawn_figure(basis.model, row, column, amount, form), role) + tail)
+        left_words.push(drawn_figure(basis.model, row, column, amount, form))
+        if of is .Some(whole) {
+            has_right.push(true)
+            right_words.push(whole.text.drawn.clone())
+        } else { has_right.push(false) }
+    }
+    let left_w = basis.cx.widths(left_words, role)
+    let right_w = basis.cx.widths(right_words, role)
+    let widest: f32 = 0.0
+    let r: u64 = 0
+    for i in 0..left_w.len() {
+        let tail: f32 = if has_right[i] { let w = slash + right_w[r]; r += 1; w } else { 0.0 }
+        widest = widest.max(left_w[i] + tail)
     }
     m.keep(column, .Fraction, widest.ceil())
 }
 /// The figures that have a format of their own.
 pub fn Measures.own_figures(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure, value.missing.Met } {
     if m.held(column, .OwnFigures) is .Some(width) { return width }
-    let widest: f32 = 0.0
+    let texts: Vec<str> = []
     for row in basis.placed {
         let .Some(own) = own_format(basis.model.rows[row].cells[column]) else { continue }
-        if value_item(basis.model, row, column) is .Some(item) { widest = widest.max(basis.cx.width(in_form(item.text, item.figure, own, own_form(basis.model, row, column, own)), basis.figure_role(column))) }
+        if value_item(basis.model, row, column) is .Some(item) { texts.push(in_form(item.text, item.figure, own, own_form(basis.model, row, column, own))) }
     }
-    m.keep(column, .OwnFigures, widest)
+    m.keep(column, .OwnFigures, draw.text.Measure.widest(texts, basis.cx.letters(basis.figure_role(column))))
 }
 pub fn Measures.notes(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
     if m.held(column, .Note) is .Some(width) { return width }

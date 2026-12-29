@@ -163,6 +163,8 @@ priv fn table_of<T, R: record.rows.Row>(mut keys: collector.projection.Keys, tab
     keys.tell(moment, covers, move rows)
 }
 
+/// The highest number that was given, for a market that begins behind this one.
+pub fn Market.last_number(market: Market) -> Option<u64> { collector.projection.before(std.num.max(market.counter.next, market.next_row)) }
 /// The frame with the last tables is staged.
 pub fn Market.settled(mut market: Market) needs { collector.memory.Keeping } {
     market.interval.settled()

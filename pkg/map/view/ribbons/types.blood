@@ -193,9 +193,41 @@ pub fn arrow_text_font(layers: content.layers.Layers) -> Option<str> needs { con
     font_in(content.parser.parse(bytes)?)
 }
 
+/// The four links from a deployed headquarters to its front, in increasing order of distance (141650e70).
+pub const GENERAL_LINES: [str; 4] = ["deployed_general_front_line_on_front", "deployed_general_front_line_close", "deployed_general_front_line_medium", "deployed_general_front_line_far"]
+
+@derive(Copy, Eq)
+pub struct GeneralDefines {
+    pub lines: bool = false
+    pub plates: bool = false
+    pub height: f32 = 0.0f32
+    pub radius: f32 = 0.0f32
+    pub close: i32 = 0
+    pub medium: i32 = 0
+}
+
+pub fn GeneralDefines.shows(rules: GeneralDefines, height: f32) -> bool { (rules.lines || rules.plates) && height <= rules.height }
+
+pub fn GeneralDefines.line(rules: GeneralDefines, distance: i32) -> Option<u64> {
+    if !rules.lines || distance < 0 { return .None }
+    if distance == 0 { .Some(0) } else if distance <= rules.close { .Some(1) } else if distance <= rules.medium { .Some(2) } else { .Some(3) }
+}
+
+pub fn GeneralDefines.read(defines: content.defines_values.Defines) -> GeneralDefines fails { content.Failure } {
+    GeneralDefines {
+        lines: defines.boolean("NMapMode", "SHOW_DEPLOYED_GENERAL_FRONT_LINES")?
+        plates: defines.boolean("NMapMode", "SHOW_DEPLOYED_GENERAL_BASE_PLATES")?
+        height: defines.number("NMapMode", "DEPLOYED_GENERAL_FRONT_LINE_MAX_CAMERA_HEIGHT")?.to_f32()
+        radius: defines.number("NMapMode", "DEPLOYED_GENERAL_BASE_PLATE_RADIUS")?.to_f32()
+        close: defines.int32("NMilitary", "GENERAL_PROXIMITY_CLOSE")?
+        medium: defines.int32("NMilitary", "GENERAL_PROXIMITY_MEDIUM")?
+    }
+}
+
 /// The rules for the arrows of battle plans (`NDefines.NGraphics`).
 @derive(Copy, Eq)
 pub struct OrderDefines {
+    pub generals: GeneralDefines = GeneralDefines {}
     pub order_move: Smoothing
     pub order_front: Smoothing
     pub root_front: Smoothing

@@ -94,5 +94,8 @@ pub fn session_folders(root: str) -> Vec<str> needs { Files } {
     let sessions = path_in(root, "sessions")
     let listed = try std.sys.Fs.list(sessions)
     let .Ok(entries) = listed else { return [] }
-    [path_in(sessions, entry.name) for entry in entries if entry.kind is .Dir]
+    let folders: Vec<str> = [path_in(sessions, entry.name) for entry in entries if entry.kind is .Dir]
+    // By when their game and they themselves began: of two sessions of one game the hours of the first come first.
+    folders.sort()
+    folders
 }

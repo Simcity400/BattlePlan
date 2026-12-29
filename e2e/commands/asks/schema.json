@@ -1,5 +1,5 @@
 {
- "about": "The schema that the program prints is the committed one, and it lists every command. It is the Rust program's of 5cab099c3a with what Blood adds: uncertainHours of recording branches and recorder.busy; `dev record` has no --capture-mode",
+ "about": "The schema that the program prints is the committed one, and it lists every command. It is the Rust program's of 5cab099c3a with what Blood adds: plain values, recording gap hours and recorder.busy; `dev record` has no --capture-mode",
  "from": ["agent_cli.rs every_command_answers_its_help_and_the_schema_lists_it"],
  "ours": true,
  "steps": [

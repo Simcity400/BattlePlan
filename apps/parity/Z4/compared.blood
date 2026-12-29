@@ -5,7 +5,7 @@ namespace parity_z4
 ///
 /// What can't be the same in two starts of the game is judged by a rule (starts.blood). Today's app leaves some values out until its hooks have heard of them, which is in the first hour that it records; those are held against its next hour.
 /// `both_today` is true when comparing two recordings of today's app (R4), where both sides legitimately lack first-hour unvouched values.
-priv fn compared(ours: str, theirs: str, hour: i32, both_today: bool) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn compared(ours: str, theirs: str, hour: i32, both_today: bool, after_gap: bool) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let tables: Vec<record.tables.Table> = [std.arena.Ordinal.of(id) for id in 0..record.tables.TABLE_COUNT]
     let own = read_hour(ours, hour, tables)?
     let other = read_hour(theirs, hour, tables)?
@@ -17,13 +17,23 @@ priv fn compared(ours: str, theirs: str, hour: i32, both_today: bool) -> bool ne
     let transfers = read_hour_opt(theirs, hour + 2, [record.tables.Table.AirTransferInputs])
     let at_words = record.tables.Table.LexicalTokens.id().to_u64()
     let words = if own[at_words].is_ok() && other[at_words].is_ok() { words_of(typed<record.tables.domains.politics.LexicalTokenRow>(own[at_words], hour)?, typed<record.tables.domains.politics.LexicalTokenRow>(other[at_words], hour)?) } else { no_words() }
+    let at_feed = record.tables.Table.EventFeedHistory.id().to_u64()
+    let prior_feed = if after_gap && own[at_feed] is .Ok(fa) && other[at_feed] is .Ok(fb) {
+        has_prior_feed_coverage(fa, fb) catch { record.Invalid { why } => fail Problem { why: "EventFeedHistory: $why" } }
+    } else { false }
     let counts: [u64; 6] = [0; 6]
     for at in 0..tables.len() {
         let name = tables[at].name()
         match own[at] {
             .Ok(rows) => {
                 if other[at] is .Ok(expected) {
-                    let judged = differing(tables[at], hour, rows, expected, next[at], starts, both_today, words, transfers[0]) catch { record.Invalid { why } => fail Problem { why: "$name: $why" } }
+                    let judged = if after_gap && tables[at] == .EventFeedHistory {
+                        judge_feed_after_gap(rows, expected, hour) catch { record.Invalid { why } => fail Problem { why: "$name: $why" } }
+                    } else if after_gap && tables[at] == .FeedEvents {
+                        judge_feed_events_after_gap(rows, expected, hour, prior_feed) catch { record.Invalid { why } => fail Problem { why: "$name: $why" } }
+                    } else {
+                        differing(tables[at], hour, rows, expected, next[at], starts, both_today, words, transfers[0]) catch { record.Invalid { why } => fail Problem { why: "$name: $why" } }
+                    }
                     let place: u64 = if judged.wrong != 0 { 2 } else if judged.open != 0 { 3 } else if judged.right != 0 { 1 } else { 0 }
                     counts[place] += 1
                     if place != 0 {
@@ -248,7 +258,8 @@ priv fn add(mut found: [Vec<Apart>; 3], what: str, verdict: Verdict, cell: str) 
         .Open(why) => (1, "$cell; $why")
         .Right(why) => (2, "$cell; $why")
     }
-    if found[which].find_index({ one => one.what == what }) is .Some(at) {
+    // Each contradiction needs its own key and values to check against the game.
+    if which != 0 && found[which].find_index({ one => one.what == what }) is .Some(at) {
         found[which][at].count += 1
         return
     }

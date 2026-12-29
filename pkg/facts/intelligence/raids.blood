@@ -107,6 +107,19 @@ impl facts.sweep.Lasting for RaidEvents {
             && raids.all({ one => is_word(one.word, texts) && is_word(one.place, texts) && is_word(one.nobody, texts) })
             && facts.sweep.is_sound_dark(found.dark, texts, first, through)
     }
+    fn joined(mut parts: Vec<RaidEvents>) -> Option<RaidEvents> {
+        let (raids, all): (Vec<FoundRaid>, RaidEvents) = ([], RaidEvents.nothing())
+        for part in move std.mem.take(mut parts) {
+            let RaidEvents { raids: own, dark, holders_complete, slot_changes, texts } = part
+            raids.append_move(own.rows())
+            all.dark.append_move(dark)
+            all.holders_complete.append_move(holders_complete)
+            all.slot_changes.append_move(slot_changes)
+            all.texts = texts
+        }
+        all.raids = facts.kit.HeldList.of(raids)
+        .Some(all)
+    }
     fn memory(found: RaidEvents) -> u64 {
         found.raids.memory() + facts.sweep.list_bytes(found.dark)
             + facts.sweep.list_bytes(found.holders_complete) + facts.sweep.list_bytes(found.slot_changes)
@@ -152,8 +165,9 @@ const RAID_FIELDS: [facts.kit.Field; 26] = [
 ]
 /// The run once. Provinces and states change much, raids little: a raid is read again in an hour in which a row moved on which it rests, and noted when something of it is another. A
 /// raid that is over stays in its table, so to read all of them in each such hour would cost more the longer the campaign goes on. `resting`: the raids that rest on a province or a
-/// state. `names_moved`: a country's tag moved since all were read. `end`: of a sweep that takes a run up later. `raids`: those of `found`, on their way.
-pub struct RaidSweep { end: Option<RaidEnd> = .None, resting: Map<(u16, u32), Vec<record.file.Key>>, names_moved: bool, found: RaidEvents, raids: Vec<FoundRaid>, words: ToldBook, places: PlaceBook, holding: facts.kit.Holding, open: Map<record.file.Key, u32>, was_told: bool, holders_open: bool, held_slots: Vec<u32> }
+/// state. `names_moved`: a country's tag moved since all were read. `end`: of a sweep that takes a run up later. `raids`: those of `found`, on their way. `open`: what was noted last of
+/// every raid.
+pub struct RaidSweep { end: Option<RaidEnd> = .None, resting: Map<(u16, u32), Vec<record.file.Key>>, names_moved: bool, found: RaidEvents, raids: Vec<FoundRaid>, words: ToldBook, places: PlaceBook, holding: facts.kit.Holding, open: Map<record.file.Key, FoundRaid>, was_told: bool, holders_open: bool, held_slots: Vec<u32> }
 pub fn RaidSweep.new() -> RaidSweep { RaidSweep { resting: Map.new(), names_moved: false, found: RaidEvents.nothing(), raids: [], words: ToldBook.new(), places: PlaceBook.new(), holding: facts.kit.Holding.nothing(), open: Map.new(), was_told: false, holders_open: false, held_slots: [] } }
 /// The last hours of a run, from hour `from` on (`facts.sweep.sweep_between`). A raid that is there in that hour is old: how it stands is told, so that another one that takes its key is seen, and nothing of what it is and where
 /// it goes. `old`: those, with raider and phase. `is_unsure`: the raids could not be told in that hour, so that nobody knows which are old.
@@ -271,6 +285,17 @@ impl facts.sweep.Sweep for RaidSweep {
             sweep.holders_open = false
         }
     }
+    /// The texts are looked for again and stay for the last part. The stretch in which the slots go on being known stays as well.
+    fn shed(mut sweep: RaidSweep) -> Option<Vec<u8>> {
+        if sweep.raids.len() * std.mem.size_of<FoundRaid>() < facts.sweep.WORTH_SHEDDING { return .None }
+        let raids: Vec<FoundRaid> = std.mem.take(mut sweep.raids)
+        let part = RaidEvents { raids: facts.kit.HeldList.of(raids), dark: [], holders_complete: [], slot_changes: std.mem.take(mut sweep.found.slot_changes), texts: [] }
+        let open = facts.sweep.open_dark(mut sweep.found.dark)
+        part.dark = std.mem.replace(mut sweep.found.dark, open)
+        let going: Vec<HeldStretch> = if sweep.holders_open && sweep.found.holders_complete.try_pop() is .Some(own) { [own] } else { [] }
+        part.holders_complete = std.mem.replace(mut sweep.found.holders_complete, going)
+        facts.sweep.part_of(part)
+    }
 }
 const RAIDS_ARE: str = "Raids are"
 /// The raids that rest on a row beside them that moved in this hour, some of them more than once.
@@ -300,13 +325,12 @@ priv fn RaidSweep.rest_on(mut sweep: RaidSweep, table: u16, id: u32, key: record
 }
 priv fn RaidSweep.take_raid(mut sweep: RaidSweep, tables: facts.kit.Tables, key: record.file.Key, hour: i32) {
     let next = sweep.read_raid(tables, key, hour)
-    if sweep.open.get_cloned(key) is .Some(place) {
-        let held = sweep.raids[place.to_u64()]
+    if sweep.open.get_cloned(key) is .Some(held) {
         // A raid that begins anew under its old key has a new place.
-        if !next.gone && !held.gone && held.place is .Some(_) && held.raider == next.raider && next.phase >= held.phase { next.place = held.place }
+        if !next.gone && held.place is .Some(_) && held.raider == next.raider && next.phase >= held.phase { next.place = held.place }
         if (FoundRaid { hour, ..held }) == next { return }
     } else if next.gone && !next.stayed { return }
-    sweep.open.insert(key, sweep.raids.len().to_u32())
+    if next.gone && !next.stayed { let _ = sweep.open.remove(key) } else { sweep.open.insert(key, next) }
     sweep.raids.push(next)
 }
 priv fn RaidSweep.read_raid(mut sweep: RaidSweep, tables: facts.kit.Tables, key: record.file.Key, hour: i32) -> FoundRaid {

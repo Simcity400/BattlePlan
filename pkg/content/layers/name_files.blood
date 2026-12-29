@@ -64,6 +64,7 @@ struct NameSources {
 
 /// How much of the scripts and texts is looked through before somebody else has his turn.
 priv const NAMES_AT_ONCE: u64 = 4 << 20
+priv const FILES_AT_ONCE: u64 = 512
 
 priv fn name_index(folder: str, hash: [u8; 32], kind: NameKind, language: str) -> (str, [u8; 32]) {
     index_path(folder, hash, kind, language, false)
@@ -390,9 +391,15 @@ fn NameDoubts.unread(mut out: NameDoubts, path: [u8]) {
 
 /// Nothing is read while all layers are the campaign's, and otherwise once.
 ///
-/// Ask behind `Layers.kept`, never inside: a kept piece says what the installed files say, for every campaign.
+/// Ask behind `Layers.kept`, never inside: a kept piece says what the installed files say, for every campaign. What was made with a doubt inside is this campaign's alone and is not kept.
+/// Where a reader can't be parted from its doubts, `Layers.kept_where_sure` asks before.
 pub fn Layers.name_doubts(layers: Layers) -> NameDoubts needs { content.Reading } {
-    if layers.mount.definition_gap() is .Some(why) {
+    let own = layers.doubts_told()
+    if !own.is_empty() { layers.asks(.Campaign) }
+    own
+}
+priv fn Layers.doubts_told(layers: Layers) -> NameDoubts needs { content.Reading } {
+    if layers.definition_gap() is .Some(why) {
         return NameDoubts { missing: .Some("Definitions are withheld: $why"), ..NameDoubts.default() }
     }
     if layers.mount.names_withheld is .None { return NameDoubts.default() }
@@ -506,7 +513,11 @@ fn NameDoubts.changed_names(doubts: NameDoubts, folders: [str]) -> Vec<(str, str
 
 /// The names in these folders whose definitions may be others than the campaign's, for either reason: a layer that the game did not prove it loaded, or a file
 /// that changed since. For whoever reads definitions himself; like `name_doubts` not inside of a kept piece.
-pub fn Layers.unsure(layers: Layers, folders: [str]) -> content.layers.reach.Catalogue needs { content.Reading } { content.layers.reach.of(layers).catalogue(folders).with(layers.name_doubts().catalogue(folders)) }
+pub fn Layers.unsure(layers: Layers, folders: [str]) -> content.layers.reach.Catalogue needs { content.Reading } {
+    let own = content.layers.reach.of(layers).catalogue(folders).with(layers.name_doubts().catalogue(folders))
+    if !own.is_clear() { layers.asks(.Campaign) }
+    own
+}
 /// The names in these folders for which today's definitions do not stand.
 pub fn NameDoubts.catalogue(doubts: NameDoubts, folders: [str]) -> content.layers.reach.Catalogue {
     let names: Map<str, str> = Map.new()

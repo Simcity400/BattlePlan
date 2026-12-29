@@ -1,3 +1,11 @@
+// What the user is told when the program ends by itself: an overflow, a place that isn't there, memory that has run out. Nothing in Blood runs any more then, and a program without a console
+// has nobody who reads its last words, so without this the window is simply gone.
+//
+// The runtime calls the hooks below on the failing thread. After a trap a short note is left for the next start, and then a box says it at once: a window that vanishes without a word looks like a
+// fault of the system, and while the box stands the other threads finish what they write. After a fault of the system (`_async`) nothing but the note is safe.
+//
+// On Linux the library that comes ready made with the compiler holds both hooks as well, and strong: a test, or a program that is built without optimisation, takes that library and could not be linked
+// beside ours. There ours give way. A finished program is linked as a whole, where the compiler's own are weak: ours have to be strong in it, or it could end without a word.
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
@@ -21,10 +29,11 @@ extern char **environ;
 enum { SILENT, TELLS, TOLD };
 static atomic_int state = SILENT;
 #ifdef _WIN32
-static wchar_t note[32768];
+static wchar_t note[32768]; // Maximum NT path including the terminator.
 #else
 static char shower[PATH_MAX], note[PATH_MAX];
 #endif
+// On Linux `program`, called with `--has-stopped`, shows the box: SDL's locks may be held by the thread that has stopped, so nothing of it can be called here.
 void app_tells_a_stop(const char *program, const char *path) {
 #ifdef _WIN32
     (void)program;
@@ -37,6 +46,8 @@ void app_tells_a_stop(const char *program, const char *path) {
     atomic_store(&state, TELLS);
 }
 
+// Prepare the name before any failure. No allocator, lock, formatting or Blood callback here.
+// Create exclusively: even a link at this name must never redirect a write into a document.
 static int remember(const char *text, unsigned length) {
     if (!note[0]) return 0;
 #ifdef _WIN32
@@ -66,6 +77,7 @@ static DWORD WINAPI box(void *unused) {
     MessageBoxW(NULL, L"" SENTENCE, L"BattlePlan", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return 0;
 }
+// On a thread of its own: a box on the thread of a window would hand that window its messages, and run Blood once more.
 static void show(void) {
     HANDLE thread = CreateThread(NULL, 0, box, NULL, 0, NULL);
     if (thread) WaitForSingleObject(thread, INFINITE);
@@ -86,8 +98,8 @@ static void stand(void) { for (;;) pause(); }
 HOOK void blood_restore_abnormal_exit(void) {
     int before = TELLS;
     if (atomic_compare_exchange_strong(&state, &before, TOLD)) {
-        remember("BattlePlan trap\n", sizeof("BattlePlan trap\n") - 1);
+        remember("BattlePlan trap\n", sizeof("BattlePlan trap\n") - 1); // First: whoever ends the program instead of reading the box still finds it.
         show();
     }
-    else if (before == TOLD) stand();
+    else if (before == TOLD) stand(); // Another thread has stopped as well. It would end the process under the reader's eyes.
 }

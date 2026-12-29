@@ -69,6 +69,12 @@ priv fn Live.place_of(mut live: Live, name: str) -> u64 {
     live.campaigns.len() - 1
 }
 
+/// Lets go of every campaign but these.
+pub fn Live.keep(mut live: Live, names: std.BTreeSet<str>) needs { publish.Outside } {
+    let all = std.mem.replace(mut live.campaigns, Vec.new_linear<Campaign>())
+    for campaign in move all { if names.contains(campaign.name) { live.campaigns.push_linear(move campaign) } else { campaign.close() } }
+}
+
 /// Takes a campaign out for good, or a new one if there is none.
 fn Live.take_out(mut live: Live, name: str) -> Campaign needs { publish.Outside } {
     let all = std.mem.replace(mut live.campaigns, Vec.new_linear<Campaign>())
@@ -84,7 +90,8 @@ priv const RETRY_NS: u64 = 10_000_000_000
 
 /// Takes over what the journals hold, campaign by campaign, and gives recordings that were saved their place and name. `saves`
 /// says whether a campaign's hours count as saved when they are committed. `stop` is asked after every record. Whether hours were
-/// written. A campaign that can't be written is told in the log and tried again ten seconds later; the others go on.
+/// written. A campaign that can't be written is logged and tried again ten seconds later. A malformed journal
+/// waits for the segment to change, a new capture, or the end of the session. Other campaigns go on.
 pub fn Live.advance(mut live: Live, places: Places, saves: str -> bool, naming: Naming, lent: publish.live.Lent, stop: () -> bool) -> bool needs { publish.Outside } fails { publish.Failed } {
     if live.loads.is_empty() { live.loads = session_loads(places.session) }
     let grew = false
@@ -93,7 +100,10 @@ pub fn Live.advance(mut live: Live, places: Places, saves: str -> bool, naming: 
         let at = live.place_of(name)
         let failed: Option<str> = .None
         if live.campaigns[at].error is .Some((why, again)) {
-            if std.sys.Clock.now() < again { continue }
+            if live.campaigns[at].blocked.is_some() {
+                if live.campaigns[at].still_blocked(places) { continue }
+                live.campaigns[at].blocked = .None
+            } else if std.sys.Clock.now() < again { continue }
             failed = .Some(why.clone())
         }
         live.campaigns[at].error = .None
@@ -102,7 +112,7 @@ pub fn Live.advance(mut live: Live, places: Places, saves: str -> bool, naming: 
         let reached = try live.campaigns[at].write(places, mut live.loads, way, lent, stop)
         grew = grew || live.campaigns[at].heard.written.count != before
         if reached is .Err(publish.Failed { why }) {
-            if failed != .Some(why.clone()) { warn("${retained(places, name, why)}; the recorder will try again") }
+            if failed != .Some(why.clone()) { if live.campaigns[at].awaits { say("Campaign $name: $why") } else { warn("${retained(places, name, why)}; the recorder will try again") } }
             if live.campaigns[at].fault == .Recording { note_not_continued(places.session, name, why)? }
             live.campaigns[at].let_go()
             live.campaigns[at].error = .Some((why.clone(), std.sys.Clock.now() + RETRY_NS))
@@ -117,6 +127,20 @@ pub fn Live.advance(mut live: Live, places: Places, saves: str -> bool, naming: 
     // The game's last save may come when the journal is gone already.
     for at in 0..live.campaigns.len() { if live.campaigns[at].writer.is_none() && live.campaigns[at].game_saved.is_some() { live.campaigns[at].place_saved(places, naming) } }
     grew
+}
+
+/// Once nobody writes hours any more and until the session's end is told: every campaign that is open does what its end can find done already, as long as `go_on` says so. One that can't
+/// is let go of, and its end begins from the last commit.
+pub fn Live.work_ahead(mut live: Live, places: Places, saves: bool, lent: publish.live.Lent, go_on: () -> bool) needs { publish.Outside } {
+    for at in 0..live.campaigns.len() {
+        if !go_on() { return }
+        if live.campaigns[at].error.is_some() { continue }
+        let way = Way { saves: live.campaigns[at].is_saving || saves, is_over: false, has_names: false, is_packing_facts: live.is_packing_facts, rhythm: live.rhythm }
+        if (try live.campaigns[at].work_ahead(places, way, lent)) is .Err(publish.Failed { why }) {
+            warn(retained(places, live.campaigns[at].name, why))
+            live.campaigns[at].let_go()
+        }
+    }
 }
 
 /// The recording can't be written on. The recorder reads this, as if the collector had said it before the first hour, and begins again with a
@@ -172,6 +196,29 @@ pub fn Live.undecided(live: Live) -> Vec<Load> {
     for campaign in live.campaigns { if campaign.waiting is .Some(asked) && asked.qpc is .Some(qpc) && asked.load is .Some(load) { waiting.push(Load { qpc, campaign: campaign.name.clone(), load }) } }
     waiting.sort_by { a, b => if a.qpc == b.qpc { a.campaign.cmp(b.campaign) } else { a.qpc.cmp(b.qpc) } }
     waiting
+}
+
+/// Reads on to the next load of a campaign about which nobody has decided. For one of which no load was let in yet, so nothing of it is written on the way, however many hours there are.
+pub fn Live.next_undecided(mut live: Live, places: Places, campaign: str, lent: publish.live.Lent) -> Option<Load> needs { publish.Outside } {
+    if live.loads.is_empty() { live.loads = session_loads(places.session) }
+    let at = live.place_of(campaign)
+    let way = Way { saves: false, is_over: false, has_names: false, is_packing_facts: false, rhythm: live.rhythm }
+    if (try live.campaigns[at].write(places, mut live.loads, way, lent, { => false })) is .Err(publish.Failed { why }) {
+        // Its end tries again, and tells what is wrong then.
+        warn(retained(places, campaign, why))
+        live.campaigns[at].let_go()
+        return .None
+    }
+    for load in live.undecided() { if load.campaign == campaign { return .Some(load.clone()) } }
+    .None
+}
+
+/// Whether nothing of the campaign could be written yet because hours of the session before still come first. Its own wait in the journal.
+pub fn Live.awaits(live: Live, campaign: str) -> bool { if live.find(campaign) is .Some(at) { live.campaigns[at].awaits } else { false } }
+
+pub fn Live.awaits_any(live: Live) -> bool {
+    for campaign in live.campaigns { if campaign.awaits { return true } }
+    false
 }
 
 /// Whether hours of the campaign may still wait in its journal.
@@ -294,6 +341,22 @@ priv fn Campaign.place_saved(mut campaign: Campaign, places: Places, naming: Nam
     if named is .Saved(_) { campaign.game_saved = .None }
 }
 
+/// Gives a recording that is saved its place and name by the hours that are in it. One that has a name of its own keeps it. When the last hours are in it, it may get another.
+fn Campaign.name_early(mut campaign: Campaign, places: Places, naming: Naming) needs { publish.Outside } fails { publish.Failed } {
+    campaign.keep_chosen_name(places, naming)?
+    let .Some(path) = campaign.path() else { return }
+    let contents = campaign.contents(.None)
+    let foretold: Option<publish.names.RecordingName> = if contents is .Some(held) { held.predicted(naming.texts) } else { .None }
+    // Where the hours that were heard don't say who plays, the recording is asked.
+    let named: Named = if foretold is .Some(name) {
+        if !is_unsaved_recording(path) && !record.settings.stem_is(stem_of(path), name.temporary_stem()) { return }
+        .Saved(name.stem())
+    } else { .Ended { through: .None, heard: campaign.heard_whole(), renames: false } }
+    let placed = campaign.place_live(places, naming, named)?
+    campaign.goes_by(placed)
+    if placed.unrenamed is .Some(why) { warn(why) }
+}
+
 priv fn Campaign.place_live(campaign: Campaign, places: Places, naming: Naming, named: Named) -> PlacedAt needs { publish.Outside } fails { publish.Failed } {
     let lock = names_lock(places.recordings)?
     let own = campaign.own_place()
@@ -328,7 +391,7 @@ priv fn Campaign.place_through_locked(campaign: Campaign, places: Places, naming
     let own: Option<str> = if campaign.wrote.is_some() { campaign.own_place() } else { locate(places.recordings, campaign.name)? }
     let .Some(path) = own else { return .None }
     if is_unsaved_recording(path) { return .None }
-    .Some(place(places, campaign.name, path, naming, .Ended { through: .Some(hour), heard: campaign.heard_whole() })?)
+    .Some(place(places, campaign.name, path, naming, .Ended { through: .Some(hour), heard: campaign.heard_whole(), renames: false })?)
 }
 
 /// What was heard, if that is every hour of the recording.

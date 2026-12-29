@@ -16,6 +16,7 @@ test "a strike names each part that nobody looks at" {
         assert rows[1].item == .Refused(PartRefused { part: .WarSupport, reason: "war support writer not forwarded" })
         assert rows[2].item == .Refused(PartRefused { part: .Equipment, reason: "equipment destruction writers not forwarded" })
         let .Strike(at) = rows[0].item else { return assert false }
+        assert at.impact_order == 1
         assert at.hour == 60_000 && at.strike.province == 1201 && at.strike.state == 44 && at.strike.controller == 8 && at.strike.launcher == engine.events.CountryIdentity { reference: 1, id: 2, instance: 3 }
     }
 }

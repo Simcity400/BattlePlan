@@ -17,7 +17,7 @@ priv fn listed_parts(name: str) -> Option<Vec<facts.kit.ContentPart>> {
         "air.aces" | "economy.lend-lease" | "economy.market-contracts" | "economy.market-inventory" | "economy.market-ledger" | "naval.refits" | "production.designs"
             | "production.produced-models" | "production.repairs" | "production.spending" => [.Sprites, .Keys, .Pictures]
         "air.bombing" => [.Keys, .States]
-        "air.force-parts" | "production.construction" | "production.produced" => [.Keys]
+        "air.force-parts" | "production.construction" | "production.produced" | "world.factories" => [.Keys]
         "air.loss-regions" | "air.missions" | "air.statistics" | "air.strategic-regions" | "air.superiority" | "naval.battles-log" | "naval.convoys"
             | "naval.sea-regions" | "world.territory-regions" | "world.weather" | "world.weather-modifiers" => [.Provinces, .Regions]
         "air.superiority-sides" => [.Provinces, .Regions, .FactionTemplates]
@@ -80,7 +80,7 @@ priv fn listed_parts(name: str) -> Option<Vec<facts.kit.ContentPart>> {
             | "politics.command-power" | "politics.country-leaders" | "politics.elections" | "politics.exiles" | "politics.government-changes" | "politics.ideas"
             | "politics.political-power" | "production.design-stats" | "production.spending-months" | "production.stat-panels" | "research.history" | "research.project-history"
             | "wars.casualty-pairs" | "wars.casualty-totals" | "wars.faction-history" | "wars.faction-strength" | "wars.occupation-reserve" | "wars.occupiers"
-            | "wars.participants" | "wars.scoreboard" | "wars.territory-transfers" | "world.countries" | "world.factories" | "world.game-score-multipliers"
+            | "wars.participants" | "wars.scoreboard" | "wars.territory-transfers" | "world.countries" | "world.game-score-multipliers"
             | "world.game-scores" | "world.holders" | "world.nuclear-arsenal" | "world.nuclear-types" | "world.score" | "world.tension" | "world.territory"
             | "world.territory-share" | "world.threat-events" | "world.weather-modifier-names" => []
         _ => return .None

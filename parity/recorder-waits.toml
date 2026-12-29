@@ -1,0 +1,83 @@
+how = """
+Hours wait in the collector's journal while the game takes all that it can get, and the recorder writes when the game waits by itself (29 December 2026). Before: blood/stop-any 4047a334ab with NEXT9. Four processors of a
+shared sandbox under Wine (taskset -c 0-3). Not played in the real game.
+
+  recorder-app/ends.py HELPER ROOM OUT every=25 word=flat [word=500:3000] ways=hand leaves=300 load=MARK [cut=0,300,.. [power=IMAGE:MOUNT]] same=PROGRAM than=RECORDING
+  apps/parity/recorder-waits/word_test.c    the collector's word with a clock of its own; the first line says how it is built
+  parity_recorder_waits FOLDER              Stop and Record again in the same game, while hours wait and after a wait for them
+
+Until today ends.py told the helper that no campaign was loaded. It took the campaign for one that the game had left and stood waiting for the collector to let go of it, so it followed nothing and "14 waiting" was a thousand
+(found by the second reader as a figure, here the cause). It names the campaign now; figures of the tray's way before this are for a helper that stood.
+"""
+folders = ["apps/collector", "apps/collector_linux", "pkg/collector/core", "pkg/collector/spool", "pkg/record/journal", "pkg/record/session", "pkg/publish/live", "pkg/publish/session", "pkg/recorder/after", "pkg/recorder/session"]
+
+cost = """
+THE WAR, 1,030 hours at 40 a second, ms of a processor an hour in the helper from hour 30 on, two turns each, load 2 to 8
+  before 10.41 10.15      waiting 0.23 1.26 (the second still had a part of the first hour in it; two others, at four ms an hour, 0.02 0.01)
+from the last hour to saved, the collector's 300 ms counted in, s
+  before 0.42 0.37 (nothing waited)      949 and 962 hours waiting 0.48 0.51; all in it after 5.2, which is 4.9 ms an hour
+  a pause of 3 s at hour 500: some 180 hours were written in it, 772 waited at Stop, saved after 0.61
+  one war hour, by turns, load 6: before 1.16 0.89 0.73      after 0.75 0.88 0.70
+NOT under a second on a busy machine: load 8 to 11 and the first hour only just there, 12 of 16 ends took 1.1 to 3.0 s.
+The game's definitions, once for each version of the recorder, the game or a mod: 9.3 s of a sandbox at the first hour (stop-1s), 0.1 when they are kept. They are read when the installation is gathered, before a campaign is loaded.
+"""
+
+[[case]]
+name = "word"
+kind = "test"
+what = "apps/parity/recorder-waits/word_test.c: never at rest in 1936, the war and on a slow computer at full speed, nor at speed 4 where the hour takes most of the time, nor in a load; at rest at slow speeds and in a pause, with a batch in every frame and without any. Written once a second while nothing changes"
+
+[[case]]
+name = "pace"
+kind = "test"
+what = "record/session/session_tests: nothing is done at full speed, unless somebody waits or calls, and after ten seconds without a word of the collector"
+
+[[case]]
+name = "full-speed"
+kind = "test"
+what = "recorder/session/helper_tests: 460 hours, the game at full speed: the first hour is written and committed, then the file stays as it is; the others come when the game waits, and all 460 are right"
+
+[[case]]
+name = "thousands"
+kind = "test"
+what = "publish/session/later_tests: 3,060 hours behind Stop: the journal's segments go one by one behind the commit that holds them, and broken off at two places the next start has every hour"
+
+[[case]]
+name = "disk"
+kind = "test"
+what = "collector/spool/writer_tests: the open segment of the journal is brought to the disk every five seconds. Before, only the spool was, and that has a dozen of the tables: a power cut could take up to 720 hours that waited"
+
+[[case]]
+name = "room"
+kind = "test"
+what = "recorder/session/helper_tests: what waits may take half of what is free on the disk; past it the recorder works beside the game until half of that is gone"
+
+[[case]]
+name = "ahead"
+kind = "test"
+what = "recorder/session/session_tests: the definitions and the texts are kept once the installation is gathered, and a session that names another collector finds the same files and writes none anew"
+
+[[case]]
+name = "full-disk-at-stop"
+kind = "test"
+what = "recorder/session/helper_tests: the first answer about a load fails for want of room and the second succeeds: the campaign is saved, listed in waiting.json and unfinished, its hours come behind it, and what was left out is told. Fails with the lines before"
+
+[[case]]
+name = "killed"
+kind = "digests"
+what = "all hours waited, 899 to 1,023 of 1,030 still to come: the helper killed at ten places 0 to 9,000 ms behind the word that it is saved, and the power taken from an ext4 disk at six: 16 of 16 hold the same 1,030 hours behind the next start, cell by cell"
+
+[[case]]
+name = "record-again"
+kind = "digests"
+what = "parity_recorder_waits: the collector's own writer plays 460 hours, is stopped with 443 of them waiting, and begins again at once: 61 more hours in the world that stands and in a save from the hours that wait. 521 of 521 right, and every cell, row, log number, branch, parent and record as when the second session waited for the first. Without what the first session handed over it differs"
+
+[[case]]
+name = "at-once"
+kind = "test"
+what = "recorder/session/take_over_tests: with adding.lock held the way to the new collector is free in under 0.7 s, in the same folder and in another; it waits only where the old collector left no word. Before, 5,051 ms for a lock that was held for 5 s, and minutes for thousands of hours"
+
+[[case]]
+name = "in-order"
+kind = "test"
+what = "publish/session/later_tests and recorder/session/helper_tests: nothing of the second session goes in front of the first one's hours, its Stop is over at once all the same, a discard takes nothing of the first, and when the first one's helper has gone the second's brings in both"

@@ -19,8 +19,8 @@
   ["app", "wait", "--seconds", "2"],
   {"keep": "window"},
   {"hover": [1019, 515], "light@1.5": [834, 541]},
-  {"keep": "ships-hovered"},
+  {"keep": "ships-hovered", "still": true},
   {"hover": [700, 450], "light@1.5": [622, 498]},
-  {"keep": "value-hovered"}
+  {"keep": "value-hovered", "still": true}
  ]
 }

@@ -37,6 +37,87 @@ test "a battle's window appears when it has the size that the game's window need
         }
     }
 }
+test "a battle's window goes on in the same turn until it is seen at its size, and not a step longer" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let own = an_app()
+            let window = opened(.LandBattle, 300.0)
+            let unread = Held.of(window, .LandBattle)
+            unread.battles = [BattleHeld.of(.LandBattle, settings.choices.BattleView.new())]
+            assert !unread.is_on_its_way(window)
+            let (held, steps) = (held_battle(window), 0u64)
+            // As `App.finish_battles` leads it: the game's window is there with the first step.
+            while held.is_on_its_way(window) && steps < 9 {
+                steps += 1
+                if turn_battle(mut held, window, own, look, 0.0) is .Some(area) { window.rect = area }
+                if held.is_ready() { window.seen = true }
+                held.battles[0].answered(100, BattleAnswer { shown: .Some((100, 1)), extent: .Some([600.0, 400.0]) })
+            }
+            assert window.seen && held.battles[0].sized_for == held.battles[0].extent && steps <= 4
+        }
+    }
+}
+/// One time through the windows as the app's turn takes them, with what they wish for carried out.
+priv fn go_through(mut windows: DetailWindows, mut own: settings.app.App, look: app.bars.Look, dt: f32) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let wishes: Vec<app.bars.Wish> = []
+    windows.show(Given { app: own, room: ROOM, is_shown: true, map: draw.marks.Key.of("map"), countries: 1 }, look, ui.route.Router.new(), 1.0, dt, mut wishes) { _, _, _ => .Some(CountryNamed { name: "Land" }) }
+    for event in window_events(wishes) { let _ = try own.step(.Details(event.clone())) }
+}
+/// The game's windows in these show what they are asked for. Noted: whose they are.
+priv fn show_games(mut windows: DetailWindows, those: [settings.details.DetailId], mut turned: Vec<u64>) {
+    for at in windows.battles_of(those) {
+        let ask = windows.battle_ask(at).to_owned()
+        turned.push(ask.window.number)
+        windows.battle_answered(at, BattleAnswer { shown: .Some((ask.hour, ask.sequence)), extent: .Some([600.0, 400.0]) })
+    }
+}
+/// `App.show_all` with `App.finish_battles`: whose game's windows had a turn, in their order.
+priv fn a_whole_turn(mut windows: DetailWindows, mut own: settings.app.App, look: app.bars.Look, dt: f32) -> Vec<u64> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let turned: Vec<u64> = []
+    go_through(mut windows, mut own, look, dt)
+    let all: Vec<settings.details.DetailId> = [held.id for held in windows.open]
+    show_games(mut windows, all, mut turned)
+    for _ in 0..3 {
+        let those = windows.battles_on_their_way(own)
+        if those.is_empty() { break }
+        go_through(mut windows, mut own, look, 0.0)
+        show_games(mut windows, those, mut turned)
+    }
+    turned
+}
+test "a battle that plays has one turn in the picture in which the window of another one opens" {
+    let own = watching_campaign()?
+    for subject in ["one", "two"] {
+        let request = asked_of_app(.LandBattle, subject)
+        request.hour = 1000
+        let _ = own.step(.Details(.Open(request)))?
+    }
+    let ids: Vec<settings.details.DetailId> = [window.id for window in own.details().windows()]
+    let turns: Vec<Vec<u64>> = []
+    let positions: Vec<f64> = []
+    let seen: Vec<bool> = []
+    provide { Ruled, value.missing.Met.Nowhere, wgpu.Calls, wgpu.Memory, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let windows = DetailWindows.new()
+            go_through(mut windows, mut own, look, 0.0)
+            for id in ids {
+                let at = windows.find(id) ?? 9
+                windows.open[at].battles[0].take_told(BattleTold { link: [a_link(100, 196)], course: [a_course()] })
+                turns.push(a_whole_turn(mut windows, mut own, look, 0.05))
+                seen.push(own.details().window(id) is .Some(window) && window.seen)
+                let first = windows.find(ids[0]) ?? 9
+                if windows.open[first].battles[0].time is .Some(time) { positions.push(time.position) }
+                let _ = windows.open[first].battles[0].press(.Play)
+            }
+            windows.close()
+        }
+    }
+    let (one, two) = (ids[0].number, ids[1].number)
+    assert seen == [true, true] && turns.len() == 2 && turns[0].len() > 1 && turns[0].all({ number => number == one })
+    // The one that opens takes its steps, the one that plays moves on by the time of one picture: 96 hours in 12 seconds.
+    assert turns[1].filter({ number => number == one }).len() == 1 && turns[1].filter({ number => number == two }).len() > 1
+    assert positions[0] == 100.0 && (positions[1] - 100.4).abs() < 0.001
+}
 test "the keyboard stops at the controls of a battle's window and at none of its sections" {
     provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
         with_look { look =>
@@ -245,6 +326,35 @@ test "waiting_for with runs_on still waits for a battle's hours to arrive, not i
         assert !windows.waiting_for(true).is_empty()
         windows.open[0].battles[0].take_hours(HoursPiece { is_last: true })
         assert windows.waiting_for(true).is_empty() && !windows.waiting_for(false).is_empty()
+        // Showing loading dots still counts as lacking even when runs_on is true.
+        windows.open[0].battles[0].answered(100, BattleAnswer { note: .Some(.Busy) })
+        assert !windows.waiting_for(true).is_empty() && !windows.waiting_for(false).is_empty()
+        windows.open[0].battles[0].answered(100, BattleAnswer { shown: .Some((100, 1)), tip_waits: true })
+        assert windows.waiting_for(true).is_empty() && !windows.waiting_for(false).is_empty()
+        windows.open[0].battles[0].answered(100, BattleAnswer { shown: .Some((100, 1)) })
+        assert windows.waiting_for(true).is_empty() && windows.waiting_for(false).is_empty()
         windows.close()
+    }
+}
+
+test "E640: a late sinking stub that later links to a naval battle re-centres vertically in the room" {
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let own = an_app()
+            let room = draw.marks.Rect.of(242.0, 135.0, 1656.7, 1045.6)
+            let window = opened(.Sinking, 120.0)
+            window.late = true
+            let held = Held.of(window, .Sinking)
+            held.battles = [BattleHeld.of(.Sinking, settings.choices.BattleView.new())]
+            if turn_battle_in(mut held, window, room, own, look, 0.016) is .Some(area) { window.rect = area }
+            window.seen = true
+            let _ = turn_battle_in(mut held, window, room, own, look, 0.016)
+            // Link arrives later after the lone stub was already shown.
+            let naval = seen_to_end(selection(.Naval, hours_from(100, 196), [hours_from(100, 195)]))
+            held.battles[0].take_told(BattleTold { link: [naval] })
+            let .Some(linked) = turn_battle_in(mut held, window, room, own, look, 0.016) else { assert false; return }
+            let expected_y = room.y0 + ((room.height() - linked.h) / 2.0).max(0.0)
+            assert (linked.y - expected_y).abs() < 1.0
+        }
     }
 }

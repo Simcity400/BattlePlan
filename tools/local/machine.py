@@ -336,10 +336,10 @@ class OwnedJob:
         limits.basic.priority = priority
         limits.basic.affinity = affinity or 0
         if job_memory:
-            limits.basic.flags |= 0x200
+            limits.basic.flags |= 0x200  # JOB_OBJECT_LIMIT_JOB_MEMORY
             limits.job_memory = job_memory
         if processes:
-            limits.basic.flags |= 0x8
+            limits.basic.flags |= 0x8  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS
             limits.basic.active_limit = processes
         checked(self.k.SetInformationJobObject(self.handle, 9, c.byref(limits), c.sizeof(limits)))
 
@@ -401,7 +401,7 @@ class OwnedJob:
         while self.active():
             if time.monotonic() >= deadline:
                 return False
-            time.sleep(0.25)
+            time.sleep(0.01)
         return True
 
     def close(self):

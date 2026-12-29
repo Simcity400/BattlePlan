@@ -1,3 +1,4 @@
+// kc WGSL together|alone ENTRY[*] ..: what the driver takes for each compute entry of the map's ground. ENTRY* takes the two pictures as well.
 #include "wgpu.h"
 #include <windows.h>
 #include <stdio.h>

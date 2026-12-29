@@ -98,10 +98,10 @@ fn viewpoint_timeline(options: views.shared.Options, on: views.shared.Ground, mu
     let country = views.shared.chosen_line(options, work.tenancy[0])?
     let drilled = views.shared.drilled_area(options)?
     let only: Option<u32> = if drilled is .Some(own) { .Some(own.area) } else { .None }
-    let (lanes, frame, gaps): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+    let (lanes, frame, bands): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.chart.DarkSpan>) = {
         let lines = work.lines(0)?
         let stints = work.tenancy[0].stints(country, lines.frame.first, lines.frame.last)
-        (viewed_lanes(lines, stints, only), lines.frame, views.shared.lane_gaps(lines))
+        (viewed_lanes(lines, stints, only), lines.frame, views.shared.dark_spans(lines, lines.frame.first))
     }
     let order: Vec<u32> = []
     if only is .Some(area) { order.push(area) } else {
@@ -128,8 +128,8 @@ fn viewpoint_timeline(options: views.shared.Options, on: views.shared.Ground, mu
     let hundred = value.number.Fixed.integer(100)
     let scale = widget.heat.Scale { ramp: .Diverging, range: .Fixed { low: value.number.Fixed.ZERO, high: hundred }, midpoint: value.number.Fixed.integer(50), format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS), unit: .Some("%") }
     let spec = widget.lanes.Spec { scale, start: frame.first, end: frame.last, legend: views.shared.legend_at(options), ends: .Some(("Enemy", "Friendly")), scores: .Some("Air Score"), drill: .Some(drill) }
-    if gaps.is_empty() { spec.empty = .Some(value.body.Empty { label: NO_AIR_ACTIVITY.clone() }) }
-    spec.gaps = gaps
+    if bands.is_empty() { spec.empty = .Some(value.body.Empty { label: NO_AIR_ACTIVITY.clone() }) }
+    spec.gaps = views.shared.lane_gaps(bands, frame.first, frame.last)
     views.shared.lanes_made(frame.last, spec, shown)?
 }
 
@@ -347,9 +347,9 @@ fn sides_timeline(options: views.shared.Options, on: views.shared.Ground, mut wo
     work.has_countries(on)
     let kept = kept_sides(options, on, mut work)?
     let within = chosen_theatre_areas(options, 3, work)?
-    let (lanes, frame, gaps): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+    let (lanes, frame, bands): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.chart.DarkSpan>) = {
         let lines = work.lines(0)?
-        (side_lanes(lines, kept), lines.frame, views.shared.lane_gaps(lines))
+        (side_lanes(lines, kept), lines.frame, views.shared.dark_spans(lines, lines.frame.first))
     }
     lanes.retain({ lane => !lane.runs.is_empty() && is_within(within, lane.area) })
     let order = views.shared.lane_order(options, lanes, frame.last)
@@ -365,7 +365,7 @@ fn sides_timeline(options: views.shared.Options, on: views.shared.Ground, mut wo
     sides.sort()
     let scale = widget.heat.Scale { ramp: .Sequential, range: .Fixed { low: value.number.Fixed.ZERO, high: value.number.Fixed.integer(1) }, format: .Share }
     let spec = widget.lanes.Spec {
-        scale, categories: legend_sides(options, on, sides, mut work)?, start: frame.first, end: frame.last, gaps, empty: .Some(value.body.Empty { label: NO_AIR_ACTIVITY.clone() })
+        scale, categories: legend_sides(options, on, sides, mut work)?, start: frame.first, end: frame.last, gaps: views.shared.lane_gaps(bands, frame.first, frame.last), empty: .Some(value.body.Empty { label: NO_AIR_ACTIVITY.clone() })
         legend: views.shared.legend_at(options), hidden: views.shared.hidden_keys(options).to_vec()
     }
     views.shared.lanes_made(frame.last, spec, shown)?

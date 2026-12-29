@@ -27,10 +27,25 @@ fn Eye.close(move eye: Eye, mut ring: wgpu.Ring) needs { All } {
 priv fn draw_map(mut picture: draw.card.Picture, drawing: draw.card.Drawing, area: draw.Area, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { All, Painting } fails { wgpu.CardFault } {
     let _ = picture.draw(card, mut ring, mut frame, mut store, drawing, [draw.card.Step.Other { number: MAP_STEP, area }], [draw.card.News { number: MAP_STEP, area }]) { _number, own, mut _ring, mut into => Painting.paint(own, mut into) }?
 }
-fn Eye.shown(mut eye: Eye, mut live: map.input.LiveMap, given: map.view.MapGiven, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { wgpu.CardFault } {
+fn Eye.shown(mut eye: Eye, mut live: map.input.LiveMap, given: map.view.MapGiven, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Option<wgpu.Sent> needs { All } fails { wgpu.CardFault } {
     live.send(card, mut ring, mut eye.frame)?
     provide { Painted(live, given, eye.area) } { draw_map(mut eye.picture, eye.drawing, eye.area, mut eye.store, card, mut ring, mut eye.frame)? }
-    if move eye.frame.send(mut card, mut ring)? is .Some(sent) { live.sent(sent) }
+    let sent = eye.frame.send(mut card, mut ring)?
+    if sent is .Some(own) { live.sent(own) }
+    sent
+}
+/// A picture from the word to draw it until the card has finished it. The first of a map holds all that is drawn only once; the next ones, with the clock a little on, hold what every picture holds.
+priv fn timed_on_card(of: Scene, name: str, now: map.input.MapNow, held: map.view.Held, parts: map.world.Parts, mut eye: Eye, mut live: map.input.LiveMap, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let begun = std.perf.now_ns()
+    let _ = live.go(of.files(held).map(parts), of.files(held).source, now, of.wants, mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    note(of.bench.spans, "$name: worked out", begun)
+    let laid = std.perf.now_ns()
+    live.draw(of.files(held).map(parts), of.files(held).source, card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let sent = eye.shown(mut live, of.files(held).map(parts), mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    note(of.bench.spans, "$name: commands", laid)
+    let from_ = std.perf.now_ns()
+    if sent is .Some(own) { card.wait(own) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
+    note(of.bench.spans, "$name: the card", from_)
 }
 
 fn pictures(
@@ -86,6 +101,13 @@ priv fn course(
     of: Scene, place: settings.map.Place, hour: i32, arrivals: std.sync.Channel<map.world.Arrival>, mut held: map.view.Held, mut parts: map.world.Parts, mut eye: Eye, mut live: map.input.LiveMap, mut card: wgpu.Card, mut ring: wgpu.Ring,
 ) needs { All } fails { Broken } {
     let jobs = map.input.MapBench.new()
+    if of.bench.is_start {
+        timed_on_card(of, "FIRST PICTURE", at_hour(of, hour, 0.0), held, parts, mut eye, mut live, mut card, mut ring)?
+        for turn in 1..4 { timed_on_card(of, "PICTURE $turn", at_hour(of, hour, turn.to_f64() * 0.016), held, parts, mut eye, mut live, mut card, mut ring)? }
+        until_whole(of, "START", hour, arrivals, mut held, mut parts, mut eye, mut live, mut jobs, mut card, mut ring)?
+        timed_on_card(of, "WHOLE PICTURE", at_hour(of, hour, 1.0), held, parts, mut eye, mut live, mut card, mut ring)?
+        return
+    }
     until_whole(of, "START", hour, arrivals, mut held, mut parts, mut eye, mut live, mut jobs, mut card, mut ring)?
     live.place(settings.map.Place { x: 2894.0f32, z: 1402.0f32, height: 50.0f32 })
     until_whole(of, "GROUND", hour, arrivals, mut held, mut parts, mut eye, mut live, mut jobs, mut card, mut ring)?
@@ -120,7 +142,7 @@ priv fn until_whole(
         let gone = live.go(of.files(held).map(parts), of.files(held).source, now, of.wants, mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
         if gone != .Same {
             live.draw(of.files(held).map(parts), of.files(held).source, card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-            eye.shown(mut live, of.files(held).map(parts), mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+            let _ = eye.shown(mut live, of.files(held).map(parts), mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
             count += 1
             if name != "START" || is_uncovered { longest = std.num.max(longest, std.perf.now_ns() - from_) }
         }
@@ -159,7 +181,7 @@ priv fn at_rest(of: Scene, name: str, hour: i32, held: map.view.Held, parts: map
         let (now, source) = (at_hour(of, hour, 100_000.0 + turn.to_f64()), of.files(held).source)
         let _ = live.go(of.files(held).map(parts), source, now, of.wants, mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
         live.draw(of.files(held).map(parts), source, card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-        eye.shown(mut live, of.files(held).map(parts), mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        let _ = eye.shown(mut live, of.files(held).map(parts), mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     }
     let bytes = card.read_texture(eye.picture.target().texture, .Bgra8Unorm, of.bench.screen[0], of.bench.screen[1]) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     let path = "${of.bench.args[3]}/${name.replace(" ", "-")}.bgra"

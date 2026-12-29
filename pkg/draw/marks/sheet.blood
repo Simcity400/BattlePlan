@@ -886,6 +886,20 @@ priv fn Sheet.settle_slots(mut sheet: Sheet, fades: Fades) -> bool {
             cancelled = true
         }
     }
+    if fades == Fades.NONE {
+        let had_exiting = false
+        for i in 1..sheet.slots.len() {
+            if sheet.slots[i].is_live && sheet.slots[i].exiting {
+                sheet.slots[i].fade = 0.0
+                sheet.slots[i].rate = 0.0
+                had_exiting = true
+            }
+        }
+        if had_exiting {
+            sheet.release_dead_slots(true)
+            cancelled = true
+        }
+    }
     if missing > 0 {
         sheet.active_slots += missing
         if sheet.slot_free.len() + (SLOT_LIMIT + 1 - sheet.slots.len()) < missing {
@@ -1335,6 +1349,8 @@ pub fn Sheet.spoken_revision(sheet: Sheet) -> u64 { sheet.spoken_revision }
 // What the card reads.
 
 pub fn Sheet.marks(sheet: Sheet) -> [Mark] { sheet.marks }
+pub fn Sheet.dirty_marks(sheet: Sheet) -> [u32] { sheet.dirty_marks }
+pub fn Sheet.turned_marks(sheet: Sheet) -> [u32] { sheet.turned }
 pub fn Sheet.order(sheet: Sheet) -> [u32] { sheet.order }
 pub fn Sheet.clips(sheet: Sheet) -> [Rect] { sheet.clips }
 pub fn Sheet.slot_count(sheet: Sheet) -> u64 { sheet.slots.len() }

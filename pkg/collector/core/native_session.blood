@@ -165,6 +165,7 @@ priv fn prepare_native() -> Session needs { Win, Inside, codec.zstd.Library, sys
     if !write_early(session, "starting", .None, unchecked_build(session)) { fail Failure { why: "the status can't be written" } }
     // Only ever added to, in one piece for each line, whichever thread writes it.
     open_native(.Progress, "${session.config.output_dir}/progress", true, true)?
+    let _ = NativeCore.open(.Rests, std.bytes.of_str("${session.config.output_dir}/${record.session.GAME_WORD}"), 1, 0)
     Core.progress_opened()
     step("attach_started", .None)
     let build = native_build(session)?
@@ -186,11 +187,10 @@ priv fn prepare_native() -> Session needs { Win, Inside, codec.zstd.Library, sys
 priv fn leave_families(session: Session, mut refusals: Vec<Refusal>) needs { Core, collector.slots.Native } fails { Failure } {
     collector.slots.Slot.FamiliesUnheard.store(0)
     collector.slots.Slot.FamiliesUnheardBehind.store(0)
-    for family in 0u32..Core.families() { if collector.capture.is_unheard(std.arena.Ordinal.of(family.to_u64()), session.start.mode) { leave_unheard(family.to_u64()) } }
     // First what the recorder doesn't want, as on Windows: whether such a family has a place in this game is no news to anybody.
     for family in 0u32..Core.families() {
         if is_needless(family_name(family), session.config) { continue }
-        let reason = unwanted(family_name(family), collector.capture.is_unheard(std.arena.Ordinal.of(family.to_u64()), session.start.mode), session.config, session.start.mode)
+        let reason = unwanted(family_name(family), session.config)
         if reason is .None { reason = deaf(family, family_name(family)) }
         if reason is .Some(why) { keep_out(family, "construction", why, mut refusals)? }
     }

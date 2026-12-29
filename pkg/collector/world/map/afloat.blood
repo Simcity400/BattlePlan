@@ -24,10 +24,18 @@ struct Afloat {
     /// The places on the shelf in the order of the count, and the task forces whose ships are to be read from the picture: whole, or no more of them than what is only copied.
     order: Vec<u32>
     priv stale: Vec<Stale>
+    /// The task forces of which no more than their own row is another one, and where each task force stands in the lists of the count.
+    priv steps: Vec<u64>
+    priv listed_at: Map<u64, u32>
+    /// By the places on the shelf, whose ships may have other rows than those that were told last, and of which of these more was read again than what is only copied.
+    priv renewed: Vec<bool>
+    priv reread: Vec<bool>
+    /// Where each ship lies, in the order in which they were told last. Empty when nothing stands. Fleets move at every hour, and their ships mostly stay in their order.
+    priv told_ships: Vec<u64>
 }
 @derive(Copy)
 priv struct Stale { task: u64, is_copied: bool }
-fn Afloat.new() -> Afloat { Afloat { picture: collector.raw.Picture.new("Fleets, TaskForces, Ships"), navies: Navies.new(), fleets: Map.new(), tasks: Map.new(), shelf: [], places: Map.new(), free: [], order: [], stale: [] } }
+fn Afloat.new() -> Afloat { Afloat { picture: collector.raw.Picture.new("Fleets, TaskForces, Ships"), navies: Navies.new(), fleets: Map.new(), tasks: Map.new(), shelf: [], places: Map.new(), free: [], order: [], stale: [], steps: [], listed_at: Map.new(), renewed: [], reread: [], told_ships: [] } }
 fn Afloat.each_picture(mut afloat: Afloat, visit: (mut collector.raw.Picture) -> ()) { visit(mut afloat.picture) }
 fn Afloat.forget(mut afloat: Afloat) {
     afloat.picture.forget()
@@ -39,34 +47,28 @@ fn Afloat.forget(mut afloat: Afloat) {
     afloat.free.clear()
     afloat.order.clear()
     afloat.stale.clear()
+    afloat.steps.clear()
+    afloat.listed_at.clear()
+    afloat.told_ships.clear()
 }
 
 /// A fleet and a task force go by their address, and the ships of a task force by the odd number behind it.
 priv const ITS_SHIPS: u64 = 1
 priv const FAULT: u32 = 1
 
-/// What has become of the lists since the hour before.
+/// Which lists of the count have to be made anew. A task force that has only taken a step gets its new row where it stands.
 @derive(Copy, Eq)
 struct Moved { forces: bool = false, ships: bool = false }
 
-/// Behind the closed gate, and behind the pass that has compared everything.
+/// Behind the closed gate, and behind the pass that has compared everything. While the fleets have the task forces that they had, only what differs is asked for. In any other hour each piece is, so that the picture knows who is gone.
 fn Afloat.look(mut afloat: Afloat, game: u64) -> Moved needs { engine.memory.Game } fails { engine.memory.Refused } {
+    afloat.steps.clear()
     let moved = Moved {}
-    if afloat.navies.look(mut afloat.picture, game)? { moved = Moved { forces: true, ships: true } }
+    if afloat.look_at_fleets(game)? { moved = Moved { forces: true, ships: true } } else if afloat.look_at_others(game, mut moved)? { return moved }
     for i in 0..afloat.navies.countries().len() {
-        let owner = afloat.navies.countries()[i].pointer
         for place in 0..afloat.navies.fleets(i).len() {
             let fleet = afloat.navies.fleets(i)[place]
-            let read: Option<engine.ship.FleetPiece> = look_at_fleet(mut afloat.picture, game, fleet)?
-            if move read is .Some(found) {
-                let _ = afloat.fleets.insert(fleet, move found)
-                moved = Moved { forces: true, ships: true }
-            }
-            let tasks: Vec<u64> = []
-            if afloat.fleets.get_view(fleet) is .Some(known) {
-                if known.owner != owner { fail engine.memory.Refused { why: "fleet owner differs from country roster" } }
-                tasks = known.tasks.clone()
-            }
+            let tasks: Vec<u64> = if afloat.fleets.get_view(fleet) is .Some(known) { known.tasks.clone() } else { [] }
             for task in tasks { afloat.look_at_task(game, task, fleet, mut moved)? }
         }
     }
@@ -80,6 +82,64 @@ fn Afloat.look(mut afloat: Afloat, game: u64) -> Moved needs { engine.memory.Gam
         }
     } }
     moved
+}
+/// Whether any fleet is another one, or none that was kept stands.
+priv fn Afloat.look_at_fleets(mut afloat: Afloat, game: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_moved = afloat.navies.look(mut afloat.picture, game)?
+    for i in 0..afloat.navies.countries().len() {
+        for place in 0..afloat.navies.fleets(i).len() {
+            let fleet = afloat.navies.fleets(i)[place]
+            let read: Option<engine.ship.FleetPiece> = look_at_fleet(mut afloat.picture, game, fleet)?
+            if move read is .Some(found) {
+                let _ = afloat.fleets.insert(fleet, move found)
+                is_moved = true
+            }
+        }
+    }
+    if !is_moved { return false }
+    for i in 0..afloat.navies.countries().len() {
+        let owner = afloat.navies.countries()[i].pointer
+        for fleet in afloat.navies.fleets(i) { if afloat.fleets.get_view(fleet) is .Some(known) && known.owner != owner { fail engine.memory.Refused { why: "fleet owner differs from country roster" } } }
+    }
+    true
+}
+/// What was read anew under a task force, by the key of its piece.
+priv enum Read { Force(Result<engine.ship.TaskForcePiece, engine.memory.Refused>), Ships(Result<Group, engine.memory.Refused>) }
+
+/// The task forces are those of the hour before. False when the picture can't say what differs.
+priv fn Afloat.look_at_others(mut afloat: Afloat, game: u64, mut moved: Moved) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let read: Vec<(u64, Read)> = []
+    let .Some(others) = read_others(mut afloat.picture, game, mut read) else { return false }
+    for (key, seen) in others { if key & ITS_SHIPS != 0 { afloat.stale.push(Stale { task: key - ITS_SHIPS, is_copied: seen == .Fresh }) } }
+    // Both are in the order of the walk. A comparison walks the others as well, only to see that nothing differs.
+    let walked: Vec<u64> = [key for (key, seen) in others if seen == .Walked]
+    let next: u64 = 0
+    for (key, found) in move read {
+        if next == walked.len() || walked[next] != key { continue }
+        next += 1
+        match move found {
+            .Force(force) => {
+                let now = (move force)?
+                let .Some(known) = afloat.tasks.lookup(key) else { fail engine.memory.Refused { why: "task force was not kept" } }
+                if now.fields.fleet != known.fields.fleet { fail engine.memory.Refused { why: "task force parent differs from fleet roster" } }
+                // Its ships carry its reference.
+                if now.row.id != known.row.id {
+                    moved = Moved { forces: true, ships: true }
+                    afloat.stale.push(Stale { task: key, is_copied: false })
+                }
+                let _ = afloat.tasks.insert(key, now)
+                afloat.steps.push(key)
+            }
+            .Ships(group) => {
+                afloat.put((move group)?)
+                moved = Moved { forces: true, ships: true }
+            }
+        }
+    }
+    true
+}
+priv fn read_others(mut picture: collector.raw.Picture, game: u64, mut read: Vec<(u64, Read)>) -> Option<Vec<(u64, collector.raw.Seen)>> needs { engine.memory.Game } {
+    picture.again() { key, mut log => read.push((key, if key & ITS_SHIPS != 0 { .Ships(walk_ships(key - ITS_SHIPS, mut log)) } else { .Force(walk_force(game, key, mut log)) })) }
 }
 priv fn Afloat.look_at_task(mut afloat: Afloat, game: u64, task: u64, fleet: u64, mut moved: Moved) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let read: Option<engine.ship.TaskForcePiece> = look_at_force(mut afloat.picture, game, task)?
@@ -134,55 +194,68 @@ priv fn look_at_fleet(mut picture: collector.raw.Picture, game: u64, fleet: u64)
 }
 priv fn look_at_force(mut picture: collector.raw.Picture, game: u64, task: u64) -> Option<engine.ship.TaskForcePiece> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let read: Vec<Result<engine.ship.TaskForcePiece, engine.memory.Refused>> = []
-    let seen = picture.piece(task) { mut log =>
-        provide { engine.memory.Memory.Noting() } {
-            read.push(try engine.ship.TaskForce.read_piece(game, task))
-            log.add(collector.raw.Noted.taken())
-        }
-        if read[read.len() - 1] is .Err(_) { log.fail_tables(FAULT) }
-    }
+    let seen = picture.piece(task) { mut log => read.push(walk_force(game, task, mut log)) }
     if seen == .Same { return .None }
     for one in move read { return .Some((move one)?) }
     .None
 }
-/// The fields of the ships are only copied. Where they lie, who they are and what they are called leads on.
+priv fn walk_force(game: u64, task: u64, mut log: collector.raw.Log) -> Result<engine.ship.TaskForcePiece, engine.memory.Refused> needs { engine.memory.Game } {
+    let read = provide { engine.memory.Memory.Noting() } {
+        let found = try engine.ship.TaskForce.read_piece(game, task)
+        log.add(collector.raw.Noted.taken())
+        found
+    }
+    if read is .Err(_) { log.fail_tables(FAULT) }
+    read
+}
 priv fn look_at_ships(mut picture: collector.raw.Picture, task: u64) -> (collector.raw.Seen, Option<Group>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let read: Vec<Result<Group, engine.memory.Refused>> = []
-    let seen = picture.piece(task + ITS_SHIPS) { mut log =>
-        let ships: Vec<u64> = []
-        let went: Result<(), engine.memory.Refused> = .Ok(())
-        provide { engine.memory.Memory.Noting() } {
-            match (try engine.ship.TaskForce.ships(task)) {
-                .Ok(found) => ships = found.clone()
-                .Err(refused) => went = .Err(refused.clone())
-            }
-            log.add(collector.raw.Noted.taken())
-        }
-        let shape = engine.ship.Ship.CENSUS.now()
-        let copied = log.take_rows(ships, shape.parts(), shape.stride(), FAULT).at
-        let marks: Vec<engine.ship.ShipRow> = []
-        provide { engine.memory.Memory.Noting() } {
-            match (try engine.ship.Ship.follow_names(ships, task, mut marks)) {
-                .Ok(_) => ()
-                .Err(refused) => if went.is_ok() { went = .Err(refused.clone()) }
-            }
-            log.add(collector.raw.Noted.taken())
-        }
-        if went is .Err(refused) {
-            log.fail_tables(FAULT)
-            read.push(.Err(refused.clone()))
-        } else { read.push(.Ok(Group.of(task, move ships, copied, move marks))) }
-    }
+    let seen = picture.piece(task + ITS_SHIPS) { mut log => read.push(walk_ships(task, mut log)) }
     if seen != .Walked { return (seen, .None) }
     for one in move read { return (seen, .Some((move one)?)) }
     (seen, .None)
 }
+/// The fields of the ships are only copied. Where they lie, who they are and what they are called leads on.
+priv fn walk_ships(task: u64, mut log: collector.raw.Log) -> Result<Group, engine.memory.Refused> needs { engine.memory.Game } {
+    let ships: Vec<u64> = []
+    let went: Result<(), engine.memory.Refused> = .Ok(())
+    provide { engine.memory.Memory.Noting() } {
+        match (try engine.ship.TaskForce.ships(task)) {
+            .Ok(found) => ships = found.clone()
+            .Err(refused) => went = .Err(refused.clone())
+        }
+        log.add(collector.raw.Noted.taken())
+    }
+    let shape = engine.ship.Ship.CENSUS.now()
+    let copied = log.take_rows(ships, shape.parts(), shape.stride(), FAULT).at
+    let marks: Vec<engine.ship.ShipRow> = []
+    provide { engine.memory.Memory.Noting() } {
+        match (try engine.ship.Ship.follow_names(ships, task, mut marks)) {
+            .Ok(_) => ()
+            .Err(refused) => if went.is_ok() { went = .Err(refused.clone()) }
+        }
+        log.add(collector.raw.Noted.taken())
+    }
+    if went is .Err(refused) {
+        log.fail_tables(FAULT)
+        return .Err(refused.clone())
+    }
+    .Ok(Group.of(task, move ships, copied, move marks))
+}
 
 /// The lists of the count, for whoever goes by them behind the gate: `forces` says to make those of fleets and task forces anew, `ships` those of the ships.
 fn Afloat.lay_out(mut afloat: Afloat, moved: Moved, mut into: Counted) {
+    if !moved.forces { for task in afloat.steps {
+        let .Some(place) = afloat.listed_at.lookup(task) else { continue }
+        let .Some(own) = afloat.tasks.lookup(task) else { continue }
+        let at = place.to_u64()
+        into.task_forces[at] = engine.ship.TaskForceRow { fleet: into.task_forces[at].fleet, ..own.row }
+        into.tasks[at] = own.fields
+    } }
     if moved.forces {
         into.clear_forces()
         afloat.order.clear()
+        afloat.listed_at.clear()
         let countries = afloat.navies.countries()
         for i in 0..countries.len() {
             into.met.push(.Country(countries[i]))
@@ -199,6 +272,7 @@ fn Afloat.lay_out(mut afloat: Afloat, moved: Moved, mut into: Counted) {
                 for task in fleet.tasks {
                     let .Some(own) = afloat.tasks.lookup(task) else { continue }
                     into.met.push(.TaskForce { pointer: task, handle: own.row.id })
+                    let _ = afloat.listed_at.insert(task, into.tasks.len().to_u32())
                     into.task_forces.push(engine.ship.TaskForceRow { fleet: fleet.id, ..own.row })
                     into.tasks.push(own.fields)
                     if afloat.places.lookup(task) is .Some(place) { afloat.order.push(place) }
@@ -223,23 +297,53 @@ fn Afloat.lay_out(mut afloat: Afloat, moved: Moved, mut into: Counted) {
 /// Once the gate is open: brings the rows of the ships that differ to this hour, from the copies.
 fn Afloat.take_ships(mut afloat: Afloat, has_crews: bool) needs { exe.sites.Sites, engine.memory.Known } fails { engine.memory.Refused } {
     let stale = std.mem.take(mut afloat.stale)
+    afloat.renewed = Vec.filled(afloat.shelf.len(), false)
+    afloat.reread = Vec.filled(afloat.shelf.len(), false)
     for one in stale {
         let task = one.task
         let .Some(own) = afloat.tasks.lookup(task) else { continue }
         let .Some(place) = afloat.places.lookup(task) else { continue }
         let at = place.to_u64()
+        afloat.renewed[at] = true
         if one.is_copied && !afloat.shelf[at].rows.is_empty() {
             let length = afloat.shelf[at].ships.len() * engine.ship.Ship.CENSUS.now().stride()
             let ships = afloat.shelf[at].ships.clone()
             engine.ship.Ship.renew_pieces(ships, has_crews, afloat.picture.bytes(task + ITS_SHIPS)?[afloat.shelf[at].copied..afloat.shelf[at].copied + length], mut afloat.shelf[at].rows)?
             continue
         }
+        afloat.reread[at] = true
         let naming = engine.ship.FleetShipNaming.new()
         let log = afloat.picture.open(task + ITS_SHIPS)?
         let rows: Vec<engine.ship.ShipRow> = provide { engine.memory.Memory.Kept(log) } { engine.ship.Ship.read_pieces(afloat.shelf[at].ships, task, own.row.id, has_crews, mut naming)? }
         afloat.shelf[at].rows = move rows
         afloat.shelf[at].naming = move naming
     }
+}
+/// The ships of an hour, each by its place on the shelf and among its group, in the order of the count.
+struct Fleet {
+    rows: Vec<(u64, u64)>
+    /// Which of them may be others than those that were told last: `.None` when any may. And of which no more than what is only copied.
+    others: Option<Vec<bool>>
+    copied: Vec<bool>
+    /// Where each lies.
+    priv ships: Vec<u64>
+}
+fn Afloat.rows(afloat: Afloat) -> Fleet {
+    let fleet = Fleet { rows: [], others: .None, copied: [], ships: [] }
+    for group in afloat.order {
+        let place = group.to_u64()
+        for i in 0..afloat.shelf[place].rows.len() { fleet.rows.push((place, i)) }
+        for ship in afloat.shelf[place].ships { fleet.ships.push(ship) }
+    }
+    if fleet.ships.is_empty() || fleet.ships != afloat.told_ships || fleet.ships.len() != fleet.rows.len() || afloat.renewed.len() != afloat.shelf.len() { return fleet }
+    fleet.others = .Some([afloat.renewed[place] for (place, _) in fleet.rows])
+    fleet.copied = [!afloat.reread[place] for (place, _) in fleet.rows]
+    fleet
+}
+/// These were told, or nobody can say what stands (`is_told` false).
+fn Afloat.told(mut afloat: Afloat, move fleet: Fleet, is_told: bool) {
+    let Fleet { ships, .. } = move fleet
+    afloat.told_ships = if is_told { move ships } else { [] }
 }
 /// The ships of an hour that was walked through the game itself.
 fn Afloat.keep_walked(mut afloat: Afloat, move rows: Vec<engine.ship.ShipRow>, move naming: engine.ship.FleetShipNaming) {

@@ -19,6 +19,7 @@ patch -d "$source" -p1 -R --dry-run -s < "$patch" > /dev/null || { echo "sdl3-li
 glibc=$(cd "$(dirname "$0")/glibc" && pwd)
 export CFLAGS="-isystem $glibc ${CFLAGS:-} -ffile-prefix-map=$source=SDL3 -ffile-prefix-map=$glibc=${root:+ -ffile-prefix-map=$root=}"
 export CXXFLAGS="-isystem $glibc ${CXXFLAGS:-} -ffile-prefix-map=$source=SDL3 -ffile-prefix-map=$glibc=${root:+ -ffile-prefix-map=$root=}"
+# Use SDL's implementations even when the build host has the glibc 2.38 functions.
 cmake -S "$source" -B "$out/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON "$@" \
   -DLIBC_HAS_STRLCAT=0 -DLIBC_HAS_STRLCPY=0 -DLIBC_HAS_WCSLCAT=0 -DLIBC_HAS_WCSLCPY=0 \
   -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL=OFF \

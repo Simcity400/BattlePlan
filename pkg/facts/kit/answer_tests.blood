@@ -151,8 +151,54 @@ test "rows that somebody names are found by their birth and place in its hour, i
         named.push(RowNamed { position: 1, born: 5, nth: 3 })
         named.push(RowNamed { position: 1, born: 99, nth: 0 })
         let known: [RunHours] = if hour < 9 { runs[..1] } else { runs[..] }
-        let picked = pick_named(made, known, hour, named)
+        let picked = pick_named(made, known, hour, .None, named)
         let expected = [PickedRow { position: own.1.to_u64() + 40, run: own.2, row: own.3 } for own in all if own.0 <= hour]
         assert picked.rows == expected && picked.total == expected.len()
     }
+}
+
+/// The rows under a filter at an hour, each by its name with its number, and the same rows by what they are asked for with.
+priv fn called_under(made: MadeRuns, runs: [RunHours], hour: i32, filter: Filter) -> Vec<(i32, u32, u64)> {
+    let known: Vec<RunHours> = [run for run in runs if run.first <= hour]
+    let called = Callings.of(made, known, hour, filter)
+    let picked = pick(made, known, hour, .Some(filter.clone()), 0, std.u64.MAX)
+    let (names, all): (Vec<RowNamed>, Vec<(i32, u32, u64)>) = ([], [])
+    for own in picked.rows {
+        let birth = made.logs[own.run].born[own.row.to_u64()]
+        names.push(RowNamed { position: own.position, born: birth.hour, nth: called.nth(made, known, hour, filter, own.run, own.row) })
+        all.push((birth.hour, names[names.len() - 1].nth, birth.id))
+    }
+    assert pick_named(made, known, hour, .Some(filter.clone()), names).rows == picked.rows
+    all.sort()
+    all
+}
+priv fn under(row: u32, value: u64, since: i32) -> Chosen { Chosen { column: 2, value, row, since } }
+test "a row is called the same out of a country's rows alone as out of everybody's, and in every hour, whoever comes under the filter later" {
+    let (first, second) = (LogRows.nothing(), LogRows.nothing())
+    for (hour, id) in [(5i32, 0u64), (5, 1), (5, 2), (5, 3), (9, 4), (9, 5), (9, 6)] { first.born.push(Birth { hour, id }) }
+    for (hour, id) in [(9i32, 7u64), (9, 8), (12, 9)] { second.born.push(Birth { hour, id }) }
+    // Country 1 comes into row 1 only in hour 7, and into row 4, that is older than row 5, only in the second run.
+    first.chosen = [under(1, 1, 7), under(3, 1, 5), under(5, 1, 9), under(6, 1, 9), under(0, 2, 5), under(2, 2, 5), under(3, 2, 5), under(4, 2, 9)]
+    second.chosen = [under(1, 1, 9), under(2, 1, 12), under(0, 2, 9)]
+    second.chosen_before = [ChosenBefore { run: 4, row: 4, column: 2, value: 1, since: 11 }, ChosenBefore { run: 4, row: 2, column: 2, value: 1, since: 40 }]
+    // The same without the rows of which country 1 never has a part.
+    let (few, more) = (LogRows.nothing(), LogRows.nothing())
+    few.born = [first.born[at] for at in [1u64, 3, 4, 5, 6]]
+    few.chosen = [under(0, 1, 7), under(1, 1, 5), under(3, 1, 9), under(4, 1, 9), under(1, 2, 5), under(2, 2, 9)]
+    more.born = [second.born[at] for at in [1u64, 2]]
+    more.chosen = [under(0, 1, 9), under(1, 1, 12)]
+    more.chosen_before = [ChosenBefore { run: 4, row: 2, column: 2, value: 1, since: 11 }]
+    let (whole, leaf) = (MadeRuns { logs: [first, second] }, MadeRuns { logs: [few, more] })
+    let runs = [RunHours { run: 4, first: 0, last: 9, from: 0 }, RunHours { run: 6, first: 10, last: 20, from: 9 }]
+    let filter = Filter.of(2, [1])
+    let before: Vec<(i32, u32, u64)> = []
+    for hour in 4i32..=13 {
+        let all = called_under(whole, runs, hour, filter)
+        assert all == called_under(leaf, runs, hour, filter)
+        for own in before { assert all.contains(own) }
+        before = all
+    }
+    assert before == [(5i32, 0u32, 3u64), (5, 1, 1), (9, 0, 5), (9, 1, 6), (9, 2, 8), (9, 3, 4), (12, 0, 9)]
+    // Of two countries a row is counted once.
+    assert called_under(whole, runs, 13, Filter.of(2, [1, 2])) == [(5i32, 0u32, 0u64), (5, 1, 2), (5, 2, 3), (5, 3, 1), (9, 0, 4), (9, 1, 5), (9, 2, 6), (9, 3, 7), (9, 4, 8), (12, 0, 9)]
 }

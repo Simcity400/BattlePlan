@@ -32,8 +32,8 @@ fn other_side(side: u64) -> u64 { if side == 0 { 1 } else { 0 } }
 
 /// Why a table has no row for something (Rust: `absence`).
 fn absence(frame: record.derive.Frame, table: record.tables.Table) -> str {
-    let .Some(held) = frame.table(table) else { return "the table is unavailable: ${record.derive.NOT_SELECTED}" }
-    match held.stand {
+    let .Some(stand) = frame.stand(table) else { return "the table is unavailable: ${record.derive.NOT_SELECTED}" }
+    match stand {
         .Complete => "the complete table lacks it"
         .Truncated { missing } => "the table is truncated, $missing rows unread"
         .Unavailable { reason } => "the table is unavailable: $reason"

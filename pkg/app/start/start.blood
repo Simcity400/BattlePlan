@@ -67,10 +67,10 @@ fn stem_of(program: str) -> str {
 /// All that the program takes from outside. `main` provides it once.
 pub bundle Program = { tray.linux.Showing, tray.linux.Developing, app.turn.Jobs, app.turn.Cards, app.agent.Films, app.agent.script.Callbacks, Variables, Registry, update.saving.System, update.session.Native, update.session.Callbacks, update.control.Callbacks, update.control.Pipes, window.Downloads, std.sys.Env, app.film.encoder.Serving, Stopped }
 
-/// What of it is foreign code. `main` provides this beside the system's own services, the pool of tasks and who keeps the reasons for what is missing, and `shade.Com` with
-/// `app.film.encoder.Media` in a second `provide` inside: they call through addresses, for which `std.Unsafe` has to be there before.
+/// The system services used by the desktop. Media calls through addresses, so it
+/// is provided inside the scope that supplies std.Unsafe.
 pub bundle Foreign = {
-    app.agent.Foreign, recorder.session.Native, wgpu.Gpu, shade.Loader, wgpu.Memory, window.System, window.Downloads, window.changes.Windows, window.changes.Linux, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C64, sys.blocks.Native, sys.heap.Native,
+    app.agent.Foreign, recorder.session.Native, wgpu.Gpu, wgpu.Memory, window.System, window.Downloads, window.changes.Windows, window.changes.Linux, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C64, sys.blocks.Native, sys.heap.Native,
     app.base.Drives, app.turn.DriveWork, window.changes.Callbacks, Registry, update.install.Shell, update.saving.System, update.session.Native, update.session.Callbacks, update.control.Callbacks, update.control.Pipes, Stopped,
 }
 
@@ -92,7 +92,7 @@ pub fn run(words: [str], made: update.Made) -> u8 needs { Program } {
     if role != .App {
         if hosting_of(words) is .Some(read) {
             return match read {
-                .Ok(hosting) => host(hosting, program, made)
+                .Ok(hosting) => host(hosting, made)
                 .Err(refused) => refused.told()
             }
         }
@@ -104,8 +104,8 @@ pub fn run(words: [str], made: update.Made) -> u8 needs { Program } {
         return 0
     }
     if std.os.target() is .Linux && words.len() == 1 && words[0] == "--dev-check-shader" {
-        if (try shade.check_compiler(folder_of(program))) is .Err(fault) { return tell(fault.why, true, 1) }
-        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("DXC compiled SPIR-V\n"))
+        if (try shade.check_reader()) is .Err(fault) { return tell(fault.why, true, 1) }
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("BattlePlan compiled SPIR-V\n"))
         return 0
     }
     // The recorder's window is a program of its own on Linux, on this thread and without the app.
@@ -126,7 +126,7 @@ pub fn run(words: [str], made: update.Made) -> u8 needs { Program } {
             let began = try run_app(args.view(), program, made)
             if began is .Err(refused) { tell(refused.why, has_script || refused.silent, refused.exit) } else { 0 }
         }
-        .Err(refused) => tell(refused.why, false, refused.exit)
+        .Err(refused) => tell(refused.why, std.os.target() is .Linux, refused.exit)
     }
 }
 priv fn hosting_of(words: [str]) -> Option<Result<app.agent.Hosting, app.agent.NotHosted>> {
@@ -136,15 +136,12 @@ priv fn hosting_of(words: [str]) -> Option<Result<app.agent.Hosting, app.agent.N
         .Err(refused) => .Some(.Err(refused.clone()))
     }
 }
-/// Why it didn't begin, or ended by itself: on standard error when it reaches a pipe or console, else in a box of the system for whoever started a window.
-priv fn tell(why: str, is_headless: bool, exit: u8) -> u8 needs { std.sys.Stdio, sys.process.Native, window.sdl.Sdl, window.win32.Win32 } {
-    let text = "battleplan: $why"
-    if is_headless || sys.process.console_reaches(true) || sys.process.attach_console() {
-        std.sys.Stdio.eprintln(text)
-    } else {
-        std.sys.Stdio.eprintln(text)
-        window.dialog.alert(app.turn.TITLE, why)
-    }
+/// Linux desktop launchers can send standard error to the journal even when nobody sees it.
+/// Keep the terminal copy in case the window system itself is unavailable.
+priv fn tell(why: str, terminal_only: bool, exit: u8) -> u8 needs { std.sys.Stdio, sys.process.Native, window.sdl.Sdl, window.win32.Win32 } {
+    let console = terminal_only || (std.os.target() is .Windows && (sys.process.console_reaches(true) || sys.process.attach_console()))
+    std.sys.Stdio.eprintln("battleplan: $why")
+    if !console { window.dialog.alert(app.turn.TITLE, why) }
     exit
 }
 /// The command line alone, for `battleplan-cli` (LX10, `apps/cli`): `app.agent.cli` on a console, with `dev` commands before it. No window, no card but for `render` and `export`. `words`: behind
@@ -171,7 +168,7 @@ priv fn run_app(args: Args, program: str, made: update.Made) needs { Program } f
     if !args.is_headless { update.install.repair_registration(program, made) }
     let folders = args.folders()
     let config = folders.config() catch { sys.process.NoFolder { why } => fail app.base.NotBegun { why } }
-    if args.is_headless { return run_script(args, folders, program, made)? }
+    if args.is_headless { return run_script(args, folders, made)? }
     let .Some(owner) = move own_or_hand_over(args, config)? else { return }
     let began = try run_owned(args, folders, program, made, owner)
     owner.close()
@@ -261,7 +258,7 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
     let prepared = prepare_driver(places.data)
     app.base.reached("driver chosen")
     let size = window_size(args.size ?? USUAL_SIZE)
-    let running = Running.new(folder_of(program), places, sound_of(false))
+    let running = Running.new(places, sound_of(false))
     let begins = Begins { args: args.clone(), aside, size, scale: 1.0, made: made.clone(), prepared: prepared.clone() }
     let (asks, bells) = (std.sync.Channel.unbounded<window.Ask>(), std.sync.Channel.unbounded<window.Bell>())
     let desk = app.agent.Desk.new(app.agent.Place { kind: .Window, session: agent.sessions.WINDOW, out: game.text.join_path(places.data, "agent"), data: args.data.clone(), is_own_data: places.is_own_data })
@@ -324,7 +321,8 @@ priv fn run_beside(running: Running, folders: sys.process.Folders, places: app.b
     let script_wrong = std.sync.Channel.unbounded<str>()
     // The desktop's thread owns the window, so it hears of the end of the session while it runs.
     let listener = listen_to_windows(running.closing, session, update.app_name(made))
-    let all_wrong = provide { Updating(running.closing.link()) } { provide { update.Updates.Live(setup_of(made, places)) } { scope {
+    let data = if places.is_own_data { game.text.parent_path(places.lasting) } else { .None }
+    let all_wrong = provide { Updating(running.closing.link(), data, std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(made, places)) } { scope {
         let tasks: view Awaited = running.tasks
         let follows = tasks.one(fork { running.closing.follow_session(session, running.inbox); tasks.ended() })
         let saves = tasks.one(fork { show_saving(running, update.app_name(made)); tasks.ended() })
@@ -348,7 +346,6 @@ priv fn run_beside(running: Running, folders: sys.process.Folders, places: app.b
             }
             tasks.ended()
         })
-        let updates = tasks.one(fork { update.Updates.poll(); tasks.ended() })
         let ends = tasks.one(fork { end_in_time(running, listener); tasks.ended() })
         running.beside.send(.StartRecorder)
         // The main thread belongs to the desktop until the task that draws has ended.
@@ -382,7 +379,6 @@ priv fn run_beside(running: Running, folders: sys.process.Folders, places: app.b
         rings.join_ok()
         marks.join_ok()
         closer.join_ok()
-        updates.join_ok()
         ends.join_ok()
         hands_out.join_ok()
         cards.join_ok()
@@ -444,11 +440,6 @@ priv fn restart(next: Option<str>) needs { std.sys.Env, std.sys.Process, std.os.
     let .Some(path) = next else { return }
     if (try update.install.restart_into_update(path)) is .Err(refused) { std.sys.Stdio.eprintln("battleplan: ${refused.why}") }
 }
-/// The folder that this program lies in, where its libraries are.
-priv fn folder_of(program: str) -> str needs { std.sys.Process } {
-    let own = std.sys.Process.self_path() ?? program
-    game.text.parent_path(own) ?? "."
-}
 /// What the updater begins with. A build without a feed looks for nothing.
 priv fn setup_of(made: update.Made, places: app.base.Places) -> update.Setup needs { update.install.Shell, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, sys.errors.Native, window.win32.Win32 } {
     update.Setup { role: .Dashboard, made: made.clone(), source: made.source(), data_dir: places.lasting.clone(), ways: window.download.Ways.read(), target: update.install.Target.current(places.lasting), saved: try update.load_channel(places.lasting) }
@@ -464,19 +455,19 @@ priv fn load_script(path: str) -> app.agent.script.Script needs { std.sys.Fs, sy
     app.agent.script.Script.read(text) catch { refused => fail app.base.NotBegun { why: refused.why.clone() } }
 }
 /// A script without a window: the same tasks, and the script on the desk in the place of agents.
-priv fn run_script(args: Args, folders: sys.process.Folders, program: str, made: update.Made) needs { Program } fails { app.base.NotBegun } {
+priv fn run_script(args: Args, folders: sys.process.Folders, made: update.Made) needs { Program } fails { app.base.NotBegun } {
     let .Some(path) = args.script else { fail app.base.NotBegun { why: "--headless needs --script" } }
     let script = load_script(path)?
     let config = folders.config() catch { sys.process.NoFolder { why } => fail app.base.NotBegun { why } }
     let grounds = begun_for(args, folders)?
     let held = app.agent.instance.hold(config) catch { refused => fail app.base.NotBegun { why: refused.why.clone() } }
     let .Some(lock) = move held else { fail app.base.NotBegun { why: app.agent.instance.IN_USE.clone() } }
-    let place = app.agent.Place { kind: .Script, session: "script", out: folder_of_file(args.shot ?? path), data: args.data.clone(), is_own_data: args.has_own_data() }
+    let place = app.agent.Place { kind: .Script, session: "script", out: folder_of_file(args.shot ?? path), data: args.data.clone(), is_own_data: args.has_own_data(), draws_only_asked: app.agent.is_drawn_when_asked() }
     let wanted = app.agent.script.Wanted { shot: args.shot.clone(), snapshot: args.snapshot.clone() }
     let desk = app.agent.Desk.new(place)
     // Open the hidden card before the script begins so early shots and device-lost steps don't race the card thread.
     let card: Option<wgpu.Card> = match move app.turn.hidden_card(card_ask(), recalled_pipelines(grounds.places.data)) { .Ok(own) => .Some(move own), .Err(_) => .None }
-    let wrong = without_window(args, grounds, move card, program, made, desk, .Script { script, wanted })
+    let wrong = without_window(args, grounds, move card, made, desk, .Script { script, wanted })
     desk.close()
     std.sys.Fs.close_quiet(move lock)
     if !wrong.is_empty() { fail app.base.NotBegun { why: std.text.join(wrong, "; ") } }
@@ -507,10 +498,10 @@ priv fn begun_for(args: Args, folders: sys.process.Folders) -> Grounds needs { P
     Grounds { places, aside, prepared }
 }
 /// The tasks of a run without a window. `card`: one that is open already; else its task opens one. `driver`: what lays wants on the desk; when it has returned the app closes. What went wrong comes back, a sentence each.
-priv fn without_window(args: Args, grounds: Grounds, move card: Option<wgpu.Card>, program: str, made: update.Made, desk: app.agent.Desk, driver: Driver) -> Vec<str> needs { Program } {
+priv fn without_window(args: Args, grounds: Grounds, move card: Option<wgpu.Card>, made: update.Made, desk: app.agent.Desk, driver: Driver) -> Vec<str> needs { Program } {
     let (places, aside, prepared) = (grounds.places.clone(), grounds.aside.clone(), grounds.prepared.clone())
     let size = window_size(args.size ?? USUAL_SIZE)
-    let running = Running.new(folder_of(program), places, sound_of(true))
+    let running = Running.new(places, sound_of(true))
     let door = app.agent.instance.Door.new(running.bell.sink())
     desk.wake_with(running.bell.sink())
     let is_done = std.sync.Atomic.new(false)
@@ -519,7 +510,7 @@ priv fn without_window(args: Args, grounds: Grounds, move card: Option<wgpu.Card
         running.artwork.take_card(.Some(own.again()))
         running.inbox.put_card(app.turn.OpenedCard.alone(move own))
     } else { let _ = running.cards.send(.Open(.None)) }
-    let wrong = provide { Updating(running.closing.link()) } { provide { update.Updates.Live(setup_of(update.Made { releases: .None, ..made.clone() }, places)) } { scope {
+    let wrong = provide { Updating(running.closing.link(), args.data.clone(), std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(update.Made { releases: .None, ..made.clone() }, places)) } { scope {
         let tasks: view Awaited = running.tasks
         let draws = fork { run_hidden(running, begins, desk, door, is_done) }
         let cards = tasks.one(fork { app.turn.keep_cards(card_ask(), recalled_pipelines(places.data), running.artwork, running.cards, running.inbox); tasks.ended() })
@@ -561,7 +552,7 @@ priv fn without_window(args: Args, grounds: Grounds, move card: Option<wgpu.Card
 }
 
 /// A hidden session: this program, started by an agent as `session-host ..`.
-priv fn host(hosting: app.agent.Hosting, program: str, made: update.Made) -> u8 needs { Program } {
+priv fn host(hosting: app.agent.Hosting, made: update.Made) -> u8 needs { Program } {
     let opened = try app.agent.Hosted.open(hosting)
     let hosted = match opened {
         .Ok(own) => own
@@ -584,30 +575,33 @@ priv fn host(hosting: app.agent.Hosting, program: str, made: update.Made) -> u8 
                 card.close()
                 return hosted.end(refused.told())
             }
-            let wrong = without_window(args, grounds, .Some(move card), program, made, hosted.desk(), .Session(hosted))
+            let wrong = without_window(args, grounds, .Some(move card), made, hosted.desk(), .Session(hosted))
             for why in wrong { std.sys.Stdio.eprintln("battleplan: $why") }
             hosted.end(if wrong.is_empty() { 0 } else { 1 })
         }
     }
 }
 priv fn card_told(about: wgpu.About) -> std.json.Value {
-    let backend: str = match about.backend { .Vulkan => "vulkan", .Dx12 => "dx12", .Gl => "gl" }
+    let backend: str = match about.backend { .Vulkan => "vulkan", .Gl => "gl" }
     game.json.object([("adapter", game.json.of_text(about.name)), ("backend", game.json.of_text(backend)), ("software", game.json.of_bool(about.kind is .Cpu))])
 }
 
 /// What the updater asks of the app that has a window (`update.Host`): whether it may be ended, that it ends, that it installs. The answers come from the task that draws, between two
 /// pictures; it is waited for here, on the updater's own task, 2 s for a question and 5 s for the end, and then the answer is that BattlePlan isn't responding.
 ///
-///     provide { Updating(closing.link()) } { provide { update.Updates.Live(setup) } { .. } }
-pub layer Updating(link: app.turn.Link): update.Host needs { update.install.Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native, sys.blocks.Native } {
+///     provide { Updating(closing.link(), data, std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup) } { .. } }
+pub layer Updating(link: app.turn.Link, data: Option<str>, variables: std.sys.EnvMap): update.Host needs { update.install.Shell, tray.linux.Forwarded, sys.blocks.Native } {
     // The link lets in one at a time.
     let guard: Mutex<bool> = Mutex.new<bool>(false)
 
     fn install_blocked() -> Option<str> { .None }
     fn busy() -> Option<str> { link.busy(guard) }
     fn install(launch: update.install.Launch) fails { update.Refused } {
+        let blocked = provide { std.sys.Env.Fixed(variables.clone()) } { tray.linux.update_blocked(data) }
+        if blocked is .Some(why) { fail update.Refused { why: why.clone() } }
         if link.begin(guard) is .Some(why) { fail update.Refused { why } }
-        match (try launch.run()) {
+        let started = provide { std.sys.Env.Fixed(variables.clone()) } { try launch.run() }
+        match started {
             .Ok(next) => link.begun(guard, true, next)
             .Err(refused) => {
                 link.begun(guard, false, .None)

@@ -7,7 +7,7 @@
 
 std::wstring dll, folder;
 extern "C" uint8_t game_drill[], game_widen[], game_repair[], game_build[], game_full_house[], game_full_house_odd[], game_passage[], game_survey[], game_world_reset[], game_proclaim[], game_muster_daily[];
-static const void *const places[HOOKS] = {(void *)game_set_stock, (void *)game_grant, (void *)game_levy, (void *)game_tribute, (void *)game_rename, (void *)game_strike, (void *)game_forecast,
+static const void *const places[HOOKS] = {(void *)game_set_stock, (void *)game_grant, (void *)game_levy, (void *)game_tribute, (void *)game_rename, (void *)game_strike, (void *)game_enroll, (void *)game_quote, (void *)game_forecast,
     game_drill, game_repair, game_build, (void *)game_raze, game_widen, game_full_house, game_full_house_odd, game_passage, game_survey, (void *)game_enlist, (void *)game_decree, game_proclaim, (void *)game_muster, game_muster_daily, (void *)game_settle,
     game_world_reset, (void *)game_world_delete, (void *)game_world_load, (void *)game_batch, (void *)game_hourly};
 Code::Code() { for (uint32_t i = 0; i < HOOKS; i++) memcpy(bytes[i], places[i], 16); }
@@ -109,7 +109,7 @@ static void unproved() {
     check_game();
 }
 
-static void trap(Place place, const char *error, bool reader) {
+static void trap(Place place, const char *error, bool reader, What what = TRAP) {
     Recorder r(dll, folder);
     Recorder::Lies lies;
     if (!reader) { lies.fault = "acquisition"; lies.ordinal = 2; }
@@ -120,9 +120,9 @@ static void trap(Place place, const char *error, bool reader) {
         Player player;
         check(r.attach(lies) && r.reads(), "ready");
         player.play(60);
-        r.rehearse(place, TRAP, 1);
+        r.rehearse(place, what, 1);
         bool stopped = wait_until([&] { return r.has_stopped(); }, 60000);
-        check(stopped, "the trap stops the recording");
+        check(stopped, what == ALWAYS ? "a trap in each hour stops the recording" : "the trap stops the recording");
         if (!stopped) { r.leave(); return; }
         last_good = game_world.hour;
         hooked = player.hooked;
@@ -144,6 +144,53 @@ static void trap(Place place, const char *error, bool reader) {
     }
     check_session(s, v, 1);
     check(s.lost + 1 >= hooked, "all %llu hours that passed until the hooks were gone are among the %llu lost ones", hooked, s.lost);
+    check_game();
+}
+
+// A trap in the reading or the telling costs its hour, by count and by name, and the hours behind it are whole in the same run. `KEPT`: the frame is staged already, so it costs none. `HAS_EVENTS`: the reader had its events by then, and they go with the hour.
+enum Cost { AN_HOUR, HAS_EVENTS, KEPT };
+static void outlives(Place place, bool reader, Cost cost = AN_HOUR) {
+    enum { TRAPS = 2, WHOLE = 5 };
+    Recorder r(dll, folder);
+    Recorder::Lies lies;
+    if (!reader) { lies.fault = "acquisition"; lies.ordinal = 2; }
+    {
+        Crowd crowd(2);
+        Player player;
+        check(r.attach(lies) && r.reads(), "ready");
+        player.play(60);
+        for (int i = 0; i < TRAPS; i++) {
+            if (r.has_stopped()) {
+                r.wait_done();
+                check(false, "the recording goes on: %s, %s", r.file(L"bin\\collector.error.txt").c_str(), r.file(L"progress").substr(0, 4000).c_str());
+                return;
+            }
+            r.rehearse(place, TRAP, 1);
+            check(wait_until([&] { return r.reached(place) != 0; }), "it traps");
+            check(player.play(40), "the game plays on");
+        }
+        player.end();
+        check(player.raised == 0, "the game's thread kept its priority");
+    }
+    r.settle();
+    int32_t first = game_world.hour + 1;
+    for (int i = 0; i < WHOLE; i++) { quiet_hour(); r.settle(); }
+    check(!r.has_stopped(), "the recording goes on: %s", r.has_stopped() ? r.file(L"bin\\collector.error.txt").c_str() : "without an error");
+    r.settle_status(); r.settle_status();
+    std::string status = r.status(), progress = r.file(L"progress");
+    check(has(status, "\"error\":null") && has(status, "\"worker_panic\":\"reading an hour panicked: trap") && has(status, "\"readings_broken\":2"), "the status counts both and names the first: %s", status.substr(0, 600).c_str());
+    check(has(progress, "worker_panic reading an hour panicked: trap") && has(progress, "reading_broken: the hour is lost"), "and so do the steps");
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Recording all = read_recording(r.replay);
+    Session s = all.sessions.at(0);
+    Verdict v = judge(s, true);
+    check(all.whole && all.sessions.size() == 1 && v.lost == s.lost && (cost == KEPT || s.lost >= TRAPS), "one run, and each hour that it lacks is named: %llu lost, %llu named", s.lost, v.lost);
+    if (cost == HAS_EVENTS) check(v.skipped >= 1, "what it trapped on is told to nobody again: %zu times the events go on further up", v.skipped);
+    size_t whole = 0;
+    for (auto &f : s.frames) whole += f.hour >= first && !f.lost_before;
+    check(whole == WHOLE, "the hours behind them are there: %zu", whole);
+    check_session(s, v, 0);
     check_game();
 }
 
@@ -191,6 +238,7 @@ void family_goes(const char *family, const char *cause, const std::function<void
 }
 static void trap_before() { family_goes("stocks", "set_stock: ", [](const Recorder &r) { r.rehearse(AT_BEFORE, TRAP, 1); set_stock(3, 1, 0); }, {}); }
 static void trap_after() { family_goes("strikes", "strike: ", [](const Recorder &r) { r.rehearse(AT_AFTER, TRAP, 1); strike(0, truth.struck[0] + 1); }, {STRIKE}); }
+// Three families trap at once, on several threads and with everybody at work.
 static void storm() {
     size_t wrong = 0, gone = 0, frames = 0;
     uint64_t lost = 0;
@@ -612,6 +660,7 @@ static void overrun() {
     check_game();
 }
 
+// Look before writers_are_out. A premature take can deadlock the longer double-hour race.
 static void hour_pending() {
     Recorder r(dll, folder);
     check(r.attach() && r.reads(), "ready");
@@ -874,6 +923,7 @@ static void lingering() {
     check_game();
 }
 
+/// What this process holds: committed memory that is in no heap, and the blocks of all heaps. How much a heap has committed says nothing about a leak: the process's own, with all that the game writes into strings, swings by hundreds of KiB.
 struct Holding { size_t outside; long long blocks; };
 template <typename Each> static void each_heap_entry(Each each) {
     HANDLE heaps[64];
@@ -886,6 +936,7 @@ template <typename Each> static void each_heap_entry(Each each) {
 }
 static Holding holding() {
     Holding all{};
+    // Counted first, for the list of pieces below lies in a heap itself.
     each_heap_entry([&](const PROCESS_HEAP_ENTRY &entry) { all.blocks += (entry.wFlags & PROCESS_HEAP_ENTRY_BUSY) != 0; });
     std::map<uintptr_t, size_t> pieces;
     MEMORY_BASIC_INFORMATION part{};
@@ -992,6 +1043,7 @@ static void repeat() {
         if (cycle == settled - 1) { first_handles = handles(); first_threads = threads(); first_heaps = heap_count(); }
         if (cycle % settled == settled - 1) held[cycle / settled] = holding();
     }
+    // What a recording leaves behind it leaves in every stretch; Windows and the game take something once.
     double grown = 1e9, blocks = 1e9;
     for (int i = 1; i < cycles / settled; i++) {
         grown = (std::min)(grown, ((double)held[i].outside - (double)held[i - 1].outside) / 1024 / settled);
@@ -1007,6 +1059,8 @@ static void repeat() {
 static void refuse() {
     struct Case { const char *name, *error; Recorder::Lies lies; };
     Recorder::Lies other_start, other_process, bad_witness, cancelled, no_spool, no_phase, other_game, other_dll, other_boundary, other_mode, sampler;
+    Recorder::Lies retired;
+    retired.mode = 1;
     other_mode.mode = 2;
     other_game.game = other_dll.collector = other_boundary.boundary = sampler.sampler = true;
     other_start.start = 1;
@@ -1026,13 +1080,16 @@ static void refuse() {
         {"another DLL", "collector DLL hash differs from session identity", other_dll},
         {"another boundary", "sample boundary differs", other_boundary},
         {"an unknown mode", "names an unknown capture mode", other_mode},
+        {"the retired map-only mode", "map-only capture is no longer supported", retired},
         {"a sampler", "worker_sampler requested", sampler},
     };
     Recorder r(dll, folder);
     for (auto &c : cases) {
         r.prepare(c.lies);
         r.inject();
-        bool refused = !r.wait_ready(60000) && r.wait_gone();
+        bool ready = r.wait_ready(60000);
+        if (ready) r.leave();
+        bool refused = !ready && r.wait_gone();
         std::string why = r.file(L"bin\\collector.error.txt");
         check(refused && has(why, c.error) && original.same(), "%s is refused: %s", c.name, why.c_str());
     }
@@ -1117,6 +1174,32 @@ static void refuse_memory(HMODULE module, int64_t from, int64_t count) {
     replace_import(module, "VirtualAllocEx", poor_reserve, real_reserve);
 }
 void refuse_all(HMODULE module, int64_t from) { refuse_memory(module, from, INT64_MAX / 2); }
+// The reader's heap retries a failed allocation once, with exactly the same arguments.
+// Other threads, a reallocation and a virtual reservation cannot stand in for that retry.
+struct HeapRequest {
+    HANDLE heap;
+    DWORD flags;
+    SIZE_T bytes;
+    bool operator==(const HeapRequest &) const = default;
+};
+static LPVOID WINAPI refuse_read(HANDLE heap, DWORD flags, SIZE_T bytes) {
+    if (GetCurrentThreadId() != refuse_thread || refused >= 2) return real_alloc(heap, flags, bytes);
+    static thread_local HeapRequest first;
+    HeapRequest request{heap, flags, bytes};
+    if (!refused) first = request;
+    if (request != first) {
+        refuse_thread = NOBODY;
+        return real_alloc(heap, flags, bytes);
+    }
+    ++refused;
+    return nullptr;
+}
+void refuse_one_allocation(HMODULE module, DWORD reader) {
+    if (!real_alloc) replace_import(module, "HeapAlloc", refuse_read, real_alloc);
+    refused = 0;
+    refuse_thread = reader;
+}
+int64_t refused_requests() { return refused.load(); }
 static size_t count_wrong(const Session &s, const Verdict &v) {
     bool says_so = s.lost || s.stopped || !s.ended;
     return v.torn + v.stale + v.broken_hours + (s.ended && s.hours != v.frames + s.lost) + (says_so ? 0 : v.holes + v.numbers);
@@ -1156,7 +1239,21 @@ static void poor_thread() {
     r.settle_status();
     refuse_thread = NOBODY;
     refuse_memory(r.module, 1, INT64_MAX / 2);
-    std::thread([] { refuse_thread = GetCurrentThreadId(); set_stock(QUIET_ROW, 5000, 0); refuse_thread = NOBODY; }).join();
+    constexpr size_t LIE_READY = 16, MOST = 64;
+    std::atomic<bool> go{false};
+    std::vector<std::thread> poor;
+    auto another = [&] {
+        std::atomic<bool> through{false};
+        poor.emplace_back([&] { refuse_thread = GetCurrentThreadId(); set_stock(QUIET_ROW, 1, 0); refuse_thread = NOBODY; through = true; while (!go) Sleep(1); });
+        while (!through) Sleep(1);
+    };
+    while (poor.size() < LIE_READY) another();
+    for (int i = 0; i < 5; i++) play_hour();
+    r.settle();
+    check(!r.has_stopped() && refused >= (int64_t)LIE_READY, "%zu threads at once are refused what they ask for, and the recording goes on: %lld refusals", poor.size(), (long long)refused.load());
+    while (!r.has_stopped() && poor.size() < MOST) another();
+    go = true;
+    for (auto &one : poor) one.join();
     for (int i = 0; i < 5; i++) play_hour();
     check(r.wait_done() && r.is_folder_free(), "the recording stops, `done` comes, and the folder is free");
     check(has(r.status(), "\"state\":\"pinned\"") && has(r.file(L"bin\\collector.resident.txt"), "a thread that couldn't be counted") && has(r.file(L"bin\\collector.error.txt"), "a new thread: no memory for its record"), "it stays loaded and says why: %s", r.file(L"bin\\collector.resident.txt").c_str());
@@ -1164,12 +1261,16 @@ static void poor_thread() {
     check_session(s, judge(s), 3);
     check_game();
 }
-static bool ask_to_close(const Recorder &r, const std::string &token) {
+// A trap of the thread that answers the recorder, which spoils nothing that the hours need.
+static bool ask_history(const Recorder &r, const std::string &token, const std::string &question) {
     std::wstring name(token.begin(), token.end()), to = r.session + L"\\history-requests";
-    std::string wish = token + " close 7a0c5f52-94c5-4a53-9a52-3a1b54fd9c10 7";
+    std::string wish = token + " " + question;
     CreateDirectoryW(to.c_str(), nullptr);
     write_file(to + L"\\" + name + L".tmp", wish.data(), wish.size());
     return MoveFileExW((to + L"\\" + name + L".tmp").c_str(), (to + L"\\" + name + L".request").c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+static bool ask_to_close(const Recorder &r, const std::string &token) {
+    return ask_history(r, token, "close 7a0c5f52-94c5-4a53-9a52-3a1b54fd9c10 7");
 }
 static bool is_answered(const Recorder &r, const std::string &token, DWORD patience) {
     std::wstring name(token.begin(), token.end());
@@ -1202,6 +1303,28 @@ static void question_trap() {
     check(s.hours == 45 && s.lost == 0, "all %llu hours are recorded", s.hours);
     check_game();
 }
+// A restarted recorder has its own token. Losing the list of questions must not let both have the file.
+static void look_loans() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    const std::string other = "release 7a0c5f52-94c5-4a53-9a52-3a1b54fd9c10";
+    check(ask_history(r, "00001-7", other) &&
+          wait_until([&] { return r.file(L"history-requests\\00001-7.ack") == "00001-7 ok"; }, 10000), "the first has the file");
+    check(ask_history(r, "00002-8", other), "a new recorder asks");
+    r.rehearse(AT_ASKED, TRAP, 1);
+    check(wait_until([&] { return !r.file(L"history-requests\\00001-7.waiting").empty(); }, 10000), "the trap hit the first token");
+    check(ask_to_close(r, "00003-8") && is_answered(r, "00003-8", 10000) && !r.has_stopped(), "questions resume after the trap");
+    check(r.file(L"history-requests\\00002-8.ack").empty(), "the second still waits for the first");
+    write_file(r.session + L"\\history-requests\\00001-7.return", "00001-7", 7);
+    check(wait_until([&] { return r.file(L"history-completed\\00001-7.returned") == "00001-7 ok"; }, 10000), "the first gives it back");
+    check(wait_until([&] { return r.file(L"history-requests\\00002-8.ack") == "00002-8 ok"; }, 10000), "the second has it now");
+    write_file(r.session + L"\\history-requests\\00002-8.return", "00002-8", 7);
+    check(wait_until([&] { return r.file(L"history-completed\\00002-8.returned") == "00002-8 ok"; }, 10000), "the second returns it");
+    check(r.leave() && r.is_folder_free(), "done and gone");
+    check_game();
+}
+// With the finished writer, and in the middle of the list of the hours that wait.
 static void question_spoils() {
     Recorder r(dll, folder);
     check(r.attach() && r.reads(), "ready");
@@ -1219,12 +1342,14 @@ static void question_spoils() {
     check(!r.file(L"history-requests\\detached").empty() && r.is_folder_free(), "the recorder reads that every recording was let go of");
     check_game();
 }
+// Whoever has no memory writes his word to a slow disk, so somebody else finds what he has spoilt before he has spoken.
 static decltype(&WriteFile) quick_write;
 static BOOL WINAPI slow_word(HANDLE file, LPCVOID bytes, DWORD size, LPDWORD written, LPOVERLAPPED how) {
     if (std::string((const char *)bytes, size).find("worker_panic the recorder's questions") != std::string::npos) Sleep(4000);
     return quick_write(file, bytes, size, written, how);
 }
 
+// One request for memory is refused, in one session the first behind the start of the trial, in the next the second, and never again. The game stands still, and in half of the trials the recorder asks something just then.
 static void one_refused(bool asks, bool slowly = false) {
     constexpr int sessions = 16, later = 40;
     auto field = [](const std::string &s, const char *name) {
@@ -1254,8 +1379,11 @@ static void one_refused(bool asks, bool slowly = false) {
         std::string after = r.status();
         long long hours = atoll(field(after, "hours").c_str()), lost = atoll(field(after, "dropped_frames").c_str());
         std::string error = field(after, "error"), detail = r.file(L"collector-failure-detail.json");
+        // An hour or two may be lost by count, for memory was refused where they were told.
         bool goes_on = error == "null" && lost <= 2 && hours + lost == 5 + played;
-        bool is_told = error != "null" && error != "-" && has(detail, "\"requested_bytes\":") && hours >= 5;
+        // Where the word goes to a slow disk all hours may be over before it is said.
+        uint8_t phase = 0;
+        bool is_told = error != "null" && error != "-" && witness_of(r, &phase) == 1 && has(detail, "\"requested_bytes\":") && hours >= 5;
         bool is_named = field(after, "session") == field(before, "session") && field(after, "recognised") == "true" && has(after, "politics_capture disabled by attach config");
         met += came; stopped += is_told; went_on += goes_on; silent += !left || !(goes_on || is_told); nameless += !is_named;
         if (!left || !(goes_on || is_told) || !is_named) printf("INFO request %d: stopped %d left %d, %lld hours and %lld lost of %d, error %s, detail '%s'\n%s\n%s\n", n, has_stopped, left, hours, lost, 5 + played, error.c_str(), detail.c_str(), r.file(L"progress").c_str(), after.c_str());
@@ -1457,6 +1585,8 @@ static void after_quit() {
 
 void measure(Recorder &r);
 void measure_hours(Recorder &r);
+void stamps(Recorder &r);
+void beside(Recorder &r);
 
 static LONG WINAPI crashed(EXCEPTION_POINTERS *what) {
     HMODULE module = nullptr;
@@ -1495,18 +1625,24 @@ int wmain(int argc, wchar_t **argv) {
         {L"repeat", repeat}, {L"left", left}, {L"bare", bare}, {L"refuse", refuse}, {L"unreadable", unreadable}, {L"quit", quit}, {L"after-quit", after_quit},
         {L"trap-before", trap_before},
         {L"trap-after", trap_after},
-        {L"trap-read", [] { trap(AT_READ, "reading an hour: ", true); }},
-        {L"trap-held", [] { trap(AT_READ, "reading an hour: ", false); }},
-        {L"trap-part", [] { trap(AT_PART, "reading an hour: ", true); }},
-        {L"trap-job", [] { trap(AT_JOB, "reading an hour: ", true); }},
-        {L"trap-tell", [] { trap(AT_TELL, "reading an hour: ", true); }},
-        {L"trap-tell-held", [] { trap(AT_TELL, "reading an hour: ", false); }},
-        {L"trap-locked-read", [] { trap(AT_LOCKED_READ, "reading an hour: ", true); }},
+        {L"trap-read", [] { outlives(AT_READ, true); }},
+        {L"trap-again", [] { trap(AT_READ, "reading an hour: ", true, ALWAYS); }}, {L"trap-again-held", [] { trap(AT_TELL, "reading an hour: ", false, ALWAYS); }},
+        {L"trap-kept", [] { outlives(AT_KEPT, true, KEPT); }},
+        {L"trap-held", [] { outlives(AT_READ, false); }},
+        {L"trap-part", [] { outlives(AT_PART, true); }},
+        {L"trap-errand", [] { outlives(AT_ERRAND, true); }}, {L"trap-errand-again", [] { trap(AT_ERRAND, "reading an hour: ", true, ALWAYS); }},
+        {L"trap-job", [] { outlives(AT_JOB, true, HAS_EVENTS); }},
+        {L"trap-tell", [] { outlives(AT_TELL, true, HAS_EVENTS); }},
+        {L"trap-tell-held", [] { outlives(AT_TELL, false, HAS_EVENTS); }},
+        {L"trap-locked-read", [] { outlives(AT_LOCKED_READ, true); }},
         {L"trap-locked-hook", trap_locked_hook}, {L"trap-storm", storm},
         {L"refused", [] { one_refused(false); }}, {L"refused-asked", [] { one_refused(true); }}, {L"refused-slow", [] { one_refused(true, true); }}, {L"question-trap", question_trap}, {L"question-spoils", question_spoils},
+        {L"look-loans", look_loans}, {L"whole-loans", [] { lay_world(); look_loans(); }},
         {L"trap-write", [] { trap(AT_WRITE, "writing the recording: ", true); }},
         {L"trap-written", [] { trap(AT_WRITTEN, "writing the recording: ", true); }},
         {L"measure", [] { Recorder r(dll, folder); measure(r); }},
+        {L"stamps", [] { Recorder r(dll, folder); stamps(r); }},
+        {L"beside", [] { Recorder r(dll, folder); beside(r); }},
         {L"measure-hours", [] { Recorder r(dll, folder); measure_hours(r); }},
         {L"trap-runtime", [] { trap(AT_RUNTIME, "the collector's own thread: ", true); }}, {L"trap-steps", trap_steps}, {L"trap-for-good", trap_for_good},
         {L"frame-memory", frame_memory}, {L"unnamed", unnamed}, {L"sleeper", sleeper}, {L"hour-pending", hour_pending}, {L"double-hour", double_hour}, {L"crowded", crowded}, {L"exit-inside", exit_inside}, {L"inside-update", inside_update},

@@ -10,6 +10,14 @@ namespace app.details.work
 pub const GAME_PARTS: [facts.kit.ContentPart; 10] = [.Texts, .Defines, .Keys, .Scripts, .Sprites, .Pictures, .Doctrines, .Ideas, .SubUnits, .UnitNeeds]
 priv const NO_CARD: str = "The graphics card isn't there yet."
 
+/// An hour can run before preparation when a different task is reading part of the host.
+/// Every hour reads its names from the key names and the script texts, even with all menus closed.
+pub fn parts_for(job: app.details.Job) -> Vec<facts.kit.ContentPart> {
+    if job.prepares_game() { return GAME_PARTS.to_vec() }
+    if !job.game.is_empty() && job.game[0] is .Hour { .. } { return [.Keys, .Scripts] }
+    campaign.content.parts_of(job.datasets())
+}
+
 /// Kept from job to job: the way on which the hand on the card and the host come, that hand, and what was read of the files.
 linear struct BenchStage {
     lane: std.sync.Channel<app.details.games.Handed>

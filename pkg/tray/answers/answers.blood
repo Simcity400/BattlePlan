@@ -108,21 +108,62 @@ priv fn refused(action: str, snapshot: tray.state.Snapshot) -> agent.Reply needs
 /// How long whoever asks waits, in nanoseconds.
 priv fn limit_of(args: std.json.Value, usual: f64) -> u64 { ((game.json.f64_at(args, "timeout") ?? usual).clamp(1.0, 3600.0) * SECOND.to_f64()).to_u64() }
 
-/// `data` of a request is what `--data` names: the folder above that of the recorder which is meant. Without it whoever asks means the one that runs.
-priv fn meant_for_another(request: std.json.Value, profile: Option<str>) -> Option<agent.Failure> needs { std.sys.Fs } {
-    let .Some(data) = game.json.text_at(request, "data") else { return .None }
-    let .Some(own) = profile else { return .None }
-    let meant = sys.process.Folders.under(data, data).data() catch { none => return .Some(agent.Failure.usage("args.invalid", none.why)) }
-    if record.settings.same_path(own, meant) || is_same_folder(own, meant) { return .None }
-    .Some(agent.Failure.failed(REFUSED, "The BattlePlan Recorder that is running has its recordings in $own, not in $meant, so nothing was changed.").with_hint("Quit it, then ask again."))
+/// `--data` selects both folders. On Windows they can normally live under different roots.
+/// Clients can also name the settings and data folders directly in `profile` and `dataFolder`.
+priv fn meant_for_another(request: std.json.Value, profile: Option<sys.process.Folders>) -> Option<agent.Failure> needs { std.sys.Fs } {
+    let .Some(folders) = profile else { return .None }
+    if game.json.text_at(request, "data") is .Some(data) {
+        let selected = sys.process.Folders.under(data, data)
+        let own = folders.data() catch { none => return .Some(agent.Failure.failed(REFUSED, none.why)) }
+        let meant = selected.data() catch { none => return .Some(agent.Failure.usage("args.invalid", none.why)) }
+        if different_folder("recordings", own, meant) is .Some(wrong) { return .Some(wrong) }
+        let config = folders.config() catch { none => return .Some(agent.Failure.failed(REFUSED, none.why)) }
+        let settings = selected.config() catch { none => return .Some(agent.Failure.usage("args.invalid", none.why)) }
+        if different_folder("settings", config, settings) is .Some(wrong) { return .Some(wrong) }
+    }
+    if game.json.text_at(request, "profile") is .Some(meant) {
+        let config = folders.config() catch { none => return .Some(agent.Failure.failed(REFUSED, none.why)) }
+        if different_folder("settings", config, meant) is .Some(wrong) { return .Some(wrong) }
+    }
+    if game.json.text_at(request, "dataFolder") is .Some(meant) {
+        let own = folders.data() catch { none => return .Some(agent.Failure.failed(REFUSED, none.why)) }
+        if different_folder("recordings", own, meant) is .Some(wrong) { return .Some(wrong) }
+    }
+    .None
 }
-priv fn is_same_folder(a: str, b: str) -> bool needs { std.sys.Fs } {
-    let (first, second) = (try std.path.resolve(a), try std.path.resolve(b))
-    if first is .Ok(own) && second is .Ok(other) { own == other } else { false }
+priv fn different_folder(what: str, own: str, meant: str) -> Option<agent.Failure> needs { std.sys.Fs } {
+    if same_folder(own, meant) { return .None }
+    .Some(agent.Failure.failed(REFUSED, "The BattlePlan Recorder that is running has its $what in $own, not in $meant, so nothing was changed.").with_hint("Quit it, then ask again."))
 }
-/// The answer to one request, `{ "command": "record stop", "args": { .. } }`. As long as the recorder takes: `timeout` of the request, at most an hour. `profile` is the folder that
-/// everything of this recorder lies in: a request that names another is refused before anything is changed.
-pub fn answer(request: std.json.Value, profile: Option<str>) -> agent.Reply needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+/// Whether two folder paths mean the same directory, resolving symlinks through existing ancestors even when the leaf does not exist yet.
+fn same_folder(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if record.settings.same_path(a, b) { return true }
+    record.settings.same_path(resolved_folder(a), resolved_folder(b))
+}
+priv fn resolved_folder(path: str) -> str needs { std.sys.Fs } {
+    if (try std.path.resolve(path)) is .Ok(real) { return real }
+    let tail: Vec<str> = []
+    let current = path.clone()
+    loop {
+        let .Some(parent) = game.text.parent_path(current) else { return path.clone() }
+        if parent == current { return path.clone() }
+        let name = game.text.path_name(current)
+        if !name.is_empty() { tail.push(name) }
+        if (try std.path.resolve(parent)) is .Ok(real) {
+            let out = real
+            let i = tail.len()
+            while i > 0 {
+                i -= 1
+                out = sys.files.join(out, tail[i])
+            }
+            return out
+        }
+        current = parent
+    }
+}
+/// The answer to one request, `{ "command": "record stop", "args": { .. } }`. As long as the recorder takes: `timeout` of the request, at most an hour.
+/// A request for another profile is refused before anything is changed.
+pub fn answer(request: std.json.Value, profile: Option<sys.process.Folders>) -> agent.Reply needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     if meant_for_another(request, profile) is .Some(refusal) { return agent.Reply.failed(refusal) }
     let args = game.json.copy_at(request, "args")
     let command = game.json.text_at(request, "command") ?? ""
@@ -144,18 +185,25 @@ priv fn start(args: std.json.Value) -> agent.Reply needs { tray.state.Recorder }
     let reply = agent.Reply.ok(status(snapshot, around()))
     if snapshot.build_warning is .Some(warning) { reply.warn("game.unrecognisedBuild", warning) } else { reply }
 }
-/// How it stands once the recorder has connected, or taken over what another one left: whoever asks for the end meanwhile means what comes of it.
-priv fn when_connected(until: u64) -> tray.state.Snapshot needs { tray.state.Recorder, std.sys.Clock, std.tasks.Tasks } {
-    loop {
-        let now = tray.state.Recorder.snapshot()
-        if !(now.phase is .Connecting) || std.sys.Clock.now() >= until { return now }
-        let _ = try std.tasks.sleep(std.time.millis(LOOK_AGAIN))
-    }
-}
+priv fn target(snapshot: tray.state.Snapshot) -> Option<(str, u64)> { .Some((snapshot.campaign.clone()?, snapshot.session_key?)) }
+
+/// A discard is for the campaign and session seen when the request arrived. A save can also wait for the first campaign.
 priv fn stop(args: std.json.Value) -> agent.Reply needs { tray.state.Recorder, std.sys.Clock, std.tasks.Tasks } {
     let discard = game.json.bool_at(args, "discard") ?? false
     let until = std.sys.Clock.now().saturating_add(limit_of(args, 60.0))
-    let snapshot = when_connected(until)
+    let snapshot = tray.state.Recorder.snapshot()
+    let wanted = target(snapshot)
+    loop {
+        if discard && (snapshot.phase is .Connecting | .Recording) && (wanted.is_none() || target(snapshot) != wanted) {
+            return agent.Reply.failed(agent.Failure.failed(REFUSED, "The requested campaign and session could not be confirmed, so nothing was discarded.").with_details(status(snapshot, around())))
+        }
+        if !(snapshot.phase is .Connecting) { break }
+        if std.sys.Clock.now() >= until {
+            return agent.Reply.failed(agent.Failure.timeout("The recorder is still connecting. Ask it to stop again.").with_details(status(snapshot, around())))
+        }
+        let _ = try std.tasks.sleep(std.time.millis(LOOK_AGAIN))
+        snapshot = tray.state.Recorder.snapshot()
+    }
     let key: Option<u64> = if snapshot.phase is .Recording { snapshot.session_key } else { .None }
     let .Some(session_key) = key else { return agent.Reply.failed(agent.Failure.unavailable("recorder.notRecording", "Nothing is being recorded.")) }
     let ended = try tray.state.Recorder.stop_within(discard, session_key, until.saturating_sub(std.sys.Clock.now()))
@@ -285,7 +333,7 @@ priv fn change(args: std.json.Value) -> agent.Reply needs { tray.state.Recorder,
 }
 
 /// False: he has hung up, or there is nothing more to say.
-priv fn answer_over(stream: agent.channel.Stream, request: std.json.Value, profile: Option<str>, command: str) -> bool needs { tray.state.Recorder, Standing, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+priv fn answer_over(stream: agent.channel.Stream, request: std.json.Value, profile: Option<sys.process.Folders>, command: str) -> bool needs { tray.state.Recorder, Standing, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let reply = if Standing.place() is .Some(own) {
         let refusal = refused_at(request, own)
         if refusal is .Some(refused) { agent.Reply.failed(refused.clone()) } else if command == FOLLOW { follow(stream, own); return false } else { answer_native(request) }
@@ -293,10 +341,10 @@ priv fn answer_over(stream: agent.channel.Stream, request: std.json.Value, profi
     (try agent.channel.write_reply(stream, reply.envelope(command))).is_ok()
 }
 
-priv layer RecorderHost(profile: Option<str>, attendance: Attendance): agent.channel.Handler needs { Answering, agent.channel.System, std.sys.Net } {
+priv layer RecorderHost(profile: Option<sys.process.Folders>, attendance: Attendance): agent.channel.Handler needs { Answering, agent.channel.System, std.sys.Net } {
     fn hear(mut stream: agent.channel.Stream, frame: std.json.Value, admitted: bool) -> bool {
         let command = game.json.text_at(frame, "command") ?? "record"
-        if !admitted && command != "record status" && command != "record stop" && command != "panel stop" {
+        if !admitted && command != "record status" && command != "record stop" && command != "record finish" && command != "panel stop" && command != "panel finish" {
             let _ = try agent.channel.write_reply(stream, agent.channel.busy_reply(frame, "recorder.busy", "BattlePlan Recorder has too many open connections."))
             return false
         }
@@ -308,7 +356,7 @@ priv layer RecorderHost(profile: Option<str>, attendance: Attendance): agent.cha
     }
 }
 
-priv fn serve_with_limits(mut listener: agent.channel.Listener, profile: Option<str>, attendance: Attendance, limits: agent.channel.Limits) needs { Answering, agent.channel.System, std.sys.Net } {
+priv fn serve_with_limits(mut listener: agent.channel.Listener, profile: Option<sys.process.Folders>, attendance: Attendance, limits: agent.channel.Limits) needs { Answering, agent.channel.System, std.sys.Net } {
     provide { RecorderHost(profile, attendance) } { let _ = agent.channel.serve(mut listener, limits) }
 }
 
@@ -316,9 +364,9 @@ priv fn serve_with_limits(mut listener: agent.channel.Listener, profile: Option<
 ///
 ///     let listener = agent.channel.Listener.bind(agent.channel.endpoint("recorder", [])?)?
 ///     let stopper = listener.stopper()
-///     scope { let work = fork { serve(mut listener, (try folders.data()).ok(), attendance) }  ..  stopper.stop()  work.join_ok() }
+///     scope { let work = fork { serve(mut listener, .Some(folders), attendance) }  ..  stopper.stop()  work.join_ok() }
 ///     listener.close()
-pub fn serve(mut listener: agent.channel.Listener, profile: Option<str>, attendance: Attendance) needs { Answering, agent.channel.System, std.sys.Net } {
+pub fn serve(mut listener: agent.channel.Listener, profile: Option<sys.process.Folders>, attendance: Attendance) needs { Answering, agent.channel.System, std.sys.Net } {
     serve_with_limits(mut listener, profile, attendance, agent.channel.Limits {})
 }
 /// Whether anybody asks, for a recorder that ends by itself. All tasks that answer share one.

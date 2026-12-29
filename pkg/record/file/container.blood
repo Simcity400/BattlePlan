@@ -50,10 +50,21 @@ pub struct Container {
     pub root: Root
     /// Every run, by number.
     pub runs: Vec<RunRef>
+    /// The end of the revision, for whoever reads it while its recorder writes on (`hold_tail`).
+    priv tail: Ahead = Ahead.nothing()
     /// Which questions stayed open (`Container.answered`).
     unanswered: Shared<std.sync.Mutex<Unanswered>>
     /// Where the epochs of all finished years lie, one or none (`Recording.hold_epochs`).
     pages: Vec<Shared<EpochPages>>
+}
+
+/// Keeps the bytes from a place on in memory. A recorder that goes on moves what lies behind its last lasting section, and nothing before it: so this revision can be read for as long as it takes.
+pub fn Container.hold_tail(mut container: Container, from: u64) needs { Reading } fails { Refused } {
+    let start = std.num.max(from, HEADER_BYTES)
+    if start >= container.length { return }
+    let bytes = std.bytes.Bytes.with_capacity(container.length - start)
+    read_onto(container.fd, start, container.length - start, mut bytes) catch { refused => fail container.told(refused) }
+    container.tail = Ahead { from: start, bytes: move bytes }
 }
 
 /// Opens the newest whole revision of the recording at `path`, and counts the damaged ones behind it. Of its contents
@@ -249,6 +260,7 @@ pub fn Container.section(container: Container, extent: Extent, mut unpacker: Unp
 /// The same into the start of `room`, for whoever reads one section after another. The room only grows, so the bytes of an
 /// earlier section may follow.
 pub fn Container.section_into(container: Container, extent: Extent, mut unpacker: Unpacker, mut room: Vec<u8>) needs { Reading } fails { Refused } {
+    if container.tail.holds(extent) { return unpacker.unpack_section(container.fd, container.length, extent, container.tail.stored(extent), mut room) catch { refused => fail container.told(refused) } }
     unpacker.read(container.fd, container.length, extent, mut room) catch { refused => fail container.noted(container.told_of(refused, extent, mut unpacker)) }
 }
 
@@ -262,6 +274,7 @@ pub fn Container.section_start(container: Container, extent: Extent, count: u64,
 
 /// The stored bytes of the section at `extent`, checked but not unpacked.
 pub fn Container.stored(container: Container, extent: Extent) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    if container.tail.holds(extent) { return container.tail.stored(extent).to_vec() }
     let stored = std.bytes.Bytes.new()
     read_stored(container.fd, container.length, extent, mut stored) catch { refused => fail container.noted(container.told(refused)) }
     stored.into_vec()

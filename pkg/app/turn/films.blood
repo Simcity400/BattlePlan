@@ -16,7 +16,11 @@ namespace app.turn
 
 /// Waits for a hand of its own on the recording. `number`: by which its answers find it. `token`: of the export that the state knows; none for a film that only measures how many bits the job of the
 /// dialog needs.
-linear struct FilmWait { number: u64, token: Option<settings.machine.Token>, role: settings.campaigns.Role, recipe: app.film.Recipe, came: std.sync.Channel<Apart> }
+linear struct FilmWait {
+    number: u64, token: Option<settings.machine.Token>, role: settings.campaigns.Role, recipe: app.film.Recipe, came: std.sync.Channel<Apart>
+    /// The opening while we wait for the keeper to compare the installed files.
+    comparing: Option<settings.machine.Token>
+}
 fn FilmWait.drop(move waits: FilmWait) needs { std.sys.Fs, wgpu.Gpu } {
     let FilmWait { came, .. } = move waits
     close_came(move came)
@@ -118,6 +122,7 @@ linear struct Films {
     catalogue: Vec<app.dialogs.MapStill> = []
     catalogue_of: Vec<CatalogueOf> = []
     catalogue_art: Option<draw.marks.ArtId> = .None
+    is_preview_held: bool = false
 }
 fn Films.new() -> Films { Films { studio: app.film.Studio.new(), stills: app.film.Stills.new(), waits: Vec.new_linear(), runs: Vec.new_linear(), apart: Vec.new_linear(), left: Vec.new_linear() } }
 /// Behind `App.end_films`, which has given back all that lay on the card.
@@ -257,6 +262,8 @@ fn App.do_export(mut a: App, move effect: settings.export.ExportEffect, mut queu
         }
         .Start { token, job } => {
             a.forget_left(.None)
+            // A preview still loading when Export was pressed no longer has a dialog to answer.
+            a.own.films.preview = .None
             a.own.films.no_map = .None
             let why = a.start_export(token, job)
             if why is .Some(own) { queue.push(.Export(.NotFinished(settings.export.NotFinished { token, why: own.clone(), partial: .None }))) }
@@ -301,20 +308,41 @@ priv fn App.start_export(mut a: App, token: settings.machine.Token, job: setting
         .Err(refused) => .Some(refused.why.clone())
     }
 }
+/// Comparison replaces the keeper's share and advances files_era even when every file matches.
+/// A hand taken before then would keep the withheld scripts or lose its source on the way.
+priv fn Held.waits_for_film_files(held: Held) -> bool {
+    !held.reached.is_empty() && held.no_content.is_none() && (held.own.is_empty() || held.own[0].is_held_back())
+}
+priv fn App.film_phase(mut a: App, waits: FilmWait, phase: settings.export.Phase) needs { Drawing } {
+    let .Some(token) = waits.token else { return }
+    let progress = settings.export.Progress { frame: 0, frames: 0, hour: waits.recipe.job.config.first_hour(), phase }
+    let _ = a.act(.Export(.Progress(settings.export.Reported { token, progress })))
+}
 /// Asks for a campaign of its own; the film begins when that has come.
 priv fn App.start_film(mut a: App, token: Option<settings.machine.Token>, move recipe: app.film.Recipe) -> Option<str> needs { Drawing } {
     let .Some(role) = recipe.job.bound_role(a.state.campaigns()) else { return .Some(app.film.NOT_OPEN.clone()) }
-    let came = std.sync.Channel.unbounded<Apart>()
-    let is_lent = a.lend_film(role, recipe.job.branch, !recipe.job.drawn().is_empty(), came.sink())
+    let .Some(at) = a.place_of(role) else { return .Some(app.film.NOT_OPEN.clone()) }
     a.own.films.numbers += 1
     if token is .None { a.own.films.measuring = .Some(a.own.films.numbers) }
-    let waits = FilmWait { number: a.own.films.numbers, token, role, recipe: move recipe, came: move came }
-    if !is_lent {
+    let waits = FilmWait {
+        number: a.own.films.numbers, token, role, recipe: move recipe, came: std.sync.Channel.unbounded<Apart>()
+        comparing: .Some(a.own.held[at].token)
+    }
+    if !a.ask_for_film(mut waits) {
         waits.drop()
         return .Some(app.film.NOT_OPEN.clone())
     }
+    if waits.comparing is .Some(_) { a.film_phase(waits, .Comparing) }
     a.own.films.waits.push_linear(move waits)
     .None
+}
+/// The opening, revision and joins must still match. The comparison may have supplied a new mount of the same campaign.
+priv fn App.ask_for_film(mut a: App, mut waits: FilmWait) -> bool needs { Drawing } {
+    let .Some(at) = a.place_of(waits.role) else { return false }
+    if waits.comparing != .Some(a.own.held[at].token) || waits.recipe.job.bound_role(a.state.campaigns()) != .Some(waits.role) { return false }
+    if a.own.held[at].waits_for_film_files() { return true }
+    waits.comparing = .None
+    a.lend_film(waits.role, waits.recipe.job.branch, !waits.recipe.job.drawn().is_empty(), waits.came.sink())
 }
 /// Step 1, behind `finish_lending`.
 fn App.begin_films(mut a: App) needs { Drawing } {
@@ -323,6 +351,15 @@ fn App.begin_films(mut a: App) needs { Drawing } {
     for one in move all { a.begin_film(move one) }
 }
 priv fn App.begin_film(mut a: App, move waits: FilmWait) needs { Drawing } {
+    if waits.comparing is .Some(_) {
+        if !a.ask_for_film(mut waits) {
+            let token = waits.token
+            waits.drop()
+            return a.film_has_failed(token, app.film.NOT_OPEN)
+        }
+        if waits.comparing is .Some(_) { return a.own.films.waits.push_linear(move waits) }
+        a.film_phase(waits, .Preparing)
+    }
     match move waits.came.try_recv() {
         .Ok(apart) => {
             if waits.goes_apart() { return a.begin_apart(move waits, move apart) }
@@ -498,8 +535,17 @@ fn App.follow_export(mut a: App, still: MapStill) needs { Drawing } {
         a.own.maps.is_for_films = needs_map
         a.clock.is_due = true
     }
+    let is_of_shown = if a.state.campaigns().shown() is .Some(shown) { a.own.maps.is_of(shown.recording.id) } else { false }
+    if needs_film_map_load(needs_map, a.own.maps.begun, a.own.maps.load, a.state.campaigns().shown().is_some(), still.signs is .Some(_), is_of_shown) {
+        a.own.maps.load += 1
+        a.clock.is_due = true
+    }
+}
+fn needs_film_map_load(needs_map: bool, begun: u64, load: u64, has_shown: bool, has_signs: bool, is_of_shown: bool) -> bool {
+    needs_map && begun == load && has_shown && !(has_signs && is_of_shown)
 }
 priv fn App.request_preview(mut a: App) -> bool needs { Drawing } {
+    if a.own.films.is_preview_held { return false }
     let .Some(open) = a.state.export().configuring() else { return false }
     if !(open.preview is .Stale) || open.job.framed.viewport is .None || a.state.export().is_behind() { return false }
     a.act(.Export(.Preview)) is .Done
@@ -548,12 +594,26 @@ priv fn App.answer_gestures(mut a: App, still: MapStill) needs { Drawing } {
     let .Some(lent) = still.lent else { return }
     for gesture in all {
         let next: Option<settings.export.ExportEvent> = if a.state.export().configuring() is .Some(open) { app.film.reframed(gesture, open.job, lent.given.world.basis()) } else { .None }
-        if next is .Some(event) { let _ = a.act(.Export(event)) }
+        if next is .Some(event) { let _ = a.reframe_export(event) }
     }
+}
+/// An untouched map keeps no place. A page can be much larger than its map, so take the camera that drew the widget before fitting the export.
+priv fn App.widget_camera(a: App) -> Option<settings.map.Place> {
+    let open = a.state.export().configuring()?
+    if open.job.framed.place is .Some(_) || open.job.shows_map() { return .None }
+    let .Some(.Widget(id)) = a.state.map_place() else { return .None }
+    let tile = open.job.framed.board.tile(id)?
+    let .Some((page, origin)) = tile.from else { return .None }
+    if origin != id || page != a.state.pages().shown() || a.job_place() is .None || !a.own.maps.is_of(open.job.recording) { return .None }
+    let own = a.map_box()?
+    if !(own.at is .Tile) || a.own.maps.box != .Some(own.box) { return .None }
+    let stands = a.own.maps.stands()?
+    stands.drawn_from
 }
 /// How large the view is on the screen of which the film shows a part, by where the page has just been put (Rust: `match_view`, export_dialog.rs). The preview is asked for only once the job knows it, so the app says it by itself: the dialog hears nothing while nobody touches anything.
 priv fn App.tell_viewport(mut a: App) needs { Drawing } {
     if a.state.export().is_behind() { return }
+    if a.widget_camera() is .Some(place) { let _ = a.act(.Export(.Placed(place))) }
     let .Some(open) = a.state.export().configuring() else { return }
     // The number of a widget says nothing on another page.
     let is_there = if open.job.target is .Widget(page, _) { a.is_page_shown() && a.state.pages().shown() == page } else { true }
@@ -720,7 +780,7 @@ priv fn App.tell_chosen(mut a: App, at: u64) needs { Drawing } {
 priv fn App.follow_catalogue(mut a: App) needs { Drawing } {
     let is_open = is_adding(a.state)
     let was_open = std.mem.replace(mut a.own.films.is_adding, is_open)
-    if !is_open { return }
+    if !is_open || a.own.films.is_preview_held { return }
     let .Some(shown) = a.state.campaigns().shown() else {
         a.own.films.catalogue = []
         a.own.films.catalogue_of = []
@@ -767,6 +827,7 @@ priv fn App.still_is_drawn(mut a: App, move done: app.film.StillDone) needs { Dr
     let .Some(at) = waits_at(a.own.films.stills_for, done.ticket) else { return }
     let one = a.own.films.stills_for.remove(at) catch { std.NotFound {} => return }
     a.clock.is_due = true
+    a.asked.needs_art_frame = true
     match move done.still {
         .Err(why) => a.still_has_failed(one.whom, why)
         .Ok(still) => {

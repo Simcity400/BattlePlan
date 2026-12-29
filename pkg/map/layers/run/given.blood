@@ -23,9 +23,10 @@ pub struct LayerGiven {
     priv offers: Option<view map.raids.RaidOffers>
     priv eye: Heights
     priv in_view: Ground
-    priv later: bool
-    /// Whether nothing of the layer is seen yet, because the camera or a part of the still map has only just come.
-    priv is_first: bool
+    /// Reuse model choices while a live view moves within the hour.
+    pub keeps_choices: bool
+    /// Whether this hour is worked out ahead of the shown picture, beside it.
+    priv is_ahead: bool = false
     /// `LayerGiven.parts_version`.
     priv parts: u64
     /// Another number for each world of the scripts and for each campaign that judges conditions.
@@ -48,8 +49,6 @@ struct Used {
     /// The height that the eye was compared with, as its bits, 0 for none, and whether it stands below.
     priv limit: std.sync.Atomic<u32>
     priv is_below: std.sync.Atomic<bool>
-    /// Whether it has left something for the next picture.
-    priv unfinished: std.sync.Atomic<bool>
     /// Whether the result is what it was before.
     priv same: std.sync.Atomic<bool>
     priv ground: std.sync.Atomic<bool>
@@ -70,7 +69,7 @@ fn Lack.bit(lack: Lack) -> u32 { match lack { .Battles => 1, .Straits => 2 } }
 
 fn Used.nothing() -> Used {
     Used {
-        hours: map.hour.Asked.nothing(), choices: std.sync.Atomic.new(0u32), camera: std.sync.Atomic.new(false), limit: std.sync.Atomic.new(0u32), is_below: std.sync.Atomic.new(false), unfinished: std.sync.Atomic.new(false), same: std.sync.Atomic.new(false), ground: std.sync.Atomic.new(false), marks: std.sync.Atomic.new(false)
+        hours: map.hour.Asked.nothing(), choices: std.sync.Atomic.new(0u32), camera: std.sync.Atomic.new(false), limit: std.sync.Atomic.new(0u32), is_below: std.sync.Atomic.new(false), same: std.sync.Atomic.new(false), ground: std.sync.Atomic.new(false), marks: std.sync.Atomic.new(false)
         straits: std.sync.Atomic.new(false), scripts: std.sync.Atomic.new(false), campaign: std.sync.Atomic.new(false)
         raids: std.sync.Atomic.new(false), offers: std.sync.Atomic.new(false), lacks: std.sync.Atomic.new(0u32)
     }
@@ -82,7 +81,6 @@ struct Holds {
     readings: Vec<map.hour.Reading>
     camera: Option<Heights>
     side: Option<(f32, bool)>
-    is_unfinished: bool
     ground: Option<Ground>
     /// The parts of the options that were asked for.
     choices: Choices
@@ -98,10 +96,9 @@ struct Holds {
     lacks: u32
 }
 
-fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, readings: [], camera: .None, side: .None, is_unfinished: false, ground: .None, choices: Choices { bits: 0 }, marks: .None, straits: .None, scripts: .None, campaign: .None, raids: .None, offers: .None, lacks: 0 } }
+fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, readings: [], camera: .None, side: .None, ground: .None, choices: Choices { bits: 0 }, marks: .None, straits: .None, scripts: .None, campaign: .None, raids: .None, offers: .None, lacks: 0 } }
 fn Holds.went_without(holds: Holds, what: Lack) -> bool { holds.lacks & what.bit() != 0 }
 
-fn Used.leaves_rest(used: Used) { used.unfinished.store(true, .Release) }
 
 fn Used.finds_same(used: Used) { used.same.store(true, .Release) }
 fn Used.is_same(used: Used) -> bool { used.same.load(.Acquire) }
@@ -138,7 +135,6 @@ fn Holds.note(mut holds: Holds, used: Used, scene: Scene) {
     holds.hours = used.hours.hours()
     used.hours.readings(scene.hour, mut holds.readings)
     holds.camera = if used.camera.load(.Acquire) { .Some(scene.camera) } else { .None }
-    holds.is_unfinished = used.unfinished.load(.Acquire)
     let limit = used.limit.load(.Acquire)
     holds.side = if limit != 0 { .Some((std.f32.from_bits(limit), used.is_below.load(.Acquire))) } else { .None }
     holds.ground = if used.ground.load(.Acquire) { .Some(scene.ground) } else { .None }
@@ -154,7 +150,6 @@ fn Holds.note(mut holds: Holds, used: Used, scene: Scene) {
 
 /// Whether every question about the hour and the camera has the same answer in the scene. Other options are noticed by `Layers.look_at`.
 fn Holds.in_scene(holds: Holds, scene: Scene, hour: i32) -> bool {
-    if holds.is_unfinished { return false }
     if holds.ground is .Some(ground) && ground != scene.ground { return false }
     if holds.camera is .Some(camera) && camera != scene.camera { return false }
     if holds.side is .Some((limit, is_below)) && (scene.camera.height < limit) != is_below { return false }
@@ -173,13 +168,6 @@ pub fn LayerGiven.camera(given: LayerGiven) -> Heights {
     given.eye
 }
 
-/// Whether the layer may leave out what takes long to find out for the first time, because the next picture goes on with it. Whoever does calls `leaves_rest`.
-pub fn LayerGiven.may_leave_rest(given: LayerGiven) -> bool { given.later }
-
-/// Whether the layer may come some pictures later altogether, because nobody has seen anything of it yet. Whoever is not done after a while calls `leaves_rest` and
-/// fails: then nothing of it is shown, and the next picture goes on.
-pub fn LayerGiven.may_come_later(given: LayerGiven) -> bool { given.later && given.is_first }
-
 /// For whoever keeps answers of `holds` within an hour: another number when they may be other ones. The layer is then built anew too.
 pub fn LayerGiven.judges_now(given: LayerGiven) -> u64 {
     given.used.weighs()
@@ -187,12 +175,12 @@ pub fn LayerGiven.judges_now(given: LayerGiven) -> u64 {
     given.judges
 }
 
+/// Whether this build may fan its own work out across the thread pool. Ahead-of-time hours keep to their own worker on pools of four or fewer threads so the drawing thread and its overlay keep free workers.
+pub fn LayerGiven.shares_threads(given: LayerGiven) -> bool needs { std.tasks.Tasks } { !(given.is_ahead && std.tasks.Tasks.width() <= 4) }
+
 /// For a layer that keeps something of the still map from build to build: another number when one of its `Layer.parts` has come or was given up since, or the map is another one. Other parts
 /// leave it as it is, which `given.world.version()` does not.
 pub fn LayerGiven.parts_version(given: LayerGiven) -> u64 { given.parts }
-
-/// Something is left out: the layer is built again with the next picture.
-pub fn LayerGiven.leaves_rest(given: LayerGiven) { given.used.leaves_rest() }
 
 /// The layer looked and changed nothing: what it lent for the picture before is the result of this one too, and whoever made something of that need not make it again.
 pub fn LayerGiven.stays_as_it_was(given: LayerGiven) { given.used.finds_same() }
@@ -344,11 +332,14 @@ pub struct Scene {
     pub raids_at: Option<record.file.RunHour> = .None
     /// They say themselves for which hour and country they hold.
     pub raid_offers: Option<view map.raids.RaidOffers> = .None
-    /// Whether a layer that the camera newly comes near may stay away for some pictures (`build_one` makes them one by one), and any other may show what it has for some pictures until its turn
-    /// comes (`Deal`). Not for a picture that has to be whole.
+    /// The view can request missing hour columns from the reader while it moves.
     pub later: bool = false
-    /// Whether the hour is a step of a drag: what is seen already is whole in it, and only what nobody has seen yet may still come later.
+    /// The previous hour's results cannot be reused across a jump.
     pub jumps: bool = false
+    /// Whether this hour is worked out ahead of the shown picture, beside it.
+    pub is_ahead: bool = false
+    /// Whether somebody beside the pictures makes this hour anew for more of the recording (`LayerSlot.renews`), so that the picture goes on with what it has.
+    pub is_renewed: bool = false
 }
 
 // What the hours before tell has one number for all hours that are known: what is worked out ahead of the shown hour makes no layer anew.
@@ -360,8 +351,8 @@ priv fn Scene.version_of_raids(scene: Scene) -> u64 { if scene.raid_memory is .S
 priv fn Scene.version_of_offers(scene: Scene) -> u64 { if scene.raid_offers is .Some(held) { held.version } else { 0 } }
 
 /// What a layer of a wave is given.
-fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers, is_first: bool = false, parts: u64 = 0) -> LayerGiven from { scene, chosen, used, earlier } {
-    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, asked_scripts: scene.scripts, asked_campaign: scene.campaign, raids: scene.raid_memory, raids_at: scene.raids_at, offers: scene.raid_offers, eye: scene.camera, in_view: scene.ground, later: scene.later && (is_first || !scene.jumps), is_first, parts, judges: scene.version_of_scripts() << 1 | (if scene.has_campaign() { 1 } else { 0 }), used, earlier }
+fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers, parts: u64 = 0) -> LayerGiven from { scene, chosen, used, earlier } {
+    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, asked_scripts: scene.scripts, asked_campaign: scene.campaign, raids: scene.raid_memory, raids_at: scene.raids_at, offers: scene.raid_offers, eye: scene.camera, in_view: scene.ground, keeps_choices: scene.later, is_ahead: scene.is_ahead, parts, judges: scene.version_of_scripts() << 1 | (if scene.has_campaign() { 1 } else { 0 }), used, earlier }
 }
 
 priv fn refused(layer: Layer, why: str) -> map.hour.Withheld { map.hour.Withheld { why: "The ${layer.name()} layer is refused: $why" } }

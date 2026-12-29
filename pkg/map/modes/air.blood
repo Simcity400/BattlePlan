@@ -22,6 +22,14 @@ priv const AIR_GOOD: u64 = 1
 priv const AIR_AVERAGE: u64 = 2
 priv const AIR_NEUTRAL: u64 = 3
 
+/// The game sets both the colour's alpha and the strength of the band (0x140e85590).
+fn Area.for_wings(area: Area, targets: [u32], fade: f32) -> Area {
+    if targets.is_empty() || area.alpha == 0 { return area }
+    let at = std.slice.partition_point(targets, { key => key < area.key })
+    if at < targets.len() && targets[at] == area.key { return Area { pulses: true, ..area } }
+    Area { alpha: packed_channel(fade).to_u8(), fill: fade, ..area }
+}
+
 /// Which of the four colours a region has. Our missions only count where `counts` says so.
 fn AirScore.color(score: AirScore, counts: bool) -> u64 fails { map.hour.Withheld } {
     if score.friendly == 0 && score.enemy == 0 {

@@ -2,7 +2,7 @@
 namespace script.effects
 
 /// The character of the scope if he is a scientist. Somebody whom no list holds may be one without that the recording says so.
-fn Telling.scientist(telling: Telling, mut w: Work, scope: script.triggers.Scope) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+fn Telling.scientist(telling: Telling, mut w: Work, scope: script.triggers.Scope) -> Option<view script.triggers.CharacterRow> from { telling } fails { content.Refused } {
     let .Some(character) = telling.character(mut w, scope)? else { return .None }
     telling.whole(mut w, .Scientists)?
     if script.triggers.at_number(telling.texts.given.world.rows.scientists, character.id) is .Some(_) { return .Some(character) }
@@ -24,7 +24,7 @@ fn Telling.field_name(telling: Telling, mut w: Work, operand: [u8], country: u32
 }
 
 /// Who learns, in which field, and how much.
-struct Lesson { who: view record.tables.domains.intelligence.CharacterRow, field: str, value: i64 }
+struct Lesson { who: view script.triggers.CharacterRow, field: str, value: i64 }
 fn Telling.lesson(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, levels: bool) -> Option<Lesson> from { telling } fails { content.Refused } {
     let .Some(who) = telling.scientist(mut w, scopes.this)? else { return .None }
     let fields = children(item) ?? []

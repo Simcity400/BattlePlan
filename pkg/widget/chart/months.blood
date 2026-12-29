@@ -229,6 +229,30 @@ pub struct YearTotal { pub line: draw.text.Line, pub centre: f32, pub at: f32 }
 /// `monthly`: the bars of the months, where years are drawn.
 pub struct MonthsPlace { pub columns: Columns, pub bars: Vec<MonthBar>, monthly: Vec<MonthBar>, pub slots: Vec<MonthSlot>, lines: Vec<u64>, keys: Vec<str>, colours: Vec<(draw.marks.Rgba, f32)>, pub totals: Vec<YearTotal>, pub rows: u8 }
 pub fn MonthsPlace.drills(m: MonthsPlace) -> bool { m.columns is .Years }
+/// Month and year columns can be folded. Locate each end of a gap within its own column.
+priv fn MonthsPlace.edge(m: MonthsPlace, hour: i32, after: bool) -> f32 {
+    let .Some(at) = m.slot_of(hour) else { return if hour < game.time.month_first_hour(m.bars[0].month) { m.slots[0].x.0 } else { m.slots[m.slots.len() - 1].x.1 } }
+    let slot = m.slots[at]
+    let first = game.time.month_first_hour(m.bars[slot.bars.0].month)
+    let last = game.time.month_last_hour(m.bars[slot.bars.1].last)
+    let offset = (hour - first).to_f32() + if after { 1.0 } else { 0.0 }
+    slot.x.0 + (slot.x.1 - slot.x.0) * offset / (last - first + 1).to_f32()
+}
+priv fn month_gap_places(m: MonthsPlace, c: TimeChart, pitch: f32) -> Vec<GapPlace> {
+    let out: Vec<GapPlace> = []
+    if m.slots.is_empty() { return out }
+    let right = m.slots[m.slots.len() - 1].x.1
+    for i in 0..c.gaps.len() {
+        let span = c.gaps[i]
+        if !span.kind.is_gap() { continue }
+        let start = m.edge(span.first, false)
+        let end = m.edge(std.num.min(span.last ?? c.hour(), c.hour()), true)
+        if end <= start { continue }
+        let x1 = end.max(start + pitch).min(right)
+        out.push(GapPlace { gap: i, x: (start.min(x1 - pitch).max(m.slots[0].x.0), x1), label: .None })
+    }
+    out
+}
 /// The bar at `x`, or the nearest.
 priv fn month_slot_at(m: MonthsPlace, x: f32) -> Option<u64> {
     if m.slots.is_empty() { return .None }

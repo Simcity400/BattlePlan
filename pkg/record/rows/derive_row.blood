@@ -48,7 +48,7 @@ priv fn plan_row(s: std.meta.Schema) -> RowPlan fails { std.meta.Refused } {
 
 /// What the generated functions call to put a column's field into its cell, and back.
 @derive(Copy)
-priv struct RowNames { cell: std.meta.Def, stepped: std.meta.Def, put_nested: std.meta.Def, take_nested: std.meta.Def, rounding: std.meta.Def, step: std.meta.Def }
+priv struct RowNames { cell: std.meta.Def, stepped: std.meta.Def, put_nested: std.meta.Def, take_nested: std.meta.Def, take_nested_at: std.meta.Def, rounding: std.meta.Def, step: std.meta.Def }
 
 priv fn step_of(mut b: std.meta.Builder, n: RowNames, c: ColumnPlan) -> std.meta.Expr {
     let raw = std.meta.push_expr(mut b, std.meta.ExprNode.LitI64 { value: c.step })
@@ -77,6 +77,18 @@ priv fn take_cell(mut b: std.meta.Builder, n: RowNames, c: ColumnPlan, column: u
     quote { $(n.stepped).value($(n.cell).take::<$(ty)>($cells, $column)?, $step)? }
 }
 
+/// The same out of a column that many rows take from.
+priv fn take_at(mut b: std.meta.Builder, n: RowNames, c: ColumnPlan, column: u64) -> std.meta.Expr {
+    let places = std.meta.param(mut b, 1)
+    let columns = std.meta.param(mut b, 2)
+    let place = std.meta.param(mut b, 3)
+    let ty = c.ty
+    if c.nested { return quote { $(n.take_nested_at)::<$(ty)>($columns[$places[$column]], $place)? } }
+    if c.step == 0 { return quote { $(n.cell).take_at::<$(ty)>($columns[$places[$column]], $place)? } }
+    let step = step_of(mut b, n, c)
+    quote { $(n.stepped).value($(n.cell).take_at::<$(ty)>($columns[$places[$column]], $place)?, $step)? }
+}
+
 /// Whether the slot holds the column's cell.
 priv fn is_held(mut b: std.meta.Builder, n: RowNames, nested_is_held: std.meta.Def, c: ColumnPlan, column: u64) -> std.meta.Expr {
     let row = std.meta.param(mut b, 0)
@@ -98,6 +110,7 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
         stepped: std.meta.declared_use(s, "record.rows.Stepped")?
         put_nested: std.meta.declared_use(s, "record.rows.put_nested")?
         take_nested: std.meta.declared_use(s, "record.rows.take_nested")?
+        take_nested_at: std.meta.declared_use(s, "record.rows.take_nested_at")?
         rounding: std.meta.declared_use(s, "record.rows.Rounding")?
         step: std.meta.declared_use(s, "record.rows.Step")?
     }
@@ -123,6 +136,8 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
     let rounds: Vec<std.meta.Expr> = []
     let puts: Vec<std.meta.Expr> = []
     let takes: Vec<std.meta.Expr> = []
+    let takes_from: Vec<std.meta.Expr> = []
+    let given = std.meta.param(mut b, 1)
     for i in 0..plan.columns.len() {
         let c = plan.columns[i]
         let field = c.field.clone()
@@ -152,6 +167,8 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
         puts.push(quote { if $mask & $bit != 0 { $put } else { $skip(mut $cells) } })
         let taken = take_cell(mut b, n, c, i)
         takes.push(quote { if $mask & $bit != 0 { $row.$field = $taken } })
+        let taken_from = take_at(mut b, n, c, i)
+        takes_from.push(quote { if $given[$i] < 64u64 { $row.$field = $taken_from } })
     }
 
     let checks: Vec<std.meta.Expr> = []
@@ -210,6 +227,7 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
         std.meta.ImplFn { name: "round", overflow: .Default, body: quote { ..$rounds; } },
         std.meta.ImplFn { name: "put_cells", overflow: .Default, body: quote { ..$puts; } },
         std.meta.ImplFn { name: "take_cells", overflow: .Default, body: quote { ..$takes; } },
+        std.meta.ImplFn { name: "take_from", overflow: .Default, body: quote { ..$takes_from; } },
     ]
     std.meta.emit(b, functions)
 }

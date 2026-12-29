@@ -64,12 +64,13 @@ pub fn Keys.tell_masked<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: 
     for row in rows { given.push(record.rows.Row.key(row)) }
     let is_covered = rises(given)
     if !is_covered {
-        if kept.is_empty() { rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) } } else { sort_both(mut rows, mut kept) }
-        given.sort_by { a, b => a.cmp(b) }
+        let order = record.rows.order_of(given)
+        if !kept.is_empty() { record.rows.put_in_order(mut kept, order.clone()) }
+        record.rows.put_in_order(mut given, order.clone())
+        record.rows.put_in_order(mut rows, move order)
         is_covered = rises(given)
     }
-    let gone: Vec<uint.U128> = []
-    let has_new = false
+    let (gone, new): (Vec<uint.U128>, Vec<uint.U128>) = ([], [])
     let row: u64 = 0
     let old: u64 = 0
     let parts: Vec<Range> = if are_apart(covers) { [] } else { joined(covers) }
@@ -85,7 +86,7 @@ pub fn Keys.tell_masked<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: 
                 old += 1
             }
             if old < keys.keys.len() && keys.keys[old] == given[row] { old += 1 } else {
-                has_new = true
+                new.push(given[row])
                 if !kept.is_empty() && kept[row] != 0 { is_covered = false }
             }
             row += 1
@@ -99,9 +100,8 @@ pub fn Keys.tell_masked<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: 
         keys.forget()
         return .Unavailable(NOT_COVERED)
     }
-    if has_new || !gone.is_empty() {
-        keys.replace(gone, given)
-    }
+    take_out(mut keys.keys, gone)
+    put_in(mut keys.keys, new)
     keys.last.is_told(at)
     if rows.is_empty() && gone.is_empty() { return .Same { on } }
     if !kept.any({ one => one != 0 }) { kept = [] }
@@ -146,21 +146,36 @@ priv fn are_apart(covers: [Range]) -> bool {
     true
 }
 
-/// Takes out the keys that are gone and puts in those of `now` that are new. Both rise.
-priv fn Keys.replace(mut keys: Keys, gone: [uint.U128], now: [uint.U128]) {
-    let next: Vec<uint.U128> = Vec.with_capacity(keys.keys.len() + now.len())
-    let (out, more): (u64, u64) = (0, 0)
-    for key in keys.keys {
-        while more < now.len() && now[more].lt(key) {
-            next.push(now[more])
-            more += 1
+/// Takes these out, all of which are there. Both lists rise. What stands before the first stays where it is.
+priv fn take_out(mut keys: Vec<uint.U128>, gone: [uint.U128]) {
+    if gone.is_empty() { return }
+    let from = first_from(keys, 0, gone[0])
+    let into = from
+    for i in 0..gone.len() {
+        from += 1
+        let end = if i + 1 < gone.len() { first_from(keys, from, gone[i + 1]) } else { keys.len() }
+        while from < end {
+            keys[into] = keys[from]
+            into += 1
+            from += 1
         }
-        if more < now.len() && now[more] == key { more += 1 }
-        if out < gone.len() && gone[out] == key { out += 1 } else { next.push(key) }
     }
-    while more < now.len() {
-        next.push(now[more])
-        more += 1
+    keys.truncate(into)
+}
+/// Puts these in, none of which is there. Both lists rise. What stands before the first stays where it is.
+priv fn put_in(mut keys: Vec<uint.U128>, new: [uint.U128]) {
+    if new.is_empty() { return }
+    let end = keys.len()
+    for key in new { keys.push(key) }
+    let left = new.len()
+    while left > 0 {
+        left -= 1
+        // All that stands behind the new one moves on by as many places as there are new ones before it.
+        let place = std.slice.partition_point(keys[..end]) { key => key.lt(new[left]) }
+        while end > place {
+            end -= 1
+            keys[end + left + 1] = keys[end]
+        }
+        keys[place + left] = new[left]
     }
-    keys.keys = move next
 }

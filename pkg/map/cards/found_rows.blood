@@ -1,0 +1,100 @@
+/// The rows that a text asks for while it is written, for every card that finds out by itself what it needs. It begins with those that the same card asked for last: while the campaign plays these are mostly all of them.
+namespace map.cards
+
+/// What stays of them from card to card, for one thread and one recording. In `rows.frame` lies all that a card is written from.
+///
+/// ```blood
+/// found.begin(on, kept, moment, ask, of_units, units)
+/// loop {
+///     let tip = write(found.rows.frame, found.rows.links)
+///     match found.more(on, kept, moment, ask) { .Enough => break, .Again => continue, .Lacks(why) => .. }     // the last: whole tables
+/// }
+/// ```
+struct FoundRows {
+    rows: HourRows
+    book: record.derive.RowBook
+    parts: Vec<FoundPart>
+    /// Tables of which a card of some kind wanted to go through all rows: for that kind they are read whole from then on.
+    wholes: Vec<(str, record.tables.Table)>
+}
+/// Some rows of a table, by the keys from and to which they were asked for. `times`: how often more of them were wanted for this card.
+struct FoundPart { table: record.tables.Table, keys: Vec<(record.file.Key, record.file.Key)>, times: u64 }
+/// What a card may ask for. `kind`: cards of one kind go through the same tables. `is_same`: it is the card of before, at another hour perhaps.
+@derive(Copy)
+struct FoundAsk { kind: view str, wanted: view Vec<record.derive.Wanted>, is_same: bool }
+/// `Again`: there are more rows now, so the text is written once more.
+enum Found { Enough, Again, Lacks(str) }
+
+/// Small tables that nearly every card goes through.
+priv const GONE_THROUGH: [record.tables.Table; 6] = [.CountryLinks, .Countries, .SimulationFeatures, .Clock, .ModifierDefinitions, .ReservedCountryNaming]
+/// Each time that more rows are wanted the text is written once more. A table that goes on like this is cheaper whole.
+priv const OFTEN: u64 = 6
+
+fn FoundRows.new() -> FoundRows {
+    let rows = HourRows.new()
+    rows.frame = record.derive.Frame.noting(0)
+    FoundRows { rows, book: record.derive.RowBook.new(), parts: [], wholes: [] }
+}
+/// Whether cards of the kind go through all of the table.
+priv fn FoundRows.is_whole(own: FoundRows, kind: str, table: record.tables.Table) -> bool { std.slice.any(GONE_THROUGH, { one => one == table }) || own.wholes.any({ one => one.1 == table && one.0 == kind }) }
+
+/// The kinds of cards with the tables that they go through, for whoever measures.
+fn FoundRows.went_through(own: FoundRows) -> Vec<str> { ["${one.0}: ${one.1.name()}" for one in own.wholes] }
+
+/// Goes to the hour, with the rows that are known to be needed: those of the card before when this one is the same, otherwise the row of each of `units` in the tables that have one.
+fn FoundRows.begin(mut own: FoundRows, on: record.file.Recording, kept: record.hour.Kept, moment: map.hour.Moment, ask: FoundAsk, of_units: [record.tables.Table], units: [u64]) needs { record.file.Reading, std.tasks.Tasks } {
+    if own.rows.at != .Some(moment.at) { let _ = own.rows.go_to(moment.at) }
+    for part in mut own.parts { part.times = 0 }
+    if !ask.is_same {
+        // No row of the card before may stand for one of this card. Tables that are there whole may stay.
+        for part in own.parts { if !own.rows.has_all(record.derive.Wanted { table: part.table, mask: 0 }) { own.rows.frame.put(record.derive.Held.without(part.table, .Unavailable { reason: record.derive.NOT_SELECTED })) } }
+        let keys = [(record.file.Key { high: 0, low: unit }, record.file.Key { high: 0, low: unit }) for unit in units]
+        own.parts = [FoundPart { table: one.table, keys: if std.slice.any(of_units, { table => table == one.table }) { keys.clone() } else { [] }, times: 0 } for one in ask.wanted.view_of()]
+    }
+    let tables: Vec<record.tables.Table> = []
+    for one in ask.wanted.view_of() {
+        tables.push(one.table)
+        if !own.is_whole(ask.kind, one.table) && !own.rows.has_all(one) { own.rows.put_part(record.derive.Held.unasked(on, one, moment.at)) }
+    }
+    own.bring(on, kept, moment, ask, tables)
+    let _ = own.rows.frame.take_unread()
+}
+/// Reads what the text asked for and was not there.
+fn FoundRows.more(mut own: FoundRows, on: record.file.Recording, kept: record.hour.Kept, moment: map.hour.Moment, ask: FoundAsk) -> Found needs { record.file.Reading, std.tasks.Tasks } {
+    let unread = own.rows.frame.take_unread()
+    if unread.is_empty() { return .Enough }
+    let tables: Vec<record.tables.Table> = []
+    for one in unread {
+        if own.is_whole(ask.kind, one.table) { continue }
+        let .Some(place) = own.parts.find_index({ part => part.table == one.table }) else { continue }
+        if !tables.contains(one.table) {
+            tables.push(one.table)
+            own.parts[place].times += 1
+        }
+        if one.are_all() || own.parts[place].times > OFTEN { own.wholes.push((ask.kind.to_owned(), one.table)) } else { own.parts[place].keys.push((one.first, one.last)) }
+    }
+    if tables.is_empty() { return .Lacks("it asks for rows of ${unread[0].table.name()}, which can't be read by themselves") }
+    own.bring(on, kept, moment, ask, tables)
+    .Again
+}
+priv fn FoundRows.bring(mut own: FoundRows, on: record.file.Recording, kept: record.hour.Kept, moment: map.hour.Moment, ask: FoundAsk, tables: Vec<record.tables.Table>) needs { record.file.Reading, std.tasks.Tasks } {
+    let (whole, asked): (Vec<record.derive.Wanted>, Vec<record.derive.RowsAsked>) = ([], [])
+    for one in ask.wanted.view_of() {
+        if !tables.contains(one.table) || own.rows.has_all(one) { continue }
+        if own.is_whole(ask.kind, one.table) {
+            whole.push(one)
+            continue
+        }
+        let .Some(place) = own.parts.find_index({ part => part.table == one.table }) else { continue }
+        if !own.parts[place].keys.is_empty() { asked.push(record.derive.RowsAsked { wanted: one, keys: own.parts[place].keys.clone() }) }
+    }
+    let _ = own.rows.fill_wanted(on, kept, moment.at, whole)
+    for held in move own.book.read(on, kept, asked, moment.at) { own.rows.put_part(move held) }
+    if tables.contains(.NavalSupremacy) { own.rows.note_dominance(on, moment) }
+}
+
+/// The tables that have a row for each of the units that a card is about.
+priv const OF_DIVISIONS: [record.tables.Table; 5] = [.Divisions, .DivisionStatus, .DivisionPanelStats, .DivisionMovement, .ArmyIconInputs]
+priv const OF_FORCES: [record.tables.Table; 5] = [.TaskForces, .TaskForceCounterInputs, .TaskForceMapMotion, .NavalTaskForceComposition, .NavalRepairTaskForces]
+fn Ask.of_units(ask: Ask) -> Vec<record.tables.Table> { match ask { .Land(_) => OF_DIVISIONS.to_vec(), .Force(_) | .Port(_) => OF_FORCES.to_vec(), _ => [] } }
+fn Ask.units(ask: Ask) -> Vec<u64> { match ask { .Land(own) => own.members.clone(), .Force(own) => own.members.clone(), .Port(own) => own.members.clone(), _ => [] } }

@@ -1,8 +1,11 @@
 unit = "spain-pages"
 folders = ["pkg/campaign/open", "pkg/dash/page", "pkg/facts/all", "pkg/facts/sweep", "pkg/facts/kit", "pkg/facts/research", "pkg/facts/naval", "pkg/facts/production", "apps/parity/spain-pages"]
 
+# `parity_spain_pages` (its head says what each line means): the pages that the app comes with, with the options that their widgets begin with, read out of a recording one after the other. No window and
+# no card. LONG is the Rust app's own copy of the user's Spain campaign in format 8 (long8), OLD the same campaign in format 1 (spain1).
 build = "python tools/blood.py build parity_spain_pages.main --final -o BIN/pages.exe"
 
+# None of these figures is that of a --final build: the sandboxes ended it for memory four times. They are of optimised builds without link-time optimisation (12:50, 26 December), on a computer that others used.
 [[cost]]
 what = "every finding of LONG at once: ms on the clock and of processor time, 16 threads, six rounds. Before: all sweeps of a run one after the other on one thread (`f2 cost LONG 1 all`)"
 ours = "3,187 to 8,210 on the clock, 12,391 to 13,969 of processor; before 25,484 of processor and 27,323 on the clock (that one on a sandbox)"
@@ -27,6 +30,9 @@ ours = "overview 1,291 against 6,260 and 2,656 against 4,641; country-overview 2
 what = "most private memory, MB, two rounds: all findings of LONG with the content beside them; the same program without them; the old sweep alone in a program without content"
 ours = "1,117 and 1,176; 567 and 575; 822 and 826. Whether the lanes take more than the old sweep did is not told by this"
 
+# Whole turns of the real pages, with their board and somebody beside the frames (`turns`, turns.blood), 26 December, 20:24 to 20:28, 12 threads, one round each, an optimised build without link-time
+# optimisation on a computer that others used. NEW holds its findings, as a recording made today does; LONG holds none. HOUR 60811158, 312 to 513 turns a page: the first look, half a year away, back,
+# 300 hours that are played, a pause. By the thread's own cycles.
 [[cost]]
 what = "the longest turn of the task that draws, ms of its thread, NEW and LONG: over the first look, a jump of half a year and back; while it plays"
 ours = """
@@ -41,12 +47,14 @@ research 20 and 12, all 420 and 811; army 1,252 and 709, all 1,816 and 3,410; ai
 rust = "with its cache folder filled, all of a page: 546, 2,157, 1,140, 578, 469, 266, 500, 281, 141, 125, 203 (one round, 12:27, window and drawing in it)"
 slower_than_rust = "whole pages of NEW on nine of eleven: overview 4.9 times, country-overview 4.0, diplomacy 2.2, economy 6.1, research 1.6, army 3.6, air 1.5, navy 8.9, occupation 3.2. Quicker: politics, intelligence"
 
+# What a drawing keeps from hour to hour has to come to what it finds when it begins anew: 48 hours of the campaign, once from half a year before and once from as near as a chart begins.
 [[case]]
 name = "lines"
 kind = "parts"
 recordings = ["long8"]
 blood = ["{recording}", "{game}", "{user}", "{cache}", "-", "lines", "naval.convoys", "production.stockpile"]
 
+# Every finding of every run has to come out of the first format as it comes out of a later one.
 [[case]]
 name = "same"
 kind = "parts"
@@ -59,6 +67,7 @@ kind = "parts"
 recordings = ["long8"]
 blood = ["{recording}", "{game}", "{user}", "{cache}", "60811158"]
 
+# Fails when a turn takes 8 ms or more of its thread, or when a widget waits although nobody has anything to do. It fails today by the first; no widget waits.
 [[case]]
 name = "turns"
 kind = "parts"

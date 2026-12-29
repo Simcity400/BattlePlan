@@ -9,13 +9,13 @@
   ["app", "page", "Battles", "--add", "land-battles/default", "--timeout", "120"],
   ["app", "widget", "Land Battles", "--expand", "--timeout", "120"],
   {"keep": "log"},
-  ["app", "click", "at:600,240"],
+  {"click": "9th Battle of Amiens", "in": "Land Battles", "role": "row"},
   {"keep": "details"},
-  ["app", "settings", "--set", "windows.battle.land=Map"],
+  {"click": "Map", "in": "Land Battle", "role": "tab"},
   {"keep": "map-side"},
   ["app", "settings", "--set", "windows.battle.land=Details", "--set", "windows.battle.folds.land.Course=off", "--set", "windows.battle.folds.land.Equipment=off", "--set", "windows.battle.folds.land.Forces=off", "--set", "windows.battle.folds.land.Reinforcements=off", "--set", "windows.battle.folds.land.Tactics=off", "--set", "windows.battle.folds.land.Weather=off"],
   ["app", "key", "Escape"],
-  ["app", "click", "at:600,240"],
+  {"click": "9th Battle of Amiens", "in": "Land Battles", "role": "row"},
   {"keep": "folded", "against": "details"}
  ]
 }

@@ -21,9 +21,9 @@ pub struct Flag { pub tag: str, pub art: str }
 /// A recording whose file is being brought up to date, and how far that is from 0 to 1 if anybody knows.
 @derive(Copy, Eq)
 pub struct Upgrading { pub role: settings.campaigns.Role, pub progress: Option<f32> = .None }
-/// What an open recording was made with, and what it does not hold. All but `unheld` is `campaign.open.Campaign.recorded_with`.
+/// What an open recording was made with, what it does not hold and which game rules used their built-in value.
 @derive(Eq)
-pub struct Recorded { pub game_version: str, pub format: Option<u32>, pub recorder: Option<str>, pub mods: Vec<str>, pub dlc: Vec<str>, pub histories: u64, pub unheld: Vec<game.values.unheld.Group> = [] }
+pub struct Recorded { pub game_version: str, pub format: Option<u32>, pub recorder: Option<str>, pub mods: Vec<str>, pub dlc: Vec<str>, pub histories: u64, pub unheld: Vec<game.values.unheld.Group> = [], pub defaults: Vec<str> = [] }
 @derive(Copy, Eq)
 pub enum Dot { Busy, Refused, Unsaved }
 /// The button with the aircraft that is flown.

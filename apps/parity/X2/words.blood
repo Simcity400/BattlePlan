@@ -10,6 +10,15 @@ priv layer Ruled: draw.text.Measure {
         out * style.size
     }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { std.f32.NAN }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> {
+        let out: Vec<f32> = Vec.with_capacity(words.len())
+        for one in words {
+            let sum: f32 = 0.0
+            for c in one.chars() { sum += if c >= '0' && c <= '9' { 0.55f32 } else if c == ' ' || c == '.' || c == ',' || c == 'i' || c == 'l' { 0.25f32 } else { 0.6f32 } }
+            out.push(sum * style.size)
+        }
+        out
+    }
 }
 pub fn words(given: str) -> str {
     let out = ""

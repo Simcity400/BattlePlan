@@ -14,7 +14,15 @@ priv const LOOKS: str = "map-looks."
 /// often whether to `stop`. It holds about `ROOM` bytes of cells at a time.
 pub fn tells_the_same(container: record.file.Container, treated: record.file.Container, stop: Stop) needs { Writing } fails { NotWritten } {
     let unpacker = record.file.Unpacker.open()
-    let done = try tells(container, treated, mut unpacker, stop)
+    let done = try tells(container, treated, false, mut unpacker, stop)
+    unpacker.close()
+    done?
+}
+/// The same for two recordings of one session that were committed at other hours: their facts, runs, words, rows, logs and cells. What the recorder keeps from commit to commit is left out, its
+/// records among it (`record.session.read_records`), and so are the findings: they come in parts, and where one ends depends on when somebody asked.
+pub fn tells_the_same_hours(container: record.file.Container, other: record.file.Container, stop: Stop) needs { Writing } fails { NotWritten } {
+    let unpacker = record.file.Unpacker.open()
+    let done = try tells(container, other, true, mut unpacker, stop)
     unpacker.close()
     done?
 }
@@ -42,12 +50,13 @@ priv const ROOM: u64 = 268_435_456
 priv const CHANGE_COSTS: u64 = 100
 priv const ROW_COSTS: u64 = 64
 
-priv fn tells(container: record.file.Container, treated: record.file.Container, mut unpacker: record.file.Unpacker, stop: Stop) needs { Writing } fails { NotWritten } {
+priv fn tells(container: record.file.Container, treated: record.file.Container, only_hours: bool, mut unpacker: record.file.Unpacker, stop: Stop) needs { Writing } fails { NotWritten } {
     if container.runs.len() != treated.runs.len() { fail differs("its runs") }
     if !same_facts(container, treated, mut unpacker, stop)? { fail differs("its facts") }
-    if records_of(container, mut unpacker)? != records_of(treated, mut unpacker)? { fail differs("the recorder's records") }
-    if caller_state(container, mut unpacker)? != caller_state(treated, mut unpacker)? { fail differs("the recorder's own state") }
+    if !only_hours && records_of(container, mut unpacker)? != records_of(treated, mut unpacker)? { fail differs("the recorder's records") }
+    if !only_hours && caller_state(container, mut unpacker)? != caller_state(treated, mut unpacker)? { fail differs("the recorder's own state") }
     for held in container.root.named {
+        if only_hours { break }
         if held.name == LAYOUT_NAME || held.name.starts_with(LOOKS) || APP_NAMES.any({ name => held.name == name }) { continue }
         stop.check()?
         let .Some(at) = treated.root.named.find_index({ other => other.name == held.name }) else { fail differs("section ${held.name}") }
@@ -64,7 +73,7 @@ priv fn tells(container: record.file.Container, treated: record.file.Container, 
         let words = container.lexicon(one, mut unpacker) catch { why => fail .Held(why) }
         let others = treated.lexicon(other, mut unpacker) catch { why => fail .Held(why) }
         if words != others { fail differs("the words of run $run") }
-        let pairs = pairs_of(container, one, treated, other, mut unpacker, stop)?
+        let pairs = pairs_of(container, one, treated, other, only_hours, mut unpacker, stop)?
         let from: u64 = 0
         while from < pairs.len() {
             let (to, bytes) = (from, 0u64)
@@ -81,12 +90,13 @@ priv fn tells(container: record.file.Container, treated: record.file.Container, 
 }
 
 /// Everything of a run that has to be compared, in its order. Fails when something is missing that nobody can make again.
-priv fn pairs_of(container: record.file.Container, one: record.file.RunDirectory, treated: record.file.Container, other: record.file.RunDirectory, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<Pair> needs { Writing } fails { NotWritten } {
+priv fn pairs_of(container: record.file.Container, one: record.file.RunDirectory, treated: record.file.Container, other: record.file.RunDirectory, only_hours: bool, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<Pair> needs { Writing } fails { NotWritten } {
     let pairs: Vec<Pair> = []
     let matched: Vec<bool> = Vec.filled(other.tables.len(), false)
     for table in 0..one.tables.len() {
         let id = one.tables[table].table
         let what = "${table_text(container, id)} of run ${one.run}"
+        if only_hours && finding_name(container.root.forms, id) is .Some(_) { continue }
         let .Some(place) = other.tables.find_index({ held => same_form(container, id, treated, held.table) }) else {
             if may_go(container, id) { continue }
             fail differs(what)
@@ -114,7 +124,7 @@ priv fn is_twice(container: record.file.Container, directory: record.file.RunDir
 }
 
 /// Whether no section of a table is damaged.
-priv fn is_whole(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
+fn is_whole(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
     let extents: Vec<record.file.Extent> = []
     table_extents(table, mut extents)
     let seen: Set<u64> = Set.new()

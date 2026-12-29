@@ -7,7 +7,7 @@ fn View.bare(camera: map.base.Camera, shape: ViewShape, shown: ShownHour) -> Vie
     let slot = HourSlot.new(map.hour.History.nothing())
     slot.shown = .Some(shown)
     View {
-        slot, next: NextLane.new(), camera, shape, targets: move targets, next_targets: Vec.new_linear<Targets>(), small: Vec.new_linear<Targets>(), passes: PassSet.nothing(shape.quality), next_passes: Vec.new_linear<PassSet>(), figures: FiguresShown.new(), hour: HourShown.new(), own: OwnHeld.nothing()
+        slot, next: NextLane.new(), camera, shape, targets: move targets, next_targets: Vec.new_linear<Targets>(), passes: PassSet.nothing(shape.quality), next_passes: Vec.new_linear<PassSet>(), figures: FiguresShown.new(), hour: HourShown.new(), own: OwnHeld.nothing()
         passed: PassedHours.new(), texts: map.names.FloatingTexts.new(), glides: map.reads.routes.Glides.new(), scripts: ScriptsHeld.new(), speeds: .None, lamps: [], ahead: Vec.new_linear<AheadList>(), ahead_room: Vec.new_linear<AheadList>()
         pieces: Vec.new_linear<wgpu.Piece>(), work: Vec.new_linear<wgpu.CommandBuffer>(), work_room: Vec.new_linear<wgpu.CommandBuffer>()
     }

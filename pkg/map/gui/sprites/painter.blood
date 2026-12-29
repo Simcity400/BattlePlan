@@ -24,7 +24,7 @@ struct Stroke { onto: Sheeted, kind: RunKind, cut: Option<[u32; 4]>, first: u32,
 
 /// An icon of a free camera, or a window that is scaled as a whole: some sprites, how they are placed, and how pale the whole is.
 @derive(Copy)
-struct Group { from: u32, end: u32, placement: Placement, fading: Option<([u32; 4], f32)>, page: u32, corner: [u32; 2] }
+struct Group { from: u32, end: u32, skipped: bool = false, placement: Placement, fading: Option<([u32; 4], f32)>, page: u32, corner: [u32; 2] }
 
 /// A picture made of a text, kept while the same text is drawn.
 @derive(Copy)
@@ -72,6 +72,7 @@ enum Lies {
     Plain { first: u32 }
 }
 priv const NO_MATRIX: u32 = 0xffff_ffff
+priv const NO_SPOT: u32 = 0xffff_ffff
 @derive(Copy)
 struct Spot { quad: u32, lies: Lies }
 
@@ -98,10 +99,11 @@ pub linear struct Painter {
     ticks: u64
     fresh: Fresh
     spots: Vec<Spot>
+    /// By quad its place in `spots`, or `NO_SPOT`.
+    spot_of_quad: Vec<u32>
     /// Whether a sprite takes the matrix of another one along to its pixels, so that nothing can be moved by itself.
     holds_still: bool
 
-    order: Vec<u32>
     keys: Vec<OrderKey>
     groups: Vec<Group>
     /// What the draws bind, in their order.
@@ -183,8 +185,8 @@ priv fn Room.none(usage: u64) -> Room { Room { buffer: .None, bytes: 0, usage: u
 pub fn Painter.open(card: wgpu.Card, passes: shade.Passes, art: Art, format: wgpu.TextureFormat) -> Painter needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let own = Own.open(card, format)?
     let out = Painter {
-        batch: Batch.new(), pens: Pens { format }, own, art_origin: art.origin, seen: std.u64.MAX, is_layer: false, filled: .None, moves: 0, ticks: 0, fresh: ALL_FRESH, spots: [], holds_still: false
-        order: [], keys: [], groups: [], floats: [], rows: [], records: [], corners: [], plain: [], composites: [], uniforms: [], packed: [], strokes: [], shelves: Shelves { page: [0, 0], extents: [], x: 0, y: 0, row: 0 }
+        batch: Batch.new(), pens: Pens { format }, own, art_origin: art.origin, seen: std.u64.MAX, is_layer: false, filled: .None, moves: 0, ticks: 0, fresh: ALL_FRESH, spots: [], spot_of_quad: [], holds_still: false
+        keys: [], groups: [], floats: [], rows: [], records: [], corners: [], plain: [], composites: [], uniforms: [], packed: [], strokes: [], shelves: Shelves { page: [0, 0], extents: [], x: 0, y: 0, row: 0 }
         ready: Ready.nothing(), passed: .None
         texts: [], pages: [], pages_used: 0, bound: Map.new(), bound_to_one: Map.new(), last_shelf: .None, bound_groups: [], plain_groups: [], single_views: []
         row_rooms: [], record_room: Room.none(wgpu.BufferUsage.STORAGE), corner_room: Room.none(wgpu.BufferUsage.VERTEX), plain_room: Room.none(wgpu.BufferUsage.VERTEX)
@@ -274,7 +276,7 @@ priv const OPAQUE: f32 = 1.0f32 - 0.5f32 / 255.0f32
 
 /// Everything of one picture that does not change from sprite to sprite.
 @derive(Copy)
-priv struct Scene { size: [u32; 2], ui_scale: f32, viewport: [u32; 2] }
+struct Scene { size: [u32; 2], ui_scale: f32, viewport: [u32; 2] }
 
 /// Notes in the art which pictures are seen, so that `Shelf` keeps them: also those of windows that stand, for which nobody looks.
 priv fn Painter.note_shown(mut painter: Painter, art: Art, batch: Batch) {
@@ -328,23 +330,30 @@ priv fn Painter.fill_from(mut painter: Painter, card: wgpu.Card, passes: shade.P
 
 priv fn Painter.fill_anew(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, batch: Batch, scene: Scene) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let size = scene.size
-    painter.sort(batch)
+    painter.spot_of_quad.clear()
+    for _ in 0..batch.now.quads.len() { painter.spot_of_quad.push(NO_SPOT) }
     painter.gather(card, batch, scene)?
     let bound = Bound.nothing()
     let shown: u64 = 0
     for at in 0..painter.groups.len() {
         let group = painter.groups[at]
+        painter.screen_sprites(card, passes, art, batch, scene, shown, group.from.to_u64(), mut bound)?
         shown = group.end.to_u64()
+        if group.skipped { continue }
         let (placement, onto, within): (Placement, Sheeted, [u32; 4]) = if group.fading is .Some(fading) {
             let cell = [group.corner[0], group.corner[1], group.corner[0] + fading.0[2], group.corner[1] + fading.0[3]]
             painter.composite(group.page, cell, fading.0, size, fading.1)
             let page = painter.pages[group.page.to_u64()].size
-            (Placement { shift: [group.corner[0].to_f32() - fading.0[0].to_f32(), group.corner[1].to_f32() - fading.0[1].to_f32()], out: page, ..group.placement }, .Page(group.page), cell)
+            (Placement { shift: [group.placement.shift[0] + group.corner[0].to_f32() - fading.0[0].to_f32(), group.placement.shift[1] + group.corner[1].to_f32() - fading.0[1].to_f32()], out: page, ..group.placement }, .Page(group.page), cell)
         } else { (group.placement, .Screen, [0, 0, size[0], size[1]]) }
-        for place in group.from.to_u64()..group.end.to_u64() { painter.sprite(card, passes, art, batch, painter.order[place], scene, placement, onto, within, mut bound)? }
+        for place in group.from.to_u64()..group.end.to_u64() { painter.sprite(card, passes, art, batch, painter.keys[place].at, scene, placement, onto, within, mut bound)? }
     }
-    for place in shown..painter.order.len() {
-        let at = painter.order[place]
+    painter.screen_sprites(card, passes, art, batch, scene, shown, painter.keys.len(), mut bound)?
+}
+priv fn Painter.screen_sprites(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, batch: Batch, scene: Scene, from: u64, end: u64, mut bound: Bound) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let size = scene.size
+    for place in from..end {
+        let at = painter.keys[place].at
         painter.sprite(card, passes, art, batch, at, scene, scene.placement(batch.now.quads[at.to_u64()].zoom), .Screen, [0, 0, size[0], size[1]], mut bound)?
     }
 }
@@ -360,7 +369,7 @@ priv fn Painter.empty(mut painter: Painter) needs { wgpu.Gpu } {
     painter.fresh = ALL_FRESH
     painter.holds_still = false
     painter.spots.clear()
-    painter.order.clear()
+    painter.spot_of_quad.clear()
     painter.keys.clear()
     painter.groups.clear()
     painter.floats.clear()
@@ -386,7 +395,12 @@ priv fn Painter.empty(mut painter: Painter) needs { wgpu.Gpu } {
     if gone { painter.forget_groups() }
 }
 
-priv fn Painter.sort(mut painter: Painter, batch: Batch) {
+/// A line chart uses all four point components for RGB and height. Its shader has no alpha, so the whole chart fades on a page.
+priv fn Batch.fading_line(batch: Batch, quad: Quad) -> bool {
+    quad.color[3] < 1.0 && quad.exact is .Some(exact) && exact.draw != NO_DRAW && batch.now.draws[exact.draw.to_u64()].declaration == .LineChart
+}
+priv fn Batch.sort(batch: Batch, mut keys: Vec<OrderKey>) -> bool {
+    let fading_lines = false
     let sorted = true
     let last = OrderKey { band: 0, layer: 0, picture: 0, at: 0 }
     for at in 0..batch.now.quads.len() {
@@ -395,54 +409,66 @@ priv fn Painter.sort(mut painter: Painter, batch: Batch) {
         if batch.look_of(quad.anchor) is .Some(look) {
             if !look.shown { continue }
             band = look.present.rank.to_u64()
-        }
+        } else if batch.fading_line(quad) { fading_lines = true }
         let key = OrderKey { band, layer: quad.layer, picture: if quad.exact is .Some(_) { 0 } else { quad.picture.at }, at: at.to_u32() }
         if key.before(last) { sorted = false }
-        painter.keys.push(key)
+        keys.push(key)
         last = key
     }
-    if !sorted { painter.keys.sort_unstable_by { a, b => if a.before(b) { .Less } else if b.before(a) { .Greater } else { .Equal } } }
-    for key in painter.keys { painter.order.push(key.at) }
+    if !sorted { keys.sort_unstable_by { a, b => if a.before(b) { .Less } else if b.before(a) { .Greater } else { .Equal } } }
+    fading_lines
 }
 
-/// Moves every sprite to where it stands now. Answers whether that was all there is to do.
+/// Moves one sprite to where it stands now.
+priv fn Painter.move_spot(mut painter: Painter, batch: Batch, scene: Scene, whole: [u32; 4], one: u64) needs { sys.maths.C } {
+    let spot = painter.spots[one]
+    let quad: view Quad = batch.now.quads[spot.quad.to_u64()]
+    let by = batch.pushed_by(quad.anchor)
+    let placement = scene.placement(quad.zoom)
+    let .Some(exact) = quad.exact else {
+        if spot.lies is .Plain { first } {
+            painter.put_plain_places(first, plain_places(quad, by, scene, placement))
+            painter.fresh.plain = true
+        }
+        return
+    }
+    let draw: view Draw = batch.now.draws[exact.draw.to_u64()]
+    let matrix = batch.now.clip_matrix(draw, by, viewport_of(draw, scene), placement.clip_move())
+    let cut = scene.cut(pushed_clip(exact.scissor, by), placement, whole, .None)
+    match spot.lies {
+        .Joined { record, areas, at } => {
+            for stage in 0u64..2 { if at[stage] != NO_MATRIX { put_matrix(mut painter.rows[areas[stage].to_u64()], at[stage], painter.pens.strides[areas[stage].to_u64()].to_u64(), matrix) } }
+            painter.fresh.rows = true
+            let begin = record.to_u64() * RECORD_WORDS
+            let sides = clip_sides(cut, scene.size)
+            for side in 0u64..4 { if painter.records[begin + side] != sides[side].to_bits() {
+                painter.records[begin + side] = sides[side].to_bits()
+                painter.fresh.records = true
+            } }
+        }
+        .Single { stroke, at } => {
+            for stage in 0u64..2 { if at[stage] != NO_MATRIX { put_matrix(mut painter.uniforms, at[stage], UNIFORM_STEP, matrix) } }
+            painter.fresh.uniforms = true
+            painter.strokes[stroke.to_u64()].cut = cut
+        }
+        .Plain { .. } => ()
+    }
+}
+
+/// Moves every sprite that moved to where it stands now. Answers whether that was all there is to do.
 priv fn Painter.move_along(mut painter: Painter, batch: Batch, scene: Scene) -> bool needs { sys.maths.C } {
     if painter.holds_still || painter.groups.len() > 0 { return false }
     let whole: [u32; 4] = [0, 0, scene.size[0], scene.size[1]]
-    for one in 0..painter.spots.len() {
-        let spot = painter.spots[one]
-        let quad: view Quad = batch.now.quads[spot.quad.to_u64()]
-        let by = batch.pushed_by(quad.anchor)
-        let placement = scene.placement(quad.zoom)
-        let .Some(exact) = quad.exact else {
-            if spot.lies is .Plain { first } {
-                painter.put_plain_places(first, plain_places(quad, by, scene, placement))
-                painter.fresh.plain = true
+    if !batch.moved_all && batch.moves == painter.moves + 1 && !batch.moved_ranges.is_empty() && painter.spot_of_quad.len() == batch.now.quads.len() {
+        for range in batch.moved_ranges {
+            for quad in range.0.to_u64()..range.1.to_u64() {
+                let one = painter.spot_of_quad[quad]
+                if one != NO_SPOT { painter.move_spot(batch, scene, whole, one.to_u64()) }
             }
-            continue
         }
-        let draw: view Draw = batch.now.draws[exact.draw.to_u64()]
-        let matrix = batch.now.clip_matrix(draw, by, viewport_of(draw, scene), placement.clip_move())
-        let cut = scene.cut(pushed_clip(exact.scissor, by), placement, whole, .None)
-        match spot.lies {
-            .Joined { record, areas, at } => {
-                for stage in 0u64..2 { if at[stage] != NO_MATRIX { put_matrix(mut painter.rows[areas[stage].to_u64()], at[stage], painter.pens.strides[areas[stage].to_u64()].to_u64(), matrix) } }
-                painter.fresh.rows = true
-                let begin = record.to_u64() * RECORD_WORDS
-                let sides = clip_sides(cut, scene.size)
-                for side in 0u64..4 { if painter.records[begin + side] != sides[side].to_bits() {
-                    painter.records[begin + side] = sides[side].to_bits()
-                    painter.fresh.records = true
-                } }
-            }
-            .Single { stroke, at } => {
-                for stage in 0u64..2 { if at[stage] != NO_MATRIX { put_matrix(mut painter.uniforms, at[stage], UNIFORM_STEP, matrix) } }
-                painter.fresh.uniforms = true
-                painter.strokes[stroke.to_u64()].cut = cut
-            }
-            .Plain { .. } => ()
-        }
+        return true
     }
+    for one in 0..painter.spots.len() { painter.move_spot(batch, scene, whole, one) }
     true
 }
 /// Sets the clocks of the sprites whose clock was set. Answers whether that was all there is to do.
@@ -486,36 +512,52 @@ priv fn Scene.cut(scene: Scene, clip: Option<[i32; 4]>, placement: Placement, wi
 /// Nothing is left. The sprite stays in the lists, because it may come back into sight while icons move.
 const CUT_AWAY: [u32; 4] = [0, 0, 0, 0]
 
-/// Finds the icons of a free camera, and lays those that fade onto pages.
-priv fn Painter.gather(mut painter: Painter, card: wgpu.Card, batch: Batch, scene: Scene) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+/// Finds the icons of a free camera and any fading charts, in screen order.
+fn Batch.arrange(batch: Batch, scene: Scene, mut keys: Vec<OrderKey>, mut groups: Vec<Group>) -> [u32; 2] needs { sys.maths.C } {
+    let fading_lines = batch.sort(mut keys)
     let size = scene.size
     let at: u64 = 0
     let largest: [u32; 2] = [0, 0]
-    while at < painter.order.len() {
-        let .Some(look) = batch.look_of(batch.now.quads[painter.order[at].to_u64()].anchor) else { break }
-        let present = look.present
+    while at < keys.len() {
+        let quad: view Quad = batch.now.quads[keys[at].at.to_u64()]
         let end = at + 1
-        while end < painter.order.len() && painter.keys[end].band == painter.keys[at].band { end += 1 }
-        let placement = Placement { scale: present.scale, pivot: [present.pivot[0] * scene.ui_scale, present.pivot[1] * scene.ui_scale], shift: [0.0, 0.0], size, out: size }
+        let (placement, alpha) = if batch.look_of(quad.anchor) is .Some(look) {
+            let present = look.present
+            while end < keys.len() && keys[end].band == keys[at].band { end += 1 }
+            (Placement { scale: present.scale, pivot: [present.pivot[0] * scene.ui_scale, present.pivot[1] * scene.ui_scale], shift: [0.0, 0.0], size, out: size }, present.alpha)
+        } else {
+            if !fading_lines { break }
+            if !batch.fading_line(quad) { at += 1; continue }
+            // The graphs of one chart share a layer, a zoom and an opacity.
+            while end < keys.len() && keys[end].layer == quad.layer {
+                let other: view Quad = batch.now.quads[keys[end].at.to_u64()]
+                if !batch.fading_line(other) || other.color[3] != quad.color[3] || other.zoom != quad.zoom { break }
+                end += 1
+            }
+            (scene.placement(quad.zoom), quad.color[3])
+        }
         let group = Group { from: at.to_u32(), end: end.to_u32(), placement, fading: .None, page: 0, corner: [0, 0] }
-        let is_seen = true
-        if present.alpha < OPAQUE {
+        if alpha < OPAQUE {
             let whole: Option<[f32; 4]> = .None
             for place in at..end {
-                if batch.touched(painter.order[place].to_u64(), scene) is .Some(own) {
+                if batch.touched(keys[place].at.to_u64(), scene) is .Some(own) {
                     let sides = placement.sides(own)
                     whole = if whole is .Some(all) { .Some([all[0].min(sides[0]), all[1].min(sides[1]), all[2].max(sides[2]), all[3].max(sides[3])]) } else { .Some(sides) }
                 }
             }
             let cut: Option<[u32; 4]> = if whole is .Some(all) { cut_sides(all, [0, 0, size[0], size[1]]) } else { .None }
             if cut is .Some(own) {
-                group.fading = .Some((own, present.alpha))
+                group.fading = .Some((own, alpha))
                 largest = [std.num.max(largest[0], own[2]), std.num.max(largest[1], own[3])]
-            } else { is_seen = false }
+            } else { group.skipped = true }
         }
-        if is_seen { painter.groups.push(group) } else { painter.groups.push(Group { from: end.to_u32(), ..group }) }
+        groups.push(group)
         at = end
     }
+    largest
+}
+priv fn Painter.gather(mut painter: Painter, card: wgpu.Card, batch: Batch, scene: Scene) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let largest = batch.arrange(scene, mut painter.keys, mut painter.groups)
     let limit = card.limits.texture_side
     painter.shelves.begin([page_side(largest[0], limit), page_side(largest[1], limit)])
     for one in 0..painter.groups.len() {
@@ -589,6 +631,7 @@ priv fn Painter.sprite(mut painter: Painter, card: wgpu.Card, passes: shade.Pass
     let .Some(exact) = quad.exact else {
         bound = Bound.nothing()
         if art.pictures.place(quad.picture) is .Some(place) {
+            painter.spot_of_quad[at.to_u64()] = painter.spots.len().to_u32()
             painter.spots.push(Spot { quad: at, lies: .Plain { first: (painter.plain.len() / PLAIN_WORDS).to_u32() } })
             painter.plain_sprite(quad, place, by, scene, placement, onto, cell)
             painter.plain_group(card, art, place.stack)?
@@ -624,7 +667,10 @@ priv fn Painter.sprite(mut painter: Painter, card: wgpu.Card, passes: shade.Pass
     let why = painter.bind(card, passes, art, batch.now, draw, given, kind, painter.is_layer && onto == .Screen, text, mut bound)
     if why is .None {
         match painter.put(card, art, batch.now, draw, bound, onto, scene.cut(pushed_clip(exact.scissor, by), placement, within, cell), placement.out)? {
-            .Ok(lies) => painter.spots.push(Spot { quad: at, lies })
+            .Ok(lies) => {
+                painter.spot_of_quad[at.to_u64()] = painter.spots.len().to_u32()
+                painter.spots.push(Spot { quad: at, lies })
+            }
             .Err(own) => { why = .Some(own) }
         }
     }

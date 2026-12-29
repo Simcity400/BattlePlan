@@ -192,6 +192,24 @@ pub fn Store.compiled(store: Store, effect: Effect, technique: str) -> Compiled 
     own
 }
 
+/// The same with other words in the pixel stage's own text: each `from_` stands as `to` there. None when it has none of them, or stands in no entry of the file.
+pub fn Store.compiled_with(store: Store, effect: Effect, technique: str, from_: str, to: str) -> Option<Compiled> needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    let .Some(place) = effect.place(technique) else { return .None }
+    let source: content.gui.pdxshader.program.Program = effect.source(place).to_owned()
+    let name = source.techniques[place].pixel.clone()
+    let is_changed = false
+    for entry in mut source.common.entries { if std.text.eq_ignore_ascii_case(entry.name, name) && std.text.contains(entry.source.text, from_) {
+        entry.source.text = std.text.replace(entry.source.text, from_, to)
+        is_changed = true
+    } }
+    for entry in mut source.pixel.entries { if std.text.eq_ignore_ascii_case(entry.name, name) && std.text.contains(entry.source.text, from_) {
+        entry.source.text = std.text.replace(entry.source.text, from_, to)
+        is_changed = true
+    } }
+    if !is_changed { return .None }
+    .Some(store.both(source, source.techniques[place], effect.defines(), .None, .None, effect.is_own)?.0)
+}
+
 /// A technique that the store has kept, unless one of its stages went with another effect just now.
 fn Store.kept_at(store: Store, place: (u64, bool, u64)) -> Option<Compiled> {
     let own = store.kept.with({ mut kept => kept.lookup(place) })?

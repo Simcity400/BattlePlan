@@ -502,13 +502,18 @@ priv fn LossAsk.add_loss(ask: LossAsk, tables: facts.kit.Tables, found: ShipsLos
     let kind = type_part(archetype_of(tables.at(facts.kit.VARIANT_DEFINITIONS), 0, whole_design(own)))
     tree.add_lost([fixed_part(part), kind, lost_design_part(own)], lost, price.cost(lost), mut whys)
 }
-/// The category of all convoys, or that they fall in several. Nothing where the recording has none.
-fn convoy_category(tables: facts.kit.Tables) -> Option<Result<Option<facts.shared.Category>, str>> needs { facts.kit.Content } {
+/// Convoy archetypes actually seen among the recording's designs.
+fn recorded_convoys(tables: facts.kit.Tables) -> Vec<u32> {
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     let types: Vec<u32> = []
     for row in definitions.rows() { if (definitions.number(DESIGN_FLAGS, row) ?? 0) & CONVOY_FLAG != 0 { types.push(small_token(definitions.number(ARCHETYPE, row))) } }
     types.sort()
     types.dedup()
+    types
+}
+/// The category of all convoys, or that they fall in several. Nothing where the recording has none.
+fn convoy_category(tables: facts.kit.Tables) -> Option<Result<Option<facts.shared.Category>, str>> needs { facts.kit.Content } {
+    let types = recorded_convoys(tables)
     let common: Option<Option<facts.shared.Category>> = .None
     for token in types {
         if token == 0 { return .Some(.Err("Equipment type not recorded")) }

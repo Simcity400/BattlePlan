@@ -1,11 +1,12 @@
 namespace app.turn
 
-priv layer CmpCaught(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+priv layer CmpCaught(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
     fn send(move work: Work) { let _ = works.send(move work) }
     fn order(move work: InstalledWork) { let _ = move work }
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { task.close() }
+    fn lay(move task: LayTask) { task.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(_window: Option<wgpu.Window>) {}
@@ -39,18 +40,23 @@ priv fn cmp_last_opening(works: std.sync.Channel<Work>) -> Option<OpeningAsk> {
 }
 
 priv fn cmp_write_rec(path: str, exe: [u8]) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.Invalid } {
-    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
-    defer writer.close()
-    let at = writer.begin_run(0, record.file.RunStart { first: 60_000, branch: .Some(1), ..record.file.RunStart.nowhere() })?
-    let _ = writer.declare(at, record.write.table_of(.Recorded(3), .State, [(.Alive, .Number, 2)]))?
     let identity = record.identity.Identity {
         game_version: "1.19.5.0", exe_hash: std.crypto.sha256(exe), exe_size: exe.len(), vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1
         language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
         verification: .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() }
     }
+    cmp_record(path, identity, [])?
+}
+
+fn cmp_record(path: str, identity: record.identity.Identity, pack: [u8]) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.Invalid } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    if !pack.is_empty() { writer.put_facts(campaign.content.SESSION_FACTS, campaign.content.SESSION_FACTS_FORMAT, pack)? }
+    let at = writer.begin_run(0, record.file.RunStart { first: 60_000, branch: .Some(1), ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(at, record.write.table_of(.Recorded(3), .State, [(.Alive, .Number, 2)]))?
     let records = record.records.CampaignRecords.none()
     records.sessions = [record.records.Session {
-        id: 1, process_id: 4, process_start_time: 9, qpc_frequency: 10_000_000, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity
+        id: 1, process_id: 4, process_start_time: 9, qpc_frequency: 10_000_000, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity: identity.clone()
     }]
     records.branches = [record.records.BranchStart { id: 1, session: 1, loaded_hour: .None, first_hour: 60_000, parent: .Unknown, reason: .SessionStart }]
     records.cursors = [record.records.JournalCursor { source: "j", capture: 1, session: 1, segments: 1, finished: false }]
@@ -99,7 +105,7 @@ priv fn cmp_found_by_keeper(identity: record.identity.Identity, bytes: Vec<u8>, 
 }
 
 test "n140: a hidden session takes in a keeper's comparison finding between commands without advancing time" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let role = settings.campaigns.Role { number: 0 }
         let folder = std.r#test.TempDir.with_prefix("battleplan-hidden-hears")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -125,7 +131,7 @@ test "n140: a hidden session takes in a keeper's comparison finding between comm
         defer door.close()
         let (before_now, before_frames, after_now, after_frames): (f64, u64, f64, u64) = (0.0, 0, 0.0, 0)
         let (has_finding, heard, waiting, unpaused): (bool, bool, u64, bool) = (false, false, 99, false)
-        provide { CmpCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { CmpCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = cmp_app("$root/app", settings.choices.Folders.none())
             defer own.close()
             let token = cmp_open(mut own, role, rec_path, works, orders, making)?
@@ -166,7 +172,7 @@ test "n140: a hidden session takes in a keeper's comparison finding between comm
 }
 
 test "n140: App.tell_finding keeps has_finding when a mount of other folders refuses it and tells the matching mount next" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let role = settings.campaigns.Role { number: 0 }
         let folder = std.r#test.TempDir.with_prefix("battleplan-tell-refused")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -187,7 +193,7 @@ test "n140: App.tell_finding keeps has_finding when a mount of other folders ref
         defer orders.release()
         defer making.close_drain { move left => left.discard() }
         let (kept_after_refusal, other_uncompared, heard_matching, cleared_after_hear): (bool, bool, bool, bool) = (false, false, false, false)
-        provide { CmpCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { CmpCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = cmp_app("$root/app", settings.choices.Folders.none())
             defer own.close()
             let token = cmp_open(mut own, role, rec_path, works, orders, making)?
@@ -213,7 +219,7 @@ test "n140: App.tell_finding keeps has_finding when a mount of other folders ref
 }
 
 test "n140: a game folder silent after two seconds reloads or retries the map when it answers" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let role = settings.campaigns.Role { number: 0 }
         let folder = std.r#test.TempDir.with_prefix("battleplan-slow-folder")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -239,7 +245,7 @@ test "n140: a game folder silent after two seconds reloads or retries the map wh
         defer desk.close()
         defer door.close()
         let (reloaded_open, cleared_stale, retried_failed): (bool, bool, bool) = (false, false, false)
-        provide { CmpCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { CmpCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = cmp_app("$root/app", session)
             defer own.close()
             assert own.state.folders().game == .Some(settings.paths.Path.of(game))
@@ -285,7 +291,7 @@ test "n140: a game folder silent after two seconds reloads or retries the map wh
 }
 
 test "a map that only a preview wanted and that can't be read is not asked for again before the next command" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let role = settings.campaigns.Role { number: 0 }
         let folder = std.r#test.TempDir.with_prefix("battleplan-no-game")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -299,7 +305,7 @@ test "a map that only a preview wanted and that can't be read is not asked for a
         defer orders.release()
         defer making.close_drain { move left => left.discard() }
         let (wanted, had_folders, leaves_after): (bool, bool, bool) = (false, true, true)
-        provide { CmpCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { CmpCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = cmp_app("$root/app", settings.choices.Folders.none())
             defer own.close()
             let _ = cmp_open(mut own, role, rec_path, works, orders, making)?

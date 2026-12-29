@@ -22,6 +22,8 @@ priv const QUESTION_PLACE: u32 = 1u32 << 30
 /// One for each view of the map. It lies above everything else that belongs to the map.
 pub struct Confirmation {
     is_open: bool
+    /// Whether it was closed and still fades away.
+    is_leaving: bool = false
     texts: map.windows.land_combat.host.Values
     asked: [str; 2]
     /// Whether the texts are others than those that the window has.
@@ -48,7 +50,14 @@ pub fn Confirmation.new() -> Confirmation {
 /// question.ask(map.base.localised(texts, TITLE_KEY, [])?, map.base.localised(texts, TEXT_KEY, [])?)
 /// ```
 pub fn Confirmation.ask(mut own: Confirmation, title: str, text: str) {
+    if !own.is_open {
+        for board in mut own.board {
+            if !own.is_leaving { board.clock = .None }
+            board.window.come_back()
+        }
+    }
     own.is_open = true
+    own.is_leaving = false
     if own.asked[0] == title && own.asked[1] == text && !own.texts.is_empty() { return }
     own.asked = [title.clone(), text.clone()]
     own.texts = map.windows.land_combat.host.Values.new()
@@ -57,11 +66,21 @@ pub fn Confirmation.ask(mut own: Confirmation, title: str, text: str) {
     own.is_other = true
 }
 pub fn Confirmation.is_open(own: Confirmation) -> bool { own.is_open }
-pub fn Confirmation.close(mut own: Confirmation) { own.is_open = false }
+pub fn Confirmation.close(mut own: Confirmation) {
+    if !own.is_open { return }
+    own.is_open = false
+    for board in mut own.board { own.is_leaving = board.leave() }
+}
+/// The same as `CombatWindow.let_go`.
+pub fn Confirmation.let_go(mut own: Confirmation) {
+    if !own.is_leaving { return }
+    own.is_leaving = false
+    own.board = []
+}
 /// A key that the open question has a use for by the game's file. True: it was one, and the question is closed, as the app does with any of them.
 pub fn Confirmation.key(mut own: Confirmation, chord: KeyChord) -> bool {
     if !own.is_open || !own.keys.contains(chord) { return false }
-    own.is_open = false
+    own.close()
     true
 }
 
@@ -75,7 +94,15 @@ pub fn Confirmation.present(mut own: Confirmation, now: map.windows.land_combat.
         if was_there { own.placed = [] }
         if !own.refused.is_empty() { own.refused = std.BTreeMap.new() }
         own.unpainted = .None
-        return was_there
+        if !own.is_leaving { return was_there }
+        if own.screen != whole(now.extent) { own.board = [] }
+        own.is_leaving = false
+        for board in mut own.board {
+            let untold: std.BTreeMap<str, u64> = std.BTreeMap.new()
+            let _ = board.show(now, .None, own.texts, [], mut walk, mut untold)
+            own.is_leaving = board.window.is_drawn
+        }
+        return true
     }
     let screen = whole(now.extent)
     let is_new = own.board.is_empty() || own.screen != screen
@@ -144,7 +171,7 @@ priv fn keys_of_question(interface: map.gui.files.Interface) -> Vec<KeyChord> {
 }
 /// Paints it above all other windows of the batch.
 pub fn Confirmation.paint(mut own: Confirmation, view_: u32, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
-    if !own.is_open || own.board.is_empty() { return }
+    if !own.is_open && !own.is_leaving || own.board.is_empty() { return }
     own.unpainted = own.board[0].paint(BoardKind.Question.key(view_), map.gui.sprites.gui_layer(QUESTION_PLACE, 0), .None, art, mut batch)
 }
 
@@ -158,7 +185,7 @@ pub fn Confirmation.sounds(own: Confirmation) -> [map.windows.land_combat.host.P
 pub fn Confirmation.hovers(own: Confirmation) -> [map.windows.land_combat.host.HoverArea] from { own } { own.hovers }
 /// Whether the pointer holds one of its buttons, and whether another picture is needed although nobody does anything.
 pub fn Confirmation.is_holding(own: Confirmation) -> bool { own.is_open && own.board.any({ board => board.window.is_holding() }) }
-pub fn Confirmation.is_active(own: Confirmation) -> bool { own.is_open && own.board.any({ board => board.window.is_active() }) }
+pub fn Confirmation.is_active(own: Confirmation) -> bool { own.is_leaving || own.is_open && own.board.any({ board => board.window.is_active() }) }
 /// What it could not show, for the report.
 pub fn Confirmation.warnings(own: Confirmation) -> Vec<str> {
     let out: Vec<str> = []

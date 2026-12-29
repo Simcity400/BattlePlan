@@ -28,19 +28,17 @@ fn read_keys_from(raw: [u8], coding: Coding, starts: u64, mut keys: Vec<Key>) fa
 
 /// Reads `count` keys onto the end of `keys`, written as up to four lanes of 32 bits. In a log the same key may come again.
 fn read_split_keys(mut c: Cursor, count: u64, unique: bool, mut keys: Vec<Key>) fails { Refused } {
-    let first = keys.len()
     let lanes = c.u8()?
     let rotation = (lanes >> 4).to_u64()
     if rotation >= KEY_ROTATIONS.len() { fail damaged(KEY_BLOCK, "holds an unknown key lane mask") }
     check_key_count(lanes & 15, count, unique, c.remaining())?
-    for _ in 0..count { keys.push(Key { high: 0, low: 0 }) }
-    let block = keys.slice_mut(first, keys.len())
-    for lane in 0..4u8 {
-        if (lanes >> lane) & 1 == 1 { read_key_lane(mut c, lane, mut block)? }
-    }
+    let words: [Vec<u32>; 4] = [[], [], [], []]
+    for lane in 0..4u64 { words[lane] = if (lanes >> lane.to_u8()) & 1 == 1 { read_key_lane(mut c, count)? } else { Vec.filled(count, 0u32) } }
     let turn = KEY_ROTATIONS[rotation]
-    if turn > 0 {
-        for key in mut block { key = key.rotated_left(turn) }
+    keys.reserve(count)
+    for at in 0..count {
+        let key = Key { high: words[3][at].to_u64() << 32 | words[2][at].to_u64(), low: words[1][at].to_u64() << 32 | words[0][at].to_u64() }
+        keys.push(if turn > 0 { key.rotated_left(turn) } else { key })
     }
 }
 
@@ -53,20 +51,36 @@ priv fn check_key_count(mask: u8, count: u64, unique: bool, bytes: u64) fails { 
     if count > MAX_KEYS { fail damaged(KEY_BLOCK, "counts more keys than a block may hold") }
 }
 
-/// Adds one 32-bit lane, written as differences from the key before.
-priv fn read_key_lane(mut c: Cursor, lane: u8, mut keys: [Key]) fails { Refused } {
+/// Reads one 32-bit lane, written as differences from the key before.
+@overflow(wrap)
+priv fn read_key_lane(mut c: Cursor, count: u64) -> Vec<u32> fails { Refused } {
     let bytes = c.count()?
     let steps = c.within(bytes)?
+    let words = Vec.filled(count, 0u32)
     let word: u32 = 0
-    let shift = (lane & 1).to_u64() * 32
-    for key in mut keys {
+    let at: u64 = 0
+    while at < count {
+        // Most steps take one byte, and a table has as many keys as rows.
+        if at + 8 <= count && steps.short_ahead() is .Some(bytes) {
+            let eight = words.slice_mut(at, at + 8)
+            if bytes == 0 { for i in 0..8u64 { eight[i] = word } } else {
+                for i in 0..8u64 {
+                    word += unzig(bytes >> (8 * i) & 0x7f).to_u32()
+                    eight[i] = word
+                }
+            }
+            steps.skip(8)?
+            at += 8
+            continue
+        }
         let step = steps.zigzag()?
         if step < std.i32.MIN.to_i64() || step > std.i32.MAX.to_i64() { fail damaged(KEY_BLOCK, "holds a key lane delta out of range") }
-        word = word.wrapping_add(step.to_u32())
-        let part = word.to_u64() << shift
-        if lane < 2 { key.low |= part } else { key.high |= part }
+        word += step.to_u32()
+        words[at] = word
+        at += 1
     }
     steps.finish("a zigzag varint run")?
+    words
 }
 
 /// This key turned left by 1 to 63 bits.

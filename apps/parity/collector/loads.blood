@@ -1,0 +1,79 @@
+/// Does what we hold in the game grow, with every load or with every hour? The last hour of the day stands still for it, and is read again and again.
+namespace parity_collector
+
+/// How another world comes, or how an hour is lost.
+@derive(Copy, Eq)
+priv enum Way { Load, MainMenu, Lost, Refused, CutShort }
+priv const WAYS: [(Way, str); 5] = [(.Load, "load"), (.MainMenu, "main-menu"), (.Lost, "lost"), (.Refused, "refused"), (.CutShort, "cut-short")]
+priv const LOADS: u64 = 50
+priv const LOADS_WRITTEN: u64 = 25
+priv const HOURS: u64 = 1000
+/// By then each way has come twice, and what is only room for the next time is there.
+priv const SETTLED: u64 = 10
+/// The whole hour that comes last is a little larger or smaller than another.
+priv const MORE: u64 = 24 << 20
+
+/// `writes`: each hour behind a load goes to the DLL's writer too, and there are fewer, for each is a recording's whole hour on the disk.
+fn grows(mut day: Day, number: i32, is_loaded: bool, writes: bool, mut text: str) needs { Outside, engine.memory.Memory } fails { Failure } {
+    day.cuts = .None
+    day.loses = 0
+    let before: (u64, u64) = (0, 0)
+    let grown = ""
+    for n in 1..=(if writes { LOADS_WRITTEN } else if is_loaded { LOADS } else { HOURS / 20 }) {
+        let (way, name) = WAYS[(n - 1) % WAYS.len()]
+        let whole: u64 = 0
+        if is_loaded {
+            day.passes_through(way, number)?
+            whole = day.reads_once(number, true, writes)?.1
+        } else { for _ in 0u64..19 { let _ = day.reads_once(number, false, false)? } }
+        let (pass, _) = day.reads_once(number, false, false)?
+        let (_, list) = day.parts.list()
+        // With the trace of the day, some gigabytes that stay as they are.
+        let held = Ground.memory()
+        let line = "l $n ${if is_loaded { name } else { "hours" }} ${list.bytes} ${list.lines} ${list.compared} $held ${pass / 1000} ${whole / 1000}"
+        text.push("$line\n")
+        std.sys.Stdio.eprintln(line)
+        if n == SETTLED { before = (list.bytes, held) }
+        if grown == "" && n > SETTLED && (list.bytes * 10 > before.0 * 11 || held > before.1 + MORE) { grown = "behind $n turns the list holds ${list.bytes} bytes and this program $held, and behind $SETTLED it was ${before.0} and ${before.1}" }
+    }
+    if grown != "" { fail Failure { text: grown } }
+}
+/// What `collector.capture` and the core do until the first hour of the other world is asked for.
+priv fn Day.passes_through(mut day: Day, way: Way, number: i32) needs { Outside, engine.memory.Memory } fails { Failure } {
+    let cut: Option<Cut> = match way { .Refused => .Some(.NoRoom), .CutShort => .Some(.Torn), _ => .None }
+    if cut.is_some() {
+        day.cuts = cut
+        day.cuts_each = true
+        let _ = day.reads_once(number, false, false)?
+        day.cuts = .None
+        day.cuts_each = false
+        day.is_anew = false
+        day.kept_events.clear()
+        return
+    }
+    day.parts.forget(way != .Lost)
+    // The menu has no hours, and the world behind it is another one again.
+    if way == .MainMenu { day.parts.forget(true) }
+    day.telling.forget()
+    day.stretches += 1
+    if way == .Lost { return }
+    day.world += 1
+    Ground.world(day.world)
+}
+/// How long the pass took, and the whole hour.
+priv fn Day.reads_once(mut day: Day, number: i32, is_first: bool, writes: bool) -> (u64, u64) needs { Outside, engine.memory.Memory } fails { Failure } {
+    let clock = std.time.Timer.start()
+    let before = day.passed
+    let unread = ""
+    let made = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { day.read(number, [], is_first, false, false, mut unread) } } ?? .None
+    let took = clock.elapsed_ns()
+    let .Some(told) = move made else { fail Failure { text: "hour $number was given up when it was read again" } }
+    match move told {
+        .Whole(whole) if writes => {
+            let refused = write(move whole, number, is_first, 0, mut unread)?
+            day.refused(refused, number)
+        }
+        _ => {}
+    }
+    (day.passed - before, took)
+}

@@ -19,43 +19,50 @@ what = "every place with its words, clicks (also with Shift and Ctrl), previews 
 
 [[allowed]]
 part = "a template that is changed behind its last unit"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 The app drops such a change without a word, because the recorded grids hold no empty squares behind the last unit. Ours fills them up. bugs-found.md, 26 December. With DP_WHOLE_GRIDS both sides are equal."""
 
 [[allowed]]
 part = "division choices above the Rust window art limit"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 Rust viewer-window-host refuses the division window above 128 MiB of art. Support lists in fixture8 and battalion and support menus in uk8 exceed it even in division-only runs. Blood draws the choices. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "the popup that says why a window can't be shown"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 The app's own popup is refused by its window code (a text with a scrollbar written the wrong way), so it never appears. Ours shows it. bugs-found.md, 26 December."""
 
 [[allowed]]
 part = "the line of the report on pictures that the check of the files does not cover"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 The app says it for each window anew, ours once for all of them (`Host.warnings`). It is left out on both sides."""
 
 [[allowed]]
 part = "hover over an organisation equipment bonus"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 Both Cammell Laird pictures on uk8 clip Incoming Torpedo Critical Chance at the colon. The recorded text includes -5%. The hover gives the whole recorded line even when it exceeds the authored width. See bugs-found.md, 27 December, E373."""
 
 [[allowed]]
 part = "an organisation with a bonus whose words name an icon"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 The app refuses the whole window, because the sprite GFX_production_cost was not listed beforehand. Ours reads it and shows the window: three of 19 in today's recording. bugs-found.md, 26 December."""
 
 [[allowed]]
 part = "where country and news events put their choices"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 CEventWindow::Build (724a, 1412cc000) keeps at least the middle section's authored height and allows 30 pixels beyond the text. Rust puts short options above that line and sizes both windows by counting choices. See bugs-found.md, 27 December."""
 
@@ -66,25 +73,29 @@ what = "python apps/parity/designs/game_rows.py FULL_DUMP checks the game templa
 
 [[allowed]]
 part = "rows in the three modular equipment designers"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 Rust uses unitview.gui's stat_entry and its own English formatting. The game uses designer_stat_entry from divisiondesignerview.gui and each stat's _VALUE localisation, including the colour of its figures. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "the values in the division designer grids"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 The Rust designer strips colours and other markup from localised grid values. The game writes the full localised text to count, including formatting. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "the last combat row of a carrier"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 Game 724a 141827320 adds deck size on carriers, with the submarine deck stat on a carrier submarine. Rust always stops at anti-air. The FULL comparison checks the carrier row on uk8. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "blank designer values on earlier recordings"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 When the recording lacks SubunitDesigns, the Rust app can show a breakdown without saying why the total is blank. Include the missing input on the row's hover. The FULL comparison locates the drawn counts by their bounds and checks the missing notices on long8. See bugs-found.md, 27 December."""
 
@@ -96,55 +107,64 @@ Rust adds one to the size multiplier, scales the entire sum, uses the current si
 
 [[allowed]]
 part = "minelaying and minesweeping in the plane designer"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 Game 724a 141826e40 removes the last two miscellaneous rows without feature 0x13 (Man the Guns). Rust shows both even when only By Blood Alone enables the plane designer. Compare fixture8 c0006 with DP_NO_DLC=16. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "disabled designer Save button labels"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 The disabled control in Rust reads the authored localisation template, including $VALUE$ or $XPCOST$. Use the resolved caption for the accessible label as well. The game_rows.py check reads the region label for each designer. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "the manufacturer upgrade button beside an empty slot"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 The paused USA windows on 1936.2.1.2 show a disabled arrow beside the empty manufacturer slot on the M2A2, PBY, Convoy and M1 Garand. Rust hides it unless an organisation was resolved. game_rows.py checks its position, disabled flag and absence of a click action. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "Create Variant proposed name and Save caption"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 The USA pictures show M1 for M1 Armored Car, Armored Support Vehicle for Sherman T1E3, and Save at zero cost on M1 Garand and Convoy. The game proposes a short equipment name and checks the edited name before choosing Rename. Rust uses the recorded full title and infers Rename from zero cost and no available upgrades. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "the opening state of the manufacturer's roster and upgrade"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 On 1942.6.15.1 the USA F4 can take new North American Aviation traits. The carrier cannot. M1 Armored Car has no eligible team. Rust allows the empty roster and misses the F4 update. Evaluate the same eligibility conditions on opening as in the roster, with script tables on demand. game_rows.py checks both buttons against the named USA cases. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "the country name of a module in the picker"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 Improved Carrier A1 in the 1942 USA game calls ship_deck_space Open Hangar Deck. When neither short key exists, the Rust picker falls through to Hangar Space. Use the same full name as the tooltip. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "the division grid's stat labels"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 The 1936 and 1942 USA pictures show the authored punctuation and Av. Reliability. Rust removes the punctuation and gives the individual label. The value and tooltip still use the underlying stat. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "the division equipment list in observer recordings"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 FillStatPanels follows the equipment database. Rust falls back to first need when player logistics has no rows. In the 1936 USA picture Artillery precedes Infantry Eq. Availability carries the same archetype indices in observe. See bugs-found.md, 27 December."""
 
 [[allowed]]
 part = "the price on new battalion groups"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 reason = """
 The game's category rows show the group plus one base change when the edited template already has another battalion group. Rust leaves all group captions empty. See bugs-found.md, 27 December."""
 

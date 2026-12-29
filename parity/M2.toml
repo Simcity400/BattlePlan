@@ -135,3 +135,10 @@ approved = true
 reason = """
 Each strike burns once, from its hour on. As far as its source tells, the Rust app lights all strikes of the run anew at every hour that is played, because it
 composes the layer again whenever a log has rows (notes/bugs-found.md)."""
+
+[[allowed]]
+part = "planes and ships of raids within the hour"
+approved = true
+reason = """
+The app always places them for the beginning of the hour (viewer/src/app.rs, `tick`), so they leap once an hour. The game moves them evenly to the next hour's place
+(CRaidArrow::UpdateUnitMovement, 0x141d7a9a0). view/shown_tests.blood holds it. A single picture at a whole hour is the same in both. bugs-found.md."""

@@ -72,7 +72,7 @@ pub fn Politics.new(mode: record.file.CaptureMode) -> Politics {
     }
 }
 
-/// Behind the closed gate. False when one of the threads that help has trapped: the core has ended the recording by then, so give up the capture.
+/// Behind the closed gate. False when there was no memory for the jobs: give up the capture then.
 ///
 /// `sees_elections`: the watches that vouch for the politics of all countries aren't blind: `is_watched(.PoliticsStructure) && is_watched(.PartyNames) && is_watched(.PartyLeaders)` (Z4). Only then may the
 /// game's forecast of an election be recorded, as in Rust (`election_cache_certified`).

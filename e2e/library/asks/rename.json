@@ -16,6 +16,18 @@
     {"check": [
       "exists(numbered)"]}]},
   [["recording", "edit", "$(numbered)", "--name", "Last", "--session", "default"], "it.flag == 'ZZA'"],
+  {"copy": ["$(run)/agent/sessions/default/data/$('BattlePlan' if windows else 'battleplan')/recorder/settings.json", "$(config)/recorder/settings.json"]},
+  {"copy": ["$(run)/Last.battleplan", "$(run)/library/Last.battleplan"]},
+  {"play": [{"opened": "$(run)/library/Last.battleplan"}, {"settled": "listed"}],
+   "with": ["--library", "$(run)/library"],
+   "so": [
+    "read_json(config + '/recorder/settings.json').campaigns['analytics-test'].flag == 'ZZA'",
+    "row = middle(box(listed, 'Last, shown campaign', 'Button'))"]},
+  {"play": [{"opened": "$(run)/library/Last.battleplan"}, "settle", 4,
+    {"down": {"x": "$(row[0])", "y": "$(row[1])", "button": "secondary"}}, 1,
+    {"up": {"x": "$(row[0])", "y": "$(row[1])", "button": "secondary"}}, 4],
+   "with": ["--library", "$(run)/library"],
+   "so": ["on(it, 'Use The Shown Country’s Flag')"]},
   [["recording", "edit", "$(run)/Last.battleplan", "--flag", "none", "--session", "default"], "it.flag is None"],
   [["recording", "edit", "$(run)/Last.battleplan", "--session", "default"], "fails args.missing"]
  ]

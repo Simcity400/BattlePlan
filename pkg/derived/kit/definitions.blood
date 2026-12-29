@@ -140,11 +140,13 @@ priv const FACTS: str = "from the recording's game facts"
 priv const KEPT_FORM: str = "1"
 
 /// Reading them takes more than a second of a processor, in the first hours that somebody plays and records. So they are kept in the recorder's cache
-/// from one recording to the next, for as long as the files answer the same and the recording was made with the same game, DLC, mods and recorder. Each list of `wanted` has a file of its
+/// from one recording to the next, for as long as the files answer the same and the recording was made with the same game, DLC, mods and recorder. Which collector wrote it changes nothing of what the files say. Each list of `wanted` has a file of its
 /// own: the pass over finished recordings asks for less than the writers do, a minute after every game.
 priv fn kept_or_read(mount: content.layers.Mount, identity: record.identity.Identity, options: content.layers.ResolveOptions, wanted: [Definition]) -> Definitions needs { content.Reading, lua.Native } {
     let own = std.bytes.Bytes.new()
-    let is_told = (try record.records.put_identity(mut own, identity)) is .Ok(_)
+    let by_any = identity.clone()
+    by_any.collector_hash = [0u8; 32]
+    let is_told = (try record.records.put_identity(mut own, by_any)) is .Ok(_)
     if options.cache_dir == "" || !is_told || !awaits_needs(mount.packs[0]) { return read_mounted(mount, mount.layers(), wanted) }
     // What only the recording says, such as a layer that the game didn't prove, no file answers: it stands in the form.
     let made_with = std.hash.Blake3.new()

@@ -1,0 +1,18 @@
+{
+ "about": "A page behind Settings stops drawing after Add Page and Discard, including after returning from Analytics.",
+ "from": [],
+ "steps": [
+  {"play": [
+    {"app": {"Go": {"Settings": "Appearance"}}}, 25, "settle", 2, {"snapshot": "settings"}, 10, {"snapshot": "settingsIdle"},
+    {"app": {"Pages": "Edit"}}, 2, "settle", 2, {"snapshot": "edit"}, 10, {"snapshot": "editIdle"},
+    {"app": {"Pages": "AddPage"}}, 2, "settle", 2, {"snapshot": "added"}, 10, {"snapshot": "addedIdle"},
+    {"app": {"Pages": "Discard"}}, 2, "settle", 2, {"snapshot": "discarded"}, 10, {"snapshot": "discardedIdle"},
+    {"app": {"Go": "Analytics"}}, 25, "settle", 2, {"snapshot": "page"}, 10, {"snapshot": "pageIdle"},
+    {"app": {"Go": {"Settings": "Appearance"}}}, 25, "settle", 2, {"snapshot": "back"}, 10],
+   "size": "640x400", "with": ["--scale", "0.5"],
+   "so": [
+    "settings.frames.drawn == settingsIdle.frames.drawn and edit.frames.drawn == editIdle.frames.drawn",
+    "added.frames.drawn == addedIdle.frames.drawn and discarded.frames.drawn == discardedIdle.frames.drawn",
+    "page.frames.drawn == pageIdle.frames.drawn and back.frames.drawn == it.frames.drawn"]}
+ ]
+}

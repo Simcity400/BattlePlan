@@ -160,6 +160,139 @@ test "writing on the ground keeps its letters until many of them are idle" {
     assert texts.end(1.0f32) == .Some(1) && texts.texts[1].first == 1 && texts.texts[1].stamp == 3
 }
 
+/// A letter that no other is like.
+priv fn numbered(at: u64) -> GroundLetter {
+    let x = at.to_f32()
+    GroundLetter { corners: [[x, 5.0f32, 2.0f32], [x, 5.0f32, 3.0f32], [x, 6.0f32, 3.0f32], [x, 6.0f32, 2.0f32]], uv: [0.0f32, 0.0f32, 1.0f32, 1.0f32], color: [1.0f32, 1.0f32, 1.0f32, 1.0f32], page: map.gui.files.PictureId.NONE }
+}
+
+priv fn push_letter(mut words: map.base.Words, own: GroundLetter) {
+    let all: [u32; 36] = [0u32; 36]
+    let color = own.color
+    for corner in 0u64..4 {
+        let (at, place) = (corner * 9, own.corners[corner])
+        all[at] = place[0].to_bits()
+        all[at + 1] = place[1].to_bits()
+        all[at + 2] = place[2].to_bits()
+        all[at + 3] = (if corner == 0 || corner == 3 { own.uv[0] } else { own.uv[2] }).to_bits()
+        all[at + 4] = (if corner < 2 { own.uv[1] } else { own.uv[3] }).to_bits()
+        for part in 0u64..4 { all[at + 5 + part] = color[part].to_bits() }
+    }
+    words.add(all)
+}
+
+/// Carries out on paper what `record` would tell the card, in its order.
+priv fn LettersOnCard.lay_on_paper(mut on_card: LettersOnCard, texts: GroundTexts, mut writes: map.base.Writes) needs { wgpu.Gpu } {
+    for own in writes.carries { own.to.lay(0, own.from_.lifted(0, own.bytes)) }
+    for own in writes.copies { own.to.lay_words(own.at, writes.words.view_of()[own.start..own.end]) }
+    writes.forget()
+    if on_card.direct_bytes() == 0 { return }
+    let (to, offset) = (on_card.buffer(), on_card.pending_from * LETTER_WORDS)
+    on_card.pack(texts, { first, words => to.lay_words((offset + first) * 4, words) })
+    on_card.forget_direct()
+}
+test "hours that come up by turns keep their letters at the card, and each sends only its own new ones" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let (on_card, writes, lists) = (LettersOnCard {}, map.base.Writes {}, [GroundTexts.new(), GroundTexts.new(), GroundTexts.new()].to_vec())
+        defer on_card.release()
+        for at in 0..lists.len() {
+            lists[at].list = at + 1
+            for letter in 0u64..2000 { lists[at].letter(numbered(letter + at * 10_000)) }
+        }
+        let most: u64 = 0
+        for hour in 0u64..60 {
+            let at = hour * 7 % 3
+            lists[at].letter(numbered(100_000 + hour))
+            let is_other = on_card.send(lists[at], 3, card, mut writes)?
+            assert is_other && on_card.rooms.len() <= 3
+            if hour > 2 { most = std.num.max(most, on_card.direct_bytes()) }
+            on_card.lay_on_paper(lists[at], mut writes)
+            let (letters, words) = (lists[at].letters.len(), map.base.Words {})
+            for own in lists[at].letters { push_letter(mut words, own) }
+            let expected = map.base.Growing { label: "expected", usage: 0 }
+            let _ = expected.fit(card, words.len() * 4, 65536)?
+            expected.buffer().lay_words(0, words.view_of())
+            assert on_card.buffer().lifted(0, letters * CORNER_BYTES * 4) == expected.buffer().lifted(0, letters * CORNER_BYTES * 4)
+            expected.release()
+            assert !on_card.send(lists[at], 3, card, mut writes)? && writes.is_empty()
+        }
+        assert most <= 2 * LETTER_WORDS * 4 + 16
+        // A list that is gone leaves its room to the next new one, and what was lost goes over again.
+        lists[2] = GroundTexts.new()
+        for hour in 0u64..12 { let _ = on_card.send(lists[hour % 2], 3, card, mut writes)? }
+        lists[2].letter(numbered(1))
+        assert on_card.send(lists[2], 3, card, mut writes)? && on_card.rooms.len() == 3
+        on_card.lay_on_paper(lists[2], mut writes)
+        on_card.lost()
+        let _ = on_card.send(lists[2], 3, card, mut writes)?
+        assert on_card.direct_bytes() == LETTER_WORDS * 4 + 16
+        on_card.lost()
+        assert on_card.direct_bytes() == 0
+        for count in [63u64, 64, 65] {
+            let texts = new_list(count, count)
+            let _ = on_card.send(texts, 3, card, mut writes)?
+            assert on_card.direct_bytes() == count * LETTER_WORDS * 4 + 16
+            on_card.lay_on_paper(texts, mut writes)
+            assert on_card.stands(texts, card)?
+        }
+    }
+}
+
+/// A list of an hour or a map mode that nobody has seen.
+priv fn new_list(number: u64, letters: u64) -> GroundTexts {
+    let texts = GroundTexts.new()
+    texts.list = number
+    texts.epoch = number << 32u64
+    for letter in 0..letters { texts.letter(numbered(number * 2_000 + letter)) }
+    texts
+}
+/// Whether the card has all letters of a list where they are drawn from.
+priv fn LettersOnCard.stands(on_card: LettersOnCard, texts: GroundTexts, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let words = map.base.Words {}
+    for own in texts.letters { push_letter(mut words, own) }
+    let expected = map.base.Growing { label: "expected", usage: 0 }
+    defer expected.release()
+    let _ = expected.fit(card, words.len() * 4, 65536)?
+    expected.buffer().lay_words(0, words.view_of())
+    on_card.buffer().lifted(0, words.len() * 4) == expected.buffer().lifted(0, words.len() * 4)
+}
+test "going through the map modes takes no more room on the card than there are lists of names" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let (on_card, writes) = (LettersOnCard {}, map.base.Writes {})
+        defer on_card.release()
+        // The time stands and nobody works beside the pictures: each switch brings a list that nobody has seen, and takes the one before away.
+        for chosen in 1u64..201 {
+            let texts = new_list(chosen, 2000)
+            assert on_card.send(texts, 1, card, mut writes)?
+            on_card.lay_on_paper(texts, mut writes)
+            assert on_card.stands(texts, card)? && on_card.rooms.len() == 1
+        }
+        let one = on_card.held().1
+        // Two hours are made beside the picture. A switch replaces all three lists, and from the second round on each hour sends nothing again.
+        for chosen in 0u64..40 {
+            let lists = [new_list(1000 + chosen * 3 + own, 2000) for own in 0u64..3]
+            for round in 0u64..3 { for texts in lists {
+                let _ = on_card.send(texts, 3, card, mut writes)?
+                assert (on_card.direct_bytes() == 0) == (round > 0)
+                on_card.lay_on_paper(texts, mut writes)
+                assert on_card.stands(texts, card)? && on_card.rooms.len() <= 3
+            } }
+        }
+        assert on_card.held() == (3, 3 * one)
+        // An hour without names needs no room, and takes none from the others.
+        assert !on_card.send(new_list(5000, 0), 3, card, mut writes)? && writes.is_empty() && on_card.rooms.len() == 3
+        // Nobody works beside the pictures any more: the rooms go with the lists.
+        let last = new_list(6000, 2000)
+        assert on_card.send(last, 1, card, mut writes)?
+        on_card.lay_on_paper(last, mut writes)
+        assert on_card.stands(last, card)? && on_card.held() == (1, one)
+    }
+}
+
 test "what is told of names that are missing" {
     let nine: Vec<str> = ["n$at" for at in 0..9]
     assert placement_warnings([], [], []).is_empty()
@@ -194,4 +327,10 @@ test "the cells of a country make up its name, or say what is missing" {
         (NameCells { overlord: 9, above: .Some(4), are_whole: [true, true, true, false], ..plain_cells() }, "autonomy is incomplete this hour")
     ]
     for (cells, why) in cases { assert (try cells.operands()) is .Err(refused) && refused.why == why }
+}
+
+test "lists that two threads begin at the same tick of the clock are two lists" {
+    let seen: Map<u64, bool> = Map.new()
+    for clock in 519_787_444_059_500u64..519_787_444_059_600 { for thread in [0u64, 1, 2, 1600717026080, 1600843343056] { seen.insert(list_number(clock, thread), true) } }
+    assert seen.len() == 500
 }

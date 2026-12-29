@@ -63,7 +63,6 @@ fn open_device(move open: bgpu_hal.OpenDevice, move facts: Facts, instance: std.
 priv fn new_state(mut g: Gear, move facts: Facts) -> State needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let fence = g.hal.create_fence()?
     let buffer_uses = DeviceBufferTracker.new(facts.ordered_buffer_uses)
-    buffer_uses.has_states = g.hal.backend() is .Dx12
     let at_once = g.hal.runs_at_once()
     let texture_uses = DeviceTextureTracker.new(facts.ordered_texture_uses)
     State {
@@ -74,6 +73,9 @@ priv fn new_state(mut g: Gear, move facts: Facts) -> State needs { bgpu_hal.Gpu,
 fn DeviceLink.share(l: DeviceLink) -> DeviceLink {
     DeviceLink { locked: l.locked.share(), clock: l.clock.share(), instance: l.instance.share(), tag: l.tag }
 }
+
+/// Whether somebody failed while they had the device to themselves. What it holds may be half done, and nobody gets it any more.
+fn DeviceLink.is_broken(l: DeviceLink) -> bool { std.sync.Shared.with(l.locked, |m: std.sync.Mutex<Locked>| -> bool { m.is_poisoned() }) }
 
 /// Another handle, for another thread or for whoever needs the device to stay.
 pub fn Device.share(d: Device) -> Device { Device { link: d.link.share() } }

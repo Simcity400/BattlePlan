@@ -56,6 +56,21 @@ fn LastNumbers.and(a: LastNumbers, b: LastNumbers) -> LastNumbers {
     }
 }
 
+/// The numbers as a session hands them over (`record.session.HandedOver`), in their order.
+fn LastNumbers.listed(last: LastNumbers) -> Vec<Option<u64>> {
+    [
+        last.feed, .Some(last.feed_counts.acquired), .Some(last.feed_counts.settled), .Some(last.feed_counts.failed), .Some(last.feed_counts.rejected), last.market, last.air_losses, last.bombing, last.strikes, last.naval_results, last.completions
+        .Some(last.map_events.0), .Some(last.map_events.1), .Some(last.power_epoch), .Some(last.first_world)
+    ]
+}
+fn LastNumbers.of_list(listed: [Option<u64>]) -> LastNumbers fails { record.Invalid } {
+    if listed.len() != 15 { fail record.Invalid { why: "a session handed over ${listed.len()} numbers, and there are 15" } }
+    LastNumbers {
+        feed: listed[0], feed_counts: record.tables.domains.events.EventFeedCounts { acquired: listed[1] ?? 0, settled: listed[2] ?? 0, failed: listed[3] ?? 0, rejected: listed[4] ?? 0 }, market: listed[5], air_losses: listed[6], bombing: listed[7]
+        strikes: listed[8], naval_results: listed[9], completions: listed[10], map_events: (listed[11] ?? 0, listed[12] ?? 0), power_epoch: listed[13] ?? 0, first_world: std.num.max(listed[14] ?? 1, 1)
+    }
+}
+
 /// What one recording says. `world` is the last world of the game that it names.
 struct Numbers { last: LastNumbers, world: Option<u64> }
 

@@ -1,18 +1,17 @@
 /// The card under a pointer that rests while the campaign plays: what each new hour of it costs, and that it says what a card made from nothing says.
 ///
-/// `played .. RECORDING HOUR ASKS STEP,.. COUNT`: for every line of ASKS (asks.blood) one room makes the card for COUNT hours from HOUR on, STEP hours apart: 1, 5, 15 and 50 are the speeds at which the app asks. Behind each the
-/// same card is made in a room that has seen nothing, and once more out of whole tables (`make_of_tables`), and the three have to be equal. The pieces are the cards themselves, so that two programs can be held against each other.
+/// `played .. RECORDING HOUR ASKS STEP,.. COUNT`: one room makes the cards of all lines of ASKS (asks.blood) for COUNT hours from HOUR on, STEP hours apart: 1, 5, 15 and 50 are the speeds at which the app asks. It goes over them twice in every hour, and back to
+/// the first hour at the end. Each card is made out of whole tables too (`make_of_tables`), and every fourth in a room that has seen nothing, and all have to be equal. The pieces are the cards themselves, so that two programs can be held against each other.
 ///
 /// ASKS `found:air` or `found:sea` asks for every region where the hour has something to tell, instead of a file.
 ///
-/// Refused are cards that differ, the card of a province or of a sea region that takes too long (`MOST`), and one of a region at sea or in the air's map mode that was made of whole tables after all: it would agree with them, and cost more than before.
+/// Refused are cards that differ, and one that finds its own rows (`Ask.has_own_rows`) and takes too long (`MOST`) or was made of whole tables after all: it would agree with them, and cost more than before.
 ///
-/// Told of each: cycles of this thread for the card, for the same hour once more, for its rows read alone, and for the temperatures alone; nanoseconds of the clock where nobody counts cycles (Wine). With
-/// BLOOD_THREADS=1 that is all of it.
+/// Told of each: cycles of this thread for the card, for the same hour once more, and for its tables read whole; nanoseconds of the clock where nobody counts cycles (Wine). With BLOOD_THREADS=1 that is all of it.
 namespace parity_m2
 
-priv fn begun() -> u64 needs { sys.process.Native } { if sys.process.Native.thread_cycles() > 0 { sys.process.Native.thread_cycles() } else { std.perf.now_ns() } }
-priv fn spent(from: u64) -> u64 needs { sys.process.Native } { begun() - from }
+fn begun() -> u64 needs { sys.process.Native } { if sys.process.Native.thread_cycles() > 0 { sys.process.Native.thread_cycles() } else { std.perf.now_ns() } }
+fn spent(from: u64) -> u64 needs { sys.process.Native } { begun() - from }
 /// The middle, the one that 95 of 100 stay below, and the mean, in thousands.
 priv fn middle(values: [u64]) -> str {
     if values.is_empty() { return "-" }
@@ -31,76 +30,213 @@ priv fn sum_of(values: [u64]) -> u64 {
 /// The ordinary card of a province and that of a sea region take at most a third of what its tables take that are read whole: before 28 December 2026 it took all of that and more.
 priv const MOST: u64 = 3
 
+/// What was measured of one ask: the first card of all, a new hour, the same hour again, its tables read whole, and how often its text was written.
+/// `resting`: a new hour for a room that makes this card alone, as under a pointer that rests while the campaign plays, and `plain` the same of whole tables.
+struct Spent { once: u64, first: Vec<u64>, again: Vec<u64>, rows: Vec<u64>, writings: u64, resting: Vec<u64> = [], plain: Vec<u64> = [] }
+fn Spent.told(own: Spent) -> str needs { sys.process.Native } {
+    "thousands of ${if sys.process.Native.thread_cycles() > 0 { "cycles" } else { "ns" }}, middle, 95 of 100 and mean: at first ${own.once / 1000}, a new hour ${middle(own.first)}, again ${middle(own.again)}, of whole tables ${middle(own.rows)}, RESTING ${middle(own.resting)} of whole tables ${middle(own.plain)}, written ${own.writings * 10 / std.num.max(own.first.len(), 1)} times in ten hours"
+}
+
 fn played(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { All } fails { Broken } {
     let (bench, asked) = (of.bench, of.asked)
-    if bench.args.len() < 11 { fail Broken { why: "usage: played GAME USER CACHE OUT DXC RECORDING HOUR ASKS STEP,.. COUNT" } }
+    if bench.args.len() < 10 { fail Broken { why: "usage: played GAME USER CACHE OUT RECORDING HOUR ASKS STEP,.. COUNT" } }
     turned(of.on, of.memory, of.line, of.moment.at.hour, map.view.HourAsk { options: of.options, camera: map.layers.run.Heights { height: 100.0f32, target: .None }, ground: everywhere_in(bench.basis), world: of.world }, mut slot)?
     let (.Some(viewers), .Some(sights)) = (slot.layers.slot(.Viewer), slot.layers.slot(.Vision)) else { fail Broken { why: "the layers of the hour have no viewer" } }
     let kept = record.hour.Kept.nothing()
-    let count = whole_number(bench.args[10]) ?? 1
-    let (differ, apart, dear, fallen): (u64, u64, u64, u64) = (0, 0, 0, 0)
-    for ask in asked_cards(of)? {
-        for word in bench.args[9].split(",") {
-            let step = (whole_number(word) ?? 1).to_i32()
-            let (room, own) = (map.cards.CardRoom.new(), map.cards.Temperatures.new())
-            let (first, again, rows, degrees, lists): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [])
-            for at in 0..count {
-                let known = try map.hour.Moment.of(of.line, of.moment.at.hour + step * at.to_i32())
-                let .Ok(moment) = known else { continue }
+    let count = whole_number(bench.args[9]) ?? 1
+    let (differ, apart, unlike, dear, fallen): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    let asks = asked_cards(of)?
+    for word in bench.args[8].split(",") {
+        let step = (whole_number(word) ?? 1).to_i32()
+        // One room for all places, as the app has it: the pointer goes from one to the next in every hour. The other makes all of them of whole tables.
+        let (room, other) = (map.cards.CardRoom.new(), map.cards.CardRoom.new())
+        let spent_on: Vec<Spent> = [Spent { once: 0, first: [], again: [], rows: [], writings: 0 } for _ in asks]
+        // Behind the last hour the first one again: a jump back in time.
+        for at in 0..count + 1 {
+            let known = try map.hour.Moment.of(of.line, of.moment.at.hour + step * (at % count).to_i32())
+            let .Ok(moment) = known else { continue }
+            let rosters = map.cards.AirRosters.near(of.on, kept, of.line, moment.at, viewers.out.viewer[0].ours)
+            let given = map.cards.CardGiven {
+                on: of.on, kept, line: of.line, moment, world: of.world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], rules: asked.rules, scripts: .Ok(map.cards.CardScripts { facts: asked.facts, content: asked.content }), rosters
+                style: map.cards.CardStyle { nato: false, diagnostics: true }
+            }
+            let told: Vec<map.cards.Card> = []
+            for place in 0..asks.len() {
+                let ask: view (str, map.cards.Ask) = asks[place]
                 let since = begun()
-                let rosters = map.cards.AirRosters.near(of.on, kept, of.line, moment.at, viewers.out.viewer[0].ours)
-                lists.push(spent(since))
-                let given = map.cards.CardGiven {
-                    on: of.on, kept, line: of.line, moment, world: of.world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], rules: asked.rules, scripts: .Ok(map.cards.CardScripts { facts: asked.facts, content: asked.content }), rosters
-                    style: map.cards.CardStyle { nato: false, diagnostics: true }
-                }
-                since = begun()
                 let made = room.make(given, ask.1)
-                if at > 0 { first.push(spent(since)) }
+                if at == 0 { spent_on[place].once = spent(since) } else if at < count {
+                    spent_on[place].first.push(spent(since))
+                    spent_on[place].writings += room.writings
+                }
                 if room.fell is .Some(why) {
-                    if ask.1 is .Province { card, .. } && card is .SeaRegion | .StrategicAir { fallen += 1 }
+                    if ask.1.has_own_rows() { fallen += 1 }
                     std.sys.Stdio.eprintln("${ask.0} ${moment.at.hour}: made of whole tables: $why")
                 }
-                since = begun()
-                let _ = room.make(given, ask.1)
-                again.push(spent(since))
-                since = begun()
-                let (frame, _) = record.derive.read_frame(of.on, kept, ask.1.reads(), moment.at)
-                rows.push(spent(since))
-                if ask.1 is .Province { card, .. } && card is .Location { .. } {
-                    let links = record.derive.Links.of([])
-                    since = begun()
-                    own.bring(map.cards.RowsGiven { world: of.world, frame, links }, moment.at.run, .None)
-                    degrees.push(spent(since))
-                }
-                let anew = map.cards.CardRoom.new()
-                let fresh = anew.make(given, ask.1)
-                let other = map.cards.CardRoom.new()
                 let whole = other.make_of_tables(given, ask.1)
                 if whole != made { apart += 1 }
-                let is_same = fresh == made
-                if !is_same { differ += 1 }
+                if at > 0 && at < 3 && at < count {
+                    since = begun()
+                    let (frame, _) = record.derive.read_frame(of.on, kept, ask.1.reads(), moment.at)
+                    spent_on[place].rows.push(spent(since))
+                    assert frame.hour == moment.at.hour
+                }
                 let lines: Vec<str> = ["title: ${made.tip.title}", made.tip.body.clone(), "held ${made.held.from} ${made.held.until}"]
                 made.tip.refused.for_each { why, times => lines.push("refused $times: $why") }
                 if whole != made {
                     lines.push("OF WHOLE TABLES: ${whole.tip.title} ${whole.tip.body} held ${whole.held.from} ${whole.held.until}")
                     whole.tip.refused.for_each { why, times => lines.push("refused $times: $why") }
                 }
-                if !is_same { lines.push("FROM NOTHING: ${fresh.tip.title} ${fresh.tip.body} held ${fresh.held.from} ${fresh.held.until}") }
-                out.lines("${ask.0} $step ${moment.at.hour}", lines)
+                // Every fourth, for it reads all that a room keeps.
+                if (place + at) % 4 == 0 {
+                    let anew = map.cards.CardRoom.new()
+                    let fresh = anew.make(given, ask.1)
+                    // How long it stays is another thing: whoever has read more tables knows more of it.
+                    if fresh.tip != made.tip {
+                        differ += 1
+                        lines.push("FROM NOTHING: ${fresh.tip.title} ${fresh.tip.body} held ${fresh.held.from} ${fresh.held.until}")
+                    }
+                }
+                out.lines("${ask.0} $step ${moment.at.hour}${if at == count { " back" } else { "" }}", lines)
+                told.push(move made)
             }
-            std.sys.Stdio.eprintln("${ask.0} step $step: thousands of ${if sys.process.Native.thread_cycles() > 0 { "cycles" } else { "ns" }}, middle, 95 of 100 and mean: a new hour ${middle(first)}, again ${middle(again)}, rows alone ${middle(rows)}, temperatures alone ${middle(degrees)}, rosters ${middle(lists)}")
-            if ask.1 is .Province { card, .. } && (card is .Location { .. } | .SeaRegion) && first.len() > 9 && sum_of(first) / first.len() * MOST > sum_of(rows) / rows.len() {
+            // Back over the places within the hour.
+            for place in 0..asks.len() {
+                let since = begun()
+                let again = room.make(given, asks[place].1)
+                if at > 0 && at < count { spent_on[place].again.push(spent(since)) }
+                if again != told[place] {
+                    unlike += 1
+                    out.lines("${asks[place].0} $step ${moment.at.hour} AGAIN $at", ["title: ${again.tip.title}", again.tip.body.clone()])
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("read whole by ${std.text.join(room.went_through(), ", ")}")
+        for place in 0..asks.len() {
+            let (alone, plain) = (map.cards.CardRoom.new(), map.cards.CardRoom.new())
+            for at in 0..count {
+                let known = try map.hour.Moment.of(of.line, of.moment.at.hour + step * at.to_i32())
+                let .Ok(moment) = known else { continue }
+                let rosters = map.cards.AirRosters.nothing()
+                let given = map.cards.CardGiven {
+                    on: of.on, kept, line: of.line, moment, world: of.world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], rules: asked.rules, scripts: .Ok(map.cards.CardScripts { facts: asked.facts, content: asked.content }), rosters
+                    style: map.cards.CardStyle { nato: false, diagnostics: false }
+                }
+                let since = begun()
+                let one = alone.make(given, asks[place].1)
+                let took = spent(since)
+                since = begun()
+                let two = plain.make_of_tables(given, asks[place].1)
+                if at > 0 {
+                    spent_on[place].resting.push(took)
+                    spent_on[place].plain.push(spent(since))
+                }
+                if one != two {
+                    apart += 1
+                    out.lines("${asks[place].0} $step ${moment.at.hour} RESTING", ["title: ${one.tip.title}", one.tip.body.clone(), "OF WHOLE TABLES: ${two.tip.title} ${two.tip.body}"])
+                }
+            }
+        }
+        for place in 0..asks.len() {
+            let (ask, own): (view (str, map.cards.Ask), view Spent) = (asks[place], spent_on[place])
+            std.sys.Stdio.eprintln("${ask.0} step $step: ${own.told()}")
+            if ask.1.has_own_rows() && own.first.len() > 9 && !own.rows.is_empty() && sum_of(own.first) / own.first.len() * MOST > sum_of(own.rows) / own.rows.len() {
                 dear += 1
                 std.sys.Stdio.eprintln("  TOO DEAR: a new hour takes more than one part in $MOST of its tables read whole")
             }
             if step == 50 { tables_alone(of, ask.1, step, count) }
         }
     }
-    std.sys.Stdio.eprintln("$differ cards differ from those made from nothing, $apart from those of whole tables, $fallen of a region were made of whole tables")
+    std.sys.Stdio.eprintln("$differ cards differ from those made from nothing, $apart from those of whole tables, $unlike when they were asked again within the hour, $fallen that have rows of their own were made of whole tables")
     if dear > 0 { fail Broken { why: "$dear cards take too long" } }
-    if fallen > 0 { fail Broken { why: "$fallen cards of a region were made of whole tables" } }
-    if differ + apart > 0 { fail Broken { why: "$differ cards differ from those made from nothing, $apart from those of whole tables" } }
+    if fallen > 0 { fail Broken { why: "$fallen cards that have rows of their own were made of whole tables" } }
+    if differ + apart + unlike > 0 { fail Broken { why: "$differ cards differ from those made from nothing, $apart from those of whole tables, $unlike when they were asked again" } }
+}
+
+/// `damaged .. RECORDING HOUR ASKS`: of every column that a card reads one bit is changed in the file where its cells of the hour lie, and mended again. The probe makes its own copy. Each time the card is made in the app's way and of whole tables: it says what it said
+/// before, or it says what it can't read. A card that says something else without a word is refused.
+fn damaged(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { All } fails { Broken } {
+    let (bench, asked) = (of.bench, of.asked)
+    if bench.args.len() < 8 { fail Broken { why: "usage: damaged GAME USER CACHE OUT RECORDING HOUR ASKS" } }
+    turned(of.on, of.memory, of.line, of.moment.at.hour, map.view.HourAsk { options: of.options, camera: map.layers.run.Heights { height: 100.0f32, target: .None }, ground: everywhere_in(bench.basis), world: of.world }, mut slot)?
+    let (.Some(viewers), .Some(sights)) = (slot.layers.slot(.Viewer), slot.layers.slot(.Vision)) else { fail Broken { why: "the layers of the hour have no viewer" } }
+    let (silent, silent_whole, changed): (u64, u64, u64) = (0, 0, 0)
+    for ask in asked_cards(of)? {
+        let whole_kept = record.hour.Kept.nothing()
+        let rosters = map.cards.AirRosters.nothing()
+        let given = map.cards.CardGiven {
+            on: of.on, kept: whole_kept, line: of.line, moment: of.moment, world: of.world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], rules: asked.rules, scripts: .Ok(map.cards.CardScripts { facts: asked.facts, content: asked.content }), rosters
+            style: map.cards.CardStyle { nato: false, diagnostics: true }
+        }
+        let first = map.cards.CardRoom.new()
+        let truth = first.make(given, ask.1)
+        let (done, ways): (Vec<u64>, [u64; 3]) = ([], [0; 3])
+        for (name, place) in places_of(of, ask.1.reads()) {
+            if done.contains(place) { continue }
+            done.push(place)
+            change_bit(bench.args[5], place)?
+            let kept = record.hour.Kept.nothing()
+            let (room, other) = (map.cards.CardRoom.new(), map.cards.CardRoom.new())
+            let own = map.cards.CardGiven { kept, ..given }
+            let (made, whole) = (room.make(own, ask.1), other.make_of_tables(own, ask.1))
+            change_bit(bench.args[5], place)?
+            changed += 1
+            let (is_told, is_whole_told) = (says_so(truth.tip, made.tip), says_so(truth.tip, whole.tip))
+            if made.tip == truth.tip { ways[0] += 1 } else if made.tip == whole.tip { ways[1] += 1 } else { ways[2] += 1 }
+            if !is_told { silent += 1 }
+            if !is_whole_told { silent_whole += 1 }
+            if !is_told || !is_whole_told {
+                out.lines("${ask.0} $name at $place", ["TRUTH ${truth.tip.title} ${truth.tip.body}", "MADE ${made.tip.title} ${made.tip.body}", "OF WHOLE TABLES ${whole.tip.title} ${whole.tip.body}"])
+                std.sys.Stdio.eprintln("${ask.0}: $name at $place: ${if is_told { "" } else { "SILENT " }}${if is_whole_told { "" } else { "silent of whole tables too" }}")
+            }
+        }
+        std.sys.Stdio.eprintln("${ask.0}: ${done.len()} places changed; ${ways[0]} cards say what they said, ${ways[1]} refuse as whole tables do, ${ways[2]} refuse less or otherwise")
+    }
+    std.sys.Stdio.eprintln("$changed places changed: $silent cards tell something else without a word, $silent_whole of those of whole tables do")
+    if silent > 0 { fail Broken { why: "$silent cards tell something else without a word" } }
+}
+/// Whether a card that isn't the true one has a refusal that the true one doesn't have.
+fn says_so(truth: map.base.Tooltip, told: map.base.Tooltip) -> bool {
+    if truth.title == told.title && truth.body == told.body { return true }
+    let is_new = false
+    told.refused.for_each { why, times => if (truth.refused.get_cloned(why) ?? 0) < times { is_new = true } }
+    is_new
+}
+/// Where the cells of the hour lie, for every column among these.
+fn places_of(of: WholeHour, reads: [record.derive.Reads]) -> Vec<(str, u64)> needs { All } {
+    let out: Vec<(str, u64)> = []
+    let at = of.moment.at
+    let .Some(run) = of.on.run(at.run) else { return out }
+    let unpacker = of.on.container.unpacker()
+    for wanted in record.derive.gathered(reads) {
+        let .Some(table) = run.directory.table(.Recorded(wanted.table.id())) else { continue }
+        let described = wanted.table.columns()
+        for column in 0..described.len() {
+            if wanted.mask >> column & 1 == 0 { continue }
+            let .Some(own) = table.column(.Value(column.to_u16())) else { continue }
+            let found = try of.on.container.epoch_at(own, run.directory.first, at.hour, mut unpacker)
+            if found is .Ok(.Some(place)) {
+                let extent = place.parts[0].section.extent
+                out.push(("${wanted.table.name()}.${described[column].name}", extent.offset + extent.stored.to_u64() / 2))
+            }
+        }
+    }
+    unpacker.close()
+    out
+}
+fn change_bit(path: str, at: u64) needs { std.sys.Fs } fails { Broken } {
+    if !path.ends_with("/own.battleplan") { fail Broken { why: "expected the copy made by run_on_copy" } }
+    let done = try change_byte(path, at)
+    if done is .Err(_) { fail Broken { why: "cannot write into $path" } }
+}
+priv fn change_byte(path: str, at: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move file)
+    let own = std.bytes.Bytes.with_capacity(1)
+    let _ = std.sys.Fs.read_at(file, at, 1, mut own)?
+    let byte = own.into_vec()
+    byte[0] = byte[0] ^ 1
+    let _ = std.sys.Fs.write_at(file, at, byte)?
 }
 /// Which tables the reading goes to, each read by itself.
 priv fn tables_alone(of: WholeHour, ask: map.cards.Ask, step: i32, count: u64) needs { All } {

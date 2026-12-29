@@ -2,6 +2,25 @@
 /// could not be read is missing.
 namespace engine.army
 
+/// The angle is updated between game hours by 1416e8f60. For an idle land
+/// division 1416e80e0 returns it plus the mesh quarter turn. Take the angle
+/// and its unit link together, including the sentinel that selects this case.
+priv const ENTITY_TURN: u64 = 0x3c
+priv const ENTITY_TARGET: u64 = 0x50
+priv const ENTITY_PATH_COUNT: u64 = 0x14
+
+pub fn DivisionSeed.standing_turn(seed: DivisionSeed) -> Option<u32> needs { engine.memory.Memory } {
+    let entity = seed.map_entity?
+    if entity == 0 || seed.class != .Some(0) || seed.naval_transfer_membership != .Some(0) { return .None }
+    if std.bytes.load_u32_le(seed.combat?, 12) != 0 { return .None }
+    if std.bytes.load_u32_le(seed.ordinary_route?, 12) != 0 && seed.movement_target == .Some(0) { return .None }
+    let bytes: [u8; 84] = [0; 84]
+    if !engine.memory.read_bytes(entity, mut bytes) || std.bytes.load_u64_le(bytes, 0) != seed.pointer { return .None }
+    if std.bytes.load_u32_le(bytes, ENTITY_PATH_COUNT) != 0 || std.bytes.load_u32_le(bytes, ENTITY_TARGET) != std.u32.MAX { return .None }
+    let bits = std.bytes.load_u32_le(bytes, ENTITY_TURN)
+    if std.f32.from_bits(bits).is_finite() { .Some(bits) } else { .None }
+}
+
 @derive(Eq)
 pub struct DivisionSeed {
     pub pointer: u64

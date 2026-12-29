@@ -124,7 +124,7 @@ pub fn Planes.born(planes: Planes, place: u64, began: i32) -> Option<i32> {
 }
 
 /// Where the cells of a column come from.
-priv enum Source {
+enum Source {
     Epoch(record.file.EpochPlace)
     /// An era that is kept, and the first hour of its epoch.
     Kept { at: EraPlace, kind: record.file.ColumnKind, first: i32 }
@@ -138,7 +138,7 @@ priv enum Source {
 
 /// What one wish at one hour is read from. The first source tells which rows are there; of a truncated table the second tells
 /// which of them were read. The wished columns follow.
-priv struct Plan {
+struct Plan {
     at: record.file.RunHour
     standing: Standing
     held: Held
@@ -196,7 +196,7 @@ priv fn Plan.leave(mut planned: Plan, before: Planes) {
 }
 
 /// The plane that a source of the plan became: the rows that are there, the ones that were read, then the columns.
-priv fn Planes.column_of(planes: Planes, source: u64) -> view record.file.Plane from { planes } {
+fn Planes.column_of(planes: Planes, source: u64) -> view record.file.Plane from { planes } {
     if source == 0 { return planes.alive }
     if planes.read is .Some(marks) { if source == 1 { marks } else { planes.columns[source - 2] } } else { planes.columns[source - 1] }
 }
@@ -218,7 +218,7 @@ pub fn read(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.f
 }
 
 /// `before` has for each plan the planes whose columns it may leave as they are, or nothing at all.
-priv fn read_plans(on: record.file.Recording, kept: Kept, wishes: [Wish], plans: Vec<Plan>, move before: Vec<Planes>) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
+fn read_plans(on: record.file.Recording, kept: Kept, wishes: [Wish], plans: Vec<Plan>, move before: Vec<Planes>) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
     let read = read_needs(on, kept, plans)
     let out: Vec<Planes> = Vec.with_capacity(plans.len())
     let (next, codes): (u64, Vec<u16>) = (0, [])
@@ -237,7 +237,7 @@ priv fn Plan.without_values(at: record.file.RunHour, move standing: Standing, he
 @cold
 priv fn unreadable_at(at: record.file.RunHour, epoch: Option<i32>, move why: Option<record.file.Refused>) -> Plan { Plan.without_values(at, .Unreadable(Damage { epoch, why }), Held.at(at.hour)) }
 
-priv fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.RunHour, mut unpacker: record.file.Unpacker) -> Plan needs { record.file.Reading, std.tasks.Tasks } {
+fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.RunHour, mut unpacker: record.file.Unpacker) -> Plan needs { record.file.Reading, std.tasks.Tasks } {
     let .Some(run) = on.run(at.run) else { return Plan.without_values(at, .NotInSession, Held.EVER) }
     let within = Held { from: run.directory.first, until: run.directory.through.saturating_add(1) }
     let .Some(table) = run.directory.table(wish.table) else { return Plan.without_values(at, on.standing_without(wish.table), within) }
@@ -311,6 +311,13 @@ pub fn record.file.Recording.standing_without(on: record.file.Recording, table: 
     if on.container.cannot_name(table) { .NotRecorded { reason: "the collector did not read this table this hour", capture: .Full } } else { .NotInSession }
 }
 
+/// How a table stands at an hour. Whether its cells can be read is another question.
+fn standing_at(on: record.file.Recording, table: record.file.TableId, at: record.file.RunHour) -> Standing {
+    let .Some(run) = on.run(at.run) else { return .NotInSession }
+    let .Some(directory) = run.directory.table(table) else { return on.standing_without(table) }
+    let (standing, _) = standing_of(run, directory, at.hour)
+    standing
+}
 /// How a table stands at an hour, and the hours in which it stands so.
 fn standing_of(run: record.file.Run, table: record.file.TableDirectory, hour: i32) -> (Standing, Held) {
     let (low, high) = (0u64, table.standings.len())
@@ -414,7 +421,8 @@ priv fn read_need(container: record.file.Container, planned: Plan, source: u64, 
         return plane
     }
     let wanted = record.file.Chunks { from: record.file.Chunks.holding(rows[0].to_u64()).from, to: record.file.Chunks.holding(rows[rows.len() - 1].to_u64()).to }
-    let whole = walker.cells(container, place, later, planned.at.hour, wanted)?
+    let alone = record.file.OnlyRows.of(rows, wanted.first_row())
+    let whole = walker.cells_for(container, place, later, planned.at.hour, wanted, mut alone)?
     let plane = record.file.Plane.with_capacity(whole.kind, rows.len())
     for row in rows { plane.push_cell(whole, row.to_u64() - wanted.first_row())? }
     plane.meet(whole)
@@ -422,7 +430,7 @@ priv fn read_need(container: record.file.Container, planned: Plan, source: u64, 
 }
 
 /// Puts the planes of a wish together. Those that were read are taken out of `read`, from `next` on.
-priv fn assemble(planned: Plan, wish: Wish, mut read: Vec<Result<record.file.Plane, record.file.Refused>>, mut next: u64, kept: Kept, mut codes: Vec<u16>, move old: Planes) -> Planes {
+fn assemble(planned: Plan, wish: Wish, mut read: Vec<Result<record.file.Plane, record.file.Refused>>, mut next: u64, kept: Kept, mut codes: Vec<u16>, move old: Planes) -> Planes {
     let empty = record.file.Plane.with_capacity(.Number, 0)
     let planes = Planes { table: wish.table, at: planned.at, standing: planned.standing.clone(), listed: planned.listed.clone(), alive: empty, read: .None, columns: [], held: planned.held, same_rows: planned.same_rows, fields: wish.fields.clone() }
     let begins = next

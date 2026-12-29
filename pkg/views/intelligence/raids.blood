@@ -36,6 +36,11 @@ fn raid_lines(options: views.shared.Options, on: views.shared.Ground, mut work: 
 priv const UNSUBTRACTED: str = "The launched and succeeded counts cannot be subtracted here"
 /// The raids of a country at an hour.
 struct RaidTally { slot: u32, launched: value.Value<value.number.Fixed>, succeeded: value.Value<value.number.Fixed>, has_launched: bool, has_succeeded: bool }
+/// Counts outlive their raider. The race ranks only slots held at this hour.
+fn RaidTally.is_shown(tally: RaidTally, world: views.shared.World, count: str) -> bool {
+    let counted = if count == ONLY_SUCCEEDED { tally.has_succeeded } else { tally.has_launched }
+    counted && world.key(tally.slot) is .Some(_)
+}
 /// The rows of a country's two counts put together. They stand beside each other; a count without a row is 0.
 fn raid_tallies(answer: facts.kit.Answer) -> Vec<RaidTally> {
     let tallies: Vec<RaidTally> = []
@@ -80,7 +85,7 @@ fn raid_race(options: views.shared.Options, on: views.shared.Ground, mut work: v
     let is_both = count != ONLY_LAUNCHED && count != ONLY_SUCCEEDED
     let rows: Vec<widget.bars.BarRow> = []
     for tally in raid_tallies(answer) {
-        if !(if count == ONLY_SUCCEEDED { tally.has_succeeded } else { tally.has_launched }) { continue }
+        if !tally.is_shown(on.world, count) { continue }
         let row = views.shared.country_bar(on, options, tally.slot)
         row.figure = .Some(if count == ONLY_SUCCEEDED { tally.succeeded.clone() } else { tally.launched.clone() })
         if is_both {

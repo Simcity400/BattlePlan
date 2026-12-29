@@ -16,7 +16,7 @@ struct Hours {
 /// What the Rust side read from a recording: `snow` left the rows of the provinces, `fields` the weather of the regions.
 priv fn hours_of(bench: Bench, part: map.ground.Snow) -> Hours needs { All } fails { Broken } {
     let out = Hours {}
-    let rows = Input.open(bench.args[8])?
+    let rows = Input.open(bench.args[7])?
     while !rows.is_done() {
         if rows.u() == 0 { continue }
         let _ = rows.u()
@@ -32,7 +32,7 @@ priv fn hours_of(bench: Bench, part: map.ground.Snow) -> Hours needs { All } fai
         }
         out.snow.push(hour)
     }
-    let fields = Input.open(bench.args[9])?
+    let fields = Input.open(bench.args[8])?
     while !fields.is_done() {
         let hour = map.ground.WeatherHour { line: 1, hour: fields.u().to_i32() }
         for _ in 0..fields.u() {

@@ -1,5 +1,23 @@
 folders = ["pkg/record/file", "pkg/facts/sweep", "pkg/facts/kit", "pkg/facts/production", "pkg/facts/intelligence", "pkg/facts/land", "pkg/facts/politics", "pkg/facts/all", "pkg/campaign/open", "apps/parity/growth", "parity/growth-log"]
 
+# `parity_growth logs|first|RECORDING HOUR datasets ..` counts processor time, reads and bytes; `parity_raw_reckoning find` prints a digest of every finding; compare.py asks Rust for every row.
+#
+# Compared, before (356d0c533d) and after, built alike: every finding of uk8, long8, loads8, fixture8, the three damaged ones and 22 years has the same bytes. Every row of the 19 logs, with place, hour,
+# last change, figures, what its texts are made from and the gaps: uk8, long8, loads8, fixture8, damaged-long8, 11 years (415,462 rows) and 22 (848,956), the same. No game file was open there.
+# The first page of the construction log beside the whole log's: 40 of 44 pages equal, 4 awaited.
+# Rust beside OUR command line (parity_data_read of this state), nothing kept: the construction log is equal in every cell at 11 (48,597 rows) and 22 years (98,561). uk8 (15,490): 344 rows have the most
+# factories (15) in Rust and nothing in ours, before this unit as well. The raid log at 22 years: the same 242 rows, the type's name worded otherwise, because the sandbox had no game folder.
+# Rust beside the program before this unit (run14): 34 logs, all 19 of uk8 and 15 at 11 years, every one with as many rows; 13 of uk8 differ in cells, most of them names and reasons for want of the game's
+# files, not looked into one by one. land.battles-log at 11 years: 21 rows changed last an hour later in Rust. Out of time at 11 years: land.battle-details, naval.battles-log, naval.sinkings-log,
+# intelligence.operations-log. At 22 years only the two logs above were asked.
+# Second round (head 874b435449 and records on top): `naval.battle-links` and `land.battle-links` are found alone and no longer wait for the whole finding of their battles. Every row of both beside Rust, equal
+# in every cell: uk8 (1,809 and 9,244), long8 (634 and 9,544), 11 years (5,073 and 25,963), 22 years (10,377 and 53,724); so is naval.battles-log. naval.battle-details: as many rows, uk8 and the 22 years differ
+# in the words for ship classes, which Rust knows and ours withholds without the game's folder, as before. `parity_growth logs .. window` before and after, 7 logs of battles on uk8, loads8, fixture8, 22 years and the
+# 22 years with loads: the same places, changes, figures and texts. long8 and damaged-long8 differ in naval.battle-links alone: read by themselves its rows are the old ones; as a window has them they now carry the
+# key by which the run before a load dates the battle, which the old join never gave (naval links are `Carry.Listed`, so it began at each load anew and wrote over the joined log). Read in the source, not seen in a window.
+# 53 of 54 findings of each run of uk8, long8, loads8 and damaged-long8 have the same bytes as in an older program (rr0); service-records differ, of which that program has an older version by all signs; not run down.
+# What would have found it: `compare.py .. --cost 3` asks both programs by turns and fails for a log that takes ours longer. Its homes were not empty for Rust until logs-now mended them; since then no log fails in processor time.
+# NOT done: wrong values planted, the page in the app itself, the whole tree's check.
 
 [[cost]]
 what = "construction log, all rows with their last change, findings at hand, ms of processors, before and after, one round"

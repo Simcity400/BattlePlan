@@ -451,36 +451,30 @@ test "over a full screen the controls come to the pointer, and their last button
         }
     }
 }
-priv fn hears(g: Stage, text: str) -> bool { g.spoken.whole().nodes.any({ node => node.role is .ListItem && node.label == text }) }
-test "both lines of time paint, explain and speak a marked hour" {
+test "both timelines show only the date for a late reading" {
     provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
         let kit = Kit.new()
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
             let look = kit.quiet()
             let (late, painted) = (START + 8000, Plane.Over.at())
-            let text = mark_text(late, late, .HalfDone)
             let counts: Vec<u64> = []
             let both: Vec<Vec<record.records.Doubt>> = [[], [record.records.Doubt { branch: 1, first: late, last: late, how: .HalfDone }]]
             for doubts in both {
                 let (state, wide, full) = (opened_with(doubts), Stage.new(), Stage.new())
-                let is_marked = !doubts.is_empty()
                 for _ in 0..3 { wide.turn(mut state, look, false, .Left) }
-                assert hears(wide, text) == is_marked
                 for _ in 0..3 { full.turn(mut state, look, true, .Moved(at_point(on(800.0, 0.0)))) }
-                assert hears(full, text) == is_marked
                 counts.push(full.bars.sheets[painted].sheet.mark_count())
                 let g = full.bars.scrubber_geometry(look.c())
                 let at = on(g.box.x0 + g.x_of(late.to_f64()) + 0.5, g.box.centre().y)
                 full.turn(mut state, look, true, .Moved(at_point(at)))
-                assert (full.bars.scrubber_tip(at.x, look.c()).0 == text) == is_marked
                 // The playhead in that hour, and in the one before it.
-                for (hour, is_late) in [(late, is_marked), (late - 1, false)] {
+                for hour in [late, late - 1] {
                     do_to(mut state, .Playback(.Seek(hour)))
                     full.turn(mut state, look, true, .Moved(at_point(at)))
-                    assert full.spoken.whole().nodes.any({ node => node.label == TIMELINE && node.value == .Some(if is_late { text } else { day_said(hour) }) })
+                    assert full.spoken.whole().nodes.any({ node => node.label == TIMELINE && node.value == .Some(day_said(hour)) })
                 }
             }
-            assert counts[1] == counts[0] + 1
+            assert counts[1] == counts[0]
         }
     }
 }
@@ -674,14 +668,14 @@ test "the bars tell where the caret stands in their search while it has the keyb
             g.turn(mut state, look, false, .Text("abc"))
             let .Some(after) = g.bars.caret(look, g.router) else { assert false; return }
             assert after.x0 == after.x1 && after.x0 > empty.x0 && after.y1 > after.y0
-            // It is drawn as high as the letters, a point and a half beyond them on both sides, and not as high as a line of text.
+            // At this scale the flat stroke is two pixels wide and reaches one pixel beyond the row of letters.
             let side: view draw.marks.Sheet = g.bars.sheets[Plane.Side.at()].sheet
-            let heights: Vec<f32> = []
-            for at in 0..side.marks().len() {
-                let mark = side.marks()[at]
-                if side.is_in_use(at.to_u32()) && mark.kind == draw.marks.CAPSULE && mark.a[0] == mark.a[2] && (mark.a[0] - after.x0 * look.scale).abs() < 0.5 { heights.push(mark.a[3] - mark.a[1]) }
-            }
-            assert heights.len() == 1 && (heights[0] - look.cx.letters(look.c().nav_font).size - 3.0).abs() < 0.01
+            let key = draw.acts.BarAct.Search.key().child("caret")
+            let .Some((visible, radius)) = side.painted_bounds(key) else { assert false; return }
+            let shaped = look.cx.shape("abc", look.c().nav_font, .None)
+            let row = ui.field.letters_row(after, after.x0, shaped.ascent, shaped.descent)
+            let x = after.x0.round()
+            assert radius == 0.0 && visible == draw.marks.Rect.of(x - 1.0, (row.y0 - 1.0).round(), x + 1.0, (row.y1 + 1.0).round())
             g.turn(mut state, look, false, key_down(.Home))
             let .Some(start) = g.bars.caret(look, g.router) else { assert false; return }
             assert start.x0 == empty.x0 && start.x1 == empty.x0 && start.y0 == after.y0 && start.y1 == after.y1
@@ -835,6 +829,36 @@ test "E274: Bars.mark_in on an unfocused Find A Campaign field focuses it, publi
             assert after.nodes.any({ node => node.role is .TextInput && node.label == SEARCH && node.text_selection == .Some(asked) })
             g.turn(mut state, look, false, .Text("X"))
             assert g.bars.search.text == "eXwest"
+        }
+    }
+}
+
+test "E616: renaming a page under a modal dialog does not loop refocus wishes or schedule idle turns" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let (g, none) = (Stage.new(), Nothing {})
+            do_to(mut state, .Go(.Settings(.Appearance)))
+            do_to(mut state, .Pages(.AddPage))
+            let dialog = draw.marks.Key.of("settings dialog")
+            g.s.popups.open_dialog(dialog, .None, look.tokens.motion, true)
+            for _ in 0..2 { g.turn(mut state, look, false, .Left) }
+            // Modal dialog layers cover the sidebar, so Router.check_focus clears focus below the modal.
+            let cleared: Vec<ui.route.Told> = []
+            g.router.focus([], .None, mut cleared)
+            g.bars.show(given_in(state, g.s, false, none), look, g.router, g.now + 0.1, 0.1)
+            assert g.bars.is_naming && g.bars.laid.room(.PageName) is .Some(_)
+            // While the modal dialog is open, Bars must not try to refocus PageName or request another frame.
+            let wishes: Vec<Wish> = []
+            g.bars.hear([], given_in(state, g.s, false, none), look, g.router, g.now + 0.1, mut wishes)
+            assert !wishes.any({ wish => wish is .Focus(to) && to == .Some(draw.acts.BarAct.PageName.key()) })
+            assert g.bars.next_turn() is .None
+            // Once the modal closes, PageName receives focus again.
+            g.s.popups.close(dialog, .Asked, mut g.router, [], mut cleared)
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert g.router.has_keys(draw.acts.BarAct.PageName.key()) && g.bars.next_turn() is .None
         }
     }
 }

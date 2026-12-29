@@ -68,13 +68,15 @@ agreed = "the lead, 2026-12-27, 08:10: agreed as allowed on condition that a sav
 case = "again"
 line = "a restart while the previous window still reports its close click"
 reason = "Rust gives closing and handoff a single ten seconds. A recording on two processors kept the profile for 12.038 seconds after the window disappeared. While the owner answers that it is handling the close, allow that window its existing finishing interval before charging the next launch for acknowledgement. A returned question, an older owner and an unanswered launch keep the ordinary deadline."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 case = "asks"
 line = "a second launch that specifies a branch, hour or camera raises the pending question once"
 reason = "Rust brings the window forward only for a plain arrival. The pending question can prevent the user from opening the requested history when it stays hidden."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 case = "stopped"

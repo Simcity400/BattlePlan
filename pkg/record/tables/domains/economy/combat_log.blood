@@ -241,6 +241,22 @@ pub fn CombatLogObserverRow.from_fact(combat: u64, attacker: bool, kind: u8, ite
     row
 }
 
+/// Whether a fact is this line once more: `from_fact` would make this row of it but for `a` and `b`, the amounts. For whoever has the lines of an hour before and keeps their amounts. The battle and its side aren't asked.
+pub fn CombatLogObserverRow.is_line_of(row: CombatLogObserverRow, kind: u8, item: u64, words: [u64; 5]) -> bool {
+    if row.kind != kind || row.item != item { return false }
+    match CombatLogObserverKind.of(kind) {
+        .None => false
+        .Some(.State) | .Some(.Pool) | .Some(.Counters) => row.c.to_u64() == words[2] && row.d.to_u64() == words[3] && row.e.to_u64() == words[4]
+        .Some(.Side) => row.identity == words[2] && words[0] | words[3] | words[4] == 0
+        .Some(.Equipment) | .Some(.ActivityDamage) => row.index == words[0] && row.identity == words[1] && words[3] | words[4] == 0
+        .Some(.Modifier) => row.index == words[0] && words[3] | words[4] == 0
+        .Some(.Country) | .Some(.ActivityTemplate) => row.index == words[0] && row.identity == words[1] && words[2] | words[3] | words[4] == 0
+        .Some(.Leader) => row.identity == words[0] && words[2] | words[3] | words[4] == 0
+        .Some(.Damage) | .Some(.Activity) => row.identity == words[0] && row.identity_2 == words[1] && row.identity_3 == words[2] && words[4] == 0
+        .Some(.ActivityEquipment) => row.index == words[0] && (words[0] == std.u64.MAX || row.identity == words[1]) && words[3] | words[4] == 0
+    }
+}
+
 /// Kind, item and the five words of the fact.
 pub fn CombatLogObserverRow.fact(row: CombatLogObserverRow) -> (u8, u64, [u64; 5]) {
     let a = row.a.to_u64()

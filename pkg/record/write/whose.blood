@@ -1,0 +1,68 @@
+/// What a finding says of each country, for whoever shows the rows of one. A finding tells of everybody, so a page that shows one country's rows of it reads a hundred times what it needs. Beside it lies a log with one row
+/// for each country: the finding as it is about that country alone (`facts.sweep.Whose`). The first row says for whom the others are, and a page reads that one and its own.
+///
+/// The key of a row is a checksum over whose it is and what it holds: a row in which a bit has changed cannot be read, and never tells anything else.
+namespace record.write
+
+/// What the names of these tables begin with, so that whoever reads whole findings passes them over.
+pub const WHOSE: str = "finding.whose-"
+pub fn is_of_leaves(name: str) -> bool { name.starts_with(WHOSE) }
+/// Whose row it is: a country's by its slot, or that of nobody, which a country without a row of its own gets.
+pub struct Leaf { pub whose: u32, pub bytes: Vec<u8> }
+pub const NOBODY: u32 = std.u32.MAX
+/// The first row, by which the others are found.
+priv const LIST: u32 = std.u32.MAX - 1
+/// So many bytes lie in one section at least, unless there are no more. The directory of a run names each of them, and that is read when a recording is opened.
+priv const SECTION: u64 = 65_536
+
+/// The table for `Writer.add_found`. Where there is no room for all they go before any finding. `through`: the last hour of the run. A log of findings that ends before it counts as one that was broken off.
+pub fn leaves_table(run: u32, name: str, version: u32, through: i32, move leaves: Vec<Leaf>) -> FoundTable fails { record.file.Refused } {
+    leaves.sort_by_key { leaf => leaf.whose }
+    let list: Vec<u8> = []
+    for leaf in leaves { list.push_u32_le(leaf.whose) }
+    let (cells, keys, cuts, held) = (record.file.Plane.with_capacity(.Bytes, leaves.len() + 1), [checked(LIST, list)].to_vec(), [1u64].to_vec(), 0u64)
+    cells.put_bytes(0, list)?
+    for at in 0..leaves.len() {
+        cells.put_bytes(at + 1, leaves[at].bytes)?
+        keys.push(checked(leaves[at].whose, leaves[at].bytes))
+        held += leaves[at].bytes.len()
+        if held >= SECTION || at + 1 == leaves.len() { cuts.push(at + 2); held = 0 }
+    }
+    let count = keys.len()
+    FoundTable { run, name: name.clone(), version, keys, columns: [move cells], born: .Some(Vec.filled(count, through)), worth: 0, cuts }
+}
+priv fn checked(whose: u32, bytes: [u8]) -> record.file.Key {
+    let all: Vec<u8> = Vec.with_capacity(bytes.len() + 4)
+    all.push_u32_le(whose)
+    for byte in bytes { all.push(byte) }
+    let digest = std.hash.blake3(all)
+    record.file.Key { high: std.bytes.load_u64_le(digest, 0), low: std.bytes.load_u64_le(digest, 8) }
+}
+
+/// Whose rows a table has, in rising order. Nothing when that cannot be read.
+pub fn leaves_listed(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> Option<Vec<u32>> needs { record.file.Reading } {
+    if table.shape != .Log || !table.amendments.is_empty() { return .None }
+    let list = row_read(container, table, 0, LIST, mut unpacker)?
+    .Some([std.bytes.load_u32_le(list, at * 4) for at in 0..list.len() / 4])
+}
+/// The row of one of them. Nothing when it cannot be read.
+pub fn leaf_in(container: record.file.Container, table: record.file.TableDirectory, list: [u32], whose: u32, mut unpacker: record.file.Unpacker) -> Option<Vec<u8>> needs { record.file.Reading } {
+    let at = list.partition_point({ own => own < whose })
+    if at >= list.len() || list[at] != whose { return .None }
+    row_read(container, table, at + 1, whose, mut unpacker)
+}
+priv fn row_read(container: record.file.Container, table: record.file.TableDirectory, row: u64, whose: u32, mut unpacker: record.file.Unpacker) -> Option<Vec<u8>> needs { record.file.Reading } {
+    let behind = table.log_blocks.view_of().partition_point({ block => block.first_row <= row })
+    if behind == 0 { return .None }
+    let rows = container.log_rows(table, table.log_blocks[behind - 1], mut unpacker) catch { _ => return .None }
+    let at = row - table.log_blocks[behind - 1].first_row
+    if at >= rows.keys.len() || rows.columns.len() != 1 || rows.columns[0].kind != .Bytes || rows.columns[0].state(at) != .Value { return .None }
+    let bytes = rows.columns[0].bytes(at)
+    if checked(whose, bytes) == rows.keys[at] { .Some(bytes.to_vec()) } else { .None }
+}
+/// The row of somebody out of a table that no file has yet.
+pub fn leaf_of(table: FoundTable, whose: u32) -> Option<Vec<u8>> {
+    let at = table.keys.view_of()
+    for row in 1..at.len() { let bytes = table.columns[0].bytes(row); if std.bytes.load_u32_le(table.columns[0].bytes(0), (row - 1) * 4) == whose { return .Some(bytes.to_vec()) } }
+    .None
+}

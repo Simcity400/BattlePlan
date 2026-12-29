@@ -373,6 +373,8 @@ priv fn Power.governs(mut power: Power, fields: [u64; 6], hour: i32, words: coll
     })
 }
 
+/// The highest epoch that was begun, for an observation that begins behind this one.
+pub fn Power.last_epoch(power: Power) -> u64 { std.num.max(power.epoch, power.entered) }
 /// The frame with the last tables is staged. Lets go of the names that the hooks had kept for it.
 pub fn Power.settled(mut power: Power) needs { collector.memory.Keeping } {
     power.interval.settled()

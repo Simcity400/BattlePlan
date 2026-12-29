@@ -25,7 +25,11 @@ const NO_NOTE: u32 = std.u32.MAX
 struct Pick { focus: str, heading: u32, paid: i64 }
 /// Everything that is known of one country. `seen`: an hour was recorded whole; before that `pending` says why there is no figure.
 @derive(Eq)
-struct Payer { slot: u32, seen: bool, pending: Option<str>, short: Option<Lack>, spent: Vec<Spent>, gained: Gained, lost: Gained, pick: Option<Pick> }
+struct Payer {
+    slot: u32, seen: bool, pending: Option<str>, short: Option<Lack>, spent: Vec<Spent>, gained: Gained, lost: Gained, pick: Option<Pick>
+    /// An excess refund can offset both daily charges and gains. Preserve the doubt across loads.
+    refund_gap: Option<str> = .None
+}
 priv fn Payer.nothing(slot: u32) -> Payer { Payer { slot, seen: false, pending: .None, short: .None, spent: [], gained: Gained.nothing(), lost: Gained.nothing(), pick: .None } }
 
 /// What a line brings into a run, and what the game's files say about the things that were paid for in it.
@@ -254,6 +258,11 @@ priv fn SpendingEntry.take_back(entry: SpendingEntry, mut payer: Payer, mut spen
         payer.gained.units = payer.gained.units.saturating_sub(back)
         left -= back
     }
+    if left <= 0 { return }
+    if entry.price is .Err(why) {
+        payer.refund_gap = .Some("The running cost returned by a focus refund is unknown: $why")
+        return
+    }
     let cost: i64 = 0
     for one in payer.spent { if one.heading == RUNNING { cost += one.units } }
     let (first, last) = range_of(found.items.view_of(), { item => (item.payer, item.currency) }, (payer.slot, 0))
@@ -473,13 +482,34 @@ priv fn push_payer(mut answer: facts.kit.Answer, entry: SpendingEntry, orders: [
         if payer.spent.is_empty() && figure is .Known(units) && units == 0 { (figure, .Some(NOTHING_SPENT)) } else { (figure, said) }
     }
     answer.keys.push(facts.kit.RowKey { high: payer.slot.to_u64() << 32, low: 0 })
+    if payer.refund_gap is .Some(why) {
+        answer.push(SPENT, facts.kit.Figure.missing(why))
+        answer.push(LAST, .Nothing)
+        answer.push(GAINED_POWER, facts.kit.Figure.missing(why))
+        answer.push(LOST_AT_CAP, gained_figure(payer.lost, uncounted))
+        push_ids(mut answer, owner, .Nothing, .Nothing, .Some("Spending breakdown withheld: $why"), .Nothing)
+        return
+    }
     answer.push(SPENT, figure)
     answer.push(LAST, .Nothing)
     answer.push(GAINED_POWER, gained_figure(payer.gained, uncounted))
     answer.push(LOST_AT_CAP, gained_figure(payer.lost, uncounted))
+    let groups: Vec<str> = []
+    let reasons: Vec<str> = []
+    for one in payer.spent {
+        let heading: view Heading = entry.headings[one.heading.to_u64()]
+        if heading.withheld is .Some(why) && !groups.contains(heading.group()) {
+            groups.push(heading.group())
+            reasons.push(why.clone())
+        }
+    }
+    if !reasons.is_empty() { beside = .Some("Spending breakdown withheld: ${std.text.join(reasons, "; ")}") }
     push_ids(mut answer, owner, .Nothing, .Nothing, beside, .Nothing)
     if !payer.seen { return }
-    let order: Vec<u32> = [at.to_u32() for at in 0..payer.spent.len()]
+    let order: Vec<u32> = []
+    for at in 0..payer.spent.len() {
+        if groups.is_empty() || !groups.contains(entry.headings[payer.spent[at].heading.to_u64()].group()) { order.push(at.to_u32()) }
+    }
     order.sort_by_key { at => entry.place_in(orders, payer.spent[at.to_u64()].heading) }
     // Categories, then things, then kinds: three rounds over the same order.
     let at: u64 = 0

@@ -1,1 +1,2 @@
 DivisionCensus the divisions of the hour that is being read
+PanelsNews what the hooks have told of divisions since the last look, for all jobs that read some

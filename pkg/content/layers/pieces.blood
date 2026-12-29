@@ -15,7 +15,7 @@
 namespace content.layers
 
 /// `found`: opens once somebody has found the words of the installed game's program.
-linear struct Pieces { held: std.sync.Mutex<PiecesHeld>, found: std.sync.Latch }
+linear struct Pieces { held: std.sync.Mutex<PiecesHeld>, found: std.sync.Latch, walked: content.map.raster.WalkedOnce }
 struct PiecesHeld {
     /// Empty where nothing is kept.
     folder: str = ""
@@ -49,13 +49,15 @@ priv fn Waiting.where_all(move one: Waiting, may: (Answered) -> bool) -> Option<
     if one.leaves.is_empty() { .None } else { .Some(one) }
 }
 priv fn Waiting.any_answer(one: Waiting, is_so: (Answered) -> bool) -> bool { one.rests.any({ row => is_so(row) }) || one.leaves.any({ leaf => leaf.rests.any({ row => is_so(row) }) }) }
-/// What a reader made before anybody knew the words of the installed game's program: all but the answers to his questions, for one of these may be about them.
+/// What a reader made before anybody knew the words of the installed game's program: all but the answers to his questions, for one of these may be about them, and the words of his files (`Layers.saw`).
 enum Deferred {
     /// `place`: where it is kept, and its key; none for what is only followed. `tail`: what stands in its file behind the answers.
-    Piece { name: str, place: Option<(str, [u8; 32])>, after: Vec<str>, strict: bool, asked: Vec<Asked>, words: Vec<u32>, tail: content.kept.Packed }
+    Piece { name: str, place: Option<(str, [u8; 32])>, after: Vec<str>, strict: bool, asked: Vec<Asked>, tail: content.kept.Packed }
     Parts { path: str, key: [u8; 32], after: Vec<str>, leaves: Vec<DeferredLeaf> }
 }
-struct DeferredLeaf { name: Vec<u8>, asked: Vec<Asked>, words: Vec<u32>, tail: Vec<u8> }
+struct DeferredLeaf { name: Vec<u8>, asked: Vec<Asked>, tail: Vec<u8> }
+/// The picture of the provinces as somebody has taken it apart, until `keep_made`.
+pub fn Mount.walked(mount: Mount) -> view content.map.raster.WalkedOnce from { mount } { mount.pieces.walked }
 /// Whether what is made now waits for the words of the installed game's program (`keep_later`).
 pub fn Mount.is_deferred(mount: Mount) -> bool { mount.pieces.held.with { mut held => held.is_deferred } }
 fn Mount.wait_for_words(mount: Mount, move one: Deferred) {
@@ -75,15 +77,16 @@ fn Mount.wait(mount: Mount, move one: Waiting) {
         for waiting in move std.mem.replace(mut own, []) { held.waiting.push(waiting) }
     }
 }
-fn Pieces.new(untidy: str) -> Pieces { Pieces { held: std.sync.Mutex.new(PiecesHeld { untidy: untidy.clone() }), found: std.sync.Latch.new(1) } }
+fn Pieces.new(untidy: str) -> Pieces { Pieces { held: std.sync.Mutex.new(PiecesHeld { untidy: untidy.clone() }), found: std.sync.Latch.new(1), walked: content.map.raster.WalkedOnce.new() } }
 /// For the same installation with its layers in another order: what is made of that is kept in the same folder, in files of its own.
 fn Pieces.beside(pieces: Pieces) -> Pieces {
     let (folder, program) = pieces.held.with { mut held => (held.folder.clone(), held.program.clone()) }
-    Pieces { held: std.sync.Mutex.new(PiecesHeld { folder, program }), found: std.sync.Latch.new(1) }
+    Pieces { held: std.sync.Mutex.new(PiecesHeld { folder, program }), found: std.sync.Latch.new(1), walked: content.map.raster.WalkedOnce.new() }
 }
 fn Pieces.close(move pieces: Pieces) {
-    let Pieces { held, .. } = move pieces
+    let Pieces { held, walked, .. } = move pieces
     let _ = held.into_inner()
+    walked.close()
 }
 
 /// From now on readers may keep in `folder` what they make of this mount. `program` is the app's own version: what another one kept is made anew. Whoever has
@@ -117,6 +120,12 @@ pub fn Layers.kept<T: content.kept.Keep>(layers: Layers, name: str, form: str, m
 pub fn Layers.kept_joined<T: content.kept.Keep>(layers: Layers, name: str, form: str, make: (Layers) -> Result<T, content.Failure>) -> T needs { content.Reading } fails { content.Failure } {
     if layers.mount.carries_files() { return (make(layers))? }
     layers.kept(name, form, make)?
+}
+/// As `kept_after`, for what asks inside whether the definitions in these folders are the campaign's (`Layers.name_doubts`), with whatever it reads for that: only a campaign that knows all of them takes what was kept, for another one it is made
+/// anew. An answer without a doubt says nothing of the campaigns that have one.
+pub fn Layers.kept_where_sure<T: content.kept.Keep>(layers: Layers, folders: [str], name: str, form: str, after: [str], make: (Layers) -> Result<T, content.Failure>) -> T needs { content.Reading } fails { content.Failure } {
+    if !layers.unsure(folders).is_clear() { return (make(layers))? }
+    layers.kept_after(name, form, after, make)?
 }
 /// As `kept`, for what is also made of things that were read before it, in `kept` or `followed`: `after` has their names.
 pub fn Layers.kept_after<T: content.kept.Keep>(layers: Layers, name: str, form: str, after: [str], make: (Layers) -> Result<T, content.Failure>) -> T needs { content.Reading } fails { content.Failure } {
@@ -168,7 +177,7 @@ priv fn Layers.made_for_later<T>(layers: Layers, name: str, place: Option<(str, 
     layers.pass_on(asked, words)
     let value = (move made)?
     if place is .Some(_) { layers.mount.pieces.held.with { mut held => held.made.push(name.clone()) } }
-    if layers.mount.failed_reads() == failed { layers.mount.wait_for_words(.Piece { name: name.clone(), place: place.clone(), after: [own.clone() for own in after], strict: layers.strict, asked, words, tail: tail(notes, value) }) }
+    if layers.mount.failed_reads() == failed { layers.mount.wait_for_words(.Piece { name: name.clone(), place: place.clone(), after: [own.clone() for own in after], strict: layers.strict, asked, tail: tail(notes, value) }) }
     value
 }
 /// What a piece rests on: what it is made of besides, its own answers, and both for a recording, whose pieces are looked at once more before they are written.
@@ -197,15 +206,20 @@ priv fn Mount.settle_deferred(mount: Mount) needs { content.Reading } {
         held.is_deferred = false
         std.mem.replace(mut held.deferred, [])
     }
+    let known: std.BTreeMap<Asked, Vec<u32>> = std.BTreeMap.new()
     for one in move waiting {
         match move one {
-            .Piece { name, place, after, strict, asked, words, tail } => {
+            .Piece { name, place, after, strict, asked, tail } => {
+                let .Some(words) = mount.words_of(asked, mut known) else { continue }
                 let layers = Layers { strict, ..mount.layers().for_load() }
                 if place is .Some((path, key)) { if layers.settle_piece(name, after, asked, words) is .Some(ground) { mount.wait(Waiting { path: path.clone(), key, file: piece_of(ground, words, move tail), rests: ground.rests, leaves: [] }) } } else {
                     mount.remember(name, layers.answers(asked, words), .None)
                 }
             }
-            .Parts { path, key, after, leaves } => mount.layers().for_load().settle_parts(path, key, after, leaves)
+            .Parts { path, key, after, leaves } => {
+                let words = [mount.words_of(leaf.asked, mut known) for leaf in leaves]
+                mount.layers().for_load().settle_parts(path, key, after, leaves, words)
+            }
         }
     }
 }
@@ -215,7 +229,7 @@ fn tail_bytes<T: content.kept.Keep>(notes: Notes, value: T) -> Vec<u8> {
     content.kept.Keep.put(value, mut out)
     std.bytes.Bytes.into_vec(move out)
 }
-priv fn piece_of(ground: Ground, words: Vec<u32>, move tail: content.kept.Packed) -> content.kept.Packed {
+priv fn piece_of(ground: Ground, words: Vec<u32>, move tail: content.kept.Packed) -> content.kept.Packed needs { std.tasks.Tasks } {
     let out = std.bytes.Bytes.from_vec(content.kept.begin(1 << 16))
     content.kept.Keep.put(ground.before, mut out)
     content.kept.Keep.put(ground.rows, mut out)
@@ -225,7 +239,7 @@ priv fn piece_of(ground: Ground, words: Vec<u32>, move tail: content.kept.Packed
     file
 }
 /// The bytes that a piece's file would have if what it holds were written once more, for reports.
-pub fn kept_again<T: content.kept.Keep>(file: [u8]) -> Vec<u8> fails { std.Malformed } {
+pub fn kept_again<T: content.kept.Keep>(file: [u8]) -> Vec<u8> needs { std.tasks.Tasks } fails { std.Malformed } {
     let at = content.kept.HEAD
     let before: Vec<Answered> = content.kept.Keep.take(file, mut at)?
     let rows: Vec<Answered> = content.kept.Keep.take(file, mut at)?
@@ -325,6 +339,7 @@ pub fn Mount.flush_waiting(mount: Mount) needs { content.Reading } {
 /// Writes what had to be made anew. To be called once the first picture stands. Nothing is written of files that have changed since they were read,
 /// nor of a recording's own. The answer is why something could not be written. What was kept of mods that are gone is removed.
 pub fn Mount.keep_made(mount: Mount) -> Vec<str> needs { content.Reading } {
+    mount.walked().forget()
     let unsaved = mount.standing.held.with { mut held => std.mem.replace(mut held.unsaved, .None) }
     if move unsaved is .Some((book, game_dir, user_dir)) {
         let memory = Memory.new()
@@ -350,21 +365,27 @@ priv fn Mount.write_waiting(mount: Mount, clear_made: bool) -> Vec<str> needs { 
     let folder = mount.pieces.held.with { mut held => held.folder.clone() }
     let _ = try std.sys.Fs.make_dir_all(folder)
     let faults: Vec<str> = []
-    let at: u64 = 0
-    while at < waiting.len() {
-        let (end, bytes) = (at + 1, waiting[at].file.len())
-        while end < waiting.len() && bytes + waiting[end].file.len() <= WRITTEN_AT_ONCE {
-            bytes += waiting[end].file.len()
-            end += 1
+    let pending: Vec<Waiting> = []
+    while waiting.try_pop() is .Some(one) { pending.push(move one) }
+    while !pending.is_empty() {
+        let batch: Vec<Waiting> = []
+        let bytes: u64 = 0
+        while pending.try_pop() is .Some(one) {
+            let size = one.file.len()
+            if !batch.is_empty() && bytes + size > WRITTEN_AT_ONCE {
+                pending.push(move one)
+                break
+            }
+            bytes += size
+            batch.push(move one)
         }
-        let answers = std.tasks.par_map_dynamic(waiting[at..end], 1) { one => try std.sys.Fs.write_atomic(one.path, one.written()) }
-        for own in 0..answers.len() { if answers[own] is .Err(fault) { faults.push("cache ${waiting[at + own].path}: ${fault.kind.message()}") } }
-        at = end
+        let answers = std.tasks.par_map_dynamic(batch, 1) { one => try std.sys.Fs.write_atomic(one.path, one.written()) }
+        for own in 0..answers.len() { if answers[own] is .Err(fault) { faults.push("cache ${batch[own].path}: ${fault.kind.message()}") } }
     }
     faults
 }
-/// So many bytes of files are unpacked side by side, or one file.
-priv const WRITTEN_AT_ONCE: u64 = 32 << 20
+/// So many bytes of packed files are unpacked side by side, or one file.
+priv const WRITTEN_AT_ONCE: u64 = 2 << 20
 /// The whole file.
 priv fn Waiting.written(one: Waiting) -> Vec<u8> {
     let file = one.file.whole()

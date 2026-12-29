@@ -4,7 +4,7 @@
                                [--programs DIR] [--from DIR ...]
 
 It asks everything cheap first, so that no hour of compiling ends at a missing file: the sources are committed, the package lists fit the
-code (packages.py), the pinned shader compiler and setup compiler are there or fetched, the libraries are made (libs.py) and are the bytes that
+code (packages.py), the pinned setup compiler is available, the libraries are made (libs.py) and are the bytes that
 packaging/windows/shipped.json pins. Then it builds battleplan, cli, recorder and collector with tools/blood.py build, which alone says how a
 program ships, packs the setup, takes it apart again, asks each program for its version and searches everything for paths of this computer.
 
@@ -13,7 +13,7 @@ size and SHA-256 and the commit that each program comes from. Until the switch i
 
 --tree       takes programs from another checkout, until the app and the recorder are joined.
 --programs   takes finished programs out of DIR, by the names they are installed under; what is not there is built.
---from       a folder that may hold the archives of the shader compiler and of NSIS.
+--from       a folder that may hold the NSIS archive.
 Whatever is made with --tree or --programs says `"release": false`: no single commit makes it again. Nothing is installed, signed or published.
 """
 import argparse
@@ -37,6 +37,7 @@ import stamp
 import blood
 from tickets import Refused
 
+# The small ones first: what is wrong with the version or the tree shows there.
 PROGRAMS = {name: stamp.LOOKS[name].file for name in ("cli", "collector", "recorder", "battleplan")}
 NSIS = "https://downloads.sourceforge.net/project/nsis/NSIS%203/{version}/nsis-{version}.zip"
 
@@ -76,27 +77,28 @@ def trees(words):
     return found
 
 
-def archives(tools, folders, into):
-    """The pinned shader compiler and NSIS, whole: a setup carries NSIS' own plugins, so its compiler alone is not enough to pin."""
+def setup_compiler(tools, folders, into):
+    """The pinned NSIS distribution: a setup carries NSIS' own plugins, so its compiler alone is not enough to pin."""
     into.mkdir()
-    dxc, nsis = tools["dxc"], tools["nsis"]
-    shaders = into / dxc["archive_name"]
-    shaders.write_bytes(libs.archive({"address": dxc["source_url"], "sha256": dxc["archive_sha256"]}, folders))
+    nsis = tools["nsis"]
     packed = into / f"nsis-{nsis['version']}.zip"
     packed.write_bytes(libs.archive({"address": NSIS.format(version=nsis["version"]), "sha256": nsis["archive_sha256"]}, folders))
     with zipfile.ZipFile(packed) as files:
         files.extractall(into)
-    return shaders, into / f"nsis-{nsis['version']}" / nsis["binary_name"]
+    return into / f"nsis-{nsis['version']}" / nsis["binary_name"]
 
 
 def pinned_libraries(held):
-    """The libraries that lie beside our programs, each by its name with its place. Other bytes than the package list pins are refused."""
+    """The libraries that lie beside our programs, each by its name with its place. Other bytes than the package list pins are refused, and
+    any graphics library but our own."""
     laid = packages.libraries(ROOT)
     found = {}
     for entry in held["entries"]:
+        name = entry["path"]
+        if entry["origin"] == "blood" and name in laid:
+            found[name] = packages.ours(laid[name])
         if entry["origin"] != "library":
             continue
-        name = entry["path"]
         if name not in laid:
             raise Refused(f"No library manifest supplies {name}")
         path = laid[name]
@@ -143,13 +145,14 @@ def ship(asked):
     out.mkdir(parents=True, exist_ok=True)
     root = ROOT
     if (ROOT / "blood" / "switch").is_dir():
+        # This helper is retired together with the comparison sources.
         import switch
 
         root = out / "root"
         print(f"{switch.lay(ROOT, root)} files laid as the switch leaves them", flush=True)
     run("the check of the package lists", sys.executable, root / "tools" / "blood" / "packages.py", "check")
     held = packages.manifest(packages.WINDOWS, root)
-    shaders, setup = archives(held["tools"], [folder.resolve() for folder in asked.folders], out / "inputs")
+    setup = setup_compiler(held["tools"], [folder.resolve() for folder in asked.folders], out / "inputs")
     for tree in commits:
         run("the making of the libraries", sys.executable, tree / "tools" / "blood.py", "libs", cwd=tree)
     libraries = pinned_libraries(held)
@@ -169,6 +172,7 @@ def ship(asked):
             shutil.copy2(source, programs / file)
     for name, source in libraries.items():
         shutil.copy2(source, programs / name)
+    packages.record_runtime(programs, programs, held)
 
     for tree, original in commits.items():
         if committed(tree) != original:
@@ -178,7 +182,7 @@ def ship(asked):
     package, checked = out / "package", out / "checked"
     run("the packing of the setup", sys.executable, root / "tools" / "package_release.py", "pack", "--platform", packages.WINDOWS, "--version", asked.version,
         "--profile", "release", "--feed", asked.feed, "--commit", commit, "--source-date", seconds, "--prebuilt-dir", programs,
-        "--dxc-archive", shaders, "--makensis", setup, "--out", package)
+        "--makensis", setup, "--out", package)
     listing = package / "windows-package-manifest.json"
     laid = json.loads(listing.read_text(encoding="utf-8"))
     run("the check of the setup", sys.executable, root / "tools" / "release_smoke_windows.py", "--manifest", listing, "--installer", package / laid["installer"]["filename"],

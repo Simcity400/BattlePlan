@@ -86,6 +86,7 @@ bool Recorder::come_back() {
     return ready && detach && done && idle;
 }
 
+/* A folder as the real recorder names it. In this form Windows takes no slash for a separator. */
 
 void Recorder::prepare(Lies lies) {
     static uint32_t nonce;
@@ -127,6 +128,7 @@ void Recorder::prepare(Lies lies) {
     std::wstring out_dir = lies.verbatim ? long_form(session) : session;
     std::wstring rep_dir = lies.verbatim ? long_form(replay) : replay;
     std::wstring cancel_path = (lies.verbatim ? long_form(bin) : bin) + L"\\collector.cancel";
+    /* What `lay_content` has mounted. */
     std::string content = lies.content ? lies.content : "\"content_order_notes\":[],\"expected_mounts\":[\"M:/mods/a\",\"M:/game/dlc/dlc001\",\"M:/game\"],\"mount_layers\":[{\"mod\":\"2819901234\"},{\"dlc\":\"dlc001\"},null],\"mod_descriptors\":[\"a.mod\"]";
     std::string json = "{\"session_id\":" + std::to_string(start) + ",\"output_dir\":" + quoted(out_dir) + ",\"replay_dir\":" + quoted(rep_dir) + ",\"session_start\":[" + bytes + "],\"ready_event\":" + quoted(prefix + L"ready")
         + ",\"detach_event\":" + quoted(prefix + L"detach") + ",\"done_event\":" + quoted(prefix + L"done") + ",\"idle_event\":" + quoted(prefix + L"idle") + ",\"cancel_file\":" + quoted(cancel_path)
@@ -179,6 +181,7 @@ int serve_injections(DWORD id) {
     }
     return 0;
 }
+// Whoever looks for games takes every hoi4.exe for one, so what loads the DLL into a program of that name has another.
 static std::wstring loader_path() {
     std::wstring own = self_path(), folder = own.substr(0, own.rfind(L'\\') + 1), loader = folder + L"loader.exe";
     return !_wcsicmp(own.c_str() + folder.size(), L"hoi4.exe") && CopyFileW(own.c_str(), loader.c_str(), FALSE) ? loader : own;
@@ -225,8 +228,10 @@ bool Recorder::inject() {
     rehearse = module ? (decltype(rehearse))GetProcAddress(module, "core_rehearse") : nullptr;
     reached = module ? (decltype(reached))GetProcAddress(module, "core_reached") : nullptr;
     look_at = module ? (decltype(look_at))GetProcAddress(module, "core_look") : nullptr;
+    // Those that ship have no such places, and are asked for nothing. The build with every unit has other hooks.
     auto shape = look_at ? (uint32_t (*)())GetProcAddress(module, "core_shape") : nullptr;
-    if (look_at && (!shape || (shape() != (HOOKS | PLACES << 16) && !has_every_unit))) { printf("FAIL the DLL and this game aren't of one tree: %x and %x\n", shape ? shape() : 0, HOOKS | PLACES << 16); ExitProcess(4); }
+    uint32_t ours = HOOKS | PLACES << 8 | (uint32_t)sizeof(Look) << 16, its = shape ? shape() : 0;
+    if (look_at && (its >> 16 != ours >> 16 || (its != ours && !has_every_unit))) { printf("FAIL the DLL and this game aren't of one tree: %x and %x\n", its, ours); ExitProcess(4); }
     stopped_at = module ? (const void *)GetProcAddress(module, "core_stopped") : nullptr;
     return code == 0;
 }
@@ -298,11 +303,26 @@ Recording read_recording(const std::wstring &replay) {
 }
 
 extern "C" uint8_t game_proclaim[];
-Verdict judge(const Session &session) {
+Verdict judge(const Session &session, bool events_go) {
     Verdict v;
     std::vector<Row> rows(ROWS), forts(FORTS);
     std::map<uint32_t, uint64_t> strikes, renames, decrees;
+    std::map<uint32_t, bool> misses_strikes, misses_decrees;
     uint64_t number = session.first_number;
+    std::map<uint32_t, uint64_t> after_strike, after_decree;
+    // Each gap ends at the next retained event. Claims arrive in deadline order.
+    // Spend the earliest available numbers after this writer was last seen.
+    std::map<uint64_t, uint64_t> gaps;
+    auto lost_calls = [&](uint64_t after, uint64_t calls) {
+        auto room = gaps.upper_bound(after);
+        while (calls && room != gaps.end()) {
+            uint64_t taken = calls < room->second ? calls : room->second;
+            calls -= taken;
+            room->second -= taken;
+            if (!room->second) room = gaps.erase(room);
+        }
+        v.holes += calls != 0;
+    };
     const Frame *last = nullptr;
     for (auto &f : session.frames) {
         if (f.loaded) v.loaded++; else v.frames++;
@@ -313,6 +333,7 @@ Verdict judge(const Session &session) {
         v.late += f.late;
         if (last && f.world == last->world && (f.hour <= last->hour || (uint64_t)(f.hour - last->hour - 1) != f.lost_before)) v.broken_hours++;
         last = &f;
+        bool goes_on_further_up = events_go && f.lost_before;
         for (auto &r : f.changed) if (r.row < ROWS) rows[r.row] = r; else v.torn++;
         for (auto &r : f.forts) if (r.row < FORTS) forts[r.row] = r; else v.torn++;
         auto hour = truth.hours.find(f.hour);
@@ -331,29 +352,48 @@ Verdict judge(const Session &session) {
             v.newer += is_newer && !known;
             v.stale += !known && !is_newer;
         }
+        if (goes_on_further_up) {
+            for (auto &[striker, serial] : strikes) misses_strikes[striker] = true;
+            for (auto &[striker, number] : decrees) misses_decrees[striker] = true;
+        }
         for (auto &e : f.events) {
             v.events++;
-            v.numbers += e.number != number;
+            v.numbers += goes_on_further_up ? e.number < number : e.number != number;
+            v.skipped += goes_on_further_up && e.number > number;
+            if (goes_on_further_up && e.number > number) gaps.emplace(e.number, e.number - number);
             number = e.number + 1;
             if (e.hook == DECREE) {
                 uint32_t striker = (uint32_t)e.fields[0];
                 uint64_t number = e.fields[1];
                 auto known = decrees.find(striker);
-                v.holes += known != decrees.end() && number != known->second + 1;
+                v.holes += known != decrees.end() && (misses_decrees[striker] ? number <= known->second : number != known->second + 1);
+                if (known != decrees.end() && number > known->second + 1) lost_calls(after_decree[striker], number - known->second - 1);
+                after_decree[striker] = e.number;
                 decrees[striker] = number;
+                misses_decrees[striker] = false;
                 uint64_t there = number % 5 == 0 || number % 7 == 0 ? 0 : number % 11 == 0 ? 1 : 15;
                 uint32_t struck = (uint32_t)e.fields[4];
                 v.holes += e.fields[5] != there || (int64_t)e.fields[2] != -(int64_t)(number % 1000) || (there == 1 && e.fields[3] != NOWHERE);
+                if (there == 15 && misses_strikes[striker]) {
+                    if (struck > strikes[striker]) { lost_calls(after_strike[striker], struck - strikes[striker]); strikes[striker] = struck; }
+                    after_strike[striker] = e.number;
+                    misses_strikes[striker] = false;
+                }
                 if (there == 15) v.holes += (uint16_t)(e.fields[4] >> 32) != (uint16_t)number || (uint8_t)(e.fields[4] >> 48) != (uint8_t)(number >> 3) || (strikes.count(striker) && strikes[striker] != struck);
                 continue;
             }
+            // The reader takes the kept text out of the event once it has looked at it.
+            if (e.hook == RENAME) { v.holes += e.fields[2] != 0 || e.fields[3] != 0; continue; }
             if (e.hook == PROCLAIM) { v.holes += e.fields[1] != 7 || e.fields[2] != (uint64_t)game_proclaim + 5; continue; }
             if (e.hook != STRIKE) continue;
             uint32_t striker = (uint32_t)e.fields[0];
             uint64_t serial = e.fields[1];
             auto known = strikes.find(striker);
-            v.holes += known != strikes.end() && serial != known->second + 1;
+            v.holes += known != strikes.end() && (misses_strikes[striker] ? serial <= known->second : serial != known->second + 1);
+            if (known != strikes.end() && serial > known->second + 1) lost_calls(after_strike[striker], serial - known->second - 1);
+            after_strike[striker] = e.number;
             strikes[striker] = serial;
+            misses_strikes[striker] = false;
             double damage, result;
             float accuracy;
             uint32_t bits = (uint32_t)(e.fields[3] >> 32);
@@ -361,8 +401,20 @@ Verdict judge(const Session &session) {
             v.holes += damage != (double)serial / 7 || accuracy != 0.75f || (int32_t)e.fields[3] != -(int32_t)(serial % 1000) || e.fields[4] != 0xffffffff00000006
                 || result != damage * 0.75f - (double)(serial % 1000) + (double)(5 + 0xffffffff00000006) + (double)serial + striker;
         }
-        for (auto &[striker, serial] : strikes) v.holes += serial < hour->second.strikes[striker];
-        for (auto &[striker, number] : decrees) v.holes += number < hour->second.decrees[striker];
+        // A whole frame gives a lower bound even for writers that have stayed silent.
+        // Charge that prefix now so it cannot be spent again when the next call arrives.
+        if (!f.halfway) {
+            auto require = [&](auto &seen, auto &missing, auto &after, const auto &made) {
+                for (auto &[striker, serial] : seen) {
+                    if (serial >= made[striker]) continue;
+                    if (!missing[striker]) { v.holes++; continue; }
+                    lost_calls(after[striker], made[striker] - serial);
+                    serial = made[striker];
+                }
+            };
+            require(strikes, misses_strikes, after_strike, hour->second.strikes);
+            require(decrees, misses_decrees, after_decree, hour->second.decrees);
+        }
         if (!f.late && !f.loaded && !hour->second.last_strikes.empty()) {
             for (auto &[striker, serial] : strikes) v.newer += serial > hour->second.last_strikes[striker];
             for (auto &[striker, number] : decrees) v.newer += number > hour->second.last_decrees[striker];
@@ -385,7 +437,7 @@ void check_session(const Session &s, const Verdict &v, uint32_t stopped) {
     check(v.holes == 0 && v.events > 0, "no call is missing among %zu events and %zu names, by each thread's own serial numbers", v.events, v.names);
     check(v.numbers == 0 && s.ended && s.next_number >= s.first_number + v.events, "event numbers go up by one from %llu to %llu, none twice", s.first_number, s.next_number);
     check(v.broken_hours == 0 && s.ended && s.hours == v.frames + s.lost && v.lost <= s.lost, "each of %llu hours is a frame (%zu) or counted as lost (%llu)", s.hours, v.frames, s.lost);
-    check(v.pictures == 0, "the kept picture of the game holds what the game holds, in each frame");
+    check(v.pictures == 0, "the kept picture of the game holds what the game holds, and each kept text is the one that its event names, in each frame");
     if (stopped) check(s.stopped == stopped, "the recording itself says that it was cut short");
     else {
         check(s.stopped == 0 && s.lost * 2 <= s.hours + 6, "nothing cut it short, and most hours are recorded: %llu of %llu are lost", s.lost, s.hours);

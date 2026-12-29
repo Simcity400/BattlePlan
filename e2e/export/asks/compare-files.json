@@ -1,0 +1,39 @@
+{
+ "about": "Request a map picture while the first map still holds up comparison of the game files. Cancel one request, hide the next with Escape and let it finish.",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "campaign",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', game))"},
+  {"folder": "$(run)/player"},
+  {"write": "$(run)/player/dlc_load.json", "json": {"enabled_mods": [], "disabled_dlcs": []}},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/player'))"}},
+  {"check": [
+    "picture_job = {'app': {'Export': {'Edit': {'from': 60759821, 'to': 60759825, 'hours_per_second': 10, 'skip_gaps': False, 'cut_card_seconds': 1, 'width': 640, 'height': 360, 'fps': 'Thirty', 'quality': 'High', 'date_stamp': False, 'audio': False, 'output': 'Picture', 'at': 60759821}}}}"]},
+  {"play": [
+    {"hold-map": "layers"}, {"app": {"Load": "$(campaign)"}}, {"until-map": {"held": "layers", "seen": "reached", "seconds": 60.0}},
+    {"app": {"ExportOf": "Map"}}, 3, "$(picture_job)", 2,
+    {"app": {"Export": {"Destination": "$(run)/cancelled.png"}}}, {"app": {"Export": "Start"}}, 5, {"snapshot": "waiting"},
+    {"press": "Cancel Export"}, 4, {"snapshot": "cancelled"}, {"app": {"Export": "Dismiss"}}, 2,
+    {"app": {"ExportOf": "Map"}}, 3, "$(picture_job)", 2,
+    {"app": {"Export": {"Refix": {"x": 2900, "z": 1500, "height": 600}}}},
+    {"app": {"Export": {"Destination": "$(run)/saved.png"}}}, {"app": {"Export": "Start"}}, 5, {"snapshot": "again"},
+    {"key": "Escape"}, 4, {"snapshot": "hidden"}, {"release-map": "layers"}, 3, "settle", 4, {"snapshot": "finished"},
+    {"app": {"Export": "Another"}}, 3, "settle", 9, {"snapshot": "ready"}, {"shot": "ready"},
+    {"app": {"Export": {"Destination": "$(run)/after.png"}}}, {"app": {"Export": "Start"}}, 2, "settle", 4],
+   "size": "1109x1000", "points": true,
+   "so": [
+    "all(s.app.export.state == 'running' and on(s, 'Comparing Game Files') and on(s, 'Cancel Export') for s in (waiting, again))",
+    "cancelled.app.export.state == 'cancelled' and not exists(run + '/cancelled.png')",
+    "hidden.app.export.state == 'running' and not on(hidden, 'Cancel Export')",
+    "finished.app.export.state == 'done' and same_path(finished.app.export.output, run + '/saved.png')",
+    "saved = picture(run + '/saved.png')",
+    "it.app.export.state == 'done' and saved.size == [640, 360] and saved == picture(run + '/after.png')",
+    "rgb = saved.texels[2:-2, 2:-2, :3]",
+    "bool((rgb != rgb[0, 0]).any())",
+    "area = box(ready, 'Preview', 'Image')",
+    "apart(rgb, picture(run + '/ready.png').part(area, 2)[:, :, :3]) == 0"]}
+ ]
+}

@@ -1,4 +1,4 @@
-/// usage: parity_collector play GAME TRACE ROWS full|map HOURS POISON SHOWN OUT [looked|refused|lost|owed|walked|crew|written|sampled|cold|sampled-cold]
+/// usage: parity_collector play GAME TRACE ROWS full|map HOURS POISON SHOWN OUT [looked|refused|lost|torn|no-room|trap|read-whole|unsaid|owed|walked|crew|crew4|written|sampled|cold|sampled-cold|loads|stands|loads-written]
 ///        parity_collector limits GAME FROM TO ROUNDS SEED     every callback with arguments and memory at their limits (limits.blood)
 ///        parity_collector lines            the hooks, one a line: name, family, folder of the family
 ///
@@ -6,10 +6,11 @@
 /// (`Parts.read` of K17, `Telling.tell_alone` of K18), and holds what the recording has after each hour against ROWS, which recorded.rs has written out of the recording of that same day. POISON (0 to 255) is what a byte holds that today's
 /// app has not read yet; `later`: what it finds there when it first reads it, and 238 where nobody ever reads. Played with two of them, whatever differs rests on bytes that the trace hasn't got at that moment. SHOWN is how many wrong hours
 /// of a table are shown with rows. `looked` asks at every hour what each watch vouches for, and which reads touch bytes that nobody has read (not those of the crew's doors); it takes longer. `refused` has the writer refuse every table in
-/// turn, some at each hour (`Judge.refuse_some`), and says when each was whole again. `lost`: the eighth hour is read and never handed over, and the next has to be whole. `owed`: every hour reads a table before its time. `crew` starts seven threads of the readers' crew and has them take jobs of every reading and every telling, as in the DLL.
+/// turn, some at each hour (`Judge.refuse_some`), and says when each was whole again. `lost`: the eighth hour is read and never handed over, and the next has to be whole. `torn`, `no-room`, `trap`: five hours aren't recorded, each in this way (`Cut`), and those between them have to be what they are otherwise; `read-whole` loses none and is what they are held against; `unsaid` shows the fault of 1957. `owed`: every hour reads a table before its time. `crew` starts seven threads of the readers' crew and has them take jobs of every reading and every telling, as in the DLL. `crew4` uses the reader count of a four-processor machine.
 /// `written`: nothing is judged. Each hour goes to the DLL's writer, into the folder OUT.files, on this thread, without a time in it: two programs that tell the same write the same files. A line for each hour, `Z HOUR CYCLES told CYCLES written`,
 /// `sampled`: the same, and OUT.looks says where the reading behind the gate, the telling and the writing stood when somebody looked (native/sampler.c). It is slower by that, so no time of such a run counts.
 /// `cold`: the caches are emptied before every hour, and `sampled-cold`: both. In the game other processors have worked on the hour, so times without it are too good.
+/// `loads`: behind the last hour another world comes fifty times, in every way in which it can, and `stands`: a thousand hours more; what we hold may not grow by it (loads.blood). `loads-written`: fewer loads, and what is told goes to the writer besides.
 /// `walked`: every piece of a kept picture is compared AND walked, and the first that calls itself the same and isn't ends the run, with its table and key. The lines of OUT:
 ///     T HOUR TABLE SUM verdict | how it was told | columns       and below it, indented, rows and values that differ
 ///     A HOUR TABLE ours HOUR app HOUR          the hour in which it was read, where the two aren't the same
@@ -28,7 +29,10 @@
 /// and beside it OUT.lines: the number of every line of 64 bytes that the pictures rest on then, 8 bytes each, in the order in which the pass goes over them.
 ///     F HOUR US                                how long the pictures took behind that hour to take in what it brought
 ///     K THREADS ROUNDS JOBS READING TELLING    the crew, and how many jobs of the reading and of the telling it has taken
+///     P HOUR TABLE GATE BESIDE                 what the hour took for it behind the gate and beside it, in us, if it is worth a line
+///     v HOUR COMPARED WALKED COPIED PICTURE    how many pieces the pass has compared of a kept picture, how many were walked again and of how many only the bytes were copied
 ///     Q HOUR PASS UPKEEP LINES COMPARED DIFFERED GONE ENTRIES CHUNKS DOUBTED BYTES     the one list of the pictures' lines behind that hour, times in us
+///     l N HOW LIST LINES COMPARED HELD PASS WHOLE     behind the Nth load: bytes and lines of the list, lines that the ordinary hour behind it compares, bytes that this program holds, and in us the pass of that hour and the whole hour before it
 ///     H NAME CALLS       a hook                                  M why a hook has no call here            S TABLE sums         D full|map
 namespace parity_collector
 
@@ -103,15 +107,17 @@ priv fn play(args: [str]) needs { Outside } fails { Failure } {
     let word = if args.len() == 10 { args[9].clone() } else { "" }
     let is_cold = word == "cold" || word == "sampled-cold"
     let is_sampled = word == "sampled" || word == "sampled-cold"
-    let is_written = word == "written" || is_sampled
+    let is_written = word == "written" || word == "loads-written" || is_sampled
     if is_written { begin_writing("${args[8]}.files", mode)? }
     if is_sampled && Ground.look_begin() == 0 { fail Failure { text: "nobody can look at this thread" } }
     let judge = Judge.new(Recorded.open(read_file(args[3])?)?, mode, number(args[7])?)
     let days: Vec<Day> = []
-    let has_crew = word == "crew"
-    if has_crew && collector.workers.Crew.Readers.start(CREW) != CREW { fail Failure { text: "the crew didn't start" } }
+    let has_crew = word == "crew" || word == "crew4"
+    let readers = if word == "crew4" { collector.workers.reader_threads(4, .None) } else { CREW }
+    if has_crew && collector.workers.Crew.Readers.start(readers) != readers { fail Failure { text: "the crew didn't start" } }
     let threads = Threads { now: 0, numbers: Map.new() }
     let done: u64 = 0
+    let last: i32 = 0
     let is_new = true
     let blind = Blind.new(word == "looked")
     provide { engine.memory.Memory.Live } {
@@ -133,7 +139,7 @@ priv fn play(args: [str]) needs { Outside } fails { Failure } {
             if step.kind == .GateClosed && step.what == 1 {
                 threads.turn_to(0)
                 plan.play_notes()?
-                if days.is_empty() { days.push(Day.new(mode, step.hour, if word == "lost" { LOSES } else { 0 }, word == "owed", has_crew)?) }
+                if days.is_empty() { days.push(Day.new(mode, step.hour, if word == "lost" { LOSES } else { 0 }, Cut.named(word), word == "owed", has_crew)?) }
                 if is_written { days[0].is_looked_at = true }
                 days[0].is_cold = is_cold
                 if word == "walked" && done == 0 { days[0].parts.walks_everything() }
@@ -141,14 +147,16 @@ priv fn play(args: [str]) needs { Outside } fails { Failure } {
                 judge.text.push(blinded)
                 let one: [u64; 5] = [0; 5]
                 if word == "looked" { while Ground.ahead(mut one) != 0 { judge.text.push("U ${step.hour} ${plan.lines[one[0]].name} ${one[1]} ${one[2]} ${one[3]} ${std.text.fmt_hex_u64(one[4], 0)}\n") } }
+                last = step.hour
                 hour(mut days[0], mut judge, plan.lines, step.hour, is_new, plan.take_round(), word)?
                 blind.begin(days[0].last_look)
-                is_new = days[0].done == days[0].loses
+                is_new = days[0].done == days[0].loses || days[0].is_anew
                 done += 1
             }
             if is_late { Ground.take_back() }
         }
     }
+    if word == "loads" || word == "stands" || word == "loads-written" { provide { engine.memory.Memory.Live } { for day in mut days { grows(mut day, last, word != "stands", word == "loads-written", mut judge.text)? } } }
     if is_written { end_writing(if is_sampled { "${args[8]}.looks" } else { "" })? } else { judge.end() }
     judge.text.push("D ${args[4]}\n")
     if has_crew {
@@ -177,19 +185,20 @@ priv fn play(args: [str]) needs { Outside } fails { Failure } {
 priv fn next_of(mut trace: engine.trace.File) -> Option<engine.trace.Step> fails { Failure } { trace.next() catch { halt => fail Failure { text: halt.text() } } }
 
 priv fn hour(mut day: Day, mut judge: Judge, lines: [Line], number: i32, is_first: bool, has_round: bool, word: str) needs { Outside, engine.memory.Memory } fails { Failure } {
-    let events = events_told()
+    let events = std.mem.take(mut day.kept_events)
+    events.append_cloned(events_told())
     push_lost(mut judge.text, number, lines, events)
     if !judge.begin(number) { fail Failure { text: "the recording has no hour $number" } }
     let made = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { day.read(number, events.clone(), is_first, has_round, word == "looked", mut judge.text) } } ?? .None
     for one in day.parts.unlike() { fail Failure { text: "hour $number: $one" } }
     let .Some(told) = move made else { fail Failure { text: "hour $number was given up" } }
     match move told {
-        .Whole(whole) if word == "written" || word.starts_with("sampled") => {
+        .Whole(whole) if word == "written" || word == "loads-written" || word.starts_with("sampled") => {
             let tables = write(move whole, number, is_first, day.told_in, mut judge.text)?
             day.refused(tables, number)
         }
         .Whole(whole) => {
-            judge.take_hour(whole)
+            judge.take_hour(whole, day.parts)
             // Of a table that today's app has refused the trace holds nothing, so ours can't read it either, however often it asks. In the game it can.
             if day.asks is .Some(table) { if !judge.is_refused_there(table) { day.owed.add(table) } }
             if word == "refused" { day.refused(judge.refuse_some(whole), number) }

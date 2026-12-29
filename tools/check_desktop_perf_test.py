@@ -393,6 +393,7 @@ class DesktopPerfGateTests(unittest.TestCase):
         self.assertEqual(regs_ok, [])
         self.assertIn("204 frames", MOD.format_table(rows_ok))
 
+        # Plant one picture drawn for the previous hour on layer `counters` at frame 32.
         stale_frames = copy.deepcopy(clean_frames)
         stale_frames[32] = {"frame": 32, "askedHour": 132, "shownHour": 131, "layers": {"borders": 132, "counters": 131}}
         stale_measure = {"steps": {"map_drag_warm": {"sweeps": [{"presentMs": {"p50": 8.0}, "settledAfterMs": 10.0, "frames": stale_frames}]}}}
@@ -404,6 +405,7 @@ class DesktopPerfGateTests(unittest.TestCase):
         self.assertIn("counters=131", regs_bad[0])
         self.assertIn("WRONG HOUR", MOD.format_table(rows_bad))
 
+        # Even if shownHour claims 112, a single lagging layer fails naming that frame and layer.
         layer_only = copy.deepcopy(clean_frames)
         layer_only[12] = {"frame": 12, "askedHour": 112, "shownHour": 112, "layers": {"borders": 112, "counters": 111}}
         regs_layer, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=MOD.combine_drag_frames([
@@ -415,6 +417,7 @@ class DesktopPerfGateTests(unittest.TestCase):
         self.assertIn("frame 12", regs_layer[0])
         self.assertIn("counters=111", regs_layer[0])
 
+        # An absent layer on one frame fails naming that frame and missing layer.
         absent = copy.deepcopy(clean_frames)
         absent[19] = {"frame": 19, "askedHour": 119, "shownHour": 119, "layers": {"borders": 119}}
         regs_absent, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, drag_frames=MOD.extract_drag_frames({"steps": {"map_drag_warm": {"sweeps": [{"frames": absent}]}}}))
@@ -422,6 +425,7 @@ class DesktopPerfGateTests(unittest.TestCase):
         self.assertIn("frame 19", regs_absent[0])
         self.assertIn("counters=missing", regs_absent[0])
 
+        # Real Rust measure.rs aggregate sweeps (frames: int, exact, widgetFrames) and export aggregates pass when clean and fail when non-exact.
         agg_ok = {
             "steps": {
                 "map_drag_cold": {"sweeps": [{"frames": 188, "widgetFrames": 188, "exact": 188, "blank": 0, "lagFramesUnknown": 0, "presentMs": {"p50": 10.0}, "settledAfterMs": 20.0}]},
@@ -438,6 +442,7 @@ class DesktopPerfGateTests(unittest.TestCase):
         self.assertIn("1 of 188 widget frames not at asked hour", regs_agg_bad[0])
         self.assertIn("factories", regs_agg_bad[0])
 
+        # Bare frame counts, missing exact-hour evidence, null finalShownHour, and empty drag reports are all refused with 0 verified frames.
         bare_frames = {"steps": {"map_drag_cold": {"sweeps": [{"frames": 48, "presentMs": {"p50": 10.0}, "settledAfterMs": 20.0}]}}}
         bare_checked = MOD.combine_drag_frames([MOD.extract_drag_frames(bare_frames)])
         self.assertEqual(bare_checked["checked_frames"], 0)
@@ -513,6 +518,7 @@ class DesktopPerfGateTests(unittest.TestCase):
     def test_t134_map_click_withheld_window_and_unfinished_first_open_fail(self):
         base = sample_baseline()
         ops_ok, mem_ok = steady(OPS), steady(MEM)
+        # Map click that withholds its window fails both extraction and gate evaluation.
         withheld = {"steps": {"map_interactions": {"click": {"coldMs": 12.0, "warmMs": 8.0, "coldOpened": False, "warmOpened": True, "opened": False}}}}
         ops_w, _ = MOD.extract_timing_metrics(withheld)
         self.assertIsNone(ops_w["map_click_cold"])
@@ -522,11 +528,13 @@ class DesktopPerfGateTests(unittest.TestCase):
         self.assertEqual(len(regs), 1, regs)
         self.assertIn("map_click_window", regs[0])
         self.assertIn("NO WINDOW", MOD.format_table(rows))
+        # Healthy click that opens a window passes.
         opened = {"steps": {"map_interactions": {"click": {"coldMs": 12.0, "warmMs": 8.0, "coldOpened": True, "warmOpened": True, "opened": True}}}}
         ops_o, _ = MOD.extract_timing_metrics(opened)
         self.assertEqual((ops_o["map_click_cold"], ops_o["map_click_warm"]), (12.0, 8.0))
         regs_ok, _, _, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, map_click=MOD.combine_map_clicks([MOD.extract_map_click(opened)]))
         self.assertEqual(regs_ok, [])
+        # First open that did not reach content ready (done=False or pending>0) is refused.
         for bad in ({"ms": 15.0, "done": False}, {"ms": 15.0, "pending": 2}, {"picturedMs": 15.0, "done": False}):
             ops_bad, _ = MOD.extract_timing_metrics({"steps": {"recording_first_open": bad}})
             self.assertIsNone(ops_bad["recording_first_open"], bad)
@@ -551,8 +559,11 @@ class DesktopPerfGateTests(unittest.TestCase):
         self.assertIsNone(ops_bad["dashboard_drill_warm"])
         self.assertIsNone(ops_bad["export_preview_scrub_cold_p50"])
         self.assertEqual(ops_bad["export_preview_scrub_warm_p50"], 10.0)
+        # True maximum across trials for peak memory metrics instead of median.
         self.assertEqual(MOD.peak_reading([100.0, 102.0, 350.0])[0], 350.0)
         self.assertIsNone(MOD.peak_reading([100.0, None, 350.0])[0])
+        # summarize_trials unpacks TIMING_OPERATIONS (triples) and MEMORY_METRICS (pairs) without crashing
+        # and uses true peak across trials for peak_private_ws_mib.
         ops_trials = [{name: 10.0 + i for name, _, _ in MOD.TIMING_OPERATIONS} for i in range(3)]
         mem_trials = [{name: (500.0 if name == "peak_private_ws_mib" and i == 0 else 100.0 + i) for name, _ in MOD.MEMORY_METRICS} for i in range(3)]
         m_ops, m_mem, _, _, _ = MOD.summarize_trials(ops_trials, mem_trials, [], [], [])

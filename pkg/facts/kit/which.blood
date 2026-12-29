@@ -47,8 +47,3 @@ pub enum Ties { Named(u64), AsGiven }
 
 /// The rows from place `from` on in the asked order. `held`: the hours in which this version of the answer has the same order.
 pub struct Sorted { pub from: u64, pub rows: Vec<u32>, pub held: record.hour.Held }
-
-/// The widest text of a column over all rows of an answer, also those that are not shown: `row` has it. `lacks`: some row has no
-/// text there, only a reason why.
-@derive(Copy)
-pub struct Widest { pub width: f32, pub row: Option<u32>, pub lacks: bool, pub held: record.hour.Held }

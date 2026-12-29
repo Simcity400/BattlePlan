@@ -144,6 +144,20 @@ fn join_logs(on: record.file.Recording, kept: record.hour.Kept, lines: Vec<recor
         }
     }
 }
+/// The same for a part of a line, in the job that read it: only the logs that need none of the game's files. `found`: by the places of the runs in the recording.
+fn join_logs_alone(on: record.file.Recording, line: record.hour.Line, datasets: [facts.all.Dataset], mut found: Vec<facts.all.Found>) needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
+    let (kept, lines) = (record.hour.Kept.nothing(), [line.clone()].to_vec())
+    for dataset in datasets {
+        let own = dataset.joined_by()
+        if !own.joins_alone() { continue }
+        for stretch in 0..line.stretches.len() {
+            let .Some(place) = facts.all.place_of_run(found, line.stretches[stretch].run) else { continue }
+            let from = way_into(Ground { on, kept, lines, found }, 0, stretch, own)?
+            let run: view record.file.RunDirectory = on.runs[place].directory
+            own.join_alone(mut found, place, facts.all.RunSpan { first: run.first, last: run.through, ends: run.finished }, from)
+        }
+    }
+}
 /// How a line goes on from the run before the one at `stretch`, or nothing when its rows end there.
 priv fn way_into(ground: Ground, line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<facts.all.GoesOn> needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
     if stretch == 0 { return .None }

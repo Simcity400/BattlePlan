@@ -87,8 +87,8 @@ fn play(bench: Bench, known: Known) needs { All } fails { Broken } {
     let stretch = bench.line.stretches[0]
     let moves = known.moves()?
     let countries = player_at(bench)
-    let speed = if bench.args.len() > 8 { number_of(bench.args[8]).to_f64() } else { 1440.0 }
-    let seconds = if bench.args.len() > 9 { number_of(bench.args[9]).to_u64() } else { 8 }
+    let speed = if bench.args.len() > 7 { number_of(bench.args[7]).to_f64() } else { 1440.0 }
+    let seconds = if bench.args.len() > 8 { number_of(bench.args[8]).to_u64() } else { 8 }
     let (held, _) = map.view.Held.at_first(bench.on, known.options, CAMERA, known.basis.limits, map.hour.Moment { at: bench.hour_at(bench.hour), read_from: stretch.read_from })
     // Somebody has looked at the hour for a while, then starts the play.
     let (rests, owes) = (map.view.PastAsk { world: .Some(known.world), facts: .Some(known.facts), countries, at: .Some(bench.hour_at(bench.hour)), moves: .Rests, speed }, false)

@@ -219,7 +219,7 @@ test "a hook copies who gets some as it finds him, and the reader sees whether h
 
 test "the hooks tell a turn when it ends, and that it can't be trusted when something of it couldn't be read" {
     provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected() } {
-        assert open()
+        open()
         for what in 0u32..4 {
             provide { engine.memory.Memory.Recorded(world(10).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
                 assert begins(STATUS) && collector.slots.Local.FuelTurn.load() != 0
@@ -240,7 +240,6 @@ test "the hooks tell a turn when it ends, and that it can't be trusted when some
             assert update.turn == Turn { status: STATUS, country: 3, instance: 21, is_good: what == 0, gains: [0, 7, 8, 0], own_gain: 15, transfers: [0, 0, 0, 0], consumed: 0, received: [0, 0, 0] }
             for page in pages { collector.memory.let_go(page) }
         }
-        close()
     }
 }
 
@@ -326,9 +325,42 @@ test "the stocks are told at 17 o'clock with who asked and who got something, an
     }
 }
 
+test "a turn that began in an earlier recording ends without a word, and the next one on its thread is whole" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected(), engine.memory.Memory.Recorded(world(10).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        for is_seen_ending in [true, false] {
+            open()
+            assert begins(STATUS)
+            award(1, 8, "", 5)
+            // The recording is over, and another one in the same game begins.
+            open()
+            if is_seen_ending { assert ends(STATUS) && collector.slots.Local.FuelTurn.load() == 0 && collector.observe.events.notes.Told.taken().is_empty() }
+            assert begins(STATUS) && collector.slots.Local.FuelAwarded.load() == 0 && ends(STATUS)
+            let told = collector.observe.events.notes.Told.taken()
+            assert told.len() == 1 && told[0][0] == TURN
+            let update = Update.nothing()
+            let pages: Vec<u64> = []
+            let scratch: Vec<u8> = []
+            update.read(told[0][1], NO_TABLES, mut scratch, mut pages)
+            assert update.turn.is_good && update.awards.is_empty()
+            for page in pages { collector.memory.let_go(page) }
+        }
+    }
+}
+test "every number of a turn's begin comes back as it was kept" {
+    provide { collector.slots.Native } {
+        open()
+        let begun = engine.fuel.FuelAwardsStarted { status: 0x7ff6_0000_0008, country: 4_000_000_001, country_instance: 4_000_000_002, pending_gain: -3, pending_consumed: -4, pending_other: -5, base: -6, states: -7, cost: -8, lend_lease_in: -9, history_index: -10, remaining_hours: -11 }
+        keep_begun(begun)
+        assert kept_begun() == begun
+        spoil()
+        assert kept_begun() == begun && is_ours(collector.slots.Local.FuelTurn.load())
+        leave()
+    }
+}
+
 test "the turns of two countries on two threads at once don't meet" {
     provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected() } {
-        assert open()
+        open()
         let other = collector.observe.changes.OtherThread.new()
         provide { engine.memory.Memory.Recorded(world(10).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert begins(STATUS) }
         other.turn()
@@ -348,6 +380,5 @@ test "the turns of two countries on two threads at once don't meet" {
             for page in pages { collector.memory.let_go(page) }
         }
         assert gains == [15i64, 12]
-        close()
     }
 }

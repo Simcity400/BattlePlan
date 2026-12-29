@@ -433,7 +433,8 @@ priv fn App.restore(mut app: App, role: settings.campaigns.Role) -> Vec<AppEffec
     let (joins, skipped) = notes.joins_for(open.recording)
     if skipped { let _ = app.notices.raise(settings.machine.Notice.fact("history choices ${open.recording.origin}", "Some saved history choices don\u{2019}t match ${open.recording.name}. BattlePlan used the recorded history for those joins.")) }
     let is_joined = joins == open.joins
-    if branch is .Some(chosen) && chosen != open.branch && open.recording.branch(record.hour.BranchId { number: chosen }).is_some() { let _ = try app.campaigns.step(role, .ChooseBranch(chosen)) }
+    let prefer_main = app.launch is .Some(held) && held.role == role && held.launch.main_branch
+    if !prefer_main && branch is .Some(chosen) && chosen != open.branch && open.recording.branch(record.hour.BranchId { number: chosen }).is_some() { let _ = try app.campaigns.step(role, .ChooseBranch(chosen)) }
     if !is_joined { return if (try app.campaigns.step(role, .Rejoin(joins))) is .Ok(found) { campaign_effects(role, found) } else { [] } }
     app.resume = if place is .Some(own) { .Some(Resumed { role, place: own }) } else { .None }
     []
@@ -447,13 +448,16 @@ priv fn App.launched(mut app: App, role: settings.campaigns.Role) -> Vec<AppEffe
         let is_joined = app.campaigns.slot(role) is .Some(slot) && slot.joins() is .Some(own) && own == joins
         if !is_joined { return if (try app.campaigns.step(role, .Rejoin(joins))) is .Ok(found) { campaign_effects(role, found) } else { [] } }
     }
-    let (branch, hour) = (held.launch.branch, held.launch.hour)
+    let (branch, hour, prefer_main) = (held.launch.branch, held.launch.hour, held.launch.main_branch)
     held.launch.joins = std.BTreeMap.new()
     held.launch.branch = .None
     held.launch.hour = .None
+    held.launch.main_branch = false
     app.launch = .Some(held)
     if branch is .Some(own) {
         if app.campaigns.shown_in(role) is .Some(shown) && shown.recording.branch(record.hour.BranchId { number: own }).is_some() { let _ = try app.campaigns.step(role, .ChooseBranch(own)) } else { let _ = app.notices.raise(settings.machine.Notice.fact("launch branch", no_launch_branch(own))) }
+    } else if prefer_main {
+        if app.campaigns.shown_in(role) is .Some(shown) && settings.campaigns.default_branch(shown.recording.branches) is .Some(main) && main.number != shown.branch.id { let _ = try app.campaigns.step(role, .ChooseBranch(main.number)) }
     }
     let .Some(at) = hour else { return [] }
     let .Some(shown) = app.campaigns.shown_in(role) else { return [] }
@@ -479,13 +483,15 @@ pub struct FirstHistory {
 pub fn App.first_history(app: App, role: settings.campaigns.Role) -> FirstHistory {
     let first = FirstHistory {}
     if app.campaigns.slot(role) is .Some(slot) && slot.state() is .Opening { branch, .. } { first.before = branch }
+    let prefer_main = false
     if app.launch is .Some(held) && held.role == role {
         first.launched = held.launch.branch
         first.hour = held.launch.hour
+        prefer_main = held.launch.main_branch && first.launched.is_none()
         if !held.launch.joins.is_empty() { return first }
     }
     app.notes.value().campaigns.for_each { recording, notes =>
-        if notes.branch is .Some(own) { first.kept.push((recording.clone(), own)) }
+        if !prefer_main && notes.branch is .Some(own) { first.kept.push((recording.clone(), own)) }
         if notes.place is .Some(place) { first.hours.push((recording.clone(), place.hour)) }
     }
     first
@@ -882,6 +888,19 @@ priv fn App.export_of(mut app: App, target: settings.export.Target) -> Vec<AppEf
     if app.export.configuring() is .Some(held) { let _ = try app.export.wear(app.settings.value().exports.reopened(held.job), false) }
     effects
 }
+/// Applies a preview drag/zoom gesture while preserving the live window's projection scale on fixed-camera reframes.
+pub fn App.reframe_export(mut app: App, event: settings.export.ExportEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    app.beside_clock = true
+    let outcome: Result<Vec<AppEffect>, settings.machine.Undone> = .Err(settings.machine.refused(LEAVING_NOW))
+    if app.leaving.is_staying() { outcome = try app.apply_reframe_export(event) }
+    app.conclude("export", move outcome)?
+}
+priv fn App.apply_reframe_export(mut app: App, event: settings.export.ExportEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let before = app.earlier()
+    let effects = export_effects(app.export.step_reframe(event)?)
+    app.settle(before, mut effects)
+    effects
+}
 priv fn App.export_to_page(mut app: App, id: settings.pages.PlacementId) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let .Some(held) = app.export.configuring() else { fail .NotNow }
     let .Some(tile) = held.job.framed.board.tile(id) else { fail settings.machine.refused(settings.pages.NO_WIDGET) }
@@ -918,10 +937,11 @@ priv fn App.export_event(mut app: App, event: settings.export.ExportEvent) -> Ve
 
 /// Updates and closing.
 priv fn App.update_event(mut app: App, event: UpdateEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if event is .Check && app.settings.value().channel != app.settings.disk().channel { fail settings.machine.refused("Save the update channel before checking for updates.") }
     let told = app.update.told(event)
     let effects = update_effects(app.update.step(event)?)
     if told is .Some(notice) { let _ = app.notices.raise(notice) }
-    if event is .NotInstalled(_) { let _ = try app.leaving.restart_failed() }
+    if event is .NotInstalled(_) | .Dropped(_) { let _ = try app.leaving.restart_failed() }
     effects
 }
 priv fn App.leave(mut app: App, kind: Leave) -> Vec<AppEffect> fails { settings.machine.Undone } {

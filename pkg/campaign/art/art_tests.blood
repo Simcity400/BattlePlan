@@ -282,6 +282,26 @@ test "a resource has the frame of its declaration, counted from 1" {
     assert icons.frame("oil", 1)? == 2 && (try icons.frame("oil", 2)) == .Err(Unavailable { reason: "oil: the recorded content gives no usable icon frame." }) && (try icons.frame("tin", 1)) is .Err(_)
 }
 
+test "what failed is ordered once more, and what is there stays on the page" {
+    let shelf = Shelf.new()
+    let _ = shelf.show(installed(), false)
+    let other = "${GERMAN}_other"
+    let _ = shelf.picture(GERMAN, [20, 12])
+    let _ = shelf.picture(other, [20, 12])
+    let wants = shelf.orders()
+    let flag = arrive(mut shelf, wants[0].key(), [20, 12])
+    assert shelf.was_awaited(wants[1].key(), [20, 12])
+    shelf.failed(wants[1].key(), [20, 12], Unavailable { reason: "withheld" })
+    let _ = shelf.picture(other, [20, 12])
+    let stands = shelf.orders().is_empty()
+    shelf.try_failed()
+    let _ = shelf.picture(other, [20, 12])
+    let again = shelf.orders()
+    let (is_kept, count) = (shelf.picture(GERMAN, [20, 12]) == numbered_art(flag), shelf.counts.unloaded)
+    shelf.close()
+    assert wants.len() == 2 && stands && is_kept && count == 0
+    assert again.len() == 1 && again[0].key() == wants[1].key()
+}
 test "the same flag in two histories has independent requests and arrivals" {
     let shelf = Shelf.new()
     let _ = shelf.show(installed(), false)
@@ -358,8 +378,8 @@ test "a stopped load during broken visual-mod sprite fallback does not keep the 
 }
 
 test "loading measures real thread CPU nanoseconds rather than processor cycles" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native } {
-        provide { shade.Com } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, wgpu.Calls, wgpu.Memory, sys.process.Native } {
+        {
             let stop = content.layers.Stop.new()
             let memory = content.layers.Memory.new()
             let identity = record.identity.Identity {
@@ -367,7 +387,7 @@ test "loading measures real thread CPU nanoseconds rather than processor cycles"
             }
             let files = campaign.content.Files.of_pack(.None, identity, content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }, stop, mut memory)
             let own = campaign.content.Content.nothing(files)
-            let store = shade.Store.open("", .None)
+            let store = shade.Store.open(.None)
             let artwork = shade.Artwork.open(.None)
             let pictures = Pictures.new()
             pictures.kept.insert(GERMAN.clone(), .Ok(KeptImage { name: "flag", width: 64, height: 64, fallback: .None, is_packed: false, bytes: Vec.filled(64 * 64 * 4, 128u8) }))
@@ -382,8 +402,8 @@ test "loading measures real thread CPU nanoseconds rather than processor cycles"
 }
 
 test "a changed game file reports CHANGED without retry in both find and load" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native } {
-        provide { shade.Com } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, wgpu.Calls, wgpu.Memory, sys.process.Native } {
+        {
             let folder = std.r#test.TempDir.with_prefix("battleplan-art-changed")?
             defer std.r#test.TempDir.close_quiet(move folder)
             let root = folder.path().replace("\\", "/")
@@ -410,7 +430,7 @@ test "a changed game file reports CHANGED without retry in both find and load" {
             let found = try pictures.find(files, mut own, .Sprite("GFX_a"), stop)
             assert found is .Err(why) && why.reason == campaign.content.CHANGED && !why.retry
 
-            let store = shade.Store.open("", .None)
+            let store = shade.Store.open(.None)
             defer store.close()
             let artwork = shade.Artwork.open(.None)
             defer artwork.close()

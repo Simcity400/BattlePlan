@@ -13,6 +13,7 @@ priv fn row_of(table: facts.kit.TableAt, fields: [facts.kit.Field], hour: i32, r
     out
 }
 impl Sweep for Listing {
+    fn goes_back(_sweep: Listing) -> bool { true }
     fn reads(sweep: Listing) -> Vec<facts.kit.Field> { sweep.fields.clone() }
     fn hour(mut sweep: Listing, mut past: Past) {
         let log = facts.kit.Table { id: sweep.fields[0].table, name: "", columns: "" }

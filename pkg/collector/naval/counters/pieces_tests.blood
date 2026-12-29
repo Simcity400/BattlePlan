@@ -154,7 +154,7 @@ test "what the kept picture tells of counters, ways and arrivals is what a walk 
         let made = sea()
         let (kept, walked) = (Counters.new(), Counters.new())
         let seed: u64 = 3
-        let (quiet, copied, arrived): (u64, u64, u64) = (0, 0, 0)
+        let (quiet, copied, arrived, replaced): (u64, u64, u64, u64) = (0, 0, 0, 0)
         for hour in 1i32..240 {
             for _ in 0u64..(if hour % 4 == 0 { 0u64 } else { (hour % 3).to_u64() + 1 }) {
                 seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
@@ -199,10 +199,11 @@ test "what the kept picture tells of counters, ways and arrivals is what a walk 
                 assert mine.motion == theirs.motion
                 if theirs.motion is .Changed { rows, .. } { for row in rows { if row.fresh is .Value(shown) && shown is .Some(fresh) && fresh.speed_modifier.is_some() && fresh.modified_range.is_some() { arrived += 1 } } }
             }
+            if kept.pieces.replaced != 0 { replaced += 1 }
             kept.pieces.picture.settled()
         }
         // Hours in which nothing but an arrow moved cost no walk, and arrivals were really worked out.
-        assert quiet > 60 && copied > 60 && arrived > 100
+        assert quiet > 60 && copied > 60 && arrived > 100 && replaced > 60
         collector.observe.changes.end([watch])
     }
 }

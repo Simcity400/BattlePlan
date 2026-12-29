@@ -111,6 +111,39 @@ test "an end is believed only with everything it has to say" {
     assert why_not(try completed_detach(value_of("{\"partial\":false,\"issues\":[],\"detach_requested\":false,\"detached\":false,\"process_exited\":false}"))).starts_with("recording finalized, but collector unload is unconfirmed")
 }
 
+@target(os: "linux")
+test "dev detach cannot use an earlier completion as the answer to a new stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("late-detach")?.keep()
+        let session = "$root/sessions/1"
+        std.sys.Fs.make_dir_all("$session/bin")?
+        let prefix = recorder.session.event_files(session)
+        let events = recorder.session.Events.create(prefix)?
+        defer events.close()
+        let active = game.json.object([
+            ("session_dir", game.json.of_text(session)), ("detach_event", game.json.of_text("$prefix.detach")), ("recorder_pid", game.json.of_u64(std.sys.Process.pid().to_u64()))
+        ])
+        publish.session.write_json("$root/active.json", active)?
+        // The recorder has sealed the old session but has yet to take away its name.
+        std.sys.Fs.write("$session/completed.json", std.bytes.of_str(r#"{"partial":false,"issues":[],"detach_requested":true,"detached":true,"drain_complete":true,"process_exited":false}"#))?
+        let told: Vec<(str, std.json.Value)> = []
+        let refused = why_not(try detach(root, mut told))
+        assert refused.contains("already ended") && told.is_empty()
+        assert !recorder.session.is_there("$session/stop.request")
+        std.sys.Fs.remove("$session/completed.json")?
+        publish.session.write_json("$root/active.json", game.json.object([("session_dir", game.json.of_text("$root/sessions/2"))]))?
+        assert why_not(try request_detach(root, session, "$prefix.detach")).contains("changed")
+        assert !recorder.session.is_there("$session/stop.request")
+        publish.session.write_json("$root/active.json", active)?
+        std.sys.Fs.make_dir_all("$session/stop.request")?
+        assert why_not(try request_detach(root, session, "$prefix.detach")).contains("unconfirmed")
+        std.sys.Fs.remove_tree("$session/stop.request")?
+        request_detach(root, session, "$prefix.detach")?
+        assert recorder.session.is_there("$session/stop.request") && recorder.session.is_there("$prefix.detach")
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
 priv fn nobody() -> record.identity.Identity {
     record.identity.Identity { game_version: "1", exe_hash: [1u8; 32], exe_size: 9, vanilla_hash: [2u8; 32], dlc: [record.identity.Dlc { id: "dlc001", hash: [3u8; 32], declared_checksum: .None }], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [0u8; 32], verification: .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() } }
 }
@@ -127,7 +160,7 @@ priv fn one_branch() -> record.records.CampaignRecords {
 }
 
 test "a recording that couldn't be continued is tried again, but not once somebody has asked for the end" {
-    provide { std.sys.Host, std.tasks.PoolTasks, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+    provide { std.sys.Host, std.tasks.PoolTasks, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
         let control = recorder.session.Control.new()
         for (was_asked, new_file) in [(false, false), (true, false), (true, true)] {
             let refused = recorder.session.NotContinued { folder: "/r", campaign: "c", reason: "it is open elsewhere", new_file }
@@ -413,7 +446,7 @@ priv fn replay_bytes_in(text: str) -> Option<u64> {
 }
 
 test "dev finalize prints the final size of the recording after findings are added" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.maths.C } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, sys.maths.C } {
         let folder = std.r#test.TempDir.with_prefix("finalize")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let session = std.path.join(std.path.join(folder.path(), "sessions"), "1-5")
@@ -437,6 +470,9 @@ test "dev finalize prints the final size of the recording after findings are add
         let first = game.time.HOUR_EPOCH + 1_936 * game.time.weather_period.HOURS_PER_YEAR
         let segment = finalize_segment(start, first, 60)
         assert (try publish.made.write_journal(std.path.join(session, CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], true)).is_ok()
+        // An older recorder mistook a cancellation for an empty session.
+        let completion = std.path.join(session, recorder.session.COMPLETED_FILE)
+        publish.session.write_json(completion, game.json.object([("cleanup_pending", game.json.of_bool(true)), ("nothing_recorded", game.json.of_bool(true))]))?
         let folders = sys.process.Folders.under(config_dir, config_dir)
         let read_cfg = try recorder.session.configured(session)
         let .Ok(configured) = read_cfg else {
@@ -477,5 +513,7 @@ test "dev finalize prints the final size of the recording after findings are add
         assert has_findings
         if printed_bytes != on_disk { std.sys.Stdio.eprintln("replay_bytes=$printed_bytes on_disk=$on_disk") }
         assert printed_bytes == on_disk
+        let completed = recorder.session.read_status(completion) ?? .Null
+        assert !recorder.session.is_true(completed, "nothing_recorded") && !recorder.session.is_true(completed, "cleanup_pending")
     }
 }

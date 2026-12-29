@@ -1,0 +1,271 @@
+/// Recordings that are saved while hours of them still wait in the journal, and what comes behind them.
+namespace publish.session
+
+/// What a recording holds, held against one that was written without a wait: every cell of every hour, and what the recorder noted of its sessions, but how often it was committed.
+priv fn are_the_same(one: str, other: str) -> Option<str> needs { publish.Outside } fails { record.file.Refused } {
+    let first = record.file.Container.open(one, .Today)?
+    defer first.close()
+    let second = record.file.Container.open(other, .Today)?
+    defer second.close()
+    if (try record.write.tells_the_same_hours(first, second, record.write.Stop.new())) is .Err(why) { return .Some(why.text()) }
+    if noted_in(first)? != noted_in(second)? { .Some("the recorder's records") } else { .None }
+}
+priv fn noted_in(container: record.file.Container) -> Vec<u8> needs { publish.Outside } fails { record.file.Refused } {
+    let unpacker = container.unpacker()
+    let read = try record.session.read_records(container, mut unpacker)
+    unpacker.close()
+    let (records, runs) = (move read)?
+    assert !records.cursors.is_empty() && records.cursors[records.cursors.len() - 1].finished
+    records.cursors = []
+    record.session.encode_records(records, runs) catch { _ => fail record.file.damaged("the recorder's records", "can't be written again") }
+}
+
+/// The session that nobody waited for: 460 hours on two branches.
+priv fn whole_one(folder: str) -> str needs { publish.Outside } fails { publish.Failed } { finish_all(a_session(folder, 0, true)?)?.recordings[0].clone() }
+
+/// True from the time on that it was asked so often.
+priv fn after_records(asked: std.sync.Atomic<u64>, many: u64) -> bool { asked.fetch_add(1, .Relaxed) >= many }
+
+/// Ends a session in two steps. `taken`: so many records are taken over before somebody has waited enough. `cut`: the second step is broken off behind so many, as by a power cut, and whoever comes
+/// next ends the session; nothing: it goes on to its end. Answers the hours that the first step had saved, and the path at the end.
+priv fn end_in_two(places: Places, taken: u64, cut: Option<u64>) -> (u64, str) needs { publish.Outside } fails { publish.Failed, record.file.Refused, record.file.NotOpened } {
+    let (hours, path) = with_recorder(places.session, { naming, lent => try both_steps(places, naming, lent, taken, cut) })?
+    if path is .Some(own) { return (hours, own.clone()) }
+    if written_campaigns(places.session)?.is_empty() { return (hours, locate(places.recordings, CAMPAIGN)? ?? "") }
+    let last = finish_all(places)?
+    assert last.errors == [] && last.concerns == [] && last.recordings.len() == 1
+    (hours, last.recordings[0].clone())
+}
+priv fn both_steps(places: Places, naming: Naming, lent: publish.live.Lent, taken: u64, cut: Option<u64>) -> (u64, Option<str>) needs { publish.Outside } fails { publish.Failed } {
+    let live = Live.new()
+    let done = try first_step(mut live, places, naming, lent, taken)
+    if done is .Err(why) {
+        live.close()
+        fail why.clone()
+    }
+    let asked = std.sync.Atomic<u64>.new(0u64)
+    let ended = try finalize_session(places, move live, naming, lent, { _ => .Recording }, { => cut.is_none() || !after_records(asked, cut ?? 0) })
+    let path: Option<str> = .None
+    if cut.is_none() {
+        let all = ended?
+        if all.errors.is_empty() && !all.recordings.is_empty() { path = .Some(all.recordings[0].clone()) }
+    }
+    (done?, path)
+}
+/// What somebody has who waits: a recording with a name that opens and is saved, whose hours are right, while its journal is whole.
+priv fn first_step(mut live: Live, places: Places, naming: Naming, lent: publish.live.Lent, taken: u64) -> u64 needs { publish.Outside } fails { publish.Failed } {
+    let before = record.journal.segments(places.campaign(CAMPAIGN)) ?? []
+    let asked = std.sync.Atomic<u64>.new(0u64)
+    let ended = finalize_soon(places, mut live, naming, lent, { _ => .Recording }, { => true }, { => after_records(asked, taken) }, { _ => .Ok(()) })?
+    assert ended.errors == [] && ended.later.contains(CAMPAIGN) && ended.saved_campaigns.contains(CAMPAIGN) && ended.recordings.len() == 1
+    let path = ended.recordings[0].clone()
+    assert !is_unsaved_recording(path) && game.text.path_name(path) == "Campaign 1936.battleplan"
+    let newest = record.session.Newest.of(path) catch { why => fail failure(path, why.text()) }
+    assert newest.saved == .Some(newest.revision)
+    assert (record.journal.segments(places.campaign(CAMPAIGN)) ?? []) == before && written_campaigns(places.session)? == [CAMPAIGN.clone()]
+    (try publish.made.count_right_hours(path)).ok() ?? 0
+}
+
+test "a recording is saved and opens while hours wait, and with them it is the one that nobody waited for" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("later")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let whole = whole_one(sys.files.join(folder.path(), "whole"))?
+        // With no time at all the first hour is taken all the same: without it there would be no recording.
+        for (taken, least, most) in [(0u64, 1u64, 1u64), (40, 30, 40), (430, 400, 430)] {
+            let own = sys.files.join(folder.path(), "after-$taken")
+            let places = a_session(own, 0, true)?
+            let (hours, path) = end_in_two(places, taken, .None)?
+            assert hours >= least && hours <= most
+            assert publish.made.count_right_hours(path)? == 460 && are_the_same(whole, path)? == .None
+            assert written_campaigns(places.session)?.is_empty() && journal_campaigns(places.session)?.is_empty()
+        }
+    }
+}
+
+test "whatever ends the second step, the next start has every hour once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("later-cut")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        for cut in [0u64, 1, 2, 50, 200, 335, 336, 400, 440, 445] {
+            let places = a_session(sys.files.join(folder.path(), "$cut"), 0, true)?
+            let (hours, path) = end_in_two(places, 20, .Some(cut))?
+            assert hours > 0 && hours <= 20
+            assert publish.made.count_right_hours(path)? == 460 && journal_campaigns(places.session)?.is_empty()
+        }
+    }
+}
+
+priv fn both_unsaved(places: Places, naming: Naming, lent: publish.live.Lent) -> (Finalized, Finalized) needs { publish.Outside } fails { publish.Failed } {
+    let live = Live.new()
+    let early = try finalize_soon(places, mut live, naming, lent, { _ => .Unsaved }, { => true }, { => true }, { _ => .Ok(()) })
+    let late = try finalize_session(places, move live, naming, lent, { _ => .Unsaved }, { => true })
+    ((move early)?, (move late)?)
+}
+test "hours that wait to be saved are not told as saved in either step" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("later-unsaved")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = a_session(folder.path(), 0, true)?
+        let (early, late) = with_recorder(places.session, { naming, lent => try both_unsaved(places, naming, lent) })?
+        assert early.later.contains(CAMPAIGN) && late.later.len() == 0
+        for one in [early, late] { assert one.errors == [] && one.recordings.is_empty() && one.saved_campaigns.len() == 0 && one.unsaved.len() == 1 && is_unsaved_recording(one.unsaved[0]) }
+        assert unsaved(places.recordings, CAMPAIGN)? is .Some(held) && held.hours == 460
+    }
+}
+
+/// What becomes of a load that only the hours that wait tell of.
+@derive(Copy, Eq)
+priv enum Answer { Admitted, Refused, Unknown, Failed }
+priv fn answer_to(answer: Answer, places: Places, load: Load, questions: std.sync.Atomic<u64>) needs { publish.Outside } fails { publish.Failed } {
+    let _ = questions.fetch_add(1, .Relaxed)
+    assert load.campaign == CAMPAIGN && load.load == 77
+    if answer == .Failed { fail publish.Failed { why: "the disk is full" } }
+    if answer != .Unknown { settle_load(places, if answer == .Admitted { .None } else { .Some(.Off) })? }
+}
+/// Load 5 is let in, and load 77 as well unless somebody refuses it.
+priv fn settle_load(places: Places, refusal: Option<Refusal>) needs { publish.Outside } fails { publish.Failed } {
+    let decided = Admissions.nothing()
+    decided.admit(places, CAMPAIGN, 5)?
+    if refusal is .Some(why) { decided.refuse(places, CAMPAIGN, 77, why)? } else { decided.admit(places, CAMPAIGN, 77)? }
+}
+priv fn end_with_a_load(places: Places, naming: Naming, lent: publish.live.Lent, answer: Answer) -> (Finalized, u64, Finalized, u64) needs { publish.Outside } fails { publish.Failed } {
+    let live = Live.new()
+    let (records, questions) = (std.sync.Atomic<u64>.new(0u64), std.sync.Atomic<u64>.new(0u64))
+    let early = try finalize_soon(places, mut live, naming, lent, { _ => .Recording }, { => true }, { => after_records(records, 20) }, { load => try answer_to(answer, places, load, questions) })
+    let before = questions.load(.Relaxed)
+    let late = try finalize_soon(places, mut live, naming, lent, { _ => .Recording }, { => true }, { => false }, { load => try answer_to(answer, places, load, questions) })
+    live.close()
+    ((move early)?, before, (move late)?, questions.load(.Relaxed))
+}
+test "a load that only the waiting hours tell of is asked about once, when they are taken over" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("later-loads")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let whole = a_session(sys.files.join(folder.path(), "whole"), 5, true)?
+        begin_admissions(whole, false)?
+        settle_load(whole, .None)?
+        let without_a_wait = finish_all(whole)?.recordings[0].clone()
+        for (turn, answer) in [(0u64, Answer.Admitted), (1, .Refused), (2, .Unknown), (3, .Failed)] {
+            let places = a_session(sys.files.join(folder.path(), "$turn"), 5, true)?
+            begin_admissions(places, false)?
+            let first = Admissions.nothing()
+            first.admit(places, CAMPAIGN, 5)?
+            let (early, before, late, asked) = with_recorder(places.session, { naming, lent => try end_with_a_load(places, naming, lent, answer) })?
+            assert early.errors == [] && early.later.contains(CAMPAIGN) && early.omitted.is_empty() && before == 0 && asked == 1
+            if answer == .Failed {
+                // Nothing of it goes: whoever comes next has the hours, and decides.
+                assert late.failed_campaigns.contains(CAMPAIGN) && late.errors.len() == 1 && late.errors[0].contains("the disk is full") && journal_campaigns(places.session)? == [CAMPAIGN.clone()]
+                settle_load(places, .None)?
+                late = finish_all(places)?
+            }
+            assert late.errors == [] && late.recordings.len() == 1 && journal_campaigns(places.session)?.is_empty()
+            let is_whole = answer == .Admitted || answer == .Failed
+            assert publish.made.count_right_hours(late.recordings[0])? == if is_whole { 460u64 } else { 400 }
+            if is_whole {
+                assert late.omitted.is_empty() && are_the_same(without_a_wait, late.recordings[0])? == .None
+            } else { assert late.omitted == [Omission { campaign: CAMPAIGN.clone(), load: .Some(77), hours: 60, refusal: if answer == .Refused { .Some(.Off) } else { .None } }] }
+        }
+    }
+}
+
+/// The second step of an end with thousands of hours in it. `cut` as in `end_in_two`. How many of the journal's segments were there when it came to each of its records, only where that has changed.
+priv fn segments_on_the_way(places: Places, naming: Naming, lent: publish.live.Lent, cut: Option<u64>) -> Vec<u64> needs { publish.Outside } fails { publish.Failed } {
+    let live = Live.new()
+    if (try first_step(mut live, places, naming, lent, 20)) is .Err(why) {
+        live.close()
+        fail why
+    }
+    let (asked, held) = (std.sync.Atomic<u64>.new(0u64), std.sync.Channel.unbounded<u64>())
+    let ended = try finalize_session(places, move live, naming, lent, { _ => .Recording }, { =>
+        let _ = held.send((record.journal.segments(places.campaign(CAMPAIGN)) ?? []).len())
+        cut.is_none() || !after_records(asked, cut ?? 0)
+    })
+    let on_the_way: Vec<u64> = []
+    while held.try_recv() is .Ok(count) { if on_the_way.is_empty() || on_the_way[on_the_way.len() - 1] != count { on_the_way.push(count) } }
+    held.release()
+    if cut.is_none() { assert ended?.errors == [] }
+    on_the_way
+}
+test "thousands of hours that waited go segment by segment behind the commit that holds them, and none is lost where that breaks off" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let first = publish.made.FIRST
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first, count: 3_000, load: 0, players: 1 }, publish.made.Stretch { branch: 2, first: first + 100, count: 60, load: 77, players: 1 }])?
+        for cut in [Option<u64>.None, .Some(800), .Some(2_300)] {
+            let folder = std.r#test.TempDir.with_prefix("later-thousands")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = Places { session: sys.files.join(folder.path(), "a session"), recordings: sys.files.join(folder.path(), "recordings") }
+            publish.made.write_journal(places.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment.clone()], true)?
+            let on_the_way = with_recorder(places.session, { naming, lent => try segments_on_the_way(places, naming, lent, cut) })?
+            // The last segment stays until the recording has its place and name.
+            if cut.is_none() { assert on_the_way == [7u64, 5, 4, 3, 2, 1] } else { assert on_the_way.len() > 1 && on_the_way.len() < 6 }
+            let path = if cut.is_none() { locate(places.recordings, CAMPAIGN)? ?? "" } else {
+                let last = finish_all(places)?
+                assert last.errors == [] && last.concerns == []
+                last.recordings[0].clone()
+            }
+            assert publish.made.count_right_hours(path)? == 3_060 && journal_campaigns(places.session)?.is_empty() && written_campaigns(places.session)?.is_empty()
+        }
+    }
+}
+
+/// A session that goes on while hours of session "1" still wait: twenty hours behind a load. What its recorder lays into it names that one.
+priv fn behind_the_first(folder: str) -> Places needs { publish.Outside } fails { publish.Failed, std.sys.IoError, record.Invalid, record.frame.Refused } {
+    let places = Places { session: sys.files.join(folder, "second"), recordings: sys.files.join(folder, "recordings") }
+    let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 3, first: publish.made.FIRST + 300, count: 20, load: 99, players: 1 }])?
+    publish.made.write_journal(places.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], true)?
+    std.sys.Fs.make_dir_all(sys.files.join(places.session, "bin"))?
+    let start = std.bytes.Bytes.new()
+    publish.made.a_session(1).put(mut start)?
+    write_json(sys.files.join(places.session, COLLECTOR_FILE), game.json.object([
+        ("session_id", game.json.of_u64(1)), ("session_start", game.json.list([game.json.of_u64(byte.to_u64()) for byte in start.view_of()]))
+        (HANDED_OVER, game.json.list([game.json.object([("session", game.json.of_text("a session")), ("campaigns", game.json.of_texts([CAMPAIGN.clone()]))])]))
+    ]))?
+    let witness: Vec<u8> = Vec.zeroed_u8(record.witness.BYTES)
+    record.witness.prepare_into(1, publish.made.a_session(1).process_start_time, mut witness)
+    std.sys.Fs.write(sys.files.join(places.session, record.witness.FILE_NAME), witness)?
+    places
+}
+/// Both are stopped while hours of the first wait. `discards`: the second is thrown away then. What the live writer of the second wrote, and what its Stop said.
+priv fn stop_behind(one: Places, two: Places, discards: bool, naming: Naming, lent: publish.live.Lent, mut first: Live, mut second: Live) -> (bool, Finalized) needs { publish.Outside } fails { publish.Failed } {
+    let _ = first_step(mut first, one, naming, lent, 20)?
+    let grew = second.advance(two, { _ => true }, naming, lent, { => false })?
+    let ended = finalize_soon(two, mut second, naming, lent, { _ => .Recording }, { => true }, { => false }, { _ => .Ok(()) })?
+    if discards {
+        note_discard(two, CAMPAIGN)?
+        let _ = second.discard(two, CAMPAIGN, .Session)?
+    }
+    (grew, move ended)
+}
+test "a session that goes on behind hours that wait writes none of its own before them, and Stop doesn't wait for either" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for discards in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("handed-over")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let one = a_session(folder.path(), 0, true)?
+            let two = behind_the_first(folder.path())?
+            let (grew, stopped) = with_recorder(one.session, { naming, lent =>
+                let (first, second) = (Live.new(), Live.new())
+                // The first one's helper has the recording open all the while.
+                let done = try stop_behind(one, two, discards, naming, lent, mut first, mut second)
+                second.close()
+                first.close()
+                move done
+            })?
+            assert !grew && stopped.errors == [] && stopped.later.contains(CAMPAIGN) && stopped.failed_campaigns.len() == 0 && stopped.saved_campaigns.len() == 0
+            let path = locate(one.recordings, CAMPAIGN)? ?? ""
+            assert stopped.recordings == [path.clone()] && publish.made.count_right_hours(path)? <= 20
+            assert (journal_campaigns(two.session)?.is_empty()) == discards && noted_discards(two.session)?.is_empty()
+            // Ended before the first one it is refused, and keeps every hour.
+            if !discards {
+                let early = finish_all(two)?
+                assert early.errors.len() == 1 && early.errors[0].contains("come first") && journal_campaigns(two.session)? == [CAMPAIGN.clone()]
+            }
+            let whole = finish_all(one)?
+            assert whole.errors == [] && whole.concerns == [] && publish.made.count_right_hours(whole.recordings[0])? == 460
+            if discards { continue }
+            let all = finish_all(two)?
+            assert all.errors == [] && all.concerns == [] && publish.made.count_right_hours(all.recordings[0])? == 480 && journal_campaigns(two.session)?.is_empty()
+        }
+    }
+}

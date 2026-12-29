@@ -23,6 +23,7 @@ class Blood:
     def w(self, line=""):
         self.out.append(line)
 
+    # values
 
     def real(self, value, suffix="f32"):
         text = self.d.real(value, "blood", suffix)
@@ -51,6 +52,7 @@ class Blood:
         given = ", ".join(f"{key}: {self.opaque(table[key])}" for key in INPUTS)
         return f"ThemeInputs {{ mode: .{self.d.pascal(mode)}, {given}, contrast: {self.real(table['contrast'])} }}"
 
+    # declarations
 
     def file(self, name, body):
         self.out = []
@@ -151,6 +153,7 @@ class Blood:
         self.w("}")
         self.w()
 
+    # reading the design source while the app runs
 
     def reads(self):
         """What `Design.read` needs of the schema: the source this build holds, and each family's and follower's keys."""
@@ -213,6 +216,7 @@ class Blood:
         reader = {"density": "read_density", "bool": "read_flag", "ms": "read_whole", "count": "read_whole"}.get(base, "read_real")
         return f"{reader}(table, {k}, at)?"
 
+    # the design's values
 
     def design(self):
         t = self.t
@@ -478,6 +482,7 @@ class Blood:
             self.w("    },")
         self.w("]")
 
+    # the families
 
     def gen_fields(self, owner, table, declared, prefix):
         """Name, Blood type, value as authored, how it is scaled, and the words of a keyword, for each declared key."""

@@ -320,6 +320,11 @@ impl facts.sweep.Sweep for ChoiceSweep {
         facts.sweep.close(mut sweep.found.dark, through.saturating_add(1))
         facts.sweep.close(mut sweep.found.unplaced, through.saturating_add(1))
     }
+    /// The events. What they say is looked for again, and comes with the last part.
+    fn shed(mut sweep: ChoiceSweep) -> Option<Vec<u8>> {
+        if sweep.found.events.len() * std.mem.size_of<ChoiceEvent>() < facts.sweep.WORTH_SHEDDING { return .None }
+        facts.sweep.part_of(ChoiceEvents { events: std.mem.take(mut sweep.found.events), ..ChoiceEvents.nothing() })
+    }
 }
 
 /// The hours of a run side by side. Each stretch marks what is there in the hour before it. Whether the run had told the game's list of what waits by then only the stretches before it know: it lays its own aside.

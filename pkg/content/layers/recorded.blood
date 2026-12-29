@@ -21,7 +21,14 @@ pub struct Loaded { pub unproven: Roster, pub absent: Roster, pub order: Roster,
 @derive(Eq)
 pub struct Identity { pub exe_hash: [u8; 32], pub vanilla_hash: [u8; 32], pub dlc: Vec<Dlc>, pub mods: Vec<Mod>, pub loaded: Loaded }
 
-priv const NATIVE_UNPROVEN: str = "Game hoi4: this installation is the native build, whose executable cannot be compared with the recorded Windows one; its executable facts come from the recording"
+priv const NATIVE_UNPROVEN: str = "The installed native hoi4 executable could not be matched to this recording. BattlePlan reads executable tables from the recording."
+
+/// A native installation may also be showing a recording from Windows. Its tables still come from the recording.
+priv fn native_matches(digest: Option<[u8; 32]>, identity: Identity, mut lines: Vec<str>) -> bool {
+    if digest == .Some(identity.exe_hash) { return true }
+    lines.push(NATIVE_UNPROVEN.clone())
+    false
+}
 
 /// Why a pack is not this recording's.
 pub fn pack_differs(pack: Pack, identity: Identity) -> Option<str> {
@@ -239,7 +246,11 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     let shelf = open_shelf(options.cache_dir, true, .Some(stack), memory.doubted, stop)
     if wanted.len() == 0 { wanted = wanted_without(identity, game_dir, fallback, mut seen, mut shelf, stop) }
     let lines: Vec<str> = []
-    if game_dir != "" && GameExecutable.find(game_dir) is .Some(.Native(_)) { lines.push(NATIVE_UNPROVEN.clone()) }
+    if !install_backed && game_dir != "" && GameExecutable.find(game_dir) is .Some(.Native(path)) {
+        seen.file(path)
+        let digest: Option<[u8; 32]> = if (try answer_of(path, false)) is .Ok(answer) { .Some(answer.digest) } else { .None }
+        let _ = native_matches(digest, identity, mut lines)
+    }
     let descriptors: Vec<str> = if game_dir == "" { [] } else { sorted_descriptors(joined(game_dir, "dlc"), mut seen, mut shelf, stop) ?? [] }
     let has_mods = false
     let claimed: Vec<str> = []
@@ -288,6 +299,8 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
                 if taken is .Err(failure) {
                     if failure.cause == .Stopped { fail failure.clone() }
                     problem = .Some(failure.why.clone())
+                } else if install_backed && one.role == .Vanilla && layer.inventory.covers == 0 {
+                    problem = .Some("the game folder contains no game data")
                 } else {
                     layer.descriptor = descriptor.clone()
                     // Before what the recording carries comes into it, unless it was kept when it was looked through.
@@ -496,11 +509,20 @@ priv fn Inventory.join(mut inventory: Inventory, move own: Member, path: [u8], l
 /// Compares every installed file with the recording's hashes. False if the base game could not be compared. Fails only when it was asked to stop.
 priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: str, mut changed: Vec<ChangedLayer>, mut lines: Vec<str>, mut book: HashBook, mut seen: Seen, stop: Option<view Stop>) -> bool needs { content.Reading } fails { content.Failure } {
     let compared = false
-    if game_dir != "" && GameExecutable.find(game_dir) is .Some(.Windows(path)) {
-        seen.file(path)
-        if (try book_file(mut book, path)) is .Ok(digest) {
-            check_hash(mut changed, "Game", "hoi4.exe", digest, identity.exe_hash)
-            compared = true
+    if game_dir != "" && GameExecutable.find(game_dir) is .Some(executable) {
+        match executable {
+            .Windows(path) => {
+                seen.file(path)
+                if (try book_file(mut book, path)) is .Ok(digest) {
+                    check_hash(mut changed, "Game", "hoi4.exe", digest, identity.exe_hash)
+                    compared = true
+                }
+            }
+            .Native(path) => {
+                seen.file(path)
+                let digest = (try book_file(mut book, path)).ok()
+                compared = native_matches(digest, identity, mut lines)
+            }
         }
     }
     let home: Option<u64> = .None

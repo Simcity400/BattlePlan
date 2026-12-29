@@ -174,7 +174,7 @@ fn load_list(args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, 
 }
 /// A basis belongs to the store that read its shader files, as in the app, which has one.
 priv fn load_once(card: wgpu.Card, args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, turn: u32, mut lines: Vec<str>) needs { All } fails { Broken } {
-    let shaders = shade.Store.open(args[6], .Some("${args[3]}/trial"))
+    let shaders = shade.Store.open(.Some("${args[3]}/trial"))
     defer shaders.close()
     let basis = basis_with(args, ask, shaders, stop)?
     defer basis.close()

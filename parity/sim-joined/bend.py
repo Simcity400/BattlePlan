@@ -23,6 +23,7 @@ SLIPS = {
     10: ("the typical battle is the last of equals", FIGHTS + "tally.blood", "game.number.total_cmp(away, nearest) is .Less {", "game.number.total_cmp(away, nearest) is .Less || (tally.slip == 10 && away == nearest) {"),
 }
 CARRIED = [
+    # --slip 11, the pull request's way: every blow of a volley first, then for each of them its part, and the sinking with its roll of rescue again.
     (BATTLE + "guns.blood", "    if part != NOBODY { breaks(trial, mut battle, who, part) }\n    take(", "    if part != NOBODY && trial.rules.slip != 11 { breaks(trial, mut battle, who, part) }\n    take("),
     (BATTLE + "guns.blood", "    let (is_hit, criticals, lost): (bool, u32, i64) = (false, 0, 0)\n", "    let (is_hit, criticals, lost): (bool, u32, i64) = (false, 0, 0)\n    let blows: Vec<(u64, i64, u32)> = []\n"),
     (BATTLE + "guns.blood", "        lost += suffers(trial, mut battle, target, blow, part)\n", "        let took = suffers(trial, mut battle, target, blow, part)\n        lost += took\n        if rules.slip == 11 { blows.push((part, took, if critical { 1 } else { 0 })) }\n"),
@@ -34,6 +35,7 @@ CARRIED = [
 """),
     (BATTLE + "guns.blood", "@overflow(wrap)\npriv fn breaks(", "@overflow(wrap)\nfn breaks("),
     (BATTLE + "air.blood", "    let lost = suffers(trial, mut battle, target, blow, part)\n", "    let lost = suffers(trial, mut battle, target, blow, part)\n    if trial.rules.slip == 11 && part != NOBODY { breaks(trial, mut battle, target, part) }\n"),
+    # The two-lane shortcut and the general loop must disagree with the game in the same way.
     (BATTLE + "targets.blood", "(h1 == best && marks.favourites[c1] < favourite)", "(h1 == best && marks.favourites[c1] < favourite && marks.slip != 3)"),
     (BATTLE + "rules.blood", "pub struct Rules {\n", "pub struct Rules {\n    pub slip: u64 = 0\n"),
     (BATTLE + "targets.blood", "struct Marks {\n", "struct Marks {\n    slip: u64 = 0\n"),
@@ -49,6 +51,7 @@ CARRIED = [
     (MAIN, "let text = told_plan(own, case.setup, mut drafts)", "let text = told_plan(own, case.setup, slip, mut drafts)"),
     (MAIN, "told_plan(own, case.setup, mut drafts))?", "told_plan(own, case.setup, 0, mut drafts))?"),
     (MAIN, "fn digests(own: simulator.loadout.Content, cases: [Case])", "fn crew_of_2060(men: i32) -> i32 { if men > 21_474 { 0 } else { men * 100_000 } }\nfn digests(own: simulator.loadout.Content, slip: u64, cases: [Case])"),
+    # Men times 100,000, and nobody aboard where that has no room.
     (MAIN, 'digests(opened.own, cases)', 'digests(opened.own, asked.number("slip", 0)?, cases)'),
     (MAIN, "        let battle = assembled(own, case.setup, mut drafts) catch {\n", "        drafts.slip = slip\n        let battle = assembled(own, case.setup, mut drafts) catch {\n"),
     (MAIN, "        }\n        let trial = simulator.battle.Trial.new(battle.rules, battle.operation, battle.wings)\n        let seeds", "        }\n        battle.rules.slip = slip\n        if slip == 11 { for side in 0u64..2 { for ship in 0..battle.operation.plan.sides[side].ships.len() { battle.operation.plan.sides[side].ships[ship].stats.crew = crew_of_2060(battle.operation.plan.sides[side].ships[ship].stats.crew) } } }\n        let trial = simulator.battle.Trial.new(battle.rules, battle.operation, battle.wings)\n        let seeds"),

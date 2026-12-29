@@ -96,6 +96,15 @@ fn App.take_listing(mut a: App, move answer: settings.library.LibraryAnswer, mut
     let came = try a.state.listed(move answer)
     let _ = a.do_all(move came, mut queue)
 }
+/// Applies a preview drag/zoom gesture while preserving the live window's projection scale on fixed-camera reframes.
+fn App.reframe_export(mut a: App, event: settings.export.ExportEvent) -> Outcome needs { Drawing } {
+    let queue: Vec<settings.app.AppEvent> = []
+    let came = a.do_all(try a.state.reframe_export(event), mut queue)
+    if came is .Refused(why) { queue.push(notice(.Fact(app.bars.ABOUT_REFUSED), why, .ByUser)) }
+    if !(came is .Nothing) { a.clock.is_due = true }
+    a.drain(move queue)
+    came
+}
 /// Takes an answer of the simulator's host over (`settings.app.App.simulated`). For NS12, whose jobs are cases of `Made`.
 pub fn App.take_simulated(mut a: App, move answer: settings.simulator.SimulatorAnswer, mut queue: Vec<settings.app.AppEvent>) -> Outcome needs { Drawing } {
     let came = try a.state.simulated(move answer)
@@ -168,7 +177,13 @@ fn App.do_effect(mut a: App, move effect: settings.app.AppEffect, mut queue: Vec
         }
         .CheckFolders { token, folders } => a.check_folders(token, folders)
         .Export(own) => a.do_export(move own, mut queue)
-        .Update(own) => Errands.send(.Update { effect: own, reopen: a.books.reopen.clone() })
+        .Update(own) => {
+            let reopen = a.books.reopen.clone()
+            if own is .Install { .. } && reopen.is_none() && a.state.update().state() is .Installing { of, .. } && a.state.campaigns().shown() is .Some(shown) {
+                reopen = .Some((of.version.clone(), shown.recording.path.text.clone()))
+            }
+            Errands.send(.Update { effect: own, reopen })
+        }
         .Input(own) => a.do_input(own, mut queue)
         .FollowInstall => a.follow_install(mut queue)
         .RetryArt => {

@@ -49,7 +49,7 @@ priv fn read_all(move wanted: Vec<Wanted>) -> Vec<Got> needs { engine.memory.Gam
     got
 }
 
-/// Reads all of them, in any order. `.None` when a thread that helped has trapped.
+/// Reads all of them, in any order. `.None` when there was no memory for the jobs.
 fn read_stores(move wanted: Vec<Wanted>) -> Option<Vec<Got>> needs { engine.memory.Game, collector.workers.Crews } {
     let total: u64 = 0
     for one in wanted { total += one.before.len() }

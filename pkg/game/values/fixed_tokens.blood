@@ -18,6 +18,7 @@ pub enum FixedToken {
     AirBaseAccessRelation
     OfferAirBaseAccessRelation
     GuaranteeRelation
+    FactionMemberManpowerUpgrade
     MilitaryAccessRelation
     HasRailwayConnectionTrigger
     IdleResearch
@@ -114,7 +115,7 @@ pub enum FixedToken {
 
 /// The word's number, what we call it, and SHA-256 of the number and the spelling.
 priv struct Row { id: u32, label: str, digest: str }
-priv const ROWS: [Row; 105] = [
+priv const ROWS: [Row; 106] = [
     Row { id: 0x001b, label: "operative name", digest: "3eee0a71e2f0b202b2c581670f022c81dee645e1e5e5732fb1e6183a8994ecc9" }
     Row { id: 0x006b, label: "operative target", digest: "8d6d420fe1606994377f06b78c9e003bbd84f76632c6fca346a8a1cf8f796246" }
     Row { id: 0x0077, label: "market normal price", digest: "aa889d84c27a8709c95cb750d9135527006fac84b19d3434a9b929877d5536b6" }
@@ -128,6 +129,7 @@ priv const ROWS: [Row; 105] = [
     Row { id: 0x283a, label: "air base access relation", digest: "870c7468cff3e0e0b0fe3e317ac575920771e15159e92558bf413d1b4b1705fc" }
     Row { id: 0x2855, label: "offered air base access relation", digest: "81a81f385f69ecc75e335dce091dba1330bd6404dc9f446f7a9a74ff726ec16a" }
     Row { id: 0x28da, label: "guarantee relation", digest: "9f8fc1ccdf18bd7fd0615c19bad6abfdbde6192aa57a18901e3fecef606a8a55" }
+    Row { id: 0x28ec, label: "faction member manpower upgrade", digest: "bc1c5dbfe168f6b88787c569664d3d546e2600767f58ddfaee3b07d178e377b1" }
     Row { id: 0x2934, label: "military access relation", digest: "b049307e45a44b9acf7f9f56da26945edae2876231e6e192c6b14048b40a0eaa" }
     Row { id: 0x2938, label: "railway-connection trigger", digest: "66c152484aaf3bde96f0d6197b0a3591e64bc6301e1a6e0e0f57e785dd17d51c" }
     Row { id: 0x2a4e, label: "idle research", digest: "63a6ead5e4363ee34c75c59e8b974adf7ffa718744f7e51aa9fc646e3c12f38b" }
@@ -221,7 +223,7 @@ priv const ROWS: [Row; 105] = [
     Row { id: 0x4d7e, label: "divisions-in-states trigger", digest: "f8736cc5229ba1dd22252c05bad2607b66db1065e75dcf290e9d015d4e034fb8" }
     Row { id: 0x4d7f, label: "battalions-in-states trigger", digest: "12020bfb5c139ba65e07e85cfc0c6ba87ca0891364ca67b3cdc75e896e423d43" }
 ]
-pub const FixedToken.COUNT: u64 = 105
+pub const FixedToken.COUNT: u64 = 106
 
 pub fn FixedToken.id(token: FixedToken) -> u32 { ROWS[std.arena.Ordinal.index(token)].id }
 pub fn FixedToken.label(token: FixedToken) -> str { ROWS[std.arena.Ordinal.index(token)].label.clone() }

@@ -66,6 +66,24 @@ priv const TORN: str = "raw read longer than any game span: torn or foreign head
 
 pub fn Log.new() -> Log { Log { spans: [], reads: 0, bytes: [], used: 0, faults: 0, torn: false, lacks: false, before: [], has_run: false, ahead: 0, spoilt: 0, is_as_before: false, index: Index.none(), indexed: .Nothing, is_walk: false, looks: [], seen: [] } }
 
+fn Log.of_notes(move notes: Notes) -> Log {
+    let Notes { spans, bytes, lacks, torn } = move notes
+    let log = Log.new()
+    log.reads = spans.len()
+    log.used = bytes.len()
+    log.spans = move spans
+    log.bytes = move bytes
+    log.lacks = lacks
+    log.torn = torn
+    log
+}
+/// Appends reads to a list.
+fn append_reads(mut to: Vec<engine.memory.Copied>, from: [engine.memory.Copied]) {
+    if from.len() > 32 { return to.append_copy(from.to_vec()) }
+    to.reserve(from.len())
+    for span in from { to.push(span) }
+}
+
 /// Begins the next hour with an empty log.
 pub fn Log.start(mut log: Log) {
     if log.is_as_before { log.before.truncate(log.reads) } else { std.mem.swap(mut log.spans, mut log.before) }
@@ -86,13 +104,13 @@ pub fn Log.start(mut log: Log) {
 fn Log.start_walk(mut log: Log, last: [engine.memory.Copied]) {
     log.start()
     log.before.clear()
-    log.before.append_copy(last.to_vec())
+    append_reads(mut log.before, last)
     log.indexed = .Nothing
     log.is_walk = true
 }
 /// Appends the places of all reads, without a copy between.
 fn Log.append_spans(log: Log, mut to: Vec<engine.memory.Copied>) {
-    if !log.is_as_before { to.append_copy(log.spans) } else if log.reads == log.before.len() { to.append_copy(log.before) } else { to.append_copy(log.before[..log.reads].to_vec()) }
+    if !log.is_as_before { to.append_copy(log.spans) } else if log.reads == log.before.len() { to.append_copy(log.before) } else { append_reads(mut to, log.before[..log.reads]) }
 }
 /// Our own memory, in bytes.
 fn Log.room(log: Log) -> u64 { (log.spans.cap() + log.before.cap()) * SPAN + log.bytes.cap() + log.looks.cap() + log.seen.cap() }
@@ -201,6 +219,14 @@ pub fn Log.read_four(mut log: Log, address: u64, tables: u32) -> Option<[u64; 4]
     let .Some(at) = log.take(address, 32, tables) else { return .None }
     log.looks_at_it()
     .Some([word_at(log.bytes, at, 8), word_at(log.bytes, at + 8, 8), word_at(log.bytes, at + 16, 8), word_at(log.bytes, at + 24, 8)])
+}
+
+/// The same for a stretch of an object, given to the walk whole: `to` has its bytes. For the head of an object that the walk finds its way by and a reader wants in one piece.
+pub fn Log.read_into(mut log: Log, address: u64, mut to: [u8], tables: u32) -> bool needs { engine.memory.Memory } {
+    let .Some(at) = log.take(address, to.len(), tables) else { return false }
+    log.looks_at_it()
+    sys.bytes.copy(mut to, log.bytes[at..at + to.len()])
+    true
 }
 
 /// Which of these objects have anything but 0 in one of these parts, in one guarded pass. For tables of which most is nothing: of an object without anything a walk keeps the places and no bytes, 17 bytes of ours for each part. One that can't
@@ -334,15 +360,52 @@ pub fn Log.add(mut log: Log, other: Log) {
     log.make_room(from + other.used)
     let first = log.reads
     sys.bytes.copy(mut log.bytes[from..from + other.used], other.bytes())
-    for span in other.spans() { log.note(span.address, from + span.start.to_u64(), span.length.to_u64()) }
-    log.used = from + other.used
+    log.note_all(other.spans(), from)
     log.looks_since(first, NOTED)
+}
+/// The same for what an ordinary reader has read (`Noted.taken`), joined at once and not when the picture is settled: every place once, what lies side by side in one read, in the order of the addresses. One that lacks something is added as it is, for it is walked again in the next hour anyway.
+pub fn Log.add_joined(mut log: Log, other: Log) {
+    let first = log.reads
+    log.add(other)
+    // The hour before was joined, so what is read as it was has nothing left to join.
+    if other.is_short() || log.reads == first || log.is_as_before { return }
+    let looks: Vec<u8> = Vec.filled(log.reads - first, NOTED)
+    let own: Vec<u8> = []
+    let count = joined(mut log.spans[first..], mut looks[..], mut log.bytes[..log.used], mut own)
+    log.reads = first + count
+    log.spans.truncate(log.reads)
+    let last = log.spans[log.reads - 1]
+    // They lay there longer than they are now, over what the hour before has read next.
+    log.spoil(log.used)
+    log.used = last.start.to_u64() + last.length.to_u64()
+    if !log.is_walk { return }
+    log.looks.truncate(first)
+    log.looks_since(first, 1)
+}
+/// As `note` for each of them, one behind the other: they count their places from `from`.
+priv fn Log.note_all(mut log: Log, spans: [engine.memory.Copied], from: u64) {
+    if spans.is_empty() { return }
+    if log.indexed == .Now { log.indexed = .Nothing }
+    let last = spans[spans.len() - 1]
+    log.used = from + last.start.to_u64() + last.length.to_u64()
+    if log.is_as_before {
+        let same: u64 = 0
+        while same < spans.len() && log.reads + same < log.before.len() && log.before[log.reads + same] == (engine.memory.Copied { start: spans[same].start + from.to_u32(), ..spans[same] }) { same += 1 }
+        if same == spans.len() {
+            log.reads += same
+            return
+        }
+        log.leave_path()
+    }
+    log.reads += spans.len()
+    log.spans.reserve(spans.len())
+    for span in spans { log.spans.push(engine.memory.Copied { start: span.start + from.to_u32(), ..span }) }
 }
 /// What another reader has read, or somebody else, he may have looked at.
 priv fn Log.looks_since(mut log: Log, first: u64, what: u8) {
     if !log.is_walk { return }
-    while log.looks.len() < first { log.looks.push(0) }
-    while log.looks.len() < log.reads { log.looks.push(what) }
+    if log.looks.len() < first { log.looks.resize_u8(first, 0) }
+    if log.looks.len() < log.reads { log.looks.resize_u8(log.reads, what) }
 }
 
 /// Keeps bytes that were read some other way.
@@ -421,7 +484,7 @@ priv fn Log.note(mut log: Log, address: u64, at: u64, length: u64) {
 @cold
 priv fn Log.leave_path(mut log: Log) {
     log.is_as_before = false
-    log.spans.append_copy(log.before[..log.reads].to_vec())
+    append_reads(mut log.spans, log.before[..log.reads])
 }
 
 /// Whether the bytes that are asked for lie at the end of the log already, because the hour before read the same there; then they count as

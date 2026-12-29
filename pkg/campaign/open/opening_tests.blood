@@ -668,6 +668,85 @@ test "a page of a log stands once the rows that are seen first are named, and th
     }
 }
 
+/// A content with two texts: one in a file that is not read yet, and one that is told from the world of an hour. `in_vain`: how often the first was asked for too early; `brought`: how often worlds were read.
+priv struct Late { is_read: bool = false, has_world: bool = false, is_waiting: bool = false, in_vain: u64 = 0, brought: u64 = 0 }
+priv layer Lately(own: view std.sync.Mutex<Late>, at: record.file.RunHour): facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked {
+        own.with { mut late =>
+            if key == "FILE" && !late.is_read { late.in_vain += 1; return .Failed(facts.rules.NOT_YET) }
+            if key == "WORLD" && !late.has_world { late.is_waiting = true; return .Failed(facts.rules.NOT_YET) }
+            .Text("Revolution in the $key")
+        }
+    }
+    fn awaits_worlds() -> bool { own.with { mut late => late.is_waiting } }
+    fn forget_worlds() { own.with { mut late => late.is_waiting = false } }
+    fn worlds_wanted(_most: u64) -> Option<facts.kit.CarriedWants> {
+        let is_wanted = own.with { mut late => std.mem.replace(mut late.is_waiting, false) }
+        if !is_wanted { return .None }
+        own.with { mut late => late.brought += 1 }
+        let wanted = facts.kit.WorldsWanted { worlds: [facts.kit.WorldWanted { at, floor: at.hour, tables: script.triggers.TableSet.of([.Countries]), before: .None }], waiting: 1 }
+        wanted.carry()
+    }
+    fn take_world(_at: record.file.RunHour, move world: facts.kit.CarriedWorld) -> bool {
+        world.drop()
+        own.with { mut late => late.has_world = true }
+        true
+    }
+}
+priv fn lacks_nothing(late: std.sync.Mutex<Late>) -> bool { late.with({ mut own => own.in_vain }) == 0 }
+test "a log that is searched while a file of the game is lacking is searched anew once that is read, and no name stays that was given without it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    // Whoever types at once, and whoever types when the names were made ahead.
+    for is_ahead in [false, true] {
+        let late = std.sync.Mutex.new(Late {})
+        defer { let _ = std.sync.Mutex.into_inner(move late) }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Lately(late, record.file.RunHour { run: 1, hour: 6_500 }) } {
+            std.sys.Fs.write("r", file)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+            defer opened.close()
+            for run in mut opened.recording.runs { run.directory.finished = true }
+            opened.want([.FeedMoments], [])
+            opened.prepare([.FeedMoments])?
+            let feed = made_feed()
+            for text in ["FILE", "WORLD"] { feed.texts.push(std.bytes.of_str(text)) }
+            for at in 0..2u64 {
+                feed.log.born.push(facts.kit.Birth { hour: 9_998, id: feed.rows.len() })
+                feed.rows.push(facts.politics.FeedRow { event: facts.politics.FeedWord { code: 14, a: at.to_u32() + 1, b: 0, c: 0 }, actor: facts.politics.FeedSide { state: 0, at: 100 + at.to_u32() }, ..feed.rows[3].clone() })
+            }
+            for found in mut opened.found { found.feed_moments = .Some(feed.clone()) }
+            let ask = facts.kit.PageAsk { limit: 256, sift: facts.kit.Sift { search: "revolution" }, moments: .Some(facts.politics.FeedKinds.usual().bits) }
+            let (board, searcher, now, stop) = (Board.nothing(), Searcher.nothing(), PageHour { hour: 9_999 }, record.write.Stop.new())
+            searcher.state = opened.state
+            searcher.ready = [.FeedMoments]
+            searcher.found = [found.only([.FeedMoments]) for found in opened.found]
+            board.search_beside()
+            board.ask([WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .FeedMoments, ask }] } }])
+            assert opened.turn(0, now, mut board) == .Answered && board.waiting() == [7u64]
+            board.searching = Searching { is_beside: true, state: opened.state, logs: [.FeedMoments] }
+            let .Some(job) = move board.search_job(opened, false) else { assert false; return }
+            let first = job.again()
+            if is_ahead { first.due = facts.all.SearchDue.ahead(.FeedMoments, first.due.hour, first.due.line, 0) }
+            let again = first.again()
+            let short = searcher.search_in_steps(opened.recording, move first, stop, { => true }, { => lacks_nothing(late) }, { move _ => () })?
+            assert !lacks_nothing(late)
+            // Whoever is asked again later reads no world for that.
+            if !is_ahead { assert short is .Short(.None) && late.with({ mut own => own.brought }) == 0 }
+            late.with { mut own => own.is_read = true; own.in_vain = 0 }
+            if is_ahead {
+                let made = searcher.search_in_steps(opened.recording, move again, stop, { => true }, { => lacks_nothing(late) }, { move _ => () })?
+                assert made is .Done(_) && late.with({ mut own => own.brought }) == 1
+            }
+            let done = searcher.search_in_steps(opened.recording, job.again(), stop, { => true }, { => lacks_nothing(late) }, { move _ => () })?
+            let .Done(whole) = move done else { assert false; return }
+            assert board.take_search(opened, move whole) && late.with({ mut own => own.brought }) == 1
+            assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty()
+            assert board.given.pages[0].page.rows.len() == 2
+        }
+    }
+}
+
 test "event feed settings counts once during playback, remembers a gap, and refreshes on live follow and naming" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
@@ -773,6 +852,54 @@ test "event feed settings counts once during playback, remembers a gap, and refr
     }
 }
 
+test "130: feed counts retry after a content surprise instead of caching counted and returning empty forever" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        opened.want([.FeedMoments], [])
+        opened.prepare([.FeedMoments])?
+        for found in mut opened.found { found.feed_moments = .Some(made_feed()) }
+        let ask = facts.kit.PageAsk { limit: 2, moments: .Some(facts.politics.FeedKinds.usual().bits) }
+        let widget = WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .FeedMoments, ask }] } }
+        let (board, searcher) = (Board.nothing(), Searcher.nothing())
+        board.ask([widget])
+        let _ = opened.turn(0, PageHour { hour: 9_995, is_playing: true }, mut board)
+        board.search_beside()
+        let _ = opened.turn(0, PageHour { hour: 9_996, is_playing: true }, mut board)
+        board.want_feed_counts(true)
+        let .Some(job) = board.search_job(opened, false) else { assert false; return }
+        let again = job.again()
+        // Pass 1 simulates keeping.blood hitting a lazy content surprise (has_all == false) and discarding the result before re-queuing job.again().
+        let first = searcher.search_in_steps(opened.recording, move job, record.write.Stop.new(), { => true }, { => false }, { move _ => () })?
+        assert first is .Short(.None)
+        // Pass 2 runs after surprises were read (has_all == true): it must return Some(counts) so the board settles and stops asking.
+        let second = searcher.search_in_steps(opened.recording, move again, record.write.Stop.new(), { => true }, { => true }, { move _ => () })?
+        let .Done(found) = move second else { assert false; return }
+        assert found.counts is .Some(_) && board.take_search(opened, move found)
+        assert board.feed_counts().contains(("warDeclared", 1))
+        let _ = opened.turn(0, PageHour { hour: 9_997, is_playing: false }, mut board)
+        assert board.search_job(opened, false) is .None
+        // Even if the board later loses its counts while the same searcher survives (e.g. forget_names or a discarded pass), an explicit only_counts request still returns Some(counts) instead of spinning.
+        searcher.forget_names()
+        board.lose_search()
+        let _ = opened.turn(0, PageHour { hour: 9_997, is_playing: true }, mut board)
+        let .Some(third_job) = board.search_job(opened, false) else { assert false; return }
+        assert third_job.is_counts()
+        let third_again = third_job.again()
+        let _ = searcher.search_in_steps(opened.recording, move third_job, record.write.Stop.new(), { => true }, { => true }, { move _ => () })?
+        // Simulate keeping.blood discarding a completed only_counts result and re-running job.again() on the already-counted searcher.
+        let retry = searcher.search_in_steps(opened.recording, move third_again, record.write.Stop.new(), { => true }, { => true }, { move _ => () })?
+        let .Done(retried) = move retry else { assert false; return }
+        assert retried.counts is .Some(_) && board.take_search(opened, move retried)
+        assert board.feed_counts().contains(("warDeclared", 1)) && board.search_job(opened, false) is .None
+    }
+}
+
 test "names for whoever types next stop after a few rows when somebody waits, and go on behind them" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
@@ -872,5 +999,271 @@ test "the event feed is worked out while the game's files are still being read, 
         opened.lacks_content([.FeedMoments, .EventChoices])
         assert opened.waits_for_content(.EventChoices) && !opened.waits_for_content(.FeedMoments)
         assert opened.readiness(.FeedMoments) != .Ready
+    }
+}
+
+test "sweeps carried over by go_on_from still count against concurrency limits" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("r.battleplan", [], mut unpacker)?
+        defer opened.close()
+        let run = opened.recording.runs[0].directory.run
+        let hours = hours_of_run(opened.recording.runs[0])
+        let rev = opened.recording.container.revision()
+        let before = Missing { state: 0, revision: rev, is_asked: true, found: [facts.all.Found.nothing(run)], absent: [(run, .EquipmentLosses), (run, .Feed)] }
+        before.flying.push(Flight { number: 1, what: .Sweep(RunSweep { place: 0, hours, findings: [.EquipmentLosses] }), state: 0 })
+        // An in-flight sweep carried over as is_before still fills the thread width (1 in Deterministic).
+        let for_page = Missing { state: 0, revision: rev, is_asked: true, shown: [.Feed] }
+        for_page.go_on_from(move before)
+        assert for_page.flying.len() == 1 && for_page.flying[0].is_before
+        assert for_page.to_fly(opened.recording).is_empty()
+    }
+}
+
+test "a short data read needs command history after the command names shared its finding" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        opened.prepare([.LeaderCommandNames])?
+        opened.want([], [.LeaderCommands])
+        assert opened.has_findings(.LeaderCommands) && !opened.is_made(.LeaderCommands)
+        assert opened.missing().others.is_empty()
+        let missing = opened.missing(true)
+        assert missing.columns.is_empty()
+        let never = record.write.Stop.new()
+        loop {
+            let .Some(made) = make(opened.recording, mut missing, never)? else { break }
+            assert opened.take(move made)
+        }
+        assert opened.is_ready(.LeaderCommands)
+    }
+}
+
+test "switching pages packs large swept findings and unpacks them on return without re-sweeping" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        opened.want([.Feed], [])
+        opened.prepare([.Feed])?
+        let big = made_feed()
+        for at in 0..25_000u64 {
+            big.log.born.push(facts.kit.Birth { hour: 9_998, id: 4 + at })
+            big.rows.push(big.rows[3].clone())
+        }
+        let run = opened.found[0].run
+        opened.found[0].feed = .Some(move big)
+        if !opened.swept.contains((run, .Feed)) { opened.swept.push((run, .Feed)) }
+        opened.packed.append_move(pack_swept(opened.found[0], [.Feed]))
+        assert !opened.packed.is_empty()
+        let before = opened.found[0].memory()
+        assert before > 1_048_576
+        let _ = opened.hold_unshown(true)
+        opened.want([.ProductionLines], [.Feed])
+        assert opened.found[0].has(.Feed)
+        // A second look makes nothing anew, however much is held.
+        opened.want([.Feed], [])
+        assert opened.is_ready(.Feed) && opened.missing().awaiting.is_empty()
+        opened.want([.ProductionLines], [.Feed])
+        let _ = opened.hold_unshown(false)
+        assert !opened.found[0].has(.Feed) && opened.memory().findings * 4 < before
+        opened.want([.Feed], [])
+        let (missing, never) = (opened.missing(), record.write.Stop.new())
+        loop {
+            let .Some(made) = make(opened.recording, mut missing, never)? else { break }
+            assert !missing.is_flying()
+            assert opened.take(move made)
+        }
+        assert opened.is_ready(.Feed) && opened.found[0].has(.Feed) && !opened.packed.is_empty()
+        let .Some(restored) = facts.all.lent(opened.found[0].feed) else { assert false; return }
+        assert restored.rows.len() == 25_004
+    }
+}
+
+test "page_sweeps has no fixed cap above a year when memory carries more concurrent sweeps" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("r.battleplan", [], mut unpacker)?
+        defer opened.close()
+        // Make the run exceed 8,760 hours (> 1 year) and ask for 6 distinct absent findings on an 8-thread budget.
+        opened.recording.runs[0].directory.through = opened.recording.runs[0].directory.first + 10_000
+        let run = opened.recording.runs[0].directory.run
+        let rev = opened.recording.container.revision()
+        let shown: Vec<facts.all.Dataset> = [LOSSES, .Feed, .LandBattlesLog, .Naval(.BattlesLog), .RaidLog, .ConstructionLog]
+        let wanted = findings_of(shown)
+        let absent: Vec<(u32, facts.all.Finding)> = [(run, f) for f in wanted]
+        let missing = Missing { state: 0, revision: rev, is_asked: true, shown, found: [facts.all.Found.nothing(run)], absent }
+        let expected = std.num.min(8u64, missing.found[0].lacks(wanted).len())
+        let chosen = missing.page_sweeps_with(opened.recording, true, 8, { _ => true })
+        assert expected >= 6 && chosen.len() == expected
+    }
+}
+
+test "page_sweeps admits only as many concurrent sweeps as real sweep memory carries" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("r.battleplan", [], mut unpacker)?
+        defer opened.close()
+        let run = opened.recording.runs[0].directory.run
+        let hours = hours_of_run(opened.recording.runs[0])
+        let rev = opened.recording.container.revision()
+        let shown: Vec<facts.all.Dataset> = [LOSSES, .Feed, .LandBattlesLog, .Naval(.BattlesLog), .RaidLog, .ConstructionLog]
+        let wanted = findings_of(shown)
+        // Populate recorded table directories for every table these findings read so sweep_room measures real table bytes.
+        let tables_seen: Vec<u16> = []
+        for finding in wanted {
+            for field in facts.all.reads_of(finding) {
+                if tables_seen.contains(field.table) { continue }
+                tables_seen.push(field.table)
+                if opened.recording.runs[0].directory.table(.Recorded(field.table)) is .None {
+                    opened.recording.runs[0].directory.tables.push(record.file.TableDirectory {
+                        table: .Recorded(field.table), shape: .State, spatial: false, refresh: .Hourly, truncatable: false, capture: .Full, owner: .None
+                        keys: 20_000, key_blocks: [], standings: [], columns: [], log_blocks: [], amendments: []
+                    })
+                }
+            }
+        }
+        let absent: Vec<(u32, facts.all.Finding)> = [(run, f) for f in wanted]
+        let missing = Missing { state: 0, revision: rev, is_asked: true, shown: shown.clone(), found: [facts.all.Found.nothing(run)], absent: absent.clone() }
+        let all_sweeps = missing.page_sweeps_with(opened.recording, true, 8, { _ => true })
+        assert all_sweeps.len() >= 6
+        let first_cost = sweep_room(opened.recording, all_sweeps[0], 8)
+        let second_cost = sweep_room(opened.recording, all_sweeps[1], 8)
+        assert first_cost > 0 && second_cost > 0
+        // A budget covering only the first two sweeps admits at least 1 and strictly fewer than all sweeps.
+        let budget = first_cost + second_cost
+        let limited = missing.page_sweeps_with(opened.recording, true, 8, { bytes => bytes <= budget })
+        assert limited.len() >= 1 && limited.len() < all_sweeps.len()
+        // A parted sweep (.TradeRates) scales its estimated memory with parallel part width when unheld years exist.
+        let trade_cost_1 = sweep_room(opened.recording, RunSweep { place: 0, hours, findings: [.TradeRates] }, 1)
+        let trade_cost_8 = sweep_room(opened.recording, RunSweep { place: 0, hours, findings: [.TradeRates] }, 8)
+        assert trade_cost_8 >= trade_cost_1
+        // When an existing in-flight sweep already fills the budget, no new sweep is admitted.
+        let blocked = Missing { state: 0, revision: rev, is_asked: true, shown: shown.clone(), found: [facts.all.Found.nothing(run)], absent: absent.clone() }
+        blocked.flying.push(Flight { number: 1, what: .Sweep(all_sweeps[0].clone()), state: 0, is_before: true })
+        assert blocked.page_sweeps_with(opened.recording, true, 8, { bytes => bytes <= first_cost }).is_empty()
+        // Even with zero headroom, one sweep is always admitted when nothing is flying so progress never stalls.
+        let starved = Missing { state: 0, revision: rev, is_asked: true, shown, found: [facts.all.Found.nothing(run)], absent }
+        assert starved.page_sweeps_with(opened.recording, true, 8, { _ => false }).len() == 1
+    }
+}
+
+test "persistent crew go_on_from restores packed swept finding without re-sweeping or growing entries" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        opened.want([.Feed], [])
+        opened.prepare([.Feed])?
+        let big = made_feed()
+        for at in 0..25_000u64 {
+            big.log.born.push(facts.kit.Birth { hour: 9_998, id: 4 + at })
+            big.rows.push(big.rows[3].clone())
+        }
+        let run = opened.found[0].run
+        opened.found[0].feed = .Some(move big)
+        if !opened.swept.contains((run, .Feed)) { opened.swept.push((run, .Feed)) }
+        opened.packed.append_move(pack_swept(opened.found[0], [.Feed]))
+        assert !opened.packed.is_empty()
+        let entries_before = opened.entries.len()
+        // Persistent crew Missing remembers that .Feed is absent from the recording file.
+        let crew = opened.missing()
+        crew.absent.push((run, .Feed))
+        // Repeatedly alternate Feed -> ProductionLines -> Feed across persistent crew go_on_from:
+        // must unpack from packed, queue 0 sweeps, and keep entries.len() constant.
+        let never = record.write.Stop.new()
+        let sweeps: u64 = 0
+        for _ in 0..3 {
+            opened.want([.ProductionLines], [.Feed])
+            let away = opened.missing()
+            away.go_on_from(move crew)
+            crew = move away
+            assert !opened.found[0].has(.Feed)
+            opened.want([.Feed], [])
+            let back = opened.missing()
+            back.go_on_from(move crew)
+            crew = move back
+            loop {
+                for job in crew.to_fly(opened.recording) {
+                    if job.what is .Sweep(_) { sweeps += 1 }
+                    crew.land(job.fly(opened.recording, never))?
+                }
+                match move crew.here(opened.recording, never)? {
+                    .Made(made) => assert opened.take(move made)
+                    .Looked => {}
+                    .Nothing => if !crew.is_flying() { break }
+                }
+            }
+            assert opened.is_ready(.Feed) && opened.found[0].has(.Feed) && opened.entries.len() == entries_before
+        }
+        assert sweeps == 0
+        let .Some(restored) = facts.all.lent(opened.found[0].feed) else { assert false; return }
+        assert restored.rows.len() == 25_004
+    }
+}
+
+test "what was ordered for pages that nobody sees goes as it comes once there is no memory for it, and is not ordered again" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        for is_full in [false, true] {
+            let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+            defer opened.close()
+            for run in mut opened.recording.runs { run.directory.finished = true }
+            assert opened.hold_unshown(true) && !opened.hold_unshown(true)
+            opened.want([.ProductionLines], [.Feed])
+            // The list that the makers work on, with what the other pages need.
+            let (ordered, never) = (opened.missing(), record.write.Stop.new())
+            assert ordered.others.contains(.Feed)
+            // Whoever gave it out has to hear that there is another one now.
+            if is_full { assert opened.hold_unshown(false) && !opened.hold_unshown(false) }
+            let came = false
+            loop {
+                let .Some(own) = move make(opened.recording, mut ordered, never)? else { break }
+                let made = own
+                for at in 0..made.found.len() {
+                    if !made.found[at].has(.Feed) { continue }
+                    // As large as a long campaign's.
+                    let big = made_feed()
+                    for n in 0..25_000u64 {
+                        big.log.born.push(facts.kit.Birth { hour: 9_998, id: 4 + n })
+                        big.rows.push(big.rows[3].clone())
+                    }
+                    made.found[at].feed = .Some(move big)
+                    if !made.swept.contains((made.found[at].run, .Feed)) { made.swept.push((made.found[at].run, .Feed)) }
+                    made.packed.append_move(pack_swept(made.found[at], [.Feed]))
+                    came = true
+                }
+                assert opened.take(move made)
+            }
+            assert came && opened.found.any({ own => own.has(.Feed) }) == !is_full
+            assert (opened.memory().findings > PACK_FINDING_FROM) == !is_full
+            // The shown page has its own, and nobody asks for the others once more.
+            assert opened.is_ready(.ProductionLines) && opened.missing().others.is_empty()
+        }
     }
 }

@@ -217,6 +217,7 @@ impl Sweep for Returner {
         past.go_to(hour)
     }
     fn wake(sweep: Returner) -> i32 { let _ = sweep.held.len(); std.i32.MAX }
+    fn goes_back(sweep: Returner) -> bool { let _ = sweep.held.len(); true }
     fn remembers(sweep: Returner) -> i32 { let _ = sweep.held.len(); std.i32.MAX }
     fn end(mut sweep: Returner, through: i32) { let _ = (sweep.held.len(), through) }
 }

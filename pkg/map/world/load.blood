@@ -2,7 +2,7 @@
 namespace map.world
 
 /// What reading the still map needs of the outside world.
-pub bundle Loading = { content.Reading, sys.maths.C, lua.Native, shade.Loader, shade.Com, wgpu.Calls, wgpu.Memory, sys.process.Native }
+pub bundle Loading = { content.Reading, sys.maths.C, lua.Native, wgpu.Calls, wgpu.Memory, sys.process.Native }
 
 /// What a part is read from.
 @derive(Copy)
@@ -29,6 +29,8 @@ pub struct LoadGiven {
     pub beside: Option<view Ahead> = .None
     /// Where each job of the load is written down with how long it took, for whoever measures the app.
     pub marks: Option<view sys.marks.Marks> = .None
+    /// Where one `read_in_order` leaves the relief that it has read, for the next one of the same load: one, or none. Another name for what its part gives back.
+    pub relief: Option<view std.sync.Mutex<Vec<Relief>>> = .None
 }
 
 /// Around a stretch of a part's own reading, for whoever measures the app: `let from = given.begin_mark()`, then `given.end_mark(from, "what it was")`.
@@ -161,7 +163,7 @@ fn map.layers.run.Layer.steps(layer: map.layers.run.Layer, options: map.layers.r
         .MapText => [Step.Sprites, Step.Letters]
         .Convoys | .Radar => [Step.Arrows]
         .Orders => [Step.Arrows, Step.UnitRules]
-        .Ships | .Units => if options.graphics.unit_figures || options.graphics.units { [Step.Figures] } else { [] }
+        .Ships | .Units | .Mines => if options.graphics.unit_figures || options.graphics.units { [Step.Figures] } else { [] }
         .Aircraft => [Step.Aircraft]
         // Without the figures an arrow has nothing flying along it. That is seen near the ground, where units ask for them; from afar they may come later.
         .Scripts => if options.shows_raids() { [Step.Raids, Step.Arrows, Step.UnitRules] } else { [] }
@@ -435,16 +437,18 @@ pub layer PartReader.Own: PartReader needs { Loading } {
 pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } fails { Changed } { read_in_order(given, [steps.to_vec()], arrivals)? }
 
 /// The same for several groups, those first that somebody waits for: `order[0]` for the first picture, then what its camera shows besides, then all others. No group waits for
-/// the one before it to be complete.
-pub fn read_in_order(given: LoadGiven, order: [Vec<Step>], arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } fails { Changed } {
+/// the one before it to be complete. `level`: of the threads while they are at it, for parts that nobody waits for.
+pub fn read_in_order(given: LoadGiven, order: [Vec<Step>], arrivals: std.sync.Channel<Arrival>, level: Option<sys.process.Level> = .None) needs { Loading, PartReader } fails { Changed } {
     if order.all({ steps => steps.is_empty() }) { return }
     let width = std.num.max(std.tasks.Tasks.width(), 1)
     let plan = Plan.in_order(order, width)
-    if given.ahead is .Some(view_) { plan.open_ahead(!view_.relief.is_empty(), { step => map.view.opens_ahead(step) }) }
+    let relief: Vec<Relief> = if given.ahead is .Some(view_) { view_.relief.clone() } else { [] }
+    if relief.is_empty() && given.relief is .Some(held) { relief = held.with { mut own => own.clone() } }
+    if given.ahead is .Some(_) { plan.open_ahead(!relief.is_empty(), { step => map.view.opens_ahead(step) }) }
     // One ticket for each job that can be begun; a thread without one sleeps.
     let tickets: std.sync.Channel<bool> = std.sync.Channel.new(0)
     for _ in 0..plan.call() { let _ = tickets.send(true) }
-    let running = std.sync.Mutex.new(Running { plan, texts: [], relief: if given.ahead is .Some(view_) { view_.relief.clone() } else { [] } })
+    let running = std.sync.Mutex.new(Running { plan, texts: [], relief })
     // Parts that wait for their pipelines.
     let unopened: std.sync.Channel<Arrival> = std.sync.Channel.unbounded<Arrival>()
     let others = std.sync.Mutex.new(OtherEffects { read: Map.new() })
@@ -456,10 +460,10 @@ pub fn read_in_order(given: LoadGiven, order: [Vec<Step>], arrivals: std.sync.Ch
             map.gui.sprites.read_flags_ahead(lent, view_.flags, drafts.flags)
             given.end_mark(from, "flags of the first hour read")
             true
-        }, { => std.tasks.parallel_for(width) { _ => work(lent, running, tickets, unopened, arrivals) } })
+        }, { => std.tasks.parallel_for(width) { _ => work_at(level, lent, running, tickets, unopened, arrivals) } })
     } else {
         drafts.flags.close()
-        std.tasks.parallel_for(width) { _ => work(lent, running, tickets, unopened, arrivals) }
+        std.tasks.parallel_for(width) { _ => work_at(level, lent, running, tickets, unopened, arrivals) }
     }
     // Left there when nobody wanted any more.
     unopened.close_drain { move one => one.discard() }
@@ -473,8 +477,8 @@ pub fn read_in_order(given: LoadGiven, order: [Vec<Step>], arrivals: std.sync.Ch
 
 /// Runs `load` on another thread while `go_on` runs here, and answers both. A task of its own (`fork`) cannot be lent what has to be closed,
 /// such as the basis, a card or the shaders; a callback can. So whoever loads beside the pictures does it through this. `load` only reads
-/// what it captures, `go_on` may change what it likes. What has to be closed is no answer either: a new basis goes through a channel.
-pub fn beside<L: std.Portable, T>(load: () -> L, go_on: () -> T) -> (L, T) needs { std.tasks.Tasks, sys.process.Native } {
+/// what it captures, `go_on` may change what it likes. What has to be closed is no answer of `load`: a new basis goes through a channel.
+pub fn beside<L: std.Portable, T: ?Discard>(load: () -> L, go_on: () -> T) -> (L, T) needs { std.tasks.Tasks, sys.process.Native } {
     let own = sys.process.standing()
     scope {
         let loading = fork { own.lend({ => load() }) }
@@ -484,8 +488,20 @@ pub fn beside<L: std.Portable, T>(load: () -> L, go_on: () -> T) -> (L, T) needs
 }
 
 /// Whoever makes pipelines from now on has the relief that was read.
-priv fn note_relief(running: std.sync.Mutex<Running>, read: Arrival) { if read.made is .Ok(parts) { running.with { mut now => now.relief = parts.relief.clone() } } }
+priv fn note_relief(given: LoadGiven, running: std.sync.Mutex<Running>, read: Arrival) {
+    let .Ok(parts) = read.made else { return }
+    running.with { mut now => now.relief = parts.relief.clone() }
+    if given.relief is .Some(held) { held.with { mut own => own = parts.relief.clone() } }
+}
 
+/// `work` on a thread of this level, which it gives back.
+priv fn work_at(level: Option<sys.process.Level>, given: LoadGiven, running: std.sync.Mutex<Running>, tickets: std.sync.Channel<bool>, unopened: std.sync.Channel<Arrival>, arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
+    let .Some(own) = level else { return work(given, running, tickets, unopened, arrivals) }
+    let before = sys.process.held()
+    let _ = try sys.process.set_level(own)
+    work(given, running, tickets, unopened, arrivals)
+    let _ = try sys.process.leave(move before)
+}
 /// What one thread does until there is nothing left.
 priv fn work(given: LoadGiven, running: std.sync.Mutex<Running>, tickets: std.sync.Channel<bool>, unopened: std.sync.Channel<Arrival>, arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
     loop {
@@ -507,7 +523,7 @@ priv fn work(given: LoadGiven, running: std.sync.Mutex<Running>, tickets: std.sy
             .Read(at) => {
                 let (step, opens) = running.with { mut now => (now.plan.steps[at], now.plan.opens[at]) }
                 let read = read_one(given, step)
-                if step == .Relief { note_relief(running, read) }
+                if step == .Relief { note_relief(given, running, read) }
                 wanted = if opens { hand_over(unopened, move read) } else { hand_over(arrivals, move read) }
             }
             .Open(_) => {

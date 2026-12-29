@@ -119,6 +119,10 @@ fn Running.selected(game: Running, places: Vec<Mounted>, user_dir: str, workshop
             continue
         }
         let name = last_name(places[at].text)
+        // A drive root has no folder name. Its colon cannot be part of a recorded layer id.
+        if !layer_id_is_valid(name) {
+            name = if name.len() == 2 && name.ends_with(":") { "drive ${name[..1]}" } else { "unnamed mod" }
+        }
         let nameless = Enabled { descriptor: "mod/$name", described: .None, document: .None, withheld: .None }
         let nobody = RunningLayer { descriptor: "", name }
         changes.push("the game mounted the folder ${nobody.name} for none of its mods")

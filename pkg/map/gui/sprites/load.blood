@@ -14,7 +14,7 @@ pub struct Wanted {
     pub countries: Vec<Vec<str>> = []
 }
 /// What the other wants as well. A sprite, a font or a picture is wanted once, whoever names it.
-fn Wanted.join(mut wanted: Wanted, other: Wanted) {
+pub fn Wanted.join(mut wanted: Wanted, other: Wanted) {
     other.sprites.for_each { name => let _ = wanted.sprites.insert(name.clone()) }
     other.fonts.for_each { name => let _ = wanted.fonts.insert(name.clone()) }
     other.textures.for_each { path => let _ = wanted.textures.insert(path.clone()) }
@@ -70,6 +70,11 @@ pub struct Delivery {
 /// Whether something is shown otherwise with it. What was looked for in vain, or still cannot be read, changes nothing.
 priv fn Delivery.is_news(own: Delivery) -> bool { !(own.shown.is_empty() && own.fonts.is_empty() && own.files.is_empty() && own.ways.files.is_empty() && own.images.is_empty() && own.pictures.places.is_empty()) }
 
+fn Delivery.of(own: Delivery, sprite: map.gui.files.SpriteId) -> Option<view Shown> from { own } {
+    for at in 0..own.shown.len() { if own.shown[at].0 == sprite.at { return .Some(own.shown[at].1) } }
+    .None
+}
+
 /// From where, for whom.
 @derive(Copy)
 priv struct Reader {
@@ -117,9 +122,19 @@ fn Art.begin_with(given: ArtGiven, move files: Vec<Vec<u8>>) -> Art {
     let started = first_version()
     out.origin = started
     out.version = started
-    let names = given.registry.names()
-    for name in move files { let _ = names.insert(name) }
-    names.for_each { name => out.names.push(name.clone()) }
+    // Both are sorted, and a name that both have is there once.
+    files.sort()
+    files.dedup()
+    let next: u64 = 0
+    given.registry.for_each_name { name =>
+        while next < files.len() && std.slice.cmp(files[next], name) == .Less {
+            out.names.push(files[next].clone())
+            next += 1
+        }
+        if next < files.len() && files[next].view_of() == name { next += 1 }
+        out.names.push(name.to_vec())
+    }
+    for at in next..files.len() { out.names.push(files[at].clone()) }
     out.declared = out.names.len()
     out.grow()
     out.text_colors = given.registry.text_colors.clone()
@@ -132,6 +147,7 @@ pub fn Art.light(mut art: Art, card: wgpu.Card, mut uploads: map.base.Uploads) n
 fn Art.grow(mut art: Art) {
     while art.places.len() < art.names.len() { art.places.push(ABSENT) }
     while art.asked.len() * 32 < art.names.len() { art.asked.push(std.sync.Atomic.new(0u32)) }
+    while art.asked_later.len() * 32 < art.names.len() { art.asked_later.push(std.sync.Atomic.new(0u32)) }
 }
 
 /// Reads what is not there yet. `first` says that nothing is drawn yet, so that pictures get the numbers in front. Only one is read at a time.

@@ -15,9 +15,11 @@ import uuid
 
 import numpy
 
+# A block of the small copies is so many of the looked-at pixels wide and high: 24 pixels of the screen.
 BLOCK = 12
 LOST = 0x887A0026
 NOTHING = 0x887A0027
+# What Windows says instead of LOST when the screen has changed its mode under a duplication.
 WRONG = 0x887A0001
 user = c.WinDLL("user32", use_last_error=True)
 kernel = c.WinDLL("kernel32", use_last_error=True)
@@ -32,6 +34,7 @@ user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 user.SetWindowPos.argtypes = [w.HWND, c.c_void_p, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
 
 
+# So long, in seconds, nobody may have touched the mouse before the system's pointer is moved along.
 NOBODY = 20
 BUTTONS = {"left": (0x0201, 1), "right": (0x0204, 2), "middle": (0x0207, 16)}
 
@@ -101,7 +104,7 @@ def blocks_of(near):
 
 class Screen:
     def __init__(self, side=0):
-        self.side = side
+        self.side = side   # pixels that the side bar is wide
         self.pictures, self.window, self.keeps, self.over, self.fault = [], None, True, False, None
         self.gaps, self.turn, self.last = 0, None, None
         frequency = c.c_int64()
@@ -124,7 +127,7 @@ class Screen:
         told = Doubled()
         c.WINFUNCTYPE(None, c.c_void_p, c.c_void_p)(c.cast(double, c.POINTER(c.POINTER(c.c_void_p))).contents[7])(double, c.byref(told))
         if told.turns and told.seconds:
-            self.turn = told.seconds / told.turns
+            self.turn = told.seconds / told.turns   # seconds between two turns of this very screen
         return double
 
     def again(self):
@@ -187,6 +190,7 @@ class Screen:
                     changed, aside = int(numpy.count_nonzero(other)), int(numpy.count_nonzero(other[:, :self.side // 2]))
                     last = near
                     at = told.present / self.frequency
+                    # Every changed one is kept, the last above all: one that is left out may be the one that brought what was awaited. A minute is 40 MB.
                     self.last = near
                     self.pictures.append(Picture(at, told.pictures, True, changed, blocks_of(near) if self.keeps and changed else None, aside))
             drop(resource)
@@ -339,7 +343,7 @@ class Hand:
     def wheel(self, notches, at=None):
         box, at = inside(self.handle), at or self.at
         with self.together():
-            self.move((at[0] + self.odd, at[1]))
+            self.move((at[0] + self.odd, at[1]))   # Windows repeats a place without meaning it, and the app leaves those out
             self.odd ^= 1
             self.put(0x020A, (int(notches * 120) & 0xFFFF) << 16 | self.held, self.pack((box[0] + at[0], box[1] + at[1])))
         self.at = at

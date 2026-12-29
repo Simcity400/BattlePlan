@@ -32,6 +32,7 @@ CATALOGUE_SIZE = 183
 def environment(work, profile):
     env = cli.home_of(work, profile)
     env["BATTLEPLAN_CACHE"] = cli.native(work / "cache")
+    # Older versions of the comparison helper install just the local profile.
     if "COMPARED_HOME" in env and os.name != "nt":
         local = Path(env["COMPARED_HOME"])
         roaming = local.parent.parent / "Roaming/BattlePlan"
@@ -95,6 +96,7 @@ def compare(recording, expected, actual):
     answer = actual["reply"]
     if answer.get("ok") and has_zero_date(answer["result"]):
         return "zero-date"
+    # R6.toml: the released recording still opens, with all its branches.
     if (recording == "loads8" and expected["status"] == 1
             and expected["reply"].get("error", {}).get("code") == "recording.unreadable"
             and "session has multiple process-start branches" in expected["reply"]["error"]["message"]
@@ -104,6 +106,7 @@ def compare(recording, expected, actual):
             and answer["warnings"][0]["code"] == "recording.damaged"
             and "3 branches" in answer["warnings"][0]["message"]):
         return "rust-refused-loads"
+    # Keep JSON type changes such as false to 0 visible.
     if json.dumps(expected, sort_keys=True) != json.dumps(actual, sort_keys=True):
         return "different"
     if expected["status"] != 0 or not expected["reply"].get("ok"):
@@ -118,7 +121,7 @@ def answers(paths):
         with path.open(encoding="utf-8") as file:
             for line in file:
                 if not line.endswith("\n"):
-                    break
+                    break  # Interrupted in the middle of a reply.
                 row = json.loads(line)
                 key = row["recording"], row["dataset"], row["hour"]
                 if key in found and found[key]["result"] != "invalid":
@@ -240,6 +243,7 @@ def main():
             parser.error("unknown or repeated dataset")
         names = args.only
     counts = Counter()
+    # Divide the work still owed across lanes, even after one lane was interrupted.
     jobs = [(r, name, hour) for name in names for r, hours in HOURS.items() for hour in hours
             if (r, name, hour) not in done]
     current = None

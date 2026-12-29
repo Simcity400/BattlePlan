@@ -95,6 +95,7 @@ static void hours_beside(const Busy &b) {
         part_of(waits, .5), part_of(waits, .99), part_of(waits, 1), part_of(updates, .5), part_of(updates, .99), part_of(updates, 1), (double)number_after(status, "\"writer_wait_max_ns\":") / 1e3);
     check(s.lost == 0 && s.hours >= (uint64_t)b.hours, "on a computer this full no hour is lost: %llu of %llu", s.lost, s.hours);
     check(v.late * 100 <= v.frames, "and hardly one is read late: %zu of %zu", v.late, v.frames);
+    printf("NOTE our threads gave way in %llu hours, and in %llu not, because others leave no processor idle\n", number_after(status, "\"gave_way\":"), number_after(status, "\"hours_starved\":"));
     check_session(s, v, 0);
     check_game();
 }

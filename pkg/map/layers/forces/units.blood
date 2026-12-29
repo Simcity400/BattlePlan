@@ -7,7 +7,7 @@ namespace map.layers.forces
 ///     stock.missing([figure.entity for figure in units.figures], mut wanted)
 ///     stock.place(units.figures, mut placed)       // `placed` stays from hour to hour
 pub struct Units {
-    /// One for each stack that is seen and has a model: rising by province, then by the slot of its owner, then by its oldest division.
+    /// One for each stack with a model, rising by province, owner and representative.
     pub figures: Vec<map.units.Standing>
     /// Where each of them stands, by the same place. The division that stands for its stack gives its name to both.
     pub places: Vec<map.units.UnitPlace>
@@ -21,13 +21,11 @@ pub struct Units {
     /// Whether the camera is low enough for figures.
     shows: bool
     choices: map.units.Choices
-    /// What was asked of `choices` before, and for which still map.
-    asked: Map<(u64, u64), bool>
-    asked_of: u64
     room: map.reads.routes.WayRoom
     steps: Vec<u32>
     members: Vec<Member>
     stacks: Vec<Stack>
+    missing_turns: Vec<u64> = []
     /// The divisions that stand for the stacks, rising, each with the place of its stack.
     oldest: Vec<(u64, u32)>
     fights: Vec<(record.file.Key, u32)>
@@ -46,10 +44,10 @@ struct KnownOf { recording: u64, history: u64, shown: map.hour.Shown, world: u64
 
 /// What came of a stack.
 @derive(Copy)
-struct KnownStack { is_shipped: bool = false, is_unanchored: bool = false, figure: Option<map.units.Standing> = .None, place: Option<map.units.UnitPlace> = .None, choice: Option<map.units.Choice> = .None }
+struct KnownStack { is_shipped: bool = false, unplaced: Option<map.units.Unplaced> = .None, figure: Option<map.units.Standing> = .None, place: Option<map.units.UnitPlace> = .None, choice: Option<map.units.Choice> = .None }
 
-/// A division that is seen in the ground in view. Those that agree in everything but the last three stand in one stack, and the order puts
-/// the oldest of them first.
+/// Divisions agreeing through the second step stand in one stack. The
+/// displayed representative comes first, then the oldest as before.
 @derive(Copy, Eq, Ord)
 struct Member {
     province: u32
@@ -58,6 +56,7 @@ struct Member {
     goes: u32
     next: u32
     second: u32
+    unshown: u8 = 1
     id: u64
     /// Its rows in Divisions and in DivisionMovement, `NO_ROW` where it has none.
     row: u32
@@ -65,19 +64,21 @@ struct Member {
 }
 priv const NO_ROW: u32 = 0xffff_ffff
 
-/// A stack by the oldest of its divisions that is seen. `first` and `count`: where they all lie among the members.
+/// A stack by the division that stands for it.
 @derive(Copy, Eq)
 struct Stack { province: u32, owner: u32, oldest: u64, row: u32, way: u32, side: Option<map.units.Side>, first: u32, count: u32 }
 
 pub fn Units.nothing() -> Units {
     Units {
-        figures: [], places: [], stacked: [], report: map.units.ModelReport {}, refused: .None, is_told: false, shows: false, choices: map.units.Choices.new(), asked: Map.new(), asked_of: 0, room: map.reads.routes.WayRoom.new()
+        figures: [], places: [], stacked: [], report: map.units.ModelReport {}, refused: .None, is_told: false, shows: false, choices: map.units.Choices.new(), room: map.reads.routes.WayRoom.new()
         steps: [], members: [], stacks: [], oldest: [], fights: [], rows: [], numbers: [], bytes: [], read: [], known: Map.new(), known_of: .None
     }
 }
 
 priv const TEMPLATE: map.hour.NumberColumn = map.hour.number(.Divisions, "template")
 priv const GUEST: map.hour.NumberColumn = map.hour.number(.Divisions, "expeditionary_owner")
+priv const TURN: map.hour.NumberColumn = map.hour.number(.Divisions, "standing_turn")
+priv const FIGURE_CLOCK: map.hour.ByteColumn = map.hour.bytes(.Divisions, "figure_clock")
 priv const OTHER_TEMPLATE: map.hour.NumberColumn = map.hour.number(.ArmyIconInputs, "alternate_template")
 priv const EXERCISES: map.hour.NumberColumn = map.hour.number(.DivisionStatus, "exercising")
 priv const ATTACKERS: map.hour.ByteColumn = map.hour.bytes(.LandCombats, "attackers")
@@ -86,8 +87,8 @@ priv const DEFENDERS: map.hour.ByteColumn = map.hour.bytes(.LandCombats, "defend
 /// Adds the columns that `build` reads, and with them those of `pick_divisions`.
 fn Units.wants(mut wanted: map.hour.Wanted) {
     pick_wants(mut wanted)
-    for column in [TEMPLATE, GUEST, OTHER_TEMPLATE, EXERCISES] { wanted.number(column) }
-    for column in [ATTACKERS, DEFENDERS] { wanted.bytes(column) }
+    for column in [TEMPLATE, GUEST, TURN, OTHER_TEMPLATE, EXERCISES] { wanted.number(column) }
+    for column in [ATTACKERS, DEFENDERS, FIGURE_CLOCK] { wanted.bytes(column) }
     wanted.add_reads(map.units.LAND_CHOICE_READS)
 }
 
@@ -101,6 +102,7 @@ priv fn Units.clear(mut out: Units) {
     out.stacked.clear()
     out.members.clear()
     out.stacks.clear()
+    out.missing_turns.clear()
     out.report.clear()
     out.refused = .None
     out.is_told = false
@@ -118,8 +120,7 @@ priv fn Units.withhold(mut out: Units, why: str) fails { map.hour.Withheld } {
 /// model. A stack without a place asks for no model, so the report counts no reason for it.
 ///
 /// A frame: one look at the province of every division, and the work for stacks in view. Which model a stack shows stays in the layer under
-/// the values that it was chosen by. The runner builds the layer anew whenever the camera moves. Limit 1 ms of one thread with known models; a
-/// new one costs up to 0.1 ms more, once.
+/// the values that it was chosen by. The runner builds the layer anew whenever the camera moves.
 ///
 /// A camera that glides down asks for the layer before it is below the height. Then the models are chosen already and nothing is shown, so that the picture in which
 /// it gets there does not choose them all.
@@ -153,15 +154,6 @@ priv fn Units.build_hour(mut out: Units, given: map.layers.run.LayerGiven) needs
         out.withhold(refusal.why.clone())?
         return
     }
-    let started = std.perf.now_ns()
-    for step in 0..map.units.LAND_STEPS {
-        if !given.may_come_later() { break }
-        out.choices.prepare_land(tables, figures, step)
-        if std.perf.now_ns() - started >= FIRST_LOOKS {
-            given.leaves_rest()
-            fail map.hour.Withheld { why: "The land units are still being worked out" }
-        }
-    }
     let movement = rows_of(hour, .DivisionMovement)?
     let ways: Option<DivisionWays> = if movement is .Some(table) { .Some(DivisionWays.of(table)?) } else { .None }
     let world = route_world(basis)
@@ -173,6 +165,12 @@ priv fn Units.build_hour(mut out: Units, given: map.layers.run.LayerGiven) needs
     out.place(given, divisions, ways, world, tables, figures)?
 }
 
+fn figure_clock(bytes: [u8]) -> Option<record.tables.domains.land.FigureClock> {
+    let read = try record.rows.nested_of<record.rows.Recorded<Option<record.tables.domains.land.FigureClock>>>(bytes)
+    if read is .Ok(.Value(own)) { return own }
+    .None
+}
+
 /// The divisions that are seen in the ground in view.
 priv fn Units.gather(mut out: Units, given: map.layers.run.LayerGiven, divisions: map.hour.TableAt, ways: Option<DivisionWays>, world: Option<map.reads.routes.RouteWorld>) fails { map.hour.Withheld } {
     let (viewer, vision) = (given.viewer()?, given.vision()?)
@@ -180,6 +178,7 @@ priv fn Units.gather(mut out: Units, given: map.layers.run.LayerGiven, divisions
     let rows = divisions.there(mut out.rows)
     let provinces = divisions.numbers(DIVISION_PROVINCE)?.of_rows(rows, 0, mut out.numbers)
     let owners = divisions.numbers(DIVISION_OWNER)?
+    let clocks = divisions.bytes(FIGURE_CLOCK)?
     for at in 0..rows.len() {
         let province = provinces[at].to_u32()
         if province == 0 || !ground.shows(basis, province) { continue }
@@ -188,6 +187,7 @@ priv fn Units.gather(mut out: Units, given: map.layers.run.LayerGiven, divisions
         let key = divisions.key(row)
         if vision.land_sight(row, key.low, owner, province) == map.base.sight.Sight.None { continue }
         let member = Member { province, owner, goes: 0, next: 0, second: 0, id: key.low, row: rows[at], way: NO_ROW }
+        if clocks.value(row, mut out.bytes) is .Some(bytes) && figure_clock(bytes).is_some() { member.unshown = 0 }
         if ways is .Some(own) && own.table.find(key) is .Some(found) {
             member.way = found.to_u32()
             // Two that go different ways stand apart, as long as the files can place where they go.
@@ -254,8 +254,10 @@ fn take_side(units: [u8], side: map.units.Side, oldest: [(u64, u32)], mut stacks
     }
 }
 
-/// For so many nanoseconds a picture of a moving camera chooses models that were never chosen before: a quarter of what 95 of 100 pictures may take.
-priv const FIRST_LOOKS: u64 = 1_000_000
+fn standing_turn(state: record.file.State, value: Option<i64>) -> record.rows.Recorded<Option<u32>> {
+    if state == .Unrecorded { return .NotRecorded }
+    .Value(if value is .Some(bits) { .Some(bits.to_u32()) } else { .None })
+}
 
 /// Places the stacks and chooses their models.
 priv fn Units.place(mut out: Units, given: map.layers.run.LayerGiven, divisions: map.hour.TableAt, ways: Option<DivisionWays>, world: Option<map.reads.routes.RouteWorld>, tables: map.units.ChoiceTables, figures: map.units.Figures) needs { map.layers.run.Building } fails { map.hour.Withheld } {
@@ -265,14 +267,12 @@ priv fn Units.place(mut out: Units, given: map.layers.run.LayerGiven, divisions:
     let others: Option<map.hour.Numbers> = if icons is .Some(table) { .Some(table.numbers(OTHER_TEMPLATE)?) } else { .None }
     let exercising: Option<map.hour.Numbers> = if statuses is .Some(table) { .Some(table.numbers(EXERCISES)?) } else { .None }
     let (templates, rosters, guests) = (divisions.numbers(TEMPLATE)?, divisions.numbers(DIVISION_ROSTER)?, divisions.numbers(GUEST)?)
+    let turns = divisions.numbers(TURN)?
+    let clocks = divisions.bytes(FIGURE_CLOCK)?
     let land_ways: Option<view content.map.movement.MovementMap> = if world is .Some(land) { .Some(land.ways) } else { .None }
     out.report.stacks = out.stacks.len().to_u32()
-    if out.asked_of != tables.world {
-        out.asked.clear()
-        out.asked_of = tables.world
-    }
     // Only a camera that moves comes back to the hour.
-    let known_of: Option<KnownOf> = if given.may_leave_rest() { .Some(KnownOf { recording: hour.recording(), history: hour.history_held(), shown: hour.shown(), world: tables.world, viewer: given.viewer()?.version, judges: given.judges_now() }) } else { .None }
+    let known_of: Option<KnownOf> = if given.keeps_choices { .Some(KnownOf { recording: hour.recording(), history: hour.history_held(), shown: hour.shown(), world: tables.world, viewer: given.viewer()?.version, judges: given.judges_now() }) } else { .None }
     if known_of is .None || out.known_of != known_of {
         out.known.clear()
         out.known_of = known_of
@@ -280,8 +280,6 @@ priv fn Units.place(mut out: Units, given: map.layers.run.LayerGiven, divisions:
         // What the kept answers asked of the hour is not asked again, so they hold for this one alone.
         let _ = hour.hour()
     }
-    out.choices.rests = false
-    let spent: u64 = 0
     for at in 0..out.stacks.len() {
         let stack = out.stacks[at]
         if known_of is .Some(_) && out.known.get_cloned(stack.oldest) is .Some(own) {
@@ -302,19 +300,13 @@ priv fn Units.place(mut out: Units, given: map.layers.run.LayerGiven, divisions:
             if other != 0 { template = other }
         }
         let asked = map.units.StackKey { transport: made.is_shipped, template, oldest: stack.oldest, roster_owner: (rosters.value(row) ?? 0).to_u32(), expeditionary_owner: (guests.value(row) ?? 0).to_u32() }
-        // What a stack is seen as for the first time takes up to 0.1 ms and where it stands some more, and a camera that comes down over a front
-        // sees hundreds at once.
-        let name = (asked.oldest, std.hash.wymix(asked.template << 1 | (if asked.transport { 1 } else { 0 }) ^ 0x9e37_79b9_7f4a_7c15, asked.roster_owner.to_u64() << 32 | asked.expeditionary_owner.to_u64()))
-        let is_new = !out.asked.contains(name)
-        out.choices.may_rest = is_new && given.may_leave_rest()
-        if is_new && given.may_leave_rest() && spent >= FIRST_LOOKS {
-            given.leaves_rest()
-            continue
-        }
-        let begun = if is_new { std.perf.now_ns() } else { 0 }
         let exercises: Option<bool> = .None
         if status is .Some(held) && exercising is .Some(cells) && cells.value(held) is .Some(own) { exercises = .Some(own != 0) }
+        let clock: Option<record.tables.domains.land.FigureClock> = .None
+        if clocks.value(row, mut out.bytes) is .Some(bytes) { clock = figure_clock(bytes) }
         let land = map.units.LandStack {
+            figure_clock: clock
+            standing_turn: standing_turn(turns.state(row), turns.value(row))
             province: stack.province, owner: stack.owner, oldest: stack.oldest, route: .None, placing: .None, retreats: false, side: stack.side, exercises, looks_move: false
             scale: if made.is_shipped && is_land(basis, world, stack.province) { figures.defines.transport_scale } else { 1.0f32 }
         }
@@ -327,15 +319,9 @@ priv fn Units.place(mut out: Units, given: map.layers.run.LayerGiven, divisions:
             land.looks_move = own.looks_move()
         }
         let placed = try map.units.land_figure(land, map.units.EntityId { at: 0 }, world, { province, kind => basis.stacks.at(province, kind) }, mut out.room)
-        if placed is .Err(why) && why.reason() is .None { made.is_unanchored = true }
+        if placed is .Err(why) { made.unplaced = .Some(why) }
         if placed is .Ok(own) {
             let choice = out.choices.land(tables, figures, stack.province, asked, { _, items => given.holds(items) })
-            if is_new && out.choices.rests {
-                spent = std.num.max(spent + std.perf.now_ns() - begun, FIRST_LOOKS)
-                out.choices.rests = false
-                given.leaves_rest()
-                continue
-            }
             made.choice = .Some(choice)
             if choice is .Chosen { entity, .. } {
                 let (figure, position) = own
@@ -344,19 +330,16 @@ priv fn Units.place(mut out: Units, given: map.layers.run.LayerGiven, divisions:
                 made.place = .Some(map.units.UnitPlace { unit: figure.unit, position, rotation: figure.instance.rotation, scale: 1.0f32 })
             }
         }
-        if is_new {
-            spent += std.perf.now_ns() - begun
-            out.asked.insert(name, true)
-        }
         if known_of is .Some(_) { out.known.insert(stack.oldest, made) }
         out.show(made, stack)
     }
 }
 
 /// Puts what came of a stack among the figures, and counts it.
-priv fn Units.show(mut out: Units, own: KnownStack, stack: Stack) {
+fn Units.show(mut out: Units, own: KnownStack, stack: Stack) {
     if own.is_shipped { out.report.transports += 1 }
-    if own.is_unanchored { out.report.unanchored += 1 }
+    if own.unplaced is .Some(.NoPlace) { out.report.unanchored += 1 }
+    if own.unplaced is .Some(.Turn) { out.missing_turns.push(stack.oldest) }
     let .Some(choice) = own.choice else { return }
     match choice {
         .Chosen { level, .. } => {
@@ -377,6 +360,14 @@ priv fn Units.show(mut out: Units, own: KnownStack, stack: Stack) {
     }
 }
 
+/// A failed sample affects only the figure of its representative. Make the
+/// diagnostic when asked, keeping just the division numbers during play.
+pub fn Units.tell_turns(made: Units, mut lines: Vec<str>) {
+    for division in made.missing_turns {
+        lines.push("Unit models: division $division not drawn: ${map.units.Unplaced.Turn.reason() ?? ""}.")
+    }
+}
+
 /// What the report of the map says about how figures move and shine.
 pub fn Units.notes(made: Units, hour: map.hour.Hour) -> map.layers.run.Notes {
     let _ = hour
@@ -385,6 +376,7 @@ pub fn Units.notes(made: Units, hour: map.hour.Hour) -> map.layers.run.Notes {
     let told = map.base.Limitations.told([])
     told.note_point_lights()
     notes.first = told.lines.clone()
+    made.tell_turns(mut notes.first)
     notes
 }
 
@@ -392,6 +384,7 @@ pub fn Units.notes(made: Units, hour: map.hour.Hour) -> map.layers.run.Notes {
 /// layer is not drawn. `stock` tells which models could not be loaded. For the report (M23), not for a frame: it makes texts.
 pub fn Units.told(made: Units, ships: Option<view Ships>, stock: Option<view map.units.Stock>) -> Vec<str> {
     let lines: Vec<str> = []
+    made.tell_turns(mut lines)
     let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for reason in made.report.reasons { map.units.tally(mut counts, made.choices.reason(reason.0).to_owned(), reason.1.to_u64()) }
     if stock is .Some(held) { for figure in made.figures { if held.why(figure.entity) is .Some(why) { map.units.tally(mut counts, why.to_owned(), 1) } } }

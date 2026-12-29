@@ -64,6 +64,37 @@ test "all words are told once, and then those that were added" {
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE }), engine.memory.Known.Nothing } { assert words.tell(moment(31)) is .NotRead }
 }
 
+/// A lexer to which scripts have added the last `added` words, with its table at `table`. The heads of the first `hidden` words can't be read.
+priv fn grown(words: [str], added: u64, table: u64, hidden: u64) -> engine.memory.Image {
+    let all = stretches(words)
+    put(mut all[0].bytes, offset_of(engine.equipment.PdxLexer.STATIC_MAX_TOKEN_ID_RVA), words.len() - 1 - added, 4)
+    put(mut all[0].bytes, offset_of(engine.equipment.PdxLexer.DYNAMIC_TOKENS_RVA), LETTERS, 8)
+    put(mut all[0].bytes, offset_of(engine.equipment.PdxLexer.DYNAMIC_CAPACITY_RVA), 64, 4)
+    put(mut all[0].bytes, offset_of(engine.equipment.PdxLexer.DYNAMIC_COUNT_RVA), added, 4)
+    put(mut all[0].bytes, offset_of(engine.equipment.PdxLexer.TOKEN_NAMES_RVA), table, 8)
+    all[1] = engine.memory.Stretch { address: table + hidden * 32, bytes: all[1].bytes[hidden * 32..].to_vec() }
+    engine.memory.Image.new(move all)
+}
+test "of the words that a script adds no other is read again" {
+    let words = Words.new()
+    let _ = hour(mut words, grown(["", "ab", "a_word_of_more_than_fifteen_letters"], 1, TABLE, 0), moment(0))
+    // Nothing is left of the way through all of them, or the next walk would go it again.
+    assert words.count() == 3 && words.log.len() == 0
+    let more = ["", "ab", "a_word_of_more_than_fifteen_letters", "new", "another_word_of_more_than_fifteen"]
+    // The game has laid its table down elsewhere, and of what was there nobody looks at more than the last word.
+    assert hour(mut words, grown(more, 3, TABLE + 0x10_0000, 2), moment(1)) == .Changed { on: 0, rows: [row(3, "new"), row(4, "another_word_of_more_than_fifteen")], gone: [], kept: [] }
+    assert words.first == 3 && words.count() == 5 && words.word(1) == std.bytes.of_str("ab").view_of() && found(words, "ab") == .Some(1) && found(words, "another_word_of_more_than_fifteen") == .Some(4)
+    // One that can't be read costs the hour, and then all are read.
+    assert hour(mut words, grown(["", "ab", "x", "new", "y", "z"], 4, TABLE, 5), moment(2)) is .Unavailable(_)
+    let six = ["", "ab", "a_word_of_more_than_fifteen_letters", "new", "another_word_of_more_than_fifteen", "six"]
+    assert hour(mut words, grown(six, 4, TABLE, 0), moment(3)) is .Whole(rows) && rows.len() == 6 && words.first == 0
+    // Behind a lexer that was built anew the last word that is known is another one.
+    assert hour(mut words, grown(["", "b", "c", "d", "e", "f", "g"], 5, TABLE, 0), moment(4)) == .Whole([row(0, ""), row(1, "b"), row(2, "c"), row(3, "d"), row(4, "e"), row(5, "f"), row(6, "g")]) && words.first == 0
+    // Another world: nothing that is held counts.
+    words.forget()
+    assert hour(mut words, grown(["", "b", "c", "d", "e", "f", "g", "h"], 6, TABLE, 0), moment(5)) is .Whole(_) && words.first == 0
+}
+
 test "words that are numbered anew are told anew, also when there are more of them" {
     let words = Words.new()
     let _ = hour(mut words, lexer(["a", "b"]), moment(0))

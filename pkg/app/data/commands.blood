@@ -84,7 +84,10 @@ fn end_printed(all: Prepared, summary: Summary, mut out: Out) needs { Taking } f
     out.end("\"$unmatched}}\n")?
 }
 
-const LOAD_GAP: str = "The game wasn't recorded between these hours (a load, a new session or a jump in time)."
+fn warn_history(own: campaign.open.Campaign, mut warnings: Vec<agent.Warning>) {
+    let .Some(records) = own.records() else { return }
+    for line in records.history_warnings { warnings.push(agent.Warning { code: "recording.history", message: line.clone() }) }
+}
 
 /// `recording info` and `recording branches`.
 fn recording_details(request: agent.request.Request) -> agent.Reply needs { app.agent.Outside } {
@@ -95,7 +98,7 @@ fn recording_details(request: agent.request.Request) -> agent.Reply needs { app.
     let stop = record.write.Stop.new()
     let started = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: chosen.clone() }, stop) catch { why => return agent.Reply.failed(not_started(path, why)) }
     let reply = if is_info { recording_info(request, path, started) } else { agent.Reply.ok(branches_json(started, chosen)) }
-    if started.uncertain() is .Some(what) { reply.warnings.push(agent.Warning { code: UNCERTAIN, message: what }) }
+    warn_history(started, mut reply.warnings)
     let damage = started.damage()
     started.close()
     if damage is .Some(what) { reply.warn("recording.damaged", what) } else { reply }
@@ -137,32 +140,24 @@ priv fn recording_info(request: agent.request.Request, path: str, own: campaign.
 
 /// The histories of a recording: how each came to be, what else it could go on from, and the hours that nobody recorded.
 fn branches_json(own: campaign.open.Campaign, chosen: std.BTreeMap<str, str>) -> std.json.Value {
-    let reasons = agent.Reasons.new()
     let main: Option<u64> = if own.main_line() is .Some(at) { .Some(own.lines[at.index].branch.id) } else { .None }
     let branches: Vec<std.json.Value> = []
-    for line in own.lines { branches.push(branch_json(line, own.histories, chosen, main, mut reasons)) }
-    game.json.object([("branches", game.json.list(move branches)), ("main", if main is .Some(id) { game.json.of_u64(id) } else { .Null }), ("reasons", reasons.to_json())])
+    for line in own.lines { branches.push(branch_json(line, own.histories, chosen, main)) }
+    game.json.object([("branches", game.json.list(move branches)), ("main", if main is .Some(id) { game.json.of_u64(id) } else { .Null })])
 }
-fn branch_json(line: record.hour.Line, histories: record.hour.Histories, chosen: std.BTreeMap<str, str>, main: Option<u64>, mut reasons: agent.Reasons) -> std.json.Value {
+fn branch_json(line: record.hour.Line, histories: record.hour.Histories, chosen: std.BTreeMap<str, str>, main: Option<u64>) -> std.json.Value {
     let (hours, gaps): (i64, Vec<std.json.Value>) = (0, [])
     for at in 0..line.stretches.len() {
         let own = line.stretches[at]
         hours += own.last.to_i64() - own.first.to_i64() + 1
         if at == 0 { continue }
         let (first, last) = (line.stretches[at - 1].last.saturating_add(1), own.first.saturating_sub(1))
-        if first <= last { gaps.push(game.json.object([("first", time(first)), ("last", time(last)), ("reason", game.json.of_u64(reasons.index(LOAD_GAP)))])) }
+        if first <= last { gaps.push(game.json.object([("first", time(first)), ("last", time(last))])) }
     }
     let members: Vec<(str, std.json.Value)> = [
         ("end", time(line.stretches[line.stretches.len() - 1].last)), ("gaps", game.json.list(move gaps)), ("joins", game.json.list([join_json(join, histories, chosen) for join in line.joins])), ("main", game.json.of_bool(main == .Some(line.branch.id)))
         ("number", game.json.of_u64(line.branch.id)), ("recordedHours", game.json.of_i64(hours)), ("start", time(line.stretches[0].first)),
     ]
-    if !line.doubts.is_empty() {
-        let marks: Vec<std.json.Value> = []
-        for mark in line.doubts {
-            marks.push(game.json.object([("first", time(mark.first)), ("last", time(mark.last)), ("reason", game.json.of_u64(reasons.index(mark.how.words())))]))
-        }
-        members.push(("uncertainHours", game.json.list(move marks)))
-    }
     game.json.object(move members)
 }
 priv fn join_json(join: record.hour.Join, histories: record.hour.Histories, chosen: std.BTreeMap<str, str>) -> std.json.Value {

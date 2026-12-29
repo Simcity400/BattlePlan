@@ -1,0 +1,43 @@
+/// The game's definitions, read before the first hour comes. That takes one to three seconds of a processor whenever the game, a mod or the recorder is another one than last time, and somebody
+/// who stops before a day was played would wait for all of it.
+namespace publish.live
+
+/// One for a session. The definitions themselves lie in the recorder's cache afterwards (`derived.kit.read_definitions`), where every writer finds them, also for a recording that brings its own
+/// facts. It has to be closed, but isn't marked `linear`: the compiler lends no value with that mark to a task.
+pub struct Foreseen { priv is_read: std.sync.Semaphore }
+
+pub fn Foreseen.new() -> Foreseen { Foreseen { is_read: std.sync.Semaphore.new(0) } }
+
+/// Reads what the writers of a session will ask for, out of the facts that were packed for it. On a task of its own, once; whoever needs the definitions waits for its end. What can't be read is
+/// told by the writer that needs it.
+pub fn Foreseen.read(foreseen: Foreseen, session: str, identity: record.identity.Identity, installed: content.layers.ResolveOptions, has_finder: bool) needs { publish.Outside } {
+    defer foreseen.give_up()
+    // Without a cache they would be read twice.
+    if installed.cache_dir == "" { return }
+    let path = sys.files.join(session, record.session.FACTS_FILE)
+    let opened = try std.sys.Fs.open(path, .Read)
+    let .Ok(fd) = move opened else { return }
+    let found = try record.session.facts_place(fd, identity)
+    std.sys.Fs.close_quiet(move fd)
+    let .Ok(.Some((offset, length))) = found else { return }
+    let _ = derived.kit.read_definitions(.At { path, offset }, length, identity, installed, wanted_by(derived.writers(), has_finder))
+}
+/// The same for a session that nobody has begun yet, out of the pack that its facts will hold.
+pub fn read_ahead(move pack: Vec<u8>, identity: record.identity.Identity, installed: content.layers.ResolveOptions) needs { publish.Outside } {
+    let length = pack.len()
+    let _ = derived.kit.read_definitions(.Held(pack), length, identity, installed, wanted_by(derived.writers(), true))
+}
+/// Nobody reads them: whoever waits goes on.
+pub fn Foreseen.give_up(foreseen: Foreseen) { foreseen.is_read.release(1) }
+/// Waits until they are read, and lets the next one through.
+fn Foreseen.wait(foreseen: Foreseen) {
+    foreseen.is_read.acquire(1)
+    foreseen.is_read.release(1)
+}
+
+/// In the same order for everybody: the cache has a file for each list.
+fn wanted_by(writers: derived.kit.Writers<derived.AnyWriter>, has_finder: bool) -> Vec<derived.kit.Definition> {
+    let wanted = writers.wanted()
+    if has_finder { for one in move look_definitions() { wanted.push(one) } }
+    wanted
+}

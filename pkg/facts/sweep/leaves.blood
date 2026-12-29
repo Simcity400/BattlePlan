@@ -1,0 +1,226 @@
+/// A finding cut by country, for whoever shows some of them: what it tells of a country at any hour lies in the recording by itself, and nobody unpacks what it tells of all the others.
+///
+/// A leaf is a small finding of the same kind. It has the country's rows of some stretch of the run, whole hours and nothing between them left out, and everything that these rows name. So the leaves of a country put
+/// together tell the same as the whole finding does, at every hour, and whoever answers out of a finding needs to know nothing of leaves. What belongs to no country, such as hours in which nobody could tell, has a leaf of
+/// its own that everybody reads.
+namespace facts.sweep
+
+/// A finding whose rows can be told apart by country.
+pub trait Leafy {
+    fn nothing() -> Self
+    /// Gives it the texts that its rows name, and its history if it has one.
+    fn say(mut found: Self, move texts: Vec<Vec<u8>>, move spans: facts.kit.SpanRows)
+    /// Puts behind `named` what later parts of the finding name without telling it again: names, things that are paid for, and the spans that go on (`OpenSpans.take`). A whole finding is a part too.
+    fn remember(mut named: Self, mut open: OpenSpans, part: Self)
+    /// Gives each row of a part to the leaf of its country (`Leaves.of`) or of everybody. `named`, `open`: what parts up to this one told (`remember`); numbers in the part's rows count there.
+    fn share(part: Self, named: Self, open: OpenSpans, mut leaves: Leaves<Self>)
+    /// Puts what a leaf got into the order of a whole finding, whether it came from one part or from the leaves of several, and rows together that a part cut in two.
+    fn settle(mut found: Self)
+}
+
+/// The leaves on their way. Two countries whose leaves lie in one row of the recording share one here.
+pub struct Leaves<T> {
+    pub all: Vec<Leaf<T>>
+    /// By row of the recording: the place in `all`.
+    places: Map<u64, u64>
+    /// Whether all rows go into one.
+    is_one: bool
+    /// Whether a leaf names something that isn't there.
+    is_broken: bool
+}
+/// `list`: the texts that its rows name. `texts`, `things`: by the number that something has in the finding its rows come from, the number that it has here.
+pub struct Leaf<T> {
+    row: u64
+    pub found: T
+    list: Vec<Vec<u8>>
+    spans: facts.kit.SpanRows
+    /// While leaves are put together: by key and first hour the places of the spans that go on.
+    going: Map<(u64, i32), u64>
+    texts: Map<u32, u32>
+    things: Map<u32, u32>
+    /// By their bytes: the texts and the things that are here already. Several leaves of a country tell the same ones.
+    said: Map<Vec<u8>, u32>
+    known: Map<Vec<u8>, u32>
+}
+priv fn Leaf.new<T: Leafy>(row: u64) -> Leaf<T> { Leaf { row, found: Leafy.nothing<T>(), list: [], spans: facts.kit.SpanRows.nothing(), going: Map.new(), texts: Map.new(), things: Map.new(), said: Map.new(), known: Map.new() } }
+priv fn Leaves.new<T>(is_one: bool) -> Leaves<T> { Leaves { all: [], places: Map.new(), is_one, is_broken: false } }
+/// The place in `all` of a country's leaf.
+pub fn Leaves.of<T: Leafy>(mut leaves: Leaves<T>, slot: u32) -> u64 { leaves.at_row(record.write.leaf_row(slot)) }
+/// The place of the leaf that everybody reads.
+pub fn Leaves.of_all<T: Leafy>(mut leaves: Leaves<T>) -> u64 { leaves.at_row(record.write.LEAF_OF_ALL) }
+priv fn Leaves.at_row<T: Leafy>(mut leaves: Leaves<T>, row: u64) -> u64 {
+    if leaves.is_one {
+        if leaves.all.is_empty() { leaves.all.push(Leaf.new<T>(0)) }
+        return 0
+    }
+    if leaves.places.get_cloned(row) is .Some(at) { return at }
+    leaves.places.insert(row, leaves.all.len())
+    leaves.all.push(Leaf.new<T>(row))
+    leaves.all.len() - 1
+}
+/// The rows that come next are another finding's: the same number names something else.
+priv fn Leaves.turn_page<T>(mut leaves: Leaves<T>) {
+    for leaf in mut leaves.all {
+        leaf.texts = Map.new()
+        leaf.things = Map.new()
+    }
+}
+/// The number that a text of the finding, one of `from`, has among those of a leaf. It is put there when it is new.
+pub fn Leaf.text<T>(mut leaf: Leaf<T>, from: Vec<Vec<u8>>, number: u32) -> u32 {
+    if leaf.texts.get_cloned(number) is .Some(own) { return own }
+    let place = told_once(mut leaf.said, from[number.to_u64()], leaf.list.len())
+    if place.to_u64() == leaf.list.len() { leaf.list.push(from[number.to_u64()].clone()) }
+    leaf.texts.insert(number, place)
+    place
+}
+pub fn Leaf.text_if<T>(mut leaf: Leaf<T>, from: Vec<Vec<u8>>, number: Option<u32>) -> Option<u32> { if number is .Some(own) { .Some(leaf.text(from, own)) } else { .None } }
+/// The same of a number that is one more than the text's, or 0 for none.
+pub fn Leaf.text_behind<T>(mut leaf: Leaf<T>, from: Vec<Vec<u8>>, number: u32) -> u32 { if number == 0 { 0 } else { leaf.text(from, number - 1) + 1 } }
+/// The number that something else has here that the finding counts, if it is here.
+pub fn Leaf.thing<T>(leaf: Leaf<T>, number: u32) -> Option<u32> { leaf.things.get_cloned(number) }
+/// Notes it as `own`, what it is here: with the number of an equal one, or as the next behind `count` others.
+pub fn Leaf.put_thing<T, V: record.rows.Value>(mut leaf: Leaf<T>, number: u32, own: V, count: u64) -> u32 {
+    let bytes = (try bytes_of_thing(own)).ok() ?? []
+    let place = told_once(mut leaf.known, bytes, count)
+    leaf.things.insert(number, place)
+    place
+}
+priv fn bytes_of_thing<V: record.rows.Value>(own: V) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(own, mut out)?
+    out.into_vec()
+}
+priv fn told_once(mut known: Map<Vec<u8>, u32>, bytes: Vec<u8>, count: u64) -> u32 {
+    if known.get_cloned(bytes) is .Some(place) { return place }
+    known.insert(bytes.clone(), count.to_u32())
+    count.to_u32()
+}
+
+priv fn said<T: Leafy>(move leaf: Leaf<T>) -> T {
+    let Leaf { found, list, spans, .. } = move leaf
+    let told = move found
+    Leafy.say(mut told, list, spans)
+    Leafy.settle(mut told)
+    told
+}
+
+/// Cuts a finding whose parts come one after the other, as bytes (`part_of`).
+@deriver(sys.cases.derive_cases)
+pub trait Cuts {
+    /// The leaves of the next part. One that can't be read has a leaf for everybody that nobody can read either: then these are no leaves, and whoever wants them reads the finding itself.
+    fn cut(mut cutter: Self, bytes: [u8]) -> Vec<record.write.LeafRow>
+}
+pub struct Cutter<T> { named: T, open: OpenSpans }
+pub fn Cutter.new<T: Leafy>() -> Cutter<T> { Cutter { named: Leafy.nothing<T>(), open: OpenSpans.new() } }
+impl<T: Leafy + Lasting + record.rows.Value> Cuts for Cutter<T> {
+    fn cut(mut cutter: Cutter<T>, bytes: [u8]) -> Vec<record.write.LeafRow> { if part_in<T>(bytes) is .Some(part) { cutter.cut_told(part) } else { no_leaves() } }
+}
+/// The same of a part that somebody has taken apart.
+pub fn Cutter.cut_told<T: Leafy + Lasting + record.rows.Value>(mut cutter: Cutter<T>, part: T) -> Vec<record.write.LeafRow> {
+    Leafy.remember(mut cutter.named, mut cutter.open, part)
+    if (try leaves_of(part, cutter.named, cutter.open)) is .Ok(rows) { rows } else { no_leaves() }
+}
+/// A part out of its bytes.
+pub fn part_in<T: record.rows.Value>(bytes: [u8]) -> Option<T> from {} { one_of<T>(bytes) }
+pub fn no_leaves() -> Vec<record.write.LeafRow> { [record.write.LeafRow { row: record.write.LEAF_OF_ALL, bytes: [] }] }
+/// The leaves of a whole finding.
+pub fn whole_leaves<T: Leafy + Lasting + record.rows.Value>(found: T) -> Vec<record.write.LeafRow> fails { record.Invalid } { leaves_of(found, found, OpenSpans.new())? }
+priv fn leaves_of<T: Leafy + Lasting + record.rows.Value>(part: T, named: T, open: OpenSpans) -> Vec<record.write.LeafRow> fails { record.Invalid } {
+    let leaves: Leaves<T> = Leaves.new<T>(false)
+    Leafy.share(part, named, open, mut leaves)
+    let Leaves { all, .. } = move leaves
+    let rows: Vec<record.write.LeafRow> = Vec.with_capacity(all.len())
+    for leaf in move all {
+        let row = leaf.row
+        rows.push(record.write.LeafRow { row, bytes: bytes_of(said(move leaf))? })
+    }
+    rows.sort_by_key { own => own.row }
+    rows
+}
+/// The finding that some leaves tell together, in the order of their parts, or nothing when one of them can't be right.
+pub fn from_leaves<T: Leafy + Lasting + record.rows.Value>(rows: [Vec<u8>], first: i32, through: i32) -> Option<T> from {} {
+    let leaves: Leaves<T> = Leaves.new<T>(true)
+    let _ = leaves.of_all()
+    for bytes in rows {
+        let .Some(part) = one_of<T>(bytes) else { return .None }
+        // What it names is looked at before anybody goes by it.
+        if !Lasting.is_sound<T>(part, first, through) { return .None }
+        leaves.turn_page()
+        Leafy.share(part, part, OpenSpans.new(), mut leaves)
+        if leaves.is_broken { return .None }
+    }
+    for leaf in mut leaves.all { leaf.spans.spans.sort_by_key { span => span.first } }
+    let .Ok(own) = move (try leaves.all.remove(0)) else { return .None }
+    sound(.Some(said(move own)), first, through)
+}
+
+/// The leaves of some countries, with everybody's, of a finding of a run. Nothing when the recording has none of that name and version, when the run goes on or was cut off, or when one of them can't be read.
+pub fn leaves_in(on: record.file.Recording, run: record.file.Run, wanted: (str, u32), slots: [u32]) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
+    let directory = leaves_table(on, run, wanted)?
+    record.write.leaves_of_rows(on.container, directory, slots)
+}
+/// Whether the recording has them. Reads nothing.
+pub fn has_leaves_in(on: record.file.Recording, run: record.file.Run, wanted: (str, u32)) -> bool { leaves_table(on, run, wanted) is .Some(_) }
+priv fn leaves_table(on: record.file.Recording, run: record.file.Run, wanted: (str, u32)) -> Option<view record.file.TableDirectory> from { run } {
+    if !run.directory.finished { return .None }
+    let table = form_of(on.container.root.forms, leaves_name(wanted.0), leaves_version(wanted.1))?
+    let .Some(directory) = run.directory.table(table) else { return .None }
+    if directory.shape == .Log && has_told_all(on, run.directory, directory) { .Some(directory) } else { .None }
+}
+pub fn leaves_name(name: str) -> str { "${record.write.LEAVES}$name" }
+/// Leaves of another way to cut are passed over like those of another finding.
+pub fn leaves_version(version: u32) -> u32 { version * 100 + CUT }
+priv const CUT: u32 = 1
+/// The table for `record.write.Writer.add_found` with the leaves of a run that ended.
+pub fn leaves_table_of(rows: [record.write.LeafRow], run: record.file.RunDirectory, name: str, version: u32, nanoseconds: u64) -> record.write.FoundTable fails { record.file.Refused } { record.write.table_of_leaves(rows, run.run, run.through, leaves_name(name), leaves_version(version), nanoseconds)? }
+
+/// The spans of a history that went on behind the parts up to now, by their places among all of the run. Which countries they are of nobody can say by the place alone, and a later part ends them by it.
+pub struct OpenSpans { count: u64, open: Map<u64, facts.kit.FoundSpan>, ended: Vec<u64> }
+fn OpenSpans.new() -> OpenSpans { OpenSpans { count: 0, open: Map.new(), ended: [] } }
+/// The next part.
+pub fn OpenSpans.take(mut open: OpenSpans, rows: facts.kit.SpanRows) {
+    for place in std.mem.replace(mut open.ended, [end.place for end in rows.ended]) { let _ = open.open.remove(place) }
+    for at in 0..rows.spans.len() { if rows.spans[at].last == facts.kit.STILL { open.open.insert(open.count + at, rows.spans[at]) } }
+    open.count += rows.spans.len()
+}
+/// Gives the spans of a part to the leaves of their countries. One of an earlier part that ended since is told once more, with its end, and `SpanRows.ended` of the leaf names its place there.
+pub fn share_spans<T: Leafy>(rows: facts.kit.SpanRows, open: OpenSpans, mut leaves: Leaves<T>, slot_of: (facts.kit.FoundSpan) -> u32) {
+    if leaves.is_one { return put_spans(rows, mut leaves) }
+    let again: Vec<facts.kit.FoundSpan> = []
+    for end in rows.ended { if open.open.get_cloned(end.place) is .Some(span) { again.push(facts.kit.FoundSpan { last: end.last, ..span }) } }
+    again.sort_by_key { span => (span.first, span.key) }
+    for span in again {
+        let at = leaves.of(slot_of(span))
+        leaves.all[at].spans.ended.push(facts.kit.SpanEnd { place: leaves.all[at].spans.spans.len(), last: span.last })
+        leaves.all[at].spans.spans.push(span)
+    }
+    for span in rows.spans {
+        let at = leaves.of(slot_of(span))
+        leaves.all[at].spans.spans.push(span)
+    }
+    if rows.dark.is_empty() { return }
+    let at = leaves.of_all()
+    for own in rows.dark { leaves.all[at].darken(own, rows.reasons) }
+}
+priv fn put_spans<T: Leafy>(rows: facts.kit.SpanRows, mut leaves: Leaves<T>) {
+    let next: u64 = 0
+    for at in 0..rows.spans.len() {
+        let span = rows.spans[at]
+        if next < rows.ended.len() && rows.ended[next].place == at {
+            next += 1
+            let .Some(place) = leaves.all[0].going.remove((span.key, span.first)) else { leaves.is_broken = true; return }
+            leaves.all[0].spans.spans[place].last = span.last
+            continue
+        }
+        if span.last == facts.kit.STILL { leaves.all[0].going.insert((span.key, span.first), leaves.all[0].spans.spans.len()) }
+        leaves.all[0].spans.spans.push(span)
+    }
+    if next < rows.ended.len() { leaves.is_broken = true }
+    for own in rows.dark { leaves.all[0].darken(own, rows.reasons) }
+}
+priv fn Leaf.darken<T>(mut leaf: Leaf<T>, hours: facts.kit.DarkHours, reasons: Vec<Vec<u8>>) {
+    let why = reasons[hours.why.to_u64()].clone()
+    let place = leaf.spans.reasons.find_index({ held => held == why }) ?? leaf.spans.reasons.len()
+    if place == leaf.spans.reasons.len() { leaf.spans.reasons.push(why) }
+    leaf.spans.dark.push(facts.kit.DarkHours { why: place.to_u32(), ..hours })
+}

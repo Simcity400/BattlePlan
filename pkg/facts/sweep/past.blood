@@ -46,8 +46,10 @@ pub struct Past {
     viewer: u64
     /// What nobody looks at after the first hour of the run: a table and one of its columns, or `ALIVE` for all of it.
     over: Vec<(u64, u32)> = []
-    /// Whether somebody goes back, so that `others` is kept.
+    /// Whether somebody goes back, so that `others` is kept; by table whether it is one of theirs, and by viewer who does. The last two are empty where nobody said.
     keeps: bool = true
+    kept: Vec<bool> = []
+    going_back: Vec<bool> = []
     /// By table and row the turn in which the row was last put among those that moved, and which turn it is now.
     noted: Vec<Vec<u32>> = []
     /// Tables in which a row came or went since `settle_there`, some of them more than once.
@@ -56,6 +58,8 @@ pub struct Past {
     /// The tables in which something moved in this hour, each once, and whether one of them stands otherwise than before.
     stirred: Vec<u64> = []
     has_stood: bool = false
+    /// A recorder follows the run for its entire lifetime. Empty rows can give their cells to new ones.
+    beside: bool = false
 }
 
 fn Past.new(move begun: Vec<facts.kit.TableAt>) -> Past {
@@ -67,6 +71,15 @@ fn Past.new(move begun: Vec<facts.kit.TableAt>) -> Past {
 }
 /// So many look at the tables. Nothing has moved yet.
 fn Past.shown_to(mut past: Past, count: u64) { while past.viewers.len() < count { past.viewers.push(past.viewers[0].clone()) } }
+/// Keeps what moved only in the tables of those who go back. `reads`: by viewer the numbers of his tables.
+fn Past.keep_for(mut past: Past, move goes_back: Vec<bool>, reads: Vec<Vec<u16>>) {
+    past.kept = [false for _ in past.tables.held]
+    for viewer in 0..goes_back.len() {
+        if !goes_back[viewer] { continue }
+        for number in reads[viewer] { if past.tables.held.find_index({ held => held.table == number }) is .Some(place) { past.kept[place] = true } }
+    }
+    past.going_back = goes_back
+}
 /// Shows the tables as one of them sees them. They are at the hour that the sweeps are called with.
 fn Past.turn_to(mut past: Past, viewer: u64) {
     past.viewer = viewer
@@ -100,7 +113,7 @@ pub fn Past.moved(past: Past, table: facts.kit.Table) -> bool {
 /// Turns the tables to how they stood at an hour that the sweep said it would remember, or forward again. A sweep leaves
 /// them at the hour it was called with.
 pub fn Past.go_to(mut past: Past, hour: i32) {
-    assert past.keeps
+    assert past.keeps && (past.going_back.is_empty() || past.going_back[past.viewer])
     while past.done > 0 && past.others[past.done - 1].hour > hour {
         past.done -= 1
         past.exchange(past.done)
@@ -156,9 +169,10 @@ priv fn Past.exchange_stand(mut past: Past, at: u64) {
 }
 priv fn Past.exchange(mut past: Past, at: u64) {
     let (hour, table, plane, row) = (past.others[at].hour, past.others[at].table.to_u64(), past.others[at].plane, past.others[at].row.to_u64())
-    let was = cell_of(past.tables.held[table].plane(plane), row)
+    let was = cell_of(past.tables.held[table].plane(plane), past.tables.held[table].slot(row))
     let other = std.mem.replace(mut past.others[at], Other { hour, table: table.to_u32(), plane, row: row.to_u32(), state: was.state, number: was.number, bytes: was.bytes })
     past.tables.held[table].put_cell(plane, row, other.state, other.number, other.bytes)
+    if past.beside && other.state == .Absent { past.tables.held[table].release_cells(row) }
     past.note_unsettled(table, plane)
 }
 @inline
@@ -185,10 +199,45 @@ fn Past.forget(mut past: Past, hour: i32) {
 /// One of its planes, by the number that changes carry: that of a column's place, `ALIVE` or `MARKS`.
 priv fn facts.kit.TableAt.plane(table: facts.kit.TableAt, plane: u32) -> view record.file.Plane from { table } { if plane == ALIVE { table.alive } else if plane == MARKS { table.marks } else { table.planes[plane.to_u64()] } }
 priv fn facts.kit.TableAt.put_cell(mut table: facts.kit.TableAt, plane: u32, row: u64, state: record.file.State, number: i64, bytes: [u8]) {
+    let slot = table.slot(row)
+    if slot == NO_SLOT {
+        if state == .Absent { return }
+        slot = table.take_slot(row)
+    }
     if plane == ALIVE {
-        put(mut table.alive, row, state, number, bytes)
+        put(mut table.alive, slot, state, number, bytes)
         table.note_moved(row.to_u32())
-    } else if plane == MARKS { put(mut table.marks, row, state, number, bytes) } else { put(mut table.planes[plane.to_u64()], row, state, number, bytes) }
+    } else if plane == MARKS { put(mut table.marks, slot, state, number, bytes) } else { put(mut table.planes[plane.to_u64()], slot, state, number, bytes) }
+}
+/// What `TableAt.slot` says of a row that has no cells.
+priv const NO_SLOT: u64 = 0xffff_ffff
+/// A row can come again under its old number, also when a sweep goes back in time.
+priv fn facts.kit.TableAt.take_slot(mut table: facts.kit.TableAt, row: u64) -> u64 {
+    while table.slot_of.len() <= row { table.slot_of.push(std.u32.MAX) }
+    let slot = if table.free_slots.try_pop() is .Some(own) {
+        table.row_at[own.to_u64()] = row.to_u32()
+        own
+    } else {
+        table.row_at.push(row.to_u32())
+        (table.row_at.len() - 1).to_u32()
+    }
+    table.slot_of[row] = slot
+    slot.to_u64()
+}
+/// Only a completely empty row can go. A rewind visits the columns one by one and may leave the row half full between changes.
+priv fn facts.kit.TableAt.release_cells(mut table: facts.kit.TableAt, row: u64) {
+    let slot = table.slot(row)
+    if slot == NO_SLOT || table.alive.state(slot) != .Absent || table.marks.state(slot) != .Absent { return }
+    if table.planes.any({ plane => plane.state(slot) != .Absent }) { return }
+    if table.slot_of.is_empty() {
+        let count = std.num.max(table.alive.len(), table.marks.len())
+        for plane in table.planes { count = std.num.max(count, plane.len()) }
+        if row >= count { return }
+        table.slot_of = [at.to_u32() for at in 0..count]
+        table.row_at = table.slot_of.clone()
+    }
+    table.slot_of[row] = std.u32.MAX
+    table.free_slots.push(slot.to_u32())
 }
 struct CellCopy { state: record.file.State, number: i64, bytes: Vec<u8> }
 priv fn cell_of(plane: record.file.Plane, row: u64) -> CellCopy {
@@ -253,8 +302,8 @@ fn Past.stand(mut past: Past, table: u64, stand: facts.kit.Stand) {
 }
 fn Past.change(mut past: Past, table: u64, plane: u32, change: Change, bytes: [u8]) {
     let row = change.row().to_u64()
-    if past.keeps {
-        let was = cell_of(past.tables.held[table].plane(plane), row)
+    if past.keeps && (past.kept.is_empty() || past.kept[table]) {
+        let was = cell_of(past.tables.held[table].plane(plane), past.tables.held[table].slot(row))
         past.others.push(Other { hour: past.hour, table: table.to_u32(), plane, row: change.row(), state: was.state, number: was.number, bytes: was.bytes })
         past.done += 1
     }
@@ -263,7 +312,7 @@ fn Past.change(mut past: Past, table: u64, plane: u32, change: Change, bytes: [u
     // Whether a row was read counts only where some were not.
     if plane == MARKS && past.tables.held[table].stand != .InPart { return }
     // A row that is new moves in all of its columns, and stands in the list once.
-    if past.noted[table].len() <= row { past.noted[table] = noted_up_to(past.noted[table], std.num.max(row + 1, past.tables.held[table].keys.len())) }
+    if past.beside { while past.noted[table].len() <= row { past.noted[table].push(0) } } else if past.noted[table].len() <= row { past.noted[table] = noted_up_to(past.noted[table], std.num.max(row + 1, past.tables.held[table].keys.len())) }
     if past.noted[table][row] == past.turn { return }
     past.noted[table][row] = past.turn
     past.stir(table)
@@ -295,6 +344,7 @@ fn Past.settle(mut past: Past) {
     for at in 0..past.stirred.len() {
         let table = past.stirred[at]
         settle_rows(mut past.moves[table], past.tables.held[table])
+        if past.beside { for row in past.moves[table].died { past.tables.held[table].release_cells(row.to_u64()) } }
     }
 }
 /// No list is made anew, for this is done for each table and each hour in which something moves.

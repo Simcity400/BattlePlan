@@ -1,5 +1,11 @@
 namespace map.view
 
+test "a deferred gradient wakes even a held map, once the gliding clock catches up" {
+    let due = Due { gradient: .Some(0.1f32), moves: .Some(0.05f32) }
+    assert due.stands(0.0f32, 0.09f32) && !due.stands(0.0f32, 0.1f32)
+    assert due.seconds(true) == .Some(0.1f32) && due.seconds(false) == .Some(0.05f32)
+}
+
 priv const NO_FIELD: map.base.FieldDefines = map.base.FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }
 priv const DEFINES: map.base.MapDefines = map.base.MapDefines {
     tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [900.0f32, 500.0f32, 300.0f32], moon: [800.0f32, 250.0f32], second_latitude: [600.0f32, 700.0f32]

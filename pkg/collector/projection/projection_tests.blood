@@ -422,7 +422,10 @@ test "a row that stays where it was is told again in every hour in which its not
 }
 
 priv fn tell_as_cells(mut held: Held<UnitNote>, moment: Moment, units: [Unit]) -> Told<UnitRow> {
-    held.tell_cells(moment, .Rows(units.len()), units, { one, mut record => note_of(one, mut record) }, { before, now, is_same => (if before == now { 1u64 } else { 0 }) | (if is_same { 2u64 } else { 0 }) }, { one, left_out => UnitRow { owner: one.owner, id: one.id, strength: one.strength, name: if left_out & 2 != 0 { [] } else { one.name.clone() } } })
+    held.tell_cells(moment, .Rows(units.len()), units, { one, mut record =>
+        record.text(one.name)
+        (key(one.owner, one.id), UnitNote { strength: one.strength })
+    }, { before, now, is_same => (if before == now { 1u64 } else { 0 }) | (if is_same { 2u64 } else { 0 }) }, { one, note, left_out => UnitRow { owner: one.owner, id: one.id, strength: note.strength, name: if left_out & 2 != 0 { [] } else { one.name.clone() } } })
 }
 test "wide rows are told as the cells that differ, by key, rounded, and new ones with all of them" {
     let held: Held<UnitNote> = Held.new()
@@ -448,4 +451,19 @@ test "wide rows are told as the cells that differ, by key, rounded, and new ones
     // A key that comes twice is refused as with rows.
     units.push(unit(1, 7, 0, ""))
     assert tell_as_cells(mut held, at(4), units) == .Unavailable(DUPLICATE)
+}
+
+test "keys come and go in their places" {
+    let state: u64 = 77
+    for _ in 0u64..300 {
+        let keys: Vec<uint.U128> = [uint.U128.from_u64(i * 3) for i in 0..mixed(mut state) % 40]
+        let gone = [key for key in keys if mixed(mut state) % 4 == 0]
+        let new = [uint.U128.from_u64(i * 3 + 1) for i in 0u64..45 if mixed(mut state) % 5 == 0]
+        let wanted = [key for key in keys if !gone.contains(key)]
+        for key in new { wanted.push(key) }
+        wanted.sort_by { a, b => a.cmp(b) }
+        take_out(mut keys, gone)
+        put_in(mut keys, new)
+        assert keys == wanted
+    }
 }

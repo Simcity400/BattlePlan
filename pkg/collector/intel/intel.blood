@@ -151,8 +151,7 @@ pub fn Intel.new(last: Option<u64>, mode: record.file.CaptureMode) -> Intel fail
     }
 }
 
-/// Behind the closed gate: copies or reads what this hour needs. `events` are all that the core hands out, of any unit. False when a thread that helped has
-/// trapped: the recording is over then, and the capture is given up. It asks the readers' crew for rounds of its own, so it may itself be a job of a round.
+/// Behind the closed gate: copies or reads what this hour needs. `events` are all that the core hands out, of any unit. False when there was no memory for the jobs, and the capture is given up. It asks the readers' crew for rounds of its own, so it may itself be a job of a round.
 ///
 /// It is the only part that the game waits for. Of the tables that no hook tells of it reads what the pass over their pictures has found to be another, every hour a 24th of the relations, and
 /// of the others only the objects that a hook told of. At hour 0 of a day the networks and `CountryIntel` come on top: every country's knowledge of every other. The first
@@ -253,6 +252,9 @@ pub fn Intel.settled(mut intel: Intel) needs { collector.memory.Keeping } {
     intel.completions.pages.clear()
     intel.knowledge.sources.pages.clear()
 }
+
+/// The highest number of an operation that was carried out, for a reader that begins behind this one.
+pub fn Intel.last_completion(intel: Intel) -> Option<u64> { if intel.completions.last == 0 { .None } else { .Some(intel.completions.last) } }
 
 /// The recording has refused one of the relations' tables: the next hour reads every country.
 pub fn Intel.refused(mut intel: Intel) { intel.relations.refused() }

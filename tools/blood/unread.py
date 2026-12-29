@@ -14,7 +14,9 @@ TREE = ROOT
 LISTED = TREE / "pkg/record/file/unread.txt"
 FUNCTION = re.compile(r"^\s*(?:(?:pub|priv) )?fn ([\w.]+)(?:<[^(]*>)?\(.*?\bneeds \{([^}]*)\}(?:.*?\bfails \{([^}]*)\})?", re.MULTILINE)
 BUNDLE = re.compile(r"^\s*(?:(?:pub|priv) )?bundle (\w+)\s*=\s*\{([^}]*)\}", re.MULTILINE)
+# What a refusal goes on in as itself, and not as words alone.
 CARRIES = re.compile(r"\b(record\.file\.Refused|NotOpened|NotStarted|NotMade|NoAnswer|Unmade|NotWritten|NotLive|TableRefused)\b")
+# Made to be held against another program, or for tests: nobody keeps anything of theirs.
 APART = ("apps/parity/", "pkg/oracle/", "pkg/guide/", "pkg/content/")
 
 

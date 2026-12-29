@@ -69,7 +69,7 @@ priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64) -> bool n
 /// A division whose own row would tell its values, by a rule that both sides have.
 priv fn is_joined(division: u64) -> bool { (division >> 32) % 3 == 0 }
 
-fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -> str needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -> str needs { collector.slots.Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let recorded = read_file(trace_path)?
     let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
     let program = read_program(game_path, trace.base)?
@@ -148,7 +148,7 @@ priv fn push_row<R: record.rows.Row>(row: R, mut text: str) {
 }
 
 /// The battles as they are at an hour that nothing went before.
-priv fn push_battles(state: u64, mut battles: collector.workers.battles.Battles, mut text: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+priv fn push_battles(state: u64, mut battles: collector.workers.battles.Battles, mut text: str) needs { engine.memory.Game, engine.equipment.PreImages, collector.slots.Native } {
     battles.read(state) { _ => false }
     push_told(battles.tell(collector.projection.Stretch.from_hour(1, 0), 0, { one => is_joined(one.stats.division) }), mut text)
 }
@@ -235,7 +235,7 @@ priv fn push_roster(hour: i32, mut text: str) needs { engine.memory.Game, std.sy
 }
 
 /// Battles in made-up games, whole and damaged: with reserves, transports, leaders and border wars.
-fn made(case: [u8]) -> (str, str) {
+fn made(case: [u8]) -> (str, str) needs { collector.slots.Native } {
     let cursor = Cursor { at: 0 }
     let state = cursor.long(case)
     let seeds = cursor.long(case)

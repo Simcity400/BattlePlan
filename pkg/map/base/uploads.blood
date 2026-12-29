@@ -27,7 +27,7 @@ pub linear struct Uploads {
 }
 
 /// How much is filled before it goes to the card. A row of texels never takes more (16384 texels of 16 bytes are 256 KiB).
-priv const STAGE: u64 = 2 << 20
+pub const PIECE: u64 = 2 << 20
 /// So many of them may be with the card: whoever fills faster than it copies waits, because he is no thread that draws.
 priv const MOST_AWAY: u64 = 2
 /// Every `put` into a piece starts at a multiple of this.
@@ -83,7 +83,7 @@ priv fn Uploads.pass_on(mut uploads: Uploads) needs { wgpu.Gpu } fails { wgpu.Ca
 priv fn Uploads.make_room(mut uploads: Uploads, bytes: u64) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if stepped(bytes) <= uploads.room { return }
     // The first piece of a small part is no larger than what it asks for. Whoever fills it fills more.
-    let size = if uploads.pieces.is_empty() && uploads.away.is_empty() { stepped(bytes) } else { std.num.max(stepped(bytes), STAGE) }
+    let size = if uploads.pieces.is_empty() && uploads.away.is_empty() { stepped(bytes) } else { std.num.max(stepped(bytes), PIECE) }
     if !uploads.pieces.is_empty() { uploads.pass_on()? }
     while uploads.away.len() >= MOST_AWAY {
         uploads.hand.wait(uploads.away[0])?
@@ -131,6 +131,19 @@ pub fn check_picture(label: str, picture: content.image.Texture, space: ColorSpa
 
 priv fn mip_side(side: u32, step: u32) -> u32 { (side + step - 1) / step }
 
+/// So many bytes of a piece one level takes. Each row begins at a multiple that cards ask for, which for a small picture is many times what it holds.
+pub fn level_room(format: wgpu.TextureFormat, width: u32, height: u32) -> u64 {
+    let (unit, side) = format.block() ?? (1, 1)
+    stepped(wgpu.rows_size((mip_side(width, side) * unit).to_u64(), mip_side(height, side).to_u64()))
+}
+/// The same for all sides and sizes of a picture of the game's. One that has no format takes nothing: it is refused when it is put on the card.
+pub fn picture_room(picture: content.image.Texture) -> u64 {
+    let format = format_of(picture.format, .Linear) catch { _ => return 0 }
+    let sum: u64 = 0
+    for face in picture.mips { for mip in face { sum += level_room(format, mip.width, mip.height) } }
+    sum
+}
+
 /// Copies one level into a texture, as many rows at a time as a piece takes.
 fn Uploads.level(mut uploads: Uploads, card: wgpu.Card, to: wgpu.Texels, texels: [u8], format: wgpu.TextureFormat, width: u32, height: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let (unit, side) = format.block() ?? (1, 1)
@@ -144,7 +157,7 @@ fn Uploads.level(mut uploads: Uploads, card: wgpu.Card, to: wgpu.Texels, texels:
         // The rest of a piece is filled up, unless all rows that are left go into one.
         let count = std.num.min(uploads.room / step, rows - at)
         if count == 0 {
-            count = std.num.min(std.num.max(STAGE / step, 1), rows - at)
+            count = std.num.min(std.num.max(PIECE / step, 1), rows - at)
             uploads.make_room(count * step)?
         }
         let part: [u8] = texels[at * row..(at + count) * row]
@@ -255,7 +268,7 @@ pub fn Uploads.buffer(mut uploads: Uploads, card: wgpu.Card, label: str, bytes: 
     while at < bytes.len() {
         let count = std.num.min(uploads.room, bytes.len() - at)
         if count == 0 {
-            count = std.num.min(STAGE, bytes.len() - at)
+            count = std.num.min(PIECE, bytes.len() - at)
             uploads.make_room(count)?
         }
         let next: [u8] = bytes[at..at + count]
@@ -277,7 +290,7 @@ pub fn Uploads.words(mut uploads: Uploads, card: wgpu.Card, label: str, count: u
     let some: Vec<u32> = []
     let at: u64 = 0
     while at < count {
-        let next = std.num.min(count - at, STAGE / 4)
+        let next = std.num.min(count - at, PIECE / 4)
         some.clear()
         fill(at, at + next, mut some)
         uploads.make_room(next * 4)?

@@ -145,6 +145,8 @@ test "the core's words for an hour that was read late are told apart" { assert l
 test "an unproved value masks a single column and an unproved row key refuses its table" {
     let hour = an_hour(a_head(FIRST, 1))?
     tell_part(mut hour, .States, 1, 0)?
+    // A table that has nothing to do with either, with rows of its own.
+    tell_part(mut hour, .CountryIntel, 3, 0)?
     let limits = ColumnLimits.of([
         exe.sites.MissingColumn { table: 0, number: 2, name: "Clock.play_time", reason: "one own reader" }
         exe.sites.MissingColumn { table: 5, number: 0, name: "States.id", reason: "no own reader" }
@@ -154,4 +156,5 @@ test "an unproved value masks a single column and an unproved row key refuses it
     assert hour.given.withheld[0] == 2
     assert hour.given(.States) is .Unavailable { reason } && reason == "States.id: no own reader"
     assert hour.given(.Countries) is .NotRead && hour.given.withheld[2] == 0
+    assert hour.given(.CountryIntel) is .Whole(others) && others.len() == 3
 }

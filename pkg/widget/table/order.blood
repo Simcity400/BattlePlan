@@ -32,7 +32,7 @@ pub fn sort_key(cell: Cell) -> SortKey {
     }
 }
 /// The place of the row is not certain, because this is not fully recorded.
-priv fn is_doubtful<T>(own: value.Value<T>) -> bool { own is .Absent { gap: .NotRecorded | .Pending, .. } | .Part { bound: .AtLeast, .. } }
+priv fn is_doubtful<T>(own: value.Value<T>) -> bool { own is .Absent { gap: .NotRecorded | .Pending, .. } }
 pub fn SortKey.is_unread(key: SortKey) -> bool {
     match key {
         .None => false

@@ -51,9 +51,9 @@ test "a window that is asked for at a pixel begins there" {
 
 test "the clock of the windows never jumps" {
     let last: Option<f32> = .None
-    assert tick_of(mut last, 5.0).dt == 0.0
-    assert (tick_of(mut last, 5.05).dt - 0.05f32).abs() < 0.0001f32
-    assert tick_of(mut last, 9.0).dt == 0.1f32 && tick_of(mut last, 2.0).dt == 0.0
+    assert map.gui.files.Tick.since(mut last, 5.0).dt == 0.0
+    assert (map.gui.files.Tick.since(mut last, 5.05).dt - 0.05f32).abs() < 0.0001f32
+    assert map.gui.files.Tick.since(mut last, 9.0).dt == 0.1f32 && map.gui.files.Tick.since(mut last, 2.0).dt == 0.0
 }
 
 test "the rectangle of a window in a holder is cut by it" {

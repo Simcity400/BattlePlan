@@ -28,8 +28,10 @@ INPUTS = os.environ.get("INPUTS", os.environ.get("BATTLEPLAN_PARITY_DATA", ".") 
 END = ["finish:recording", "end:completed", "waiting", "loads:0", "witness", "noted"]
 UUID = "campaign=0123abcd-0123-4567-89ab-0123456789ab"
 DAILY = "rhythm:24,4194304,168,0"
+# Which campaign waits: without a name both apps say that nothing is there. It is the one that fixture8 was played with.
 OWN = "campaign=02673fee-4396-4126-9e5c-d9608ac37986"
 
+# The rooms, by the recording that they are made of. `python rooms.py make NAME ..` makes them, which takes minutes: keep them.
 ROOMS = {
     "main7": ("main7", UUID), "joined7": ("joined7", UUID), "lowest6": ("lowest6", UUID), "fixture6": ("fixture6",), "fixture8": ("fixture8",),
     "loads": ("fixture8", "hours=420", "loads=120,40"), "captures": ("fixture8", "hours=400", "capture=130"), "stopped": ("fixture8", "hours=400", "open"),
@@ -38,15 +40,19 @@ ROOMS = {
 }
 FAILED = {"failed": "fixture8"}
 SCENARIOS = {
+    # What the recorder does with a campaign that saves by itself.
     "plain": ("fixture8", [("1", ["advance:0:save", "told", "names", *END])]),
     "main7": ("main7", [("1", ["advance:0:save", "told", "names", *END])]),
     "joined7": ("joined7", [("1", ["advance:0:save", "told", "names", *END])]),
     "lowest6": ("lowest6", [("1", [DAILY, "advance:20:save", "told"]), ("1", END)]),
     "fixture6": ("fixture6", [("1", ["advance:0:save", "told", "names", *END])]),
     "atonce": ("fixture8", [("1", END)]),
+    # Programs that are killed, in the middle of anything.
     "killed": ("fixture8", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (3, 40, 30, 25, 1)] + [("1", END)]),
+    # The same around the ends of the journal's segments, which come behind hours 720 and 1,440 of a run.
     "border": ("border", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (700, 15, 10, 690, 20, 10)] + [("1", END)]),
     "daily": ("fixture8", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (30, 200, 60, 61, 62)] + [("1", END)]),
+    # Hours that wait to be saved.
     "waits": ("fixture8", [("1", [OWN, DAILY, "advance:60:save", "told"]), ("1", [OWN, DAILY, "advance:40", "told", "waiting", "names"]), ("1", [OWN, "finish:unsaved", "end:waiting", "waiting"]), ("1", [OWN, "save-waiting", "waiting"])]),
     "taken-back": ("fixture8", [("1", [OWN, DAILY, "advance:60:save", "told"]), ("1", [OWN, DAILY, "advance:40", "told", "waiting"]), ("1", [OWN, "finish:unsaved", "end:waiting", "waiting", "discard-waiting", "waiting", "room"])]),
     "never-saved": ("captures", [("1", [OWN, "advance:250", "told"]), ("1", [OWN, "finish:unsaved", "waiting", "discard-waiting", "waiting", "room"])]),
@@ -55,12 +61,15 @@ SCENARIOS = {
     "discarded-later": ("captures", [("1", ["advance:300:save", "note-discard", "noted", "room"]), ("1", ["reconcile", "noted", "room", *END])]),
     "saved-in-turns": ("fixture8", [("1", [OWN, DAILY, "advance:60"]), ("1", [OWN, "finish:unsaved", "waiting"]), ("1", [OWN, "save-waiting", "waiting", "save-waiting"]), ("1", [OWN, *END])]),
     "unsaved-gone": ("fixture8", [("1", [DAILY, "advance:60:save"]), ("1", [DAILY, "advance:40", "discard:unsaved", "told", "room"]), ("1", END)]),
+    # Loads, and loads that are asked about.
     "loads": ("loads", [("1", ["advance:150:save", "told", "names"]), ("1", ["advance:150:save", "told"]), ("1", END)]),
     "asked": ("loads", [("1", ["begin:1", "advance:0:save", "told", "admit", "advance:0:save", "told", "refuse:off", "advance:0:save", "told", "loads:0"]), ("1", ["advance:0:save", "told", "admit", *END])]),
     "asked-again": ("loads", [("1", ["begin:0", "advance:0", "told"]), ("1", ["advance:0", "admit", "advance:0", "told", "waiting"]), ("1", ["advance:0", "refuse:elsewhere", "advance:0", "told", *END])]),
+    # A collector that began anew, and one that never ended.
     "captures": ("captures", [("1", ["advance:200:save", "told"]), ("1", ["advance:0:save", "told"]), ("1", END)]),
     "stopped": ("stopped", [("1", ["advance:200:save", "told"]), ("1", ["advance:0:save", "told"]), ("1", END)]),
     "interrupted": ("captures", [("1", ["advance:200:save", "finish:recording:100", "told"]), ("1", ["finish:neither"]), ("1", END)]),
+    # A collector that failed: its last words name hours that never reached the disk, and they become gaps, once.
     "lost": ("failed", [("1", ["fail:own", "witness", "advance:0:save", "told", *END]), ("1", END)]),
     "lost-at-once": ("failed", [("1", ["fail:own", *END])]),
     "lost-killed": ("failed", [("1", [DAILY, "advance:60:save"]), ("1", ["fail:own", DAILY, "advance:40:save", "finish:recording:20"]), ("1", END)]),
@@ -69,6 +78,7 @@ SCENARIOS = {
     "lost-elsewhere": ("failed", [("1", ["fail:other", *END])]),
     "lost-unnamed": ("failed", [("1", ["fail:hour", *END])]),
     "lost-foreign": ("failed", [("1", ["fail:foreign", *END])]),
+    # Behind each other and put off, as a recorder writes that has fallen behind.
     "behind": ("fixture8", [("1", ["rhythm:336,50331648,168,1", "advance:600:save", "told"]), ("1", ["rhythm:168,25165824,168,0", "advance:200:save"]), ("1", END)]),
     "open8": ("open8", [("1", ["advance:150:save", "told"]), ("1", END)]),
     "uk": ("uk", [("1", ["advance:120:save", "told", "names"]), ("1", END)]),
@@ -76,6 +86,7 @@ SCENARIOS = {
 }
 
 
+# What Rust has to say in a scenario, or it compares nothing with nothing.
 GAPS = {"lost", "lost-at-once", "lost-killed", "lost-waits", "lost-many", "lost-unnamed"}
 SAYS = {"waits": "save-waiting: Campaign", "taken-back": "discard-waiting: done", "never-saved": "discard-waiting: done", "saved-in-turns": "save-waiting: Campaign"}
 
@@ -101,6 +112,7 @@ def make(name, room):
         print(" ".join(run(RUST, "made", f"{INPUTS}{recording}.battleplan", f"made-{name}", *options)), flush=True)
     shutil.copytree(f"made-{name}", room)
     if name in FAILED:
+        # What a collector was told and the empty last words that lie ready come from two hours of the same recording: with "whole" the hours of all of it take a quarter of an hour.
         if not os.path.isdir("made-told"):
             os.makedirs("made-told")
             run(RUST, "made", f"{INPUTS}{FAILED[name]}.battleplan", "made-told", "hours=2", "whole")
@@ -109,7 +121,7 @@ def make(name, room):
 
 
 CAMPAIGN, ELSEWHERE = OWN.split("=")[1].encode(), b"0123abcd-0123-4567-89ab-0123456789ab"
-LAST = 60759490
+LAST = 60759490  # the last hour that the journal of fixture8 holds
 
 
 def last_words(session, start, *, count=1, number=0, failed=None, lost=None, campaign=CAMPAIGN):
@@ -183,6 +195,7 @@ def recordings(room):
 
 def digests(path):
     lines = run(DIGESTS, "digests", path.as_posix())
+    # How a file is cut and what it names beside its cells is another matter.
     return [line for line in lines if not line.startswith(("file ", "named "))]
 
 
@@ -228,6 +241,7 @@ LOG = ("Campaign ", "Finalization evidence", "finalize_s=", "gaps=")
 def compare(name, pattern, theirs, room, measure):
     """`theirs`: what Rust said. The recorder's log beside it is compared without times and lengths."""
     said, other = theirs
+    # When a save is broken off, the words of Rust's refusal are those of whoever broke it off: here session.rs, which says "ended".
     plain = lambda lines: [line.replace(": ended]", ": the save was interrupted; journal retained]") for line in lines if not line.startswith(LOG)]
     wrong = differing(plain(said), plain(other))
     ours_left, theirs_left = run(RUST, "room", room), run(RUST, "room", measure)
@@ -247,11 +261,23 @@ def compare(name, pattern, theirs, room, measure):
         compared.append(f"{len(first)} digests{'' if first == second else ', not the same'}")
         wrong += differing(first, second) if first else ["      no digests"]
     if name == "killed":
+        # They all write one run. It is ours only when our recorder wrote every hour of it, whoever began and whoever ended it.
         whose = [run(OURS, "ours", path.as_posix()) for path in (*recordings(room), *recordings(measure))]
         wrong += differing([str(told) for told in whose], [str([f"ours: {'true' if set(pattern) == {'o'} else 'false'}"]), str(["ours: false"])])
     print(f"{name}:{pattern}: {'DIFFERS' if wrong else '0 differ'}; {len(plain(said))} answers, {len(ours_left)} lines about the room; {'; '.join(compared)}")
     print("\n".join(wrong), end="\n" if wrong else "", flush=True)
     return not wrong
+
+
+def saw_waiting(name, answers):
+    """The finished campaign has real hours, then saving or discarding clears them."""
+    lines = iter(answers)
+    return (
+        any(line.startswith("finish:unsaved: saved ") for line in lines)
+        and any(re.fullmatch(r"waiting: [1-9]\d* hours -?\d+ to -?\d+", line) for line in lines)
+        and any(line.startswith(SAYS[name]) for line in lines)
+        and next((line for line in lines if line.startswith("waiting: ")), None) == "waiting: nothing"
+    )
 
 
 def scenario(name, patterns):
@@ -261,8 +287,8 @@ def scenario(name, patterns):
         room = f"{name}-{pattern}"
         make(source, room)
         rooms[pattern] = (room, play(room, programs, pattern))
-    if name in SAYS and (not any(line.startswith(SAYS[name]) for line in rooms["r"][1]) or not any(line.startswith("waiting: ") and " hours " in line for line in rooms["r"][1])):
-        print(f"{name}: Rust says nothing of waiting hours, so nothing is compared")
+    if name in SAYS and not saw_waiting(name, rooms["r"][1]):
+        print(f"{name}: expected waiting hours after finish and none after saving or discarding in Rust")
         print("\n".join(rooms["r"][1]))
         return False
     good = all([compare(name, pattern, (rooms[pattern][1], rooms["r"][1]), rooms[pattern][0], rooms["r"][0]) for pattern in patterns])
@@ -300,6 +326,8 @@ def cuts(name, count, seed):
         moved(before, after)
         play(after, [("1", [DAILY, f"advance:{more}:save"])], whose)
         old, new = recordings(before)[0].read_bytes(), recordings(after)[0].read_bytes()
+        # A compaction that is installed writes over the end, so what two programs leave says nothing of the writes between. A cut there
+        # is the test "a power cut at any write of a compaction leaves every hour that was committed" (record/write/hours).
         if new[: len(old)] != old or len(new) <= len(old):
             continue
         case += 1

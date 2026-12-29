@@ -205,7 +205,7 @@ fn FloatingStyles.read(given: map.world.LoadGiven) -> FloatingStyles needs { map
     let basis = given.basis
     let (objects, refusals) = basis.interface.registry.objects_and_refusals()
     let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
-    let read = basis.layers().graphics_define("floating map text", shown, basis.rules, { rules => try rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF") })
+    let read = basis.layers().graphics_define("floating map text", shown, basis.drawing_rules(), { rules => try rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF") })
     let cutoff: Result<f32, str> = match move read {
         .Ok(value) => .Ok(value.to_f32() / 100_000.0f32)
         .Err(failure) => .Err("NGraphics.PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF: ${failure.why}")

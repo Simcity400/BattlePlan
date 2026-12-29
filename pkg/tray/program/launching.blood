@@ -5,9 +5,14 @@ namespace tray.program
 /// Takes the turn to launch the game. `launch_now` has to follow, on whichever task.
 fn Held.takes_launch(held: Held) needs { std.sys.Clock } fails { tray.state.Fault } {
     if !held.places.is_unseen { fail tray.state.Fault { cause: .Unknown, details: .Some("The game isn\u{2019}t started from here.") } }
-    if held.exit.is_sealed() { fail quitting() }
-    if held.is_launching.swap(true, .AcqRel) { fail tray.state.Fault.said("Hearts of Iron IV is already starting.") }
-    held.known.with { mut known => known.course.launches(); held.settle(mut known) }
+    let refused: Option<tray.state.Fault> = held.known.with { mut known =>
+        if held.exit.is_sealed() { return .Some(quitting()) }
+        if held.is_launching.swap(true, .AcqRel) { return .Some(tray.state.Fault.said("Hearts of Iron IV is already starting.")) }
+        known.course.launches()
+        held.settle(mut known)
+        .None
+    }
+    if refused is .Some(fault) { fail fault.clone() }
 }
 /// Launches the game that the user plays, and wakes the task that records. Tenths of a second and more: `recorder.session.Control.launch`. While it lasts nobody looks for games, or the task that
 /// records would wait at `Control`'s lock with a place of the pool.
@@ -67,14 +72,46 @@ fn Held.is_needed(held: Held) -> bool needs { publish.games.Native, std.sys.Cloc
     held.known.with({ mut known => known.course.is_busy() }) || held.control.has_game()
 }
 
-/// Records the campaign that is loaded or the next one, in the game that runs or in one that is launched for it.
-fn Held.start(held: Held, wish: tray.state.Launch) needs { std.sys.Clock, publish.games.Native } fails { tray.state.Fault } {
-    if held.exit.is_sealed() { fail quitting() }
-    if !held.is_launching.load(.Acquire) && !held.control.has_game() {
-        // Somebody else may have begun to launch it in this moment: that one is waited for as well.
-        if (try held.launch_soon(wish)) is .Err(fault) { if fault.code.is_some() { fail fault.clone() } }
+/// Check again under the lock that admits a launch and seals the exit. A new launch
+/// either keeps this recorder or hears that it should start another one.
+fn Held.leave_if_idle(held: Held, attendance: tray.answers.Attendance, now: u64, needed: u64) -> bool needs { std.sys.Clock } {
+    let leaving = held.known.with { mut known =>
+        if held.is_launching.load(.Acquire) || known.course.is_busy() { return false }
+        let quiet = attendance.quiet_for(now)
+        if !(held.comes_to_nothing() && quiet > 0) && !is_quiet(now, needed, quiet) { return false }
+        known.course.leaves()
+        held.settle(mut known)
+        true
     }
-    held.begin()
+    if leaving { held.wake.release(1) }
+    leaving
+}
+
+/// Records the campaign that is loaded or the next one, in the game that runs or in one that is launched for it.
+/// Launch admission and the recording request happen under the same lock so an intervening Stop cannot be overwritten by a trailing `begin`.
+fn Held.start(held: Held, wish: tray.state.Launch) needs { std.sys.Clock, publish.games.Native } fails { tray.state.Fault } {
+    let has_game = !held.is_launching.load(.Acquire) && held.control.has_game()
+    let outcome: Result<(bool, bool), tray.state.Fault> = held.known.with { mut known =>
+        if held.exit.is_sealed() { return .Err(quitting()) }
+        if known.course.is_stopping_launch() { return .Err(tray.state.Fault.said("BattlePlan Recorder is already stopping this launch.")) }
+        let launch_it = false
+        if !held.is_launching.load(.Acquire) && !has_game {
+            if !held.places.is_unseen { return .Err(tray.state.Fault { cause: .Unknown, details: .Some("The game isn\u{2019}t started from here.") }) }
+            if !held.is_launching.swap(true, .AcqRel) {
+                known.course.launches()
+                launch_it = true
+            }
+        }
+        let wake = known.course.request()
+        held.settle(mut known)
+        .Ok((launch_it, wake))
+    }
+    let (launch_it, wake) = outcome?
+    if launch_it {
+        held.launches.with { mut launches => launches.push(wish.clone()) }
+        held.launches_wanted.release(1)
+    }
+    if wake { held.wake.release(1) }
 }
 /// What came of it. Only an hour that lies in the session counts as a recording: the game shows its campaign some seconds before.
 fn Held.begun(held: Held) -> tray.answers.Begun {

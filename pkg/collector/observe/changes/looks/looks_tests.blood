@@ -128,7 +128,8 @@ test "whoever keeps an opinion has the game's, also when the round puts back wha
             provide { engine.memory.Memory.Recorded(Scene { opinions: game, ..Scene {} }.image()), exe.sites.Sites.Synthetic(TABLES), engine.memory.Known.Nothing } {
                 let countries: Vec<engine.memory.Country> = []
                 assert (try push_countries(WORLD, mut countries)).is_ok()
-                assert opinions.look(countries, true, hour % 24 == 0, watch)
+                opinions.find_living(countries, true)
+                assert opinions.look(countries, hour % 24 == 0, watch)
             }
             let told = collector.observe.changes.taken(watch, mut since)
             assert told == named
@@ -145,7 +146,7 @@ test "of an hour that was read in the middle of a change nothing is kept" {
     let watches: [collector.timing.Watch; 4] = [collector.observe.changes.relations.WARS, collector.observe.changes.countries.FOCUSES, collector.observe.changes.countries.RESEARCH, collector.observe.changes.countries.STABILITY_LINES]
     let scene = Scene {}
     let half = Scene { opinions: [-40, -3, 0, 7], days: 12, armies: 9, expires: 1, ..scene }
-    provide { collector.timing.Marking } {
+    provide { collector.timing.Marking, collector.raw.Comparing } {
         let since = collector.observe.changes.begin(watches)
         let looks = Looks.new()
         let every: Vec<u64> = [collector.observe.changes.EVERY]
@@ -153,12 +154,47 @@ test "of an hour that was read in the middle of a change nothing is kept" {
             (scene, true, false, every.clone(), every.clone()), (scene, true, false, [], []), (half, true, true, [STATUSES[0]], [COUNTRIES[0]]), (scene, false, false, every.clone(), every.clone()), (scene, false, false, [], [])
             (half, true, false, [STATUSES[0]], [COUNTRIES[0]])
         ] {
-            provide { engine.memory.Memory.Recorded(shown.image()), exe.sites.Sites.Synthetic(TABLES), engine.memory.Known.Nothing } { looks.look_for(WORLD, 1, has_round, is_half_done, watches) }
+            provide { engine.memory.Memory.Recorded(shown.image()), exe.sites.Sites.Synthetic(TABLES), engine.memory.Known.Nothing } { looks.look_for(WORLD, 1, has_round, is_half_done, 0, watches) }
             let look = since
             assert collector.observe.changes.taken(watches[0], mut look) == opinions
             assert collector.observe.changes.taken(watches[1], mut since) == modifiers
         }
         collector.observe.changes.end(watches)
+    }
+}
+/// Whom the looks at some hours name, one list for each watch and hour. `walks`: nothing that a look has read is held against the game, everything is read anew.
+priv fn names_of(scenes: [Scene], watches: [collector.timing.Watch; 4], walks: bool) -> Vec<Vec<u64>> needs { collector.timing.Marking, collector.raw.Comparing } {
+    let since = collector.observe.changes.begin(watches)
+    let looks = Looks.new()
+    let all: Vec<Vec<u64>> = []
+    for hour in 0..scenes.len() {
+        if walks { looks.picture.forget() }
+        provide { engine.memory.Memory.Recorded(scenes[hour].image()), exe.sites.Sites.Synthetic(TABLES), engine.memory.Known.Nothing } { looks.look_for(WORLD, 1, hour % 3 == 0, false, 0, watches) }
+        let last = since
+        for watch in watches {
+            last = since
+            let named = collector.observe.changes.taken(watch, mut last)
+            named.sort()
+            all.push(named)
+        }
+        since = last
+    }
+    collector.observe.changes.end(watches)
+    all
+}
+test "a look that holds what it has read against the game names whom one names that reads all of it" {
+    let watches: [collector.timing.Watch; 4] = [collector.observe.changes.relations.WARS, collector.observe.changes.countries.FOCUSES, collector.observe.changes.countries.RESEARCH, collector.observe.changes.countries.STABILITY_LINES]
+    let scene = Scene {}
+    let scenes: [Scene; 13] = [
+        scene, scene, Scene { days: 29, ..scene }, Scene { days: 29, armies: 5, ..scene }, Scene { days: 29, armies: 5, ..scene }, Scene { armies: 5, opinions: [1, 2, 3, 4], ..scene }, Scene { armies: 5, opinions: [1, 2, 3, 4], has_goal: false, ..scene }
+        Scene { is_torn: true, ..scene }, Scene { is_torn: true, ..scene }, scene, Scene { value: 3, ..scene }, Scene { value: 3, expires: 7, ..scene }, Scene { value: 3, expires: 7, opinions: [0; 4], ..scene }
+    ]
+    provide { collector.timing.Marking, collector.raw.Comparing } {
+        let held = names_of(scenes, watches, false)
+        assert held == names_of(scenes, watches, true)
+        // Nobody in an hour like the one before, and each kind by itself.
+        assert held[4..8].all({ named => named.is_empty() })
+        assert held[9] == [COUNTRIES[0]] && held[10].is_empty() && held[14] == [1]
     }
 }
 test "a country is named when a modifier has another day or value" {

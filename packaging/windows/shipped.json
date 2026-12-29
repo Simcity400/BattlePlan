@@ -27,18 +27,6 @@
     }
   },
   "tools": {
-    "dxc": {
-      "name": "Microsoft DirectX Shader Compiler",
-      "version": "v1.9.2607",
-      "runtime_version": "1.9 0d3ee6b5",
-      "archive_name": "dxc_2026_07_29.zip",
-      "source_url": "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2607/dxc_2026_07_29.zip",
-      "archive_sha256": "a1dfb116ba3eeae6a1582291b53a8e7bf65ad760676bd3194685c8f7367cd241",
-      "members": {
-        "dxcompiler.dll": "bin/x64/dxcompiler.dll",
-        "dxil.dll": "bin/x64/dxil.dll"
-      }
-    },
     "nsis": {
       "name": "NSIS",
       "version": "3.13",
@@ -113,32 +101,6 @@
     },
     {
       "id": "W4",
-      "path": "dxcompiler.dll",
-      "sha256": "9a5100511e127c6a2fc78edf984f95074a76d35b90c90c4d342430a5ae160e9b",
-      "location": "install_dir",
-      "type": "file",
-      "origin": "dxc_archive",
-      "archive_member": "bin/x64/dxcompiler.dll",
-      "startable": false,
-      "pe": true,
-      "expected_machine": "x86_64",
-      "vc_runtime_required": true
-    },
-    {
-      "id": "W5",
-      "path": "dxil.dll",
-      "sha256": "feb57253eff0a622561e29b44cedbe86b89fc9a5bc8dc00fa2f98fafd712c2d8",
-      "location": "install_dir",
-      "type": "file",
-      "origin": "dxc_archive",
-      "archive_member": "bin/x64/dxil.dll",
-      "startable": false,
-      "pe": true,
-      "expected_machine": "x86_64",
-      "vc_runtime_required": true
-    },
-    {
-      "id": "W6",
       "path": "LICENSE",
       "location": "install_dir",
       "type": "file",
@@ -148,7 +110,7 @@
       "pe": false
     },
     {
-      "id": "W7",
+      "id": "W5",
       "path": "THIRD-PARTY-NOTICES.txt",
       "location": "install_dir",
       "type": "file",
@@ -157,7 +119,7 @@
       "pe": false
     },
     {
-      "id": "W8",
+      "id": "W6",
       "path": "uninstall.exe",
       "location": "install_dir",
       "type": "file",
@@ -167,7 +129,7 @@
       "expected_machine": "x86"
     },
     {
-      "id": "W9",
+      "id": "W7",
       "path": "BattlePlan ({label}).lnk",
       "location": "start_menu_programs",
       "type": "shortcut",
@@ -177,7 +139,7 @@
       "pe": false
     },
     {
-      "id": "W10",
+      "id": "W8",
       "path": "BattlePlan Recorder ({label}).lnk",
       "location": "start_menu_programs",
       "type": "shortcut",
@@ -187,7 +149,7 @@
       "pe": false
     },
     {
-      "id": "W11",
+      "id": "W9",
       "path": "battleplan-cli.exe",
       "location": "install_dir",
       "type": "file",
@@ -200,7 +162,7 @@
       "subsystem": "cui"
     },
     {
-      "id": "W12",
+      "id": "W10",
       "path": "BattlePlan ({label}).lnk",
       "location": "desktop",
       "type": "shortcut",
@@ -210,7 +172,7 @@
       "pe": false
     },
     {
-      "id": "W13",
+      "id": "W11",
       "path": "BattlePlan Recorder ({label}).lnk",
       "location": "desktop",
       "type": "shortcut",
@@ -220,7 +182,7 @@
       "pe": false
     },
     {
-      "id": "W14",
+      "id": "W12",
       "path": "SDL3.dll",
       "sha256": "6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1",
       "location": "install_dir",
@@ -231,13 +193,11 @@
       "expected_machine": "x86_64"
     },
     {
-      "id": "W15",
+      "id": "W13",
       "path": "wgpu_native.dll",
-      "source_build": "bfbfada301ab9c433c4fb49c6a94175e97b48cc18f13a687ec55a5c9e648a697",
-      "sha256": "183131d14ee86b01c0adc9cc1b42c309181f10f8d0f433f7372483dc6a2a3e5a",
       "location": "install_dir",
       "type": "file",
-      "origin": "library",
+      "origin": "blood",
       "startable": false,
       "pe": true,
       "expected_machine": "x86_64"

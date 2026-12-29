@@ -45,6 +45,28 @@ test "between the places of two hours" {
     assert track.between(early) is .None
 }
 
+test "a unit icon follows over the seam and snaps on the squared residual, leaving the figure alone" {
+    let rules = IconGlide.of(10_000.0f32, 1.0f32 / 60.0f32, 0.25f32)
+    assert rules.share == 0.5f32 && IconGlide.of(0.0f32, 0.0f32, 0.0f32).share == 0.2f32
+    assert IconGlide.of(10_000.0f32, 1.0f32, 0.0f32).share == 1.0f32
+    assert rules.towards([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 100.0f32) == [0.0f32, 1.0f32, 0.0f32]
+    assert rules.towards([0.0, 0.0, 0.0], [0.0, 1.0, 1.0], 100.0f32) == [0.0f32, 0.5f32, 0.5f32]
+    provide { sys.maths.C } {
+        let glides = Glides.new()
+        let unit = map.base.Unit.Division(4)
+        let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [1.0, 1.0], icons: .Some(rules), still: false, starts: false }
+        glides.begin(frame)
+        glides.follow(unit, 11, 5, 0, .None, [99.0, 0.0, 0.0], .None, .None, 100.0)
+        assert glides.spot(unit, true) is .Some(spot) && spot.counter[0] == 99.0f32
+        let later = GlideFrame { hour: 12, head: Head { hour: 12, fraction: 0.0 }, ..frame }
+        glides.begin(later)
+        glides.follow(unit, 12, 6, 0, .None, [1.0, 0.0, 0.0], .None, .None, 100.0)
+        assert glides.spot(unit, true) is .Some(spot) && spot.at[0] == 1.0f32 && spot.counter[0] == 0.0f32 && glides.are_running()
+        glides.begin(later)
+        assert glides.spot(unit, true) is .Some(spot) && spot.counter[0] == 1.0f32 && !glides.are_running()
+    }
+}
+
 test "a still picture has no unit between two places" {
     provide { sys.maths.C } {
         let glides = Glides.new()
@@ -144,6 +166,36 @@ test "only a unit with another province or way is worked out anew" {
         // Where playing begins each needs its curve once more, in the same hour too.
         glides.begin(GlideFrame { time: 9.0, hour: 14, starts: true, ..frame })
         assert !glides.knows(unit, 14) && !glides.goes_on(unit, 14, 5, .Some(route))
+    }
+}
+
+test "a figure turns once per picture and finishes facing its new stretch even after it stops" {
+    let samples: Vec<Sample> = [
+        Sample { at: [0.0, 0.0, 0.0], arc: 0.0 }
+        Sample { at: [0.0, 0.0, 0.5], arc: 0.5 }
+        Sample { at: [2.0, 0.0, 0.5], arc: 2.5 }
+    ]
+    let course = Course { province: 5, path: [6], class: .Division, in_battle: false, snapped: false, ends: [[0.0, 0.0, 0.0], [2.0, 0.0, 0.5]], samples, next: 2, scales: [1.0, 1.0], width: 100.0 }
+    let frame = GlideFrame { time: 0.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [20.0, 1.0], turn_speed: 20.0, still: false, starts: false }
+    provide { sys.maths.C } {
+        let glides = Glides.new()
+        let unit = map.base.Unit.Division(4)
+        glides.begin(frame)
+        glides.offer(unit, course.clone())
+        let first = glides.drawn(unit, true)
+        assert first is .Some(one) && one.heading == .Some(sys.maths.C.atan2(1.0f32, 0.0f32))
+        glides.begin(GlideFrame { time: 0.1, ..frame })
+        let next = glides.drawn(unit, true)
+        assert next is .Some(two) && two.at == [0.5, 0.0, 0.5] && two.heading is .Some(angle) && (angle - 0.4636476f32).abs() < 0.000001f32
+        assert glides.are_running() && glides.drawn(unit, true) == next
+        for picture in 2..200 {
+            glides.begin(GlideFrame { time: picture.to_f32() * 0.1f32, ..frame })
+            let _ = glides.drawn(unit, true)
+        }
+        assert !glides.are_running() && glides.drawn(unit, true) is .None
+        glides.begin(GlideFrame { starts: true, ..frame })
+        glides.offer(unit, course)
+        assert glides.drawn(unit, true) is .None
     }
 }
 

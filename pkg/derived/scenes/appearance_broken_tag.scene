@@ -1,0 +1,20 @@
+# A strange original_tag in CountryAppearance is ignored in the frame, but Looks reads it strictly for flags and stops with Rust's words.
+writers TagHolders,Looks,NavalControl
+run 1 60759371
+hour
+LexicalTokens 10232 literal="naval_blockade"
+CountryLinks 1 canonical_slot=1
+CountryLinks 2 canonical_slot=2
+Countries 1 canonical_slot=1 tag="GER"
+Countries 2 canonical_slot=2 tag="ENG"
+CountryAppearance 1 red=1 green=2 blue=3 old_name=[00] old_adjective=[00] old_definite_name=[00] original_tag=[01 ff 41]
+CountryAppearance 2 red=4 green=5 blue=6 old_name=[00] old_adjective=[00] old_definite_name=[00]
+Politics 1
+Politics 2
+ReservedCountryNaming 0 tag="---" group=[00] autonomy=[00]
+WarRelations 1@32+2 start_hour=60759000
+NavalSupremacy 10@32+1 current=500
+hour
+NavalSupremacy 11@32+0 current=5
+NavalSupremacy 10@32+1 current=600
+hour

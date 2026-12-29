@@ -4,7 +4,7 @@ namespace collector.production
 struct Ground { priv bytes: Vec<u8>, priv places: Vec<engine.memory.Stretch> }
 const GROUND: u64 = 0x1000_0000
 const WORLD: u64 = GROUND
-priv const LISTED: u64 = GROUND + 0x8000
+const LISTED: u64 = GROUND + 0x8000
 priv const LINKED: u64 = GROUND + 0x9000
 
 /// Countries with the numbers from 1 to `count`, each in its own slot.
@@ -39,12 +39,12 @@ fn Ground.pointers(mut ground: Ground, at: u64, data: u64, values: [u64]) {
 }
 /// A text, in its object if it is short and else at `data`.
 fn Ground.text(mut ground: Ground, at: u64, data: u64, text: [u8]) {
-    let is_long = text.len() > engine.memory.Text.INLINE_CAPACITY
-    let to = if is_long { data } else { at }
-    if is_long { ground.word(at, data) }
-    for i in 0..text.len() { ground.byte(to + i, text[i]) }
-    ground.word(at + engine.memory.Text.LENGTH.offset, text.len())
-    ground.word(at + engine.memory.Text.CAPACITY.offset, std.num.max(text.len(), engine.memory.Text.INLINE_CAPACITY))
+    let is_short = text.len() <= engine.memory.Text.INLINE_CAPACITY
+    let header = engine.memory.made_text(at, if is_short { 0 } else { data }, text)
+    for i in 0..header.len() { ground.byte(at + i, header[i]) }
+    if is_short { return }
+    for i in 0..text.len() { ground.byte(data + i, text[i]) }
+    ground.byte(data + text.len(), 0)
 }
 /// A design by its head: its method table and its handle.
 fn Ground.design(mut ground: Ground, at: u64, handle: u64) {
@@ -88,13 +88,6 @@ test "work is shared out by its weight, the most first, and each thing once" {
     assert shared_out([10u64, 90, 30, 20, 40], 90) == [[0u32, 1], [2, 3, 4]]
     assert shared_out([std.u64.MAX, 5], 1).len() == 2
     assert stretches_of([1u32, 2, 3, 4, 5, 6, 7], 3) == [[1u32, 2, 3], [4, 5, 6, 7]] && stretches_of([1u32, 2, 3, 4, 5], 2) == [[1u32, 2], [3, 4, 5]]
-}
-
-test "the countries are cut where there is enough to do, and blindly on the first day" {
-    assert slot_starts([], 64, 40, 16) == [16u32, 32] && slot_starts([], 64, 0, 16).is_empty()
-    assert slot_starts([], 64, 2_000_000_000, 16).len() == 63
-    let work: Vec<(u32, u64)> = [(1, 60), (5, 10), (6, 20), (9, 64), (12, 1), (13, 1)]
-    assert slot_starts(work, 64, 0, 16) == [6u32, 12]
 }
 
 test "the countries are found again over the copy, also behind a slot that belongs to another" {

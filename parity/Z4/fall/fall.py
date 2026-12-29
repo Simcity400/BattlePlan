@@ -13,6 +13,7 @@ POINTER, DEEP, DEEPER_BY = 1, 2, 3
 PLACES = {(JOB, POINTER): "a bad pointer in a job that the asker does himself, who traps behind it", (JOB, DEEP): "a stack that runs over there",
           (HOLDING, POINTER): "a bad pointer while the game is held still", (HOLDING, DEEP): "a stack that runs over there",
           (LOCKED, POINTER): "a bad pointer under a hook's lock, for which two threads wait", (LOCKED, DEEP): "a stack that runs over there"}
+# Where a stack runs over is chance, so it does at 33 depths. In the heap's own code it now and then leaves the heap broken or locked, so it has to be in ours.
 DEPTHS = {(HEAP, DEEPER_BY + i): f"a stack that runs over inside the heap, {i * 128} bytes deeper" for i in range(33)}
 TAKEN_OUT = {
     "goes-on-behind-a-job": ("apps/fall/native/small.c", "{context, answer, nothing, nothing, core_fall_on};", "{context, answer, nothing, nothing, core_gate_take};", [(JOB, POINTER), (JOB, DEEP)]),

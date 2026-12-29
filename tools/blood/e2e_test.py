@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -153,6 +154,14 @@ class Shown(unittest.TestCase):
         self.take(["map"], against="a1")
         self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["2-a2.png", "5-a5.png"])
 
+    def test_a_page_after_the_map_needs_no_idle_map_picture(self):
+        app = object.__new__(e2e.App)
+        app.camera = {"x": 2900, "z": 1500, "height": 600}
+        app.clock = 10
+        app.undisturbed({"map": False, "camera": None, "clock": 11, "picture": "03-page.png"}, self.alone)
+        self.assertEqual(app.clock, 10)
+        self.assertEqual(list(self.alone.iterdir()), [])
+
     def test_the_map_is_left_alone_once_more_after_everything_but_a_new_view(self):
         for step, times in (("map", 1), ("click", 1), ("move", 0), ("open", 0)):
             notes = [{"map": True, "clock": clock, "steps": steps} for clock, steps in ((1, []), (3, [step]))]
@@ -199,6 +208,21 @@ class Judged(unittest.TestCase):
         (self.folder / "01-a.png").write_bytes(alike.png_of(self.grey))
         with self.assertRaisesRegex(Refused, "does not hold what the record .* names: 01-a.png"):
             e2e.judge(self.script, self.was, self.folder, "dark@1")
+
+    def test_a_refusal_names_each_picture_that_differs_and_by_how_much(self):
+        other = self.grey.copy()
+        other[3, 4:7] = 7
+
+        def play(script, program, look, out, marks, **_):
+            out.mkdir(parents=True)
+            (out / "01-a.png").write_bytes(alike.png_of(other))
+            (out / "01-a.state.json").write_text("{}\n", encoding="utf-8")
+            (out / "02-b.png").write_bytes(alike.png_of(self.grey))
+            return self.was["card"], []
+
+        with tempfile.TemporaryDirectory() as held, mock.patch.object(e2e, "play", play), self.assertRaisesRegex(Refused, "4 differ") as refused:
+            e2e.against(self.script, None, None, "dark@1", self.folder, Path(held), SimpleNamespace(confirm=False, marks=False, program="blood"), self.was, say=lambda line: None)
+        self.assertEqual(refused.exception.wrong, {"01-a.png": 3, "02-b.png": "only ours"})
 
     def test_the_first_picture_must_show_something_even_if_both_runs_are_blank(self):
         for image in (numpy.full_like(self.grey, 100), numpy.zeros_like(self.grey)):
@@ -251,6 +275,26 @@ class Judged(unittest.TestCase):
         self.assertEqual(len({kept(None, []), kept({"title": "A ship"}, []), kept({"title": "A"}, [cut])}), 1)
         self.assertEqual(kept(None, [other]), kept({"title": "A"}, [cut, other]))
         self.assertEqual(len({kept(None, []), kept(None, [other]), kept(None, [], settled=False), kept(None, [], code=1)}), 4)
+
+    def test_the_server_that_stays_answers_all_but_what_has_to_be_refused(self):
+        app = object.__new__(e2e.App)
+        app.session, app.replies, app.app, app.data, app.environment, app.deadline = True, [], "app", "data", {}, None
+        asked = []
+
+        def called(name, given, words):
+            asked.append((name, given))
+            return {"ok": True, "result": {"settled": True}} if name == "app_show" else {"ok": False, "error": {"code": "a.b"}}
+
+        def run(command, *_, **__):
+            asked.append(command[1])
+            return mock.Mock(stdout=b'{"ok": false, "error": {"code": "map.modeUnavailable"}}', stderr=b"", returncode=2)
+
+        app.called, app.programs = called, mock.Mock(run=run)
+        self.assertTrue(app.ask(["app", "show", "map"], more=("--timeout", "300"))["ok"])
+        self.assertFalse(app.ask(["app", "key", "Escape"])["ok"])
+        self.assertFalse(app.ask(["app", "map", "--mode", "supply"], refused=True)["ok"])
+        self.assertEqual(asked, [("app_show", {"place": "map", "timeout": 300}), ("app_key", {"combo": ["Escape"]}), "app"])
+        self.assertEqual([(kept["words"], kept["exit"]) for kept in app.replies], [(["app", "show", "map"], 0), (["app", "map", "--mode", "supply"], 2)])
 
     def test_a_script_without_a_stack_is_refused(self):
         path = self.folder / "one.json"

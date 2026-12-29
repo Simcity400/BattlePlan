@@ -12,6 +12,29 @@ import libraries
 
 
 class Libraries(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "Linux links only the graphics library dynamically")
+    def test_linux_cohorts_get_the_shared_graphics_library_but_not_the_link_sysroot(self):
+        with tempfile.TemporaryDirectory() as held:
+            tree = Path(held)
+            sysroot = tree / "pkg/sys/native/glibc-2.34/libc.so"
+            sysroot.parent.mkdir(parents=True)
+            sysroot.touch()
+            self.assertEqual(libraries.for_tests(tree), [])
+            library = tree / "pkg/wgpu/lib/libwgpu_native.so"
+            library.parent.mkdir(parents=True)
+            library.touch()
+            self.assertEqual(libraries.for_tests(tree), [library])
+
+    def test_staging_leaves_the_tests_own_temporary_folders_alone(self):
+        with tempfile.TemporaryDirectory() as held:
+            root = Path(held)
+            data = root / ".battleplan-leaf.blood-tmp-123-4"
+            data.mkdir()
+            library = root / "libwgpu_native.so"
+            library.write_bytes(b"library")
+            libraries.lay(root, [library], set())
+            self.assertEqual(list(data.iterdir()), [])
+
     def test_every_folder_that_the_compiler_makes_for_a_test_program_gets_the_dlls(self):
         with tempfile.TemporaryDirectory() as held:
             tree = Path(held).resolve()
@@ -19,7 +42,7 @@ class Libraries(unittest.TestCase):
                 (tree / name).parent.mkdir(parents=True)
                 (tree / name).write_bytes(b"library")
             with libraries.beside_tests(libraries.dlls(tree), held) as more:
-                made = [Path(more["TEMP"]) / name for name in ("k2-cohort1", "k2-cohort2")]
+                made = [Path(more["TEMP"]) / f".{name}.blood-tmp-123-4" for name in ("k2-cohort", "k2-test")]
                 for place in made:
                     place.mkdir()
                 until = time.monotonic() + 5

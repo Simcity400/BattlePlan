@@ -8,17 +8,30 @@
 #include <intrin.h>
 
 int32_t sys_thread_level(void) { return GetThreadPriority(GetCurrentThread()); }
+// Only a process of the usual class is moved, and only back from where this put it: whoever started it with another one meant that.
 void sys_process_hasten(int32_t on) {
     HANDLE own = GetCurrentProcess();
     if (GetPriorityClass(own) == (DWORD)(on ? NORMAL_PRIORITY_CLASS : ABOVE_NORMAL_PRIORITY_CLASS)) SetPriorityClass(own, on ? ABOVE_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
 }
 uint32_t sys_thread_set_level(int32_t level) { return SetThreadPriority(GetCurrentThread(), level) ? 0 : GetLastError(); }
+int32_t sys_process_give_way(int32_t yes) {
+    static DWORD own;
+    HANDLE process = GetCurrentProcess();
+    DWORD now = GetPriorityClass(process);
+    if (yes && !own && (now == NORMAL_PRIORITY_CLASS || now == ABOVE_NORMAL_PRIORITY_CLASS) && SetPriorityClass(process, BELOW_NORMAL_PRIORITY_CLASS)) own = now;
+    if (!yes && own) {
+        if (now == BELOW_NORMAL_PRIORITY_CLASS) SetPriorityClass(process, own);
+        own = 0;
+    }
+    return GetPriorityClass(process) == BELOW_NORMAL_PRIORITY_CLASS;
+}
 
 static int lies_in(const WCHAR *path, const WCHAR *folder) {
     size_t length = wcslen(folder);
     for (; *path; path++) if (!_wcsnicmp(path, folder, length)) return 1;
     return 0;
 }
+// The threads that a driver of the graphics card began in this program, told by where Windows keeps every driver, whoever made it. Raises only.
 static void CALLBACK raise_drivers(PTP_CALLBACK_INSTANCE instance, void *wanted) {
     (void)instance;
     int level = (int)(intptr_t)wanted;
@@ -33,6 +46,7 @@ static void CALLBACK raise_drivers(PTP_CALLBACK_INSTANCE instance, void *wanted)
         void *begins = NULL;
         HMODULE library = NULL;
         WCHAR path[1024];
+        // 9 is ThreadQuerySetWin32StartAddress, which the header doesn't name.
         if (!NtQueryInformationThread(thread, (THREADINFOCLASS)9, &begins, sizeof begins, NULL) && begins
             && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)begins, &library)) {
             DWORD length = GetModuleFileNameW(library, path, 1024);
@@ -42,6 +56,7 @@ static void CALLBACK raise_drivers(PTP_CALLBACK_INSTANCE instance, void *wanted)
     }
     CloseHandle(all);
 }
+// On a thread of the system: looking through all threads of the computer takes milliseconds, and whoever draws has none to give.
 void sys_process_raise_drivers(int32_t level) { TrySubmitThreadpoolCallback(raise_drivers, (void *)(intptr_t)level, NULL); }
 
 uint64_t sys_process_processors(void) {
@@ -73,6 +88,19 @@ uint64_t sys_available_memory(void) {
     MEMORYSTATUSEX status = {.dwLength = sizeof status};
     return GlobalMemoryStatusEx(&status) ? status.ullAvailPhys : 0;
 }
+int32_t sys_memory_is_short(void) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    static HANDLE word;
+    BOOL begins = FALSE;
+    if (!InitOnceBeginInitialize(&once, 0, &begins, NULL)) return 0;
+    if (begins) {
+        word = CreateMemoryResourceNotification(LowMemoryResourceNotification);
+        InitOnceComplete(&once, 0, NULL);
+    }
+    BOOL is_low = FALSE;
+    return word && QueryMemoryResourceNotification(word, &is_low) && is_low;
+}
+/* Whether Windows can still promise so much, and the job that the process runs in as well. A limit of a job around that one is not told. */
 static int32_t is_promised(uint64_t bytes) {
     MEMORYSTATUSEX status = {.dwLength = sizeof status};
     if (!GlobalMemoryStatusEx(&status) || bytes > status.ullAvailPageFile) return 0;
@@ -91,6 +119,8 @@ static int32_t is_promised(uint64_t bytes) {
     }
     return 1;
 }
+/* Only where that says no is it asked for and given back untouched, because Windows can make its file larger. Until it is given back such a trial is memory of
+   this process for everybody who counts: half a gigabyte at each step of the map's hours. */
 int32_t sys_memory_fits(uint64_t bytes) {
     if (is_promised(bytes)) return 1;
     void *room = bytes > SIZE_MAX ? NULL : VirtualAlloc(NULL, (SIZE_T)bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -118,6 +148,7 @@ uint64_t sys_process_open(uint32_t pid, int32_t *gone) {
     return (uint64_t)(uintptr_t)process;
 }
 int32_t sys_process_alive(uint64_t process) { return WaitForSingleObject((HANDLE)(uintptr_t)process, 0) != WAIT_OBJECT_0; }
+// How long another process has computed, and how many bytes it has read and written, pipes included.
 int32_t sys_process_work(uint32_t pid, uint64_t *out, size_t room) {
     HANDLE process = room < 2 ? NULL : OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process) return 0;

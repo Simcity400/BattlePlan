@@ -337,3 +337,13 @@ test "pictures of a load that began anew are not drawn with, whichever comes fir
         ahead.close()
     }
 }
+
+test "whoever would read the first hour beside the basis isn't held up where nobody can tell what for" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.process.Native, wgpu.Calls, wgpu.Memory } {
+        let ahead = Ahead.new()
+        let (is_told, _) = beside({ => ahead.sight() is .Some(_) }, { => ahead.no_more_sights() })
+        let is_told_again = ahead.sight() is .Some(_)
+        ahead.close()
+        assert !is_told && !is_told_again
+    }
+}

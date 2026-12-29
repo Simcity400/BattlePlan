@@ -11,64 +11,6 @@
         },
         {
           "properties": {
-            "partial": {
-              "type": [
-                "number",
-                "string"
-              ]
-            },
-            "reason": {
-              "type": "integer"
-            }
-          },
-          "required": [
-            "partial",
-            "reason"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "atLeast": {
-              "type": [
-                "number",
-                "string"
-              ]
-            },
-            "reason": {
-              "type": "integer"
-            }
-          },
-          "required": [
-            "atLeast",
-            "reason"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "notRecorded": {
-              "type": "integer"
-            }
-          },
-          "required": [
-            "notRecorded"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "notApplicable": {
-              "type": "integer"
-            }
-          },
-          "required": [
-            "notApplicable"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
             "pending": {
               "type": "integer"
             }
@@ -82,59 +24,10 @@
           "items": {
             "anyOf": [
               {
-                "type": "string"
-              },
-              {
-                "properties": {
-                  "partial": {
-                    "type": "string"
-                  },
-                  "reason": {
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "partial",
-                  "reason"
-                ],
-                "type": "object"
-              },
-              {
-                "properties": {
-                  "atLeast": {
-                    "type": "string"
-                  },
-                  "reason": {
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "atLeast",
-                  "reason"
-                ],
-                "type": "object"
-              },
-              {
-                "properties": {
-                  "notRecorded": {
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "notRecorded"
-                ],
-                "type": "object"
-              },
-              {
-                "properties": {
-                  "notApplicable": {
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "notApplicable"
-                ],
-                "type": "object"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               {
                 "properties": {
@@ -253,16 +146,12 @@
               "type": "null"
             }
           ]
-        },
-        "reason": {
-          "type": "integer"
         }
       },
       "required": [
         "first",
         "last",
-        "kind",
-        "reason"
+        "kind"
       ],
       "type": "object"
     },
@@ -313,58 +202,6 @@
     },
     "Notes": {
       "properties": {
-        "breakdown": {
-          "properties": {
-            "notRecorded": {
-              "type": "integer"
-            }
-          },
-          "required": [
-            "notRecorded"
-          ],
-          "type": "object"
-        },
-        "missing": {
-          "anyOf": [
-            {
-              "properties": {
-                "notRecorded": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "notRecorded"
-              ],
-              "type": "object"
-            },
-            {
-              "properties": {
-                "partial": {
-                  "type": "null"
-                },
-                "reason": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "partial",
-                "reason"
-              ],
-              "type": "object"
-            }
-          ]
-        },
-        "refused": {
-          "properties": {
-            "notRecorded": {
-              "type": "integer"
-            }
-          },
-          "required": [
-            "notRecorded"
-          ],
-          "type": "object"
-        },
         "unplaced": {
           "type": "integer"
         }
@@ -515,9 +352,6 @@
         "hour": {
           "type": "integer"
         },
-        "notRecorded": {
-          "type": "integer"
-        },
         "notes": {
           "$ref": "#/$defs/Notes"
         },
@@ -525,7 +359,8 @@
           "enum": [
             "exact",
             "coarse",
-            "beyond"
+            "beyond",
+            "gap"
           ],
           "type": "string"
         },
@@ -1023,10 +858,6 @@
   },
   "build": "",
   "cellStates": [
-    "partial",
-    "atLeast",
-    "notRecorded",
-    "notApplicable",
     "pending"
   ],
   "commands": [
@@ -3314,15 +3145,11 @@
                       },
                       "last": {
                         "$ref": "#/$defs/Time"
-                      },
-                      "reason": {
-                        "type": "integer"
                       }
                     },
                     "required": [
                       "first",
-                      "last",
-                      "reason"
+                      "last"
                     ],
                     "type": "object"
                   },
@@ -3396,28 +3223,6 @@
                 },
                 "start": {
                   "$ref": "#/$defs/Time"
-                },
-                "uncertainHours": {
-                  "items": {
-                    "properties": {
-                      "first": {
-                        "$ref": "#/$defs/Time"
-                      },
-                      "last": {
-                        "$ref": "#/$defs/Time"
-                      },
-                      "reason": {
-                        "type": "integer"
-                      }
-                    },
-                    "required": [
-                      "first",
-                      "last",
-                      "reason"
-                    ],
-                    "type": "object"
-                  },
-                  "type": "array"
                 }
               },
               "required": [
@@ -3442,18 +3247,11 @@
                 "type": "null"
               }
             ]
-          },
-          "reasons": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
           }
         },
         "required": [
           "main",
-          "branches",
-          "reasons"
+          "branches"
         ],
         "type": "object"
       },
@@ -3939,9 +3737,6 @@
           "kind": {
             "type": "string"
           },
-          "missing": {
-            "type": "string"
-          },
           "name": {
             "type": "string"
           },
@@ -3989,7 +3784,6 @@
           "cadence",
           "content",
           "key",
-          "missing",
           "parameters",
           "columns"
         ],
@@ -4332,7 +4126,7 @@
         ]
       ],
       "name": "data read",
-      "notes": "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last; `hidden` counts the ones in this page left out because the game never shows them (--show-hidden includes them). Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
+      "notes": "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last; `hidden` counts the ones in this page left out because the game never shows them (--show-hidden includes them). Histories: runs open at any hour asked.\nValues are numbers, strings or lists of text. An empty cell or list entry is null in JSON and blank in CSV. A pending value is {\"pending\":i} where i indexes reasons.\nFor the whole result in a file, use `data export`.",
       "positional": [
         "recording",
         "dataset"
@@ -4385,7 +4179,14 @@
                 "type": "array"
               },
               "count": {
-                "$ref": "#/$defs/Cell"
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "dataset": {
                 "type": "string"
@@ -9058,7 +8859,7 @@
         "chart"
       ],
       "name": "app hover",
-      "notes": "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is. The map's own cards come back as their text, under `lines`.",
+      "notes": "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values); a control has no card, and its accessible name and value (from `app ui`) say what it is. The map's own cards come back as their text, under `lines`.",
       "positional": [
         "target"
       ],
@@ -11600,6 +11401,9 @@
               }
             ]
           },
+          "contentWarning": {
+            "type": "string"
+          },
           "phase": {
             "enum": [
               "noGame",
@@ -12003,6 +11807,9 @@
                 "type": "null"
               }
             ]
+          },
+          "contentWarning": {
+            "type": "string"
           },
           "phase": {
             "enum": [
@@ -12424,6 +12231,9 @@
                 "type": "null"
               }
             ]
+          },
+          "contentWarning": {
+            "type": "string"
           },
           "discarded": {
             "type": "boolean"
@@ -12890,6 +12700,9 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "contentWarning": {
+            "type": "string"
           },
           "phase": {
             "enum": [

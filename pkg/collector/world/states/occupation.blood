@@ -41,7 +41,7 @@ priv fn inputs_of(game: u64, source: engine.world.StateSource) -> Inputs needs {
     let map = engine.projects.ResistanceMapIcons.read_inputs(game, source, hover.resistance)?
     Inputs { source, hover, map }
 }
-/// `.None` when a thread that helped has trapped.
+/// `.None` when there was no memory for the jobs.
 priv fn read_all_inputs(game: u64, sources: [engine.world.StateSource]) -> Option<Answered> needs { engine.memory.Game, collector.workers.Crews } {
     if sources.len() < 2 * STATES_AT_ONCE { return .Some(read_inputs(Asked { game, sources: sources.to_vec() })) }
     let jobs: Vec<Asked> = []
@@ -129,7 +129,7 @@ priv fn printed_at(printed: Result<Vec<Result<Vec<game.values.modifier_breakdown
         }
     }
 }
-/// `.None` when a thread that helped has trapped.
+/// `.None` when there was no memory for the jobs.
 priv fn read_all_trees(roots: [Root]) -> Option<Vec<Trees>> needs { engine.memory.Game, collector.workers.Crews } {
     if roots.len() < 2 * TREES_AT_ONCE { return .Some(read_trees(roots)) }
     let jobs: Vec<Vec<Root>> = []
@@ -200,7 +200,7 @@ priv fn Occupations.refuse(mut held: Occupations, why: str) {
     held.why = .Some(why.clone())
     held.is_lost = true
 }
-/// Behind the closed gate. `outcome` is that of the walk over the states, which `sources` come from. False when a thread that helped has trapped.
+/// Behind the closed gate. `outcome` is that of the walk over the states, which `sources` come from. False when there was no memory for the jobs.
 fn Occupations.read(mut held: Occupations, at: collector.projection.At, sources: [engine.world.StateSource], outcome: engine.memory.Outcome) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     held.found = []
     if outcome is .Unavailable(why) {
@@ -321,7 +321,7 @@ priv fn moved_countries(game: u64, known: Map<u32, u64>) -> Vec<u32> needs { eng
     moved
 }
 
-/// Reads the trees that these states need and that nobody has as of now. False when a thread that helped has trapped.
+/// Reads the trees that these states need and that nobody has as of now. False when there was no memory for the jobs.
 priv fn Occupations.read_missing_trees(mut held: Occupations, all: [Inputs], look: u32) -> bool needs { engine.memory.Game, collector.timing.Marking, collector.workers.Crews } {
     let missing: Vec<Root> = []
     let holders: Vec<u64> = []

@@ -13,6 +13,9 @@ pub struct Symbol {
     pub diameter: f32
     /// A fixed turn. The others go round.
     pub angle: Option<i64>
+    /// A general's plate also wears the colour of his group.
+    pub tint: Option<[f32; 4]> = .None
+    pub borrowed: Option<map.reads.BorrowedHQ> = .None
 }
 
 pub struct Symbols {
@@ -70,8 +73,8 @@ pub fn Symbols.add_radar(mut symbols: Symbols, mut groups: Vec<RadarGroup>, unkn
 
 /// Each has a picture and a pass of its own.
 @derive(Copy, Eq)
-pub enum SymbolKind { Radar, AirRange, AirTransfer }
-fn SymbolKind.label(kind: SymbolKind) -> str { match kind { .Radar => "Radar symbols", .AirRange => "Air ranges", .AirTransfer => "Air transfer progress" } }
+pub enum SymbolKind { Radar, AirRange, AirTransfer, General, GunRange }
+fn SymbolKind.label(kind: SymbolKind) -> str { match kind { .Radar => "Radar symbols", .AirRange => "Air ranges", .AirTransfer => "Air transfer progress", .General => "Deployed general base plates", .GunRange => "Railway gun ranges" } }
 
 /// How the signs of a kind are turned now, by their places among those that are shown.
 struct Turning { angles: Vec<f64> = [], random: map.models.Random, repeats: bool = false }
@@ -100,7 +103,7 @@ fn Turning.go_on(mut turning: Turning, kind: SymbolKind, count: u64, step: i64, 
     if step == 0 || !elapsed.is_finite() || elapsed <= 0.0f32 { return }
     let far = step.to_f64() * elapsed.to_f64() / GAME_FRAME.to_f64()
     for at in 0..turning.angles.len() {
-        let own = if kind == .AirRange && at % 2 == 1 { -far } else { far }
+        let own = if (kind == .AirRange || kind == .GunRange) && at % 2 == 1 { -far } else { far }
         turning.angles[at] = (turning.angles[at] + own).rem_euclid(ONE_TURN)
     }
 }
@@ -175,10 +178,10 @@ fn warm_sign(making: map.ground.Making, effect: shade.Effect, technique: str) ->
 }
 pub fn SymbolsView.open(opening: map.ground.Opening, relief: map.world.Relief, arrows: map.view.Arrows, kind: SymbolKind) -> SymbolsView needs { map.world.Loading } fails { wgpu.CardFault } {
     let view_ = SymbolsView { kind }
-    let told: view Result<map.view.SignLook, str> = match kind { .Radar => arrows.radar, .AirRange => arrows.air_range, .AirTransfer => arrows.air_transfer }
+    let told: view Result<map.view.SignLook, str> = match kind { .Radar => arrows.radar, .AirRange => arrows.air_range, .AirTransfer => arrows.air_transfer, .General => arrows.general_plate, .GunRange => arrows.gun_range }
     if told is .Err(why) { view_.refusals.push("${kind.label()}: 1 refused pass: $why") }
     let .Ok(look) = told else { return view_ }
-    let shader = match kind { .Radar => "radar symbols", .AirRange => "air ranges", .AirTransfer => "air transfer progress" }
+    let shader = match kind { .Radar => "radar symbols", .AirRange => "air ranges", .AirTransfer => "air transfer progress", .General => "deployed general base plates", .GunRange => "railway gun ranges" }
     let formats = [look.picture.format]
     let ask = sign_ask(shader, formats)
     let opened = try opening.shaders.with_fall_back(arrows.effect, opening.basis.layers()) { effect => try made_arrow(relief, opening.making(), effect, look.technique, ask) }
@@ -203,7 +206,7 @@ pub fn SymbolsView.open(opening: map.ground.Opening, relief: map.world.Relief, a
 
 /// Turns them on by `elapsed` seconds and puts those in view among the constants. True means: commands finished ahead no longer fit. With `still`
 /// (a film, a comparison) they begin at angles that are the same every time. Nothing in view costs nothing; 0.1 us each otherwise.
-pub fn SymbolsView.prepare(mut view_: SymbolsView, symbols: Symbols, ask: SymbolsAsk, camera: map.base.Camera, size: [u32; 2], elapsed: f32, time: f32, still: bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+pub fn SymbolsView.prepare(mut view_: SymbolsView, symbols: Symbols, ask: SymbolsAsk, camera: map.base.Camera, size: [u32; 2], elapsed: f32, time: f32, still: bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes, vision: Option<view map.reads.Vision> = .None) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     if view_.tied.is_empty() { return false }
     let count: u64 = 0
     for symbol in symbols.rows { if ask.shows(symbol) { count += 1 } }
@@ -223,13 +226,14 @@ pub fn SymbolsView.prepare(mut view_: SymbolsView, symbols: Symbols, ask: Symbol
         let sides = map.base.side_planes(camera.moved(-view_.copies[copy]), size)
         let slot: u64 = 0
         for symbol in symbols.rows {
-            if !ask.shows(symbol) { continue }
+            if !ask.shows(symbol) || !map.reads.shows_hq(symbol.borrowed, vision) { continue }
             let turn = slot
             slot += 1
             let (at, wide) = (symbol.position, symbol.diameter * view_.size)
             let half = wide * 0.5f32
             if !sides.admits_box([at[0] - half, at[1], at[2] - half], [at[0] + half, at[1] + 0.01f32, at[2] + half], 0.0f32) { continue }
             let color = view_.colors[ask.color(symbol)]
+            if symbol.tint is .Some(tint) { for channel in 0u64..4 { color[channel] *= tint[channel] } }
             let angle = if symbol.angle is .Some(fixed) { fixed.to_f64() } else { view_.turning.angles[turn] }
             let block = constants.add_floats([color[0], color[1], color[2], color[3], at[0], at[1], at[2], wide, time, 0.0f32, 0.0f32, (angle / 100000.0).to_f32()])
             view_.draws.push(SignDraw { copy: copy.to_u32(), block })

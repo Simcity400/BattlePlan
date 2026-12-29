@@ -1,4 +1,5 @@
-/// Who makes the pictures of a page while its campaign plays (`dash.page.Page.play`): a task of its own that sleeps on a list, so it is awake at once and stands in nobody's line.
+/// Who makes the pictures of a page while its campaign plays (`dash.page.Page.play`), and those of a page at rest that was just turned to or still lacks something (`Page.think`): a task of its own that sleeps on a list, so it is awake
+/// at once and stands in nobody's line.
 ///
 /// What it needs goes there and comes back, a job at a time for each campaign: the page's half that thinks, and the campaign's weight (`campaign.open.Campaign.go_along`). While it is away
 /// (`Held.is_away`) the turn draws, moves and hears as ever, and lays in what was made before; whatever would ask or change that campaign waits for as long as one page takes, some hundredths of a second:
@@ -10,7 +11,7 @@
 /// | the history, the pages and the setting that are followed (`follow_campaigns`) | are looked at in the turn in which it is back |
 /// | windows with details, the rows of an open menu, a film that wants a copy | keep what they have until then |
 ///
-/// Nothing of it is there while time stands: the first turn that rests reads for itself, and the second hand on the file is closed.
+/// The second hand on the file that this takes is opened as soon as the campaign has its names, and stays for as long as the campaign reads this state of the file: the first click on a page finds it there.
 namespace app.turn
 
 /// What stays with the task's side of a campaign from job to job. `names`: the countries as `Held.names` has them in `edition`.
@@ -52,7 +53,7 @@ fn play_page(move task: PlayTask, kinds: dash.kinds.Kinds, inbox: Inbox) needs {
     provide { value.missing.Met.Gathering } {
         if due.line < traveller.companion.lines.len() && !traveller.names.is_empty() {
             traveller.telling.stand_at(hour)
-            provide { campaign.content.Recorded(own, traveller.names[0], traveller.telling, traveller.companion.recording, traveller.companion.lines[due.line], shows_hidden) } { due.run(kinds, traveller.companion) }
+            provide { campaign.content.Recorded(own, traveller.names[0], traveller.telling, traveller.companion.recording, traveller.companion.lines[due.line], shows_hidden) } { due.run_in_parts(kinds, traveller.companion, { move part => inbox.put_now(.PlayedInPart(move part)) }) }
         }
         unheld = value.missing.Gathered.taken()
     }
@@ -65,8 +66,8 @@ fn play_page(move task: PlayTask, kinds: dash.kinds.Kinds, inbox: Inbox) needs {
 /// Whether its weight is with the task that makes the pictures.
 fn Held.is_away(held: Held) -> bool { held.away is .Some(_) }
 /// Whether that task can make this campaign's pictures in this turn. Asks for a second hand on the file where there is none yet.
-fn App.plays_beside(mut a: App, at: u64, moment: dash.page.Moment) -> bool needs { Drawing } {
-    if !moment.is_playing || moment.is_exact || !a.own.held[at].draws_beside() || !a.is_named(at) { return false }
+fn App.has_hand(mut a: App, at: u64) -> bool needs { Drawing } {
+    if !a.own.held[at].draws_beside() || !a.is_named(at) { return false }
     if !a.own.held[at].travellers.is_empty() && !a.own.held[at].travellers[0].companion.is_companion_of(a.own.held[at].campaign) { a.own.held[at].stop_travelling() }
     if !a.own.held[at].travellers.is_empty() { return true }
     if a.own.held[at].asked_hand is .None {
@@ -85,7 +86,7 @@ priv fn Held.stop_travelling(mut held: Held) needs { Errands } {
         Errands.throw_away(.Hand(companion.into_hand()))
     }
 }
-/// The hand that `plays_beside` has asked for. One that couldn't be opened isn't asked for again while this play lasts.
+/// The hand that `has_hand` has asked for. One that couldn't be opened isn't asked for again: turns read for themselves then.
 fn App.take_play_hand(mut a: App, ticket: u64, move opened: Result<campaign.open.Hand, str>) needs { Drawing } {
     let at: u64 = 0
     for i in 0..a.own.held.len() { if a.own.held[i].asked_hand == .Some(ticket) { at = i } }
@@ -103,7 +104,7 @@ fn App.take_play_hand(mut a: App, ticket: u64, move opened: Result<campaign.open
 }
 /// Sends a job of the page on its way, with everything that it is answered from.
 fn App.send_play(mut a: App, at: u64, move job: dash.page.PlayJob, ticket: u64) needs { Drawing } {
-    // `plays_beside` has just said that there is one.
+    // `has_hand` has just said that there is one.
     let traveller = a.own.held[at].travellers.pop_linear() catch { std.NotFound {} => return }
     if traveller.names.is_empty() || traveller.edition != a.own.held[at].edition {
         traveller.names = a.own.held[at].names.clone()
@@ -114,6 +115,23 @@ fn App.send_play(mut a: App, at: u64, move job: dash.page.PlayJob, ticket: u64) 
     a.own.held[at].campaign.go_along(mut traveller.companion)
     a.own.held[at].away = .Some(ticket)
     Errands.play(PlayTask { role: a.own.held[at].role, ticket, job: move job, traveller: move traveller, own: a.own.held[at].own[0].share(), shows_hidden: a.own.held[at].shows_hidden })
+}
+/// Some widgets are there while the others are still made, and what other lanes do for the page has been noted.
+fn App.has_played_in_part(mut a: App, move part: dash.page.PlayPart) needs { Drawing } {
+    let place: Option<u64> = .None
+    for i in 0..a.own.held.len() { if a.own.held[i].role == part.role && a.own.held[i].away == .Some(part.ticket) { place = .Some(i) } }
+    // The campaign was closed meanwhile.
+    let .Some(at) = place else { return }
+    let (lines, search) = (a.own.held[at].next_lines, a.own.held[at].next_search)
+    let dash.page.PlayErrands { lines: charts, search: log } = a.page.played_in_part(move part, lines, search)
+    if move charts is .Some(job) {
+        a.own.held[at].next_lines += 1
+        a.own.held[at].draw_lines(lines, move job)
+    }
+    if move log is .Some((job, searcher)) {
+        a.own.held[at].next_search += 1
+        a.send_search(at, search, move job, move searcher)
+    }
 }
 /// Everything is back: the page takes its pictures in, and what has waited for the campaign goes on.
 fn App.has_played(mut a: App, move done: PlayDone, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
@@ -127,6 +145,7 @@ fn App.has_played(mut a: App, move done: PlayDone, mut queue: Vec<settings.app.A
     if !a.own.held[at].telling.is_empty() { a.own.held[at].telling[0].learn(own.telling) }
     a.own.held[at].travellers.push_linear(move own)
     a.own.held[at].away = .None
+    a.own.held[at].is_awaited = false
     let moment = if a.state.sample() is .Some(sample) { a.moment_of(sample) } else { dash.page.Moment.resting(0) }
     if a.page.played(move job, a.own.held[at].campaign, moment) is .Rewritten { a.is_rewritten(at) }
     if !lacked.is_empty() {
@@ -137,8 +156,5 @@ fn App.has_played(mut a: App, move done: PlayDone, mut queue: Vec<settings.app.A
     if a.own.held[at].is_list_due { a.own.held[at].make_missing() }
     for piece in move std.mem.replace(mut a.own.awaiting, Vec.new_linear()) { a.take_piece(move piece, mut queue) }
 }
-/// Time stands, or the page isn't there: nobody needs a second hand on the file.
-fn App.follow_play(mut a: App, at: u64) needs { Drawing } {
-    if a.is_playing() && a.is_page_shown() || a.own.held[at].is_away() { return }
-    if a.own.held[at].asked_hand is .Some(_) || !a.own.held[at].travellers.is_empty() { a.own.held[at].stop_travelling() }
-}
+/// The hand is there before somebody clicks a page. Not before the map that somebody waits for stands: its files are read first.
+fn App.follow_play(mut a: App, at: u64) needs { Drawing } { if !a.own.held[at].is_away() && (a.is_page_shown() || !a.waits_for_map()) { let _ = a.has_hand(at) } }

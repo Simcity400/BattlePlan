@@ -32,7 +32,7 @@ priv fn push_rows<T>(mut out: str, name: str, heard: collector.observe.changes.H
         .Err(why) => out.push("$name refused $why\n")
     }
 }
-fn push_told(mut out: str, events: [collector.core.Event], mut numbers: Numbers) needs { collector.memory.Keeping, exe.sites.Sites } {
+fn push_told(mut out: str, events: [collector.core.Event], mut numbers: Numbers) needs { collector.memory.Keeping, engine.memory.Memory, exe.sites.Sites } {
     for event in events {
         if of_feed(event) is .Some(told) { push_fact(mut out, told) }
     }
@@ -84,6 +84,6 @@ priv fn push_fact(mut out: str, told: Result<collector.observe.changes.causes.Fa
     }
 }
 /// The events of the feed that these hooks tell.
-priv fn of_feed(event: collector.core.Event) -> Option<Result<collector.observe.changes.causes.Fact, str>> needs { collector.memory.Keeping } {
+priv fn of_feed(event: collector.core.Event) -> Option<Result<collector.observe.changes.causes.Fact, str>> needs { collector.memory.Keeping, engine.memory.Memory } {
     if event.hook == collector.observe.events.feed.teller() { collector.observe.changes.causes.fact_in(event.fields) } else { .None }
 }

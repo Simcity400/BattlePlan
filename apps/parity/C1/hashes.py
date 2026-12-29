@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 NAME = "content-hashes-v4.bin"
+# Whole layers, which only our program keeps.
 OURS = "layers"
 CRATES = ["content_reader_layers", "blake3"]
 

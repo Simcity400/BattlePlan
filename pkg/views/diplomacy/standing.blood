@@ -1,11 +1,11 @@
 /// How countries stand at one hour: subjects on their way to independence, war goals, and the peace deals up to then.
 namespace views.diplomacy
 
-/// The figure alone, with at most one decimal and with a plus where there is more of it.
+/// The figure alone, with at most one decimal.
 priv fn score_words(score: value.Value<value.number.Fixed>) -> Option<str> {
     let .Some(amount) = score.figure() else { return .None }
     let .Ok(text) = try value.format.format_shown(amount, .Number(value.format.NumberFormat { decimals: 1 })) else { return .None }
-    .Some(if score is .Part { bound: .AtLeast, .. } { "$text${value.format.AT_LEAST}" } else { text })
+    .Some(text)
 }
 /// How near a subject is to the next level or the one before, from 0 to 50.
 priv fn closeness(progress: value.Value<value.number.Fixed>) -> Option<value.number.Fixed> {

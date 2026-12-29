@@ -496,6 +496,8 @@ def popups(given, answer):
                 continue
             is_apart = a and b and (a[0] != b[0] or a[1] != b[1])
             has_gone = max(spans[key], default=0.0) - min(spans[key], default=0.0) + 0.001 if key in spans else 0.0
+            # A closing list can stay at its last position. While moving it can still be on the
+            # other side of the field, within the distance its own panel has travelled.
             closing = key not in got["open"]
             turns_over = b and (closing and frozen.get(key) == b[1] or
                                 last and key in last[-1]["S"] and abs(f32(last[-1]["S"][key][1]) - f32(b[1])) <= has_gone)

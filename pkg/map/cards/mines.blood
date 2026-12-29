@@ -89,6 +89,27 @@ priv fn MineField.intel(field: MineField, source: u32, target: u32) -> i64 fails
 
 /// How much the mines of `enemies` hinder the country with the number `raw`.
 fn MineField.penalty(field: MineField, raw: u32, enemies: [u32], levels: record.derive.naval.MineLevels) -> i64 fails { content.Refused } {
+    field.penalty_by(raw, enemies, levels, cards_of(field.given.world)?.navy)?
+}
+
+/// 1415eae70 uses our raw mine vector, but enemy density after the same reduction as the map card.
+/// Return the simulation's regional maximum with both amounts, even before the tooltip files arrive.
+pub fn mine_amounts(given: RowsGiven, simulation: content.defines_values.Defines, viewer: u32, enemies: [u32], areas: [u32]) -> (i64, Vec<[i64; 2]>) fails { content.Refused } {
+    let levels = told(try record.derive.naval.MineLevels.read(given.frame, given.links))?
+    let raw = MineField { given, viewer, area: 0 }.raw()?
+    let navy = NavyDefines.read(simulation)
+    let maximum = lent(navy.mine_max)?.to_owned()
+    let amounts: Vec<[i64; 2]> = []
+    for area in areas {
+        let field = MineField { given, viewer, area }
+        let ours = told(try levels.amount(given.links, raw, area))?
+        let share = field.penalty_by(raw, enemies, levels, navy)?
+        amounts.push([ours, share.wrapping_mul(maximum) / ONE])
+    }
+    (maximum, amounts)
+}
+
+priv fn MineField.penalty_by(field: MineField, raw: u32, enemies: [u32], levels: record.derive.naval.MineLevels, navy: NavyDefines) -> i64 fails { content.Refused } {
     let (amount, weighted): (i64, i64) = (0, 0)
     for enemy in enemies {
         if enemy.to_i32() <= 0 || !field.has_states(enemy)? { continue }
@@ -99,7 +120,6 @@ fn MineField.penalty(field: MineField, raw: u32, enemies: [u32], levels: record.
         let difference = field.intel(raw, enemy)?.wrapping_sub(field.intel(enemy, raw)?)
         weighted = weighted.wrapping_add(mines.wrapping_mul(difference) / ONE)
     }
-    let navy: view NavyDefines = cards_of(field.given.world)?.navy
     let factor = density(amount, lent(navy.mine_max)?.to_owned())
     if factor == 0 { return 0 }
     let reduction = field.reduction(raw)?

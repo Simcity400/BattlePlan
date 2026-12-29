@@ -48,7 +48,9 @@ fn declare_tables(mut writer: record.write.Writer, at: u64, recorded: [Recorded]
     for table in recorded {
         while places.len() <= table.store { places.push(0) }
         places[table.store] = tables.len().to_u32() + 1
-        tables.push(Placed { store: table.store, at: writer.declare(at, table.declared.clone())?, rows: [], read: [], before: 0 })
+        let place = writer.declare(at, table.declared.clone())?
+        if place is .State(own) { writer.runs[at].states[own.to_u64()].leave_keys() }
+        tables.push(Placed { store: table.store, at: place, rows: [], read: [], before: 0 })
     }
     let strings_at = log_place(writer.declare(at, strings)?)?
     let numbers = TextNumbers.at(state_place(writer.declare(at, texts)?)?)
@@ -83,23 +85,27 @@ priv fn state_place(at: record.write.TableAt) -> u64 fails { record.write.NotWri
 @cold
 fn refused(why: record.Invalid) -> record.write.NotWritten { .Misused { why: why.why.clone() } }
 
+/// A cell's key and the number of its text that has to be written down, or that none has to be any more (`TextNumbers.note`).
+@derive(Copy)
+priv struct TextNote { key: record.file.Key, number: Option<u32> }
+
 /// Writes the hour that the store holds. `step`: see `HourWriter.hour_in_steps`.
 fn HourTables.hour(mut hours: HourTables, mut store: record.columnar.store.Store, mut writer: record.write.Writer, at: u64, hour: i32, step: () -> bool) needs { record.write.Writing } fails { record.write.NotWritten } {
     let whole = store.is_first() || !hours.has_begun
     hours.has_begun = true
     hours.numbers.learn(mut store.strings)
-    if whole {
-        for table in 0..hours.tables.len() {
+    let tables: Vec<u64> = []
+    if whole { for table in 0..hours.tables.len() { tables.push(table) } } else {
+        for table in store.present { if table < hours.places.len() && hours.places[table] != 0 { tables.push(hours.places[table].to_u64() - 1) } }
+    }
+    let shares = if step() { 1u64 } else { hours.shares_for(store, tables, whole) }
+    if shares > 1 { hours.tables_beside(mut store, mut writer, at, tables, hour, whole, shares)? } else {
+        for table in tables {
+            hours.bring_keys(mut store, mut writer, at, table, whole)?
+            hours.table_hour(mut store, mut writer.runs[at], table, hour, whole, step)?
+            let _ = step()
             // Each table is packed at once: the cells of all of them would take too much memory.
-            hours.table_hour(mut store, mut writer.runs[at], table, hour, true, step)?
-            let _ = step()
-            writer.end_table_in_steps(at, hours.tables[table].at, hour, step)?
-        }
-    } else {
-        for i in 0..store.present.len() {
-            let table = store.present[i]
-            if table < hours.places.len() && hours.places[table] != 0 { hours.table_hour(mut store, mut writer.runs[at], hours.places[table].to_u64() - 1, hour, false, step)? }
-            let _ = step()
+            if whole { writer.end_table_in_steps(at, hours.tables[table].at, hour, step)? }
         }
     }
     for id in hours.strings_held..store.strings.next() {
@@ -108,6 +114,152 @@ fn HourTables.hour(mut hours: HourTables, mut store: record.columnar.store.Store
     }
     hours.strings_held = store.strings.next()
     hours.marks.hour(mut store, mut writer.runs[at], hour)?
+}
+
+/// How many cells are worth a thread of their own: it takes some hundredths of a millisecond to wake one.
+priv const WORTH_A_THREAD: u64 = 2_048
+/// Into how many shares the tables of an hour are cut when several threads may write them. 1 when one of them is as quick alone.
+priv fn HourTables.shares_for(hours: HourTables, store: record.columnar.store.Store, tables: [u64], whole: bool) -> u64 needs { std.tasks.Tasks } {
+    let width = std.tasks.Tasks.width()
+    if width < 2 { return 1 }
+    let cells: u64 = 0
+    for table in tables { cells += hours.cells_in(store, table, whole) }
+    std.num.max(std.num.min(cells / WORTH_A_THREAD, 4 * width), 1)
+}
+/// Roughly how many cells the hour writes in a table.
+priv fn HourTables.cells_in(hours: HourTables, store: record.columnar.store.Store, at: u64, whole: bool) -> u64 {
+    if hours.tables[at].at is .Log(_) { return 0 }
+    let table = hours.tables[at].store
+    let columns = store.tables[table].shape.kinds.len()
+    if whole { return store.tables[table].rows.rows() * columns }
+    let changes: view record.columnar.store.Changes = store.tables[table].changes
+    let cells = (changes.inserted.len() + changes.deleted.len()) * columns
+    for column in changes.columns { cells += changes.written(column.to_u64()).len() }
+    cells
+}
+
+/// A table of rows that is taken out of its run while an hour of it is written, so that several threads can have one each. What all tables share is done when it is back.
+priv struct Own {
+    at: u64
+    placed: Placed
+    rows: record.write.StateTable
+    is_whole: bool
+    notes: Vec<TextNote>
+    ready: Vec<record.write.Ready>
+}
+priv struct Share { owns: Vec<Own>, failed: Option<record.write.NotWritten> }
+
+/// Takes a table out. Its row in the run and among the tables stands empty until `put_back`.
+priv fn HourTables.take_out(mut hours: HourTables, mut run: record.write.OpenRun, at: u64, place: u64, whole: bool) -> Own {
+    let empty = Placed { store: hours.tables[at].store, at: hours.tables[at].at, rows: [], read: [], before: hours.tables[at].before }
+    Own { at, placed: std.mem.replace(mut hours.tables[at], move empty), rows: std.mem.replace(mut run.states[place], record.write.StateTable.nothing()), is_whole: whole, notes: [], ready: [] }
+}
+/// Puts it back, and writes down what it has to say of its texts. Answers what is packed of it.
+priv fn HourTables.put_back(mut hours: HourTables, mut run: record.write.OpenRun, move own: Own, store: record.columnar.store.Store, hour: i32) -> Vec<record.write.Ready> fails { record.write.NotWritten } {
+    let Own { at, placed, rows, notes, ready, .. } = move own
+    let table = placed.store
+    if placed.at is .State(place) { run.states[place.to_u64()] = rows }
+    hours.tables[at] = placed
+    for note in notes { hours.numbers.note(mut run, note.key, note.number)? }
+    hours.keep_apart(table, store.tables[table].last is .Apart { .. }, hour)
+    ready
+}
+
+/// Writes the hour's tables side by side. The file gets the same bytes as when one thread does it: what depends on the order of the tables is done before they are given out and behind that.
+priv fn HourTables.tables_beside(mut hours: HourTables, mut store: record.columnar.store.Store, mut writer: record.write.Writer, at: u64, tables: [u64], hour: i32, whole: bool, count: u64) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let first = writer.runs[at].first()
+    let cells: u64 = 0
+    for table in tables { cells += hours.cells_in(store, table, whole) }
+    let enough = cells / count + 1
+    let reasons: Vec<Option<TextNote>> = []
+    let shares: Vec<Share> = [Share { owns: [], failed: .None }]
+    let taken: u64 = 0
+    for table in tables {
+        reasons.push(hours.stand(store, mut writer.runs[at], table, whole))
+        let .State(place) = hours.tables[table].at else { continue }
+        hours.bring_keys(mut store, mut writer, at, table, whole)?
+        store.thaw(hours.tables[table].store)
+        if taken >= enough {
+            shares.push(Share { owns: [], failed: .None })
+            taken = 0
+        }
+        taken += hours.cells_in(store, table, whole)
+        shares[shares.len() - 1].owns.push(hours.take_out(mut writer.runs[at], table, place.to_u64(), whole))
+    }
+    hours.write_shares(store, mut shares, hour, first)
+    let next: u64 = 0
+    for share in move shares {
+        let Share { owns, failed } = share
+        if failed is .Some(why) { fail why.clone() }
+        for own in move owns {
+            while tables[next] != own.at {
+                hours.log_beside(mut store, mut writer, at, tables[next], reasons[next], hour, whole)?
+                next += 1
+            }
+            if reasons[next] is .Some(note) { hours.numbers.note(mut writer.runs[at], note.key, note.number)? }
+            next += 1
+            let ready = hours.put_back(mut writer.runs[at], own, store, hour)?
+            writer.store_ready(at, ready)?
+        }
+    }
+    while next < tables.len() {
+        hours.log_beside(mut store, mut writer, at, tables[next], reasons[next], hour, whole)?
+        next += 1
+    }
+}
+priv fn HourTables.write_shares(hours: HourTables, store: record.columnar.store.Store, mut shares: Vec<Share>, hour: i32, first: i32) needs { std.tasks.Tasks } {
+    let numbers: view TextNumbers = hours.numbers
+    std.tasks.par_for_chunks_mut(mut shares, 1) { _, mut part => part[0].write(store, numbers, hour, first) }
+}
+priv fn Share.write(mut share: Share, store: record.columnar.store.Store, numbers: TextNumbers, hour: i32, first: i32) {
+    let presses = record.write.Presses.new()
+    for own in mut share.owns {
+        let done = try own.write_and_end(store, numbers, hour, first, mut presses)
+        if done is .Err(why) {
+            share.failed = .Some(why.clone())
+            return
+        }
+    }
+}
+priv fn Own.write_and_end(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, hour: i32, first: i32, mut presses: record.write.Presses) fails { record.write.NotWritten } {
+    own.hour(store, numbers, { => false })?
+    own.rows.end_apart(hour, first, mut presses, mut own.ready)?
+}
+/// A log at its turn. Logs only grow by a few rows, and the file's order asks for them between the others.
+priv fn HourTables.log_beside(mut hours: HourTables, mut store: record.columnar.store.Store, mut writer: record.write.Writer, at: u64, table: u64, reason: Option<TextNote>, hour: i32, whole: bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+    if reason is .Some(note) { hours.numbers.note(mut writer.runs[at], note.key, note.number)? }
+    let .Log(place) = hours.tables[table].at else { return }
+    store.thaw(hours.tables[table].store)
+    log_hour(mut hours.tables[table], store, mut writer.runs[at].logs[place.to_u64()], hour, whole)?
+    if whole { writer.end_table_in_steps(at, hours.tables[table].at, hour, { => false })? }
+}
+
+/// Brings back the keys of the rows that `table_hour` will look for: of those that come, and of those that go and whose slot the run hasn't seen.
+priv fn HourTables.bring_keys(hours: HourTables, mut store: record.columnar.store.Store, mut writer: record.write.Writer, at: u64, own: u64, whole: bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let .State(place) = hours.tables[own].at else { return }
+    let table = hours.tables[own].store
+    if !whole && store.tables[table].changes.inserted.is_empty() && store.tables[table].changes.deleted.is_empty() { return }
+    if !writer.runs[at].states[place.to_u64()].keys.has_away() { return }
+    store.thaw(table)
+    let wanted: Vec<record.file.Key> = []
+    if whole {
+        let slot = store.rows(table).next(0)
+        while slot != record.columnar.table.NONE {
+            wanted.push(file_key(store.rows(table).key(slot)))
+            slot = store.rows(table).next(slot + 1)
+        }
+    } else {
+        for slot in store.tables[table].changes.inserted {
+            if store.rows(table).holds(slot.to_u64()) { wanted.push(file_key(store.rows(table).key(slot.to_u64()))) }
+        }
+        // Deletions are sorted by slot. Only the first can use the row that changed_rows will clear.
+        let previous: Option<u32> = .None
+        for gone in store.tables[table].changes.deleted {
+            if previous == .Some(gone.slot) || hours.tables[own].row(gone.slot) is .None { wanted.push(file_key(gone.key)) }
+            previous = .Some(gone.slot)
+        }
+    }
+    if !wanted.is_empty() { writer.bring_keys(at, hours.tables[own].at, wanted)? }
 }
 
 fn text_of(strings: record.columnar.store.Strings, id: u32) -> [u8] from { strings } fails { record.write.NotWritten } {
@@ -126,7 +278,8 @@ priv fn cell_at(strings: record.columnar.store.Strings, rows: record.columnar.ta
     }
 }
 
-priv fn HourTables.table_hour(mut hours: HourTables, mut store: record.columnar.store.Store, mut run: record.write.OpenRun, at: u64, hour: i32, whole: bool, step: () -> bool) needs { codec.zstd.Library } fails { record.write.NotWritten } {
+/// Says how a table stands from this hour on, if that is another way than before. What has to be written down of the text that says why comes back.
+priv fn HourTables.stand(hours: HourTables, store: record.columnar.store.Store, mut run: record.write.OpenRun, at: u64, whole: bool) -> Option<TextNote> {
     let table = hours.tables[at].store
     let status = store.tables[table].status
     if whole || store.tables[table].changes.status_changed {
@@ -140,18 +293,26 @@ priv fn HourTables.table_hour(mut hours: HourTables, mut store: record.columnar.
             .State(place) => run.states[place.to_u64()].stand(standing)
             .Log(place) => run.logs[place.to_u64()].stand(standing)
         }
-        hours.numbers.note(mut run, text_key(table, REASON, 0), if status is .Unavailable { reason } { .Text(reason) } else { .Unrecorded })?
+        return .Some(TextNote { key: text_key(table, REASON, 0), number: hours.numbers.needed(if status is .Unavailable { reason } { .Text(reason) } else { .Unrecorded }) })
     }
-    store.thaw(table)
+    .None
+}
+
+priv fn HourTables.table_hour(mut hours: HourTables, mut store: record.columnar.store.Store, mut run: record.write.OpenRun, at: u64, hour: i32, whole: bool, step: () -> bool) needs { codec.zstd.Library } fails { record.write.NotWritten } {
+    if hours.stand(store, mut run, at, whole) is .Some(note) { hours.numbers.note(mut run, note.key, note.number)? }
+    store.thaw(hours.tables[at].store)
     match hours.tables[at].at {
         .Log(place) => log_hour(mut hours.tables[at], store, mut run.logs[place.to_u64()], hour, whole)?
         .State(place) => {
-            let rows = place.to_u64()
-            if whole { hours.whole_rows(at, store, mut run, rows, step)? } else { hours.changed_rows(at, store, mut run, rows, step)? }
-            read_rows(mut hours.tables[at], store.tables[table], mut run.states[rows], whole)?
-            hours.keep_apart(table, store.tables[table].last is .Apart { .. }, hour)
+            let own = hours.take_out(mut run, at, place.to_u64(), whole)
+            own.hour(store, hours.numbers, step)?
+            let _ = hours.put_back(mut run, own, store, hour)?
         }
     }
+}
+priv fn Own.hour(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, step: () -> bool) fails { record.write.NotWritten } {
+    if own.is_whole { own.whole_rows(store, numbers, step)? } else { own.changed_rows(store, numbers, step)? }
+    read_rows(mut own.placed, store.tables[own.placed.store], mut own.rows, own.is_whole)?
 }
 
 priv fn log_hour(mut placed: Placed, store: record.columnar.store.Store, mut log: record.write.LogTable, hour: i32, whole: bool) fails { record.write.NotWritten } {
@@ -173,35 +334,35 @@ priv fn born_row(strings: record.columnar.store.Strings, rows: record.columnar.t
 fn file_key(key: uint.U128) -> record.file.Key { record.file.Key { high: key.high_u64(), low: key.low_u64() } }
 
 /// Writes every row, for the first hour of a run.
-priv fn HourTables.whole_rows(mut hours: HourTables, at: u64, store: record.columnar.store.Store, mut run: record.write.OpenRun, place: u64, step: () -> bool) fails { record.write.NotWritten } {
+priv fn Own.whole_rows(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, step: () -> bool) fails { record.write.NotWritten } {
     let slots: Vec<u32> = []
-    let slot = store.rows(hours.tables[at].store).next(0)
+    let slot = store.rows(own.placed.store).next(0)
     while slot != record.columnar.table.NONE {
         slots.push(slot.to_u32())
-        slot = store.rows(hours.tables[at].store).next(slot + 1)
+        slot = store.rows(own.placed.store).next(slot + 1)
     }
-    hours.new_rows(at, store, slots, mut run, place, step)?
+    own.new_rows(store, slots, numbers, step)?
 }
 
 /// Adds the rows of some slots and writes their cells, column by column.
-priv fn HourTables.new_rows(mut hours: HourTables, at: u64, store: record.columnar.store.Store, slots: [u32], mut run: record.write.OpenRun, place: u64, step: () -> bool) fails { record.write.NotWritten } {
-    let table = hours.tables[at].store
+priv fn Own.new_rows(mut own: Own, store: record.columnar.store.Store, slots: [u32], numbers: TextNumbers, step: () -> bool) fails { record.write.NotWritten } {
+    let table = own.placed.store
     let born: Vec<(u32, u32)> = Vec.with_capacity(slots.len())
     // The slots of a run's first hour rise to the table's last one: their places are made at once.
-    if hours.tables[at].rows.is_empty() { hours.tables[at].rows = Vec.with_capacity(store.rows(table).slots()) }
+    if own.placed.rows.is_empty() { own.placed.rows = Vec.with_capacity(store.rows(table).slots()) }
     for slot in slots {
         if !store.rows(table).holds(slot.to_u64()) { continue }
-        let row = run.states[place].born_to_fill(file_key(store.rows(table).key(slot.to_u64())))?
-        run.states[place].set_slot(row, slot)?
-        hours.tables[at].put(slot, row)
+        let row = own.rows.born_to_fill(file_key(store.rows(table).key(slot.to_u64())))?
+        own.rows.set_slot(row, slot)?
+        own.placed.put(slot, row)
         born.push((slot, row))
     }
     // The first hour of a table brings all of its rows, one behind the other.
-    let is_whole = !born.is_empty() && run.states[place].rows() == born.len() && born[0].1 == 0 && born[born.len() - 1].1.to_u64() == born.len() - 1
+    let is_whole = !born.is_empty() && own.rows.rows() == born.len() && born[0].1 == 0 && born[born.len() - 1].1.to_u64() == born.len() - 1
     for column in 0..store.tables[table].shape.kinds.len() {
-        let target = run.states[place].place_of(column.to_u16())
-        let is_done = is_whole && store.tables[table].shape.kinds[column].is_number() && run.states[place].fill_numbers(target, { row => number_in(store.rows(table).value(born[row].0.to_u64(), column)) })
-        if !is_done { for (slot, row) in born { hours.write_cell(store, mut run, place, target, table, slot, row, column)? } }
+        let target = own.rows.place_of(column.to_u16())
+        let is_done = is_whole && store.tables[table].shape.kinds[column].is_number() && own.rows.fill_numbers(target, { row => number_in(store.rows(table).value(born[row].0.to_u64(), column)) })
+        if !is_done { for (slot, row) in born { own.write_cell(store, numbers, target, slot, row, column)? } }
         let _ = step()
     }
 }
@@ -217,9 +378,13 @@ priv fn number_in(value: record.columnar.table.Value) -> (record.file.State, i64
 }
 
 /// `target` is where the column stands in the run (`StateTable.place_of`).
-priv fn HourTables.write_cell(hours: HourTables, store: record.columnar.store.Store, mut run: record.write.OpenRun, place: u64, target: u64, table: u64, slot: u32, row: u32, column: u64) fails { record.write.NotWritten } {
-    run.states[place].set_at(row, target, cell_at(store.strings, store.rows(table), slot.to_u64(), column)?)?
-    if store.tables[table].shape.kinds[column] == .Bytes { hours.numbers.note(mut run, text_key(table, column.to_u16(), row), store.rows(table).value(slot.to_u64(), column))? }
+priv fn Own.write_cell(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, target: u64, slot: u32, row: u32, column: u64) fails { record.write.NotWritten } {
+    let table = own.placed.store
+    own.rows.set_at(row, target, cell_at(store.strings, store.rows(table), slot.to_u64(), column)?)?
+    if store.tables[table].shape.kinds[column] != .Bytes { return }
+    let number = numbers.needed(store.rows(table).value(slot.to_u64(), column))
+    // Nothing was noted of a cell before a run's first hour.
+    if number.is_some() || !own.is_whole { own.notes.push(TextNote { key: text_key(table, column.to_u16(), row), number }) }
 }
 
 fn Placed.put(mut placed: Placed, slot: u32, row: u32) {
@@ -232,27 +397,27 @@ priv fn Placed.row(placed: Placed, slot: u32) -> Option<u32> {
 }
 
 /// Writes the rows that went, the cells that changed and then the rows that came.
-priv fn HourTables.changed_rows(mut hours: HourTables, at: u64, store: record.columnar.store.Store, mut run: record.write.OpenRun, place: u64, step: () -> bool) fails { record.write.NotWritten } {
-    let table = hours.tables[at].store
+priv fn Own.changed_rows(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, step: () -> bool) fails { record.write.NotWritten } {
+    let table = own.placed.store
     let kinds: Vec<record.rows.Kind> = store.tables[table].shape.kinds.clone()
     for gone in store.tables[table].changes.deleted {
-        let held = hours.tables[at].row(gone.slot)
-        if held is .Some(_) { hours.tables[at].rows[gone.slot.to_u64()] = NO_ROW } else { held = run.states[place].row_of(file_key(gone.key))? }
+        let held = own.placed.row(gone.slot)
+        if held is .Some(_) { own.placed.rows[gone.slot.to_u64()] = NO_ROW } else { held = own.rows.row_of(file_key(gone.key))? }
         let .Some(row) = held else { continue }
-        if !run.states[place].is_alive(row) { continue }
-        run.states[place].died(row)?
-        for column in 0..kinds.len() { if kinds[column] == .Bytes { hours.numbers.forget(mut run, text_key(table, column.to_u16(), row))? } }
+        if !own.rows.is_alive(row) { continue }
+        own.rows.died(row)?
+        for column in 0..kinds.len() { if kinds[column] == .Bytes { own.notes.push(TextNote { key: text_key(table, column.to_u16(), row), number: .None }) } }
     }
     for column in store.tables[table].changes.columns {
-        let target = run.states[place].place_of(column.to_u16())
+        let target = own.rows.place_of(column.to_u16())
         for slot in store.tables[table].changes.written(column.to_u64()) {
             // A slot that a new row took over stands among those.
             if !store.rows(table).holds(slot.to_u64()) || contains_sorted(store.tables[table].changes.inserted, slot) { continue }
-            let .Some(row) = hours.tables[at].row(slot) else { fail .Misused { why: "table $table wrote slot $slot, which the recording never saw born" } }
-            hours.write_cell(store, mut run, place, target, table, slot, row, column.to_u64())?
+            let .Some(row) = own.placed.row(slot) else { fail .Misused { why: "table $table wrote slot $slot, which the recording never saw born" } }
+            own.write_cell(store, numbers, target, slot, row, column.to_u64())?
         }
     }
-    hours.new_rows(at, store, store.tables[table].changes.inserted, mut run, place, step)?
+    own.new_rows(store, store.tables[table].changes.inserted, numbers, step)?
 }
 
 /// Whether a sorted list of slots holds `slot`.

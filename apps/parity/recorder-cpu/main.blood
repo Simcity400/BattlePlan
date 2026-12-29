@@ -120,7 +120,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.En
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         if has_looks {
             provide { publish.games.Native } { looks() }
             return 0

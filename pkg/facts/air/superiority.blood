@@ -84,6 +84,7 @@ pub fn superiority_key(key: facts.kit.RowKey) -> str { "${key.high}>${key.low}" 
 pub struct SuperiorityDrawing { numbers: Map<u32, Vec<u32>> }
 pub fn SuperiorityDrawing.new() -> SuperiorityDrawing { SuperiorityDrawing { numbers: Map.new() } }
 impl facts.sweep.Drawing for SuperiorityDrawing {
+    fn is_plain(_drawing: SuperiorityDrawing) -> bool { true }
     fn looks_at(_drawing: SuperiorityDrawing) -> Vec<facts.kit.Field> { superiority_reads() }
     fn put_lines(mut drawing: SuperiorityDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         if superiority_refused(past.tables) is .Some(why) { out.blind(why.why); return }

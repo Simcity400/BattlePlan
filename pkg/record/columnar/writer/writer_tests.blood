@@ -96,6 +96,35 @@ test "one value for most rows is written once" {
     }
 }
 
+test "rows that give only the cells asked for make the same batch as rows with an empty place for every other" {
+    let whole: u64 = (1 << KINDS.len()) - 1
+    // Every column first left out by another row, one that no row leaves out, one that no row gives, and rows that give nothing or all.
+    for masks in [[whole, 0xf7, 0x35, 0u64, whole, 0x81], [0x01, 0x03, 0x09, 0x11, 0xa1, 0x01], [whole, whole, whole, whole, whole, whole], [0u64, 0, 0, 0, 0, 0]] {
+        let (all, asked) = (Batch.new(KINDS, true), Batch.new(KINDS, true))
+        let dense = whole
+        for row in 0u64..6 {
+            let cells = cells_of(row, 26)
+            let (wide, narrow) = (record.rows.Cells.new(), record.rows.Cells.new())
+            narrow.only_asked = true
+            for column in 0..KINDS.len() {
+                if masks[row] >> column & 1 != 0 {
+                    wide.push_same(cells, column)
+                    narrow.push_same(cells, column)
+                } else {
+                    record.rows.skip_cell(mut wide)
+                    record.rows.skip_cell(mut narrow)
+                }
+            }
+            assert wide.len() == KINDS.len() && narrow.len() == masks[row].popcount()
+            all.push(uint.U128.from_u64(row), wide)?
+            asked.push_asked(uint.U128.from_u64(row), masks[row], narrow, mut dense)?
+        }
+        assert all == asked
+        // As many cells as columns are asked for, or the row is refused.
+        assert (try asked.push_asked(uint.U128.from_u64(9), whole, record.rows.Cells.new(), mut dense)) is .Err(_)
+    }
+}
+
 test "a batch that contradicts itself is refused" {
     provide { codec.zstd.Library } {
         let writer = TableWriter.new([.U8])
@@ -243,6 +272,74 @@ test "one value is written for all rows once half of them change" {
                 writer.commit(.Some(move next), .Complete, true, .AsRead, 2)?
                 for slot in 0..40u64 { assert writer.table().value(slot, 0) is .Number(number) && number == 7 }
             }
+        }
+    }
+}
+
+priv fn section_bytes(prepared: Prepared) -> Vec<u8> { if prepared.section is .Some(section) { section.view_of().to_vec() } else { [] } }
+test "one number for all rows is written the same whether they are gone through or not" {
+    provide { codec.zstd.Library } {
+        for seed in 0u64..12 {
+            let random = std.rand.seeded(seed)
+            let count: u64 = if seed % 4 == 0 { 17 } else { 40 + seed * 9 }
+            // The second one goes through all rows at every hour.
+            let (quick, slow) = (TableWriter.new([.U32, .OptionalI32]), TableWriter.new([.U32, .OptionalI32]))
+            let (texts, others) = (record.columnar.texts.Texts.new(), record.columnar.texts.Texts.new())
+            let cells = record.rows.Cells.new()
+            let next: u64 = count
+            let evenly: u64 = 0
+            for hour in 0u64..80 {
+                let batch = Batch.new([.U32, .OptionalI32], true)
+                let (slots, gone): (Vec<u32>, Vec<u32>) = ([], [])
+                let kind = random.below(12)
+                if hour == 0 { for row in 0..count {
+                    cells.clear()
+                    cells.push_number(row.to_i64())
+                    cells.push_optional(.Some(5))
+                    batch.push(uint.U128.from_u64(row), cells)?
+                    slots.push(NEW)
+                } }
+                let held: Vec<u32> = [slot.to_u32() for slot in 0..quick.table().slots() if quick.table().holds(slot)]
+                if hour != 0 && kind < 6 && !held.is_empty() {
+                    let slot = held[random.below(held.len())]
+                    if kind == 0 { gone.push(slot) } else {
+                        // Now and then a row says a number of its own.
+                        cells.clear()
+                        if kind == 5 { cells.push(.Absent, 0) } else { cells.push_number(hour.to_i64()) }
+                        cells.push_optional(.Some(-9))
+                        if kind != 5 {
+                            cells.clear()
+                            cells.push_number(hour.to_i64())
+                            cells.push(.Absent, 0)
+                        }
+                        batch.push(quick.table().key(slot.to_u64()), cells)?
+                        slots.push(slot)
+                    }
+                }
+                if hour != 0 && kind == 7 {
+                    cells.clear()
+                    cells.push_number(1)
+                    cells.push_optional(if hour % 2 == 0 { .None } else { .Some(hour.to_i64()) })
+                    batch.push(uint.U128.from_u64(next), cells)?
+                    slots.push(NEW)
+                    next += 1
+                }
+                if hour != 0 && kind != 5 && kind != 8 { batch.fill(1, if random.below(9) == 0 { .None } else { .Some((hour / 2 + 60_000 * random.below(2)).to_i32()) })? }
+                slow.even = .None
+                if quick.even is .Some(_) && batch.fill is .Some(_) { evenly += 1 }
+                let first = quick.prepare(mut texts, .Placed { slots: slots.clone(), gone: gone.clone() }, batch)?
+                let second = slow.prepare(mut others, .Placed { slots: move slots, gone: move gone }, batch)?
+                assert section_bytes(first) == section_bytes(second) && first.columns == second.columns && first.ops == second.ops
+                quick.commit(.Some(move first), .Complete, true, .AsRead, hour.to_i32())?
+                slow.commit(.Some(move second), .Complete, true, .AsRead, hour.to_i32())?
+                assert quick.table().slots() == slow.table().slots()
+                for slot in 0..quick.table().slots() {
+                    if !quick.table().holds(slot) { continue }
+                    for column in 0u64..2 { assert record.columnar.table.Value.same(quick.table().value(slot, column), slow.table().value(slot, column)) }
+                }
+                if quick.even is .Some(even) { for slot in 0..quick.table().slots() { if quick.table().holds(slot) { assert quick.table().columns[1].holds_optional(slot, if even.value is .Some(number) { .Some(number.to_i64()) } else { .None }) } } }
+            }
+            assert evenly > 20
         }
     }
 }

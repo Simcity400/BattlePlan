@@ -277,7 +277,7 @@ fn World.counts_at(world: World, mut notes: Notes, slot: u32) -> u64 fails { Fai
     let raw = world.own_number(mut notes, slot)?
     if at_number(world.rows.country_counter_inputs, raw) is .Some(at) { at } else { fail notes.input(.CountryCounterInputs, "", .Some(.Country(slot)), "country $raw has no country counter inputs row") }
 }
-pub fn World.country_counter_inputs(world: World, mut notes: Notes, slot: u32) -> view record.tables.domains.presentation.CountryCounterInputRow from { world } fails { Failure } {
+pub fn World.country_counter_inputs(world: World, mut notes: Notes, slot: u32) -> view CountryCounterInputRow from { world } fails { Failure } {
     world.look_at(.CountryCounterInputs)
     world.rows.country_counter_inputs[world.counts_at(mut notes, slot)?]
 }

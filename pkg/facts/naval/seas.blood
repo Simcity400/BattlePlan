@@ -631,6 +631,7 @@ priv fn apart(one: [u64], other: [u64]) -> Vec<u64> {
     own
 }
 impl facts.sweep.Drawing for ConvoysDrawing {
+    fn is_plain(_drawing: ConvoysDrawing) -> bool { true }
     fn looks_at(_drawing: ConvoysDrawing) -> Vec<facts.kit.Field> { convoys_reads() }
     fn put_lines(mut drawing: ConvoysDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let efficiency: view facts.kit.TableAt = past.at(facts.kit.REGIONAL_CONVOY_EFFICIENCY)

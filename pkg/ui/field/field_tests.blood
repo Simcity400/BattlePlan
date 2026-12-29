@@ -127,7 +127,7 @@ test "the text moves only as far as the caret needs" {
     f.set_text("")
     assert f.caret == 0
 }
-test "the caret goes a point and a half beyond the row, and what is selected gets a ground" {
+test "the caret fits the text clip, and what is selected gets a ground" {
     let look = Look { ground: draw.marks.Rgba.of(7, 15, 34, 36), caret: draw.marks.Rgba.of(192, 222, 255, 255), width: 2.0, active: (2.0, draw.marks.Rgba.of(1, 2, 3, 255)), inactive: (1.0, draw.marks.Rgba.of(4, 5, 6, 255)) }
     // Where the recorded page of the Rust app draws the row and the caret.
     let line = draw.marks.Rect.from_size(10.0, 7.0, 74.75, 16.0)
@@ -137,15 +137,28 @@ test "the caret goes a point and a half beyond the row, and what is selected get
         f.draw_ground(mut out, draw.marks.Key.of("field"), line, look, { at => at.to_f32() * 7.475 })
         f.draw_caret(mut out, draw.marks.Key.of("field"), line, look, { at => at.to_f32() * 7.475 })
         assert out.records.len() == 1
-        assert out.records[0].a == [84.75f32, 5.5f32, 84.75f32, 24.5f32] && out.records[0].b[0] == 1.0
+        assert out.records[0].a == [84.0f32, 6.0f32, 86.0f32, 24.0f32]
         let _ = f.key(.Left, SHIFT, 0.0)
         let again = draw.marks.Out.new()
         f.draw_ground(mut again, draw.marks.Key.of("field"), line, look, { at => at.to_f32() * 7.475 })
         assert again.records.len() == 1 && again.records[0].a[0] == 77.275 && again.records[0].a[1] == 7.0
     }
 }
-test "the row in a field is as high as its letters, on the line that they stand on" {
-    // Eleven pixels of Inter in a field of 32: a line of text would be 17 high.
-    let row = letters_row(draw.marks.Rect.of(10.0, 40.0, 200.0, 72.0), 4.0, 10.66, 2.65)
-    assert row.x0 == 4.0 && row.x1 == 200.0 && row.y0 == 60.0f32 - 10.66 && row.y1 == 62.65f32
+test "the focused Zoom field has the same visible caret and baseline at both display scales as the Rust app" {
+    // The menu uses 90% interface scale. Inter's 13 point ascent and descent are from glyph.lines_tests.
+    provide { sys.maths.C } {
+        let field = Field.new("100")
+        let ink = draw.marks.Rgba.of(192, 222, 255, 255)
+        for (s, top, y0, y1, base) in [(0.9f32, 544.2f32, 495.0f32, 511.0f32, 507.0f32), (1.35f32, 545.0f32, 744.0f32, 768.0f32, 762.0f32)] {
+            let room = draw.marks.Rect.from_size(10.0, top * s, 24.0 * s, 30.0 * s)
+            let ascent = std.f32.from_bits(0x4149_8000) * s
+            let descent = std.f32.from_bits(0x4048_b000) * s
+            let row = letters_row(room, 4.0, ascent, descent)
+            let look = Look { ground: ink, caret: ink, width: 2.0 * s, active: (2.0 * s, ink), inactive: (s, ink) }
+            let out = draw.marks.Out.new()
+            field.draw_caret(mut out, draw.marks.Key.of("zoom"), row, look, { at => at.to_f32() * 6.0 * s })
+            assert out.records[0].a[1] == y0 && out.records[0].a[3] == y1
+            assert row.x0 == 4.0 && row.x1 == room.x1 && letters_origin(row, ascent).y == base
+        }
+    }
 }

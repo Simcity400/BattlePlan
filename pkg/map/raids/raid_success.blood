@@ -239,13 +239,13 @@ priv fn SuccessInputs.slot_of(_own: SuccessInputs, words: RaidDesk, mut pen: Rai
 priv fn intercepts(enabled: u32, supported: u32) -> bool { enabled & supported & 1 == 0 && enabled & supported & 4 != 0 }
 
 /// How much of an ace a wing of this size has.
-priv fn SuccessInputs.ace_share(own: SuccessInputs, words: RaidDesk) -> i64 { if own.held.one(game.values.raids.operands.ACE_WING, game.values.raids.operands.ACE_WING_PLANES) is .Some(planes) { ace_wing_scale(planes, words.hour.raids.rules.ace_wing_size, words.hour.raids.rules.ace_wing_size_max_bonus) } else { 100_000 } }
+priv fn SuccessInputs.ace_share(own: SuccessInputs, words: RaidDesk) -> i64 fails { content.Refused } { if own.held.one(game.values.raids.operands.ACE_WING, game.values.raids.operands.ACE_WING_PLANES) is .Some(planes) { ace_wing_scale(planes, ruled(words.hour.raids.rules.ace_wing)?) } else { 100_000 } }
 priv fn SuccessInputs.has_ace(own: SuccessInputs) -> bool { (own.held.one(game.values.raids.operands.ACE, game.values.raids.operands.ACE_ALIVE) ?? 0) != 0 }
 @overflow(wrap)
 priv fn SuccessInputs.ace(own: SuccessInputs, words: RaidDesk, key: u32) -> i64 fails { content.Refused } {
     if !own.has_ace() { return 0 }
     let more = own.modifier(words, game.values.raids.operands.ACE_OWNER_MODIFIERS, game.values.modifier_keys.ACE_EFFECTIVENESS_FACTOR)?
-    times(times(own.modifier(words, game.values.raids.operands.ACE_MODIFIERS, key)?, own.ace_share(words)), 100_000 + more)
+    times(times(own.modifier(words, game.values.raids.operands.ACE_MODIFIERS, key)?, own.ace_share(words)?), 100_000 + more)
 }
 /// The defence, the agility or the bombs of a wing in the weather and at the hour of its raid.
 @overflow(wrap)
@@ -262,7 +262,7 @@ priv fn SuccessInputs.in_the_air(own: SuccessInputs, words: RaidDesk, name: str)
     } else {
         factor = factor + own.sum_of(game.values.raids.operands.WING_MODIFIERS, key) + own.sum_of(game.values.raids.operands.WING_COUNTRY_MODIFIERS, key)
         if own.has_ace() {
-            let share = own.ace_share(words)
+            let share = own.ace_share(words)?
             for row in own.held.rows {
                 if row.key != key { continue }
                 if row.kind == game.values.raids.operands.ACE_MODIFIERS { factor = factor + times(share, row.raw) }

@@ -27,9 +27,8 @@
 /// | CharacterOperatives | `LEADERS`, `LEADER_TRAITS`; an operative whose object isn't there is looked for at every hour |
 /// | CharacterPortraits | the hooks of `portraits`, list by list |
 ///
-/// **A commander's experience is that of noon.** Rust reads it once a day with the traits that he is learning (`COMMANDER_PROGRESS_HOUR`), and at once for one it hasn't seen. Until the next noon it tells
-/// that number, also in a row that is told again for another reason. The recording says so, and so must this. After an hour in which commanders couldn't be told, all of them are read again
-/// and bring the experience they have then, as in Rust.
+/// **A commander's experience is that of the hour in which he was touched last,** and every change of it is a touch. The traits that he is learning are read at noon (`COMMANDER_PROGRESS_HOUR`). Today's app tells his experience as it was at the last noon as well, up to 23 hours late.
+/// After an hour in which commanders couldn't be told, all of them are read again.
 ///
 /// **What it costs.** An hour in which nobody was touched asks the watches and makes no row: it reads nothing of any character, but for the operatives without an object. Otherwise it reads those
 /// who were touched, and all roles (76 bytes a character, in one guarded pass) only when `CHARACTER_ROSTER` or `ROLE_CENSUS` moved. Noon reads the commanders again that were touched since the noon before.
@@ -98,8 +97,6 @@ priv fn read_alone(move errands: Vec<Errand>) -> Option<Vec<Done>> needs { engin
 }
 
 priv const NO_CREW: str = "the threads that read characters gave no answer"
-/// Whether a commander's experience is that of the last noon, as in Rust. With `false` it is that of the hour in which `LEADERS` was last touched for him: what he learns is then read with him at every hour, and its table is still told at noon.
-priv const IS_EXPERIENCE_OF_NOON: bool = true
 priv const EVERYTHING: u32 = std.u32.MAX
 
 priv fn Characters.walk_all(mut characters: Characters, at: collector.projection.At, portrait_hooks: Option<str>, read: (move Vec<Errand>) -> Option<Vec<Done>>) needs { collector.core.Reading } {
@@ -124,7 +121,7 @@ priv fn Characters.walk_all(mut characters: Characters, at: collector.projection
     }
     if portrait_hooks is .Some(why) { characters.people.ledgers.pictures.refuse(why.clone()) }
 
-    let is_noon = !IS_EXPERIENCE_OF_NOON || record.tables.Table.should_walk(.UnitLeaderTraitExperience, at.hour, at.is_forced)
+    let is_noon = record.tables.Table.should_walk(.UnitLeaderTraitExperience, at.hour, at.is_forced)
     let errands = characters.people.errands(at.game, is_noon, portrait_hooks.is_none())
     // All that was touched is noted now.
     characters.looked = at.look
@@ -297,8 +294,6 @@ priv fn People.wait_no_more(mut people: People) {
 
 /// In place of `walk` and `tell` in an hour in which nobody could read. The tables that were due are told whole the next time. What was read before still stands.
 pub fn Characters.missed(mut characters: Characters, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> CharacterTables {
-    // Whoever is read before the next noon brings the experience that he has then, as in Rust.
-    if record.tables.Table.should_walk(.UnitLeaderTraitExperience, at.hour, at.is_forced) { characters.people.noon = characters.people.noon.wrapping_add(1) }
     let mode = characters.mode
     CharacterTables {
         characters: miss(mut characters.people.ledgers.person, .Characters, mode, stretch, at, why)

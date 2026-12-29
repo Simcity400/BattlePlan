@@ -47,8 +47,8 @@ fn Sea.is_whole(sea: Sea, table: record.tables.Table) -> bool { sea.frame().is_c
 fn Sea.row<T: record.rows.Row + record.derive.Tabled>(sea: Sea, number: u64) -> Option<T> from {} fails { content.Refused } { told(try sea.frame().find_available<T>(number))? }
 /// How a table lacks what somebody looks for, in the words that the app has for each case; none where it is whole.
 fn Sea.gap(sea: Sea, table: record.tables.Table) -> Option<str> {
-    let .Some(held) = sea.frame().table(table) else { return .Some(record.derive.NOT_SELECTED) }
-    match held.stand {
+    let .Some(stand) = sea.frame().stand(table) else { return .Some(record.derive.NOT_SELECTED) }
+    match stand {
         .Complete => .None
         .Truncated { missing } => .Some("$missing rows not reached")
         .Unavailable { reason } => .Some(reason.clone())

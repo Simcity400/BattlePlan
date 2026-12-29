@@ -63,8 +63,6 @@ pub struct Changing { pub control: Control, pub text: str }
 @derive(Eq)
 pub struct Frame {
     pub title: str
-    /// What happened when this hour was recorded, in the title and in its tip.
-    pub hour_note: Option<(str, str)> = .None
     pub short: Option<str> = .None
     pub icon: Option<value.Art> = .None
     pub icon_ink: Option<draw.marks.Rgba> = .None
@@ -94,8 +92,7 @@ pub fn Frame.change(frame: Frame, layout: FrameLayout, control: Control) -> Opti
     .None
 }
 pub fn Frame.shown_title(frame: Frame) -> str {
-    let title = if frame.back is .Some(drill) { drill.title_in(frame.title) } else { frame.title.clone() }
-    if frame.hour_note is .Some((label, _)) { "$label · $title" } else { title }
+    if frame.back is .Some(drill) { drill.title_in(frame.title) } else { frame.title.clone() }
 }
 pub fn Frame.expand_shown(frame: Frame) -> Option<Expand> { if frame.editing || frame.exported is .Some(_) { .None } else { frame.expand } }
 pub fn Frame.is_time_static(frame: Frame) -> bool { if frame.time is .Some(chip) { chip.is_static } else { false } }
@@ -192,7 +189,7 @@ pub fn FrameLayout.of(frame: Frame, width: f32, height: f32, shows_summary: bool
     if width < f.fold_time_width { base.time = false; base.expand = false }
     let whole = frame.shown_title()
     let titles: Vec<str> = [whole.clone()]
-    if frame.short is .Some(short) { if !short.is_empty() && short != whole && frame.back is .None && frame.hour_note.is_none() { titles.push(short.clone()) } }
+    if frame.short is .Some(short) { if !short.is_empty() && short != whole && frame.back is .None { titles.push(short.clone()) } }
     let folds = base.folds(frame.back is .Some(_))
     for title in titles {
         let title_width = cx.width(title, f.title_font)
@@ -425,7 +422,7 @@ priv fn Header.laid(h: Header, kept: HeaderParts, all: HeaderParts, title: str, 
     }
     let end = right + control_gap - gap
     let line = h.cx.fit_whole(title, f.title_font, (end - left).max(0.0) + f.fit_slack)
-    if is_short || h.frame.hour_note.is_some() { line.truncated = true }
+    if is_short { line.truncated = true }
     let behind = left + line.width
     if h.shows_summary && stage.summary && h.frame.summary is .Some(words) {
         let room = end - behind - gap

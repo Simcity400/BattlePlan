@@ -43,7 +43,7 @@ fn follow_output(past: oracle.Past, captured: oracle.Captured, mut report: oracl
 
 /// Holds the output of each hour in which both tables were read against the lines of that hour.
 @derive(Copy)
-priv struct Census {
+struct Census {
     since: i32
     compared: u64
     /// Hours in which a value of one of the two is damaged.
@@ -62,7 +62,7 @@ priv fn Census.observe(mut census: Census, frame: record.derive.Frame, mut repor
     }
     census.compare(record.derive.kept(outputs)?.view_of(), record.derive.kept(lines)?.view_of(), frame.hour, mut report)?
 }
-priv fn Census.compare(mut census: Census, rows: [record.tables.domains.economy.ProductionLineOutputRow], lines: [record.tables.domains.economy.ProductionLineRow], hour: i32, mut report: oracle.Report) fails { record.Invalid } {
+fn Census.compare(mut census: Census, rows: [record.tables.domains.economy.ProductionLineOutputRow], lines: [record.tables.domains.economy.ProductionLineRow], hour: i32, mut report: oracle.Report) fails { record.Invalid } {
     let live: Vec<record.tables.domains.economy.ProductionLineOutputRow> = []
     for row in rows {
         if row.since_hour != census.since { fail oracle.invalid("ProductionLineOutput restarted its observation within the branch") }
@@ -98,7 +98,7 @@ priv fn produces(kind: u8, purpose: record.tables.base.OutputPurpose) -> bool {
         .Unknown => true
     }
 }
-priv fn Census.finish(census: Census, mut report: oracle.Report) {
+fn Census.finish(census: Census, mut report: oracle.Report) {
     report.compared("ProductionLineOutput census self-check", census.compared)
     if census.unclassified != 0 { report.limitation("a live output row whose ticks the collector could not classify has no purpose to compare with its line's kind", "ProductionLineOutput purpose: ${census.unclassified}") }
     if census.unavailable != 0 { report.limitation("production line output or its census unavailable at a read prevents that publication's census self-check", "ProductionLineOutput census: ${census.unavailable}") }

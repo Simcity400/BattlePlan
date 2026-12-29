@@ -94,6 +94,42 @@ pub struct StateRow {
     pub single_controller: record.rows.Recorded<Option<u32>>
     @record.rows.Row(nested: true) pub infrastructure: record.rows.Recorded<Option<StateInfrastructure>>
     @record.rows.Row(nested: true) pub marked_owners: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub controller_weights: record.rows.Recorded<Option<ControllerWeights>>
+    @record.rows.Row(nested: true) pub building_limits: record.rows.Recorded<Option<StateBuildingLimits>>
+    @record.rows.Row(nested: true) pub province_limits: record.rows.Recorded<Option<Vec<ProvinceLimits>>>
+    @record.rows.Row(nested: true) pub slot_queues: record.rows.Recorded<Option<SlotQueues>>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ProvinceLimits { pub provinces: Vec<u32>, pub values: StateBuildingLimits }
+
+@derive(Copy, Eq, record.rows.Value)
+pub struct SlotQueue { pub building_type: u32, pub occupied: i16, pub converting: i16 }
+
+@derive(Eq, record.rows.Value)
+pub struct SlotQueues { pub planned: i32, pub entries: Vec<SlotQueue> }
+
+@derive(Eq, record.rows.Value)
+pub struct ControllerWeights {
+    pub total: i32
+    pub entries: Vec<ControllerWeight>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ControllerWeight { pub country: u32, pub weight: i32 }
+
+@derive(Eq, record.rows.Value)
+pub struct StateBuildingLimits {
+    pub country: u32
+    pub entries: Vec<StateBuildingLimit>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct StateBuildingLimit {
+    pub building_type: u32
+    pub bonus: i16
+    pub current: i32
+    pub maximum: i32
 }
 
 @derive(Eq, Copy, record.rows.Value)

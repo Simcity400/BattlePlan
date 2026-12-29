@@ -68,7 +68,11 @@ def capture(name, program):
             tree = result["initial"]
             if not tree:
                 raise asks.Wrong("no spoken tree")
+            # A widget can take several presses while its group keeps focus. Walk out of
+            # the first stop before looking for its return, even when labels repeat.
             widgets = table.names["initial"].dashboard.widgets
+            # On the tall fixture all widgets are identical. Each hidden frame gains
+            # its header and body controls only once the keyboard scrolls it into view.
             extra = 0
             if fixture == "tall" and any(node["role"] == "Group" and node["label"] == widgets[0].name for node in tree):
                 extra = len(widgets[0].semantics) * sum(widget.hidden for widget in widgets)

@@ -17,6 +17,18 @@ priv fn judged_shared<T: record.rows.Row>(table: record.tables.Table, prev: [T],
     (all.wrong, all.open, all.right)
 }
 
+test "each contradiction keeps its key when several rows disagree in one column" {
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    add(mut found, "manpower_available", .Wrong(""), "0xd: ending 0, starting 224")
+    add(mut found, "manpower_available", .Wrong(""), "0xe: ending 7, starting 500")
+    let report = finish_judged(found)
+    assert report.wrong == 2
+    assert report.lines == [
+        "WRONG manpower_available: 1, first 0xd: ending 0, starting 224",
+        "WRONG manpower_available: 1, first 0xe: ending 7, starting 500"
+    ]
+}
+
 test "a counter moving between captures cannot vouch for a change in another table" {
     let old: record.tables.domains.world.StateRow = blank(0, 1)?
     old.manpower_available = 10_000
@@ -41,8 +53,8 @@ test "a table of the day is as old as its hour, and at that hour it has to be th
     let old: record.tables.domains.air.AirStatisticsRow = blank(0, 1)?
     let new = old.clone()
     new.channels_3 = 5
-    // AirStatistics is read at 5:00.
-    assert judged_shared(.AirStatistics, [old.clone()], [old.clone()], [new.clone()], [new.clone()], shared_ctx(34, false, true, false))? == (0, 0, 1)
+    // AirStatistics is read at 5:00: off-slot fresh values stay OPEN (unobserved), on-slot fails.
+    assert judged_shared(.AirStatistics, [old.clone()], [old.clone()], [new.clone()], [new.clone()], shared_ctx(34, false, true, false))? == (0, 1, 0)
     assert judged_shared(.AirStatistics, [old.clone()], [old.clone()], [new.clone()], [new.clone()], shared_ctx(29, false, true, false))? == (1, 0, 0)
     // At another hour ending may not have changed it.
     assert judged_shared(.AirStatistics, [new.clone()], [old], [new.clone()], [new], shared_ctx(34, false, true, false))? == (1, 0, 0)
@@ -56,11 +68,11 @@ test "a country that the hooks have vouched for longer than a day may not differ
     // Nobody says when ending has read it.
     assert judged_shared(.TrainInventory, [old.clone()], [old.clone()], [new.clone()], [new.clone()], ctx)? == (1, 0, 0)
     // A country without rows gets its first ones. At 4:00 and not at 7:00 it is country 4's turn.
-    assert judged_shared(.TrainInventory, [], [], [new.clone()], [new.clone()], ctx)? == (0, 0, 1)
+    assert judged_shared(.TrainInventory, [], [], [new.clone()], [new.clone()], ctx)? == (0, 1, 0)
     let fourth = record.tables.domains.land.TrainInventoryRow { country: 4, ..new.clone() }
     assert judged_shared(.TrainInventory, [], [], [fourth.clone()], [fourth], ctx)? == (1, 0, 0)
     let _ = ctx.slices.insert(slice_key(.TrainInventory, 7), 77)
-    assert judged_shared(.TrainInventory, [old.clone()], [old.clone()], [new.clone()], [new.clone()], ctx)? == (0, 0, 1)
+    assert judged_shared(.TrainInventory, [old.clone()], [old.clone()], [new.clone()], [new.clone()], ctx)? == (0, 1, 0)
     let _ = ctx.slices.insert(slice_key(.TrainInventory, 7), 76)
     assert judged_shared(.TrainInventory, [old.clone()], [old.clone()], [new.clone()], [new.clone()], ctx)? == (1, 0, 0)
     ctx.ending_is_today = true
@@ -109,8 +121,8 @@ test "today's keeps finished technologies and lets a commander's experience jump
     before.experience = 17_273_125
     assert judged_shared(.UnitLeaders, [now.clone()], [before.clone()], [now.clone()], [now.clone()], shared_ctx(25, true, false, false))? == (0, 1, 0)
     assert judged_shared(.UnitLeaders, [now.clone()], [before.clone()], [now.clone()], [now.clone()], shared_ctx(25, false, true, false))? == (1, 0, 0)
-    // Read at 12:00: until then yesterday's stands.
-    assert judged_shared(.UnitLeaders, [before.clone()], [before.clone()], [now.clone()], [now.clone()], shared_ctx(25, false, true, false))? == (0, 0, 1)
+    // Read at 12:00: off-slot fresh experience stays OPEN, on-slot fails.
+    assert judged_shared(.UnitLeaders, [before.clone()], [before.clone()], [now.clone()], [now.clone()], shared_ctx(25, false, true, false))? == (0, 1, 0)
     assert judged_shared(.UnitLeaders, [before.clone()], [before], [now.clone()], [now], shared_ctx(36, false, true, false))? == (1, 0, 0)
 }
 
@@ -151,6 +163,17 @@ test "the days that a grant has left are the same" {
     let ctx = shared_ctx(100, true, false, false)
     let _ = ctx.expiry.insert(3, (7, 0))
     assert judged_shared(.DoctrineMasteryGrants, [a.clone()], [a.clone()], [b.clone()], [b.clone()], ctx)? == (0, 0, 1)
+    // Ending refreshed the grant at event five. Starting counts from zero at the shared hour.
+    a.expiry_events_at_anchor = 5
+    a.days_at_anchor = 149
+    assert judged_shared(.DoctrineMasteryGrants, [a.clone()], [a.clone()], [b.clone()], [b.clone()], ctx)? == (0, 0, 1)
+    // The raw fields alone agree, but the two countries have counted different numbers of days.
+    assert judged_shared(.DoctrineMasteryGrants, [b.clone()], [b.clone()], [b.clone()], [b.clone()], ctx)? == (1, 0, 0)
+    a.expiry_events_at_anchor = 8
+    a.days_at_anchor = 146
+    assert judged_shared(.DoctrineMasteryGrants, [a.clone()], [a.clone()], [b.clone()], [b.clone()], ctx)? == (1, 0, 0)
+    a.expiry_events_at_anchor = 0
+    a.days_at_anchor = 154
     b.days_at_anchor = 146
     assert judged_shared(.DoctrineMasteryGrants, [a.clone()], [a], [b.clone()], [b], ctx)? == (1, 0, 0)
 }
@@ -250,6 +273,53 @@ test "a new start of political observation cannot vouch for the old streams" {
     fresh.since_hour = 100
     fresh.streams = 0
     assert judged_shared(.PoliticsCaptureCoverage, [old.clone()], [old], [fresh.clone()], [fresh], shared_ctx(100, false, false, false))? == (0, 1, 1)
+}
+
+test "two recordings may assign a group fact different epochs but must agree on its value and ordinal" {
+    let span = record.tables.derived.GroupSpanRow { kind: 5, group: 3, value: 23, epoch: 931, ordinal: 1 }
+    let earlier = table_of([span])?
+    assert same_group_facts(earlier, table_of([record.tables.derived.GroupSpanRow { epoch: 1, ..span }])?)?
+    assert !same_group_facts(earlier, table_of([record.tables.derived.GroupSpanRow { epoch: 1, ordinal: 2, ..span }])?)?
+    assert !same_group_facts(earlier, table_of([record.tables.derived.GroupSpanRow { value: 22, ..span }])?)?
+    let other = record.tables.derived.GroupSpanRow { value: 24, epoch: 932, ..span }
+    assert !same_group_facts(table_of([span, other])?, table_of([span, record.tables.derived.GroupSpanRow { epoch: 931, ..other }])?)?
+}
+
+test "equal empty gain tables cannot clear a missing starting roster" {
+    let before: Vec<Option<record.hour.TableRows>> = [.None for _ in 0..record.tables.TABLE_COUNT]
+    let now: Vec<Result<record.hour.TableRows, record.hour.TableRefused>> = [.Err(.Unavailable { table: "", reason: "" }) for _ in 0..record.tables.TABLE_COUNT]
+    let traits = record.tables.Table.UnitLeaderTraits.id().to_u64()
+    let leaders = record.tables.Table.UnitLeaders.id().to_u64()
+    let leader: record.tables.domains.intelligence.UnitLeaderRow = blank(0, 20)?
+    let held = record.tables.domains.intelligence.UnitLeaderTraitRow { leader_reference: 20, ordinal: 0, token_id: 8, definition_ordinal: 1, token: b"old" }
+    now[leaders] = .Ok(table_of([leader.clone()])?)
+    now[traits] = .Ok(table_of([held.clone()])?)
+    before[leaders] = .Some(table_of([leader])?)
+    before[traits] = .Some(table_of([held])?)
+    let none = table_of<record.tables.derived.LeaderTraitGainRow>([])?
+    let roster = table_of([record.tables.derived.LeaderTraitGainRow { leader: 20, hour: 7, token: 8, class: 0, spelling: b"old" }])?
+    assert shared_derivation(.LeaderTraitGains, none, none, before, now, now, 7)? is .Some(.Wrong(_))
+    assert shared_derivation(.LeaderTraitGains, none, roster, before, now, now, 7)? is .Some(.Right(_))
+}
+
+test "the starting roster has old traits as well as the gains at the ending hour" {
+    let old = record.tables.domains.intelligence.UnitLeaderTraitRow { leader_reference: 20, ordinal: 0, token_id: 8, definition_ordinal: 1, token: b"old" }
+    let new = record.tables.domains.intelligence.UnitLeaderTraitRow { leader_reference: 20, ordinal: 1, token_id: 9, definition_ordinal: 2, token: b"new" }
+    let prior = table_of([old.clone()])?
+    let now = table_of([old, new])?
+    let leader: record.tables.domains.intelligence.UnitLeaderRow = blank(0, 20)?
+    let leaders = table_of([leader])?
+    let held = record.tables.derived.LeaderTraitGainRow { leader: 20, hour: 7, token: 8, class: 0, spelling: b"old" }
+    let first = record.tables.derived.LeaderTraitGainRow { leader: 20, hour: 7, token: 9, class: 0, spelling: b"new" }
+    let gained = record.tables.derived.LeaderTraitGainRow { class: 1, ..first.clone() }
+    let ending = table_of([gained.clone()])?
+    let starting = table_of([held.clone(), first.clone()])?
+    assert trait_gains(ending, starting, now, prior, leaders, 7)? is .Right(_)
+    assert trait_gains(ending, table_of([held])?, now, prior, leaders, 7)? is .Wrong(_)
+    assert trait_gains(ending, starting, now, prior, table_of<record.tables.domains.intelligence.UnitLeaderRow>([])?, 7)? is .Wrong(_)
+    assert trait_gains(table_of([first])?, starting, now, prior, leaders, 7)? is .Wrong(_)
+    gained.spelling = b"other"
+    assert trait_gains(table_of([gained])?, starting, now, prior, leaders, 7)? is .Wrong(_)
 }
 
 test "a source or history that differs cannot vouch for a derived result" {
@@ -364,4 +434,97 @@ test "a transfer needs two equal signed steps, even if both steps have the same 
     }
     let bad = judge_shared_table(.AirTransferInputs, cur, starting, .Some(prev), .Some(next_bad), shared_ctx(10, false, true, false))?
     assert bad.wrong == 1
+}
+
+test "T095: unobserved fresh values stay OPEN or fail at both clocks, never certified right" {
+    // 1. SupplyNodes.available = 999999999 planted into starting: off-slot is OPEN (never right), due/stale is WRONG.
+    let node: record.tables.domains.land.SupplyNodeRow = blank(0, 7u64 << 32 | 1)?
+    let planted = node.clone()
+    planted.available = 999_999_999
+    let off = shared_ctx(100, false, false, false)
+    let _ = off.slices.insert(slice_key(.SupplyNodes, 7), 90)
+    assert judged_shared(.SupplyNodes, [node.clone()], [node.clone()], [planted.clone()], [planted.clone()], off)? == (0, 1, 0)
+    let due = shared_ctx(100, false, false, false)
+    let _ = due.slices.insert(slice_key(.SupplyNodes, 7), 100)
+    assert judged_shared(.SupplyNodes, [node.clone()], [node.clone()], [planted.clone()], [planted], due)? == (1, 0, 0)
+
+    // 2. Removed ProductionLines row in starting: off-slot (slot != 8) is OPEN, daily slot (slot == 8) is WRONG.
+    let line: record.tables.domains.economy.ProductionLineRow = blank(0, 1)?
+    assert judged_shared(.ProductionLines, [line.clone()], [line.clone()], [], [], shared_ctx(100, false, false, false))? == (0, 1, 0)
+    assert judged_shared(.ProductionLines, [line.clone()], [line], [], [], shared_ctx(104, false, false, false))? == (1, 0, 0)
+
+    // 3. SliceReads and first rows without next hour stay OPEN (not WRONG), and fail when altered in next hour.
+    let slice = record.tables.domains.politics.SliceReadRow { table: record.tables.Table.TrainInventory.id().to_u32(), owner: 7, sample_hour: 100 }
+    let no_next = judge_shared_table(.SliceReads, table_of<record.tables.domains.politics.SliceReadRow>([])?, table_of([slice])?, .Some(table_of<record.tables.domains.politics.SliceReadRow>([])?), .None, shared_ctx(100, false, false, false))?
+    assert (no_next.wrong, no_next.open, no_next.right) == (0, 1, 0)
+    let dropped_next = judged_shared(.SliceReads, [], [], [slice], [], shared_ctx(100, false, false, false))?
+    assert dropped_next == (1, 0, 0)
+    let train: record.tables.domains.land.TrainInventoryRow = blank(0, 7)?
+    let first_no_next = judge_shared_table(.TrainInventory, table_of<record.tables.domains.land.TrainInventoryRow>([])?, table_of([train.clone()])?, .Some(table_of<record.tables.domains.land.TrainInventoryRow>([])?), .None, shared_ctx(100, false, false, false))?
+    assert (first_no_next.wrong, first_no_next.open, first_no_next.right) == (0, 1, 0)
+    assert judged_shared(.TrainInventory, [], [], [train], [], shared_ctx(100, false, false, false))? == (1, 0, 0)
+
+    // 4. Clock counter cannot certify itself when no command ran; with a command it stays OPEN, and fails if next drops.
+    let c0: record.tables.domains.world.ClockRow = blank(0, 0)?
+    c0.unit = .Some(10)
+    let c1 = c0.clone()
+    c1.unit = .Some(11)
+    let c_back = c0.clone()
+    c_back.unit = .Some(9)
+    assert judged_shared(.Clock, [c0.clone()], [c0.clone()], [c1.clone()], [c1.clone()], shared_ctx(100, false, false, true))? == (1, 0, 0)
+    let with_cmd = shared_ctx(100, false, false, true)
+    with_cmd.ordered = ordered_of("100,1:2:COrderAssignCommand:1", 100)?
+    assert judged_shared(.Clock, [c0.clone()], [c0.clone()], [c1.clone()], [c1.clone()], with_cmd)? == (0, 1, 0)
+    assert judged_shared(.Clock, [c0.clone()], [c0], [c1], [c_back], with_cmd)? == (1, 0, 0)
+
+    // 5. ReservedCountryNaming.country_intel_sample: OPEN without next hour, WRONG if fresh neighbour altered.
+    let n0: record.tables.domains.presentation.ReservedCountryNamingRow = blank(0, 0)?
+    n0.country_intel_sample = .Value(.Some(record.tables.domains.presentation.ReservedCountryIntelSample { sample_hour: 90, vector_count: 1 }))
+    let n1 = n0.clone()
+    n1.country_intel_sample = .Value(.Some(record.tables.domains.presentation.ReservedCountryIntelSample { sample_hour: 100, vector_count: 2 }))
+    let n2 = n0.clone()
+    n2.country_intel_sample = .Value(.Some(record.tables.domains.presentation.ReservedCountryIntelSample { sample_hour: 99, vector_count: 3 }))
+    let intel_no_next = judge_shared_table(.ReservedCountryNaming, table_of([n0.clone()])?, table_of([n1.clone()])?, .Some(table_of([n0.clone()])?), .None, shared_ctx(100, false, false, false))?
+    assert (intel_no_next.wrong, intel_no_next.open, intel_no_next.right) == (0, 1, 0)
+    assert judged_shared(.ReservedCountryNaming, [n0.clone()], [n0], [n1], [n2], shared_ctx(100, false, false, false))? == (1, 0, 0)
+}
+
+priv fn synthetic_row(table: record.tables.Table, key: record.file.Key, mutate_first: bool) -> record.hour.TableRows fails { record.file.Refused } {
+    let cols = table.columns()
+    let planes: Vec<record.file.Plane> = []
+    for i in 0..cols.len() {
+        let is_num = cols[i].kind.is_number()
+        let plane = record.file.Plane.with_capacity(if is_num { .Number } else { .Bytes }, 1)
+        let num = if i == 0 && mutate_first { 2i64 } else { 1i64 }
+        let bytes: [u8; 1] = if i == 0 && mutate_first { [2u8] } else { [1u8] }
+        if is_num { plane.set(0, .Value, num, [])? } else { plane.set(0, .Value, 0, bytes)? }
+        planes.push(move plane)
+    }
+    record.hour.TableRows { keys: [key], rows: [0u32], columns: move planes }
+}
+
+test "T097: recovering 30 refused tables rejects a single mutated cell in every table at the recovery clock" {
+    let recovered: [record.tables.Table; 30] = [
+        .CountryIntel, .LogisticsEquipment, .StateBaseResources, .AirStatistics, .DecisionCounts, .ProductionLines
+        .Stockpiles, .ResearchSlots, .UnitLeaderTraitExperience, .StateBuildingInputs, .CountryExperience, .HubMotorization
+        .DisruptedSupply, .PurchaseContracts, .PreferredTactics, .SunkShips, .OperationTokens, .AirAces
+        .PeaceConferences, .SubunitDesigns, .SunkConvoys, .LendLeaseEquipment, .TrainInventory, .SupplyNodes
+        .AvailableAdvisors, .StateCores, .StateResources, .Focus, .CompletedFocuses, .CountryStabilityInputs
+    ]
+    let hour = 100i32
+    let key = record.file.Key { high: 0, low: 7u64 << 32 | 7 }
+    let ctx = shared_ctx(hour, false, false, false)
+    for table in recovered {
+        if table.cadence() == .Sliced {
+            if owner_of(table, key) is .Some(owner) { let _ = ctx.slices.insert(slice_key(table, owner), hour) }
+        }
+        let clean = synthetic_row(table, key, false)?
+        let mutated = synthetic_row(table, key, true)?
+        // Clean recovered table at recovery clock (prev = None because refused at H-1) passes.
+        let ok = judge_shared_table(table, clean.clone(), clean.clone(), .None, .Some(clean.clone()), ctx)?
+        assert (ok.wrong, ok.open, ok.right) == (0, 0, 0)
+        // Mutating one cell in any of the 30 recovered tables fails as WRONG, never OPEN or right.
+        let bad = judge_shared_table(table, clean.clone(), mutated.clone(), .None, .Some(mutated), ctx)?
+        assert bad.wrong == 1 && bad.open == 0 && bad.right == 0
+    }
 }

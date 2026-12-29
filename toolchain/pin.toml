@@ -89,6 +89,11 @@ patches = [
     "0085-fix-query-every-recorded-loan-ring-goes-over-the-poo.patch",
 ]
 
+[release]
+tag = "blood-b07684778963"
+archive = "battleplan-compiler-b07684778963-linux-x64-no-gcc.tar.xz"
+sha256 = "ea2ef9b0d291d867cb91d299537520bc5694751bdaa476e877f9e56e903ddec4"
+
 [win32]
 archive = "blood-7c72cc1-windows.tar.gz"
 size = 120196371

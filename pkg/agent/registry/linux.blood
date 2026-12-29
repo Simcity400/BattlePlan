@@ -1,5 +1,4 @@
-/// What the commands around the recorder say of themselves on Linux, in #1949's words: there the native game has a recorder without an icon that launches it, and the one for Windows runs under
-/// Proton. On Windows nothing here is asked, and schema and help are as they were.
+/// Recorder help and errors. On Linux the native game has a recorder without an icon that launches it, and the one for Windows runs under Proton.
 namespace agent.registry
 
 fn on_linux() -> bool { std.os.target() is .Linux }
@@ -27,13 +26,13 @@ pub fn Command.notes(command: Command) -> str {
         _ => own.clone()
     }
 }
-/// The errors that the native game's recorder has besides. They come first, for of equal codes the first counts.
+/// Status, stop and finish have reserved slots. On Linux another profile can still prevent a stop.
 fn more_errors(name: str) -> Vec<Known> {
-    if !on_linux() { return [] }
-    let busy = known("recorder.busy", .Busy, "the recorder is working for another BattlePlan profile (--data); nothing was done")
+    let busy = known("recorder.busy", .Busy, if on_linux() { "the recorder has too many open connections or is working for another BattlePlan profile (--data)" } else { "the recorder has too many open connections" })
     match name {
-        "record start" => [known("recorder.unconfigured", .Unavailable, "choose the Steam game and Paradox user folders"), known("recorder.nativeLayout", .Unavailable, "native Linux game layout checks failed"), busy]
-        "record stop" | "record settings" => [busy]
+        "record start" => if on_linux() { [known("recorder.unconfigured", .Unavailable, "choose the Steam game and Paradox user folders"), known("recorder.nativeLayout", .Unavailable, "native Linux game layout checks failed"), busy] } else { [busy] }
+        "record settings" => [busy]
+        "record stop" if on_linux() => [known("recorder.busy", .Busy, "the recorder is working for another BattlePlan profile (--data)")]
         _ => []
     }
 }
@@ -42,3 +41,14 @@ fn more_phases() -> Vec<str> { if on_linux() { ["starting", "waiting", "stopped"
 fn more_states() -> Vec<str> { if on_linux() { ["starting", "waiting"] } else { [] } }
 fn more_of_recording() -> Vec<(str, std.json.Value)> { if on_linux() { [("missedHours?", whole())] } else { [] } }
 fn more_of_state() -> Vec<(str, std.json.Value)> { if on_linux() { [("coverage?", text()), ("missedHours?", whole())] } else { [] } }
+
+test "only commands without a reserved slot can be refused for too many connections" {
+    for name in ["record start", "record settings"] {
+        let .Some(command) = find(name) else { assert false; return }
+        assert command.known_errors().any({ error => error.code == "recorder.busy" && error.class == .Busy && error.meaning.contains("connections") })
+    }
+    let .Some(stop) = find("record stop") else { assert false; return }
+    let errors = stop.known_errors()
+    assert errors.any({ error => error.code == "recorder.busy" }) == on_linux()
+    assert !errors.any({ error => error.code == "recorder.busy" && error.meaning.contains("connections") })
+}

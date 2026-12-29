@@ -21,6 +21,7 @@ from rows import NAMES, PACKAGES, told_by
 
 NEXT_HOUR = 95
 CLAIMS = ("next", "rows", "words", "at22", "never")
+NEVER_REFUSED = frozenset({"Clock", "Campaign"})
 
 
 class Entry:
@@ -28,33 +29,52 @@ class Entry:
 
     def __init__(self, line, day):
         self.table, self.mode, counts, self.what, self.claim, self.why = line.split("\t")
+        # An entry of the feed that only ours may have: `only HOUR COUNTRY DECISION`, and it alone, once.
         self.only = self.claim[5:] if self.claim.startswith("only ") else None
-        if self.claim not in CLAIMS and not self.only:
+        # What today's app reads once a day and ours in every hour: `but HOUR`, and at that hour of the day both have to say the same.
+        self.but = int(self.claim[4:]) if re.fullmatch(r"but \d+", self.claim) else None
+        if self.claim not in CLAIMS and not self.only and self.but is None:
             raise SystemExit(f"allowed.tsv: {self.table} claims {self.claim!r}, which nobody checks")
         here = dict(count.split("=") for count in counts.split())
         self.hours, self.rows = (int(number) for number in here.get(day, "0/0").split("/"))
         self.used, self.told = 0, 0
 
-    def is_borne_out(self, run, table, hour):
-        """Whether the player has found what the entry claims."""
+    def is_borne_out(self, run, table, hour, expected_c=None, expected_l=None, min_l=None):
+        """Whether the player has found what the entry claims, covering every differing row."""
+        if self.but is not None:
+            return hour % 24 != self.but
         if self.claim == "next":
-            same, count = run.later.get((table, hour), (0, 1))
+            same, count = run.later.get((table, hour), (0, 0))
+            if count <= 0 or same < 0 or same > count:
+                return False
+            if expected_l is not None and count != expected_l:
+                return False
+            if min_l is not None and count < min_l:
+                return False
             return same * 100 >= count * NEXT_HOUR
         if self.claim == "rows" or self.only:
-            good, count = run.claims.get((table, hour), (0, 1))
+            good, count = run.claims.get((table, hour), (0, 0))
+            if count <= 0:
+                return False
+            if expected_c is not None and count != expected_c:
+                return False
             return good == count and (not self.only or run.alone == [self.only])
         return self.claim == "words"
 
     def covers(self, run, table, hour):
         verdict, below = run.told[table, hour][1], run.rows.get((table, hour), [])
         if verdict.startswith("other"):
-            return below[:1] == ["  " + self.what] and self.is_borne_out(run, table, hour)
+            if below[:1] != ["  " + self.what]:
+                return False
+            ours_rows = re.search(r"ours (\d+) rows", below[0]) if below else None
+            return self.is_borne_out(run, table, hour, min_l=int(ours_rows[1]) if ours_rows else None)
         found = re.match(r"differs (\d+) ours_only (\d+) rust_only (\d+) of .*\|(.*)$", verdict)
         if not found:
             return False
         changed, ours, theirs = (int(found[i]) for i in (1, 2, 3))
         may = set(self.what.split())
-        if self.claim == "words" or not set(found[4].split()) <= may or ours and "+rows" not in may or theirs and "-rows" not in may or not self.is_borne_out(run, table, hour):
+        if (self.claim == "words" or not set(found[4].split()) <= may or ours and "+rows" not in may or theirs and "-rows" not in may
+                or not self.is_borne_out(run, table, hour, expected_c=changed, expected_l=changed + ours + theirs)):
             return False
         self.told += changed + ours + theirs
         return True
@@ -64,11 +84,20 @@ class Entry:
         found = re.fullmatch(r"ours (\w+) app (\w+)", run.read[table, hour])
         if self.what != "read" or not found:
             return False
-        last = next((at for at in range(hour, first - 1, -1) if (table, at) in run.told and not run.told[table, at][1].split("| ", 1)[-1].startswith("not read")), None)
-        if found[1] != str(last):
+
+        def was_read(verdict):
+            if verdict.startswith(("nothing", "waits ", "unreadable")):
+                return False
+            parts = verdict.split("|")
+            how = parts[1].strip() if len(parts) > 1 else ""
+            return bool(how) and not how.startswith(("not read", "unavailable", "refused", "part "))
+
+        last = next((at for at in range(hour, first - 1, -1) if (table, at) in run.told and was_read(run.told[table, at][1])), None)
+        expected = "never" if last is None else str(last)
+        if found[1] != expected:
             return False
         if self.claim == "at22":
-            return (last == first or last % 24 == 22) and last < hour and found[2] == str(hour)
+            return last is not None and (last == first or last % 24 == 22) and last < hour and found[2] == str(hour)
         return self.claim == "never" and found[2] == "never"
 
     def takes(self):
@@ -88,13 +117,55 @@ def days():
     return {name: (int(first), int(last)) for _, name, first, last in (line.split("\t")[:4] for line in lines if line.startswith("day\t"))}
 
 
+def expected_tables(mode):
+    """Tables that a recording of this mode must report at every hour."""
+    _, retired, in_map = cadences()
+    out = derived()
+    return {
+        name for number, name in enumerate(NAMES)
+        if number not in out and name not in retired and (name != "DivisionModelInputs" if mode == "full" else name in in_map)
+    }
+
+
 def check_day(run, day):
     known = days()
     if day not in known:
         raise SystemExit(f"allowed.tsv has no day {day!r}, only {', '.join(known)}: a new one gets a line `day` and its own counts first")
-    hours = [hour for _, hour in run.told]
-    if not hours or min(hours) != known[day][0] or max(hours) > known[day][1]:
-        raise SystemExit(f"{day} goes from {known[day][0]} to {known[day][1]}, and this holds {min(hours, default=0)} to {max(hours, default=0)}")
+    first, last = known[day]
+    hours = {hour for _, hour in run.told}
+    wanted = set(range(first, last + 1))
+    if hours != wanted:
+        missing = sorted(wanted - hours)
+        extra = sorted(hours - wanted)
+        raise SystemExit(f"{day} requires hours {first} to {last}: missing {missing[:8]}, extra {extra[:8]}")
+
+
+def completeness_errors(run, other, day):
+    """Reject missing tables or missing hours in either run."""
+    first, last = days()[day]
+    want_hours = set(range(first, last + 1))
+    want_tables = expected_tables(run.mode)
+    seen_tables = {table for table, _ in run.told}
+    errors = []
+    if missing_tables := sorted(want_tables - seen_tables):
+        errors.append(f"missing {len(missing_tables)} tables (first {missing_tables[:5]})")
+    if extra_tables := sorted(seen_tables - want_tables):
+        errors.append(f"unexpected {len(extra_tables)} tables (first {extra_tables[:5]})")
+    for table in sorted(want_tables & seen_tables):
+        have = {hour for t, hour in run.told if t == table}
+        if have != want_hours:
+            errors.append(f"{table} missing {len(want_hours - have)} hours")
+            break
+    if other is not None:
+        if other.mode != run.mode:
+            errors.append(f"other run mode {other.mode} != {run.mode}")
+        missing_other = sorted(run.told.keys() - other.told.keys())
+        extra_other = sorted(other.told.keys() - run.told.keys())
+        if missing_other:
+            errors.append(f"other run missing {len(missing_other)} table-hours (first {missing_other[0]})")
+        if extra_other:
+            errors.append(f"other run has {len(extra_other)} extra table-hours (first {extra_other[0]})")
+    return errors
 
 
 class Run:
@@ -172,7 +243,7 @@ def judged(run, other, day):
     may = entries(run.mode, day)
     for (table, hour), (total, verdict) in sorted(run.told.items(), key=lambda pair: pair[0][1]):
         one = out[table]
-        if verdict.startswith("nothing") or other and other.told.get((table, hour), (total,))[0] != total:
+        if verdict.startswith("nothing") or other and ((table, hour) not in other.told or other.told[table, hour][0] != total):
             one["unproved"] += 1
         elif verdict.startswith("equal"):
             one["equal"] += 1
@@ -188,14 +259,71 @@ def judged(run, other, day):
     return out
 
 
-def refused(run, plain):
+def refused(run, plain, day=None):
     """A forced walk can read memory outside the trace. Name that difference too, never certify it."""
     if plain.again or plain.mode != run.mode or not plain.told:
         raise SystemExit("--refused needs a plain run of the same mode as OTHER")
+    want_tables = expected_tables(run.mode)
+    if day is not None:
+        first, last = days()[day]
+        want_hours = set(range(first, last + 1))
+    else:
+        all_hours = {h for _, h in run.told.keys() | plain.told.keys()}
+        want_hours = set(range(min(all_hours), max(all_hours) + 1)) if all_hours else set()
+    incomplete = []
+    for label, side in (("run", run), ("plain", plain)):
+        seen_tables = {table for table, _ in side.told}
+        if missing_tables := sorted(want_tables - seen_tables):
+            incomplete.append(f"{label} missing {len(missing_tables)} tables (first {missing_tables[:5]})")
+        if extra_tables := sorted(seen_tables - want_tables):
+            incomplete.append(f"{label} unexpected {len(extra_tables)} tables (first {extra_tables[:5]})")
+        for table in sorted(want_tables & seen_tables):
+            have = {hour for t, hour in side.told if t == table}
+            if have != want_hours:
+                incomplete.append(f"{label} {table} missing {len(want_hours - have)} hours (first {sorted(want_hours - have)[:5]})")
+                break
+    def how_of(verdict):
+        parts = verdict.split("|")
+        return parts[1].strip() if len(parts) > 1 else ""
+
     late = defaultdict(int)
-    for (table, _), hours in run.again.items():
+    when = cadences()[0]
+    ordinal = {name: index for index, name in enumerate(NAMES)}
+    proven_recoveries = 0
+    for (table, hour), hours in sorted(run.again.items(), key=lambda item: (item[0][1], item[0][0])):
+        if table in NEVER_REFUSED:
+            incomplete.append(f"impossible recovery for unrefusable table {table} at hour {hour}")
+        elif table not in want_tables:
+            incomplete.append(f"recovery for unexpected table {table} at hour {hour}")
+        if hours < 1:
+            incomplete.append(f"recovery {table} hour {hour} has non-positive wait {hours}")
+            continue
         if hours != 1:
             late[table] = max(late[table], hours)
+        since = hour - hours
+        # Judge.refuse_some runs after this hour's read. Staggered tables
+        # skip the recovery itself; the others take turns every five hours.
+        if table in want_tables and table not in NEVER_REFUSED:
+            if when.get(table, "").startswith(("Daily(", "Static")):
+                if (table, since) in run.again:
+                    incomplete.append(f"recovery {table} hour {hour} refused again on recovery at {since}")
+            elif (ordinal[table] + since) % 5:
+                incomplete.append(f"recovery {table} hour {hour} refused outside the writer's turn at {since}")
+        if since not in want_hours or (table, since) not in run.told or (table, since) not in plain.told:
+            incomplete.append(f"recovery {table} hour {hour} has no refusal hour {since} in trace")
+        else:
+            since_how = how_of(run.told[table, since][1])
+            if not since_how or since_how.startswith(("not read", "unavailable", "refused", "part ")):
+                incomplete.append(f"recovery {table} hour {hour} refused at ineligible hour {since} ({since_how or 'missing'})")
+            for wait_hour in range(since + 1, hour):
+                if (table, wait_hour) not in run.told or not run.told[table, wait_hour][1].startswith(f"waits {wait_hour - since} "):
+                    incomplete.append(f"recovery {table} hour {hour} missing waits {wait_hour - since} at hour {wait_hour}")
+        if (table, hour) not in run.told or "| whole " not in run.told[table, hour][1]:
+            incomplete.append(f"recovery {table} hour {hour} has no whole verdict")
+        elif table not in NEVER_REFUSED and (table, hour) in plain.told and "| whole " not in plain.told[table, hour][1]:
+            proven_recoveries += 1
+    if run.again and proven_recoveries == 0:
+        incomplete.append("no recovery shows a forced whole resend against the plain run")
     changed = defaultdict(list)
     for key in sorted(run.told.keys() | plain.told.keys(), key=lambda key: (key[1], key[0])):
         table, hour = key
@@ -206,12 +334,16 @@ def refused(run, plain):
         before, expected = plain.told[key]
         if found := re.match(r"waits (\d+)", verdict):
             late[table] = max(late[table], int(found[1]) + 1)
+        # Whole and incremental reports can encode identical rows. A partial
+        # report also carries a missing count that the row checksum lacks.
         state = re.search(r"\| (unavailable|refused|part \d+ without \d+)", verdict)
         prior = re.search(r"\| (unavailable|refused|part \d+ without \d+)", expected)
         if (state and state[1]) != (prior and prior[1]):
             changed[table, state[1] if state else "availability changed"].append(hour)
         elif total != before:
             changed[table, "different rows or refusal reason"].append(hour)
+    for err in incomplete:
+        print(f"INCOMPLETE: {err}")
     for table, hours in sorted(late.items()):
         print(f"{table}: at least {hours} hours to recover")
     for (table, what), hours in sorted(changed.items()):
@@ -221,7 +353,7 @@ def refused(run, plain):
     for fault in run.faults + plain.faults:
         print("E", fault)
     print(f"refused {len(run.again)} times in {len({table for table, _ in run.again})} tables, {len(late)} not whole in the next hour, {sum(map(len, changed.values()))} table-hours differ from the plain run")
-    return int(bool(late or changed or run.faults or plain.faults or not run.again))
+    return int(bool(incomplete or late or changed or run.faults or plain.faults or not run.again))
 
 
 def main():
@@ -242,7 +374,7 @@ def main():
         if other is None:
             parser.error("--refused needs the plain run as OTHER")
         check_day(other, asked.day)
-        return refused(run, other)
+        return refused(run, other, asked.day)
     tables = judged(run, other, asked.day)
     units_of = told_by()
     if asked.tables:
@@ -290,16 +422,22 @@ def main():
     for table, one in sorted(tables.items()):
         for why, count in one["allowed"].items():
             print(f"allowed: {table}, {count} hours: {why}")
+    missing_allowed = []
     for entry in entries(run.mode, asked.day):
         if entry.hours and entry.table not in tables:
+            missing_allowed.append(entry.table)
             print(f"allowed.tsv has {entry.table}, which this doesn't")
+    incomplete = completeness_errors(run, other, asked.day)
+    for err in incomplete:
+        print(f"INCOMPLETE: {err}")
     wrong = sum(bool(one["wrong"]) for one in tables.values())
     late = sum(bool(one["read"]) for one in tables.values())
-    print(f"{len(tables)} tables, {wrong} differ, {late} read at another hour, {sum(bool(one['unproved']) for one in tables.values())} rest in some hour on what the trace hasn't got")
+    unproved_note = "" if other is not None else " (no second run)"
+    print(f"{len(tables)} tables, {wrong} differ, {late} read at another hour, {sum(bool(one['unproved']) for one in tables.values())} rest in some hour on what the trace hasn't got{unproved_note}")
     idle = asked.crew and not (run.crew and run.crew["reading"] and run.crew["telling"])
     if asked.crew:
         print("the crew:", ", ".join(f"{name} {count}" for name, count in run.crew.items()) if run.crew else "nobody started it", "- NOTHING IS SHOWN of it" if idle else "")
-    return 1 if wrong or late or run.faults or idle else 0
+    return 1 if wrong or late or run.faults or idle or incomplete or missing_allowed else 0
 
 
 if __name__ == "__main__":

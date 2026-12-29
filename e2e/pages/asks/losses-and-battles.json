@@ -1,0 +1,43 @@
+{
+ "about": "Show German army losses by cause and by army group together, pause on a new page during play, then find battles that Germany joined after they began.",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "steps": [
+  {"pages": {
+    "open": ["factories/race"],
+    "normandy": [{"view": "land-battles/default", "cell": ["0", 0, "1", 24], "options": {"country": {"Country": "GER"}, "search": {"Text": "Normandy"}}}],
+    "picardy": [{"view": "land-battles/default", "cell": ["0", 0, "1", 24], "options": {"country": {"Country": "GER"}, "search": {"Text": "Picardy"}}}],
+    "cause": [{"view": "army-losses-by-month/default", "cell": ["0", 0, "1/2", 14], "options": {"country": {"Country": "GER"}, "stack": {"Choice": "source"}}}],
+    "both": [
+      {"view": "army-losses-by-month/default", "cell": ["0", 0, "1/2", 14], "options": {"country": {"Country": "GER"}, "stack": {"Choice": "source"}}},
+      {"view": "army-losses-by-month/default", "cell": ["1/2", 0, "1/2", 14], "options": {"country": {"Country": "GER"}, "stack": {"Choice": "army-group"}}}
+    ],
+    "waiting": ["army-size/lines", "factories/race", "army-size/table", "factories/lines", "army-casualties/default", "production-lines/default"]
+  }},
+  {"size": "1920x1200",
+   "play": [
+    {"opened": "$(campaign)"}, {"seek": 60820135}, {"settled": "here"},
+    {"app": {"Pages": {"Show": "cause"}}}, {"until-pictured": {"name": "cause", "seconds": 20}}, {"snapshot": "alone"},
+    {"app": {"Pages": {"Show": "both"}}}, {"until-pictured": {"name": "pair", "seconds": 20}}, {"snapshot": "first"},
+    {"settled": "finished"}, {"app": {"Pages": {"Show": "cause"}}}, 2, {"app": {"Pages": {"Show": "both"}}}, {"settled": "again"},
+    {"app": {"Playback": {"Speed": 1}}}, {"app": {"Playback": "Play"}}, 2,
+    {"app": {"Pages": {"Show": "waiting"}}}, {"app": {"Playback": "Pause"}}, 1, {"snapshot": "pause"}, {"settled": "stopped"},
+    {"seek": 60820135}, 2,
+    {"app": {"Pages": {"Show": "normandy"}}}, {"settled": "normandy"},
+    {"app": {"Pages": {"Show": "picardy"}}}, {"settled": "picardy"}
+   ],
+   "so": [
+    "all(widget(s, n).body == 'picture' for s in (first, finished, again) for n in (1, 2))",
+    "('Enemy Ground Forces', '13,930') in values(first, 1) and ('Army Group 1', '16,082') in values(first, 2)",
+    "values(alone, 1) == values(first, 1) and values(first, 1) != values(first, 2)",
+    "all(values(first, n) == values(finished, n) == values(again, n) for n in (1, 2))",
+    "pause.app.page.id == 'waiting' and not pause.app.playback.playing and len(pause.dashboard.widgets) == 6",
+    "all('another campaign' not in (w.reason or '') for s in (pause, stopped) for w in s.dashboard.widgets)",
+    "len(stopped.dashboard.widgets) == 6 and all(w.body == 'picture' for w in stopped.dashboard.widgets)",
+    "all(widget(s, 1).resolved.country == {'Country': 'GER'} for s in (normandy, picardy))",
+    "won = lambda seen, hour: [p['value'] for p in parts(seen, 1, 'Cell', 'Result') if p.hour == hour] == ['Won']",
+    "normandy.app.playback.hour == 60820135 and won(normandy, 60819820) and won(normandy, 60819981)",
+    "picardy.app.playback.hour == 60820135 and won(picardy, 60819894)"
+   ]}
+ ]
+}

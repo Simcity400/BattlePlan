@@ -12,8 +12,9 @@ OUT = ROOT / "pkg/map/layers/run/reads.blood"
 POLITICAL, FORCES, INFRA, COUNTERS = (f"viewer-layers-{name}/src/" for name in ("political", "forces", "infrastructure", "counters"))
 CORE = "viewer-layer-core/src/"
 
+# For each layer the functions that declare its columns, and the lists of tables whose rows it reads with every column.
 LAYERS = {
-    "Viewer": ([(CORE + "vision.rs", "declare")], []),
+    "Viewer": ([(CORE + "vision.rs", "declare")], []),  # and TIES, which many layers of the app read each for itself
     "Vision": ([(CORE + "vision.rs", "inputs")], []),
     "Intel": ([], []),
     "Radar": ([(INFRA + "radar.rs", "inputs")], []),
@@ -23,7 +24,7 @@ LAYERS = {
     "Strikes": ([(INFRA + "strikes.rs", "inputs")], []),
     "Convoys": ([(FORCES + "convoys.rs", "inputs")], []),
     "Buildings": ([(INFRA + "buildings.rs", "inputs")], []),
-    "Engagements": ([], []),
+    "Engagements": ([], []),  # ENGAGEMENTS: the marks need no whole rows
     "ResourceIcons": ([(POLITICAL + "resource_icons.rs", "inputs")], []),
     "OccupationMarks": ([(POLITICAL + "occupation_marks.rs", "inputs")], []),
     "Rails": ([(INFRA + "rails.rs", "inputs")], []),
@@ -67,6 +68,7 @@ def add(columns, table, field):
 def declared(path, name, columns):
     source = body(path, name)
     names = dict(re.findall(r"let (\w+) = (?:TableId|T)::(\w+);", source))
+    # `for table in [..]` and `for table in A.into_iter().chain(B)`
     for listed in re.findall(r"for table in (.*?) \{\n", source, re.S):
         for table in tables_in(listed):
             add(columns, table, None)
@@ -82,6 +84,7 @@ def declared(path, name, columns):
             add(columns, table, field)
         elif name_of != "table":
             raise SystemExit(f"{path}: what table is {name_of}?")
+    # The rows of state and province buildings are declared by a closure, the ones of a ship's model by a list of names.
     if "let rows = |inputs" in source:
         inner = re.findall(r"inputs\.number\(table, \"(\w+)\"\)", source)
         for table in re.findall(r"rows\(inputs, TableId::(\w+)\)", source):
@@ -94,6 +97,7 @@ def declared(path, name, columns):
     if "for at in PANEL" in source:
         for at in re.search(r"const PANEL: [^=]*= \[(.*?)\];", text(path))[1].split(","):
             add(columns, "DivisionPanelStats", f"panel_stats[{int(at)}]")
+    # The script layer names its needs with a mask each.
     for table, mask in re.findall(r"\(TableId::(\w+), ([^\n]*)\)[,\]]", source):
         fields = re.findall(r"\"(\w+)\"", mask)
         if "u64::MAX" in mask:
@@ -108,6 +112,7 @@ def declared(path, name, columns):
 
 
 TIES = {"FactionMembers": ["faction"], "WarRelations": [], "Subjects": []}
+# What unit M4's layer reads: map/reads/engagements.blood, `HOUR_READS`.
 ENGAGEMENTS = {
     "LandCombats": ["attackers", "defenders"], "LandCombatSides": "*", "NavalCombats": [], "NavalCombatDetails": ["sides"], "CountryLinks": ["canonical_slot"], "LocalPlayer": "*", **TIES,
     "CountryCounterInputs": ["zero_war", "zero_subject", "forward_visibility"], "ReservedCountryNaming": ["faction", "reverse_visibility"],

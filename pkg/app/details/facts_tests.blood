@@ -12,6 +12,7 @@ priv layer Ruled: draw.text.Measure {
         for own in words { most = most.max(own.len().to_f32() * 6.0) }
         most
     }
+    fn widths_of(words: [str], _style: glyph.TypeStyle) -> Vec<f32> { [own.len().to_f32() * 6.0 for own in words] }
 }
 priv layer NoPictures: draw.icons.Atlas {
     fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { .None }

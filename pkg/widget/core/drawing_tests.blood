@@ -22,6 +22,8 @@ priv layer Halves: draw.text.Plain {
         for text in words { most = most.max(text.len().to_f32() * style.size * 0.5) }
         most
     }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [text.char_count().to_f32() * style.size * 0.5 for text in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 /// `here` is on the card, `gone` cannot be drawn, everything else has not come yet.
 priv layer Two: draw.icons.Atlas {
@@ -283,6 +285,8 @@ priv fn build_lines(mut w: Widget, given: WidgetGiven, kit: Kit, count: u64) nee
     })
 }
 priv const STEP: FrameTime = FrameTime { dt: 0.016f32, fraction: 0.0f32, interval: 1.0f32 }
+/// The dots of a widget that says it is loading, and not the one of a clock that plays.
+priv fn dots_of(w: Widget) -> u64 { w.kept.moves.pulses.count({ own => !own.only_playing }) }
 /// Steps and builds as a page does, until the widget says that nothing is due any more. Answers in how many steps.
 priv fn rest_lines(mut w: Widget, given: WidgetGiven, kit: Kit, count: u64) -> u64 needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let steps: u64 = 0
@@ -509,6 +513,21 @@ test "a widget at rest sleeps, and wakes for all that is still to come" {
         assert after > 0.0 && !waiting.is_said
         let _ = waiting.step(loading, FrameTime { dt: after, ..STEP }, kit.cx())
         assert waiting.is_said && waiting.next_step(loading, f) == .Some(0.0)
+        // Where most pictures come two frames later it shows nothing of it at first, and its dots only when it takes longer. What is there by then never had any.
+        for is_quick in [false, true] {
+            let quiet = Widget.new()
+            let brief = WidgetGiven { busy_after: 0.1, ..loading.clone() }
+            build_lines(mut quiet, brief, kit, 0)
+            assert dots_of(quiet) == 0
+            for _ in 0..3 { let _ = quiet.step(brief, STEP, kit.cx()) }
+            let .Some(left) = quiet.next_step(brief, f) else { assert false; return }
+            assert left > 0.0 && left < 0.1 && !quiet.kept.is_due
+            if is_quick { build_lines(mut quiet, WidgetGiven { busy_after: 0.1, ..given.clone() }, kit, 3); assert dots_of(quiet) == 0; continue }
+            let _ = quiet.step(brief, FrameTime { dt: left, ..STEP }, kit.cx())
+            assert quiet.kept.is_due
+            build_lines(mut quiet, brief, kit, 0)
+            assert dots_of(quiet) == f.busy_dot_count.to_u64()
+        }
         // So is a picture that is held: first its sign, then it is dimmed.
         given.body = .Held { since: 4 }
         let looks: Vec<HeldLook> = []
@@ -974,5 +993,94 @@ test "a chosen control stays pressed, takes its own mark after half a second and
         build_box(mut w, given, kit, false)
         assert w.kept.sheet.painted_bounds(lit_key(.Menu)).is_none()
         assert w.kept.sheet.painted_bounds(drawn_key(.Menu).child("spinner")).is_none()
+    }
+}
+
+test "leaving a data body for an unavailable state clears old row marks immediately" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let (kit, w, given) = (Kit.new(), Widget.new(), live_given())
+        let row_key = draw.marks.Key.of(("bars", "row-0"))
+        let fades = draw.marks.Fades { enter: 0.15, exit: 0.15 }
+        let layout: Option<draw.marks.Rect> = .None
+        w.build(given, mut layout, fades, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .None }, room.rect) }, { out, moves, _, rect, _, _ =>
+            let _ = moves.carry(mut out, Moving { key: row_key.child("slot"), glide: true, y: rect.y0 })
+            out.rect(row_key, draw.marks.Rect.of(rect.x0, 0.0, rect.x1, 20.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0001 }))
+            Due {}
+        })
+        let _ = w.step(given, FrameTime { dt: 0.5, ..STEP }, kit.cx())
+        assert w.kept.sheet.painted_bounds(row_key).is_some()
+
+        given.body = .Unavailable { message: "This widget reads another campaign." }
+        given.data = .None
+        w.build(given, mut layout, fades, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .None }, room.rect) }, { _, _, _, _, _, _ => Due {} })
+        assert w.kept.sheet.painted_bounds(row_key).is_none() && w.kept.sheet.is_settled()
+        assert w.kept.sheet.painted_bounds(draw.marks.Key.of(("state", "title", 0u64))).is_some()
+
+        given.body = .Picture
+        given.data = .Some(draw.marks.Stamp { bits: 2 })
+        w.build(given, mut layout, fades, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .None }, room.rect) }, { out, moves, _, rect, _, _ =>
+            let _ = moves.carry(mut out, Moving { key: row_key.child("slot"), glide: true, y: rect.y0 })
+            out.rect(row_key, draw.marks.Rect.of(rect.x0, 0.0, rect.x1, 20.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0001 }))
+            Due {}
+        })
+        assert w.kept.sheet.painted_bounds(row_key).is_some()
+    }
+}
+
+test "E659: leaving a data body for an unavailable state clears already fading and held-exit rows from the draw list" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let (kit, w, given) = (Kit.new(), Widget.new(), live_given())
+        let row_a = draw.marks.Key.of(("bars", "row-a"))
+        let row_b = draw.marks.Key.of(("bars", "row-b"))
+        let row_c = draw.marks.Key.of(("bars", "row-c"))
+        let fades = draw.marks.Fades { enter: 0.15, exit: 0.15 }
+        let layout: Option<draw.marks.Rect> = .None
+        // 1. Settle row A.
+        w.build(given, mut layout, fades, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .None }, room.rect) }, { out, moves, _, rect, _, _ =>
+            let _ = moves.carry(mut out, Moving { key: row_a.child("slot"), glide: true, y: rect.y0 })
+            out.rect(row_a, draw.marks.Rect.of(rect.x0, 0.0, rect.x1, 20.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0001 }))
+            Due {}
+        })
+        let _ = w.step(given, FrameTime { dt: 0.5, ..STEP }, kit.cx())
+        assert w.kept.sheet.is_settled()
+        // 2. Replace row A with row B under a 150 ms fade and advance one 60 Hz frame.
+        given.data = .Some(draw.marks.Stamp { bits: 2 })
+        w.build(given, mut layout, fades, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .None }, room.rect) }, { out, moves, _, rect, _, _ =>
+            let _ = moves.carry(mut out, Moving { key: row_b.child("slot"), glide: true, y: rect.y0 })
+            out.rect(row_b, draw.marks.Rect.of(rect.x0, 0.0, rect.x1, 20.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0002 }))
+            Due {}
+        })
+        let _ = w.step(given, FrameTime { dt: 1.0 / 60.0, ..STEP }, kit.cx())
+        assert !w.kept.sheet.is_settled()
+        assert w.kept.sheet.draw_list().any({ pair => pair.0.color == 0xff00_0001 })
+        // 3. Lose the comparison while row A is still fading out: both row A and row B must vanish immediately.
+        given.body = .Unavailable { message: "This widget reads another campaign." }
+        given.data = .None
+        w.build(given, mut layout, fades, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .None }, room.rect) }, { _, _, _, _, _, _ => Due {} })
+        let drawn = w.kept.sheet.draw_list()
+        assert w.kept.sheet.is_settled()
+        assert !drawn.any({ pair => pair.0.color == 0xff00_0001 || pair.0.color == 0xff00_0002 })
+        // 4. Repeat with a held-exit row C (rate == 0, exiting == true).
+        given.body = .Picture
+        given.data = .Some(draw.marks.Stamp { bits: 3 })
+        w.build(given, mut layout, fades, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .None }, room.rect) }, { out, moves, _, rect, _, _ =>
+            let _ = moves.carry(mut out, Moving { key: row_c.child("slot"), glide: true, y: rect.y0 })
+            out.rect(row_c, draw.marks.Rect.of(rect.x0, 0.0, rect.x1, 20.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0003 }))
+            Due {}
+        })
+        let _ = w.step(given, FrameTime { dt: 0.5, ..STEP }, kit.cx())
+        given.data = .Some(draw.marks.Stamp { bits: 4 })
+        w.build(given, mut layout, fades, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .None }, room.rect) }, { out, moves, _, rect, _, _ =>
+            let _ = moves.carry(mut out, Moving { key: row_b.child("slot"), glide: true, y: rect.y0 })
+            out.rect(row_b, draw.marks.Rect.of(rect.x0, 0.0, rect.x1, 20.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0002 }))
+            Due {}
+        })
+        assert w.kept.sheet.hold_exit(row_c.child("slot"))
+        given.body = .Unavailable { message: "This widget reads another campaign." }
+        given.data = .None
+        w.build(given, mut layout, fades, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .None }, room.rect) }, { _, _, _, _, _, _ => Due {} })
+        let drawn2 = w.kept.sheet.draw_list()
+        assert w.kept.sheet.is_settled()
+        assert !drawn2.any({ pair => pair.0.color == 0xff00_0003 || pair.0.color == 0xff00_0002 })
     }
 }

@@ -1,23 +1,36 @@
-/// Lists about the rows of an hour that are made when somebody first asks for them, whichever thread it is. Nobody waits for anybody: two
-/// threads that ask at the same time both make the list, and as the rows never change, they write the same numbers.
+/// Lists about the rows of an hour that are made when somebody first asks for them, whichever thread it is. One thread builds each list, and whoever asks for it meanwhile sleeps until it is there.
 namespace script.triggers
 
 priv const MADE: u8 = 1
 priv const SHORT: u8 = 2
 
-struct Late { priv made: std.sync.Atomic<u8>, priv cells: Vec<std.sync.Atomic<u64>> }
+struct Late { priv made: std.sync.Atomic<u8>, priv claimed: std.sync.Atomic<bool>, priv built: std.sync.Latch, priv cells: Vec<std.sync.Atomic<u64>> }
 
 /// Room for a list of at most so many numbers, rounded up to a power of two so that the next hour may use it again.
 fn Late.room(cells: u64) -> Late {
     let size: u64 = if cells == 0 { 0 } else { 1 }
     while size < cells { size *= 2 }
-    Late { made: std.sync.Atomic.new(0u8), cells: Vec.zeroed_atomic_u64(size) }
+    Late { made: std.sync.Atomic.new(0u8), claimed: std.sync.Atomic.new(false), built: std.sync.Latch.new(1), cells: Vec.zeroed_atomic_u64(size) }
 }
 /// Nothing is made any more, and the room is as it was.
-fn Late.forget(mut late: Late) { late.made = std.sync.Atomic.new(0u8) }
+fn Late.forget(mut late: Late) {
+    late.made = std.sync.Atomic.new(0u8)
+    late.claimed = std.sync.Atomic.new(false)
+    late.built = std.sync.Latch.new(1)
+}
 
 @inline
 fn Late.is_made(late: Late) -> bool { late.made.load(.Acquire) != 0 }
+/// Runs `build`, which fills the list, once on one thread. No list may ask in it for another one that is built of this.
+fn Late.once(late: Late, build: () -> ()) {
+    if late.is_made() { return }
+    if !late.claimed.swap(true, .AcqRel) {
+        build()
+        late.built.count_down()
+        return
+    }
+    late.built.wait()
+}
 /// Whether something that belongs into the list was missing.
 fn Late.is_short(late: Late) -> bool { late.made.load(.Acquire) == SHORT }
 /// Writes the list. What is left of its room behind it holds the largest number.

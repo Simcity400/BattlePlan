@@ -64,8 +64,7 @@ priv fn holds(words: [str], word: str) -> bool {
 
 /// `words` are the installed game's: a key counts only if the game has the word.
 pub fn SettingsKeys.read(words: exe.keywords.KeywordTables, bytes: [u8]) -> SettingsKeys {
-    let content.script.native.Lexed { tokens } = content.script.native.lex(bytes, .KeepMark)
-    let reader = content.script.native.Reader.new(tokens)
+    let reader = content.script.native.Reader.new(content.script.native.lex(bytes, .KeepMark))
     SettingsKeys { keys: read_block(mut reader, words, .Top), absent: false }
 }
 /// For a game without settings: every option is as the game makes it.

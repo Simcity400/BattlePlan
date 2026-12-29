@@ -52,6 +52,7 @@ class Alike(unittest.TestCase):
 
     def test_a_missing_last_line_and_a_missing_file_are_differences(self):
         self.assertEqual(self.folders({"a.txt": b"1\n2\n"}, {"a.txt": b"1\n2\n3\n"}).differ, 1)
+        self.assertEqual(self.folders({"a.txt": b"1\n2\n", "c.txt": b"1\n"}, {"a.txt": b"3\n4\n", "b.bin": b"", "c.txt": b"1\n"}).parts, {"a.txt": 2, "b.bin": "only theirs"})
         self.assertIn("only theirs has b.bin", self.folders({"a.txt": b"1\n"}, {"a.txt": b"1\n", "b.bin": b""}).first)
 
     def test_two_empty_answers_do_not_agree(self):
@@ -85,7 +86,10 @@ class Alike(unittest.TestCase):
         found = self.folders({"a.png": png(wrong, [4])}, {"a.png": png(texels, [1])})
         self.assertEqual((found.differ, found.compared["pixels"]), (1, 1200))
         self.assertIn("12,31:", found.first)
-        self.assertTrue(self.folders({"a.png": png(texels[:, 1:], [0])}, {"a.png": png(texels, [0])}).differ)
+        self.assertEqual(found.parts, {"a.png": found.differ})
+        smaller = self.folders({"a.png": png(texels[:, 1:], [0])}, {"a.png": png(texels, [0])})
+        self.assertTrue(smaller.differ)
+        self.assertIn(f"theirs {texels.shape[1]}x{texels.shape[0]}", smaller.parts["a.png"])
 
     def test_masking_takes_out_only_what_stands_at_the_named_place(self):
         value = {"build": "x", "result": [{"path": "C:/run/a", "ref": 1, "game": {"build": "1.20.2", "ref": 2}}]}

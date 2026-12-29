@@ -4,7 +4,6 @@ import io
 import json
 import shutil
 import sys
-import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,10 +12,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "blood"))
 import glibc_test
+import packages
 import package_release as pr
 import release_linux as rl
 import release_pack_windows as rpw
-from release_pack_windows_test import create_synthetic_dxc_zip, create_synthetic_prebuilt
+from release_pack_windows_test import create_synthetic_prebuilt
 
 VERSION = "0.2.0-nightly.20261202.5"
 COMMIT = "c" * 40
@@ -40,7 +40,7 @@ def windows_package(folder, prebuilt, version=VERSION, commit=COMMIT, feed=FEED,
     for entry in spec["entries"]:
         record = {key: entry[key] for key in ("id", "location", "type", "origin", "startable") }
         record["path"] = entry["path"].replace("{label}", "Nightly")
-        if record["origin"] in ("blood", "library", "dxc_archive"):
+        if record["origin"] in ("blood", "library"):
             binary = prebuilt / record["path"]
             record.update(size=binary.stat().st_size, sha256=pr.sha256(binary))
         if "target" in entry:
@@ -49,6 +49,7 @@ def windows_package(folder, prebuilt, version=VERSION, commit=COMMIT, feed=FEED,
     listing = folder / "windows-package-manifest.json"
     listing.write_text(json.dumps({"schema_version": spec["schema_version"], "platform": "windows-x86_64", "version": version, "channel": "nightly",
                                    "channel_label": "Nightly", "profile": "release", "fixture_mode": False,
+                                   "tested_libraries": packages.runtime_hashes(prebuilt, spec),
                                    "installer": pr.file_record(asset) | {"filename": asset.name}, "entries": entries}))
     write_record(folder, "windows-x86_64", version, commit, feed, asset, listing)
     return folder
@@ -106,36 +107,19 @@ class Fixture(unittest.TestCase):
         stand_in_elf(self.root / "libbattleplan_collector.so", b"native-collector")
         stand_in_elf(self.root / "libwgpu_native.so", b"graphics")
         self.prebuilt = create_synthetic_prebuilt(self.root / "prebuilt", VERSION, "Nightly")
-        library = stand_in_elf(self.root / "libdxcompiler.so", b"compiler")
-        self.archive = self.root / "dxc.tar.gz"
-        with tarfile.open(self.archive, "w:gz") as tar:
-            tar.add(library, "dxc/lib/libdxcompiler.so")
-        pin = ("https://example.invalid/dxc.tar.gz", rl.sha256_file(self.archive), "dxc/lib/libdxcompiler.so", rl.sha256_file(library))
-        patcher = mock.patch.object(rl, "dxc_pin", return_value=pin)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         manifest = rl.load_manifest(pr.ROOT / "packaging" / "linux" / "deb" / "shipped.json")
-        for entry in manifest["entries"]:
-            if entry.get("from") == "dxc":
-                entry["size"], entry["sha256"] = library.stat().st_size, rl.sha256_file(library)
         self.index = json.loads(pr.INDEX.read_text(encoding="utf-8"))
         self.deb_manifest = self.root / "deb-manifest.json"
         self.deb_manifest.write_text(json.dumps(manifest))
         appimage = rl.load_manifest(pr.ROOT / "packaging" / "linux" / "appimage" / "shipped.json")
-        for entry in appimage["entries"]:
-            if entry.get("from") == "dxc":
-                entry["size"], entry["sha256"] = library.stat().st_size, rl.sha256_file(library)
         self.appimage_manifest = self.root / "appimage-manifest.json"
         self.appimage_manifest.write_text(json.dumps(appimage))
         index_root = self.root / "repo"
         copy_notice_sources(index_root)
         windows_manifest = index_root / self.index["platforms"]["windows-x86_64"]["manifest"]
         windows = rpw.load_shipped_spec(windows_manifest)
-        dxc = create_synthetic_dxc_zip(self.root / "dxc.zip")
-        windows["tools"]["dxc"]["archive_sha256"] = pr.sha256(dxc)
-        rpw.extract_dxc_from_archive(dxc, self.prebuilt, windows, allow_unpinned=False)
         for entry in windows["entries"]:
-            if entry["origin"] in ("library", "dxc_archive"):
+            if entry["origin"] == "library":
                 entry["sha256"] = pr.sha256(self.prebuilt / entry["path"])
         windows_manifest.write_text(json.dumps(windows), encoding="utf-8")
         shutil.copy2(self.deb_manifest, index_root / "packaging" / "linux" / "deb" / "shipped.json")
@@ -145,7 +129,7 @@ class Fixture(unittest.TestCase):
 
     def pack_args(self, **changes):
         values = dict(platform="linux-deb-amd64", version=VERSION, profile="release", feed=FEED, out=self.root / "deb",
-                      dxc_archive=self.archive, commit=COMMIT, source_date=1764633600, prebuilt_dir=self.prebuilt,
+                      commit=COMMIT, source_date=1764633600, prebuilt_dir=self.prebuilt,
                       makensis=None, seven_zip=None, allow_unpinned_fixtures=False, app=self.app, maintainer=MAINTAINER,
                       homepage="https://example.invalid/battleplan", depends="libc6 (>= 2.34)", runtime=None, mksquashfs=None)
         values.update(changes)
@@ -175,7 +159,6 @@ class Pack(Fixture):
         self.assertEqual(json.loads((self.root / "deb" / "package.json").read_text()), record)
         for changes, reason in ((dict(version="0.2.0-beta.1"), "names no channel"), (dict(feed="http://example.invalid"), "not HTTPS"),
                                 (dict(version="0.2.0-preview.20261202.5"), "names no channel"),
-                                (dict(dxc_archive=self.root / "absent.tar.gz"), "dxc-archive .* does not exist"),
                                 (dict(profile="debug"), "--profile must be"), (dict(platform="linux-arm64"), "is not one of"),
                                 (dict(commit=COMMIT, source_date=None), "go together"),
                                 (dict(maintainer=None), "needs --maintainer"), (dict(out=self.root / "deb"), "is not empty")):
@@ -238,6 +221,10 @@ class Aggregate(Fixture):
         signed = self.root / "signed.exe"
         signed.write_bytes(b"MZ signed setup")
         self.assertEqual(pr.candidate_problems(out, candidate, self.index, self.repo, {"windows-x86_64": signed}), [])
+        with mock.patch("release_smoke_windows.smoke_windows") as smoke:
+            pr.verify(out, self.root / "checked", {"windows-x86_64": signed}, index=self.index, root=self.repo)
+        self.assertEqual(smoke.call_args.kwargs["installer"], signed)
+        self.assertEqual(smoke.call_args.kwargs["release"], VERSION)
         (out / candidate["packages"]["linux-deb-amd64"]["asset"]["name"]).write_bytes(b"changed")
         self.assertIn("battleplan_0.2.0~nightly.20261202.5_amd64.deb is missing or not the file the candidate records",
                       pr.candidate_problems(out, candidate, self.index, self.repo, {"windows-x86_64": signed}))

@@ -37,10 +37,15 @@ fn TextNumbers.learn(mut numbers: TextNumbers, mut strings: record.columnar.stor
     numbers.known = strings.next()
 }
 
-/// Notes the number of a cell's text, or that the cell needs none.
-fn TextNumbers.note(numbers: TextNumbers, mut run: record.write.OpenRun, key: record.file.Key, value: record.columnar.table.Value) fails { record.write.NotWritten } {
+/// Which number has to be written down for a cell. Nothing when its text says it.
+fn TextNumbers.needed(numbers: TextNumbers, value: record.columnar.table.Value) -> Option<u32> {
     // A text that a writer of derived tables pinned to a number never has the first one.
-    if value is .Text(id) && (id.to_u64() >= numbers.known || numbers.again.get(id.to_u64())) {
+    if value is .Text(id) && (id.to_u64() >= numbers.known || numbers.again.get(id.to_u64())) { .Some(id) } else { .None }
+}
+
+/// Notes the number of a cell's text, or that the cell needs none.
+fn TextNumbers.note(numbers: TextNumbers, mut run: record.write.OpenRun, key: record.file.Key, number: Option<u32>) fails { record.write.NotWritten } {
+    if number is .Some(id) {
         let row = run.states[numbers.place].born(key)?
         return run.states[numbers.place].set(row, 0, .Number(id.to_i64()))?
     }
@@ -48,7 +53,7 @@ fn TextNumbers.note(numbers: TextNumbers, mut run: record.write.OpenRun, key: re
 }
 
 /// Notes that the cell needs no number any more.
-fn TextNumbers.forget(numbers: TextNumbers, mut run: record.write.OpenRun, key: record.file.Key) fails { record.write.NotWritten } {
+priv fn TextNumbers.forget(numbers: TextNumbers, mut run: record.write.OpenRun, key: record.file.Key) fails { record.write.NotWritten } {
     if run.states[numbers.place].rows() == 0 { return }
     let .Some(row) = run.states[numbers.place].row_of(key)? else { return }
     if run.states[numbers.place].is_alive(row) { run.states[numbers.place].died(row)? }

@@ -3,15 +3,15 @@
 /// Which datasets are asked nobody lists here: every one that the program has, in each of the forms in which it can be asked about countries (rows, a page of a log, a history), if one of its findings comes by country
 /// (`facts.all.Dataset.part_findings`). One that gets such a finding tomorrow is held against its whole as well.
 ///
-/// PART|datasets|of whom|ms by the clock|ms of processors        how long the part took, its runs put together, in an open campaign
+/// PART|datasets|of whom|ms by the clock|ms of processors|leaves, or a pass        how long the part took, its runs put together, in an open campaign
 /// WHOLE|finding|ms by the clock|ms of processors
 /// SAME|dataset|of whom|hours|rows|differ
 /// THEN|dataset|of whom|rows|differ        the same answers asked once more when the whole has taken the place of the part, names and all
 ///
-/// `NO PART` in the place of the numbers: something that the part goes by is damaged, so the whole tells it. No sound recording may say so.
+/// `NO PART` in the place of the numbers: something that the part goes by is damaged, so the whole tells it. No sound recording may say so, unless it holds the finding itself and no leaves of it; where it has leaves that is a fault.
 ///
 /// Two campaigns of the same file: one never makes a whole finding that comes in part, the other nothing but them. It ends with 1 when a row, a figure, a reason or a name is another one. The number that a row of a page has within its
-/// hour is not compared: a part does not know who else had one. `BATTLEPLAN_WRONG`: a word that is put into the first line of each part, to show that the comparison sees it.
+/// hour is not compared: a part does not know who else had one. `BATTLEPLAN_LINE`: the number of another history than the shown one. `BATTLEPLAN_SEED`: a number, and the hours are drawn by chance with it. `BATTLEPLAN_WRONG`: a word that is put into the first line of each part, to show that the comparison sees it.
 namespace parity_asks_narrow
 
 bundle Asks = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native }
@@ -66,7 +66,9 @@ fn compared(args: [str]) needs { Asks } fails { Failed } {
     defer own.close()
     let whole = opened(args[1])?
     defer whole.close()
-    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("no history") }
+    let .Some(campaign.open.LineIndex { index: main }) = own.main_line() else { fail failed("no history") }
+    let line = if std.sys.Env.var("BATTLEPLAN_LINE") is .Some(number) { std.num.min(std.num.parse_u64(number) ?? main, own.lines.len() - 1) } else { main }
+    say("LINE|$line of ${own.lines.len()}, the shown one is $main|runs ${std.text.join(["${stretch.run} to ${stretch.last}" for stretch in own.lines[line].stretches], ", ")}")?
     own.show_line(line)
     whole.show_line(line)
     let .Some(records) = own.records() else { fail failed("the recording names no session") }
@@ -208,7 +210,8 @@ priv fn held_against(mut own: campaign.open.Campaign, mut whole: campaign.open.C
         }
     }
     let (began, ended, faults): (i32, i32, u64) = (own.lines[line].stretches[0].first, own.lines[line].through(), 0)
-    let hours: Vec<i32> = [(began.to_i64() + (ended.to_i64() - began.to_i64()) * step.to_i64() / count.to_i64()).to_i32() for step in 1..=count]
+    let hours: Vec<i32> = if std.sys.Env.var("BATTLEPLAN_SEED") is .Some(seed) { drawn(std.num.parse_u64(seed) ?? 1, began, ended, count) } else { [(began.to_i64() + (ended.to_i64() - began.to_i64()) * step.to_i64() / count.to_i64()).to_i32() for step in 1..=count] }
+    say("HOURS|${std.text.join(["$hour" for hour in hours], " ")}")?
     // The hours around each load, where the parts of the runs are put together.
     for stretch in own.lines[line].stretches[1..] { for hour in [stretch.first - 1, stretch.first, stretch.first + 1, stretch.first + 400] { if hour <= ended { hours.push(hour) } } }
     let wrong = std.sys.Env.var("BATTLEPLAN_WRONG")
@@ -220,13 +223,15 @@ priv fn held_against(mut own: campaign.open.Campaign, mut whole: campaign.open.C
         let (clock, cpu) = (std.time.Timer.start(), cpu_ms())
         let _ = own.want_parts(asked)
         let missing = own.missing()
+        let runs: Vec<u32> = [stretch.run for stretch in own.lines[line].stretches]
+        let from: str = if one.asks.datasets().all({ dataset => facts.all.is_in_leaves(on, runs, dataset.part_findings(one.focus), one.focus) }) { "leaves" } else { "a pass" }
         while asked.any({ part => !own.is_told_in_part(part) }) {
             let piece = campaign.open.make(on, mut missing, record.write.Stop.new()) catch { why => fail failed(why.text()) }
             let .Some(news) = move piece else { break }
             let _ = own.take(move news)
         }
-        say("PART|${named(one.asks)}|${one.name}|${clock.elapsed_ms()}|${cpu_ms() - cpu}")?
-        if asked.any({ part => !own.is_told_in_part(part) }) { say("SAME|${named(one.asks)}|${one.name}|0|0|NO PART")?; continue }
+        say("PART|${named(one.asks)}|${one.name}|${clock.elapsed_ms()}|${cpu_ms() - cpu}|$from")?
+        if asked.any({ part => !own.is_told_in_part(part) }) { say("SAME|${named(one.asks)}|${one.name}|0|0|NO PART")?; if from == "leaves" { faults += 1 }; continue }
         let (rows, differ, told): (u64, u64, str) = (0, 0, "")
         let (left, right) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
         for hour in hours {
@@ -251,6 +256,18 @@ priv fn held_against(mut own: campaign.open.Campaign, mut whole: campaign.open.C
         say("THEN|${named(case.asks)}|${case.name}|${b.len()}|$differ${if differ > 0 { first_other(a, b) } else { "" }}")?
     }
     if faults > 0 { fail failed("$faults differ") }
+}
+/// Hours drawn by chance.
+@overflow(wrap)
+priv fn drawn(seed: u64, began: i32, ended: i32, count: u64) -> Vec<i32> {
+    let (state, hours): (u64, Vec<i32>) = (seed * 0x9e37_79b9_7f4a_7c15 | 1, [])
+    for _ in 0..count {
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        hours.push(began + ((state >> 16) % (ended.to_i64() - began.to_i64() + 1).to_u64()).to_i32())
+    }
+    hours
 }
 priv fn first_other(a: [str], b: [str]) -> str {
     for at in 0..std.num.min(a.len(), b.len()) { if a[at] != b[at] { return ", at $at ${a[at]} | WHOLE ${b[at]}" } }
@@ -282,7 +299,7 @@ priv fn cases(whole: campaign.open.Campaign, line: u64, hour: i32, each: u64, ev
         }
         if !every.any({ held => held is .LandBattlesLog }) { continue }
         let ask = facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, own)) }
-        out.push(Case { focus: .Opponents, name, asks: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .LandBattlesLog, ask }] } })
+        out.push(Case { focus: .Opponents([slot.to_u32() for slot in own]), name, asks: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .LandBattlesLog, ask }] } })
     }
     if !every.any({ held => held is .ServiceRecord }) { return out }
     let divisions: Vec<u64> = []

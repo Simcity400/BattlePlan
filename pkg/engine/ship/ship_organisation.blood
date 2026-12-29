@@ -117,6 +117,8 @@ pub fn OrganisationMemo.fleet_source(memo: OrganisationMemo, fleet: u64) -> Opti
 }
 pub fn OrganisationMemo.hold_owner(mut memo: OrganisationMemo, owner: (u64, u32, u64)) { memo.owner = .Some(owner) }
 pub fn OrganisationMemo.hold_support(mut memo: OrganisationMemo, task: u64, support: [i64; 4]) { memo.support = .Some((task, support)) }
+/// What the officers attached to a task force add. What the characters among them add is asked for once an hour.
+pub fn OrganisationMemo.read_support(mut memo: OrganisationMemo, task: u64) -> Option<[i64; 4]> needs { engine.memory.Game } { (try support_terms(task, mut memo)).ok() }
 /// Where the owner of the last task force lies.
 pub fn OrganisationMemo.country(memo: OrganisationMemo) -> Option<u64> { .Some(memo.owner?.2) }
 

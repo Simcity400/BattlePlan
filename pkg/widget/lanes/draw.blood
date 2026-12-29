@@ -218,7 +218,7 @@ priv fn draw_tile(l: Layout, p: PlacedLane, names: TileNames, slot: draw.marks.K
     let (radius, corners) = rounding(tile.rect.from, p.track, cx)
     match tile.look {
         .Ramp(t) => out.moving_rect(key, tile.rect, widget.heat.shade(l.work.census.span.ramp, draw.marks.still(t), 1.0, cx).with_radius(radius).with_corners(corners))
-        .Gap => out.moving_hatch(key, tile.rect, cx.missing_hatch(0.0))
+        .Gap => out.moving_hatch(key, tile.rect, cx.gap_hatch())
         .Missing => {
             out.moving_rect(key, tile.rect, draw.marks.RectStyle.filled(cx.ink(cx.styles.missing.hatch_ground)).with_radius(radius).with_corners(corners))
             widget.heat.draw_cell_hatch(mut out, key.child("hatch"), tile.rect, radius, cx)
@@ -267,7 +267,7 @@ priv fn draw_over(l: Layout, over: OverLanes, mut out: draw.marks.Out, cx: widge
     let g = l.geo
     if !l.bridges.is_empty() {
         go_to(mut out, widget.core.body_slot(), .Some(plot_clip(l)))
-        for i in 0..l.bridges.len() { out.hatch(draw.marks.Key.of(("heat-lanes", "gap-bridge", i)), l.bridges[i], cx.missing_hatch(0.0)) }
+        for i in 0..l.bridges.len() { out.hatch(draw.marks.Key.of(("heat-lanes", "gap-bridge", i)), l.bridges[i], cx.gap_hatch()) }
     }
     if over.cross is .Some(at) { if l.hover_chip is .Some(chip) {
         let half = st.playhead_width * 0.5

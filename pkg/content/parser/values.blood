@@ -73,7 +73,13 @@ pub fn Operator.text(operator: Operator) -> str {
 }
 
 /// What stands before the first zero: where the game's own code sees the end.
-pub fn c_string(bytes: [u8]) -> [u8] from { bytes } { bytes[..std.bytes.find_byte(bytes, 0, bytes.len(), 0)] }
+pub fn c_string(bytes: [u8]) -> [u8] from { bytes } {
+    if bytes.len() > SHORT { return bytes[..std.bytes.find_byte(bytes, 0, bytes.len(), 0)] }
+    for at in 0..bytes.len() { if bytes[at] == 0 { return bytes[..at] } }
+    bytes
+}
+/// Up to here a walk is quicker than the search for long texts: nearly all are words.
+priv const SHORT: u64 = 32
 
 pub fn text(bytes: [u8]) -> str fails { NotText } {
     std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail NotText.NotUtf8(bytes.to_vec()) }

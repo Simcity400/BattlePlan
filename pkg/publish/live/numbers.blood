@@ -1,0 +1,163 @@
+/// The numbers of a capture's branches. A collector numbers its branches behind those that the recording has when the collector begins. When a session
+/// could not be ended before the next one began, the recording lacks its last branches, and the next session uses their numbers again. Of two such
+/// sessions the one that is taken in second gets free numbers here, and whatever its journal tells of a branch is said of the branch with the new number.
+///
+/// Everything outside of the journal has the recording's numbers. Who reads a branch out of a journal asks `number_in`.
+namespace publish.live
+
+/// A branch as the journal tells of it, and as the recording does.
+@derive(Copy, Eq)
+struct Numbered { told: record.records.BranchStart, start: record.records.BranchStart }
+
+/// The recording's number of a branch of the journal. Nothing when it has given the journal's number to another branch of the session and nobody told how
+/// this one began: then nobody can say which of them is meant.
+fn number_in(numbers: [Numbered], told: u64) -> Option<u64> {
+    for own in numbers { if own.told.id == told { return .Some(own.start.id) } }
+    if numbers.any({ own => own.start.id == told }) { .None } else { .Some(told) }
+}
+
+fn LiveWriter.number_of(writer: LiveWriter, told: u64) -> Option<u64> { number_in(writer.numbers, told) }
+
+/// The same for something that the journal tells of a branch, which has to be one of this session.
+priv fn LiveWriter.own_number(writer: LiveWriter, told: u64) -> u64 fails { Failed } {
+    let .Some(number) = writer.number_of(told) else { fail wrong("the capture tells of branch $told, and nothing of how it began") }
+    if writer.known.start_of(number) is .Some(start) && writer.session_id != .Some(start.session) { fail wrong("the capture tells of branch $told, and that branch belongs to another session") }
+    number
+}
+
+/// How a branch began, with the numbers that the recording has. A number that another branch has there already is exchanged for a free one, once and for good.
+priv fn LiveWriter.start_in_recording(mut writer: LiveWriter, told: record.records.BranchStart) -> record.records.BranchStart fails { Failed } {
+    if writer.session_id != .Some(told.session) { return told }
+    if writer.numbers.find_index({ own => own.told.id == told.id }) is .Some(at) {
+        if writer.numbers[at].told != told { fail writer.conflicting_start() }
+        return writer.numbers[at].start
+    }
+    let held = writer.known.start_of(told.id)
+    let is_given = writer.numbers.any({ own => own.start.id == told.id })
+    let is_taken = is_given || (held is .Some(other) && other.session != told.session)
+    if !is_taken && (writer.numbers.is_empty() || held == .Some(told)) { return told }
+    let earlier: Option<record.records.BranchStart> = if is_taken { writer.told_before(told) } else { .None }
+    let start = if earlier is .Some(known) { known } else {
+        record.records.BranchStart { id: if is_taken { writer.free_number()? } else { told.id }, parent: writer.parent_in_recording(told), ..told }
+    }
+    writer.numbers.push(Numbered { told, start })
+    start
+}
+
+fn LiveWriter.conflicting_start(mut writer: LiveWriter) -> Failed {
+    writer.has_conflicting_start = true
+    wrong("conflicting branch context")
+}
+
+/// Behind every number that the recording has or that a branch of this capture was given.
+priv fn LiveWriter.free_number(writer: LiveWriter) -> u64 fails { Failed } {
+    let last: u64 = 0
+    for start in writer.known.branches { last = std.num.max(last, start.id) }
+    for own in writer.numbers { last = std.num.max(last, own.start.id) }
+    for branch in writer.branches { last = std.num.max(last, branch.id) }
+    if last == std.u64.MAX { fail wrong("branch id space exhausted") }
+    last + 1
+}
+
+/// The id and the possible parent may both have been exchanged when the recording took in this branch.
+fn same_beginning(held: record.records.BranchStart, told: record.records.BranchStart) -> bool {
+    held.session == told.session && held.loaded_hour == told.loaded_hour && held.first_hour == told.first_hour && held.reason == told.reason
+}
+
+/// Each capture tells of the session's branches again. When the state of the one before is gone, because another session was written since, only the
+/// beginning itself says which branch it is. Two alike come in the order of their numbers, and a new number is always the higher one.
+priv fn LiveWriter.told_before(writer: LiveWriter, told: record.records.BranchStart) -> Option<record.records.BranchStart> {
+    if writer.capture == 0 { return .None }
+    for held in writer.known.branches {
+        if same_beginning(held, told) && held.id > told.id && !writer.numbers.any({ own => own.start.id == held.id }) { return .Some(held) }
+    }
+    .None
+}
+
+/// A journal may be ended after a game that started later. Its saves cannot come from that game.
+fn LiveWriter.began_later(writer: LiveWriter, session: u64) -> bool {
+    let .Some(current) = writer.begun else { return false }
+    session != current.session.id && writer.known.sessions.any({ held => held.id == session && held.process_start_time > current.session.process_start_time })
+}
+
+/// The branch that a loaded game was saved on, by the rule of `record.records.BranchTracker`: the only one that holds the hour. The collector has asked its own
+/// branches and the lower ones of the recording. The others came in without its knowledge.
+priv fn LiveWriter.parent_in_recording(writer: LiveWriter, told: record.records.BranchStart) -> record.records.Parentage {
+    let .Some(loaded) = told.loaded_hour else { return .Unknown }
+    let first = told.id
+    for own in writer.numbers { first = std.num.min(first, own.told.id) }
+    let parent: record.records.Parentage = .Unknown
+    if told.parent is .Probable { branch, hour } && writer.number_of(branch) is .Some(own) {
+        let excluded = writer.known.start_of(own) is .Some(start) && start.session != told.session && (branch >= first || writer.began_later(start.session))
+        if !excluded { parent = .Probable { branch: own, hour } }
+    }
+    let unknown: Vec<u64> = []
+    let is_held = parent != .Unknown
+    let spans = writer.recorded.clone()
+    if writer.run is .Some(run) && run.has_started && run.hours > 0 { spans.push((run.branch, run.first_hour, run.last_hour())) }
+    for (branch, from, through) in spans {
+        if loaded < from || loaded > through { continue }
+        let .Some(start) = writer.known.start_of(branch) else { continue }
+        if writer.began_later(start.session) { continue }
+        if start.session == told.session || branch < first { is_held = true } else if !unknown.contains(branch) { unknown.push(branch) }
+    }
+    if unknown.is_empty() { return parent }
+    if is_held || unknown.len() > 1 { .Unknown } else { .Probable { branch: unknown[0], hour: loaded } }
+}
+
+/// Something that the journal tells beside the hours, with the recording's numbers.
+fn LiveWriter.in_recording(mut writer: LiveWriter, move told: record.spool.SpoolRecord) -> record.spool.SpoolRecord fails { Failed } {
+    match move told {
+        .BranchStart(start) => .BranchStart(writer.start_in_recording(start)?)
+        .Gap(gap) => .Gap(record.records.Gap { branch: writer.own_number(gap.branch)?, ..gap })
+        .Control(.PlayerCommands { session, packet }) => {
+            let own = move packet
+            if own.phase is .Some(held) {
+                let phase: record.records.Phase = held.view().to_owned()
+                let start = writer.start_in_recording(phase.start)?
+                own.phase = .Some(Box.new(record.records.Phase { start, ..phase }))
+                own.head.branch = start.id
+            } else { own.head.branch = writer.own_number(own.head.branch)? }
+            .Control(.PlayerCommands { session, packet: move own })
+        }
+        .Control(.EventLoss { session, branch, after_hour, hour }) => .Control(.EventLoss { session, branch: writer.own_number(branch)?, after_hour, hour })
+        .Control(.Late { session, branch, hour, how }) => .Control(.Late { session, branch: writer.own_number(branch)?, hour, how })
+        other => move other
+    }
+}
+
+/// How the capture stopped. Nothing of a branch that nobody can name.
+fn LiveWriter.stop_in_recording(writer: LiveWriter, stop: Option<record.journal.JournalStop>) -> Option<record.journal.JournalStop> {
+    let .Some(told) = stop else { return .None }
+    let .Ok(branch) = try writer.own_number(told.branch) else { return .None }
+    .Some(record.journal.JournalStop { branch, last_hour: told.last_hour, reason: told.reason.clone() })
+}
+
+fn put_numbers(numbers: [Numbered], mut out: std.bytes.Bytes) fails { record.Invalid } {
+    record.codec.push_varint_u64(mut out, numbers.len())
+    for own in numbers {
+        own.told.put(mut out)?
+        own.start.put(mut out)?
+    }
+}
+
+fn take_numbers(bytes: [u8], mut at: u64) -> Vec<Numbered> fails { record.Invalid } {
+    let count = record.columnar.leaf.take_varint(bytes, mut at)?
+    if count > bytes.len() { fail record.Invalid { why: "The records' resume state counts more numbers than it holds" } }
+    let numbers: Vec<Numbered> = []
+    for _ in 0..count {
+        let told = record.records.BranchStart.take(bytes, mut at)?
+        numbers.push(Numbered { told, start: record.records.BranchStart.take(bytes, mut at)? })
+    }
+    numbers
+}
+
+/// The numbers that a session's branches have in a recording, as its last commit left them. Nothing when another session wrote that one, or when it can't be
+/// read: whoever goes on with the recording is told so then.
+fn numbers_left(container: record.file.Container, source: str, mut unpacker: record.file.Unpacker) -> Vec<Numbered> needs { publish.Outside } {
+    let .Ok(.Some(caller)) = try record.write.caller_state(container, mut unpacker) else { return [] }
+    let .Ok(state) = try record.session.RecorderState.read(caller) else { return [] }
+    if state.source != source || state.records.is_empty() { return [] }
+    let .Ok(told) = try ToldBranches.read(state.records) else { return [] }
+    told.numbers.clone()
+}

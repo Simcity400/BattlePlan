@@ -1,0 +1,20 @@
+/// The log of peace deals by country (`facts.sweep.Whose`).
+namespace facts.diplomacy
+
+priv fn moved_party(party: FoundParty, mut texts: facts.sweep.Moved) -> FoundParty { if party.standing <= SHARED { FoundParty { word: texts.place(party.word), ..party } } else { party } }
+impl facts.sweep.Whose for PeaceDeals {
+    fn whose(found: PeaceDeals) -> Vec<(u64, u32)> { facts.sweep.whose_rows(found.log, PEACE_COUNTRY) }
+    fn about_these(found: PeaceDeals, things: [u64]) -> PeaceDeals {
+        let taken = facts.sweep.rows_taken(found.log, facts.sweep.rows_named(found.log, things))
+        let texts = facts.sweep.Moved.of(found.texts.len())
+        let peaces: Vec<FoundPeace> = []
+        for at in taken.rows {
+            let own: view FoundPeace = found.peaces[at.to_u64()]
+            let (sides, terms): (Vec<FoundParty>, Vec<FoundTerm>) = ([], [])
+            for side in own.sides { sides.push(moved_party(side, mut texts)) }
+            for term in own.terms { terms.push(FoundTerm { to: moved_party(term.to, mut texts), from: moved_party(term.from, mut texts), party: moved_party(term.party, mut texts), called: texts.maybe(term.called), ..term }) }
+            peaces.push(FoundPeace { at: own.at, hour: own.hour, state: own.state, why: if own.state == TERMS_LOST { texts.place(own.why) } else { own.why }, sides, winners: own.winners, terms })
+        }
+        PeaceDeals { log: taken.log.clone(), peaces, texts: texts.texts(found.texts) }
+    }
+}

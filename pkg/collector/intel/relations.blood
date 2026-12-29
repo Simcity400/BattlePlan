@@ -60,7 +60,7 @@ fn read_relations_part(job: u64) -> u32 {
     }
 }
 
-/// Behind the closed gate. False when a thread that helped has trapped.
+/// Behind the closed gate. False when there was no memory for the jobs.
 fn Relations.walk(mut relations: Relations, given: Given) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     relations.walked = .None
     let active: [bool; 2] = [given.is_due(TABLES[0]), given.is_due(TABLES[1])]
@@ -109,7 +109,7 @@ priv fn Relations.read(mut relations: Relations, at: collector.projection.At, ac
     true
 }
 
-/// Reads the countries of the selection, shared among so many threads. `.None` when one of them has trapped.
+/// Reads the countries of the selection, shared among so many threads. `.None` when there was no memory for the jobs.
 priv fn Relations.walk_owners(mut relations: Relations, game: u64, active: [bool; 2], move observed: Option<engine.country.RelationStatusBaselineObservation>, selection: collector.workers.owners.Selection, lanes: u64, mut opinions: Vec<engine.country.OpinionRow>, mut tuples: Vec<engine.country.TupleRow>) -> Option<engine.country.RelationStatusWalk> needs { collector.core.Reading, collector.workers.Crews } {
     if lanes <= 1 { return .Some(engine.country.RelationStatus.walk_with(game, mut opinions, mut tuples, active, mut relations.baseline, observed, { owner => selection.contains(owner) })) }
     let shards: Vec<engine.country.WalkShard> = []

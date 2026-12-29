@@ -67,7 +67,7 @@ pub linear struct Watcher { priv hold: Shared<Mutex<Hold>>, priv heard: sys.thre
 /// `below`: also what happens in the folders in it. Waits for nothing.
 pub fn Watcher.of(folder: str, below: bool) -> Watcher needs { Callbacks, sys.threads.Native } { watched_by(Callbacks.follows(), folder, below, false) }
 /// A listing may already have missed a change. Ask for one more only once the system is watching.
-pub fn Watcher.after_listing(folder: str) -> Watcher needs { Callbacks, sys.threads.Native } { watched_by(Callbacks.follows(), folder, true, true) }
+pub fn Watcher.after_listing(folder: str, below: bool = true) -> Watcher needs { Callbacks, sys.threads.Native } { watched_by(Callbacks.follows(), folder, below, true) }
 /// `entry`: what the thread runs, `follows` but in a test.
 priv fn watched_by(entry: std.ffi.CFn<fn(u64) -> u32>, folder: str, below: bool, after_list: bool) -> Watcher needs { sys.threads.Native } {
     let (heard, teller) = sys.threads.line<Heard>(0)

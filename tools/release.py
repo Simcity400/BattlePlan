@@ -855,7 +855,7 @@ def resolve(args):
             return outputs(found, args.github_output) or 0
         if not args.draft and (going := nightly_going(repo)):
             return not_yet(f"nightly release run {going} is going")
-        if not args.draft and not args.scheduled and (why := whole_run_state(repo)):
+        if not args.draft and (not args.scheduled or not args.sha) and (why := whole_run_state(repo)):
             return not_yet(why)
         feed = None if args.draft else read_feed(repo, "nightly")
         since = feed["commit"] if feed else None

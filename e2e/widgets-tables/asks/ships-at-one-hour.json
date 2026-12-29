@@ -10,8 +10,8 @@
   {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
   {"pages": {"fleet": [{"view": "naval-supremacy/shares", "cell": ["0", 0, "1", 22], "options": {"country": {"Country": "GER"}}}]}},
   [["session", "start", "ships", "--size", "1600x960", "--from-profile", "--data", "$(run)/profile"]],
-  [["app", "open", "$(campaign)", "--hour", "60819520", "--branch", "7", "--timeout", "60"]],
   [["app", "show", "page:fleet", "--timeout", "60"]],
+  [["app", "open", "$(campaign)", "--hour", "60819520", "--branch", "7", "--timeout", "60"]],
   {"check": [
     "bars = lambda nodes: {part.name: part['value'] for part in nodes if part.role in ('list-item', 'ListItem') and part['value']}",
     "trials = []"]},

@@ -29,7 +29,7 @@ held, target, script = Path("held"), Path("kept") / "dark@1", {"stack": "one", "
 grey = numpy.full((40, 30, 3), 100, numpy.uint8)
 grey[10:30, 10:20] = 200
 
-def play(script, program, look, out, marks=False, alone=None, *, progress=None, seconds=0):
+def play(script, program, look, out, marks=False, alone=None, *, progress=None, seconds=0, **_):
     out.mkdir(parents=True)
     (out / "01-a.png").write_bytes(alike.png_of(grey))
     return "card", [{"picture": "01-a.png", "map": False, "clock": 1, "camera": None, "steps": [], "pointer": None, "said": None, "same": False, "against": None}]
@@ -43,7 +43,7 @@ with mock.patch.object(e2e, "play", play):
     try:
         e2e.against(script, Path("ours"), "abcdef", "dark@1", target, held, asked, was)
     except e2e.Refused as refusal:
-        assert "1 differ" in str(refusal), refusal
+        assert "1 differ" in str(refusal) and refusal.wrong == {"01-a.png": 1}, refusal
     else:
         raise AssertionError("a wrong texel was not found")
 '''

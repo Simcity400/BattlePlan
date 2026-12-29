@@ -1,0 +1,50 @@
+/// `names-4.exe beside GAME USER CACHE OUT RECORDING HOW`: somebody waits for all parts of the content while the installed files are compared with the recording's. Tells when the parts stood and when the comparison did. `alone`: nobody
+/// compares until they stand. `turns`: `Files.settle` in the pool, as the keeper did it. `threads`: `Files.read_beside`, which stands back until they do. Both have to tell the same in the end.
+namespace parity_names_and_gaps
+
+fn read_with(args: Vec<str>, stop: content.layers.Stop) needs { All, record.file.Reading, content.layers.Beside } fails { content.Failure } {
+    let how = args[6].clone()
+    if !(how is "alone" | "turns" | "threads") { fail failed("alone, turns or threads, not $how") }
+    let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), program: "parity", compares_later: true }
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: args[5].clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(told_of) = own.records() else { fail failed("${args[5]} does not say what it was recorded with") }
+    let (records, memory) = (told_of.to_owned(), content.layers.Memory.new())
+    let files = campaign.content.Files.open(own.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    if files.is_compared() { fail failed("compared at once: give it an empty cache folder") }
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    let (begins, stands, ended) = (now_ms(), std.sync.Atomic.new(false), std.sync.Atomic.new(0u64))
+    let done = try compared_by({ => try compare_as(how, files, stop, stands, ended) }, { =>
+        let read: Result<(), content.Failure> = .Ok(())
+        while read is .Ok(_) && known.next() is .Some(part) { read = try known.read(files, [part], stop) }
+        let took = now_ms() - begins
+        stands.store(true, .Release)
+        std.sys.Stdio.eprintln("$how: parts $took ms${if read is .Err(why) { ", REFUSED: ${why.why}" } else { "" }}")
+    })
+    done?
+    if !files.is_compared() {
+        while !files.is_compared() { let _ = files.settle(stop)? }
+        ended.store(now_ms(), .Release)
+    }
+    std.sys.Stdio.eprintln("$how: compared ${ended.load(.Acquire) - begins} ms")
+    for line in files.told() { std.sys.Stdio.eprintln("told: $line") }
+}
+priv fn compared_by(compare: () -> Result<(), content.Failure>, read: () -> ()) needs { std.tasks.Tasks } fails { content.Failure } {
+    let done: Result<(), content.Failure> = .Ok(())
+    scope {
+        let comparing = fork { compare() }
+        read()
+        done = comparing.join_ok()
+    }
+    (move done)?
+}
+priv fn compare_as(how: str, files: campaign.content.Files, stop: content.layers.Stop, stands: std.sync.Atomic<bool>, ended: std.sync.Atomic<u64>) needs { campaign.content.Reading, std.sys.Clock, content.layers.Beside } fails { content.Failure } {
+    if how == "alone" { return }
+    if how == "threads" && files.read_beside(stop, { => !stands.load(.Acquire) }, { => true }) { files.weigh(stop)? }
+    while !files.is_compared() { let _ = files.settle(stop)? }
+    ended.store(now_ms(), .Release)
+}

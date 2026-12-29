@@ -82,14 +82,14 @@ pub struct ProjectLog {
     /// The last hour of the run that the line is told of. What came into a project later belongs to another line.
     last: i32
     /// How many factories one line takes at most, by the game's files.
-    most: Option<i32>
+    most: Result<i32, str>
 }
 /// The log of hours that nobody has told yet, for those in front of the newest projects (`facts.all.NewestLog`).
 pub fn ProjectLog.untold(first: i32, last: i32, why: str) -> ProjectLog {
     let log = facts.kit.LogRows.nothing()
     log.dark.push(facts.kit.DarkHours { first, last, why: 0 })
     log.reasons.push(std.bytes.of_str(why))
-    ProjectLog { log: move log, rows: [], amending: [], goes_on: [], start: OpenProjects.nothing(), settled: std.i32.MAX, last, most: .None }
+    ProjectLog { log: move log, rows: [], amending: [], goes_on: [], start: OpenProjects.nothing(), settled: std.i32.MAX, last, most: .Ok(0) }
 }
 /// The bytes that it takes.
 pub fn ProjectLog.memory(log: ProjectLog) -> u64 { facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.amending) + facts.sweep.list_bytes(log.goes_on) + facts.sweep.list_bytes(log.start.all) }
@@ -128,7 +128,7 @@ pub fn project_log(found: ProjectsFound, span: ProjectSpan, move start: OpenProj
     }
     if settled != std.i32.MAX { for place in 0..start.all.len() { if !still[place] { told.push(NOT_THERE); book.amend(start.all[place].run, start.all[place].row, settled) } } }
     let (log, order) = book.finish(span.last)
-    let most: Option<i32> = if facts.kit.Content.define("NProduction", "MAX_CIV_FACTORIES_PER_LINE") is .Ok(own) { if own > 0 { .Some(own) } else { .None } } else { .None }
+    let most = facts.kit.Content.define("NProduction", "MAX_CIV_FACTORIES_PER_LINE")
     ProjectLog { log, rows, amending: [told[at.to_u64()] for at in order], goes_on, start: move start, settled, last: span.last, most }
 }
 priv fn OpenProjects.place_of(open: OpenProjects, line: u64) -> Option<u64> {
@@ -247,14 +247,14 @@ priv fn status_in(cells: [Option<i64>]) -> ProjectStatus {
 
 /// A project as it is at an hour, with all that happened to it in every run of the line by then. `lost`: it went while nobody could see it.
 /// `held`: the hours in which it stays so, as far as its last run says.
-pub struct ProjectNow { row: u32, cells: [Option<i64>; 27], earlier: ProjectCounts, builds: bool, repairs: bool, lost: bool, building: BuildingWord, most: Option<i32>, held: record.hour.Held }
+pub struct ProjectNow { row: u32, cells: [Option<i64>; 27], earlier: ProjectCounts, builds: bool, repairs: bool, lost: bool, building: BuildingWord, most: Result<i32, str>, held: record.hour.Held }
 /// `hour`: the asked one, also when it lies in a later run.
 pub fn ProjectNow.of(found: ProjectsFound, log: ProjectLog, row: u32, hour: i32) -> ProjectNow {
     let project = log.rows[row.to_u64()]
     let own = found.projects[project.to_u64()]
     let then = std.num.min(hour, log.last)
     let cells = found.cells_at(project, then)
-    ProjectNow { row, cells, earlier: found.earlier_at(project, then, .None), builds: own.builds <= then, repairs: own.repairs <= then, lost: own.unseen && own.left <= then, building: found.building_of(cells, then), most: log.most, held: log.held_by(found, project, hour, cells) }
+    ProjectNow { row, cells, earlier: found.earlier_at(project, then, .None), builds: own.builds <= then, repairs: own.repairs <= then, lost: own.unseen && own.left <= then, building: found.building_of(cells, then), most: log.most.clone(), held: log.held_by(found, project, hour, cells) }
 }
 /// The hours around the asked one in which nothing of a project changes, by this run. After its last hour nothing does any more.
 priv fn ProjectLog.held_by(log: ProjectLog, found: ProjectsFound, project: u32, hour: i32, cells: [Option<i64>]) -> record.hour.Held {
@@ -279,7 +279,7 @@ pub fn ProjectNow.change(mut now: ProjectNow, found: ProjectsFound, log: Project
     now.repairs = now.repairs || before.repairs || own.repairs <= then
     now.lost = own.unseen && own.left <= then
     now.building = found.building_of(now.cells, then)
-    now.most = log.most
+    now.most = log.most.clone()
     now.held = log.held_by(found, project, hour, now.cells)
 }
 /// The hours in which the project stays as it is, as far as the last run that has to do with it says. The first is when it became so.
@@ -288,11 +288,11 @@ pub fn ProjectNow.held(now: ProjectNow) -> record.hour.Held { now.held }
 /// What a row says of its project beside the building, the owner and the birth: hours with the same show the same row.
 @derive(Copy, Eq)
 priv struct ProjectTold {
-    started: Option<i64>, factories: Option<i64>, is_out: bool, ended: Option<i64>, most: Option<i32>, price: Option<i64>, built: Option<i64>, repaired: Option<i64>, route: Option<i64>, railway: bool
+    started: Option<i64>, factories: Option<i64>, is_out: bool, ended: Option<i64>, has_most: bool, price: Option<i64>, built: Option<i64>, repaired: Option<i64>, route: Option<i64>, railway: bool
     from_state: Option<u64>, to_state: Option<u64>, status: ProjectStatus, builds: bool, repairs: bool, lost: bool, levels: Option<(i64, i64)>, steps: Option<(i64, i64)>
 }
 priv fn state_in(cell: Option<i64>) -> Option<u64> { if cell is .Some(state) && state > 0 && state <= std.u32.MAX.to_i64() { .Some(state.to_u64()) } else { .None } }
-priv fn told_in(cells: [Option<i64>], earlier: ProjectCounts, builds: bool, repairs: bool, lost: bool, most: Option<i32>) -> ProjectTold {
+priv fn told_in(cells: [Option<i64>], earlier: ProjectCounts, builds: bool, repairs: bool, lost: bool) -> ProjectTold {
     let (live, railway, census) = (is_live(cells), is_railway(cells), cells[CENSUS_READ] is .Some(_))
     let factories = cells[FACTORIES_NOW]
     let is_out = !live || (lost && factories is .Some(_))
@@ -303,7 +303,7 @@ priv fn told_in(cells: [Option<i64>], earlier: ProjectCounts, builds: bool, repa
     let steps: Option<(i64, i64)> = if railway && census && cells[BASE_LEVEL] is .Some(from) && cells[TARGET_LEVEL] is .Some(to) { .Some((from, to)) } else { .None }
     ProjectTold {
         started: if cells[CREATED_HOUR] is .Some(_) { cells[CREATED_HOUR] } else { cells[FIRST_READ] }, factories: if is_out { .None } else { factories }, is_out
-        ended: if live { .None } else if cells[ENDED_HOUR] is .Some(_) { cells[ENDED_HOUR] } else { cells[END_KNOWN_AT] }, most: if has_most { most } else { .None }, price: cells[LEVEL_PRICE]
+        ended: if live { .None } else if cells[ENDED_HOUR] is .Some(_) { cells[ENDED_HOUR] } else { cells[END_KNOWN_AT] }, has_most, price: cells[LEVEL_PRICE]
         built: put_in(cells[BUILT_RAW], earlier.construction), repaired: put_in(repair, earlier.repair), route: if railway && census { cells[ROUTE_PROVINCES] } else { .None }, railway
         from_state: state_in(cells[TARGET_STATE]), to_state: state_in(cells[SECOND_STATE]), status: if lost { ProjectStatus.Untold } else { status_in(cells) }, builds, repairs, lost, levels, steps
     }
@@ -340,7 +340,7 @@ priv fn ProjectWalk.begin(mut walk: ProjectWalk, found: ProjectsFound, project: 
     walk.building = .NoType
     walk.word_turns = std.i32.MAX
 }
-priv fn ProjectWalk.told(walk: ProjectWalk, log: ProjectLog) -> ProjectTold { told_in(walk.cells, walk.earlier, walk.builds, walk.repairs, walk.lost, log.most) }
+priv fn ProjectWalk.told(walk: ProjectWalk) -> ProjectTold { told_in(walk.cells, walk.earlier, walk.builds, walk.repairs, walk.lost) }
 /// The next hour in which something of the project changes but by the daily work, or the largest number.
 priv fn ProjectWalk.next(walk: ProjectWalk, found: ProjectsFound) -> i32 {
     let own = found.projects[walk.project.to_u64()]
@@ -395,16 +395,16 @@ pub fn ProjectWalk.go_to(mut walk: ProjectWalk, found: ProjectsFound, log: Proje
         for one in outputs { if one is .Some(output) && output.step != 0 && output.value is .Some(_) && until >= output.hour { let day = output.day_before(until); if day > walk.hour { walk.amended = std.num.max(walk.amended, day) } } }
         walk.work_until(until)
         if next > end { return }
-        let (before, word) = (walk.told(log), walk.building.clone())
+        let (before, word) = (walk.told(), walk.building.clone())
         walk.step(found, next)
-        if walk.told(log) != before || walk.building != word { walk.amended = next }
+        if walk.told() != before || walk.building != word { walk.amended = next }
     }
 }
 /// Goes over into a later run in the hour in which that one says first what became of the project. `at`: the place of the change in its `log.amended`. The run before has to be
 /// gone through to the hour in front of it.
 pub fn ProjectWalk.go_over(mut walk: ProjectWalk, found: ProjectsFound, log: ProjectLog, at: u32) {
     let hour = log.log.amended[at.to_u64()].hour
-    let (before, word) = (walk.told(log), walk.building.clone())
+    let (before, word) = (walk.told(), walk.building.clone())
     let project = log.amending[at.to_u64()]
     if project == NOT_THERE { walk.lost = true } else {
         let start = log.start.all[log.goes_on[project.to_u64()].to_u64() - 1]
@@ -418,7 +418,7 @@ pub fn ProjectWalk.go_over(mut walk: ProjectWalk, found: ProjectsFound, log: Pro
         walk.work_until(hour)
         walk.hour = hour
     }
-    if walk.told(log) != before || walk.building != word { walk.amended = hour }
+    if walk.told() != before || walk.building != word { walk.amended = hour }
 }
 /// Whether it is not in the queue of the run into which the walk went over last.
 pub fn ProjectLog.is_gone(log: ProjectLog, at: u32) -> bool { log.amending[at.to_u64()] == NOT_THERE }
@@ -469,14 +469,18 @@ priv const STANDS_LOST: u64 = 128
 /// Puts the project into an answer: eleven figures, and what its seven texts and its picture are made from. Returns 1, the number of rows.
 /// Some 1 us; a page has up to 256. `found`, `log`, `run`: of the run that saw it first.
 pub fn ProjectNow.put(now: ProjectNow, found: ProjectsFound, log: ProjectLog, run: u32, mut answer: facts.kit.Answer) -> u32 {
-    let own = told_in(now.cells, now.earlier, now.builds, now.repairs, now.lost, now.most)
+    let own = told_in(now.cells, now.earlier, now.builds, now.repairs, now.lost)
     let first = found.projects[log.rows[now.row.to_u64()].to_u64()]
     answer.keys.push(facts.kit.RowKey { high: (run.to_u64() << 32) | now.row.to_u64(), low: 0 })
     answer.push(STARTED_AT, if own.started is .Some(hour) { .Known(hour) } else { facts.kit.Figure.missing(NO_START) })
     answer.push(OWNER_SLOT, if first.slot is .Some(slot) { .Known(slot.to_i64()) } else { facts.kit.Figure.missing(if first.has_owner { OWNER_NOT_HELD } else { NO_PROJECT_OWNER }) })
     answer.push(FACTORIES_ON_IT, if own.is_out { .None { remark: .NotApplicable, why: OUT_OF_QUEUE } } else if own.factories is .Some(count) { .Known(count) } else { facts.kit.Figure.missing(NO_FACTORIES) })
     answer.push(ENDED_AT, known_or_nothing(own.ended))
-    answer.push(MOST_ON_IT, if own.most is .Some(most) { .Known(most.to_i64()) } else { .Nothing })
+    let limit: facts.kit.Figure = if !own.has_most { .Nothing } else { match now.most {
+        .Ok(most) => if most > 0 { .Known(most.to_i64()) } else { .Nothing }
+        .Err(why) => facts.kit.Figure.missing(why)
+    } }
+    answer.push(MOST_ON_IT, limit)
     answer.push(LEVEL_COST, known_or_nothing(own.price))
     answer.push(CONSTRUCTION_DONE, known_or_nothing(own.built))
     answer.push(REPAIR_DONE, known_or_nothing(own.repaired))

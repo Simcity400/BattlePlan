@@ -1,0 +1,109 @@
+unit = "own-hlsl"
+folders = ["pkg/shade/hlsl"]
+compare = "in apps/parity/own_hlsl, with GAME the copy of the game and DXC the compiler's library: python make.py STAGES, python ours.py texts STAGES TEXTS, parity_own_hlsl TEXTS OUT ROUNDS, python ours.py hold STAGES OUT, python order.py STAGES OUT, python wrong.py STAGES OUT, python gen.py SEED COUNT PARITY_OWN_HLSL, python choice.py SEED COUNT PARITY_OWN_HLSL, python hand.py PARITY_OWN_HLSL, python five.py SEED COUNT PARITY_OWN_HLSL. For the pictures: parity_x4 draws GAME STACK WORK DXC DXC.out none, then the same with X4_READER=own and DXC.out.px in the place of none"
+reference = """
+DXC as the app ships it: its plain form (-fcgl), which steps.py turns into the finished one by the rules that ours follows, and its finished
+form. same.py takes two stages for equal when each output and each way comes from the same expression with its operands in their order. How
+the optimiser works was read in SPIRV-Tools, no words of it stand here."""
+
+[[case]]
+name = "rules"
+kind = "made"
+what = "steps.py on DXC's plain form against DXC's finished one: 194 of 194 different forms, which are all techniques of the game with all sets of defines"
+
+[[case]]
+name = "words"
+kind = "words"
+what = "what our reader writes from the text against DXC's finished form: expressions, ways, bindings, places in blocks, names, locations, and all that a module says before its names (who made it, what it needs, how it is run): 194 of 194"
+
+[[case]]
+name = "order"
+kind = "words"
+what = "whether the steps stand in the same order too: 174 of 194. The rest differ in blocks that are led through without a step, in which of two ways stands first, and in where a place is named"
+
+[[case]]
+name = "wrong"
+kind = "made"
+what = "twelve kinds of wrong words planted into each stage: all are seen, but for one component of a constant whose parts are equal"
+
+[[case]]
+name = "made-up"
+kind = "made"
+what = "stages that gen.py makes up from a seed: records, lists, matrices, functions that change what they are given, loops, written numbers of every kind, matrices that aren't square, functions of one name"
+
+[[case]]
+name = "atoms"
+kind = "made"
+what = "every operator and function by every pair of kinds of number (int, uint, bool, float, written ones, one or two), bare and in eight surroundings that show its type: 0 of some 100,000 differ, 2 % are refused by name"
+
+[[case]]
+name = "net"
+kind = "made"
+what = "gen.py with seeds from 1,000,000 on: small stages of numbers of every kind beside one another, with bodies without brackets, loops and functions that change what they get. red.py makes one that differs as short as it can be"
+
+[[case]]
+name = "choice"
+kind = "made"
+what = "which of several functions of one name is taken: every pair of what they can take by every kind of value, and calls with two and three values from a seed"
+
+[[case]]
+name = "hand"
+kind = "made"
+what = "one stage for each fault that was found once: equal in words, or refused by name"
+
+[[case]]
+name = "five"
+kind = "made"
+what = "five.py: written whole numbers of up to 64 bits, truths beside one another, functions of one name before and behind their callers, components of written numbers, choices by what is known while one reads, places that a function changes twice or that stand behind a choice of components, and few names that hide one another: of locals, of what the head of a loop declares, of what a function takes, of constants from inside and outside. Eight colours hold all variables of a stage. Seeds 700000 and 1200000, 7,000 each: 0 of 14,000 differ and none ends the reader, 10,056 are equal in words, 4 more in numbers by spv.py; 800000 and 900000, 14,000 each, one change earlier (the larger of two truths): 0 of 28,000. With the reader of 93461bb994, for which a loop took its variable with it and `int i = i + 1` read the i further out, 85 of the 300 stages with such names differ"
+
+[[case]]
+name = "game and mods"
+kind = "words"
+what = "all 16,562 texts of the game and of seven mods that bring shaders, against the head before this one, which was held against DXC with them: 16,123 the same words, 439 refused by both"
+
+[[case]]
+name = "draws"
+kind = "pictures"
+what = "X4's draws with X4_READER=own against the same program with DXC: 3,228 pictures of four 32-bit floats, every bit. NVIDIA and AMD on Vulkan: 0 differ. llvmpipe: 0 of 5,169 differ, and 0 of 762 with a mod whose constants hold a float4x3. A module has to name DXC in its third word for that: with 0 there 8 of railroad.shader's pictures differ. The AMD chip draws progress.lua differently from run to run with DXC too, see X4"
+
+[[allowed]]
+part = "refused"
+approved = true
+agreed = "the lead, 2026-12-29, 10:16"
+reason = "What the reader doesn't know it refuses by name with file and line, and DXC takes that stage. A written number divided by a written nothing is one of them: DXC takes it."
+
+[[allowed]]
+part = "looser"
+approved = true
+agreed = "the lead, 2026-12-29, 10:16"
+reason = "Ours reads a few stages that DXC refuses: ++ on what can't be given a value in a function that nobody calls, and stages for which DXC writes words that break SPIR-V's rules."
+
+[[allowed]]
+part = "always thrown away"
+approved = true
+agreed = "the lead, 2026-12-29, 10:16"
+reason = "A made-up stage that throws away every pixel on every way: DXC still writes the output or leads two ways to the same end. Nothing of it can be seen."
+
+[[allowed]]
+part = "no compiler promises it"
+approved = true
+agreed = "the lead, 2026-12-29, 10:16"
+reason = "In the net some 5 stages of 10,000 come out in other words: x / x where x comes to nothing after all, !( x != 0 ) for x == 0, 0 != x for x != 0, and a loop with constants alone that DXC leaves by another way. Each comes to the same number wherever the language says one. Two are DXC's own faults: vectors of truths compared with nothing come out as false."
+
+[[allowed]]
+part = "a function of the shader with the name of one of the language"
+approved = true
+agreed = "the lead, 2026-12-29, 10:16"
+reason = "float lerp( float, float, float ) in a shader: ours calls it, DXC calls the language's own. The game's own compiler (d3dcompiler_47) calls the shader's, asked with fourteen names, so ours is the game's. None of the game's stages has one."
+
+[[allowed]]
+part = "changes behind a known truth"
+approved = true
+agreed = "the lead, 2026-12-29, 10:50"
+reason = "false && ( ++i > 0 ) and true ? 3 : i--: ours counts, and DXC leaves the change out where it knows the truth while it reads. The game's own compiler (d3dcompiler_47) counts as ours does. None of the game's stages has one, and none of seven mods."
+
+[[allowed]]
+part = "#if true"
+approved = true
+agreed = "the lead, 2026-12-29, 10:16"
+reason = "The word true in a condition of the macros is nothing to ours and holds for DXC. The game's own compiler (d3dcompiler_47) takes it as nothing too, so ours is the game's."

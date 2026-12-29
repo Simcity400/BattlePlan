@@ -46,9 +46,10 @@ fn Vessel.learn(mut vessel: Vessel, body: Body) {
     vessel.guard = if body.own is .Some(own) { own.modifier_guard() } else { 0 }
     vessel.is_whole = body.own.is_some() && is_complete(body.row) && body.ship.revalidation_complete() && body.ship.variants_complete()
 }
-/// Whether somebody touched it, or one of its designs is another one now.
-fn Vessel.is_touched(vessel: Vessel, touched: Touched, stale: Touched) -> bool {
-    if touched.has(vessel.pointer) || touched.has(vessel.medals) || touched.has(vessel.base) { return true }
+/// Whether somebody touched it.
+fn Vessel.is_touched(vessel: Vessel, touched: Touched) -> bool { touched.has(vessel.pointer) || touched.has(vessel.medals) || touched.has(vessel.base) }
+/// Whether one of its designs is another one now.
+fn Vessel.is_stale(vessel: Vessel, stale: Touched) -> bool {
     if stale.keys.is_empty() { return false }
     if vessel.has_more_designs { return true }
     for design in vessel.designs { if stale.has(design) { return true } }
@@ -62,8 +63,8 @@ fn is_complete(row: engine.ship.ModelRow) -> bool {
     hull.definition_index.is_some() && hull.module_count.is_some() && hull.upgrade_level_sum.is_some() && hull.module_priority_sum.is_some() && hull.version.is_some() && hull.organisation_marker.is_some()
 }
 
-/// What is wanted of a ship: only its organisation, from what is known of it, or all. `may_keep`: its model stands if the ship and its designs have the bytes that they had.
-enum Wanted { Sum(engine.ship.OrganisationOperands), Read { known: Option<Body>, may_keep: bool } }
+/// What is wanted of a ship: only its organisation, from what is known of it, or all. `may_keep`: its model stands if the ship and its designs have the bytes that they had. `has_designs`: they have.
+enum Wanted { Sum(engine.ship.OrganisationOperands), Read { known: Option<Body>, may_keep: bool, has_designs: bool } }
 struct Ask { vessel: u64, pointer: u64, id: u64, class_id: i32, ordinal: u32, wanted: Wanted }
 /// A task force with those of its ships that want something. `place` is its own in `Ships.forces`.
 struct Duty { place: u64, force: Force, stands: Stands, asks: Vec<Ask> }
@@ -128,21 +129,27 @@ priv fn Readers.answer(mut readers: Readers, move ask: Ask, force: u64, terms: e
             let value = if sum is .Some(known) { known } else { engine.ship.Ship.read_maximum_organisation_memo(pointer, mut readers.memo)? }
             .Sum(value, readers.memo.organisation_operands(pointer))
         }
-        .Read { known, may_keep } => {
+        .Read { known, may_keep, has_designs } => {
             let source = engine.ship.ShipRow { id, task_force: force, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id, roster_ordinal: ordinal }
-            let (body, is_changed) = readers.read_ship(pointer, source, move known, may_keep)?
+            let (body, is_changed) = readers.read_ship(pointer, source, move known, may_keep, has_designs)?
             .Read(move body, is_changed)
         }
     }
 }
 /// A ship, and whether its row is another one than before.
-priv fn Readers.read_ship(mut readers: Readers, pointer: u64, source: engine.ship.ShipRow, move known: Option<Body>, may_keep: bool) -> (Body, bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    readers.fields.visit(pointer)
-    let ship = readers.fields.held()
+///
+/// Most of those that somebody touches are what they were: the game works the stats of a ship out anew, or its experience, and finds the same. So what is held is looked at first where it lies.
+priv fn Readers.read_ship(mut readers: Readers, pointer: u64, source: engine.ship.ShipRow, move known: Option<Body>, may_keep: bool, has_designs: bool) -> (Body, bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let before = Body.nothing()
     let is_known = known.is_some()
     if move known is .Some(body) { before = move body }
-    let is_kept = is_known && may_keep && is_complete(before.row) && ship.same_model(before.ship, source.class_id) && readers.fields.same_variants(before.ship)
+    let is_kept = is_known && may_keep && is_complete(before.row)
+    let stands = is_kept && has_designs && before.ship.renews(source.class_id)
+    let ship = if stands { std.mem.replace(mut before.ship, engine.ship.ShipFields.new().held()) } else {
+        readers.fields.visit(pointer)
+        readers.fields.held()
+    }
+    if !stands { is_kept = is_kept && ship.same_model(before.ship, source.class_id) && readers.fields.same_variants(before.ship) }
     let numbers = (before.row.roster_ordinal, before.row.maximum_organisation, before.row.has_criticals, before.row.air_capacity_kind)
     let row = if is_kept { std.mem.replace(mut before.row, no_row()) } else { readers.read_model(pointer, source)? }
     row.roster_ordinal = source.roster_ordinal

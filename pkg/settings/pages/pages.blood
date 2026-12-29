@@ -120,6 +120,8 @@ pub fn Pages.task(pages: Pages) -> view PageTask from { pages } { pages.task }
 pub fn Pages.shown(pages: Pages) -> view PageId from { pages } { pages.doc.shown }
 pub fn Pages.edition(pages: Pages) -> u64 { pages.edition }
 pub fn Pages.place(pages: Pages) -> ShownPage { ShownPage { page: pages.doc.shown.clone(), layout: pages.doc.shown_page().current, era: pages.eras.get_cloned(pages.doc.shown) ?? 0 } }
+/// The same of any page; nothing for one that is not there any more.
+pub fn Pages.place_of(pages: Pages, page: PageId) -> Option<ShownPage> { if pages.doc.page(page) is .Some(own) { .Some(ShownPage { page: page.clone(), layout: own.current, era: pages.eras.get_cloned(page) ?? 0 }) } else { .None } }
 /// Whether nothing is different from what the app comes with.
 pub fn Pages.at_defaults(pages: Pages) -> bool {
     for page in pages.drafts.keys_cloned() { if pages.is_dirty(page) { return false } }

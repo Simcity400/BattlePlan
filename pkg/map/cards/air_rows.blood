@@ -87,7 +87,8 @@ fn AirRows.bring(mut own: AirRows, given: CardGiven, province: u32, area: u32) -
     own.near.add(given, [record.derive.RowsAsked.of(GROUND, ground), record.derive.RowsAsked.of(SEA_WORDS, tokens)])
     let miners = miners_in(own.near.rows.frame, area) catch { _ => return .Nothing }
     let .Some(raws) = miners else {
-        own.near.add(given, [record.derive.RowsAsked.nothing_of(NO_INTEL)])
+        // Another region of this hour may have mines, and then the whole table is there.
+        if !own.near.rows.has_all(NO_INTEL) { own.near.add(given, [record.derive.RowsAsked.nothing_of(NO_INTEL)]) }
         return .Card
     }
     own.near.add_whole(given, FLEET_INTEL)

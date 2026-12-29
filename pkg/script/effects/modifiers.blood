@@ -123,7 +123,7 @@ fn Telling.cached_lines(telling: Telling, mut w: Work, entries: [record.tables.d
     telling.value_lines(mut w, values, tooltips, prefix, listing)?
 }
 /// What an advisor gives, as the game had worked it out.
-fn Telling.advisor_lines(telling: Telling, mut w: Work, row: record.tables.domains.intelligence.AdvisorRoleRow) -> str fails { content.Refused } {
+fn Telling.advisor_lines(telling: Telling, mut w: Work, row: script.triggers.AdvisorRoleRow) -> str fails { content.Refused } {
     let cache = row.modifier_cache.require("modifier cache of advisor roles") catch { why => fail from_rows(why) }
     let .Some(held) = cache else { fail refused("modifier cache of advisor roles unavailable") }
     let keys = row.tooltip_keys.require("tooltip keys of advisor roles") catch { why => fail from_rows(why) }

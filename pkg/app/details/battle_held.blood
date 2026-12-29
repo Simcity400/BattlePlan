@@ -583,7 +583,7 @@ fn BattleHeld.report(mut b: BattleHeld) needs { value.missing.Met } {
 /// Whether it has nothing on its way that would change its size.
 fn BattleHeld.settle(mut b: BattleHeld, window: settings.details.Window, is_resizing: bool) { if (!b.told.is_empty() || window.late) && !is_resizing { b.is_settled = true } }
 
-/// Why a picture of it is not whole yet, in the words of the Rust app. With `runs_on`, only data reads of the battle itself count (not the game's window or tooltip delay).
+/// Why a picture of it is not whole yet, in the words of the Rust app. With `runs_on`, data reads and a game window showing loading dots still count, while sea stills, resizing and tooltip delays do not.
 fn BattleHeld.put_waits(b: BattleHeld, is_resizing: bool, runs_on: bool, mut out: Vec<str>) {
     if b.told.is_empty() {
         out.push("a battle's link is being read")
@@ -592,11 +592,12 @@ fn BattleHeld.put_waits(b: BattleHeld, is_resizing: bool, runs_on: bool, mut out
     if b.selection() is .None { return }
     if b.state is .Wanted | .Coming { out.push("a battle's hours are being read") }
     if !b.hours.is_empty() && !b.hours[0].is_whole { out.push("a battle's hours are still arriving") }
+    if b.is_game_busy() { out.push("a battle's game window has no picture") }
     if runs_on { return }
     if b.is_at_sea && b.sea.asked is .Some(asked) && !b.sea.has_failed && !(b.sea.shown is .Some(shown) && shown.is_for(asked)) { out.push("a naval battle's sea is being drawn") }
     if b.has_failed || b.withheld_note() is .Some(_) { return }
     let hour: Option<i32> = if b.shown is .Some(own) { .Some(own.0) } else { .None }
-    if hour != b.shown_hour() { out.push("a battle's game window has no picture") }
+    if !b.is_game_busy() && hour != b.shown_hour() { out.push("a battle's game window has no picture") }
     if is_resizing || b.sized_for != b.extent { out.push("a battle's game window is still taking its size") }
     if b.tip_waits { out.push("the game's own delay before a tooltip") }
 }

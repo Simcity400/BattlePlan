@@ -47,7 +47,7 @@ priv fn State.digit(mut state: State, c: u32, weight: u16) -> Option<EqualDigit>
     found
 }
 
-priv fn State.numeral(mut state: State, c: u32, style: TypeStyle) -> Option<Numeral> needs { glyph.shape.HarfBuzz } {
+fn State.numeral(mut state: State, c: u32, style: TypeStyle) -> Option<Numeral> needs { glyph.shape.HarfBuzz } {
     let key = NumeralKey { size: style.size.to_bits(), weight: style.weight }
     if state.numerals.get_view(key) is .Some(table) {
         if c < 128 { if table.ascii[c.to_u64()] is .Some(known) { return known } }

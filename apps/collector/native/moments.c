@@ -1,16 +1,17 @@
 #include "ledger.h"
 
-enum { BY_TELLING, BY_WAKING, BY_WRITERS, BY_READING, BY_RETURN, CAUSES };
+enum { BY_TELLING, BY_WAKING, BY_WRITERS, BY_READING, BY_RETURN, CAUSES, HOURS = 24 };
 typedef struct Moments {
     u64 readings, all[PARTS], longest[PARTS], worst[PARTS];
     i64 worst_hour;
-    u64 stacks[STACKS], worlds, of_worlds[PARTS], gaps_all, waited[CAUSES], gaps[LENGTHS], waits[LENGTHS];
+    u64 stacks[STACKS], worlds, of_worlds[PARTS], gaps_all, waited[CAUSES], gaps[LENGTHS], waits[LENGTHS], waits_at[HOURS], waited_at[HOURS];
 } Moments;
 static _Atomic(u64) readings, all[PARTS], longest[PARTS], worst[PARTS], asked_at;
 static _Atomic(u64) worlds, of_worlds[PARTS], over_at, gaps_all, gaps[LENGTHS], waits[LENGTHS], waited[CAUSES];
 enum { BEFORE_TOLD, GATE_SHUT, ALL_OUT, HOUR_READ, STAMPS };
 static _Atomic(u64) stamps[STAMPS], told_at;
-static _Atomic(i64) worst_hour = NO_HOUR;
+static _Atomic(u64) waits_at[HOURS], waited_at[HOURS];
+static _Atomic(i64) worst_hour = NO_HOUR, read_hour = NO_HOUR;
 static _Atomic(u64) stacks[STACKS];
 static u64 at[PARTS + 1], longest_shut, told_before;
 static u32 come;
@@ -29,6 +30,7 @@ void core_moment_asked(void) {
     u64 nobody = 0, then = now();
     atomic_compare_exchange_strong(&asked_at, &nobody, then);
     atomic_store(&over_at, then);
+    core_word_hour_over();
 }
 static void game_comes(u64 then) {
     u64 since = atomic_exchange(&over_at, 0), gap = then > since ? then - since : 0;
@@ -49,6 +51,8 @@ static u64 until(u64 *from, u64 to, u64 end) {
 void core_moment_waited(u64 since, u64 end) {
     u64 read = atomic_load(&stamps[HOUR_READ]), told = atomic_load(&told_at);
     int is_behind = since >= read;
+    i64 at_hour = atomic_load(&read_hour);
+    if (at_hour >= 0) { atomic_fetch_add(&waits_at[at_hour % HOURS], 1); atomic_fetch_add(&waited_at[at_hour % HOURS], end - since); }
     atomic_fetch_add(&waits[length_of(end - since)], 1);
     atomic_fetch_add(&waited[BY_TELLING], until(&since, atomic_load(&stamps[BEFORE_TOLD]), end));
     atomic_fetch_add(&waited[BY_WAKING], until(&since, atomic_load(&stamps[GATE_SHUT]), end));
@@ -69,7 +73,7 @@ void core_moment(u32 moment) {
     for (u64 then = now(); come < moment;) at[++come] = then;
 }
 void core_moment_looks(void) { core_moment(READER_LOOKS); }
-void core_moment_of(i64 number, int is_first_of_world) { hour = number; is_world = is_first_of_world; }
+void core_moment_of(i64 number, int is_first_of_world) { hour = number; atomic_store(&read_hour, number); is_world = is_first_of_world; }
 void core_moment_read(void) {
     core_moment(IS_READ);
     if (come != IS_READ) return;
@@ -114,5 +118,6 @@ void core_moments_report(Moments *out) {
     for (u32 i = 0; i < PARTS; i++) { out->all[i] = atomic_load(&all[i]); out->longest[i] = atomic_load(&longest[i]); out->worst[i] = atomic_load(&worst[i]); out->of_worlds[i] = atomic_load(&of_worlds[i]); }
     for (u32 i = 0; i < CAUSES; i++) out->waited[i] = atomic_load(&waited[i]);
     for (u32 i = 0; i < LENGTHS; i++) { out->gaps[i] = atomic_load(&gaps[i]); out->waits[i] = atomic_load(&waits[i]); }
+    for (u32 i = 0; i < HOURS; i++) { out->waits_at[i] = atomic_load(&waits_at[i]); out->waited_at[i] = atomic_load(&waited_at[i]); }
     for (u32 i = 0; i < STACKS; i++) out->stacks[i] = atomic_load(&stacks[i]);
 }

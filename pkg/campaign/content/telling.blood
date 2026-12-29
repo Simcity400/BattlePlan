@@ -7,42 +7,38 @@ pub const NO_HOUR: str = "hour was not recorded"
 /// The world of an hour, with what texts need beside it.
 struct Standing { at: record.file.RunHour, world: script.triggers.World, names: script.texts.Names }
 
-/// What was told is kept in two halves: when the newer one is full it becomes the older, and what nobody asked for since goes. So as much
-/// stays as is asked for, as in the Rust app. An answer counts for all hours in which nothing changes that it was made of. While somebody asks
-/// again and again for the same rows, because their texts wait for worlds, nothing goes: else a list with more texts than this would never be told.
+/// What was told is kept per mount across tasks and lanes, without dropping entries while the revision stands, so no text is resolved twice in a session.
+/// An answer counts for all hours in which nothing changes that it was made of.
 priv const HALF: u64 = 4096
 /// A text as it reads in some hours. In none when it still waits for content.
 struct Stood { held: record.hour.Held, answer: Result<str, str> }
-struct Told { revision: record.file.RevisionPlace, count: u64, is_held: bool = false, newer: Map<str, Vec<Stood>>, older: Map<str, Vec<Stood>> }
-fn Told.nothing(revision: record.file.RevisionPlace) -> Told { Told { revision, count: 0, newer: Map.new(), older: Map.new() } }
-fn Told.find(mut all: Told, revision: record.file.RevisionPlace, key: str, hour: i32) -> Option<Stood> {
+struct SharedTold { revision: record.file.RevisionPlace, entries: Map<str, Vec<Stood>> }
+fn SharedTold.nothing(revision: record.file.RevisionPlace) -> SharedTold { SharedTold { revision, entries: Map.new() } }
+fn SharedTold.find(mut all: SharedTold, revision: record.file.RevisionPlace, key: str, hour: i32) -> Option<Stood> {
     if all.revision != revision {
-        all = Told.nothing(revision)
+        all = SharedTold.nothing(revision)
         return .None
     }
-    if all.newer.get_view(key) is .Some(answers) { for one in answers.view_of() { if one.held.holds(hour) { return .Some(one.clone()) } } }
-    let found: Option<Stood> = .None
-    if all.older.get_view(key) is .Some(answers) { for one in answers.view_of() { if one.held.holds(hour) { found = .Some(one.clone()) } } }
-    if found is .Some(stood) { all.keep(key, stood.held, stood.answer) }
-    found
+    if all.entries.get_view(key) is .Some(answers) { for one in answers.view_of() { if one.held.holds(hour) { return .Some(one.clone()) } } }
+    .None
 }
-fn Told.keep(mut all: Told, key: str, held: record.hour.Held, answer: Result<str, str>) {
-    if all.count >= HALF && !all.is_held {
-        all.older = std.mem.replace(mut all.newer, Map.new())
-        all.count = 0
+fn SharedTold.keep(mut all: SharedTold, revision: record.file.RevisionPlace, key: str, held: record.hour.Held, answer: Result<str, str>) {
+    if all.revision != revision { all = SharedTold.nothing(revision) }
+    if all.entries.get_view(key) is .Some(answers) {
+        for one in answers.view_of() { if one.held == held && one.answer == answer { return } }
     }
-    all.newer.push_entry(key.clone(), Stood { held, answer: answer.clone() })
-    all.count += 1
+    all.entries.push_entry(key.clone(), Stood { held, answer: answer.clone() })
 }
+fn SharedTold.clear(mut all: SharedTold) { all.entries = Map.new() }
 
 /// `waiting`: by run and hour the texts that were asked for while nobody held that world, each once. `has_told`: some of them were told since
 /// their rows were asked for last. `going_on`: the names of the worlds that were lent out, by the hour that each goes on to.
 ///
-/// A world is read with the tables that its texts look at and no others. `looked`: by the key of a text those that it looked at so far; `usual`:
-/// what a text is given that nobody has told yet. One that looks farther waits once more, for a world with these tables too.
+/// A world is read with the tables that its texts look at and no others. `looked`: by the key of a text those that it looked at so far.
+/// One that looks farther waits once more, for a world with these tables too.
 struct KeptTelling {
-    worlds: Vec<Standing>, told: Told, expander: script.texts.Expander, waiting: std.BTreeMap<(u32, i32), Vec<Waiting>>, has_told: bool, going_on: Vec<(record.file.RunHour, script.texts.Names)>
-    looked: Map<str, script.triggers.TableSet>, usual: script.triggers.TableSet, lately: script.triggers.TableSet, did: TellingDid
+    worlds: Vec<Standing>, revision: record.file.RevisionPlace, expander: script.texts.Expander, waiting: std.BTreeMap<(u32, i32), Vec<Waiting>>, has_told: bool, going_on: Vec<(record.file.RunHour, script.texts.Names)>
+    looked: Map<str, script.triggers.TableSet>, lately: script.triggers.TableSet, did: TellingDid
     page: PageTexts, is_newest_first: bool = false
 }
 /// What the task that draws knows of its texts beside what was told. `hour`: that which the page shows. `last`: how each text of that hour read when it was told last, by whom it is told about
@@ -63,10 +59,10 @@ fn PageTexts.stood(page: PageTexts, named: str) -> Option<Result<str, str>> { if
 pub fn Telling.stand_at(telling: Telling, hour: i32) { telling.kept.with { mut kept => kept.page.hour = .Some(hour) } }
 /// What the page showed while somebody else told its names stands for the one that tells them from now on, so that none of them goes when the campaign stops. `other`: of `Telling.apart`, with `stand_at` before each page.
 pub fn Telling.learn(telling: Telling, other: Telling) {
-    let (revision, news): (record.file.RevisionPlace, Vec<(str, Result<str, str>)>) = other.kept.with { mut kept => (kept.told.revision, std.mem.replace(mut kept.page.news, [])) }
+    let (revision, news): (record.file.RevisionPlace, Vec<(str, Result<str, str>)>) = other.kept.with { mut kept => (kept.revision, std.mem.replace(mut kept.page.news, [])) }
     if news.is_empty() { return }
     // What was told of another state of the recording may read otherwise in this one.
-    telling.kept.with { mut kept => if kept.told.revision == revision { for (named, answer) in news { let _ = kept.page.note(named, answer) } } }
+    telling.kept.with { mut kept => if kept.revision == revision { for (named, answer) in news { let _ = kept.page.note(named, answer) } } }
 }
 /// Whether some text of the task that draws is still to come. In a frame: a look.
 pub fn Telling.awaits(telling: Telling) -> bool { telling.is_beside && telling.has_waiting() }
@@ -81,8 +77,6 @@ pub fn Telling.tables(telling: Telling) -> script.triggers.TableSet { telling.ke
 pub fn Telling.did(telling: Telling) -> TellingDid { telling.kept.with { mut kept => kept.did } }
 /// `is_sent`: somebody beside the frames is telling it (`Telling.due`). `is_shown`: it was asked for at the hour that the page showed.
 struct Waiting { at: record.file.RunHour, floor: i32, name: str, asked: Asked, key: str, text: str, tables: script.triggers.TableSet, is_sent: bool = false, is_shown: bool = false }
-/// A text that looks at more tables than this says nothing about what others look at.
-priv const FEW_TABLES: u64 = 24
 
 /// What texts of the world were told with, kept from question to question: the worlds of the last hours, and each text with the hours that
 /// it holds for. One for each campaign and task; it needs no telling when the content grows.
@@ -108,20 +102,30 @@ pub linear struct Telling {
     pub worlds: u64
     is_beside: bool
     pub mount: u64
+    told: std.sync.Shared<std.sync.Mutex<SharedTold>>
     kept: std.sync.Mutex<KeptTelling>
 }
 pub fn Telling.new() -> Telling { Telling.made(false, 0) }
 pub fn Telling.beside() -> Telling { Telling.for_mount(0) }
 /// A replacement of the game's files can keep the same recording, hour and text key.
 pub fn Telling.for_mount(mount: u64) -> Telling { Telling.made(true, mount) }
-/// An export reads its own texts, but its pictures still come from the same files.
-pub fn Telling.apart(telling: Telling) -> Telling { Telling.made(false, telling.mount) }
+/// Another task sharing what was told for the same mount, with its own kept worlds and waiting list.
+pub fn Telling.share(telling: Telling, is_beside: bool) -> Telling { telling.share_for_mount(telling.mount, is_beside) }
+/// The same with a given mount number, for the task that draws.
+pub fn Telling.share_for_mount(telling: Telling, mount: u64, is_beside: bool) -> Telling {
+    let revision = telling.kept.with { mut kept => kept.revision }
+    Telling { worlds: 2, is_beside, mount, told: telling.told.share(), kept: std.sync.Mutex.new(KeptTelling.nothing(revision)) }
+}
+/// An export reads its own texts, sharing what was already told for these files.
+pub fn Telling.apart(telling: Telling) -> Telling { telling.share(false) }
+/// Discards everything kept in the shared cache, e.g. when a silent drive prevented clean reads.
+pub fn Telling.forget_told(telling: Telling) { std.sync.Shared.with_mutex(telling.told, { mut all => all.clear() }) }
 priv fn Telling.made(is_beside: bool, mount: u64) -> Telling {
     let empty = record.file.RevisionPlace { number: 0, length: 0, digest: (0, 0) }
-    Telling { worlds: 2, is_beside, mount, kept: std.sync.Mutex.new(KeptTelling.nothing(empty)) }
+    Telling { worlds: 2, is_beside, mount, told: std.sync.Shared.new_mutex(SharedTold.nothing(empty)), kept: std.sync.Mutex.new(KeptTelling.nothing(empty)) }
 }
 fn KeptTelling.nothing(revision: record.file.RevisionPlace) -> KeptTelling {
-    KeptTelling { worlds: [], told: Told.nothing(revision), expander: script.texts.Expander.new(), waiting: std.BTreeMap.new(), has_told: false, going_on: [], looked: Map.new(), usual: script.triggers.TableSet.of([.CountryLinks, .Countries]), lately: script.triggers.TableSet {}, did: TellingDid {}, page: PageTexts.nothing() }
+    KeptTelling { worlds: [], revision, expander: script.texts.Expander.new(), waiting: std.BTreeMap.new(), has_told: false, going_on: [], looked: Map.new(), lately: script.triggers.TableSet {}, did: TellingDid {}, page: PageTexts.nothing() }
 }
 
 /// Texts that wait for somebody beside the frames, and texts that were told there. Both borrow nothing, so they can be sent.
@@ -159,7 +163,7 @@ pub fn Telling.due(telling: Telling) -> Option<TextsDue> {
             }
             kept.waiting.insert(place, held)
         }
-        .Some(TextsDue { mount: telling.mount, revision: kept.told.revision, order: kept.page.order, texts })
+        .Some(TextsDue { mount: telling.mount, revision: kept.revision, order: kept.page.order, texts })
     }
 }
 priv fn KeptTelling.has_unsent(kept: KeptTelling) -> bool {
@@ -185,20 +189,31 @@ priv fn KeptTelling.places_waiting(kept: KeptTelling) -> Vec<(u32, i32)> {
 ///
 /// `goes_on`: asked between worlds. Once it says no, what was told so far is said, and the answer is what is left of the order.
 pub fn Content.tell_due(own: Content, telling: Telling, on: record.file.Recording, kept: record.hour.Kept, due: TextsDue, goes_on: () -> bool, tells: (move TextsTold) -> ()) -> Option<TextsDue> needs { record.file.Reading, std.tasks.Tasks } {
+    own.tell_due_with(telling, .None, on, kept, due, goes_on, tells)
+}
+/// As `tell_due`, using recorded country looks when available so country-name brackets need no hourly tables.
+pub fn Content.tell_due_with(own: Content, telling: Telling, countries: Option<view Countries>, on: record.file.Recording, kept: record.hour.Kept, due: TextsDue, goes_on: () -> bool, tells: (move TextsTold) -> ()) -> Option<TextsDue> needs { record.file.Reading, std.tasks.Tasks } {
+    let oracle: Option<view script.texts.CountryOracle> = if countries is .Some(held) { .Some(held.oracle) } else { .None }
     let revision = on.container.revision()
     if revision != due.revision {
         tells(TextsTold { mount: due.mount, revision: due.revision, order: due.order, is_last: true, texts: [] })
         return .None
     }
+    telling.sync_revision(revision)
+    let missing: Vec<Waiting> = std.sync.Shared.with_mutex(telling.told, { mut all =>
+        let out: Vec<Waiting> = []
+        for one in due.texts { if all.find(revision, one.name, one.at.hour) is .None { out.push(one.clone()) } }
+        out
+    })
     telling.kept.with { mut held =>
         held.is_newest_first = true
-        for one in due.texts { if held.find(revision, one.name, one.at.hour) is .None { held.wait_for(one.clone()) } }
+        for one in missing { held.wait_for(one) }
     }
     let (reader, left, turns, says_at) = (facts.kit.WorldReader.new(), due.texts.clone(), 0u64, 1u64)
     loop {
         let wanted = telling.wanted(std.tasks.Tasks.width())
         if wanted.worlds.is_empty() { break }
-        for read in move reader.read(on, kept, move wanted) { let at = read.at; let _ = own.take_world(telling, at, move read.world) }
+        for read in move reader.read(on, kept, move wanted) { let at = read.at; let _ = own.take_world(telling, oracle, revision, at, move read.world) }
         let (is_done, is_stopped) = (telling.kept.with({ mut held => held.waiting.is_empty() }), !goes_on())
         turns += 1
         if is_done || (turns < says_at && !is_stopped) { continue }
@@ -208,39 +223,46 @@ pub fn Content.tell_due(own: Content, telling: Telling, on: record.file.Recordin
             says_at = turns * 2
         }
         if is_stopped {
-            telling.kept.with { mut held => held.waiting = std.BTreeMap.new(); held.told.is_held = false }
+            telling.kept.with { mut held => held.waiting = std.BTreeMap.new() }
             return .Some(TextsDue { mount: due.mount, revision, order: due.order, texts: left })
         }
     }
-    telling.kept.with { mut held => held.told.is_held = false }
     tells(TextsTold { mount: due.mount, revision, order: due.order, is_last: true, texts: telling.told_among(revision, mut left), tables: telling.tables() })
     .None
 }
 /// Those of some texts that are told by now. They are taken out.
 priv fn Telling.told_among(telling: Telling, revision: record.file.RevisionPlace, mut left: Vec<Waiting>) -> Vec<(Waiting, Stood)> {
     let (texts, others): (Vec<(Waiting, Stood)>, Vec<Waiting>) = ([], [])
-    telling.kept.with { mut held => for one in left { if held.find(revision, one.name, one.at.hour) is .Some(stood) { texts.push((one.clone(), stood)) } else { others.push(one.clone()) } } }
+    std.sync.Shared.with_mutex(telling.told, { mut all =>
+        for one in left { if all.find(revision, one.name, one.at.hour) is .Some(stood) { texts.push((one.clone(), stood)) } else { others.push(one.clone()) } }
+    })
     left = others
     texts
 }
 /// Whether some name reads otherwise now: then all names are asked for again, and with them whatever is still waited for. None for a different save or mount, whose reply leaves the current order in flight.
 pub fn Telling.take(telling: Telling, told: TextsTold) -> Option<bool> {
     if telling.mount != told.mount { return .None }
-    telling.kept.with { mut kept =>
-        if kept.told.revision != told.revision { return .None }
+    let matched = telling.kept.with { mut kept =>
+        if kept.revision != told.revision { return false }
         let is_over = told.is_last && told.order == kept.page.order
         if is_over { kept.page.ordered = Set.new() }
         if !told.texts.is_empty() { kept.waiting = std.BTreeMap.new() } else if is_over { kept.forget_sent() }
         for (one, stood) in told.texts {
-            kept.told.keep(one.name, stood.held, stood.answer)
             if one.is_shown && one.asked.may_carry() { let _ = kept.page.note(one.name, stood.answer) }
         }
-        if kept.waiting.is_empty() { kept.told.is_held = false }
-        .Some(!told.texts.is_empty())
+        true
     }
+    if !matched { return .None }
+    if !told.texts.is_empty() {
+        std.sync.Shared.with_mutex(telling.told, { mut all =>
+            for (one, stood) in told.texts { all.keep(told.revision, one.name, stood.held, stood.answer) }
+        })
+    }
+    .Some(!told.texts.is_empty())
 }
 pub fn Telling.close(move telling: Telling) {
-    let Telling { kept, .. } = move telling
+    let Telling { told, kept, .. } = move telling
+    std.sync.Shared.release_mutex(move told)
     let _ = kept.into_inner()
 }
 
@@ -281,6 +303,7 @@ struct Means { texts: view content.texts.localisation.Localisation, key_names: v
 /// Calls `f` with them, once all of them are there.
 priv fn Content.with_means<R>(own: Content, f: (Means) -> Result<R, content.Refused>) -> R fails { content.Refused } {
     // The scripts' own names are asked for where they are told (`script.texts`, `script.effects`).
+    if !own.parts.holds(.Keys) && !own.parts.holds(.Scripts) { own.lack(.Scripts) }
     own.with_any_texts({ texts => match move (try own.ask<R>(.Keys) { keys => match keys {
         .Keys(held) => match products_in(held.view()) {
             .Ok(products) => match move (try own.ask<R>(.Scripts) { scripts => match scripts {
@@ -296,6 +319,9 @@ priv fn Content.with_means<R>(own: Content, f: (Means) -> Result<R, content.Refu
 /// The text as it reads at an hour of the line. One whose world is not there yet says so, and waits for it. `on`: the recording that the
 /// worlds are read from. For the page a text of its hour reads as it did when it was told last, until it is told for this one.
 fn Content.tell(own: Content, telling: Telling, on: record.file.Recording, line: record.hour.Line, hour: i32, asked: Asked, key: str, text: str) -> Result<str, str> {
+    own.tell_with(telling, .None, on, line, hour, asked, key, text)
+}
+fn Content.tell_with(own: Content, telling: Telling, countries: Option<view Countries>, on: record.file.Recording, line: record.hour.Line, hour: i32, asked: Asked, key: str, text: str) -> Result<str, str> {
     if !(asked is .FocusIcon { .. }) && unscripted(key, text) is .Some(plain) { return plain }
     // Whatever keeps it from being asked at all is told with the key, that of a picture too, as in the Rust app.
     let (at, floor) = place_in(line, hour) catch { refused => {
@@ -307,7 +333,8 @@ fn Content.tell(own: Content, telling: Telling, on: record.file.Recording, line:
         return .Err("localisation $key: ${refused.why}")
     } }
     let name = asked.key(at, floor, key, text)
-    let answer: Result<str, str> = if own.told(telling, on, at, floor, name, asked, key, text) is .Some(stood) { stood.answer } else { .Err("localisation $key: $NOT_YET") }
+    let oracle: Option<view script.texts.CountryOracle> = if countries is .Some(held) { .Some(held.oracle) } else { .None }
+    let answer: Result<str, str> = if own.told(telling, oracle, on, at, floor, name, asked, key, text) is .Some(stood) { stood.answer } else { .Err("localisation $key: $NOT_YET") }
     if !asked.may_carry() { return answer }
     telling.kept.with { mut kept =>
         if kept.page.hour != .Some(hour) { return answer.clone() }
@@ -317,16 +344,61 @@ fn Content.tell(own: Content, telling: Telling, on: record.file.Recording, line:
         answer.clone()
     }
 }
+priv fn states_in(own: Lands) -> view content.map.states.States from { own } { own.states }
+/// Resolves texts that need only `.Texts`, `.Defines`, optional `.States` and `CountryOracle` (country/state-name brackets, dates, recorded occurrence names), without waiting on `.Scripts` or reading a `World`.
+priv fn Content.try_without_scripts(own: Content, telling: Telling, oracle: Option<view script.texts.CountryOracle>, at: record.file.RunHour, asked: Asked, key: str, text: str) -> Option<Stood> {
+    if !(asked is .About(.Country(_) | .Tag(_) | .Occurrence(_))) { return .None }
+    let scripts_refused = own.parts.look(.Scripts) { piece => piece is .Refused(why) && why != NOT_YET }
+    let keys_refused = own.parts.look(.Keys) { piece => piece is .Refused(why) && why != NOT_YET }
+    if scripts_refused || keys_refused { return .None }
+    let recursion: Option<i32> = own.parts.look(.Defines) { piece => match piece {
+        .Defines(held) => if lent_ok(held.view()) is .Some(defines) { (try defines.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION")).ok() } else { .None }
+        _ => .None
+    } }
+    let .Some(limit) = recursion else { return .None }
+    let probed: Result<Option<Stood>, content.Refused> = own.parts.look(.States) { piece =>
+        let states: Option<view content.map.states.States> = match piece { .States(held) => .Some(states_in(held.view())), _ => .None }
+        try own.with_any_texts({ texts => .Ok(telling.probe_minimal(own.language, limit, texts, oracle, states, at, asked, key, text)) })
+    }
+    if probed is .Ok(found) { found } else { .None }
+}
+fn Telling.probe_minimal(telling: Telling, language: str, limit: i32, texts: content.texts.localisation.Localisation, oracle: Option<view script.texts.CountryOracle>, states: Option<view content.map.states.States>, at: record.file.RunHour, asked: Asked, key: str, text: str) -> Option<Stood> {
+    let world = script.triggers.World.unread_at(at.hour)
+    world.begin_looks()
+    let minimal = script.texts.Content.minimal(language, limit)
+    let facts = script.triggers.Facts.none()
+    let words = content.script.Vocabulary.none()
+    let key_names = content.script.key_names.KeyNames.default()
+    let names = script.texts.Names.nothing()
+    let code = script.triggers.Code.new(.Caller)
+    let given = script.triggers.Given { world, facts, words, battle: .None, code, texts: .Some(texts), no_texts: .None }
+    let told = script.texts.Texts { given, content: minimal, names, key_names, localisation: texts, country: 0, viewer: .None, oracle, oracle_run: .Some(at.run), states }
+    let choices = content.script.scripted_keys.ScriptedKey { cases: [] }
+    telling.kept.with { mut kept =>
+        kept.expander.begin_oracle()
+        let done = try shown_as(told, mut kept.expander, asked, key, text, choices)
+        let unread_texts = std.mem.replace(mut kept.expander.unread, [])
+        if done is .Ok(shown) && world.unread().is_empty() && world.looked_for() == 0 && unread_texts.is_empty() {
+            let held = world.holds_for().and(kept.expander.oracle_held)
+            let hour = at.hour
+            .Some(Stood { answer: .Ok(shown.clone()), held: if held.holds(hour) { held } else { record.hour.Held.at(hour) } })
+        } else { .None }
+    }
+}
 /// The same, and for how long. Nothing while its world is not there. An answer that is still waiting for content is not kept.
-fn Content.told(own: Content, telling: Telling, on: record.file.Recording, at: record.file.RunHour, floor: i32, name: str, asked: Asked, key: str, text: str) -> Option<Stood> {
+fn Content.told(own: Content, telling: Telling, oracle: Option<view script.texts.CountryOracle>, on: record.file.Recording, at: record.file.RunHour, floor: i32, name: str, asked: Asked, key: str, text: str) -> Option<Stood> {
     let revision = on.container.revision()
-    if telling.kept.with({ mut kept => kept.find(revision, name, at.hour) }) is .Some(stood) { return .Some(stood) }
+    if telling.find(revision, name, at.hour) is .Some(stood) { return .Some(stood) }
+    if own.try_without_scripts(telling, oracle, at, asked, key, text) is .Some(stood) {
+        if stood.held.holds(at.hour) { telling.keep_told(revision, name, stood.held, stood.answer) }
+        return .Some(stood)
+    }
     let asking = Waiting { at, floor, name: name.clone(), asked: asked.clone(), key: key.clone(), text: text.clone(), tables: script.triggers.TableSet {} }
-    let told: Result<Option<Stood>, content.Refused> = try own.with_means({ means => .Ok(telling.ask(own, means, asking)) })
+    let told: Result<Option<Stood>, content.Refused> = try own.with_means({ means => .Ok(telling.ask(own, oracle, means, asking)) })
     match move told {
         .Ok(.None) => .None
         .Ok(.Some(stood)) => {
-            if stood.held.holds(at.hour) { telling.kept.with { mut kept => kept.told.keep(name, stood.held, stood.answer) } }
+            if stood.held.holds(at.hour) { telling.keep_told(revision, name, stood.held, stood.answer) }
             .Some(stood)
         }
         // Content that can't be had can't be had at any other hour either, unless it is still being read.
@@ -334,25 +406,42 @@ fn Content.told(own: Content, telling: Telling, on: record.file.Recording, at: r
     }
 }
 
-/// What was told before. With another state of the recording the worlds go too: its last hours may be told otherwise now.
-fn KeptTelling.find(mut kept: KeptTelling, revision: record.file.RevisionPlace, name: str, hour: i32) -> Option<Stood> {
-    if kept.told.revision != revision {
-        kept.worlds.clear()
-        kept.going_on.clear()
-        kept.waiting = std.BTreeMap.new()
-        kept.page = PageTexts { hour: kept.page.hour, order: kept.page.order, ..PageTexts.nothing() }
+/// Drops kept worlds and pending texts when the recording revision changes.
+fn Telling.sync_revision(telling: Telling, revision: record.file.RevisionPlace) {
+    telling.kept.with { mut kept =>
+        if kept.revision != revision {
+            kept.revision = revision
+            kept.worlds.clear()
+            kept.going_on.clear()
+            kept.waiting = std.BTreeMap.new()
+            kept.page = PageTexts { hour: kept.page.hour, order: kept.page.order, ..PageTexts.nothing() }
+        }
     }
-    kept.told.find(revision, name, hour)
 }
-/// Answers where the world of the hour is there, and lets the text wait for it where it is not.
-priv fn Telling.ask(telling: Telling, own: Content, means: Means, asking: Waiting) -> Option<Stood> { telling.kept.with { mut kept => kept.ask(own, means, asking) } }
-priv fn KeptTelling.ask(mut kept: KeptTelling, own: Content, means: Means, asking: Waiting) -> Option<Stood> {
+/// What was told before. With another state of the recording the worlds go too: its last hours may be told otherwise now.
+fn Telling.find(telling: Telling, revision: record.file.RevisionPlace, name: str, hour: i32) -> Option<Stood> {
+    telling.sync_revision(revision)
+    std.sync.Shared.with_mutex(telling.told, { mut all => all.find(revision, name, hour) })
+}
+fn Telling.keep_told(telling: Telling, revision: record.file.RevisionPlace, name: str, held: record.hour.Held, answer: Result<str, str>) {
+    std.sync.Shared.with_mutex(telling.told, { mut all => all.keep(revision, name, held, answer) })
+}
+/// Answers where the world of the hour is there or no table is needed, and lets the text wait for only the tables it looked at where not.
+priv fn Telling.ask(telling: Telling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, asking: Waiting) -> Option<Stood> { telling.kept.with { mut kept => kept.ask(own, oracle, means, asking) } }
+priv fn KeptTelling.ask(mut kept: KeptTelling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, asking: Waiting) -> Option<Stood> {
     let waiting = asking.clone()
     waiting.is_shown = kept.page.hour == .Some(asking.at.hour)
     waiting.is_sent = kept.page.ordered.contains(asking.name)
-    waiting.tables = kept.looked.get_cloned(asking.key) ?? kept.usual
+    waiting.tables = kept.looked.get_cloned(asking.key) ?? script.triggers.TableSet {}
     if kept.world_at(asking.at) is .Some(standing) {
-        match kept.answer(own, means, standing, asking) {
+        match kept.answer(own, oracle, means, standing, asking) {
+            .Ok(stood) => return .Some(stood)
+            .Err(looked) => waiting.tables = waiting.tables.and(looked)
+        }
+    } else {
+        let probe = script.triggers.World.unread_at(asking.at.hour)
+        let names = script.texts.Names.nothing()
+        match kept.answer_world(own, oracle, means, probe, names, asking, false) {
             .Ok(stood) => return .Some(stood)
             .Err(looked) => waiting.tables = waiting.tables.and(looked)
         }
@@ -374,7 +463,6 @@ priv fn KeptTelling.closest(kept: KeptTelling, at: record.file.RunHour, tables: 
     (closest, standing)
 }
 fn KeptTelling.wait_for(mut kept: KeptTelling, asking: Waiting) {
-    kept.told.is_held = true
     let place = (asking.at.run, asking.at.hour)
     let same = kept.waiting.remove(place) ?? []
     if !same.any({ held => held.name == asking.name }) { same.push(asking.clone()) }
@@ -386,8 +474,6 @@ fn Telling.wanted(telling: Telling, most: u64) -> facts.kit.WorldsWanted { if te
 fn KeptTelling.wanted(mut kept: KeptTelling, worlds: u64, most: u64) -> facts.kit.WorldsWanted {
     let wanted = facts.kit.WorldsWanted { worlds: [], waiting: kept.waiting.len() }
     if kept.waiting.is_empty() {
-        // Nobody asks again when nothing new was told.
-        if !kept.has_told { kept.told.is_held = false }
         kept.has_told = false
         // Those of the latest hours stay: rows of a log are never of a later one than that which is shown.
         while kept.worlds.len() > std.num.max(worlds, 1) { let _ = kept.worlds.try_remove(0) }
@@ -439,50 +525,62 @@ fn KeptTelling.first_waiting(kept: KeptTelling, most: u64) -> Vec<(record.file.R
     first
 }
 /// Takes in the world of this hour and tells everything that waited for it. Whether something can be told now that could not be before.
-fn Content.take_world(own: Content, telling: Telling, at: record.file.RunHour, move world: script.triggers.World) -> bool {
+fn Content.take_world(own: Content, telling: Telling, oracle: Option<view script.texts.CountryOracle>, revision: record.file.RevisionPlace, at: record.file.RunHour, move world: script.triggers.World) -> bool {
     let waited: Vec<Waiting> = telling.kept.with { mut kept => kept.waiting.remove((at.run, at.hour)) ?? [] }
     let coming: Vec<script.triggers.World> = [move world]
-    let told: Result<bool, content.Refused> = try own.with_means({ means => .Ok(telling.settle(own, means, at, mut coming, waited)) })
-    if told is .Ok(has_told) { has_told } else { false }
+    let resolved: Result<Vec<(Waiting, Stood)>, content.Refused> = try own.with_means({ means => .Ok(telling.settle(own, oracle, means, at, mut coming, waited)) })
+    if resolved is .Ok(told) && !told.is_empty() {
+        std.sync.Shared.with_mutex(telling.told, { mut all =>
+            for (held, stood) in told { all.keep(revision, held.name, stood.held, stood.answer) }
+        })
+        true
+    } else { false }
 }
-priv fn Telling.settle(telling: Telling, own: Content, means: Means, at: record.file.RunHour, mut coming: Vec<script.triggers.World>, waited: [Waiting]) -> bool { telling.kept.with { mut kept => kept.settle(own, means, at, mut coming, waited) } }
-priv fn KeptTelling.settle(mut kept: KeptTelling, own: Content, means: Means, at: record.file.RunHour, mut coming: Vec<script.triggers.World>, waited: [Waiting]) -> bool {
-    let .Some(world) = coming.try_remove(0) else { return false }
+priv fn Telling.settle(telling: Telling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, at: record.file.RunHour, mut coming: Vec<script.triggers.World>, waited: [Waiting]) -> Vec<(Waiting, Stood)> { telling.kept.with { mut kept => kept.settle(own, oracle, means, at, mut coming, waited) } }
+priv fn KeptTelling.settle(mut kept: KeptTelling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, at: record.file.RunHour, mut coming: Vec<script.triggers.World>, waited: [Waiting]) -> Vec<(Waiting, Stood)> {
+    let .Some(world) = coming.try_remove(0) else { return [] }
     let _ = world.learn(means.roles)
     let lent: Option<(record.file.RunHour, script.texts.Names)> = if kept.going_on.find_index({ own => own.0 == at }) is .Some(place) { kept.going_on.try_remove(place) } else { .None }
     let names = if move lent is .Some(before) { script.texts.Names.after(before.1, means.words, means.key_names, means.scripts.texts, world) } else { script.texts.Names.read(means.words, means.key_names, means.scripts.texts, world) }
     kept.worlds.push(Standing { at, world, names })
-    let (standing, has_told) = (kept.worlds.len() - 1, false)
+    let (standing, resolved): (u64, Vec<(Waiting, Stood)>) = (kept.worlds.len() - 1, [])
     for held in waited {
-        match kept.answer(own, means, standing, held) {
-            .Ok(stood) => { if kept.has_now(held, stood) { has_told = true } }
+        match kept.answer(own, oracle, means, standing, held) {
+            .Ok(stood) => {
+                if stood.held.holds(held.at.hour) {
+                    kept.has_told = true
+                    resolved.push((held.clone(), stood))
+                }
+            }
             .Err(looked) => kept.wait_for(Waiting { tables: held.tables.and(looked), ..held.clone() })
         }
     }
-    has_told
-}
-/// Keeps what a text that waited reads as now. Whether it could be told.
-fn KeptTelling.has_now(mut kept: KeptTelling, held: Waiting, stood: Stood) -> bool {
-    if !stood.held.holds(held.at.hour) { return false }
-    kept.told.keep(held.name, stood.held, stood.answer)
-    kept.has_told = true
-    true
+    resolved
 }
 /// Reads what the texts asked for so far wait for. For whoever reads names beside the frames; `Recorded` has `facts.kit.bring_worlds`.
-fn Content.bring(own: Content, telling: Telling, on: record.file.Recording, kept: record.hour.Kept) needs { record.file.Reading, std.tasks.Tasks } {
-    let reader = facts.kit.WorldReader.new()
+fn Content.bring(own: Content, telling: Telling, oracle: Option<view script.texts.CountryOracle>, on: record.file.Recording, kept: record.hour.Kept) needs { record.file.Reading, std.tasks.Tasks } {
+    let (reader, revision) = (facts.kit.WorldReader.new(), on.container.revision())
     loop {
         let wanted = telling.wanted(std.tasks.Tasks.width())
         if wanted.worlds.is_empty() { break }
-        for read in move reader.read(on, kept, move wanted) { let at = read.at; let _ = own.take_world(telling, at, move read.world) }
+        for read in move reader.read(on, kept, move wanted) { let at = read.at; let _ = own.take_world(telling, oracle, revision, at, move read.world) }
     }
-    // The one text is there now, or never will be.
-    telling.kept.with { mut own_kept => own_kept.told.is_held = false }
 }
 
 /// What the game would show at the hour of this world. It counts for all hours around it in which no table changes that was looked at on the way.
 /// `.Err`: what was looked at, where the world was read without some of it.
-priv fn KeptTelling.answer(mut kept: KeptTelling, own: Content, means: Means, standing: u64, asking: Waiting) -> Result<Stood, script.triggers.TableSet> {
+priv fn KeptTelling.answer(mut kept: KeptTelling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, standing: u64, asking: Waiting) -> Result<Stood, script.triggers.TableSet> {
+    // The scripts in which characters were made while the game ran and that nobody read yet.
+    let missing = kept.worlds[standing].world.learn(means.roles)
+    if !missing.is_empty() { own.asked.with { mut lacked => for file in missing { if !lacked.scripts.contains(file) { lacked.scripts.push(file.clone()) } } } }
+    let world = std.mem.replace(mut kept.worlds[standing].world, script.triggers.World.nothing(0))
+    let names = std.mem.replace(mut kept.worlds[standing].names, script.texts.Names.nothing())
+    let answered = kept.answer_world(own, oracle, means, world, names, asking, !missing.is_empty())
+    kept.worlds[standing].world = world
+    kept.worlds[standing].names = names
+    answered
+}
+priv fn KeptTelling.answer_world(mut kept: KeptTelling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, world: script.triggers.World, names: script.texts.Names, asking: Waiting, has_missing_roles: bool) -> Result<Stood, script.triggers.TableSet> {
     let (asked, key, text) = (asking.asked.clone(), asking.key.clone(), asking.text.clone())
     let choices: content.script.scripted_keys.ScriptedKey = content.script.scripted_keys.ScriptedKey { cases: [] }
     if asked is .FocusIcon { is_continuous, .. } {
@@ -491,18 +589,16 @@ priv fn KeptTelling.answer(mut kept: KeptTelling, own: Content, means: Means, st
             .Err(refused) => return .Ok(Stood { answer: .Err(refused.why.clone()), held: if refused.why == NOT_YET { record.hour.Held.NEVER } else { record.hour.Held.EVER } })
         }
     }
-    // The scripts in which characters were made while the game ran and that nobody read yet.
-    let missing = kept.worlds[standing].world.learn(means.roles)
-    if !missing.is_empty() { own.asked.with { mut lacked => for file in missing { if !lacked.scripts.contains(file) { lacked.scripts.push(file.clone()) } } } }
-    kept.worlds[standing].world.begin_looks()
+    world.begin_looks()
+    kept.expander.begin_oracle()
     let code = script.triggers.Code.new(.Caller)
-    let given = script.triggers.Given { world: kept.worlds[standing].world, facts: means.scripts.facts, words: means.words, battle: .None, code, texts: .Some(means.texts), no_texts: .None }
-    let told = script.texts.Texts { given, content: means.scripts.texts, names: kept.worlds[standing].names, key_names: means.key_names, localisation: means.texts, country: 0, viewer: .None }
+    let given = script.triggers.Given { world, facts: means.scripts.facts, words: means.words, battle: .None, code, texts: .Some(means.texts), no_texts: .None }
+    let told = script.texts.Texts { given, content: means.scripts.texts, names, key_names: means.key_names, localisation: means.texts, country: 0, viewer: .None, oracle, oracle_run: .Some(asking.at.run) }
     let answer: Result<str, str> = match (try shown_as(told, mut kept.expander, asked, key, text, choices)) { .Ok(shown) => .Ok(shown.clone()), .Err(refused) => .Err(refused.why.clone()) }
-    let looked = kept.worlds[standing].world.looked_at()
+    let looked = world.looked_at()
     kept.note_looks(key, looked)
-    if !kept.worlds[standing].world.unread().is_empty() { return .Err(looked) }
-    let dear = kept.worlds[standing].world.looked_for()
+    if !world.unread().is_empty() { return .Err(looked) }
+    let dear = world.looked_for()
     let texts = std.mem.replace(mut kept.expander.unread, [])
     if dear != 0 || !texts.is_empty() {
         own.asked.with { mut lacked =>
@@ -511,9 +607,9 @@ priv fn KeptTelling.answer(mut kept: KeptTelling, own: Content, means: Means, st
         }
         return .Ok(Stood { answer: .Err(NOT_YET.clone()), held: record.hour.Held.NEVER })
     }
-    let is_whole = missing.is_empty() || looked.without(script.triggers.TableSet.of([.UnitLeaders])) == looked
+    let is_whole = !has_missing_roles || looked.without(script.triggers.TableSet.of([.UnitLeaders])) == looked
     if !is_whole { return .Ok(Stood { answer, held: record.hour.Held.NEVER }) }
-    let held = kept.worlds[standing].world.holds_for()
+    let held = world.holds_for().and(kept.expander.oracle_held)
     // A damaged table holds for no hour. What is told of it is told of this one all the same: nothing better comes.
     let hour = asking.at.hour
     .Ok(Stood { answer, held: if held.holds(hour) { held } else { record.hour.Held.at(hour) } })
@@ -524,7 +620,6 @@ priv fn KeptTelling.note_looks(mut kept: KeptTelling, key: str, looked: script.t
     if all == before { return }
     if kept.looked.len() >= HALF { kept.looked = Map.new() }
     kept.looked.insert(key.clone(), all)
-    if looked.count() <= FEW_TABLES { kept.usual = kept.usual.and(looked) }
 }
 /// How far two hours are apart; another run is farther than any hour.
 priv fn apart(one: record.file.RunHour, other: record.file.RunHour) -> u64 { (one.hour.to_i64() - other.hour.to_i64()).unsigned_abs() + if one.run == other.run { 0 } else { 1u64 << 40 } }

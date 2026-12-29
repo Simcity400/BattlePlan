@@ -56,6 +56,7 @@ fn EarlyPrograms.jobs(early: EarlyPrograms) -> Vec<EarlyJob> {
 fn early_jobs(asks: [map.world.ProgramAsk], arrows: Option<view ArrowPasses>, declares: (str, str) -> bool) -> Vec<EarlyJob> {
     let out: Vec<EarlyJob> = []
     for ask in asks { if ask.file == map.ground.LAND_FILE { for at in 0..map.ground.LAND_PASSES {
+        if at == map.ground.HIDDEN_LAND && !names_file(asks, map.ground.WATER_FILE) { continue }
         if ask.techniques.contains(map.ground.land_pass_technique(at, true)) || ask.techniques.contains(map.ground.land_pass_technique(at, false)) { out.push(.Land(at)) }
     } } }
     if names_file(asks, map.ground.WATER_FILE) { out.push(.Water) }

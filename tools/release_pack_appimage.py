@@ -1,6 +1,6 @@
 """Build the Linux x86-64 AppImage of BattlePlan and check it against its manifest.
 
-usage: python tools/release_pack_appimage.py --version SEMVER --app ELF --prebuilt-dir DIR (--dxc-archive TAR | --dxc-library SO)
+usage: python tools/release_pack_appimage.py --version SEMVER --app ELF --prebuilt-dir DIR
            --runtime RUNTIME --out NEW_DIR [--mksquashfs PATH] [--commit SHA --source-date EPOCH] [--manifest JSON]
 
 Stages exactly the approved AppDir entries of packaging/linux/appimage/shipped.json,
@@ -105,7 +105,6 @@ def pack(args):
         inputs = {
             **rl.proton_files(args.prebuilt_dir),
             **native,
-            "dxc": rl.dxc_library(work / "libdxcompiler.so", args.dxc_archive, args.dxc_library),
             "icon": rl.PACKAGING / "battleplan.png",
             "desktop": rl.stage_generated(work, "battleplan.desktop", rl.desktop_entry("AppRun")),
             "licence": rl.stage_generated(work, "LICENSE", rl.text_input(rl.ROOT / "LICENSE")),
@@ -140,8 +139,6 @@ def main(argv=None):
     parser.add_argument("--version", required=True)
     parser.add_argument("--app", required=True, type=Path, help=rl.APP_HELP)
     parser.add_argument("--prebuilt-dir", required=True, type=Path, help="Windows binaries from this build for Proton")
-    parser.add_argument("--dxc-archive", type=Path, help="the pinned Linux DXC release archive")
-    parser.add_argument("--dxc-library", type=Path, help="libdxcompiler.so already extracted from that archive")
     parser.add_argument("--runtime", required=True, type=Path, help="a local copy of the pinned Type 2 runtime-x86_64")
     parser.add_argument("--mksquashfs", default="mksquashfs")
     parser.add_argument("--out", required=True, type=Path)

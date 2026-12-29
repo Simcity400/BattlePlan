@@ -27,7 +27,7 @@ test "a mark says who worked, from when to when" {
     }
 }
 test "the parts of a picture are told by name, with those of whoever was called, and nothing while they are off" {
-    provide { sys.process.Native } {
+    provide { sys.process.Native, std.tasks.PoolTasks } {
         let (whole, inner): (Laps, Laps) = (Laps {}, Laps {})
         whole.begin(false)
         whole.lap(.Hear)
@@ -44,6 +44,15 @@ test "the parts of a picture are told by name, with those of whoever was called,
         assert told.starts_with("parts figures ") && told.contains(" behind ")
         assert whole.spent[std.arena.Ordinal.index(Part.Figures)] > whole.spent[std.arena.Ordinal.index(Part.Behind)]
         assert !inner.is_on()
+        // A part that waits runs on by the clock and not by its work.
+        let begun = std.perf.now_ns()
+        let _ = try std.tasks.sleep(std.time.millis(20))
+        whole.lap(.Room)
+        let (slept, place) = (std.perf.now_ns() - begun, std.arena.Ordinal.index(Part.Room))
+        assert whole.clocks[place] >= 20_000_000 && whole.clocks[place] <= slept + 5_000_000 && whole.told_clocks().contains(" room ${whole.clocks[place]}")
+        // The next part begins where this one has ended.
+        whole.lap(.Drawn)
+        assert whole.clocks[std.arena.Ordinal.index(Part.Drawn)] < 10_000_000
         whole.begin(true)
         assert whole.told() == "parts"
     }

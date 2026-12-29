@@ -96,3 +96,54 @@ test "room grows in powers of two, and from 4 MB on by a sixteenth at a time" {
 }
 
 test "of two motions the greater counts" { assert Motion.Still.or(.Shading) == .Shading && Motion.Coverage.or(.Shading) == .Coverage && Motion.Still.or(.Still) == .Still }
+
+/// Carries out on paper what `record` would tell the card, in its order.
+priv fn lay_on_paper(mut writes: Writes) needs { wgpu.Gpu } {
+    for own in writes.carries { own.to.lay(0, own.from_.lifted(0, own.bytes)) }
+    for own in writes.copies { own.to.lay_words(own.at, writes.words.view_of()[own.start..own.end]) }
+    writes.forget()
+}
+
+test "what a list holds moves into its larger buffer on the card, and only what is new is written" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let (growing, writes) = (Growing { label: "a list", usage: 0 }, Writes {})
+        defer growing.release()
+        assert growing.fit_on(card, 400, 256, 0, mut writes)? && growing.room == 512 && writes.carries.is_empty()
+        writes.put(growing.buffer(), 0, Vec.from_fn(100) { at => at.to_u32() })
+        lay_on_paper(mut writes)
+        // Fits as it is.
+        assert !growing.fit_on(card, 512, 256, 400, mut writes)? && writes.is_empty()
+        let old = growing.buffer()
+        assert growing.fit_on(card, 516, 256, 400, mut writes)? && growing.room == 1024 && growing.buffer() != old && writes.size() == 16
+        writes.put(growing.buffer(), 40, [7u32])
+        lay_on_paper(mut writes)
+        let words = Vec.from_fn(100) { at => if at == 10 { 7u32 } else { at.to_u32() } }
+        let expected = Growing { label: "beside it", usage: 0 }
+        defer expected.release()
+        let _ = expected.fit(card, 400, 256)?
+        expected.buffer().lay_words(0, words)
+        assert growing.buffer().lifted(0, 400) == expected.buffer().lifted(0, 400) && growing.before.len() == 1 && growing.bytes() == 1024 + 512
+        // The old one stays until the picture is recorded, and goes with the next one.
+        assert !growing.fit_on(card, 516, 256, 400, mut writes)? && growing.before.is_empty() && growing.bytes() == 1024
+        // A picture that never came: the smaller one counts again, with all that stood in it, and with the next picture it moves once more.
+        assert growing.fit_on(card, 1028, 256, 400, mut writes)?
+        writes.put(growing.buffer(), 40, [8u32])
+        writes.forget()
+        growing.lost()
+        // Whoever draws says so, and whoever goes on with the map says it again.
+        growing.lost()
+        assert growing.room == 1024 && growing.bytes() == 1024 + 2048 && growing.buffer().lifted(0, 400) == expected.buffer().lifted(0, 400)
+        assert growing.fit_on(card, 1028, 256, 400, mut writes)? && writes.carries.len() == 1
+        lay_on_paper(mut writes)
+        assert growing.room == 2048 && growing.buffer().lifted(0, 400) == expected.buffer().lifted(0, 400)
+        // One that came is not gone back on, whatever is lost behind it.
+        let larger = growing.buffer()
+        growing.arrived()
+        growing.lost()
+        assert growing.buffer() == larger && growing.room == 2048
+        // Of a list that nobody goes on with nothing moves.
+        assert growing.fit_on(card, 4096, 256, 0, mut writes)? && writes.carries.is_empty()
+    }
+}

@@ -20,8 +20,8 @@ import sys
 
 MIXER_RATE = 44100
 ZERO_CROSSINGS = 5
-SAMPLES_PER_ZC = 1 << (16 // 2 + 1)
-FILTER_SIZE = SAMPLES_PER_ZC * ZERO_CROSSINGS + 1
+SAMPLES_PER_ZC = 1 << (16 // 2 + 1)  # 512
+FILTER_SIZE = SAMPLES_PER_ZC * ZERO_CROSSINGS + 1  # 2561
 DIVBY32768 = struct.unpack("<f", struct.pack("<f", 1.0 / 32768.0))[0]
 F32_PI = struct.unpack("<f", struct.pack("<f", math.pi))[0]
 F32_1E_21 = struct.unpack("<f", struct.pack("<f", 1.0e-21))[0]
@@ -31,6 +31,8 @@ def f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
+# Rust's sines and powers are those of the C library it runs with, and near silence the last digit of the filter decides: on Windows
+# the very same functions are taken, so there every block has to have Rust's hash. Python's own miss it.
 IS_EXACT = os.name == "nt"
 if IS_EXACT:
     import ctypes
@@ -324,6 +326,7 @@ def compare_bytes(label, expected, actual, s16, max_ulps=0):
                     first_at = (i // 2, e, a)
         raise AssertionError(f"{label}: {diffs} S16 samples differ (first={first_at})")
 
+    # Always scan all F32 samples to reject NaN/Inf even when max_ulps == 0.
     diffs = 0
     over_ulps = 0
     max_seen_ulp = 0
@@ -413,6 +416,7 @@ def verify_capture(rust_tape_path, raw_dir):
     if len(mix_raw) != total_expected_bytes:
         raise AssertionError(f"mix_44100_s16.raw length {len(mix_raw)} != Rust tape {total_expected_bytes}")
 
+    # Step 1: Independently verify EVERY block hash & peak in mix_44100_s16.raw against Rust's tape.
     blocks_words = []
     off = 0
     for idx, (frames, rust_hash, rust_peak) in enumerate(rust_blocks):
@@ -429,6 +433,7 @@ def verify_capture(rust_tape_path, raw_dir):
         blocks_words.append(words)
     print(f"INDEPENDENT CHECK mix-vs-rust-tape: {len(rust_blocks)} blocks, 0 hash/peak diffs", flush=True)
 
+    # Step 2: Independently convert those Rust-verified blocks into 44100 F32, 48000 F32, 48000 S16, and switch A/B.
     half_frames = max(len(rust_blocks) // 2, 1) * 1024
     s44 = IndependentStream(44100, 2, False)
     s48 = IndependentStream(48000, 2, False)
@@ -506,6 +511,7 @@ def main():
     game = f"{data}/game"
     names = f"{data}/work/C3/names"
 
+    # 0. Feed Rust's own literal `put` blocks from `reference5.exe sound pure` into IndependentStream.
     pure_dir = here / "pure_check"
     pure_dir.mkdir(exist_ok=True)
     rc0, _ = run_timed("rust-pure-20", rust, ["sound", "pure", "--seed", "1", "--count", "20", "--out", "rust_pure"], pure_dir)
@@ -513,6 +519,7 @@ def main():
         sys.exit(rc0)
     verify_pure_from_rust(pure_dir / "rust_pure/pure.txt")
 
+    # 1. A tape of the app itself when one is named, else what the app's engine makes of 300 made-up pictures.
     dev_dir = here / "dev"
     dev_dir.mkdir(exist_ok=True)
     if len(sys.argv) > 3:
@@ -534,6 +541,7 @@ def main():
     print((dev_dir / "dev_report.txt").read_text().rstrip(), flush=True)
     verify_capture(tape_path, dev_dir / "raw_out")
 
+    # Negative self-check A: injecting NaN into out_48000_f32.raw MUST fail!
     raw_48 = dev_dir / "raw_out/out_48000_f32.raw"
     orig = raw_48.read_bytes()
     mid = (len(orig) // 8) * 4
@@ -551,6 +559,7 @@ def main():
     if not nan_failed:
         raise AssertionError("NaN sample was not refused!")
 
+    # Negative self-check B: one sample moved by one last digit
     digit_bytes = bytearray(orig)
     u_orig = struct.unpack_from("<I", digit_bytes, mid)[0]
     struct.pack_into("<I", digit_bytes, mid, u_orig + 1)

@@ -41,7 +41,7 @@ fn map_graphics(size: [u32; 2], chosen: content.settings.map_display.MapGraphics
 }
 priv fn map_bytes(ask: MemoryAsk, size: [u32; 2]) -> u64 {
     let graphics = map_graphics(size, ask.graphics)
-    let quality = map.ground.Quality { samples: graphics.samples, high_shaders: graphics.high_gfx_shaders, reflections: graphics.water_reflections }
+    let quality = map_quality(graphics)
     let sum: u64 = 0
     for own in ask.maps { sum += map.view.ViewShape { size: scaled(own, ask.size, size), full_resolution: graphics.full_resolution, quality }.bytes() }
     sum

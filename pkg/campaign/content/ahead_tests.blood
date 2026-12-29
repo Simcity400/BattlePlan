@@ -29,6 +29,11 @@ test "parts that nobody waits for are read some at a time, each once, in the ord
     }
 }
 
+test "factory columns have their building definitions and labels on the first page of a restored history" {
+    let first = parts_to_begin_with([.Factories])
+    assert first.contains(.Keys) && first.contains(.Texts)
+}
+
 test "a page begins without the scripts and with all other parts that its datasets are shown with" {
     let waits: u64 = 0
     for dataset in facts.all.every_dataset() {

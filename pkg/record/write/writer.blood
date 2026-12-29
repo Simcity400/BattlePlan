@@ -74,7 +74,7 @@ pub fn Writer.facts_end(writer: Writer) -> u64 { writer.facts_end }
 
 /// Packs a section and stores it.
 fn Writer.put(mut writer: Writer, press: Press, move raw: Vec<u8>) -> record.file.Extent needs { Writing } fails { NotWritten } {
-    let pressed = writer.presses.press(press, raw)?
+    let pressed = writer.presses.press(press, move raw)?
     writer.file.store(pressed)?
 }
 
@@ -219,8 +219,76 @@ priv fn end_whole_table(mut table: StateTable, hour: i32, first: i32, mut waitin
     table.end_hour(hour, first, mut waiting)?
     table.flush_keys(mut waiting)?
     table.rest(std.i32.MAX, step)?
-    // The keys too, although they have just been used: a later hour asks only for those of new rows, and the filter tells that they are new.
-    table.keys.rest()
+    // Later hours need these keys only when looking up new rows.
+    table.keys.rest(table.flushed)
+}
+
+/// A section that was packed on a thread of its own.
+struct Ready { table: u32, place: Place, pressed: Option<Pressed> }
+/// Ends the hour of a table that was taken out of its run, on whichever thread has it. What a run's first hour brings is packed here; what later ones bring goes with the run's hour.
+fn StateTable.end_apart(mut table: StateTable, hour: i32, first: i32, mut presses: Presses, mut ready: Vec<Ready>) fails { NotWritten } {
+    let waiting: Vec<Waiting> = []
+    if hour == first {
+        end_whole_table(mut table, hour, first, mut waiting, { => false })?
+        for held in move waiting {
+            let Waiting { table: index, place, raw } = held
+            ready.push(Ready { table: index, place, pressed: if raw.is_empty() { .None } else { .Some(presses.press(.Live, move raw)?) } })
+        }
+        return
+    }
+    let was_dirty = table.is_dirty
+    table.end_hour(hour, first, mut waiting)?
+    if was_dirty { table.flush_long(hour, mut waiting)? }
+    table.left.append_move(waiting)
+}
+/// Stores such sections and enters them into the directory of their run.
+fn Writer.store_ready(mut writer: Writer, at: u64, move ready: Vec<Ready>) needs { Writing } fails { NotWritten } {
+    for held in move ready {
+        let Ready { table, place, pressed } = held
+        let extent = match move pressed { .Some(section) => writer.file.store(section)?, .None => nowhere() }
+        writer.runs[at].enter(table, place, extent)?
+    }
+}
+
+/// Load possible matches before asking a table for the row numbers of these keys.
+fn Writer.bring_keys(mut writer: Writer, at: u64, table: TableAt, wanted: [record.file.Key]) needs { Writing } fails { NotWritten } {
+    let .State(held) = table else { return }
+    let place = held.to_u64()
+    let due = writer.runs[at].states[place].keys.due(wanted)
+    if due.is_empty() { return }
+    let index = writer.runs[at].states[place].index.to_u64()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    for block in due {
+        let (from, to) = writer.runs[at].states[place].keys.rows_of(block)
+        let keys = writer.stored_rows(writer.runs[at].directory.tables[index].key_blocks, from, to, mut unpacker)?
+        writer.runs[at].states[place].keys.put_back(block, keys)
+    }
+}
+
+/// The keys of a block in its section, or in one that it shares.
+priv fn keys_in(raw: [u8], slot: Option<u16>) -> (u32, Vec<record.file.Key>) fails { record.file.Refused } {
+    stored_keys(if slot is .Some(own) { record.file.slice_pack(raw, own)? } else { raw })?
+}
+
+/// The keys of the rows `from` to `to`, which may lie in several sections as long as no compaction joined them.
+priv fn Writer.stored_rows(writer: Writer, blocks: [record.file.KeyBlock], from: u64, to: u64, mut unpacker: record.file.Unpacker) -> Vec<record.file.Key> needs { Writing } fails { NotWritten } {
+    let keys: Vec<record.file.Key> = Vec.with_capacity(to - from)
+    let at = blocks.partition_point({ block => block.first.to_u64() + block.count.to_u64() <= from })
+    while at < blocks.len() && blocks[at].first.to_u64() < to {
+        let raw = writer.read(blocks[at].section.extent, mut unpacker)?
+        let (first, held) = keys_in(raw, blocks[at].section.slot) catch { why => fail .Held(why) }
+        if first != blocks[at].first || held.len() != blocks[at].count.to_u64() {
+            fail .Held(record.file.damaged("a key block", "differs from its directory entry at row ${blocks[at].first}"))
+        }
+        let start = std.num.max(from, first.to_u64())
+        let end = std.num.min(to, first.to_u64() + held.len())
+        if start != from + keys.len() { fail .Held(record.file.damaged("a key block", "begins out of order at row $start")) }
+        for row in start..end { keys.push(held[row - first.to_u64()]) }
+        at += 1
+    }
+    if keys.len() != to - from { fail .Held(record.file.damaged("a key block", "lacks some of the rows $from to $to")) }
+    keys
 }
 
 /// Ends an hour of a run. Hours follow each other without a gap: behind one a new run begins.
@@ -239,6 +307,7 @@ priv fn Writer.hour_ended(mut writer: Writer, at: u64, hour: i32, step: () -> bo
         match writer.runs[at].places[table] {
             .State(held) => {
                 let place = held.to_u64()
+                if !writer.runs[at].states[place].left.is_empty() { waiting.append_move(std.mem.take(mut writer.runs[at].states[place].left)) }
                 let was_dirty = writer.runs[at].states[place].is_dirty
                 if writer.runs[at].states[place].ended == .Some(hour) && !was_dirty { continue }
                 if hour == first {
@@ -435,6 +504,9 @@ priv fn record.file.TableDirectory.lies_behind(table: record.file.TableDirectory
     table_extents(table, mut extents)
     !extents.any({ extent => extent.offset < floor })
 }
+
+/// Nanoseconds that this writer waited for the disk.
+pub fn Writer.waited(writer: Writer) -> u64 { writer.file.waited }
 
 /// How much a disk writes whole or not at all.
 priv const SECTOR: u64 = 512

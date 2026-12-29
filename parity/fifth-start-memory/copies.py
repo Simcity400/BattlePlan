@@ -1,6 +1,6 @@
 """Whether a built program copies one of these values when it hands it on: the lists of linear values that are too large for that.
 
-    python copies.py PROGRAM.exe PUBLICS [TYPE ..]        PUBLICS: `llvm-pdbutil dump -publics` of the program's .pdb
+    python copies.py PROGRAM.exe PUBLICS [TYPE ..]        PUBLICS: PROGRAM.exe.names as our linker writes it, or `llvm-pdbutil dump -publics` of the program's .pdb
 
 Looks in the machine code for calls of the compiler's own copiers, `__blood_retain_t_TYPE` and `__blood_retain_t_Vec_TYPE`. A copy within the copy of another type is not told: name that type too. Without a TYPE it looks
 at what a turn takes in from other tasks (CARRIERS) and tells the turn's own functions alone, where every such call runs; a list that is emptied elsewhere has one as well that never does. Nobody writes such a copy of a linear value: the compiler makes it where a list is taken out of a
@@ -9,6 +9,7 @@ import bisect, re, struct, sys
 import numpy as np
 
 
+# What comes to a turn with a campaign, a map or another state of the recording in it, and what lies in these. One that the program hasn't got is a fault: it is called otherwise now, and nobody would look for it.
 CARRIERS = {"PieceOf": ("CampaignStarted", "CampaignCome", "Campaign"), "LiveOpened": ("LiveThere", "LiveMap"), "NewerHours": ("NewerState", "Hand")}
 TAKERS = re.compile(r"app\.turn\.App\.take_(early|late|live|newer)")
 
@@ -18,6 +19,7 @@ def main():
     if is_turn: kinds = [own for held in CARRIERS.values() for own in held] + list(CARRIERS)
     names, last = [], None
     for line in open(publics, errors="replace"):
+        if found := re.fullmatch(r"(\d+) (.+)\n", line): names.append((int(found[1]), found[2])); continue
         found = re.search(r"S_PUB32 .*`(.*)`", line)
         if found: last = found[1]
         found = re.search(r"addr = 0001:(\d+)", line)
@@ -32,7 +34,7 @@ def main():
     hit = np.isin(far, np.array(sorted(copiers), np.int64)); bad = 0
     for at, to in zip(calls[hit], far[hit]):
         who = names[bisect.bisect_right(places, int(at) + start) - 1][1]
-        if who.startswith("__blood_"): continue
+        if who.startswith("__blood_"): continue   # a copy within a copy
         if is_turn and not TAKERS.search(who): continue
         bad += 1; print(f"FAIL {who.split('$')[1] if '$' in who else who}: copies {copiers[int(to)][17:]}")
     print(f"{bad} copies of {', '.join(kinds)}"); return 1 if bad else 0

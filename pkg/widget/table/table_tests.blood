@@ -22,6 +22,8 @@ priv layer Halves: draw.text.Plain {
         for text in words { most = most.max(text.len().to_f32() * style.size * 0.5) }
         most
     }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [text.char_count().to_f32() * style.size * 0.5 for text in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 priv struct Kit { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings, design: draw.style.Design }
 priv fn Kit.new() -> Kit needs { sys.maths.C64 } {
@@ -61,6 +63,27 @@ priv fn built(move table: Builder) -> Model {
 priv fn refused(move table: Builder) -> str {
     let made = try table.build()
     match made { .Ok(_) => "", .Err(why) => "$why" }
+}
+
+test "a column of blank flags folds even when the missing names have different reasons" {
+    let table = Builder.new(HOUR)
+    let name = table.names("name", "Ace")
+    let country = table.flags("country", "Country")
+    for why in ["The country is not linked", "The country is not known"] {
+        let line = Line.new(why)
+        line.put(name, Who.named(why))
+        line.put(country, Listed { items: [Who { name: value.not_recorded(value.Reason.of(why)) }] })
+        table.push(line)
+    }
+    let model = built(table)
+    assert model.constant(country.at) == .Some(0)
+    let .Flags(flags) = model.rows[1].cells[country.at] else { assert false; return }
+    let shown = flags.items[0].clone()
+    shown.art = .Some(value.Art.of("flag-chain/1/x", "GER"))
+    model.rows[1].cells[country.at] = .Flags(Listed { items: [shown] })
+    assert model.constant(country.at) is .None
+    model.rows[1].cells[country.at] = .Flags(Listed { items: [Who.named("Germany")] })
+    assert model.constant(country.at) is .None
 }
 
 /// A table on a page of its own.
@@ -361,6 +384,8 @@ priv layer NoMeasuring: draw.text.Plain {
     }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { assert false; 0.0 }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { assert false; 0.0 }
+    fn widths_of(_words: [str], _style: glyph.TypeStyle) -> Vec<f32> { assert false; [] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { assert false; .None }
 }
 test "the exact picture replaces a scaled one without measuring any table text" {
     let arrived = std.cell.Cell.new(false)

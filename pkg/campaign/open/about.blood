@@ -57,10 +57,10 @@ priv fn Campaign.notices(campaign: Campaign, told: ToldByContent) -> Vec<setting
     let own: view Told = campaign.told[0]
     if own.records.partial() is .Some(control) && control is .Partial { reason, .. } { notices.push(.Partial(settings.campaigns.Detail { detail: reason.clone() })) }
     if campaign.damage() is .Some(detail) { notices.push(.Damaged(settings.campaigns.DamagedParts { parts: std.num.min(own.records.damaged_parts, std.u32.MAX.to_u64()).to_u32(), detail })) }
+    for line in own.records.history_warnings { notices.push(.History(settings.campaigns.Detail { detail: line.clone() })) }
     for version in told.builds { notices.push(.UnrecognisedBuild(settings.campaigns.GameVersion { version: version.clone() })) }
     if told.mods is .Some(detail) { notices.push(.Mods(settings.campaigns.Detail { detail: detail.clone() })) }
     for control in own.records.records.controls { if control is .EventLoss { after_hour, hour, .. } { notices.push(.EventLoss(settings.campaigns.LostHours { after: after_hour, hour })) } }
-    for line in campaign.doubt_lines() { notices.push(.Uncertain(settings.campaigns.Detail { detail: line.clone() })) }
     if campaign.is_live() {
         notices.push(.Analytics(settings.campaigns.Detail { detail: ANALYTICS_STILL_RECORDING.clone() }))
     } else if campaign.wants.trouble is .Some(_) {
@@ -116,14 +116,6 @@ pub fn Campaign.hour_mark(campaign: Campaign, line: u64, hour: i32, datasets: [f
     }
     if names.is_empty() && (schedule is .Some(_) || !is_there) { .None } else { .Some(HourMark { how, tables: names }) }
 }
-/// The time on a widget belongs to its picture, which can be pinned or still waiting for the next hour. What happened, and that with the tables it concerns.
-pub fn Campaign.hour_note(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions) -> Option<(str, str)> {
-    if campaign.lines[line].doubts.is_empty() { return .None }
-    let mark = campaign.hour_mark(line, hour, questions.datasets())?
-    .Some((mark.how.label(), mark.text()))
-}
-/// `Read late. Some values may be too new. · players`
-pub fn HourMark.text(mark: HourMark) -> str { if mark.tables.is_empty() { mark.how.words() } else { "${mark.how.words()} · ${std.text.join(mark.tables, ", ")}" } }
 /// What of the recording cannot be read, in words for the user, or nothing. Agents get it as a warning, and nobody writes onto such a
 /// recording.
 pub fn Campaign.damage(campaign: Campaign) -> Option<str> {
@@ -238,6 +230,7 @@ pub fn Campaign.memory(campaign: Campaign) -> Memory {
         }
     }
     for found in campaign.found { memory.findings += found.memory() }
+    for own in campaign.packed { memory.findings += own.bytes.cap() }
     for own in campaign.histories_over { memory.histories += own.memory() }
     memory
 }

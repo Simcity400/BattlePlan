@@ -1,7 +1,7 @@
 """Puts wrong values into every file of the unit, all in one program, and tells whether the comparison finds each of them.
 
     python apps/parity/M5/wrong.py apply TREE        changes pkg/map of a worktree that is thrown away afterwards
-    python apps/parity/M5/wrong.py check PROGRAM WORK RUST GAME STACKS DXC RECORDING HOURS [LETTERS]
+    python apps/parity/M5/wrong.py check PROGRAM WORK RUST GAME STACKS RECORDING HOURS [LETTERS]
 
 The looks through made-up shaders are compare.py's: it draws nothing of `high` without them.
 `check` writes a letter into copies of the program, runs compare.py with each, and looks for a difference in the pieces that the
@@ -91,16 +91,16 @@ def main():
         (root / "ground/broken.blood").write_text("namespace map.ground\n\nfn broken(which: u8) -> bool { map.base.broken(which) }\n", encoding="utf-8", newline="\n")
         print(f"{len(WRONG)} wrong values are in")
         return
-    program, work, rust, game, stacks, dxc, recording, hours = map(Path, sys.argv[2:10])
+    program, work, rust, game, stacks, recording, hours = map(Path, sys.argv[2:9])
     data = program.read_bytes()
     assert data.count(MARK) == 1
     place = data.index(MARK) + len(MARK)
-    missed, asked = 0, sys.argv[10] if len(sys.argv) > 10 else "_" + LETTERS[: len(WRONG)]
+    missed, asked = 0, sys.argv[9] if len(sys.argv) > 9 else "_" + LETTERS[: len(WRONG)]
     for letter in asked:
         name, old, new, kind, piece = WRONG[LETTERS.index(letter)] if letter != "_" else ("nothing", "", "", f"{SOME}:vanilla rows:vanilla", "$^")
         copy = program.with_name("m5-one-wrong.exe")
         copy.write_bytes(data[:place] + letter.encode() + data[place + 1:])
-        done = subprocess.run([sys.executable, str(Path(__file__).with_name("compare.py")), "--rust", rust, "--blood", copy, "--game", game, "--stacks", stacks, "--work", work, "--dxc", dxc, "--recording", recording, "--hours", hours, *kind.split()], capture_output=True, text=True, errors="replace", timeout=1200)
+        done = subprocess.run([sys.executable, str(Path(__file__).with_name("compare.py")), "--rust", rust, "--blood", copy, "--game", game, "--stacks", stacks, "--work", work, "--recording", recording, "--hours", hours, *kind.split()], capture_output=True, text=True, errors="replace", timeout=1200)
         hits = [found for found in re.findall(r"^\S+: (.+?) DIFFERS", done.stdout, re.M) if re.search(piece, found)]
         good = not re.search("DIFFERS|ended with", done.stdout) if letter == "_" else bool(hits)
         missed += not good

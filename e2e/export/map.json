@@ -11,6 +11,7 @@
   ["app", "wait", "--seconds", "1"],
   {"keep": "map"},
   ["app", "click", "Export Map"],
+  ["app", "click", "Campaign Map Settings", "--role", "button"],
   {"keep": "still"},
   ["app", "click", "Move"],
   {"keep": "move"},

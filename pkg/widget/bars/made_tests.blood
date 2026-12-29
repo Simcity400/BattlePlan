@@ -60,8 +60,7 @@ test "a ranking that is not whole says why and has no places" {
     let bars = built(spec, lost, .Some(.Descending))
     assert bars.spec.unranked == .Some("The ranking is incomplete: 1 contender is not recorded.") && ranks_of(bars) == "- -"
     let open = [entry("a", 5), BarRow { figure: at_least(3), ..entry("b", 0) }, BarRow { figure: at_least(4), ..entry("c", 0) }]
-    assert built(spec, open, .Some(.Descending)).spec.unranked == .Some("The ranking is incomplete: 2 contenders are known only as a lower bound.")
-    // Alone below its heading a lower bound is the first in any case.
+    assert ranks_of(built(spec, open, .Some(.Descending))) == "1 2 3"
     let apart = [entry("a", 5), heading("H"), BarRow { figure: at_least(3), ..entry("b", 0) }]
     assert ranks_of(built(spec, apart, .Some(.Descending))) == "1 - 1"
     assert built(Spec { unranked: .Some("Said by the view."), ..spec }, lost, .Some(.Descending)).spec.unranked == .Some("Said by the view.")

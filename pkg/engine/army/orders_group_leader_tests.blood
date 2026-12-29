@@ -72,8 +72,10 @@ fn Scene.deployment(mut scene: Scene, days: i64, minimum: i64, exponent: u64) {
 }
 fn days_until(move image: engine.memory.Image) -> i32 fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
-        let registry = engine.equipment.HeaderResolver {}
-        leader_enroute_days(0x1000, object<OrdersGroup>(ALONE), mut registry)?
+        let registry = engine.equipment.ScopedResolver.new()
+        let way = leader_way(object<OrdersGroup>(ALONE), mut registry)?
+        let .Some(days) = way.days(LeaderWay.now(0x1000)) else { return refused(NO_OPERAND)? }
+        days
     }
 }
 
@@ -90,6 +92,10 @@ test "a new leader waits for his own date and for his headquarters to form" {
     assert days_until(scene.torn([0x1000 + 0x460, 0x1000 + 0x468]))? == 0
     scene.u64(ALONE + 0x88, 0)
     assert days_until(scene.torn([NEWCOMER, NEWCOMER + 0xe84]))? == 0
+    let way = LeaderWay { until: .Some(1073), forming: 10 }
+    assert way.days(.None).is_none() && LeaderWay { forming: 10 }.days(.None) == .Some(10)
+    // A day of his ends with its last hour, before his date and behind it.
+    assert [way.days(.Some(hour)) ?? 99 for hour in [1000i32, 1001, 1072, 1073, 1096, 1119, 1120]] == [14i32, 13, 11, 10, 10, 10, 9]
 }
 
 test "what is not known of one army hides neither its other values nor the next army" {

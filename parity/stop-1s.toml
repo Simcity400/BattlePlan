@@ -1,0 +1,51 @@
+how = """
+From Stop to a recording that can be opened (28 December 2026). Before: 75d6928aec (NEXT7), base and old. After: branch blood/stop-1s. Programs of --final, four processors of a shared sandbox (load 7 to 15), journals of recorder-cpu.
+
+  parity_finish_1s end FOLDER RECORDING FACTS [GAME USER CACHE] over=HOURS [leaves=300 ahead]    the writer's end, step by step
+  parity_finish_1s long COPY 504 plain                                                          the end behind 22 years, without findings
+  parity_finish_1s check | sweep | looks | pass FILE                                            the findings, what reading costs, the pass after play
+  recorder-app/ends.py HELPER ROOM OUT ways=hand leaves=300                                     the recorder's helper from the last hour to its word that all is saved
+  strace -f -e trace=fsync,fdatasync -e inject=fsync,fdatasync:delay_exit=100000                a disk that takes 100 ms more for each flush
+"""
+folders = ["pkg/record/write", "pkg/publish/live", "pkg/publish/session", "pkg/recorder/session", "pkg/recorder/tools", "pkg/tray/state", "pkg/tray/panel", "pkg/tray/program"]
+
+cost = """WHERE IT WENT in the real game (next7/run02, 16 threads): session 04 1.77 s of packing, of it 1,617 ms for putting together what lay loose, 1,331 of those waiting for the disk; the commit itself 66, the last
+findings 37. The collector's 0.79 s: 0.6 its own flush, while the helper wrote the same disk full with the work ahead. A warm session of one hour (01 and 02): 2.9 s, of which the findings, the commit and the loose are 0.25;
+on a sandbox the rest was the game's definitions, 5 to 27 s with nothing kept and 0.07 to 0.35 with them kept. The new program had not kept them yet in 01 and 02. That the same holds in the real game is concluded, not timed there.
+
+THE HELPER (ends.py, war, 409 hours, the collector takes 300 ms, counted in), s, three rounds by turns: before 3.04 3.21 3.70, after 0.75 0.83 1.18. The third misses a second (load 11).
+THE WRITER, war, the collector's 300 ms counted in, ms: before 1,319 1,400, after 677 551. Everything still to do at Stop: before 689 1,085, after 477 449. Peace, all to do: before 209 181, after 79 79.
+A FLUSH THAT TAKES 100 ms MORE, one round: war 1,831 to 992 with the collector's 300, 1,468 to 671 without; peace 1,243 to 763 and 995 to 478.
+BEHIND 22 YEARS (193,464 hours, without findings, two rounds), ms: before 251 403, after 123 61. The last parts of findings come to that, 219 and 57 in finish-1s's measurement: not measured again.
+ONE HOUR, war, definitions kept: 1.31 to 1.47 s in the writer; peace 0.94 to 1.09. NOT under a second in the war: a whole first hour is taken over (0.25), written (0.65), swept (0.15) and committed (0.15).
+
+ALL 409 HOURS OF THE WAR WAITING, the collector's 300 ms counted in: 7.68 and 6.84 s, so about 16 ms an hour; the helper told 403, 290, 155 and 22 hours left. One round of the last program: stopped 0.75, closed 0.69 s.
+A KILLED GAME, under Wine: 1.50 s before, 0.59 after, and both say that finalization failed and the journal is kept (notes/units/stop-1s.md, 7).
+
+THE FILE until the next compaction or the pass after play: war 11.72 to 14.69 MB (14.93 with a commit ahead), peace 2.55 to 3.66. Reading it costs the same: sweep of all findings 548 and 546 ms, looks 68 and 51.
+Behind the pass it is SMALLER than before: 10.83 to 10.02 MB and 2.55 to 2.39. `dev record` has no pass that packs: its files stay longer until somebody goes on with them."""
+
+[[case]]
+name = "findings"
+kind = "digests"
+what = "check of the war and peace journals, before and after the pass: 54 of 54 findings the same as by a sweep"
+
+[[case]]
+name = "broken-off"
+kind = "test"
+what = "record/write/hours: a compaction is broken off at each question it asks, every hour reads back, and the recorder's own tables go with the end"
+
+[[case]]
+name = "two-flushes"
+kind = "test"
+what = "publish/live: 30, 100 and 300 hours: the end waits for the disk twice and no compaction comes with it"
+
+[[case]]
+name = "foreseen"
+kind = "test"
+what = "publish/live: a writer that needs the definitions waits until they are read, and goes on when nobody can read them"
+
+[[case]]
+name = "hours-left"
+kind = "test"
+what = "tray/state and tray/panel: while it saves, the hours that are left stand on the card and go with the end"

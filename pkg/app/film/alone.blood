@@ -46,9 +46,11 @@ priv fn still_ask(held: app.turn.Held, recipe: Recipe, places: content.layers.Re
     let .Some(campaign.open.LineIndex { index: line }) = held.campaign.line_of(record.hour.BranchId { number: recipe.job.branch }) else { fail no_history(recipe.job.branch) }
     check_map_folders(places)?
     app.turn.StillAsk {
+        installation: 0
         partial: if records.partial() is .Some(.Partial { reason, .. }) { .Some(reason.clone()) } else { .None }
         known: held.campaign.known(), identity: records.identity.clone(), capture: records.capture_mode, line: held.campaign.lines[line].clone(), hour: recipe.job.config.first_hour(), places: content.layers.ResolveOptions { compares_later: false, ..places.clone() }
-        kept: settings.map.Kept { place: recipe.job.framed.place, projection_scale: recipe.job.framed.projection_scale, options: .None }, options: options_of(recipe), shown: recipe.settings.clone(), viewport: recipe.job.size(), scale: 1.0f32
+        kept: settings.map.Kept { place: recipe.job.framed.place, projection_scale: recipe.job.framed.projection_scale, options: .None }, options: options_of(recipe), shown: recipe.settings.clone()
+        viewport: recipe.job.source(), projection: map.input.film_projection(recipe.job.framed.projection_scale)
     }
 }
 /// The compiler of shaders and the recording are asked here and nowhere else; what fails is a sentence for the user.

@@ -9,7 +9,7 @@ fn cost(files: campaign.content.Files, mut known: campaign.content.Content, aske
     let pages: Vec<Vec<campaign.art.Want>> = []
     for text in read_text(asked.input)?.split("--\n") { pages.push(wants_of(text)?) }
     let card = opened_card()?
-    let store = shade.Store.open(asked.library, .Some("${asked.work}/shaders-blood"))
+    let store = shade.Store.open(.Some("${asked.work}/shaders-blood"))
     let artwork = shade.Artwork.open(.Some(card.again()))
     let pictures = campaign.art.Pictures.new()
     let out = std.bytes.Bytes.new()
@@ -24,7 +24,7 @@ fn cost(files: campaign.content.Files, mut known: campaign.content.Content, aske
             let memory = sys.process.memory()
             let good: u64 = 0
             for own in loaded { if own.image is .Ok(_) { good += 1 } else if own.image is .Err(missing) { std.sys.Stdio.eprintln("${own.want.handle}: ${missing.reason}") } }
-            out.push_str("page $at $turn\t${milliseconds(passed)}\t${milliseconds(spent)}\t$good of ${loaded.len()}\tprivate ${memory.private} peak ${memory.peak_private} working ${memory.working_set}\n")
+            out.push_str("page $at $turn\t${milliseconds(passed)}\t${milliseconds(spent)}\t$good of ${loaded.len()}\tprivate ${memory.private} peak ${memory.peak_private} working ${memory.working_set}\t${pictures.took.told()}\n")
         }
     }
     pictures.rest(store, artwork)
@@ -66,7 +66,7 @@ fn held(files: campaign.content.Files, mut known: campaign.content.Content, aske
     let wants = wants_of(read_text(asked.input)?)?
     let (card, other) = two_cards()?
     let stop = content.layers.Stop.new()
-    let store = shade.Store.open(asked.library, .Some("${asked.work}/shaders-blood"))
+    let store = shade.Store.open(.Some("${asked.work}/shaders-blood"))
     let artwork = shade.Artwork.open(.None)
     let pictures = campaign.art.Pictures.new()
     let good = true

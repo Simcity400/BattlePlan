@@ -1,6 +1,11 @@
+; Setup's pages and messages for tools/blood/setup_pictures.py. A setup compiled with this file in place of
+; setup_coordination.nsh (/DBP_COORDINATION_INCLUDE) shows what /PICTURE=NAME asks for and installs nothing: both of its
+; sections end before they write a file or a key. All it lays down is its own uninstaller, in the folder that Windows
+; deletes with it. The names are PAGES and MESSAGES of that tool.
 !include "${__FILEDIR__}\setup_coordination.nsh"
 
 !define BP_PICTURE_DIR "C:\Programs\BattlePlan"
+; Longer than any picture takes: the tool ends the program.
 !define BP_PICTURE_REST 600000
 
 Var BpPicture
@@ -51,6 +56,7 @@ Var BpPicture
     ExecWait '"$PLUGINSDIR\${BP_UNINSTALL_EXE}" /PICTURE=$BpPicture _?=$PLUGINSDIR'
     Quit
   ${EndIf}
+  ; Setup has taken /PICTURE for its own /P, for GetOptions looks at the first letters alone.
   ${If} $BpPicture == "shortcuts"
     StrCpy $BpPassiveMode 0
   ${Else}

@@ -10,6 +10,8 @@ typedef SRWLOCK Lock;
 static void take(Lock *lock) { AcquireSRWLockExclusive(lock); }
 static void give(Lock *lock) { ReleaseSRWLockExclusive(lock); }
 static void next_thread(void) { SwitchToThread(); }
+static int32_t standing(void) { return GetThreadPriority(GetCurrentThread()); }
+static int stand(int32_t level) { return SetThreadPriority(GetCurrentThread(), level); }
 #else
 #include <pthread.h>
 #include <sched.h>
@@ -18,6 +20,11 @@ typedef pthread_mutex_t Lock;
 static void take(Lock *lock) { pthread_mutex_lock(lock); }
 static void give(Lock *lock) { pthread_mutex_unlock(lock); }
 static void next_thread(void) { sched_yield(); }
+static int32_t standing(void) { return 0; }
+static int stand(int32_t level) { return level < 0; }
+double fmod_of_2_2_5(double, double);
+__asm__(".symver fmod_of_2_2_5, fmod@GLIBC_2.2.5");
+__attribute__((visibility("hidden"))) double fmod(double a, double b) { return fmod_of_2_2_5(a, b); }
 #endif
 
 void bgpu_c_pause(uint32_t tries) {
@@ -57,6 +64,8 @@ static Place *place_at(uint32_t number) {
     return first ? first + (at - ((uint64_t)FIRST << chunk)) : NULL;
 }
 
+/* pkg/wgpu reserves the low bit for storage on the CPU. Keep all 32 bits of the
+   place number and retire a slot before its 31-bit generation would repeat. */
 static uint32_t number_of(uint64_t handle) {
     return handle & 1 ? 0 : (uint32_t)(handle >> 1);
 }
@@ -140,11 +149,13 @@ int32_t bgpu_c_release(uint64_t handle, uint32_t kind, uint64_t *out) {
     return loosen(place, number_of(handle), out);
 }
 
+/* Even a refused submission consumes its own loans. A foreign queue cannot take them back. */
 void bgpu_c_spend(uint64_t handle, uint64_t queue) {
     Place *place = living(handle, LENT);
     if (place && place->device == queue) place->epoch = 0;
 }
 
+/* Encoders live in runtime boxes, passes in their own pool. Neither has a Place. */
 void bgpu_c_encoder_begins(void) { atomic_fetch_add_explicit(&held[ENCODER], 1, memory_order_relaxed); }
 void bgpu_c_encoder_ends(void) { atomic_fetch_sub_explicit(&held[ENCODER], 1, memory_order_relaxed); }
 uint32_t bgpu_c_held(uint32_t kind) { return atomic_load_explicit(&held[kind], memory_order_relaxed); }
@@ -209,8 +220,8 @@ static Pass *pass_of(uint64_t pass) { return (Pass *)(uintptr_t)pass; }
 #endif
 
 enum { SET_PIPELINE = 1, SET_GROUP, SET_VERTEX, SET_INDEX, DRAW, DRAW_INDEXED, DRAW_INDIRECT, DRAW_INDEXED_INDIRECT, SET_BLEND, SET_STENCIL, SET_SCISSOR,
-       SET_VIEWPORT, BEGIN_COUNT, END_COUNT, DISPATCH, DISPATCH_INDIRECT };
-enum { BUFFER = 1, BIND_GROUP = 8, RENDER_PIPELINE = 9, COMPUTE_PIPELINE = 10 };
+       SET_VIEWPORT, BEGIN_COUNT, END_COUNT, DISPATCH, DISPATCH_INDIRECT, WRITE_TIMESTAMP };
+enum { BUFFER = 1, BIND_GROUP = 8, RENDER_PIPELINE = 9, COMPUTE_PIPELINE = 10, QUERY_SET = 11 };
 
 static void note(uint64_t to, uint32_t what, const void *words, size_t count) {
     uint32_t *at = room_for(pass_of(to), 1 + count);
@@ -272,6 +283,12 @@ NOTED(wgpuRenderPassEncoderSetViewport)(uint64_t pass, float x, float y, float w
 }
 NOTED(wgpuRenderPassEncoderBeginOcclusionQuery)(uint64_t pass, uint32_t at) { note(pass, BEGIN_COUNT, &at, 1); }
 NOTED(wgpuRenderPassEncoderEndOcclusionQuery)(uint64_t pass) { note(pass, END_COUNT, "", 0); }
+NOTED(wgpuRenderPassEncoderWriteTimestamp)(uint64_t pass, uint64_t set, uint32_t index) {
+    uint32_t *at = room_for(pass_of(pass), 5);
+    at[0] = WRITE_TIMESTAMP;
+    refer(pass_of(pass), at + 1, set, QUERY_SET);
+    at[4] = index;
+}
 
 NOTED(wgpuComputePassEncoderSetPipeline)(uint64_t pass, uint64_t pipeline) { note_pipeline(pass, pipeline, COMPUTE_PIPELINE); }
 NOTED(wgpuComputePassEncoderSetBindGroup)(uint64_t pass, uint32_t slot, uint64_t group, size_t count, const uint32_t *offsets) {
@@ -378,19 +395,52 @@ void bgpu_c_said(Text *out) {
     *out = (Text){text, end};
 }
 
-static _Thread_local const char *under_way;
+#ifndef _WIN32
+__attribute__((tls_model("global-dynamic")))
+#endif
+static _Thread_local struct { const char *call; uint32_t broken; int32_t is_lost, is_high, stood; } under_way;
+static _Atomic int32_t height;
 static _Atomic uint32_t broken;
 static const char *_Atomic broken_in;
 
-void bgpu_c_begins(const char *call) {
-    if (under_way) {
-        atomic_store_explicit(&broken_in, under_way, memory_order_relaxed);
-        atomic_fetch_add_explicit(&broken, 1, memory_order_release);
+void bgpu_c_count_mistake(void) {
+    if (!under_way.call) return;
+    uint32_t before = under_way.broken;
+    if (!under_way.is_lost && atomic_load_explicit(&broken, memory_order_acquire) == before) {
+        atomic_store_explicit(&broken_in, under_way.call, memory_order_relaxed);
+        atomic_compare_exchange_strong_explicit(&broken, &before, before + 1, memory_order_release, memory_order_relaxed);
     }
-    under_way = call;
+    under_way.call = NULL;
 }
 
-void bgpu_c_is_through(void) { under_way = NULL; }
+void bgpu_c_height(int32_t on) { atomic_store_explicit(&height, on ? standing() : 0, memory_order_release); }
+
+void bgpu_c_stands_high(void) {
+    int32_t level = atomic_load_explicit(&height, memory_order_acquire);
+    if (level <= 0) return;
+    under_way.stood = standing();
+    under_way.is_high = under_way.stood < level && stand(level);
+}
+
+static void stands_as_before(void) {
+    if (under_way.is_high) stand(under_way.stood);
+    under_way.is_high = 0;
+}
+
+void bgpu_c_begins(const char *call) {
+    stands_as_before();
+    bgpu_c_count_mistake();
+    under_way.call = call;
+    under_way.broken = atomic_load_explicit(&broken, memory_order_acquire);
+    under_way.is_lost = 0;
+}
+
+void bgpu_c_on_lost(void) { under_way.is_lost = 1; }
+
+void bgpu_c_is_through(void) {
+    stands_as_before();
+    under_way.call = NULL;
+}
 
 uint32_t bgpu_c_broken(void) { return atomic_load_explicit(&broken, memory_order_acquire); }
 

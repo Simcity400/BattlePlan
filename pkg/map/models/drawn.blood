@@ -65,7 +65,7 @@ priv struct Held {
 }
 priv fn Held.settle(mut held: Held, card: wgpu.Card, mut writes: map.base.Writes) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     while held.words.len() < STEP_WORDS { held.words.push(0) }
-    if held.buffer.fit(card, held.words.len() * 4, 16384)? { held.card.clear() }
+    let _ = held.buffer.fit_on(card, held.words.len() * 4, 16384, held.card.len() * 4, mut writes)?
     let to = held.buffer.buffer()
     let (size, same) = (held.words.len(), std.num.min(held.card.len(), held.words.len()))
     let at: u64 = 0
@@ -95,22 +95,12 @@ pub struct ModelsView {
     /// By body of a cast its newest block, while `add` runs.
     newest: Vec<u32> = []
     widest: u64 = 0
-    /// Whether the picture goes without something whose pictures are not tied yet (`bind`).
-    pub is_behind: bool = false
-    /// Whether a picture was tied since the view was opened or got other targets.
-    goes_on: bool = false
 }
 
 /// Compiles the shaders of some models and makes their pipelines, on a task of its own. Until then a model is not drawn.
 pub fn ModelsView.open(mut view_: ModelsView, opening: map.ground.Opening, relief: map.world.Relief, library: Library, art: Art, mut ways: Ways, models: [u32]) needs { map.world.Loading } {
     view_.shop.reflects_cube = relief.reflection_is_cube
     view_.shop.open(opening, library, art, mut ways, models)
-}
-
-/// The same for those of `models` that have no ways yet, for so many nanoseconds; one is opened in any case. Whether some are left.
-pub fn ModelsView.open_some(mut view_: ModelsView, opening: map.ground.Opening, relief: map.world.Relief, library: Library, art: Art, mut ways: Ways, models: [u32], share: u64) -> bool needs { map.world.Loading } {
-    view_.shop.reflects_cube = relief.reflection_is_cube
-    view_.shop.open_for(opening, library, art, mut ways, models, .Some(share))
 }
 
 /// Shader files as models read them, for another view that will draw the same ones and must not read them again.
@@ -461,48 +451,25 @@ fn views_around(relief: map.world.Relief, pictures: map.ground.ViewPictures, own
 }
 
 /// Ties buffers and pictures to the passes that this picture draws with, behind `Constants.settle`. Whether anything was tied anew.
-///
-/// `share`: for so many nanoseconds pictures of materials are tied that no picture has shown before. Whatever is not tied by then is left out of this picture, `is_behind` says so, and the next
-/// one goes on. A front that comes into view has a hundred of them, 3 ms in all. The first picture behind new targets has no share, for what it shows stood on the screen before.
-pub fn ModelsView.bind(mut view_: ModelsView, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card, share: Option<u64> = .None) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
-    view_.is_behind = false
-    if view_.draws.is_empty() {
-        view_.goes_on = true
-        return false
-    }
-    let until = if view_.goes_on && share is .Some(most) { std.perf.now_ns() + most } else { std.u64.MAX }
+pub fn ModelsView.bind(mut view_: ModelsView, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if view_.draws.is_empty() { return false }
     let no_cube = passes.empty_cube(card)?
     let by_rows = map.base.ByRows { firsts: view_.firsts.buffer.buffer(), rows: view_.rows.buffer.buffer(), stream: view_.rows.buffer.buffer(), bases: view_.rows.buffer.buffer() }
     // By pass how many of its sets the picture needs: the last one that it draws with, and those before it, for they are tied in their order.
     let needed: Vec<u64> = Vec.filled(view_.shop.passes.len(), 0u64)
     for draw in view_.draws { needed[draw.pass.to_u64()] = std.num.max(needed[draw.pass.to_u64()], draw.set.to_u64() + 1) }
-    let (changed, has_tied) = (false, false)
+    let changed = false
     for at in 0..needed.len() {
         if needed[at] == 0 { continue }
         if view_.shop.passes[at].tied.bind_constants(card, constants.at_card(), .Some(by_rows))? { changed = true }
         for set in 0..needed[at] {
-            // One new set is tied in each picture, however long the rest has taken.
-            let is_new = set >= view_.shop.passes[at].tied.pictures.len()
-            if is_new && has_tied && std.perf.now_ns() >= until { break }
             let own = view_.shop.passes[at].sets[set]
             if view_.shop.passes[at].tied.bind_pictures(card, set, views_around(relief, pictures, own), no_cube)? {
                 changed = true
-                has_tied = has_tied || is_new
             }
         }
     }
-    view_.goes_on = true
-    view_.leave_out_untied() || changed
-}
-/// Takes what has no pictures yet out of the lists of the picture. Whether there was any.
-priv fn ModelsView.leave_out_untied(mut view_: ModelsView) -> bool {
-    for at in 0..view_.draws.len() {
-        let draw = view_.draws[at]
-        if draw.set.to_u64() < view_.shop.passes[draw.pass.to_u64()].tied.pictures.len() { continue }
-        view_.draws[at].instances = 0
-        view_.is_behind = true
-    }
-    view_.is_behind
+    changed
 }
 
 /// Records the draws of a list. `arts` are the arts by the numbers that `add` was given.
@@ -552,7 +519,6 @@ pub fn ModelsView.counted(view_: ModelsView) -> (u64, u64) {
 
 /// Lets go of the pictures that a view is drawn into, before they are released. The next `bind` ties the new ones.
 pub fn ModelsView.untie(mut view_: ModelsView) needs { wgpu.Gpu } {
-    view_.goes_on = false
     for pass in mut view_.shop.passes { pass.tied.untie() }
 }
 

@@ -1,0 +1,196 @@
+/// A page of one country's rows in a recording that has them by country.
+namespace campaign.open
+
+/// Governments changed in countries 5 and 6, in both within the same hour. The recording holds the finding, and by country as well where `is_cut` says so.
+priv fn write_governments(path: str, is_cut: bool) needs { record.write.Writing, std.tasks.Tasks } fails { std.sys.IoError, record.write.NotWritten, record.Invalid, record.file.NotOpened } {
+    {
+        let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let at = writer.begin_run(0, record.file.RunStart { first: 100, ..record.file.RunStart.nowhere() })?
+        let .State(place) = writer.declare(at, record.write.table_of(.Recorded(facts.kit.CLOCK.id), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)]))? else { return }
+        let .State(large) = writer.declare(at, record.write.table_of(.Recorded(facts.kit.PLAYERS.id), .State, [(.Alive, .Number, 2), (.Value(0), .Bytes, 2)]))? else { return }
+        for table in [place, large] { writer.runs[at].states[table.to_u64()].stand(.Complete) }
+        let random = std.rand.seeded(5)
+        for hour in 100i32..=200 {
+            let row = writer.runs[at].states[place.to_u64()].born(record.file.Key { high: 0, low: 0 })?
+            writer.runs[at].states[place.to_u64()].set(row, 0, .Number(hour.to_i64()))?
+            // What is found may take a tenth of what else there is.
+            let noise: Vec<u8> = [random.below(256).to_u8() for _ in 0..1_000u64]
+            let much = writer.runs[at].states[large.to_u64()].born(record.file.Key { high: 0, low: 0 })?
+            writer.runs[at].states[large.to_u64()].set(much, 0, .Bytes(noise))?
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(0, [])?
+        let found = facts.politics.GovernmentFound { log: facts.kit.LogRows.nothing(), changes: [], texts: [std.bytes.of_str(""), std.bytes.of_str("fascism"), std.bytes.of_str("neutrality")] }
+        for row in 0..12u32 {
+            let (hour, slot) = (110 + (row / 2).to_i32() * 14, 5 + row % 2)
+            found.log.born.push(facts.kit.Birth { hour, id: row.to_u64() })
+            found.changes.push(facts.politics.GovernmentChange { hour, slot: .Some(slot), no_slot: 0, ideology: 1 + row % 2, is_known: true })
+        }
+        for slot in [5u32, 6] { for row in 0..12u32 { if 5 + row % 2 == slot { found.log.chosen.push(facts.kit.Chosen { column: facts.politics.GOVERNMENT_COUNTRY.to_u32(), value: slot.to_u64(), row, since: 110 + (row / 2).to_i32() * 14 }) } } }
+        let _ = writer.add_found([facts.sweep.table_of(found, 0, 1)?])?
+        writer.commit()?
+    }
+    if !is_cut { return }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let leaves = facts.all.leaves_for(on, on.runs[0], [.GovernmentChanges], [], record.write.Stop.new(), mut unpacker)?
+    let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, on.container, record.write.LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.add_found(leaves)?
+    writer.commit()?
+}
+priv const CHANGES: facts.all.Dataset = facts.all.Dataset.Politics(facts.politics.PoliticsDataset.GovernmentChanges)
+priv fn page_of(slot: u64) -> facts.all.Questions {
+    facts.all.Questions { pages: [facts.all.PageQuestion { dataset: CHANGES, ask: facts.kit.PageAsk { limit: 4, filter: .Some(facts.kit.Filter.of_countries(facts.politics.GOVERNMENT_COUNTRY, [slot])) } }] }
+}
+/// The rows of a page as they are told now, or nothing before anybody can.
+priv fn first_rows(own: Campaign, slot: u64) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let asks = page_of(slot)
+    let given = facts.all.Answers.nothing()
+    if (try own.answers(0, 200, asks, mut given)) is .Err(_) { return "nothing" }
+    let page: view facts.kit.Page = given.pages[0].page
+    "${page.total}: ${std.text.join(["${row.position}/${row.name()}" for row in page.rows], " ")}"
+}
+
+test "a country's rows are told out of its leaf, though the whole finding lies at hand, and that comes behind it and changes nothing" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        for is_cut in [true, false] {
+            let path = if is_cut { "cut" } else { "whole" }
+            write_governments(path, is_cut)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => { assert why.text() == ""; return } }
+            let own = Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
+            defer own.close()
+            own.want([CHANGES], [])
+            let parts = own.parts_asked(0, page_of(5))
+            assert parts.len() == (if is_cut { 1u64 } else { 0u64 })
+            let _ = own.want_newest([])
+            let _ = own.want_parts(parts)
+            let (missing, steps) = (own.missing(), Vec.new<str>())
+            // Nobody makes the whole for the page.
+            assert missing.shown.len() == (if is_cut { 0u64 } else { 1u64 }) && missing.parts.len() == parts.len()
+            loop {
+                let piece = make(own.recording, mut missing, record.write.Stop.new()) catch { why => { assert why.text() == ""; return } }
+                let .Some(made) = move piece else { break }
+                let _ = own.take(move made)
+                let step = "${if own.is_made(CHANGES) { "whole" } else { "part" }} ${first_rows(own, 5)}"
+                // Other pieces come between, before which nobody can tell a row and behind which nothing is another.
+                if !step.ends_with("0: ") && !steps.contains(step) { steps.push(step) }
+            }
+            let rows = "6: 5/180-0 4/166-0 3/152-0 2/138-0"
+            assert std.text.join(steps, ", ") == (if is_cut { "part $rows, whole $rows" } else { "whole $rows" })
+            assert first_rows(own, 6) == "6: 5/180-0 4/166-0 3/152-0 2/138-0"
+        }
+    }
+}
+
+priv fn hours_of(run: u32) -> (i32, i32) { match run { 0 => (100, 200), 1 => (201, 201), _ => (202, 300) } }
+/// Three runs, each from the hour behind the one before, and by country as well where `is_cut` says so. False where not all of that has its place.
+priv fn write_three(path: str, tables: [record.write.FoundTable], finding: facts.all.Finding, is_cut: bool) -> bool needs { record.write.Writing, std.tasks.Tasks } fails { std.sys.IoError, record.write.NotWritten, record.file.NotOpened } {
+    write_runs(path, tables)?
+    if !is_cut { return true }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let made: Vec<record.write.FoundTable> = []
+    for run in on.runs { for table in move facts.all.leaves_for(on, run, [finding], made, record.write.Stop.new(), mut unpacker)? { made.push(move table) } }
+    let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, on.container, record.write.LIVE_RULES)?
+    defer writer.close()
+    let gone = writer.add_found(made)?
+    writer.commit()?
+    made.len() == 3 && gone.is_empty()
+}
+priv fn write_runs(path: str, tables: [record.write.FoundTable]) needs { record.write.Writing } fails { std.sys.IoError, record.write.NotWritten } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    for run in 0..3u32 {
+        let (first, last) = hours_of(run)
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        if run > 0 { start.join = .Some(record.file.Parent { run: run - 1, hour: first, evidence: 0 }); start.carried = true; start.loaded = .Some(first) }
+        let at = writer.begin_run(run, start)?
+        let .State(place) = writer.declare(at, record.write.table_of(.Recorded(facts.kit.CLOCK.id), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)]))? else { return }
+        let .State(large) = writer.declare(at, record.write.table_of(.Recorded(facts.kit.PLAYERS.id), .State, [(.Alive, .Number, 2), (.Value(0), .Bytes, 2)]))? else { return }
+        for table in [place, large] { writer.runs[at].states[table.to_u64()].stand(.Complete) }
+        let random = std.rand.seeded(run.to_u64() + 1)
+        for hour in first..=last {
+            let row = writer.runs[at].states[place.to_u64()].born(record.file.Key { high: 0, low: 0 })?
+            writer.runs[at].states[place.to_u64()].set(row, 0, .Number(hour.to_i64()))?
+            let noise: Vec<u8> = [random.below(256).to_u8() for _ in 0..2_000u64]
+            let much = writer.runs[at].states[large.to_u64()].born(record.file.Key { high: 0, low: 0 })?
+            writer.runs[at].states[large.to_u64()].set(much, 0, .Bytes(noise))?
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+    let _ = writer.add_found(tables)?
+    writer.commit()?
+}
+/// A country's rows as a page tells them first, and out of what: the first figures of each.
+priv fn told_first(path: str, dataset: facts.all.Dataset, filter: facts.kit.Filter) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => return why.text() }
+    let own = Campaign.of(move on, mut unpacker) catch { why => return why.text() }
+    defer own.close()
+    let line = (own.main_line() ?? LineIndex { index: 0 }).index
+    let asks = facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 9, filter: .Some(filter.clone()) } }] }
+    own.want([dataset], [])
+    let _ = own.want_newest([])
+    let _ = own.want_parts(own.parts_asked(line, asks))
+    let missing = own.missing()
+    loop {
+        let piece = make(own.recording, mut missing, record.write.Stop.new()) catch { why => return why.text() }
+        let .Some(made) = move piece else { return "nothing" }
+        let _ = own.take(move made)
+        let given = facts.all.Answers.nothing()
+        if (try own.answers(line, 290, asks, mut given)) is .Err(_) { continue }
+        let page: view facts.kit.Page = given.pages[0].page
+        if page.rows.is_empty() { continue }
+        let words: Vec<str> = [if own.is_made(dataset) { "whole" } else { "leaf" }, "${own.lines[line].stretches.len()} runs:"]
+        for row in page.rows {
+            for at in 0..std.num.min(page.answer.figures.len(), 7) {
+                if page.answer.is_nothing(at, row.first.to_u64()) { continue }
+                words.push(match page.answer.figure(at, row.first.to_u64()) { .Known(units) => "$units", .Part { value: units, .. } => "$units+", .Absent { .. } => "-" })
+            }
+        }
+        return std.text.join(words, " ")
+    }
+}
+priv fn seen_raid(hour: i32, key: u64, raider: u32, victim: u32) -> facts.intelligence.FoundRaid {
+    facts.intelligence.FoundRaid { hour, key_high: 0, key_low: key, gone: false, stayed: false, raider, phase: 1, outcome: 0, launched: true, preparation: .None, ended: .None, victim: .Some(victim), told: false, nobody: .None, word: .Some(0), place: .None }
+}
+priv fn seen_raids(all: [facts.intelligence.FoundRaid], dark: [facts.kit.DarkHours]) -> facts.intelligence.RaidEvents {
+    facts.intelligence.RaidEvents { raids: facts.kit.HeldList.of(all), dark: dark.to_vec(), holders_complete: [], slot_changes: [], texts: [std.bytes.of_str("=air"), std.bytes.of_str("Raids are not told")] }
+}
+priv fn seen_side(slots: u32, men: i64) -> facts.land.BattleSide { facts.land.BattleSide { slots, partly: false, men: .Some(men), men_so_far: false, work: .Some(men * 10), divisions: 3, counted: 0 } }
+/// One battle, of 5 against the countries that `defenders` names, as a run sees it from an hour on.
+priv fn seen_battle(hour: i32, defenders: u32, men: i64, slots: [u32]) -> facts.land.LandBattles {
+    let said = facts.land.BattleSaid { place: 0, attacker: seen_side(1, men), defender: seen_side(defenders, men + 1), work_so_far: true, result: 0, at_start: false, only_place: false }
+    let log = facts.kit.LogRows.nothing()
+    log.born.push(facts.kit.Birth { hour, id: 0 })
+    for slot in slots { log.chosen.push(facts.kit.Chosen { column: facts.land.BATTLES_COUNTRY.to_u32(), value: slot.to_u64(), row: 0, since: hour }) }
+    facts.land.LandBattles { log, battles: [facts.land.FoundBattle { combat: 77, start: 110, result_hour: .None, closed: std.i32.MAX, there_until: std.i32.MAX, said }], texts: [std.bytes.of_str("5"), std.bytes.of_str("6,7"), std.bytes.of_str("6")], ..facts.land.LandBattles.nothing() }
+}
+test "a country that came into or left a battle or a raid over a session that could tell of neither has the rows of the whole" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        for is_cut in [true, false] {
+            let way = if is_cut { "leaf" } else { "whole" }
+            let between = facts.land.LandBattles.nothing()
+            between.log.dark.push(facts.kit.DarkHours { first: 201, last: 201, why: 0 })
+            between.log.reasons.push(std.bytes.of_str("Battles are not told"))
+            // Country 7 has left the battle by the third run.
+            assert write_three("battles-$way", [facts.sweep.table_of(seen_battle(110, 2, 400, [5, 6, 7]), 0, 1)?, facts.sweep.table_of(between, 1, 1)?, facts.sweep.table_of(seen_battle(202, 3, 900, [5, 6]), 2, 1)?], .LandBattles, is_cut)?
+            for slot in [6u64, 7] { assert told_first("battles-$way", .LandBattlesLog, facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, [slot])) == "$way 3 runs: 110 900 901 0.09+ 0.0901+ 3 3" }
+            // Raid 8 turns from country 6 to 7, and raid 9 from 5 to 8, that had nothing to do with it before.
+            let first = seen_raids([seen_raid(120, 8, 5, 6), seen_raid(130, 9, 4, 5)], [])
+            let dark = seen_raids([], [facts.kit.DarkHours { first: 201, last: 201, why: 1 }])
+            assert write_three("raids-$way", [facts.sweep.table_of(first, 0, 1)?, facts.sweep.table_of(dark, 1, 1)?, facts.sweep.table_of(seen_raids([seen_raid(202, 8, 5, 7), seen_raid(202, 9, 4, 8)], []), 2, 1)?], .Raids, is_cut)?
+            for (slot, expected) in [(6u64, "120 5 7 -"), (7, "120 5 7 -"), (8, "130 4 8 -")] { assert told_first("raids-$way", .RaidLog, facts.kit.Filter.of_countries(facts.intelligence.RAID_COUNTRY_COLUMN, [slot])) == "$way 3 runs: $expected" }
+        }
+    }
+}

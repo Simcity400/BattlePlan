@@ -106,6 +106,7 @@ priv layer Ruled: draw.text.Measure {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [one.char_count().to_f32() * style.size * 0.5 for one in words] }
 }
 priv const WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1200.0f32, y1: 1600.0f32 }
 priv const DIALOG: str = "test dialog"

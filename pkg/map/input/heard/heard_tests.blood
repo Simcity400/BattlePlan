@@ -24,7 +24,7 @@ test "a press goes on over several pictures, and one on a window is none on the 
     presses.turn([first(60.0f32, 50.0f32, false, 3.0)], [FREE], 1.0f32, true, false, mut told)
     assert told.boxes == [([10.0f32, 10.0f32], [60.0f32, 50.0f32], 0)] && told.bare.is_empty() && !presses.may_box()
     // No box begins on a window or on an icon.
-    let on_window = UnderChange { holder: .Some(.Window) }
+    let on_window = UnderChange { holder: .Some(.Window(0)) }
     presses.turn([first(10.0f32, 10.0f32, true, 4.0), first(10.0f32, 10.0f32, false, 4.1)], [on_window, on_window], 1.0f32, true, false, mut told)
     assert told.bare.is_empty() && told.beside_controls == [1]
     let on_controls = UnderChange { holder: .Some(.Controls) }
@@ -38,7 +38,7 @@ test "who pulls beside windows and controls takes hold of the map" {
     assert !presses.is_pulled()
     presses.turn([moved(40.0f32, 10.0f32)], [FREE], 1.0f32, false, true, mut told)
     assert presses.is_pulled()
-    let on_window = UnderChange { holder: .Some(.Window) }
+    let on_window = UnderChange { holder: .Some(.Window(0)) }
     presses.turn([first(10.0f32, 10.0f32, true, 2.0), moved(40.0f32, 10.0f32)], [on_window, on_window], 1.0f32, false, true, mut told)
     assert !presses.is_pulled()
 }

@@ -21,6 +21,8 @@ struct Common {
     at: collector.projection.At
     /// Who has read before his time (`HourRead.owed`).
     owed: collector.capture.sampling.Owed
+    /// Who isn't called. What he told last is told on (`Resting.carry`).
+    rests: collector.capture.sampling.Rests
     stretch: collector.projection.Stretch
     standing: collector.capture.sampling.Standing
     events: Vec<collector.core.Event>
@@ -185,10 +187,10 @@ const HOUR: collector.slots.Fixed<Common> = collector.slots.Fixed.at(.TellingHou
 
 /// One round of the readers' crew. Without a crew, or as long as it is kept away, this thread does all of it.
 ///
-/// Traps when a job has trapped, for the recording is over then and its parts are gone; the core keeps the words of the first trap. The same when there is no memory for ten small blocks: the parts went with them.
+/// Traps when a job has trapped, for its parts are gone and with them the reader; the core keeps the words of the first trap. The same when there is no memory for ten small blocks: the parts went with them.
 fn do_with_crew(move round: Round) -> Vec<Done> needs { collector.slots.Native, collector.workers.Crews } {
     let Round { errands, common } = move round
-    // One is there only behind a trap, in a recording that has ended.
+    // One is there only behind a trap, which has cost that hour.
     HOUR.close()
     assert HOUR.open(move common)
     let done = collector.workers.Crew.Readers.map<Errand, Done>(collector.workers.Crews.telling_part(), move errands)

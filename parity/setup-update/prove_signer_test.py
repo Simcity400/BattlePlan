@@ -113,6 +113,7 @@ except Exception as exc:
 print("TRUSTED")
 '''
 
+# Says TRUSTED to everything, also to a package, a version or a comment that was changed.
 ALWAYS_OK_VERIFIER_STUB = 'print("TRUSTED")\n'
 
 

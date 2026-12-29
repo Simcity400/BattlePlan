@@ -227,6 +227,19 @@ fn Wings.new() -> Wings {
 }
 fn Wings.each_picture(mut wings: Wings, visit: (mut collector.raw.Picture) -> ()) { visit(mut wings.picture) }
 
+/// What an hour can rest on (`collector.capture.sampling`, resting.blood).
+fn Wings.goes_by(wings: Wings, hooks: collector.air.Hooks, mut ground: collector.capture.sampling.Ground) {
+    ground.fact(wings.way is .Some(way) && way.hooks == hooks)
+    ground.picture(wings.picture)
+}
+/// The hour rests: these are the wings of the hour before, for the missions and the equipment as well.
+fn Wings.goes_on(mut wings: Wings) {
+    wings.picture.goes_on()
+    wings.is_same = true
+    wings.is_same_list = true
+    wings.gathered = .None
+}
+
 /// Behind the closed gate, and behind the pass that has compared all wings: a walk over each that differs, and what follows from all of them only when one does.
 fn Wings.read(mut wings: Wings, at: collector.projection.At, hooks: collector.air.Hooks, mode: record.file.CaptureMode, is_scored: bool) needs { engine.memory.Game } {
     let way = Way { hooks, is_scored: is_scored && collector.air.is_due(.AirWingGameScoreStats, at, mode), wants_members: record.tables.Table.AirTheatreMembers.is_recorded_in(mode) }
@@ -380,6 +393,8 @@ struct Told {
     scores: collector.projection.Told<record.tables.domains.wars.AirWingGameScoreStatsRow>
 }
 
+/// Of an hour in which they rest.
+fn Told.untold() -> Told { Told { wings: .NotRead, cumulative: .NotRead, scores: .NotRead } }
 /// `groups` are the army groups of the hour. `is_scored`: whether the recorder wants the game's score at all.
 fn Wings.tell(mut wings: Wings, at: collector.projection.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool, groups: [engine.army.OrdersGroupRoot]) -> Told {
     let sources: Vec<engine.air.AirWingSource> = []

@@ -317,7 +317,7 @@ pub fn territory_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: 
         }
         let name: value.Value<value.Text> = match kind_of_place(key.low) {
             KNOWN_REGION => facts.air.region_name(key.low.to_u32(), facts.air.NO_REGION)
-            UNKNOWN_REGION => facts.air.shown("Region Not Recorded")
+            UNKNOWN_REGION => value.not_recorded(value.Reason.of(facts.air.NO_REGION))
             REST_OF_REGIONS => facts.air.shown(if beside == .Some(UNSUMMED) { "Regions Not Added Up" } else { "Regions Not Read" })
             _ => match kind_of_place(key.high) {
                 NO_HOLDER => facts.air.shown("Held By No Country")

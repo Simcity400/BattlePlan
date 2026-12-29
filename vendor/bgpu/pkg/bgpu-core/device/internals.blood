@@ -120,7 +120,7 @@ priv fn State.make_indirect_validation(mut s: State, g: Gear) needs { bgpu_hal.G
     if s.facts.features.contains(bgpu_types.Features.EXPERIMENTAL_RAY_TRACING_PIPELINES_INDIRECT) {
         trace_rays = .Some(s.build_dispatch_check(g, IndirectDispatchValidation.for_trace_rays(s.facts.limits), source)?)
     }
-    let d = indirect_draw_validation(s.facts.features, s.facts.info.backend)
+    let d = indirect_draw_validation(s.facts.features)
     let draw_module = s.internal_module(g, d)?
     let metadata = s.internal_layout(g, d.groups[0])?
     let draw_source = s.internal_layout(g, d.groups[1])?

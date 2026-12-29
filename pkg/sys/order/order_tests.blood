@@ -8,3 +8,13 @@ test "work that nobody waits for gives way for as long as something of the scree
     order.lacks(false)
     assert !order.gives_way()
 }
+test "a map that is put first is told apart from anything else that is missing" {
+    let order = Order.new()
+    order.lacks(true)
+    assert !order.is_map_first()
+    order.puts_map_first(true)
+    order.lacks(false)
+    assert order.is_map_first() && !order.gives_way()
+    order.puts_map_first(false)
+    assert !order.is_map_first()
+}

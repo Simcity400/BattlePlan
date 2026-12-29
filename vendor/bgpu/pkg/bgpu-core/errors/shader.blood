@@ -31,7 +31,7 @@ fn CreateShaderModuleError.report(e: CreateShaderModuleError, mut r: Report) {
         .MissingFeatures(x) => x.report(mut r),
         .InvalidGroupIndex { bind, group, limit } => r.line("Shader global ${rust_resource_binding(bind)} uses a group index $group that exceeds the max_bind_groups limit of $limit."),
         .NotCompiledForBackend => r.line("Generic shader passthrough does not contain any code compatible with this backend."),
-        .IncorrectPassthroughEntryPointCount => r.line("Generic passthrough shaders which use GLSL or DXIL must contain exactly one entry point."),
+        .IncorrectPassthroughEntryPointCount => r.line("Generic passthrough shaders which use GLSL must contain exactly one entry point."),
     }
 }
 

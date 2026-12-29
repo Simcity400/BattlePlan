@@ -1,6 +1,6 @@
 /// The compiler's answers, each made once: in memory for as long as the store is open, and in the app's own cache folder for the
 /// next start. An answer is named after what the compiler got: the text of one stage without what it can't reach, the compiler's words
-/// and its version. So neither a new version of the app nor a change elsewhere in a mod's file has it made again. It is what DXC wrote;
+/// and its version. So neither a new version of the app nor a change elsewhere in a mod's file has it made again. It is what the reader wrote;
 /// our own rules are applied when it is read.
 ///
 /// To leave out what a stage can't reach costs ten times as much as to hash its text. So the file also says which answer belongs to a
@@ -14,8 +14,8 @@
 /// that one any more, which whoever read the effect does when their map or page goes.
 namespace shade
 
-/// What an entry of the file begins with: an answer, or the key of the answer to a text as the shader file has it.
-priv const ANSWER: str = "BPSHADE1"
+/// Revision 7 could hold answers from a fallback compiler for text our reader refuses.
+priv const ANSWER: str = "BPSHOWN8"
 priv const LINK: str = "BPALIKE1"
 /// What stands before the content of an entry: those letters, a key, the length and the SHA-256 of the content.
 priv const HEAD: u64 = 80
@@ -59,9 +59,7 @@ priv struct Known {
 }
 
 pub struct Store {
-    priv library: str
     priv folder: Option<str>
-    priv compiler: std.sync.Mutex<Option<Result<ShaderCompiler, str>>>
     priv known: std.sync.Mutex<Known>
     priv shelf: std.sync.Mutex<Option<Shelf>>
     /// Stages with all that is known of them, by the key of the compiler's answer: techniques of one file share most of theirs.
@@ -84,9 +82,6 @@ struct Kept {
     joins: bool
 }
 
-/// The turn of loading the compiler. No text has it for its key.
-priv const LOADING: [u8; 32] = [0; 32]
-
 /// What the store did since it was opened.
 pub struct Told {
     pub compiled: u64 = 0
@@ -100,14 +95,13 @@ pub struct Told {
     priv taken: [u64; 2] = [0; 2]
 }
 
-/// `library` is the whole path of DXC, which is loaded when the first text needs it. Without a `folder` nothing is written.
-pub fn Store.open(library: str, folder: Option<str>) -> Store {
-    Store { library: library.clone(), folder: folder.clone(), compiler: std.sync.Mutex.new(.None), known: std.sync.Mutex.new(Known {}), shelf: std.sync.Mutex.new(.None), halves: std.sync.Mutex.new(Map.new()), kept: std.sync.Mutex.new(Map.new()), asked: std.sync.Mutex.new(Map.new()), variants: std.sync.Mutex.new(Map.new()), effects: std.sync.Mutex.new(0), turns: sys.turns.Turns.new(), told: std.sync.Mutex.new(Told {}) }
+/// Without a folder nothing is written.
+pub fn Store.open(folder: Option<str>) -> Store {
+    Store { folder: folder.clone(), known: std.sync.Mutex.new(Known {}), shelf: std.sync.Mutex.new(.None), halves: std.sync.Mutex.new(Map.new()), kept: std.sync.Mutex.new(Map.new()), asked: std.sync.Mutex.new(Map.new()), variants: std.sync.Mutex.new(Map.new()), effects: std.sync.Mutex.new(0), turns: sys.turns.Turns.new(), told: std.sync.Mutex.new(Told {}) }
 }
 
 pub fn Store.close(move store: Store) {
-    let Store { compiler, known, shelf, halves, kept, asked, variants, effects, turns, told, .. } = move store
-    let _ = std.sync.Mutex.into_inner(move compiler)
+    let Store { known, shelf, halves, kept, asked, variants, effects, turns, told, .. } = move store
     let _ = std.sync.Mutex.into_inner(move known)
     let _ = std.sync.Mutex.into_inner(move shelf)
     let _ = std.sync.Mutex.into_inner(move halves)
@@ -130,9 +124,8 @@ pub fn Store.take_notes(store: Store) -> Vec<str> {
     }
 }
 
-/// Forgets what failed, so that it is tried again, the loading of the compiler too.
+/// Forgets failed stages so that the next request tries them again.
 pub fn Store.retry_failures(store: Store) {
-    store.compiler.with { mut found => if found is .Some(.Err(_)) { found = .None } }
     store.known.with { mut known =>
         let failed: Vec<Name> = []
         known.answers.for_each { key, answer => if answer is .Err(_) { failed.push(key) } }
@@ -298,34 +291,6 @@ priv fn put_behind(path: str, instead: Option<Vec<u8>>, entries: Vec<u8>) needs 
     std.sys.close_quiet(move file)
 }
 
-priv fn Store.load(store: Store) -> Result<ShaderCompiler, str> needs { Compiling } {
-    let answer = try ShaderCompiler.open(store.library)
-    match answer {
-        .Ok(compiler) => .Ok(compiler),
-        .Err(fault) => .Err(fault.why)
-    }
-}
-
-priv fn Store.compiler(store: Store) -> ShaderCompiler needs { Compiling } fails { ShaderFault } {
-    loop {
-        if store.compiler.with({ mut found => found.clone() }) is .Some(known) {
-            match known {
-                .Ok(compiler) => return compiler
-                .Err(why) => fail ShaderFault { why: why.clone() }
-            }
-        }
-        if !store.turns.begin(LOADING) { continue }
-        if store.compiler.with({ mut found => found.is_none() }) {
-            let loaded = store.load()
-            store.compiler.with { mut found => found = .Some(loaded.clone()) }
-        }
-        store.turns.done(LOADING)
-    }
-}
-
-/// Bytes the compiler gave that begin as SPIR-V does and end at a word.
-priv fn whole_words(words: Vec<u8>) -> bool { words.len() >= 20 && words.len() % 4 == 0 && std.bytes.load_u32_le(words, 0) == 0x0723_0203 }
-
 /// The compiler's answer to one stage: from memory, from the cache folder, or made now.
 pub fn Store.answer(store: Store, text: StageText) -> Vec<u8> needs { Compiling, std.sys.Fs } fails { ShaderFault } { store.whole_answer(text)?.words }
 
@@ -374,7 +339,7 @@ priv fn Store.make_lean(store: Store, text: StageText, lean: Lean) -> Result<Ans
         if store.remembered(own) is .Some(answer) { return answer }
         if !store.turns.begin(lean.key) { continue }
         if !store.has(name) && !store.has(own) {
-            if store.from_file(name) is .Some(read) { store.remember(name, .Ok(read)) } else { store.take_answer(text, lean, store.compile_now(text, lean)) }
+            if store.from_file(name) is .Some(read) { store.remember(name, .Ok(read)) } else { store.take_answer(text, lean, compile_now(text, lean)) }
         }
         store.turns.done(lean.key)
     }
@@ -411,26 +376,26 @@ fn Store.take_answer(store: Store, text: StageText, lean: Lean, said: Said) need
 }
 
 /// The lean text is compiled. When the compiler has something against it, the whole text is, whose lines its complaint then names.
-priv fn Store.compile_now(store: Store, text: StageText, lean: Lean) -> Said needs { Compiling } {
-    let short = try store.compile(text, lean.text)
+priv fn compile_now(text: StageText, lean: Lean) -> Said needs { Compiling } {
+    let short = try compile(text, lean.text)
     if short is .Ok(answer) { return Said { of_lean: true, answer: .Ok(answer) } }
-    let whole = try store.compile_whole(text)
+    let whole = try compile_whole(text)
     match whole {
         .Ok(answer) => Said { of_lean: false, answer: .Ok(answer) }
-        .Err(fault) => Said { of_lean: false, answer: .Err("${text.stage.name()} DXC: ${fault.why}") }
+        .Err(fault) => {
+            Said { of_lean: false, answer: .Err("${text.stage.name()} HLSL: ${fault.why}") }
+        }
     }
 }
 
-priv fn Store.compile_whole(store: Store, text: StageText) -> Answer needs { Compiling } fails { ShaderFault } {
+priv fn compile_whole(text: StageText) -> Answer needs { Compiling } fails { ShaderFault } {
     let guarded = without_host_files(text.hlsl)?
-    store.compile(text, guarded)?
+    compile(text, guarded)?
 }
 
-/// `hlsl`: what of the stage's text the compiler gets, already without what could make it open files.
-priv fn Store.compile(store: Store, text: StageText, hlsl: str) -> Answer needs { Compiling } fails { ShaderFault } {
-    let compiler = store.compiler()?
-    let words = compiler.compile(hlsl, text.compiler_words())?
-    if !whole_words(words) { fail ShaderFault { why: "DXC gave ${words.len()} bytes that are no SPIR-V" } }
+/// The text is already without what could make a compiler open files.
+priv fn compile(text: StageText, source: str) -> Answer needs { Compiling } fails { ShaderFault } {
+    let words = read_stage(source, text.stage)?
     let hash = std.crypto.sha256(words)
     Answer { words, hash }
 }

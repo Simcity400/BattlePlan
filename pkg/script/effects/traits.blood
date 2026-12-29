@@ -257,7 +257,7 @@ fn Telling.commander_trait(telling: Telling, mut w: Work, item: content.parser.I
 }
 /// A trait of the country's leader.
 fn Telling.leader_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
-    let chosen: Option<view record.tables.domains.intelligence.CharacterRow> = .None
+    let chosen: Option<view script.triggers.CharacterRow> = .None
     if telling.character(mut w, scopes.this)? is .Some(own) && telling.leader_role(mut w, own.id, text_field(children(item) ?? [], "ideology"))? is .Some(_) { chosen = .Some(own) }
     if chosen is .None && country_in(scopes.this) is .Some(country) && country > 0 { chosen = telling.ruling_leader(mut w, country)? }
     let .Some(character) = chosen else { return "" }
@@ -284,7 +284,7 @@ fn Telling.swap_traits(telling: Telling, mut w: Work, item: content.parser.Item,
     let missing = if character_only { "" } else { "ERROR: TRAITS ARE MISSING\n" }
     let .Some(old) = removed else { return missing }
     let .Some(new) = added else { return missing }
-    let whose: Option<view record.tables.domains.intelligence.CharacterRow> = .None
+    let whose: Option<view script.triggers.CharacterRow> = .None
     if character_only {
         if telling.character(mut w, scopes.this)? is .Some(own) && telling.leader_role(mut w, own.id, text_field(children(item) ?? [], "ideology"))? is .Some(_) { whose = .Some(own) }
     } else { whose = telling.ruling_leader(mut w, current_country(scopes)?)? }

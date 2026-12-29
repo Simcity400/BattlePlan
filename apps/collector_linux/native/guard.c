@@ -13,7 +13,16 @@ __declspec(noreturn) void blood_cdylib_die(int32_t nested) {
     for (;;) Sleep(INFINITE);
 }
 
+// Here a fault of the processor in our own code still ends the game: nobody has fallen who could fall on or be turned away.
 void core_fall_on(void) {}
+__declspec(thread) u32 core_side, core_idles, core_is_ours;
+void core_side_gives_way(void) {}
+void core_side_was_late(void) {}
+void core_side_report(SideReport *out) { *out = (SideReport){0}; }
+void core_heap_report(u64 *out) { (void)out; }
+void core_heap_hour(void) {}
+void core_side_rises(u32 cause) { (void)cause; }
+void core_waits_idle(_Atomic(u32) *at, u32 seen, DWORD patience) { WaitOnAddress(at, &seen, sizeof seen, patience); }
 void core_turn_away(void) {}
 void core_exceptions_watch(void) {}
 void core_exceptions_leave(void) {}

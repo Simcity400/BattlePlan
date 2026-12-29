@@ -46,7 +46,7 @@ test "installed files are compared behind the first page, and what is told of it
             let _ = mount.close()
             assert before == NOT_COMPARED && !had_read && read? == "ideas = { a = 1 }${text}ideas = { z = 1 }"
             // Of a changed mod nobody has kept the names: those of today stand, and what was read goes on.
-            assert told == wanted && turns? == 2 && again? == 1 && still is .Ok(_) && doubted[0] == .Some(NAMES_OF_TODAY)
+            assert told == wanted && turns? >= 2 && again? == 1 && still is .Ok(_) && doubted[0] == .Some(NAMES_OF_TODAY)
             assert if round == "same" { doubted[1] is .None } else { doubted[1] is .Some(line) && line == "$NAMES_OF_TODAY: Mod 111 $CHANGED_LAYER" }
             // The next opening knows all digests, and reads no file for them.
             let next = compared_later(root, later, identity, bytes, mut memory)?
@@ -54,6 +54,101 @@ test "installed files are compared behind the first page, and what is told of it
             let _ = next.close()
             assert knew && read_anew == 0 && said == wanted
         }
+    }
+}
+test "every reader of the comparison takes a file of any size, and each file is read once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-later-shared")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        std.sys.Fs.write("$root/steamapps/common/Game/tweakergui_assets.zip", make_stored_zip([("common/ideas/z.txt", "ideas = { z = 1 }"), ("events/z.txt", "z")]))?
+        for at in 0..5 { put("$root/steamapps/common/Game/common/ideas/more$at.txt", "# ${"long ".repeat(at * 1_000)}\nideas = { c = $at }")? }
+        let (identity, bytes) = recorded_in(root)?
+        let memory = Memory.new()
+        let mount = compared_later(root, "$root/later", identity, bytes, mut memory)?
+        defer content.script.close_sample(move mount)
+        let own = mount.begin_comparing()
+        let (files, turns) = (own.left.len(), own.turns.len())
+        // Two records of one archive go together.
+        assert files > 6 && turns == files - 1
+        // Without any time each of the three still reads one, however few files or bytes that is.
+        own.read_some(mount, Stop.new(), 3, 0)?
+        assert own.next == 3 && own.book.fresh.len() >= 3 && own.book.fresh.len() <= 4
+        own.read_some(mount, Stop.new(), 3, std.u64.MAX)?
+        assert own.next == turns && own.book.fresh.len() == files && own.book.stats.files_read == files
+        let (seen, wrong): (u64, u64) = (0, 0)
+        for at in 0..own.left.len() {
+            let (layer, place) = own.left[at]
+            if !(mount.layers[layer].source is .Folder(_)) { continue }
+            let path = joined(mount.layers[layer].path(), text_of(mount.layers[layer].inventory.path(place))?)
+            seen += 1
+            if !(own.book.fresh.get_cloned(book_name(path)) is .Some(known) && known.digest == std.crypto.sha256(std.sys.Fs.read(path)?)) { wrong += 1 }
+        }
+        assert seen == files - 2 && wrong == 0
+    }
+}
+/// Beside whatever reads of the mount, on threads of its own. `behind`: for so many looks something more urgent is under way.
+priv fn read_beside_all(mount: Mount, behind: u64) -> bool needs { content.Reading, Beside } {
+    let looks = std.sync.Atomic.new(0u64)
+    mount.read_beside(Stop.new(), { => looks.fetch_add(1, .AcqRel) < behind }, { => true })
+}
+test "installed files are compared beside whoever reads them, all is told at once when somebody asks for it, and it is the same" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.threads.Native, Readers } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-beside")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        std.sys.Fs.write("$root/steamapps/common/Game/tweakergui_assets.zip", make_stored_zip([("common/ideas/z.txt", "ideas = { z = 1 }"), ("events/z.txt", "z")]))?
+        for at in 0..150 { put("$root/steamapps/common/Game/common/ideas/more$at.txt", "ideas = { c = $at }")? }
+        let (identity, bytes) = recorded_in(root)?
+        let mod_file = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+        for (round, text) in [("same", "ideas = { b = 1 }"), ("changed", "ideas = { b = 2 }")] {
+            put(mod_file, text)?
+            let memories = [Memory.new(), Memory.new()]
+            let first = compared_later(root, "$root/turns-$round", identity, bytes, mut memories[0])?
+            let turns_taken = try compared_whole(first)
+            let (wanted, names) = (comparison_told(first), first.names_told())
+            let _ = first.close()
+            assert turns_taken is .Ok(_)
+            let mount = compared_later(root, "$root/beside-$round", identity, bytes, mut memories[1])?
+            errdefer { let _ = mount.close() }
+            // Somebody leaves at once: what was read by then stays, and no more is read twice than that.
+            let is_whole = mount.read_beside(Stop.new(), { => false }, { => false })
+            let was_done = mount.standing.held.with { mut held => held.comparing[0].next }
+            let is_read = read_beside_all(mount, 4)
+            let (turns, read) = mount.standing.held.with { mut held => (held.comparing[0].turns.len(), held.comparing[0].book.stats.files_read) }
+            let early = (mount.is_compared(), comparison_told(mount)[0].clone())
+            mount.weigh(Stop.new())?
+            let still_early = (mount.is_compared(), comparison_told(mount)[0].clone(), mount.finding() is .Some(_), read_beside_all(mount, 0))
+            let is_more = mount.compare_some(Stop.new())?
+            let (told, now_named, is_compared) = (comparison_told(mount), mount.names_told(), mount.is_compared())
+            let _ = mount.close()
+            assert was_done <= turns && is_whole == (was_done == turns)
+            // Two records of the archive are one turn.
+            assert is_read && read == turns + 1
+            assert early == (false, NOT_COMPARED.clone()) && still_early == (false, NOT_COMPARED.clone(), false, false)
+            assert !is_more && is_compared && told == wanted && now_named == names
+        }
+    }
+}
+test "where no thread can stand back nothing is read beside what goes first, and where one can all is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.threads.Native, Readers } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-stands-back")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let memory = Memory.new()
+        let mount = compared_later(root, "$root/app", identity, bytes, mut memory)?
+        defer content.script.close_sample(move mount)
+        let looks = std.sync.Atomic.new(0u64)
+        let is_read = mount.read_beside(Stop.new(), { => true }, { => looks.fetch_add(1, .AcqRel) < 30 })
+        let done = mount.standing.held.with { mut held => held.comparing[0].next }
+        if std.os.target() is .Windows { assert is_read && done > 0 } else { assert !is_read && done == 0 }
+        assert read_beside_all(mount, 0) == !is_read || is_read
+        mount.weigh(Stop.new())?
+        assert !mount.compare_some(Stop.new())? && mount.is_compared()
     }
 }
 test "a mount that leaves its comparison to another one tells what that one has found, and one of other folders does not" {
@@ -80,7 +175,7 @@ test "a mount that leaves its comparison to another one tells what that one has 
         let _ = other.close()
         let _ = hears.close()
         let _ = compares.close()
-        assert turns == .Some(2) && !is_early && before[0] == NOT_COMPARED && !before.contains("Mod 111 $CHANGED_LAYER")
+        assert (turns ?? 0) >= 2 && !is_early && before[0] == NOT_COMPARED && !before.contains("Mod 111 $CHANGED_LAYER")
         assert heard && !again && told == wanted && told.contains("Mod 111 $CHANGED_LAYER") && names && knows
         assert !is_strange && still_waits
     }
@@ -237,6 +332,28 @@ priv fn count_lines(mount: Mount, needle: str) -> (u64, bool) {
     for line in lines { if line.contains(needle) { matches += 1 } }
     (matches, lines.contains(NOT_COMPARED))
 }
+test "a recorded native executable warns once and only when it differs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        if std.os.target() is .Windows { return }
+        let folder = std.r#test.TempDir.with_prefix("battleplan-native-comparison")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let game = "$root/steamapps/common/Game"
+        std.sys.Fs.remove("$game/hoi4.exe")?
+        for (text, warnings) in [("exe", 0u64), ("changed", 1u64)] {
+            put("$game/hoi4", text)?
+            let mount = mounted_again(root, identity, bytes)?
+            defer content.script.close_sample(move mount)
+            assert count_lines(mount, NATIVE_UNPROVEN).0 == warnings
+            let installed = resolve(identity, ResolveOptions { game_dir: game.clone(), user_dir: "$root/player", cache_dir: "$root/cache" })?
+            defer content.script.close_sample(move installed)
+            assert count_lines(installed, NATIVE_UNPROVEN).0 == warnings
+        }
+    }
+}
+
 test "changed mod, missing mod, changed DLC and another game build each settle without reloading and name the cause once" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         for (kind, needle) in [

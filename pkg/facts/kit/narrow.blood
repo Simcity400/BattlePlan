@@ -120,6 +120,49 @@ pub fn HeldList.at<T: Parted>(held: HeldList<T>, place: u64) -> T {
 }
 /// One part of a row alone.
 pub fn HeldList.part<T>(held: HeldList<T>, place: u64, part: u64) -> i64 { held.columns[part].at(place) }
+/// Whether something holds of a part of every row.
+pub fn HeldList.all_in<T>(held: HeldList<T>, part: u64, holds: (i64) -> bool) -> bool {
+    let (column, own): (view Narrow, Vec<i64>) = (held.columns[part], Vec.filled(TOGETHER, 0i64))
+    for block in 0..column.few.len() {
+        column.read(block, mut own)
+        for at in 0..std.num.min(TOGETHER, column.count - block * TOGETHER) { if !holds(own[at]) { return false } }
+    }
+    true
+}
+/// The rows as they lie in memory, for a file from which they are read as they are.
+pub fn HeldList.put_as_held<T>(held: HeldList<T>, mut out: std.bytes.Bytes) {
+    out.push_u64_le(held.columns[0].count)
+    for column in held.columns {
+        for few in column.few { out.push_u64_le(few.low.to_u64()); out.push_byte(few.bits.to_u8()) }
+        for word in column.words { out.push_u64_le(word) }
+    }
+}
+pub fn HeldList.take_as_held<T: Parted>(bytes: [u8], mut at: u64) -> HeldList<T> from {} fails { record.Invalid } {
+    if bytes.len() < at + 8 { fail record.Invalid { why: "a list ends before it begins" } }
+    let count = std.bytes.load_u64_le(bytes, at)
+    at += 8
+    // Of each `TOGETHER` there are nine bytes at least in every column.
+    let blocks = count / TOGETHER + (if count % TOGETHER == 0 { 0u64 } else { 1u64 })
+    if blocks > bytes.len() / 9 { fail record.Invalid { why: "a list has more rows than bytes" } }
+    let columns: Vec<Narrow> = Vec.with_capacity(T.parts())
+    for _ in 0..T.parts() {
+        if bytes.len() - at < blocks * 9 { fail record.Invalid { why: "a list ends among its rows" } }
+        let (few, from): (Vec<Few>, u64) = (Vec.with_capacity(blocks), 0)
+        for block in 0..blocks {
+            let bits = bytes[at + block * 9 + 8]
+            if bits > 64 { fail record.Invalid { why: "a number of a list has too many bits" } }
+            few.push(Few { low: std.bytes.load_u64_le(bytes, at + block * 9).to_i64(), from: from.to_u32(), bits: bits.to_u32() })
+            from += bits.to_u64()
+        }
+        at += blocks * 9
+        if (bytes.len() - at) / 8 < from { fail record.Invalid { why: "a list ends among its rows" } }
+        let words: Vec<u64> = Vec.with_capacity(from)
+        for word in 0..from { words.push(std.bytes.load_u64_le(bytes, at + word * 8)) }
+        at += from * 8
+        columns.push(Narrow { few, words, count })
+    }
+    HeldList { columns, nothing: [] }
+}
 /// How many rows at the beginning have less than `limit` in a part that stands in rising order.
 pub fn HeldList.below<T>(held: HeldList<T>, part: u64, limit: i64) -> u64 { held.columns[part].below(limit) }
 /// Whether a row has this number in a part.

@@ -13,6 +13,7 @@
 
 int32_t sys_thread_level(void) { return 0; }
 uint32_t sys_thread_set_level(int32_t level) { (void)level; return 0; }
+int32_t sys_process_give_way(int32_t yes) { (void)yes; return 0; }
 void sys_process_raise_drivers(int32_t level) { (void)level; }
 
 uint64_t sys_process_processors(void) {
@@ -72,6 +73,32 @@ uint64_t sys_available_memory(void) {
     char text[8192];
     return read_all("/proc/meminfo", text, sizeof text) ? sys_process_kb_field(text, "MemAvailable:") : 0;
 }
+static int32_t memory_short(const char *meminfo, FILE *zones, uint64_t page) {
+    if (!zones) return 0;
+    char *line = NULL;
+    size_t room = 0;
+    uint64_t low = 0;
+    while (getline(&line, &room, zones) >= 0) {
+        const char *field = line + strspn(line, " \t");
+        if (!strncmp(field, "low", 3) && (field[3] == ' ' || field[3] == '\t')) {
+            low += strtoull(field + 3, NULL, 10);
+        }
+    }
+    free(line);
+    int complete = feof(zones) && !ferror(zones);
+    fclose(zones);
+    return complete && low && strstr(meminfo, "MemAvailable:") && sys_process_kb_field(meminfo, "MemAvailable:") <= low * page;
+}
+int32_t sys_memory_short_in(const char *meminfo, const char *zones, uint64_t page) {
+    return memory_short(meminfo, fmemopen((void *)zones, strlen(zones), "r"), page);
+}
+int32_t sys_memory_is_short(void) {
+    char meminfo[8192];
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0 || !read_all("/proc/meminfo", meminfo, sizeof meminfo)) return 0;
+    return memory_short(meminfo, fopen("/proc/zoneinfo", "r"), (uint64_t)page);
+}
+/* Linux promises more than it has, so what is there counts. */
 int32_t sys_memory_fits(uint64_t bytes) {
     uint64_t there = sys_available_memory();
     return there == 0 || bytes <= there;
@@ -82,6 +109,7 @@ static uint64_t clock_ns(clockid_t clock) {
     return clock_gettime(clock, &time) ? 0 : (uint64_t)time.tv_sec * 1000000000u + (uint64_t)time.tv_nsec;
 }
 uint64_t sys_thread_ns(void) { return clock_ns(CLOCK_THREAD_CPUTIME_ID); }
+// Linux lets no program of a user go before the others.
 void sys_process_hasten(int32_t on) { (void)on; }
 uint64_t sys_process_ns(void) { return clock_ns(CLOCK_PROCESS_CPUTIME_ID); }
 uint64_t sys_thread_cycles(void) { return 0; }
@@ -96,10 +124,12 @@ int32_t sys_process_alive(uint64_t process) {
     struct pollfd ended = {.fd = (int)(process >> 32) - 1, .events = POLLIN};
     return poll(&ended, 1, 0) != 1 || !(ended.revents & POLLIN);
 }
+// How long another process has computed, and how many bytes it has read and written, pipes included.
 int32_t sys_process_work(uint32_t pid, uint64_t *out, size_t room) {
     char path[64], text[8192];
     snprintf(path, sizeof path, "/proc/%u/stat", pid);
     if (room < 2 || !read_all(path, text, sizeof text)) return 0;
+    // The name before the last bracket may hold blanks and brackets of its own.
     const char *rest = strrchr(text, ')');
     unsigned long long user, kernel;
     if (!rest || sscanf(rest + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &user, &kernel) != 2) return 0;

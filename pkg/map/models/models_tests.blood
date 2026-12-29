@@ -1,6 +1,36 @@
 /// Rules of movements, air scenarios and impacts that need no files.
 namespace map.models
 
+test "a displayed root resumes its selected clip, runs between gates and takes a new clock on a seek" {
+    provide { sys.maths.C } {
+        let clip = Clip {
+            name: IDLE, movement: .Some(0), looping: true, next: .None, chance: 1.0f32, weight: 1
+            blend: 0.0f32, speed: 2.0f32, start: 0.25f32, random_start: 0.0f32, length: 4.0f32, duration: 2.0f32
+            span: 4.0f32, propagate: [], events: [], places: []
+        }
+        let rig = Rig { nodes: [Node {
+            has_mesh: true, skeleton: [], binds: [], entity_places: [], mesh_places: [], clips: [clip.clone(), move clip]
+            default: IDLE, follows_parent: false, attached: .None, scale: 1.0f32, mesh_scale: 1.0f32, entity_scale: 1.0f32
+            frozen: .None, game_data: .None
+        }] }
+        let player = Player.new(rig)
+        let instance = Instance { observed: .Some(Observed { variation: 1, age: 9.0f32, position: 0.5f32 }) }
+        let key = actor_key(0, instance)
+        let events: Vec<Event> = []
+        player.play(rig, [], key, instance, 10.0f32, mut events)
+        assert player.parts[0].clip == 1 && player.parts[0].start == 1.0f32
+        assert player.root_position(rig) == .Some((0.5f32, 4.0f32))
+        player.play(rig, [], key, instance, 11.0f32, mut events)
+        assert player.root_position(rig) == .Some((2.5f32, 4.0f32))
+        instance.observed = .Some(Observed { variation: 0, age: 1.0f32, position: 0.75f32 })
+        player.play(rig, [], key, instance, 12.0f32, mut events)
+        assert player.parts[0].clip == 0 && player.parts[0].start == 11.0f32
+        assert player.root_position(rig) == .Some((0.75f32, 4.0f32))
+        player.play(rig, [], key, instance, 1.0f32, mut events)
+        assert player.root_position(rig) == .Some((0.75f32, 4.0f32))
+    }
+}
+
 test "a movement reaches a mark once, and one that ends stands behind its end" {
     let timing = StateTiming { start: 0.5f32, speed: 2.0f32, length: 3.0f32, looping: false }
     assert timing.reads_at_least(0.25f32) == .Some((0.0f32, .None))
@@ -41,6 +71,29 @@ test "each strike is shown once, and a province shows its newest" {
     assert shown.falling.len() == 1
     shown.receive(table, [hit(1, 3, .Nuclear)], true, 4.0f32)
     assert shown.falling.len() == 1 && shown.falling[0].impact.province == 3
+}
+
+test "the last report in a province wins when shore and nuclear impacts come from different ledgers" {
+    let (table, shown) = (bare_table(), StrikesShown {})
+    table.impacts[2] = .Some(2)
+    let nuke = Impact { reported: .Some((17, 402)), ..hit(1, 3, .Nuclear) }
+    let earlier = Impact { reported: .Some((17, 401)), ..hit(700, 3, .CriticalBombardment) }
+    let later = Impact { reported: .Some((17, 403)), id: 701, ..earlier }
+    shown.receive(table, [nuke], false, 1.0f32)
+    shown.explode(table, [earlier], 1.0f32)
+    assert shown.falling.len() == 1 && shown.falling[0].impact == nuke
+    shown.explode(table, [later], 1.0f32)
+    assert shown.falling[0].impact == later
+    shown.receive(table, [], true, 2.0f32)
+    shown.explode(table, [later], 2.0f32)
+    shown.receive(table, [nuke], false, 2.0f32)
+    assert shown.falling[0].impact == later
+    // A jump to an earlier report must forget that order, even in the same hour.
+    shown.receive(table, [nuke], true, 3.0f32)
+    assert shown.falling[0].impact == nuke
+    // An older recording has no common report number and keeps presentation order.
+    shown.explode(table, [hit(12, 3, .CriticalBombardment)], 3.0f32)
+    assert shown.falling[0].impact.id == 12
 }
 
 priv fn plain_model(name: str, shape: u32) -> Model {

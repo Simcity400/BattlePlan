@@ -1,5 +1,4 @@
-/// How each kind of installation takes a new version: the setup program on Windows, the file itself for an AppImage, and by hand
-/// for a Debian package.
+/// How each installation takes a new version: Windows setup, the AppImage itself or the Debian package manager.
 namespace update.install
 
 pub enum Target {
@@ -7,6 +6,8 @@ pub enum Target {
     Windows { folder: str }
     AppImage(Image)
     Debian
+    /// No system service for asking permission to install a Debian package.
+    DebianByHand
     /// Why this installation can't be updated.
     Manual(str)
 }
@@ -36,7 +37,7 @@ pub fn Target.package(target: Target, made: update.Made) -> update.feed.Package 
             update.feed.Package { key: "windows-x86_64", named: "Windows build", digest: false, floor: .Some(floor) }
         }
         .AppImage(_) => update.feed.Package { key: "appimage-x86_64", named: "AppImage", digest: true, floor: .None }
-        .Debian => update.feed.Package { key: "deb-amd64", named: "Debian package", digest: true, floor: .None }
+        .Debian | .DebianByHand => update.feed.Package { key: "deb-amd64", named: "Debian package", digest: true, floor: .None }
         .Manual(why) => fail update.Refused { why: why.clone() }
     }
 }
@@ -44,7 +45,7 @@ pub fn Target.package(target: Target, made: update.Made) -> update.feed.Package 
 /// How to install a release by hand, where the app doesn't do it. People paste from this into a terminal, and nobody has signed the
 /// feed that the address comes from.
 pub fn Target.manual(target: Target, release: update.feed.Release) -> Option<str> {
-    if !(target is .Debian) { return .None }
+    if !(target is .DebianByHand) { return .None }
     let digest: str = ""
     for byte in release.sha256.clone() ?? [0 for _ in 0..32u64] { std.text.push_hex_u64(mut digest, byte.to_u64(), 2) }
     .Some("BattlePlan ${release.version} is installed from a Debian package, so it does not replace itself. Close BattlePlan, download ${plain_address(release.url)} (SHA-256 $digest), verify its detached .sig with minisign, and install it with: sudo apt install ./${plain_name(release.url)}")
@@ -76,7 +77,7 @@ pub struct Launch { pub target: Target, pub role: update.Role, pub version: str,
 pub fn setup_words(role: update.Role) -> str { if role == .Dashboard { "/P /R" } else { "/P /BATTLEPLANRECORDER" } }
 
 /// Starts setup, or puts the new file in place. Then the app leaves; with `.Some(path)` it starts that program last of all.
-pub fn Launch.run(launch: Launch) -> Option<str> needs { Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
+pub fn Launch.run(launch: Launch) -> Option<str> needs { Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
     match launch.target {
         .Windows { folder } => {
             let laid: Result<Staged, update.Refused> = launch.package.with({ package => try Staged.new(folder, launch.version, package) })
@@ -88,10 +89,15 @@ pub fn Launch.run(launch: Launch) -> Option<str> needs { Shell, std.os.Libc, std
             .None
         }
         .AppImage(image) => {
-            let replaced: Result<str, update.Refused> = launch.package.with({ package => try image.replace_with(package) })
+            let replaced: Result<str, update.Refused> = launch.package.with({ package => try image.replace_with(package, launch.version) })
             .Some(replaced?)
         }
-        .Debian => fail update.Refused { why: "BattlePlan is installed from a Debian package, so it does not replace itself" }
+        .Debian => {
+            let installed: Result<(), update.Refused> = launch.package.with({ package => try install_deb(package, launch.version) })
+            installed?
+            .Some(DEBIAN_PROGRAM.clone())
+        }
+        .DebianByHand => fail update.Refused { why: "The system can’t ask for permission to install this package. Install it with apt." }
         .Manual(why) => fail update.Refused { why: why.clone() }
     }
 }

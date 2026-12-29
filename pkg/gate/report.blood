@@ -42,9 +42,8 @@ fn share_of(part: u64, all: u64) -> std.json.Value { if all == 0 { .Null } else 
 @derive(Copy)
 struct Mark { at: u64 = 0, process: u64 = 0, thread: u64 = 0, busy: u64 = 0, all: u64 = 0 }
 fn Mark.now() -> Mark needs { Timing } {
-    let times: [u64; 2] = [0; 2]
-    let is_known = Machine.times(mut times) != 0
-    Mark { at: std.sys.Clock.now(), process: sys.process.process_ns(), thread: sys.process.thread_ns(), busy: if is_known { times[0] } else { 0 }, all: if is_known { times[1] } else { 0 } }
+    let (busy, all) = machine_ns()
+    Mark { at: std.sys.Clock.now(), process: sys.process.process_ns(), thread: sys.process.thread_ns(), busy, all }
 }
 /// What went on between two of them, `Reading::since`. `machineBusyOthers`: the share of the computer that other programs took.
 fn Mark.since(now: Mark, start: Mark) -> Vec<(str, std.json.Value)> {
@@ -132,7 +131,7 @@ fn tally(readings: [Reading], kind: Option<Slot>) -> Vec<(str, std.json.Value)> 
 
 /// How the program came up, `measure::timeline`: the stamps by the clock that counts from `started`, and from the start of the process where the system says when that was.
 fn timeline(started: u64) -> std.json.Value needs { Timing } {
-    let (age, passed) = (Machine.age(), std.sys.Clock.now().saturating_sub(started))
+    let (age, passed) = (age_ns(), std.sys.Clock.now().saturating_sub(started))
     let before: Option<f64> = if age > 0 { .Some(ms_of(age) - ms_of(passed)) } else { .None }
     let stamps: Vec<std.json.Value> = []
     for stamp in sys.process.Stamps.taken() {

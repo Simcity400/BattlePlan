@@ -129,13 +129,19 @@ pub fn province_terrains(input: [u8]) -> std.BTreeMap<u32, Vec<u8>> fails { cont
     terrains
 }
 
+/// The provinces that the definitions name, without those that the game makes up for other colours of the picture.
+pub fn read_defined(layers: content.layers.Layers) -> std.BTreeMap<u32, ProvinceDefinition> needs { content.Reading } fails { content.Failure } {
+    let files = content.map.terrain.read_default_map(layers)?
+    defined_provinces(definition_rows(layers.read(files.file("definitions")?)?)?)?
+}
 /// The definitions, with the provinces the game makes up, and the picture.
 pub fn read_provinces(layers: content.layers.Layers) -> (std.BTreeMap<u32, ProvinceDefinition>, content.map.raster.ProvinceRaster) needs { content.Reading } fails { content.Failure } {
     let files = content.map.terrain.read_default_map(layers)?
-    let rows = definition_rows(layers.read(files.file("definitions")?)?)?
+    let definitions = layers.read(files.file("definitions")?)?
+    let rows = definition_rows(definitions)?
     let provinces = defined_provinces(rows)?
     let picture = layers.read(files.file("provinces")?)?
-    let raster = content.map.raster.ProvinceRaster.read(rows, content.map.bitmap.NativeBitmap.decode(picture)?)?
+    let raster = layers.mount.walked().raster(definitions, picture) ?? content.map.raster.ProvinceRaster.read(rows, content.map.bitmap.NativeBitmap.decode(picture)?)?
     if raster.count > 65_536 { fail content.Failure.content("65537 province records exceed the native u16 province IDs") }
     for (id, rgb) in raster.added { provinces.insert(id, ProvinceDefinition { id, rgb, kind: .Land, continent: 0 }) }
     (provinces, raster)

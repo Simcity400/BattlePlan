@@ -134,6 +134,14 @@ struct Tile {
     /// Pictures that were made beside the frames and are not on its sheet yet, the first hour first, and how long it took to lay it out the last time, in nanoseconds.
     coming: Vec<Coming> = []
     cost: u64 = 0
+    /// The same for a build in which only something was done on the picture that it has, and what `cost` was last for.
+    cost_touched: u64 = 0
+    laid_for: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    /// The number of the job with which its body is away to be laid out (laid.blood); `bodies` only stands in for it then. What it has to be told when it is back, how much time has passed since it went, in seconds, and what a reader has heard of it.
+    laying: Option<u64> = .None
+    late: ToTell = ToTell {}
+    missed: f32 = 0.0f32
+    spoken_as: u64 = 0
     /// The same of the last turn, 0 where it kept its sheet. For reports.
     last: u64 = 0
 }
@@ -166,21 +174,23 @@ fn Tile.new(placement: settings.pages.Placement, by: Placing) -> Tile {
 }
 /// Takes over what was changed about it. What does not concern the change stays as it was.
 fn Tile.place_as(mut tile: Tile, placement: settings.pages.Placement, by: Placing) {
+    tile.bodies.catch_up()
     if tile.saved.view.kind == placement.view.kind && tile.saved.reads == placement.reads && (tile.saved.view != placement.view || tile.saved.time != placement.time || tile.saved.options != placement.options || tile.saved.countries != placement.countries) {
         tile.keep_showing()
     } else if tile.saved.view.kind != placement.view.kind || tile.saved.reads != placement.reads { tile.use_chosen() }
     let before = std.mem.replace(mut tile.saved, placement.clone())
     if before.root != placement.root {
         tile.drilling = widget.core.Drilling.rooted(placement.root)
-        tile.bodies.set_root(placement.root)
+        if tile.is_out() { tile.late.root = true } else { tile.bodies.set_root(placement.root) }
     }
     // Another view of the widget is no longer the one it was opened in; what was opened goes on where both are of one kind.
     // As in the Rust app one that begins below the subject of its kind begins there again.
     if before.view.kind != placement.view.kind || before.view.view != placement.view.view && !tile.drilling.root.is_empty() { tile.drilling = widget.core.Drilling.rooted(placement.root) }
     if before.table != placement.table {
-        tile.restore_table(by.catalogue)
+        if tile.is_out() { tile.late.table = true } else { tile.restore_table(by.catalogue) }
         for body in mut tile.incoming { for table in mut body.tables { table.state.restore(dash.tables.saved(tile.saved.table, by.catalogue.widgets)) } }
     }
+    if before.folded != placement.folded && tile.is_out() { tile.late.folds = true }
     if before.folded != placement.folded { tile.bodies.folds = [value.RowKey.of(key) for key in placement.folded] }
     tile.lead(by)
     tile.dress(by)
@@ -219,6 +229,8 @@ priv fn Tile.begin(mut tile: Tile, by: Placing) {
 }
 /// Forgets its picture, its questions and all that was scrolled, zoomed, sorted or opened in it. What is saved of that counts again.
 fn Tile.begin_anew(mut tile: Tile, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue) {
+    tile.give_up_laying()
+    tile.bodies.catch_up()
     let forms: Vec<Option<widget.breakdown.Form>> = if tile.view is .Some(at) { forms_of(kinds, at) } else { [] }
     let apart = std.mem.replace(mut tile.bodies.apart, [])
     for own in mut apart { own.begin_anew() }
@@ -260,6 +272,7 @@ fn Tile.begin_anew(mut tile: Tile, kinds: dash.kinds.Kinds, catalogue: settings.
 }
 fn Tile.followed(tile: Tile) -> Option<str> { if tile.options is .Some(options) { options.single_country() } else { .None } }
 fn Tile.keep_showing(mut tile: Tile) {
+    tile.bodies.catch_up()
     // The half that thinks has nothing on the screen (playing.blood).
     if !tile.bodies.apart.is_empty() { return }
     if tile.before.is_empty() && tile.shown_hour.is_some() && tile.given.body.shows_picture() {
@@ -346,7 +359,6 @@ fn Tile.compose(mut tile: Tile, of: HeadOf) {
     tile.is_head_due = false
     let is_picture = of.exported is .Some(_)
     let head = tile.head.clone()
-    if tile.picture_hour().is_none() { head.hour_note = .None }
     let sibling = tile.sibling()
     let held: Vec<widget.core.HeldOption> = if tile.given.body.shows_picture() { tile.bodies.held_options() } else { [] }
     head.country = if sibling is .Some(_) { .None } else { tile.country.clone() }

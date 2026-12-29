@@ -46,6 +46,9 @@ fn collector_error(session: str, error: str) -> str needs { std.sys.Fs } {
     text
 }
 
+/// What a status says whose collector left the witness of a refused allocation.
+const ALLOCATION_FAILED: str = "collector allocation failed"
+
 /// The status of a collector that failed, whatever it wrote before.
 fn failure_status(before: Option<std.json.Value>, witness: Witnessed) -> std.json.Value {
     let status: std.json.Value = game.json.object([])
@@ -59,7 +62,7 @@ fn failure_status(before: Option<std.json.Value>, witness: Witnessed) -> std.jso
     let _ = game.json.put(mut status, "failure_detail", game.json.of_u64(witness.code.to_u64()))
     let _ = game.json.put(mut status, "failed_hour", of_hour(witness.failed_hour))
     let _ = game.json.put(mut status, "partial", game.json.of_bool(true))
-    let _ = game.json.put(mut status, "error", game.json.of_text("collector allocation failed"))
+    let _ = game.json.put(mut status, "error", game.json.of_text(ALLOCATION_FAILED))
     status
 }
 fn publish_failure_status(session: str, witness: Witnessed) needs { System } fails { publish.Failed } {

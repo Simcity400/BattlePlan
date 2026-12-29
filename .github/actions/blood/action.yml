@@ -1,8 +1,11 @@
 name: Blood
 description: Makes a runner ready for `python tools/blood.py`, with the pinned compiler, the C libraries, Clang, and what the asked target needs.
 inputs:
+  windows-sdk:
+    description: "Prepare the SDK and C compiler for cross-compilation to Windows."
+    default: 'false'
   target:
-    description: "What is built: windows or linux. Each is built on a runner of its own system."
+    description: "Host for checks (windows or linux), or cross for the Linux-hosted release compiler."
     required: true
   packages:
     description: "What a Linux runner needs besides: build, test (a software graphics card and a virtual display) or pack (the tools for the .deb and the AppImage)."
@@ -18,7 +21,7 @@ runs:
         TARGET: ${{ inputs.target }}
       run: |
         here=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
-        [[ $TARGET == "$here" ]] || { echo "::error::$TARGET is built on a runner of its own system, and this one is $here"; exit 1; }
+        [[ $TARGET == "$here" || ($TARGET == cross && $here == linux) ]] || { echo "::error::Cannot run $TARGET on $here"; exit 1; }
     - if: runner.os == 'Windows'
       shell: powershell
       run: |
@@ -33,25 +36,63 @@ runs:
         PACKAGES: ${{ inputs.packages }}
       run: tools/linux-setup.sh "--$PACKAGES"
     - id: tools
+      if: inputs.target != 'cross'
       uses: actions/cache/restore@v6
       with:
         path: |
           .git/blood/archives
           .git/blood/toolchains
-          .git/blood/shader-compiler
         key: blood-tools-${{ runner.os }}-${{ hashFiles('toolchain/pin.toml', 'libs/**', 'tools/blood/libs.py', 'tools/blood/linux_package.py', 'tools/ci.py') }}
-    - shell: bash
+    - id: graphics
+      if: inputs.store != ''
+      uses: actions/cache/restore@v6
+      with:
+        path: .git/blood/libs
+        key: blood-graphics-${{ runner.os }}-${{ hashFiles('toolchain/pin.toml', 'vendor/bgpu/**', 'tools/blood/bgpu.py') }}
+    - if: inputs.target == 'cross' || steps.tools.outputs.cache-hit != 'true'
+      shell: bash
       env:
-        BATTLEPLAN_LINUX_DXC_URL: ${{ vars.BATTLEPLAN_LINUX_DXC_URL }}
-      run: python tools/blood.py setup
-    - if: steps.tools.outputs.cache-hit != 'true'
+        GH_TOKEN: ${{ github.token }}
+        CROSS: ${{ inputs.target == 'cross' && '--cross' || '' }}
+      run: python tools/blood/github_kit.py $CROSS
+    - name: Install MinGW for the Windows C sources
+      shell: bash
+      if: inputs.windows-sdk == 'true'
+      run: sudo apt-get install --no-install-recommends -y gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32
+
+    - name: Restore the Windows SDK
+      if: inputs.windows-sdk == 'true'
+      id: sdk
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/xwin
+        key: xwin-0.10.0-manifest-17-x86_64
+
+    - name: Prepare the Windows SDK
+      shell: bash
+      if: inputs.windows-sdk == 'true' && steps.sdk.outputs.cache-hit != 'true'
+      run: |
+        archive=xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz
+        curl --fail --location --retry 3 -o "$archive" "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/$archive"
+        echo "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88  $archive" | sha256sum --check
+        mkdir "$RUNNER_TEMP/sdk-tool"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/sdk-tool" --strip-components=1 --wildcards '*/xwin'
+        "$RUNNER_TEMP/sdk-tool/xwin" --accept-license --manifest-version 17 --arch x86_64 splat --output "$RUNNER_TEMP/xwin"
+    - if: inputs.target != 'cross'
+      shell: bash
+      run: python tools/blood.py setup --from "$RUNNER_TEMP/compilers"
+    - if: inputs.target != 'cross' && steps.tools.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: |
           .git/blood/archives
           .git/blood/toolchains
-          .git/blood/shader-compiler
         key: ${{ steps.tools.outputs.cache-primary-key }}
+    - if: inputs.store != '' && steps.graphics.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: .git/blood/libs
+        key: ${{ steps.graphics.outputs.cache-primary-key }}
     - if: inputs.store != ''
       uses: actions/cache/restore@v6
       with:

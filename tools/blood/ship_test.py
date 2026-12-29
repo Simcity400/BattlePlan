@@ -35,14 +35,14 @@ class Ship(unittest.TestCase):
         self.libraries = {name: self.root / "lib" / name for name in ("SDL3.dll", "wgpu_native.dll")}
         for name, path in self.libraries.items():
             self.write(path, name)
+        self.write(self.root / "lib" / ".pinned", "of wgpu-native bgpu-windows-0123")
         packed = io.BytesIO()
         with zipfile.ZipFile(packed, "w") as files:
             files.writestr("nsis-3.13/makensis.exe", "")
         self.manifest = {
-            "tools": {"dxc": {"archive_name": "dxc.zip", "source_url": "https://example.invalid/dxc.zip", "archive_sha256": "d"},
-                      "nsis": {"version": "3.13", "archive_sha256": "n", "binary_name": "makensis.exe"}},
-            "entries": [*({"path": name, "origin": "blood"} for name in ship.PROGRAMS.values()),
-                        *({"path": name, "origin": "library", "sha256": digest(name)} for name in self.libraries)],
+            "tools": {"nsis": {"version": "3.13", "archive_sha256": "n", "binary_name": "makensis.exe"}},
+            "entries": [*({"path": name, "origin": "blood", "program": key} for key, name in ship.PROGRAMS.items()),
+                        {"path": "SDL3.dll", "origin": "library", "sha256": digest("SDL3.dll")}, {"path": "wgpu_native.dll", "origin": "blood"}],
         }
         self.asked, self.built, self.terms = [], [], None
         for patch in (mock.patch.object(ship, "ROOT", self.root), mock.patch.object(ship, "run", self.ran), mock.patch.object(ship.shutil, "which", return_value="7z"),
@@ -72,7 +72,10 @@ class Ship(unittest.TestCase):
         elif "pack" in words:
             self.assertEqual(words[words.index("--profile") + 1], "release")
             given, package = (Path(words[words.index(flag) + 1]) for flag in ("--prebuilt-dir", "--out"))
-            entries = [{"path": path.name, "size": path.stat().st_size, "sha256": digest(path.read_text(encoding="utf-8"))} for path in sorted(given.iterdir())]
+            self.assertEqual(json.loads((given / "tested-libraries.json").read_text()),
+                             {name: digest(name) for name in self.libraries})
+            entries = [{"path": path.name, "size": path.stat().st_size, "sha256": digest(path.read_text(encoding="utf-8"))}
+                       for path in sorted(given.iterdir()) if path.suffix != ".json"]
             self.write(package / "windows-package-manifest.json", json.dumps({"installer": {"filename": "setup.exe", "size": 5, "sha256": "s"}, "entries": [*entries, {"path": "a.lnk"}]}))
         elif "LEAK_GATE_TERMS" in more:
             self.terms = json.loads(more["LEAK_GATE_TERMS"])
@@ -93,7 +96,8 @@ class Ship(unittest.TestCase):
         self.assertEqual(self.built, [(name, self.root, "1.2.3", "https://example.invalid/releases") for name in ship.PROGRAMS])
         self.assertEqual(set(record["commits"].values()), {self.heads[self.root]})
         self.assertEqual({entry["path"]: entry["sha256"] for entry in record["installed"]},
-                         {**{name: digest(name) for name in self.libraries}, **{file: digest(f"{name} of app") for name, file in ship.PROGRAMS.items()}})
+                         {**{name: digest(name) for name in self.libraries},
+                          **{file: digest(f"{name} of app") for name, file in ship.PROGRAMS.items()}})
         self.assertLess(self.asked.index("the check of the package lists"), self.asked.index("the build of cli"))
         self.assertEqual(self.asked[-3:], ["the packing of the setup", "the check of the setup", "the search for paths of this computer"])
         self.assertLessEqual({str(self.root), str(Path.home()), str(self.out)}, set(self.terms))
@@ -147,9 +151,13 @@ class Ship(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_what_is_wrong_is_said_before_anything_is_compiled(self):
-        self.write(self.libraries["wgpu_native.dll"], "another one")
-        self.refusal(f"wgpu_native.dll is {digest('another one')}, and packaging/windows/shipped.json pins {digest('wgpu_native.dll')}")
-        self.write(self.libraries["wgpu_native.dll"], "wgpu_native.dll")
+        self.write(self.libraries["SDL3.dll"], "another one")
+        self.refusal(f"SDL3.dll is {digest('another one')}, and packaging/windows/shipped.json pins {digest('SDL3.dll')}")
+        self.write(self.libraries["SDL3.dll"], "SDL3.dll")
+        self.write(self.root / "lib" / ".pinned", "of wgpu-native")
+        self.out = self.home / "first"
+        self.refusal("is wgpu-native, and the packages ship our own graphics library")
+        self.write(self.root / "lib" / ".pinned", "of wgpu-native bgpu-windows-0123")
         self.out = self.home / "second"
         self.dirty.add(self.other)
         self.refusal("has changes that are in no commit", "--tree", f"recorder={self.other}")

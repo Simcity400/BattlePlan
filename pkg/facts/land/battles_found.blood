@@ -357,17 +357,19 @@ impl facts.kit.Parted for BattleSaid {
     fn part(x: BattleSaid, at: u64) -> i64 {
         match at {
             0 => x.place.to_i64()
-            1 => x.result.to_i64() << 3 | bit(x.work_so_far, 0) | bit(x.at_start, 1) | bit(x.only_place, 2)
+            1 => x.result.to_i64() << 3 | bit(x.work_so_far, 0) | bit(x.at_start, 1) | if x.only_place { ONLY_PLACE } else { 0 }
             _ => if at < 7 { x.attacker.part(at - 2) } else { x.defender.part(at - 7) }
         }
     }
     fn of(numbers: [i64]) -> BattleSaid {
         BattleSaid {
             place: numbers[0].to_u32(), attacker: BattleSide.of_parts(numbers[2..7]), defender: BattleSide.of_parts(numbers[7..12])
-            work_so_far: numbers[1] & 1 != 0, result: (numbers[1] >> 3).to_u8(), at_start: numbers[1] & 2 != 0, only_place: numbers[1] & 4 != 0
+            work_so_far: numbers[1] & 1 != 0, result: (numbers[1] >> 3).to_u8(), at_start: numbers[1] & 2 != 0, only_place: numbers[1] & ONLY_PLACE != 0
         }
     }
 }
+/// Of part 1.
+const ONLY_PLACE: i64 = 4
 fn bit(is_set: bool, at: i64) -> i64 { if is_set { 1i64 << at } else { 0 } }
 priv fn BattleSide.part(side: BattleSide, at: u64) -> i64 {
     match at {
@@ -409,31 +411,73 @@ pub struct LandBattles {
     pub link_changes: Vec<LinkSaid>
     pub spans: Vec<FoundSpan>
     pub texts: Vec<Vec<u8>>
+    /// Only of a part (`BattleSweep.shed`): battles of earlier parts that ended since, and results that went.
+    pub later: Vec<BattleLater> = []
+    /// Only of what is told about one country: in no whole finding, and in no bytes of one.
+    pub crowd: Crowd = Crowd.nothing()
 }
+/// `closed` and `there_until` as in `FoundBattle`; the largest number for the one that stays as it was.
+@derive(Copy, Eq, record.rows.Value)
+pub struct BattleLater { pub row: u32, pub closed: i32, pub there_until: i32 }
 impl facts.sweep.Lasting for LandBattles {
     fn name() -> str { "land-battles" }
-    fn version() -> u32 { 2 }
+    /// 3: `later`, by which a part says how the battles of earlier ones ended.
+    fn version() -> u32 { 3 }
     fn is_sound(found: LandBattles, first: i32, through: i32) -> bool {
         let (texts, spans) = (found.texts.len(), found.spans.len())
         facts.sweep.is_sound_log(found.log, found.battles.len(), first, through) && facts.sweep.is_sound_log(found.link_log, found.links.len(), first, through)
             && found.changes.len() == found.log.amended.len() && found.link_changes.len() == found.link_log.amended.len()
-            && found.battles.all({ own => own.said.is_sound(texts) }) && found.changes.rows().all({ said => said.is_sound(texts) })
+            && found.battles.all({ own => own.said.is_sound(texts) }) && are_sound(found.changes, texts)
             && found.links.all({ own => own.said.is_sound(texts, spans) }) && found.link_changes.all({ said => said.is_sound(texts, spans) })
     }
     fn memory(found: LandBattles) -> u64 {
         facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.battles) + found.changes.memory() + facts.sweep.log_bytes(found.link_log) + facts.sweep.list_bytes(found.links)
-            + facts.sweep.list_bytes(found.link_changes) + facts.sweep.list_bytes(found.spans) + facts.sweep.texts_bytes(found.texts)
+            + facts.sweep.list_bytes(found.link_changes) + facts.sweep.list_bytes(found.spans) + facts.sweep.texts_bytes(found.texts) + found.crowd.memory()
+    }
+    fn joined(mut parts: Vec<LandBattles>) -> Option<LandBattles> {
+        let (logs, link_logs, told, all): (Vec<facts.kit.LogRows>, Vec<facts.kit.LogRows>, Vec<BattleSaid>, LandBattles) = ([], [], [], LandBattles.nothing())
+        for part in move std.mem.take(mut parts) {
+            let LandBattles { log, battles, changes, link_log, links, link_changes, spans, texts, later, .. } = part
+            logs.push(log)
+            link_logs.push(link_log)
+            for own in later {
+                if own.row.to_u64() >= all.battles.len() { return .None }
+                if own.closed != std.i32.MAX { all.battles[own.row.to_u64()].closed = own.closed }
+                if own.there_until != std.i32.MAX { all.battles[own.row.to_u64()].there_until = own.there_until }
+            }
+            all.battles.append_move(battles)
+            told.append_move(changes.rows())
+            all.links.append_move(links)
+            all.link_changes.append_move(link_changes)
+            all.spans.append_move(spans)
+            all.texts.append_move(texts)
+        }
+        let (log, order) = facts.sweep.joined_log(move logs)
+        let (link_log, link_order) = facts.sweep.joined_log(move link_logs)
+        if told.len() != order.len() || all.link_changes.len() != link_order.len() { return .None }
+        let changes: Vec<BattleSaid> = [told[at.to_u64()] for at in order]
+        all.changes = facts.kit.HeldList.of(changes)
+        all.log = move log
+        all.link_changes = [all.link_changes[at.to_u64()] for at in link_order]
+        all.link_log = move link_log
+        .Some(all)
     }
 }
-priv fn BattleSaid.is_sound(said: BattleSaid, texts: u64) -> bool { is_kept(said.place, texts) && is_kept(said.attacker.slots, texts) && is_kept(said.defender.slots, texts) && said.result <= RESULT_VANISHED }
+fn LandBattles.nothing() -> LandBattles { LandBattles { log: facts.kit.LogRows.nothing(), battles: [], changes: facts.kit.HeldList.of<BattleSaid>([]), link_log: facts.kit.LogRows.nothing(), links: [], link_changes: [], spans: [], texts: [] } }
+/// The same of many: there are some for each hour of a battle.
+fn are_sound(changes: facts.kit.HeldList<BattleSaid>, texts: u64) -> bool {
+    [0u64, 2, 7].all({ part => changes.all_in(part, { number => number >= 0 && number.to_u64() <= texts }) }) && changes.all_in(1, { number => number >= 0 && number >> 3 <= RESULT_VANISHED.to_i64() })
+}
+fn BattleSaid.is_sound(said: BattleSaid, texts: u64) -> bool { is_kept(said.place, texts) && is_kept(said.attacker.slots, texts) && is_kept(said.defender.slots, texts) && said.result <= RESULT_VANISHED }
 priv fn LinkSaid.is_sound(said: LinkSaid, texts: u64, spans: u64) -> bool { is_kept(said.tag, texts) && is_kept(said.untold, texts) && said.first_span <= said.last_span && said.last_span.to_u64() <= spans }
 
 // The sweep.
 
 @derive(Copy)
 priv struct OpenBattle { row: u32, said: BattleSaid }
-priv struct OpenLink { row: Option<u32>, id: u64, province: Option<u32>, slot: Option<u32>, tag: u32, untold: u32, spans: Vec<game.model.battle_link.HourSpan>, open_from: Option<i32>, end: Option<i32>, end_seen: bool, said: Option<LinkSaid> }
-priv fn OpenLink.new(id: u64) -> OpenLink { OpenLink { row: .None, id, province: .None, slot: .None, tag: 0, untold: 0, spans: [], open_from: .None, end: .None, end_seen: false, said: .None } }
+/// `told_last`: where the last of the spans ended that were written down.
+priv struct OpenLink { row: Option<u32>, id: u64, province: Option<u32>, slot: Option<u32>, tag: u32, untold: u32, spans: Vec<game.model.battle_link.HourSpan>, open_from: Option<i32>, end: Option<i32>, end_seen: bool, said: Option<LinkSaid>, told_last: i32 }
+priv fn OpenLink.new(id: u64) -> OpenLink { OpenLink { row: .None, id, province: .None, slot: .None, tag: 0, untold: 0, spans: [], open_from: .None, end: .None, end_seen: false, said: .None, told_last: std.i32.MIN } }
 priv fn OpenLink.close(mut link: OpenLink, last: Option<i32>) {
     let from = link.open_from
     link.open_from = .None
@@ -450,6 +494,11 @@ pub struct BattleSweep {
     book: facts.sweep.LogBook
     link_book: facts.sweep.LogBook
     found: LandBattles
+    /// How many battles and spans were given out already (`shed`).
+    gone: u32
+    gone_spans: u32
+    /// The countries of a side by the number of their text.
+    known_slots: Map<u32, Vec<u32>>
     watch: BattleWatch
     rosters: Rosters
     open: Map<(u64, i32), OpenBattle>
@@ -473,9 +522,8 @@ pub struct BattleSweep {
 }
 /// `run`: its number in the recording.
 pub fn BattleSweep.new(run: u32) -> BattleSweep {
-    let nothing = LandBattles { log: facts.kit.LogRows.nothing(), battles: [], changes: facts.kit.HeldList.of<BattleSaid>([]), link_log: facts.kit.LogRows.nothing(), links: [], link_changes: [], spans: [], texts: [] }
     BattleSweep {
-        run, seating: Seating.nothing(), texts: TextBook.nothing(), book: facts.sweep.LogBook.new(), link_book: facts.sweep.LogBook.new(), found: nothing, watch: BattleWatch.nothing(), rosters: Rosters.nothing(), open: Map.new()
+        run, seating: Seating.nothing(), texts: TextBook.nothing(), book: facts.sweep.LogBook.new(), link_book: facts.sweep.LogBook.new(), found: LandBattles.nothing(), gone: 0, gone_spans: 0, known_slots: Map.new(), watch: BattleWatch.nothing(), rosters: Rosters.nothing(), open: Map.new()
         asked: Set.new(), results: Map.new(), link_watch: BattleWatch.nothing(), links: Map.new(), next_link: 0, unsettled: [], was_lit: false
     }
 }
@@ -488,7 +536,7 @@ pub fn BattleSweep.about(run: u32, about: BattleAbout) -> BattleSweep { BattleSw
 pub fn BattleSweep.brief(run: u32) -> BattleSweep { BattleSweep { is_brief: true, ..BattleSweep.new(run) } }
 pub fn BattleSweep.found(move sweep: BattleSweep) -> LandBattles {
     let BattleSweep { found, texts, .. } = move sweep
-    found.texts = texts.list.clone()
+    found.texts = texts.list
     found
 }
 impl facts.sweep.Sweep for BattleSweep {
@@ -533,12 +581,32 @@ impl facts.sweep.Sweep for BattleSweep {
         sweep.found.spans = record.held.exactly(sweep.found.spans)
         sweep.found.link_log = move link_log
     }
+    /// Everything was written down for good, but for the hour in which a battle ends or a result goes: that comes later (`LandBattles.later`).
+    fn shed(mut sweep: BattleSweep) -> Option<Vec<u8>> {
+        let found: view LandBattles = sweep.found
+        let weight = sweep.book.weight() + sweep.link_book.weight() + found.battles.len() * std.mem.size_of<FoundBattle>() + sweep.changes.len() * std.mem.size_of<BattleSaid>() + (found.links.len() + found.link_changes.len()) * std.mem.size_of<FoundLink>()
+        if weight < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, LandBattles.nothing())
+        sweep.gone += part.battles.len().to_u32()
+        sweep.gone_spans += part.spans.len().to_u32()
+        part.log = sweep.book.shed()
+        part.link_log = sweep.link_book.shed()
+        let changes: Vec<BattleSaid> = std.mem.take(mut sweep.changes)
+        part.changes = facts.kit.HeldList.of(changes)
+        part.texts = sweep.texts.shed()
+        facts.sweep.part_of(part)
+    }
 }
+/// Its end was told in this hour.
+priv fn BattleSweep.close_battle(mut sweep: BattleSweep, row: u32, hour: i32) { if row >= sweep.gone { sweep.found.battles[(row - sweep.gone).to_u64()].closed = hour } else { sweep.found.later.push(BattleLater { row, closed: hour, there_until: std.i32.MAX }) } }
+/// The result that stands alone was there for the last time.
+priv fn BattleSweep.leave_battle(mut sweep: BattleSweep, row: u32, hour: i32) { if row >= sweep.gone { sweep.found.battles[(row - sweep.gone).to_u64()].there_until = hour } else { sweep.found.later.push(BattleLater { row, closed: std.i32.MAX, there_until: hour }) } }
 
 // The log.
 
 priv fn BattleSweep.side(mut sweep: BattleSweep, slots: SideSlots) -> BattleSide {
     let text: u32 = if slots.slots.is_empty() { 0 } else { sweep.texts.keep_text(std.text.join(["$slot" for slot in slots.slots], ",")) }
+    if text != 0 && !sweep.known_slots.contains(text) { sweep.known_slots.insert(text, slots.slots.clone()) }
     // Where nobody is known it says nothing that somebody is missing, so it is no change either.
     BattleSide { slots: text, partly: slots.partly && text != 0, men: .None, men_so_far: true, work: .None, divisions: 0, counted: COUNT_UNREAD }
 }
@@ -549,7 +617,7 @@ priv fn BattleSweep.follow_log(mut sweep: BattleSweep, past: facts.sweep.Past) {
     let now = sweep.watch.go_on(past)
     if needs_rosters(sweep.about) { sweep.rosters.follow(past) }
     sweep.watch.drop_rosters(past, mut sweep.rosters)
-    for key in now.results_gone { if sweep.results.get_cloned(key) is .Some(row) { sweep.found.battles[row.to_u64()].there_until = past.hour - 1; let _ = sweep.results.remove(key) } }
+    for key in now.results_gone { if sweep.results.get_cloned(key) is .Some(row) { sweep.leave_battle(row, past.hour - 1); let _ = sweep.results.remove(key) } }
 
     let places = !sweep.is_brief && [facts.kit.PROVINCES, facts.kit.PROVINCE_NAMES, facts.kit.STATES, facts.kit.TAG_HOLDERS, facts.kit.COUNTRY_LINKS].any({ table => past.moved(table) || past.moves(table).stood })
     let all = anew || past.moved(facts.kit.COUNTRY_LINKS) || (!sweep.is_brief && sweep.has_other_prices(past))
@@ -570,11 +638,11 @@ priv fn BattleSweep.follow_log(mut sweep: BattleSweep, past: facts.sweep.Past) {
         let key = (end.combat, end.start)
         if !end.is_result && sweep.open.get_cloned(key) is .Some(before) {
             sweep.change(before, said, key, past.hour)
-            sweep.found.battles[before.row.to_u64()].closed = past.hour
+            sweep.close_battle(before.row, past.hour)
             let _ = sweep.open.remove(key)
             continue
         }
-        let row = sweep.found.battles.len().to_u32()
+        let row = sweep.gone + sweep.found.battles.len().to_u32()
         sweep.begin(FoundBattle { combat: end.combat, start: end.start, result_hour: if end.is_result { .Some(past.hour) } else { .None }, closed: past.hour, there_until: std.i32.MAX, said }, past.hour)
         if end.is_result { sweep.results.insert(key, row) }
     }
@@ -594,7 +662,7 @@ fn combats_moved(past: facts.sweep.Past, table: facts.kit.Table) -> Vec<u64> {
     combats
 }
 priv fn BattleSweep.begin(mut sweep: BattleSweep, battle: FoundBattle, hour: i32) {
-    let row = sweep.book.born(hour, sweep.found.battles.len())
+    let row = sweep.book.born(hour, sweep.gone.to_u64() + sweep.found.battles.len())
     for slot in sweep.slots_of(battle.said) { sweep.book.choose(row, BATTLES_COUNTRY, slot.to_u64(), hour) }
     if battle.closed == std.i32.MAX { sweep.open.insert((battle.combat, battle.start), OpenBattle { row, said: battle.said }) }
     sweep.found.battles.push(battle)
@@ -602,7 +670,7 @@ priv fn BattleSweep.begin(mut sweep: BattleSweep, battle: FoundBattle, hour: i32
 /// The countries of both sides.
 priv fn BattleSweep.slots_of(sweep: BattleSweep, said: BattleSaid) -> Vec<u32> {
     let slots: Vec<u32> = []
-    for side in [said.attacker, said.defender] { for slot in slots_in(kept_text(sweep.texts.list, side.slots)) { slots.push(slot) } }
+    for side in [said.attacker, said.defender] { for slot in sweep.known_slots.get_cloned(side.slots) ?? [] { slots.push(slot) } }
     slots
 }
 /// Slots out of a text of this finding.
@@ -819,13 +887,15 @@ priv fn BattleSweep.look_for_leader(mut sweep: BattleSweep, tables: facts.kit.Ta
 /// Writes down what is another than before. `closes`: nothing more is told of the battle in this run.
 priv fn BattleSweep.publish(mut sweep: BattleSweep, combat: u64, start: i32, result_hour: Option<i32>, link: OpenLink, closes: bool, hour: i32) {
     let own = link.clone()
-    let same_spans = if own.said is .Some(before) { before.last_span - before.first_span == own.spans.len().to_u32() && (own.spans.is_empty() || sweep.found.spans[before.last_span.to_u64() - 1].last == own.spans[own.spans.len() - 1].last) } else { false }
+    let last: i32 = if own.spans.is_empty() { std.i32.MIN } else { own.spans[own.spans.len() - 1].last }
+    let same_spans = if own.said is .Some(before) { before.last_span - before.first_span == own.spans.len().to_u32() && own.told_last == last } else { false }
     let (first_span, last_span): (u32, u32) = (0, 0)
     if same_spans { if own.said is .Some(before) { first_span = before.first_span; last_span = before.last_span } } else {
-        first_span = sweep.found.spans.len().to_u32()
+        first_span = sweep.gone_spans + sweep.found.spans.len().to_u32()
         for span in own.spans { sweep.found.spans.push(FoundSpan { first: span.first, last: span.last }) }
-        last_span = sweep.found.spans.len().to_u32()
+        last_span = sweep.gone_spans + sweep.found.spans.len().to_u32()
     }
+    own.told_last = last
     let said = LinkSaid { end: own.end, end_seen: own.end_seen, province: own.province, slot: own.slot, tag: own.tag, untold: own.untold, first_span, last_span, open_from: own.open_from }
     if own.said != .Some(said) {
         if own.row is .Some(row) {

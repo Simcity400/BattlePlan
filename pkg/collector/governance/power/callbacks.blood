@@ -24,6 +24,11 @@ pub fn pay_ground_crew_after(mut call: collector.core.Call) -> bool needs { coll
 
 pub fn politics_daily_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Daily, false, mut call) }
 pub fn politics_daily_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Daily, true, mut call) }
+/// C doesn't even come here for these while their number is 0, which it is in nine of ten calls. Before any hook stands.
+pub fn open_short_ways() needs { collector.core.Core } {
+    for hook in [collector.timing.Hook.ImproveRelationCost, .BoostPartyCost, .MioResearchCost, .MioProductionCost] { collector.core.idles_without(hook, .PowerDaily) }
+    collector.core.idles_without(.AbilityCost, .PowerPending)
+}
 /// The game also asks for these costs to show them. They count only while a day's costs are added up.
 pub fn improve_relation_cost_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { collector.slots.Local.PowerDaily.load() == 0 || look(.Costs(.Relation), true, mut call) }
 pub fn boost_party_cost_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { collector.slots.Local.PowerDaily.load() == 0 || look(.Costs(.Relation), true, mut call) }

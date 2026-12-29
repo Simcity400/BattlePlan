@@ -124,7 +124,8 @@ priv fn LiveWriter.tell_load(mut writer: LiveWriter, asked: Asked, mut heard: He
 }
 
 /// Takes something that the journal tells beside the hours.
-fn LiveWriter.told(mut writer: LiveWriter, move told: record.spool.SpoolRecord, orders: Orders, mut heard: Heard) fails { Failed } {
+fn LiveWriter.told(mut writer: LiveWriter, move read: record.spool.SpoolRecord, orders: Orders, mut heard: Heard) fails { Failed } {
+    let told = writer.in_recording(move read)?
     let branch: Option<u64> = match told {
         .SessionStart(_) => return
         .BranchStart(start) => {
@@ -169,7 +170,7 @@ priv fn LiveWriter.keep_branch(mut writer: LiveWriter, start: record.records.Bra
     start.check() catch { record.Invalid { why } => fail .Wrong { why } }
     if !writer.known.sessions.any({ held => held.id == start.session }) { fail wrong("branch refers to an unknown session") }
     if writer.known.start_of(start.id) is .Some(held) {
-        if held != start { fail wrong("conflicting branch context") }
+        if held != start { fail writer.conflicting_start() }
         return
     }
     writer.known.add_branch(start)
@@ -258,18 +259,24 @@ fn LiveWriter.branches_state(writer: LiveWriter) -> Vec<u8> needs { codec.zstd.L
             put_framed(mut out, encoded)
         }
     }
+    // Only a session whose numbers were taken has any, so every other state is as it always was.
+    if !writer.numbers.is_empty() { put_numbers(writer.numbers, mut out)? }
     out.into_vec()
 }
 
-fn LiveWriter.restore_branches(mut writer: LiveWriter, bytes: [u8]) fails { record.Invalid } {
+/// What `LiveWriter.branches_state` wrote.
+struct ToldBranches { context: Option<u64>, left_out: Option<RunNow>, branches: Vec<Branch>, numbers: Vec<Numbered> }
+
+fn ToldBranches.read(bytes: [u8]) -> ToldBranches fails { record.Invalid } {
     let at: u64 = 0
-    writer.context = if record.columnar.leaf.take_byte(bytes, mut at)? == 0 { .None } else { .Some(record.columnar.leaf.take_varint(bytes, mut at)?) }
+    let told = ToldBranches { context: .None, left_out: .None, branches: [], numbers: [] }
+    if record.columnar.leaf.take_byte(bytes, mut at)? != 0 { told.context = .Some(record.columnar.leaf.take_varint(bytes, mut at)?) }
     if record.columnar.leaf.take_byte(bytes, mut at)? != 0 {
         let branch = record.columnar.leaf.take_varint(bytes, mut at)?
         let why = record.columnar.leaf.take_byte(bytes, mut at)?
         let first_hour = record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32()
         let hours = record.columnar.leaf.take_varint_u32(bytes, mut at)?
-        writer.run = .Some(RunNow { branch, why, first_hour, hours, is_left_out: true, has_started: false })
+        told.left_out = .Some(RunNow { branch, why, first_hour, hours, is_left_out: true, has_started: false })
     }
     let count = record.columnar.leaf.take_varint(bytes, mut at)?
     if count > bytes.len() { fail record.Invalid { why: "The records' resume state counts more branches than it holds" } }
@@ -282,11 +289,22 @@ fn LiveWriter.restore_branches(mut writer: LiveWriter, bytes: [u8]) fails { reco
         if records > bytes.len() { fail record.Invalid { why: "The records' resume state counts more records than it holds" } }
         let held: Vec<record.spool.SpoolRecord> = []
         for _ in 0..records { held.push(record.spool.SpoolRecord.decode(take_framed(bytes, mut at)?)?) }
-        let place = writer.branch_at(id)
-        writer.branches[place] = Branch {
+        told.branches.push(Branch {
             id, load: if flags & 1 != 0 { .Some(load) } else { .None }, is_first: flags & 2 != 0, qpc: if flags & 4 != 0 { .Some(qpc) } else { .None }
             is_admitted: if flags & 8 != 0 { .Some(false) } else { .None }, held
-        }
+        })
     }
+    if at < bytes.len() { told.numbers = take_numbers(bytes, mut at)? }
     record.columnar.leaf.finish(bytes, at)?
+    told
+}
+
+fn LiveWriter.restore_branches(mut writer: LiveWriter, bytes: [u8]) fails { record.Invalid } {
+    let ToldBranches { context, left_out, branches, .. } = ToldBranches.read(bytes)?
+    writer.context = context
+    if left_out.is_some() { writer.run = left_out }
+    for branch in move branches {
+        let place = writer.branch_at(branch.id)
+        writer.branches[place] = move branch
+    }
 }

@@ -65,14 +65,14 @@ WORK = Path(os.environ.get("Z4_WORK") or TREE / "build" / "Z4")
 PACKAGES = ("codec", "collector", "engine", "exe", "game", "record", "sys", "x86")
 SCENARIOS = """play crowded held unproved unreadable within overrun hour-pending double-hour inside-update cut frame-memory poor poor-thread
     poor-for-good part-written unnamed straggler straggler-foreign sleeper functions stale-throw stale-trap trap-before trap-after
-    trap-escaped trap-read trap-held trap-part trap-job trap-tell trap-tell-held trap-locked-read trap-locked-hook trap-storm refused question-trap trap-write trap-written trap-runtime trap-steps
+    trap-escaped trap-read trap-kept trap-again trap-again-held trap-held trap-part trap-errand trap-errand-again trap-job trap-tell trap-tell-held trap-locked-read trap-locked-hook trap-storm refused question-trap trap-write trap-written trap-runtime trap-steps
     trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing slow-writer lingering ending exit-inside refuse
     blocked quit quit-reading repeat
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family refused-alone busy-family files long-path witness-slow slow-finish slow-answers between requests
     not-continued damaged-length cores cores-four exceptions trap-nested trap-nobody bad-pointer-read bad-pointer-hook too-deep-read too-deep-hook bad-pointer-part too-deep-part bad-pointer-job too-deep-job bad-pointer-held too-deep-held bad-pointer-locked too-deep-locked too-deep-heap look-only trap-hour paused paused-held
-    times cold cold-unfelt blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
+    times cold cold-unfelt blind first-frame double-world last-hour backlog opens-first idle-calls gives-way gives-way-paused still-inside undone witness-hook witness-reading trap-standing trap-look
     still-late still-late-list still-woken still-classes still-queued still-asleep still-untold still-together still-many still-namesake still-ours-inside still-fences still-comes-and-goes still-late-out still-late-then-busy
-    still-late-then-busy-out still-late-then-inside still-call-then-inside notes notes-far notes-long notes-trap notes-halfway notes-worlds notes-many own-store next-batch after-batch held-up helps busy-writer tell-writes tell-load load-often tell-next cut-short slow-reader tell-held held-no-room held-load tell-stop images still-batches still-own-pace still-hurried still-dozing still-steps still-full still-limited still-reading still-reading-limited still-gate
+    still-late-then-busy-out still-late-then-inside still-call-then-inside notes notes-far notes-coarse notes-long notes-trap notes-halfway notes-passed notes-worlds notes-many own-store next-batch after-batch held-up helps busy-writer tell-writes tell-load load-often tell-next cut-short cut-steps slow-reader tell-held held-no-room held-load tell-stop images still-batches still-own-pace still-hurried still-dozing still-steps still-full still-limited still-reading still-reading-limited still-gate
     starved under-way under-way-idle never-over nested looked-at looked-outside numbered load-inside killed busy-full busy-four tap-standing killed-inside""".split()
 FILLS_THE_PROCESSOR = ("still-batches", "still-full", "still-limited", "still-reading", "still-reading-limited", "still-gate", "busy-full", "busy-four")
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
@@ -131,11 +131,11 @@ def as_repository(source):
 
 
 def stage(flavour, to):
-    """Writes the sources of one build. `ship-turns` and `game-turns` are `ship` and `game` for turns.py, and take turns instead of reading. `ship` is the repository's own; `ship-few` places only the hooks that no recording can
+    """Writes the sources of one build. `ship-turns` and `game-turns` are `ship` and `game` for turns.py, and take turns instead of reading. `ship-ways` and `game-ways` record every hour, and only how our threads stand beside the game goes by turns. `ship` is the repository's own; `ship-few` places only the hooks that no recording can
     be without, for the first look at the real game; `ship-rehearsal` can also fail on purpose; `game` has the test's hooks,
     readers and recording instead of the real ones. The folders of pkg/collector that every build has are KEPT: a unit's own need no
     word here."""
-    flavour, takes_turns = flavour.removesuffix("-turns"), flavour.endswith("-turns")
+    flavour, takes_turns, takes_ways = flavour.removesuffix("-turns").removesuffix("-ways"), flavour.endswith("-turns"), flavour.endswith("-ways")
     for old in to.iterdir() if to.is_dir() else ():
         if old.name != ".blood":
             shutil.rmtree(old) if old.is_dir() else old.unlink()
@@ -155,11 +155,14 @@ def stage(flavour, to):
     if flavour == "game":
         shutil.rmtree(core / "workers" / "commands")
     if flavour == "written":
+        # The writer takes the players' commands from there. Nobody gives any here, and what the hooks do needs the real game's sites.
         (core / "workers" / "commands" / "hooks.def").unlink()
         places = core / "workers" / "commands" / "places.blood"
         places.write_text(places.read_text(encoding="utf-8").partition("/// The game's threads wait for each other here")[0], encoding="utf-8", newline="\n")
+        # Taking what they did traps on demand, as it does when a hook of theirs has trapped.
         asks = "pub fn {}(mut taken: Taken) -> bool needs {{ collector.slots.Native {}}} {{\n{}"
         edit(places, *((asks.format(name, "", ""), asks.format(name, ", collector.core.Rehearsal ", trap)) for name, trap in (("take", "    collector.core.rehearse(.LockedHook)\n"), ("end", ""))))
+        # A trap in each of the three values that the writer, the reader and the status share.
         edit(core / "spool" / "spool.blood", ("QUEUE.with({ mut queue => queue.verification.clone() })", "QUEUE.with({ mut queue =>\n        collector.core.rehearse(.Queue)\n        queue.verification.clone()\n    })"),
              ("QUEUE.with({ mut queue => queue.ask(token, campaign, asked, begun) })", "QUEUE.with({ mut queue =>\n        collector.core.rehearse(.Queue)\n        queue.ask(token, campaign, asked, begun)\n    })"),
              ("pub fn ask(token: str, campaign: str, asked: Asked) -> Answered needs { collector.core.Core, collector.slots.Native } {", "pub fn ask(token: str, campaign: str, asked: Asked) -> Answered needs { collector.core.Core, collector.slots.Native, collector.core.Rehearsal } {"),
@@ -169,6 +172,9 @@ def stage(flavour, to):
         (core / "workers" / "balance" / "hooks.def").unlink()
     if flavour == "ship-rehearsal":
         shutil.copy(HERE / "dll" / "core" / "world_now.blood", core / "core")
+        # A trap of the reader in the list of the hours that wait, for R17.
+        edit(core / "spool" / "spool.blood", ("pub fn hand_over(move hour: Hour) -> bool needs { collector.core.Core, ", "pub fn hand_over(move hour: Hour) -> bool needs { collector.core.Core, collector.core.Rehearsal, "),
+             ("        let number = queue.push(mut given)\n", "        collector.core.rehearse(.Writer)\n        let number = queue.push(mut given)\n"))
     if is_test or flavour == "ship-rehearsal":
         shutil.copy(HERE / "dll" / "core" / "rehearsal.blood", core / "core")
         shutil.copy(HERE / "dll" / "native" / "rehearsal.c", app / "native")
@@ -187,11 +193,12 @@ def stage(flavour, to):
             shutil.copytree(HERE / "dll" / ("capture" if flavour == "game" else "hours"), core / "capture")
         if flavour == "game":
             shutil.copytree(HERE / "dll" / "spool", core / "spool")
-            doors = "".join(f'    @c_symbol("collector_testgame_{name}") fn testgame_{name}() -> std.ffi.CFn<fn(u64) -> u32>\n' for name in ("part", "job"))
+            doors = "".join(f'    @c_symbol("collector_testgame_{name}") fn testgame_{name}() -> std.ffi.CFn<fn(u64) -> u32>\n' for name in ("part", "job", "errand"))
             edit(core / "workers" / "crew.blood", ("    priv fn start(crew: u32", f"{doors}    priv fn start(crew: u32"))
         for name in ("hooks.def",) if is_whole else ("places.blood", "hooks.def"):
             shutil.copy(HERE / "dll" / "core" / name, core / "core")
         if not is_whole:
+            # The native game's library alone asks these, and it needs the real places.blood.
             for name in ("loading.blood", "native_hookup.blood", "native_session.blood"):
                 (core / "core" / name).unlink()
         if is_whole:
@@ -204,6 +211,8 @@ def stage(flavour, to):
         (core / "core" / "slots.txt").write_text("".join(line for line in (core / "core" / "slots.txt").read_text(encoding="utf-8").splitlines(True) if is_whole or "Sites" not in line), encoding="utf-8", newline="\n")
     if takes_turns:
         with_turns(to)
+    if takes_ways:
+        with_ways(to)
     for made in ("native/hooks.def", "slots/names.blood", "timing/names.blood"):
         (core / made).unlink(missing_ok=True)
     (app / "callbacks.blood").unlink(missing_ok=True)
@@ -214,11 +223,55 @@ def stage(flavour, to):
     names_nothing_left_out(to, flavour)
 
 
+INNER = """    provide {{ collector.core.Core, collector.core.Rehearsal }} {{
+        collector.core.rehearse(.{place})
+        if collector.core.Rehearsal.reach(.Inner) != 0 {{
+            collector.core.step("drilled {name}", .None)
+            assert false
+        }}
+    }}
+"""
+
+
 def with_hours_unread(core):
     """The real reader leaves an hour unread behind its clock on demand, and hands over tables that the real writer has to refuse: they are told as of the hour itself, which the recording can't hold yet."""
     owed, handed = "    if capture.loaded == 0 && head.hour.to_i64() != capture.hour { return reader.give_up_in(world, seen) }\n", "    if !collector.spool.hand_over(move hour) { return false }\n"
-    edit(core / "capture" / "capture.blood", (owed, owed + "    if collector.core.leaves_unread(seen.campaign, seen.load_signal) { return reader.give_up_in(world, seen) }\n"),
+    # Stop the whole reader at the copy of the campaign ID, after the optional preparations.
+    header = "    let head = collector.spool.Head {\n"
+    edit(core / "capture" / "capture.blood",
+         (header, "    collector.core.rehearse(.LockedRead)\n" + header),
+         (owed, owed + "    if collector.core.leaves_unread(seen.campaign, seen.load_signal) { return reader.give_up_in(world, seen) }\n"),
          (handed, "    if collector.core.spoils_some() { hour.spoil([.RelationOpinions, .RelationTuples, .ResearchTechnologies, .CountryStabilityInputs, .CountryStabilityLines]) }\n" + handed))
+    # A trap, or a game that goes on, in each job of the reading and of the telling.
+    for path, place in (("sampling/dealt.blood", "Part"), ("extended/jobs.blood", "Job")):
+        source = core / "capture" / path
+        text = source.read_text(encoding="utf-8")
+        text, found = re.subn(r"^(fn run\(move errand: Errand, [^\n]*needs \{ )([^\n]*\{\n)", rf"\1collector.core.Rehearsal, \2    collector.core.rehearse(.{place})\n", text, flags=re.M)
+        text, others = re.subn(r"^((?:priv )?fn (?:read_one|do_alone)\([^\n]*needs \{ )", r"\1collector.core.Rehearsal, ", text, flags=re.M)
+        text, door = re.subn(r"^(fn (?:reading|telling)_part\(job: u64\) -> u32 \{\n    provide \{ )", r"\1collector.core.Rehearsal, ", text, flags=re.M)
+        if (found, others, door) != (1, 2 if place == "Part" else 1, 1):
+            raise SystemExit(f"{source}: the jobs look otherwise: {found} {others} {door}")
+        source.write_text(text, encoding="utf-8", newline="\n")
+    # The jobs that a job of the reading deals out itself: `Errand` in one that every hour has, `Daily` in one that most hours don't, `Inner` in each of them, by name.
+    doors = 0
+    for path in core.rglob("*.blood"):
+        text = path.read_text(encoding="utf-8")
+        text, found = re.subn(r'^(@c_fn\("collector_(?!reading_part|telling_part|pass_part)(\w+)"\)\nfn \w+\(job: u64\) -> u32 \{\n)', lambda door: door[1] + INNER.format(name=door[2], place={"air_errand": "Errand", "construction_part": "Daily"}.get(door[2])).replace("        collector.core.rehearse(.None)\n", ""), text, flags=re.M)
+        if found:
+            path.write_text(text, encoding="utf-8", newline="\n")
+            doors += found
+    if doors != (named := (core / "workers" / "crew.blood").read_text(encoding="utf-8").count("    @c_symbol(\"collector_") - 3):
+        raise SystemExit(f"{doors} inner doors of {named} can trap")
+    reading = core / "capture" / "sampling" / "reading.blood"
+    text, found = re.subn(r"^((?:pub |priv )?fn Parts\.read\w*\([^\n]*needs \{ )(?!Behind)", r"\1collector.core.Rehearsal, ", reading.read_text(encoding="utf-8"), flags=re.M)
+    reading.write_text(text.replace("bundle Behind = { ", "bundle Behind = { collector.core.Rehearsal, "), encoding="utf-8", newline="\n")
+    if not found:
+        raise SystemExit(f"{reading}: the reading looks otherwise")
+    alone = core / "capture" / "extended" / "telling.blood"
+    text, found = re.subn(r"(pub fn Telling\.tell(?:_alone)?\(\n(?:[^\n]*\n){2}\) needs \{ )", r"\1collector.core.Rehearsal, ", alone.read_text(encoding="utf-8"))
+    if found != 2:
+        raise SystemExit(f"{alone}: the telling looks otherwise: {found}")
+    alone.write_text(text, encoding="utf-8", newline="\n")
     with (core / "spool" / "hour.blood").open("a", encoding="utf-8", newline="\n") as hour:
         hour.write("\npub fn Hour.spoil(mut hour: Hour, tables: [record.tables.Table]) { for table in tables { hour.given.tables[std.arena.Ordinal.index(table)] = .Same { since: hour.given.hour } } }\n")
 
@@ -230,6 +283,7 @@ def with_every_unit(to):
     names, written = "names strikes forecasts looks points politics_changes worlds".split(), core / "testgame" / "hooks.def"
     is_out = re.compile(rf"^\w+\((?:{'|'.join(names)}),|^\w+\((\w+), (?:{'|'.join(names)})[,)]")
     lines = written.read_text(encoding="utf-8").splitlines(True)
+    # A hook goes with its NOTE line.
     gone = {found[1] for line in lines if (found := is_out.search(line)) and found[1]}
     kept = (line for line in lines if not is_out.search(line) and not ((note := re.match(r"NOTE\((\w+)", line)) and note[1] in gone))
     written.write_text("".join(kept).replace(", USES(points))", ")"), encoding="utf-8", newline="\n")
@@ -252,6 +306,7 @@ def with_every_unit(to):
         if made != text:
             path.write_text(made, encoding="utf-8", newline="\n")
     edit(core / "capture" / "families.blood", ("        .WorldLifetime | .Batches | .Hours => .Nothing\n", "        .WorldLifetime | .Batches | .Hours | .Stocks | .Forts | .Widenings | .Orders | .CommandsAlike => .Nothing\n"))
+    # A hook of the test's reads what the game was started with, as the one of the players' commands does in the real game: it only looks, so no capture waits for it. It breaks off in the middle on demand.
     with written.open("a", encoding="utf-8", newline="\n") as lines:
         lines.write('FAMILY(commands_alike, "commands_alike", OPTIONAL)\nCOUNTED(passage, commands_alike, NO_MARKS, LOOKS, NOTICE, BY_NAME)\n')
     edit(callbacks, ("    let sum = work_widely(notice)\n    notice.call.report([sum, notice.register(.Rcx), notice.register(.R11), notice.call.caller, 0, 0])\n",
@@ -260,13 +315,44 @@ def with_every_unit(to):
          ("    if !collector.slots.Slot.CaptureRosterRead.replace(UNREAD, READING) { return }\n", "    if !collector.slots.Slot.CaptureRosterRead.replace(UNREAD, READING) { return }\n    collector.core.rehearse(.LockedHook)\n"))
 
 
+def with_turns_told(core):
+    """The status tells the turns."""
+    edit(core / "workers" / "moments.blood", ("    pub waited: Waits\n", "    pub waited: Waits\n    pub turns: Vec<u64>\n"), ("        waited: Waits {", "        turns: turns_so_far()\n        waited: Waits {"),
+         ("priv fn steps_of(", "priv fn turns_so_far() -> Vec<u64> needs { Crews } {\n    let none: Vec<u64> = []\n    let turns: Vec<u64> = [0u64 for _ in 0..Crews.turns(mut none)]\n    let _ = Crews.turns(mut turns)\n    turns\n}\npriv fn steps_of("))
+
+
+def with_ways(to):
+    """Every hour is read, told and written as it ships. How our threads stand beside the game goes by the turns of dll/native/ways.c."""
+    core, app = to / "pkg" / "collector", to / "apps" / "collector"
+    for name in ("ways.c", "beside.h"):
+        shutil.copy(HERE / "dll" / "native" / name, app / "native")
+    edit(app / "package.blood", ('"native/moments.c",', '"native/moments.c", "native/ways.c",'))
+    edit(app / "native" / "ledger.c", ("void core_hour_ends(i64 number) {\n", "void core_turn_hour_ends(i64 hour);\nvoid core_hour_ends(i64 number) {\n    core_turn_hour_ends(number);\n"))
+    edit(app / "native" / "crews.c", ("int core_crew_stop(u32 crew) {\n", "void core_turns_end(void);\nint core_crew_stop(u32 crew) {\n    core_turns_end();\n"),
+         ("void core_readers_beside(u32 processor) {\n", "int core_way_is_alone(void);\nvoid core_readers_beside(u32 processor) {\n"),
+         ("crew_width(CREW_READERS, beside_width);", "crew_width(CREW_READERS, core_way_is_alone() ? 0 : beside_width);"), ("crew_width(CREW_READERS, readers);", "crew_width(CREW_READERS, core_way_is_alone() ? 0 : readers);"))
+    edit(app / "native" / "gate.c", ("static void slow_down(void) {\n", "int core_way_is_free(void), core_way_is_low(void);\nvoid core_way_opened(void);\nstatic void slow_down(void) {\n    core_way_opened();\n"),
+         ("    core_may_go_anywhere();\n", "    if (core_way_is_free()) core_may_go_anywhere();\n"),
+         ("    core_side_gives_way();\n", "    if (core_way_is_low()) core_side_gives_way(); else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n"))
+    edit(core / "workers" / "crew.blood", ('    priv fn looks() = "core_moment_looks"\n', '    priv fn looks() = "core_moment_looks"\n    fn turns(mut out: [u64]) -> u64 = "core_turns"\n'))
+    with_turns_told(core)
+
+
 def with_turns(to):
     """After two days that are read as always nothing is read any more, and behind each hour's end stands one of the turns of dll/native/turns.c."""
     core, app = to / "pkg" / "collector", to / "apps" / "collector"
     shutil.copy(HERE / "dll" / "native" / "turns.c", app / "native")
-    edit(app / "package.blood", ('"native/moments.c",', '"native/moments.c", "native/turns.c",'))
-    edit(app / "native" / "ledger.c", ("void core_hour_ends(i64 number) {\n", "void core_turn_hour_ends(i64 hour);\nvoid core_hour_ends(i64 number) {\n    core_turn_hour_ends(number);\n"))
+    for name in ("stamps.S", "beside.c", "beside.h"):
+        shutil.copy(HERE / "dll" / "native" / name, app / "native")
+    edit(app / "package.blood", ('"native/moments.c",', '"native/moments.c", "native/turns.c", "native/beside.c", "native/stamps.S",'))
+    edit(app / "native" / "notes.c", ("    core_moment_comes();\n", "    core_moment_comes();\n    void core_turn_batch(void);\n    core_turn_batch();\n"))
+    # Behind the reader's end, for the reader begins their work.
+    edit(app / "native" / "crews.c", ("int core_crew_stop(u32 crew) { ", "void core_turns_end(void);\nint core_crew_stop(u32 crew) { core_turns_end(); "))
+    with_stamps(core, app)
+    edit(app / "native" / "ledger.c", ("void core_hour_ends(i64 number) {\n", "void core_turn_hour_ends(i64 hour);\nvoid core_hour_ends(i64 number) {\n    core_turn_hour_ends(number);\n"),
+         ("u32 core_hour_begins(void) {\n", "void core_turn_update(void);\nu32 core_hour_begins(void) {\n    core_turn_update();\n"))
     reader, head = next((path, found[0]) for path in (core / "capture").glob("*.blood") if (found := re.search(r"^pub fn read\(capture: collector\.core\.Capture\) -> collector\.core\.Answer needs \{[^}\n]*\} \{\n", path.read_text(encoding="utf-8"), re.M)))
+    # The hooks of hours, batches and loads are always heard, for the turns themselves go by them.
     edit(app / "native" / "shells.c", ("static const Rules *rules_of(u32 hook);\n", "static const Rules *rules_of(u32 hook);\nextern _Atomic(u32) core_deaf;\nstatic __forceinline int is_deaf(const Rules *rules) { return atomic_load_explicit(&core_deaf, memory_order_relaxed) && rules->duty != HOUR && rules->duty != BATCH && rules->duty != VOIDS; }\n"),
          ("    call->watched = atomic_load_explicit(&core_watching, memory_order_acquire) ? ASKED : 0;\n", "    call->watched = atomic_load_explicit(&core_watching, memory_order_acquire) && !is_deaf(rules) ? ASKED : 0;\n"),
          ("    call->watched = atomic_load_explicit(&core_watching, memory_order_acquire);\n", "    call->watched = atomic_load_explicit(&core_watching, memory_order_acquire) && !is_deaf(rules);\n"))
@@ -277,19 +363,71 @@ def with_turns(to):
         collector.workers.Crews.turn_noted()
         return answer
     }}
-    collector.core.reading_is_over()
+    let _ = collector.core.reading_is_over()
     collector.workers.Crews.turn_beside(turn)
     .Unreadable
 }}
 {head.replace("pub fn read(", "priv fn read_hour(")}"""))
     edit(core / "workers" / "crew.blood", ('    priv fn looks() = "core_moment_looks"\n', '    priv fn looks() = "core_moment_looks"\n    fn turn(hour: i64) -> u32 = "core_turn"\n    fn turn_noted() = "core_turn_noted"\n    fn turn_beside(kind: u32) = "core_turn_beside"\n    fn turns(mut out: [u64]) -> u64 = "core_turns"\n'))
-    edit(core / "workers" / "moments.blood", ("    pub waited: Waits\n", "    pub waited: Waits\n    pub turns: Vec<u64>\n"), ("        waited: Waits {", "        turns: turns_so_far()\n        waited: Waits {"),
-         ("priv fn steps_of(", "priv fn turns_so_far() -> Vec<u64> needs { Crews } {\n    let none: Vec<u64> = []\n    let turns: Vec<u64> = [0u64 for _ in 0..Crews.turns(mut none)]\n    let _ = Crews.turns(mut turns)\n    turns\n}\npriv fn steps_of("))
+    with_turns_told(core)
     edit(to / "pkg" / "engine" / "memory" / "memory.blood", ('    fn hint(address: u64, length: u64) = "engine_hint"\n', '    fn hint(address: u64, length: u64) = "engine_hint"\n    fn note(address: u64, length: u64) = "engine_note_lines"\n'),
          ("        let word: u64 = 0\n        let read = match width {", "        Batched.note(address, width)\n        let word: u64 = 0\n        let read = match width {"),
          ("        to.len() == 0 || (is_readable_range", "        Batched.note(address, to.len())\n        to.len() == 0 || (is_readable_range"),
          ("        assert to.len() >= objects.len() * stride\n        let readable", "        assert to.len() >= objects.len() * stride\n        for object in objects { for part in parts { Batched.note(object.wrapping_add(part.from), part.length) } }\n        let readable"),
          ("{ Batched.copy_spans(spans, mut to) }", "{\n        for span in spans { Batched.note(span.address, span.length.to_u64()) }\n        Batched.copy_spans(spans, mut to)\n    }"))
+
+
+def with_stamps(core, app):
+    """Every hook but those of hours, batches and loads can also go the shortest way there is: `core_stamp` of dll/native/turns.c says which, for all of them at once. A tap has it in front of its bridge."""
+    edit(app / "native" / "shells.c",
+         ("u32 core_hooks(void) { return HOOKS; }\n", "u32 core_hooks(void) { return HOOKS; }\nu64 core_stamped(u32 hook, u64 entry);\nextern _Atomic(u32) core_stamp;\nu64 hooks_stamp_of(u64 hook) { return hook < HOOKS && all[hook]->kind == MIDDLE && all[hook]->duty == LOOKS ? (u64)&core_stamp : 0; }\n"),
+         (": (u64)rules->entry, rules->site,", ": rules->duty == HOUR || rules->duty == BATCH || rules->duty == VOIDS ? (u64)rules->entry : core_stamped(hook, (u64)rules->entry), rules->site,"))
+    edit(app / "native" / "threads.c", ("    core_cursor_is(t);\n", "    core_cursor_is(t);\n    void core_stamp_ring(void);\n    core_stamp_ring();\n"))
+    edit(app / "native" / "notes.c", ("    is_steady = has_steady_clock();\n", "    is_steady = has_steady_clock();\n    void core_stamps_begin(void);\n    core_stamps_begin();\n"))
+    edit(core / "hook" / "hook.blood",
+         ("pub extern service Observers {\n", "pub extern service Observers {\n    priv fn stamp_of(tag: u64) -> u64 = \"hooks_stamp_of\";\n"),
+         ("let plan = TapPlan { at, observer: landing.entry, tag: landing.tag, site, carried: what }", "let plan = TapPlan { at, observer: landing.entry, tag: landing.tag, site, carried: what, stamp: Observers.stamp_of(landing.tag) }"),
+         ("tag: at + TAP_BINDING, ..plan }", "tag: at + TAP_BINDING, stamp: 0, ..plan }"))
+    edit(core / "hook" / "tap.blood",
+         ("priv const TAP_UNWIND: u64 = 512\npriv const TAP_LEAF: u64 = 544\npriv const TAP_COMPLETION: u64 = 552\npriv const TAP_TABLE: u64 = 560\n",
+          "priv const TAP_UNWIND: u64 = 1024\npriv const TAP_LEAF: u64 = 1056\npriv const TAP_COMPLETION: u64 = 1064\npriv const TAP_FRONT: u64 = 1072\npriv const TAP_TABLE: u64 = 1088\n"),
+         ("    site: u64\n    carried: Carried\n}\n", "    site: u64\n    carried: Carried\n    stamp: u64\n}\n" + FRONT),
+         ("    let Prologue { code, .. } = move prologue\n", "    let (code, straight_on) = tap_front(plan)\n    let begin = code.len()\n    code.push_bytes(prologue.code)\n"),
+         ("    let end = code.len()\n    code.resize(TAP_UNWIND, 0)\n", "    let end = code.len()\n    if begin != 0 {\n        code.put_u32_le(straight_on, (end - straight_on - 4).to_u32())\n        code.push_bytes(GIVEN_BACK)\n        push_carried(mut code, plan, original)?\n        code.push_byte(0xc3)\n    }\n    let stamped = code.len()\n    code.resize(TAP_UNWIND, 0)\n"),
+         ("    code.push_bytes([1, 1, 1, 0, 1, 2, 0, 0])\n", "    code.push_bytes([1, 1, 1, 0, 1, 2, 0, 0])\n    code.resize(TAP_FRONT, 0)\n    code.push_bytes([1, 4, 3, 0, 4, 0xb0, 2, 0, 1, 2, 0, 0])\n    code.resize(TAP_TABLE, 0)\n"),
+         ("    push_function(mut page, 0, continuation, TAP_UNWIND)\n", "    push_function(mut page, 0, begin, TAP_FRONT)\n    push_function(mut page, begin, continuation, TAP_UNWIND)\n"),
+         ("    push_function(mut page, returning, end, TAP_LEAF)\n", "    push_function(mut page, returning, end, TAP_LEAF)\n    if begin != 0 {\n        push_function(mut page, end, end + 4, TAP_FRONT)\n        push_function(mut page, end + 4, stamped, TAP_LEAF)\n    }\n"))
+
+
+FRONT = """priv const GIVEN_BACK: [u8; 4] = [0x41, 0x5b, 0x58, 0x9d]
+/// The shortest way through a tap, in front of the bridge: RAX, R11 and the flags are kept, the note written, and the tap's instructions run behind the page's end.
+/// Answers the code and where in it the distance to there stands.
+priv fn tap_front(plan: TapPlan) -> (std.bytes.Bytes, u64) {
+    let code = std.bytes.Bytes.new()
+    if plan.stamp == 0 { return (move code, 0) }
+    code.push_bytes([0x9c, 0x50, 0x41, 0x53, 0x49, 0xbb])
+    code.push_u64_le(plan.stamp)
+    code.push_bytes([0x45, 0x8b, 0x1b, 0x41, 0x83, 0xfb, 0x01])
+    let today = push_leave(mut code, [0x0f, 0x82])
+    let bare = push_leave(mut code, [0x0f, 0x84])
+    code.push_bytes([0x65, 0x49, 0x8b, 0x03, 0x48, 0x85, 0xc0])
+    let no_ring = push_leave(mut code, [0x0f, 0x84])
+    code.push_bytes([0xc7, 0x00])
+    code.push_u32_le(plan.tag.to_u32())
+    code.push_bytes([0x48, 0x89, 0x48, 0x10, 0x48, 0x89, 0x50, 0x18, 0x4c, 0x89, 0x40, 0x20, 0x4c, 0x89, 0x48, 0x28, 0x66, 0x83, 0xc0, 0x30, 0x65, 0x49, 0x89, 0x03])
+    code.put_u32_le(bare, (code.len() - bare - 4).to_u32())
+    let straight_on = push_leave(mut code, [0xe9])
+    code.put_u32_le(today, (code.len() - today - 4).to_u32())
+    code.put_u32_le(no_ring, (code.len() - no_ring - 4).to_u32())
+    code.push_bytes(GIVEN_BACK)
+    (move code, straight_on)
+}
+priv fn push_leave(mut code: std.bytes.Bytes, jump: [u8]) -> u64 {
+    code.push_bytes(jump)
+    code.push_u32_le(0)
+    code.len() - 4
+}
+"""
 
 
 def names_nothing_left_out(to, flavour):
@@ -504,10 +642,71 @@ def wide_instructions(dll):
     return blood.wide_code(dll, blood.KEEPS_WIDE["collector"])
 
 
+def dll_exports(dll):
+    read = shutil.which("llvm-readobj", path=environment()["PATH"])
+    return re.findall(r"Name: (\S+)", subprocess.run([read, "--coff-exports", str(dll)], capture_output=True, text=True, check=True).stdout)
+
+
+def inspect_ship_dll(dll, hooks_text, status=None, flavour="ship", placeless=frozenset(), required_stages=None, exports=None):
+    """Inspect a shipped collector DLL against its hooks.def (and optional matched status.json): count every retained
+    exported role and excluded family, and refuse commented hooks, missing/extra callback exports, or missing stages."""
+    problems = []
+    if hidden := game.commented_hooks_in(hooks_text):
+        problems.append(f"hooks.def hides {len(hidden)} commented line(s): {hidden[0]}")
+    parsed = game.expected_hook_exports(hooks_text)
+    expected_roles = parsed["roles"]
+    expected_callbacks = expected_roles["before"] | expected_roles["after"] | expected_roles["notice"]
+    for fid, info in parsed["families"].items():
+        if info["essential"] and not info["hooks"]:
+            problems.append(f"essential family {info['status']} ({fid}) has no hooks")
+    names = set(dll_exports(dll) if exports is None else exports)
+    actual_before = {n for n in names if n.startswith("core_") and n.endswith("_before")}
+    actual_after = {n for n in names if n.startswith("core_") and n.endswith("_after")}
+    actual_notice = {n for n in names if n.startswith("core_") and n.endswith("_notice")}
+    actual_callbacks = actual_before | actual_after | actual_notice
+    if missing := sorted(expected_callbacks - actual_callbacks):
+        problems.append(f"{len(missing)} hook callback exports missing from {Path(dll).name}: {', '.join(missing[:8])}")
+    if extra := sorted(actual_callbacks - expected_callbacks):
+        problems.append(f"{len(extra)} unexpected hook callback exports in {Path(dll).name}: {', '.join(extra[:8])}")
+    non_hook = names - actual_callbacks
+    retained_roles = {
+        "hook_before": len(actual_before),
+        "hook_after": len(actual_after),
+        "hook_notice": len(actual_notice),
+        "worker_parts": sum(n.startswith("collector_") for n in non_hook),
+        "core_entries": sum(n.startswith("core_") for n in non_hook),
+        "runtime": sum(n.startswith("blood_") for n in non_hook),
+        "hooks_held": int("hooks_held" in non_hook),
+    }
+    excluded = {}
+    stage_counts = {}
+    if status is not None:
+        with_hooks = game.families_in(hooks_text)
+        essential = game.essential_families_in(hooks_text)
+        expected_unread = None if flavour == "few" else frozenset()
+        categorized, wrong = game.judge_failed_families(status.get("failed_hook_families") or [], with_hooks, essential, placeless, expected_unread=expected_unread, expected_disabled=frozenset())
+        excluded = {k: [f["family"] for f in v] for k, v in categorized.items() if v}
+        for bad in wrong:
+            problems.append(f"family {bad.get('family')} failed at stage {bad.get('stage')}: {bad.get('cause')}")
+        expected_stages = (game.SHIP_HOUR_STAGES if flavour != "few" else frozenset()) if required_stages is None else required_stages
+        for err in game.judge_hour_stages(status, required_stages=expected_stages):
+            problems.append(err)
+        stage_counts = {e["stage"]: int(e.get("calls", 0)) for e in ((status.get("hour_stages") or {}).get("totals") or []) if "stage" in e}
+    summary = {
+        "total_exports": len(names),
+        "retained_roles": retained_roles,
+        "families_total": len(parsed["families"]),
+        "families_essential": sum(1 for info in parsed["families"].values() if info["essential"]),
+        "hooks_by_kind": parsed["by_kind"],
+        "excluded_families": excluded,
+        "stage_counts": stage_counts,
+    }
+    return not problems, summary, problems
+
+
 def is_harmless(dll, name):
     """Nobody can make this DLL fail on purpose."""
-    read = shutil.which("llvm-readobj", path=environment()["PATH"])
-    names = re.findall(r"Name: (\S+)", subprocess.run([read, "--coff-exports", str(dll)], capture_output=True, text=True, check=True).stdout)
+    names = dll_exports(dll)
     ok = says(bool(names) and not [name for name in names if re.search("rehears|reach|look$|stopped|functions|die|enlist|gate", re.sub("propagate|aggregate", "", name))], f"{name}: nobody outside can make it fail or look into it: it exports {', '.join(names)}")
     return says(b"alloc_fault requested but this collector" in dll.read_bytes(), f"{name}: a failure that collector.json asks for is refused by name") and ok
 
@@ -519,18 +718,28 @@ def leaves_a_stranger(dll, name):
     return says(code == 0 and sum(line.startswith("PASS") for line in lines) >= 5, f"{name}: the finished DLL was loaded once, into a program that isn't the game ({code})")
 
 
+def starts_pool(code):
+    # A required Tasks effect inherits its caller's provider. The collector supplies
+    # Deterministic, so those readers run on the calling thread.
+    code = re.sub(r"(\bneeds\s*\{[^{}]*?)\bstd\.tasks\.Tasks(?=\s*[,}])", r"\1", code)
+    return bool(re.search(r"std\.tasks(?!\.Tasks\.Deterministic\b)|par_map|PoolTasks", code))
+
+
 def ship():
     """The DLL as it ships: nobody can make it fail on purpose, it runs on an old processor, and it never starts Blood's pool."""
     if not build_dll("ship", "ship"):
         return False
     dll, source = WORK / "ship" / "collector.dll", sources("ship")
     ok = is_harmless(dll, "ship")
+    hooks_text = (source / "pkg/collector/native/hooks.def").read_text(encoding="utf-8")
+    roles_ok, summary, role_problems = inspect_ship_dll(dll, hooks_text)
+    ok &= says(roles_ok, f"ship: every retained hook role matches hooks.def ({summary['retained_roles']}, {summary['families_total']} families): {'; '.join(role_problems) or 'ok'}")
     ok &= says(not (source / "apps/collector/native/rehearsal.c").exists() and "core_reach" not in (source / "pkg/collector/core/rehearsal.blood").read_text(encoding="utf-8"), "the places where a test makes it fail are not in its sources")
     wide = wide_instructions(dll)
     ok &= says(not wide, f"it has no instruction that needs AVX but those that keep the game's own registers and those behind the list's door: {len(wide)}")
     code = "\n".join(line for folder in ("pkg/collector", "apps/collector") for path in (source / folder).rglob("*.blood")
                      for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("//"))
-    ok &= says(not re.search(r"std\.tasks(?!\.Tasks\.Deterministic)|par_map|PoolTasks", code), "nothing of ours starts Blood's own threads, which never end")
+    ok &= says(not starts_pool(code), "nothing of ours starts Blood's own threads, which never end")
     ok &= leaves_a_stranger(dll, "ship")
     ok &= says("@indirect" not in code, "Blood has no way to call an address, so it never stands above the game's code")
     return ok
@@ -604,6 +813,17 @@ def main(words):
     known = [name for name, (where, *_) in controls.CONTROLS.items() if where != "measure"]
     if verb == "ship":
         return 0 if ship() else 1
+    if verb == "inspect-ship":
+        import json
+        if len(names) < 2:
+            raise SystemExit("usage: run.py inspect-ship DLL HOOKS_DEF [STATUS_JSON]")
+        hooks_text = Path(names[1]).read_text(encoding="utf-8")
+        status = json.loads(Path(names[2]).read_text(encoding="utf-8")) if len(names) > 2 else None
+        ok, summary, problems = inspect_ship_dll(Path(names[0]), hooks_text, status=status, placeless=frozenset({"apply_damage_step"}))
+        print(json.dumps(summary, indent=2, sort_keys=True), flush=True)
+        for p in problems:
+            print(f"FAIL {p}", flush=True)
+        return 0 if ok else 1
     if verb == "fall":
         return 0 if fall.everything(sys.modules[__name__]) else 1
     if verb == "hooks":

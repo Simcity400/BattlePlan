@@ -112,6 +112,7 @@ def prove(source_exe: Path, run_args: list[str], laid_root: Path | None) -> None
                 problems = rsw.resource_problems(name, stamp.LOOKS[name].file, spec_by_program[name], pe["resources"], fake_manifest)
                 assert not problems, f"{name}/{channel} resource_problems: {problems}"
 
+            # Ask Windows Explorer's own APIs!
             win_strings = windows_version_strings(copy)
             assert win_strings["ProductName"] == f"{stamp.LOOKS[name].product} ({channel})", win_strings
             assert win_strings["FileDescription"] == f"{stamp.LOOKS[name].name} ({channel})", win_strings
@@ -123,12 +124,15 @@ def prove(source_exe: Path, run_args: list[str], laid_root: Path | None) -> None
             assert icons >= 1, f"{name}/{channel}: ExtractIconExW reported {icons} icons"
             print(f"PASS stamp {name} ({channel}): subsystem={pe['subsystem']}, icons={icons}, ProductName={win_strings['ProductName']!r}, sections={section_names(copy)}")
 
+        # Run the stamped CUI and GUI binaries on Windows to prove the OS loader accepts the grown .rsrc & moved .reloc.
         for target_name in ("cli-alpha.exe", "battleplan-nightly.exe"):
             exe = work / target_name
             res = subprocess.run([str(exe), *run_args], capture_output=True, text=True, timeout=30)
+            # Signer without args exits 2 with usage; cli without args exits 2 with usage — either way the OS loader ran it (not STATUS_INVALID_IMAGE_FORMAT).
             assert res.returncode in (0, 2), f"{target_name} unexpected exit {res.returncode} (stdout={res.stdout!r}, stderr={res.stderr!r})"
             print(f"PASS Windows loader executed stamped {target_name} cleanly (exit {res.returncode})")
 
+        # Refusal check: trailing overlay bytes must be refused without modifying file.
         with_overlay = work / "overlay.exe"
         shutil.copy2(source_exe, with_overlay)
         with_overlay.write_bytes(with_overlay.read_bytes() + b"trailing-overlay")

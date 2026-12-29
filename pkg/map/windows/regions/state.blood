@@ -78,7 +78,7 @@ pub fn bind_state(mut out: map.windows.land_combat.host.Bindings, desk: map.wind
         let facts = Facts { desk, sheet, province: own, state, name }
         facts.show_province(mut out, mut speech)
         facts.show_stakeholders(mut out, mut speech)
-        facts.show_resources(mut out)
+        facts.show_resources(mut out, mut speech.names)
         facts.show_occupation(mut out, mut speech)
         facts.show_buildings(mut out)
         facts.show_state_hovers(mut out, mut speech)
@@ -128,7 +128,8 @@ priv fn energy_text(desk: map.windows.land_combat.host.Desk, row: Result<record.
     let holder = map.cards.present(desk.links.slot(state.controller), "country ${state.controller} has no CountryLinks row")?
     let sees = desk.vision.seen.shares_vision_proven(holder) catch { unknown => fail map.cards.refused(unknown.clause()) }
     if !sees { return said(desk, "", "PRODUCTION_UNKNOWN_ENERGY_AMOUNT", [])? }
-    "${content.tables.fixed_round(state_energy(desk, state)?)}"
+    let energy = state_energy(desk, state, building_inputs(desk, state.id)?)?
+    "${content.tables.fixed_round(energy.total)}"
 }
 priv fn slots_text(desk: map.windows.land_combat.host.Desk, row: Result<record.tables.domains.world.StateRow, content.Refused>) -> str fails { content.Refused } {
     let state = read_of(row)?
@@ -184,12 +185,18 @@ priv fn Facts.show_victory_points(facts: Facts, mut out: map.windows.land_combat
 /// Name, holder and land of the province in one line.
 priv fn Facts.province_title(facts: Facts) -> str fails { content.Refused } {
     let id = facts.province.id
-    let name = facts.desk.province_name(id)?
-    if name.is_empty() { name = facts.say("STATE_PROVINCE", [])? }
-    if facts.slot(facts.state.owner)? != facts.slot(facts.province.controller)? { name = facts.say("STATE_PROVINCE_NAME_OCCUPIED_COLOR", [("PROVINCE", .Text(name.clone()))])? }
+    let name = facts.desk.own_name(id)?
+    let is_taken = facts.slot(facts.state.owner)? != facts.slot(facts.province.controller)?
     let flag = map.windows.land_combat.host.flag_in_text(facts.desk.flags.key(facts.province.controller)?)
-    let .Some(land) = land_of(facts.desk, id) else { fail map.cards.refused("province $id has no terrain in the content") }
-    facts.say("STATE_PROVINCE_PLUS_TAG", [("PROVINCE", .Text(name)), ("TAG", .Text(flag)), ("TYPE", .Text(land))])?
+    let .Some(kind) = land_of(facts.desk, id) else { fail map.cards.refused("province $id has no terrain in the content") }
+    facts.desk.words.checked(province_line(facts.desk.words.texts, name, is_taken, flag, kind)?)?
+}
+/// The line as the game writes it (0x1417e6820): a province without a name of its own is called Province, for the state's name stands above, and the land has the name that the texts give its key (0x14066b710).
+fn province_line(texts: content.texts.localisation.Localisation, name: str, is_taken: bool, flag: str, kind: str) -> str fails { content.Refused } {
+    let called = if name.is_empty() { map.base.localised(texts, "STATE_PROVINCE", [])? } else { name.clone() }
+    if is_taken { called = map.base.localised(texts, "STATE_PROVINCE_NAME_OCCUPIED_COLOR", [("PROVINCE", .Text(called.clone()))])? }
+    let land = if texts.defines(kind) { map.base.localised(texts, kind, [])? } else { kind.clone() }
+    map.base.localised(texts, "STATE_PROVINCE_PLUS_TAG", [("PROVINCE", .Text(called)), ("TAG", .Text(flag.clone())), ("TYPE", .Text(land))])?
 }
 
 /// The signs of the modifiers that scripts gave the state. True when there is one.
@@ -395,39 +402,44 @@ fn Facts.cores_row(facts: Facts) -> record.tables.domains.politics.StateCoreRow 
 
 // Resources
 
-priv const RESOURCE_HOVER: str = "state view resource hover: its amount breakdown lists the sources of the state's resource modifiers, which are not recorded"
-
-priv fn Facts.show_resources(facts: Facts, mut out: map.windows.land_combat.host.Bindings) {
-    let read = try facts.resource_rows(mut out)
+priv fn Facts.show_resources(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords) {
+    let read = try facts.resource_rows(mut out, mut names)
     match read {
         .Ok(rows) => {
-            if !rows.is_empty() { out.refuse(RESOURCE_HOVER) }
             fill_grid(mut out, facts.sheet, "state_resources_entries", RESOURCE_ENTRY, rows)
         }
         .Err(refusal) => withhold_named(mut out, facts.sheet, ["state_resources_entries"], "state view resources: ${refusal.why}")
     }
 }
-priv fn Facts.resource_rows(facts: Facts, mut out: map.windows.land_combat.host.Bindings) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
+priv fn Facts.resource_rows(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
     let (frame, run) = (facts.frame(), facts.desk.at.run)
     let known = map.cards.cards_of(facts.desk.world)?.resources()?
     let .Some(buildings) = map.cards.there_in(facts.desk.world.basis().names.buildings) else { fail map.cards.refused("the recorded building types are not read") }
     let words = map.cards.told(try map.base.sight.ResourceWords.read(frame, run, buildings))?
-    let amounts = map.cards.told(try map.base.sight.state_amounts(frame, run, known, words, facts.state.id))?
+    let amounts = map.cards.told(try map.base.sight.state_operands(frame, run, known, words, facts.state.id))?
+    let inputs = try building_inputs(facts.desk, facts.state.id)
     let rows: Vec<map.windows.land_combat.host.Values> = []
-    for (definition, amount) in amounts {
+    for (definition, operands) in amounts {
+        let amount = content.tables.state_resources.state_resource_amount(operands)
         if amount == 0 { continue }
         let values = map.windows.land_combat.host.Values.new()
         if definition.icon_frame is .Some(frame_number) { values.set_frame("resource", frame_number.wrapping_sub(1)) } else {
             out.withhold_in(mut values, ["resource"], "state view resource ${definition.name}: its declaration has no icon frame")
         }
         values.set_text("amount", "${rounded(amount)}")
-        values.refuse_hovers(["resource", "amount"])
+        match (try facts.resource_hover(mut names, definition, operands, inputs)) {
+            .Ok(tip) => for field in ["resource", "amount"] { values.set_hover(field, .Some(tip.main.clone()), .Some(tip.later.clone())) }
+            .Err(why) => {
+                values.refuse_hovers(["resource", "amount"])
+                out.refuse("state view resource hover ${definition.name}: ${why.why}")
+            }
+        }
         rows.push(values)
     }
     rows
 }
 /// The nearest whole number; a half goes away from 0.
-priv fn rounded(value: i64) -> i64 {
+fn rounded(value: i64) -> i64 {
     let (whole, rest) = (value / 100_000, value % 100_000)
     if rest > 49_999 { whole + 1 } else if rest < -49_999 { whole - 1 } else { whole }
 }

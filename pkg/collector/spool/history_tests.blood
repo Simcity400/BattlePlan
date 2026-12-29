@@ -133,3 +133,71 @@ test "a file that couldn't be read just now needs no new one" {
     assert unread(.Unopened { detail: "busy" }).may_retry && !unread(.CutShort).may_retry
     assert unread(.NotARecording).is_new_file && unread(.Damaged { what: "a run", detail: "is short" }).is_new_file
 }
+
+test "branches are numbered behind those of sessions that are not in the recording yet" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let history = History.of(REPLAYS, a_session(), [], { _ => true })?
+        defer history.close()
+        history.left = [collector.core.LeftBranches { campaign: CAMPAIGN.clone(), last: 7 }]
+        history.put(Known { campaign: CAMPAIGN, refused: .None, prior: [a_prior(a_session())?], lease: .None })
+        // The recording ends with branch 4, and nothing is recorded of the other campaign.
+        for (campaign, load, expected) in [(CAMPAIGN, 6i64, 8u64), (OTHER, 5, 1)] {
+            let Start { tracker, lease, .. } = history.begin(campaign, a_session())?
+            let_go(move lease)
+            assert tracker.observe(.None, FIRST + 5, .Some(load), [])?.branch == expected
+        }
+        // A number at the end of all numbers would leave none for this session.
+        let tracker = record.records.BranchTracker.new()
+        tracker.number_past(std.u64.MAX)
+        tracker.begin_session(1)?
+        assert tracker.observe(.None, FIRST, .None, [])?.branch == 1
+    }
+}
+
+test "a session goes on behind one whose hours still wait as if they were in the recording" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let numbers = LastNumbers.none()
+        numbers.market = .Some(3)
+        numbers.map_events = (2, 70)
+        let writer = a_writer()?
+        defer writer.close()
+        for i in 0..5i32 { assert hand_clock(mut writer, a_head(FIRST + i, 1))? }
+        assert writer.finish([], [], [], 0, 1)
+        writer.hand_over(numbers)
+        let left = std.sys.Fs.read(std.path.join(ROOT, record.session.HANDED_OVER_FILE))?
+        let handed = [record.session.HandedOver.read(left)?]
+        // Cut off or changed it is none, and the recorder waits.
+        assert (try record.session.HandedOver.read(left[..left.len() - 1])).is_err()
+        let changed = left.clone()
+        changed[9] ^= 1
+        assert (try record.session.HandedOver.read(changed)).is_err()
+
+        // The recording lacks every one of the five hours.
+        let another = a_session()
+        another.id = 12
+        for (own, expected) in [(a_session(), (1u64, true)), (another, (2, false))] {
+            let history = History.behind(REPLAYS, own, [], handed, { _ => true })?
+            defer history.close()
+            assert history.last.market == .Some(3) && history.last.map_events == (2, 70) && history.last.first_world == 1
+            let Start { tracker, world, lease } = history.begin(CAMPAIGN, own)?
+            let_go(move lease)
+            assert world == .Some(1) && tracker.recorded_hours(1) == .Some([FIRST, FIRST + 1, FIRST + 2, FIRST + 3, FIRST + 4])
+            // The game stood still: the next hour is one of the same branch, for the same session.
+            let next = tracker.observe(.None, FIRST + 5, .Some(5), [])?
+            assert next.branch == expected.0 && next.start.is_none() == expected.1
+            // A save from the hours that wait. The branch that it was made on is known.
+            let loaded = tracker.observe(.Some(FIRST + 2), FIRST + 2, .Some(6), [])?
+            assert loaded.start is .Some(start) && start.parent == .Probable { branch: 1, hour: FIRST + 2 }
+        }
+        // The hour that was read last is there already, as it is behind a recording that has it.
+        let again = Writer.new("/second", a_session(), History.behind(REPLAYS, a_session(), [], handed, { _ => true })?)
+        defer again.close()
+        assert !hand_clock(mut again, a_head(FIRST + 4, 1))? && hand_clock(mut again, a_head(FIRST + 5, 1))?
+        assert again.lost == 0 && again.campaigns[0].tracker.last_seen() == .Some((1, FIRST + 5))
+        // Whoever comes third is told of all.
+        assert again.finish([], [], [], 0, 1)
+        again.hand_over(numbers)
+        let third = record.session.HandedOver.read(std.sys.Fs.read(std.path.join("/second", record.session.HANDED_OVER_FILE))?)?
+        assert third.campaigns.len() == 1 && third.campaigns[0].branches.len() == 1 && third.campaigns[0].branches[0].hours == [(FIRST, FIRST + 5)]
+    }
+}

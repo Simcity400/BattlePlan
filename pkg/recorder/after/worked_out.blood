@@ -1,5 +1,5 @@
 /// What an opening would have to work out of a run that ended, made once and put into the recording: the findings (`facts.all.FINDINGS`)
-/// and the looks of the map (`record.looks`).
+/// and the looks of the map (`record.looks`), and then the whole steps of its charts.
 namespace recorder.after
 
 /// It names runs, rows and hours and no place in the file. A run that ended never changes, so this stays right when the end of the recording is laid anew.
@@ -50,10 +50,36 @@ priv fn work_out_lacking(on: record.file.Recording, rules: Option<record.looks.R
             }
             for table in move made { worked.tables.push(move table) }
         }
+        for table in move facts.all.leaf_tables(on, on.runs[at], worked.missing, stop)? { worked.tables.push(move table) }
+        // Whose rows they are, once the findings themselves are there: those of earlier runs come first.
+        let leaves = [finding for finding in facts.all.lacking_leaves(on, on.runs[at]) if !worked.missing.contains(no_leaves(on, at, finding))]
+        if !leaves.is_empty() {
+            let made = facts.all.leaves_for(on, on.runs[at], leaves, worked.tables, stop, mut unpacker)?
+            for finding in leaves {
+                let note = no_leaves(on, at, finding)
+                if !made.any({ table => table.name == note.name }) { worked.note(note) }
+            }
+            for table in move made { worked.tables.push(move table) }
+        }
         let .Some(own) = rules else { continue }
-        if worked.missing.contains(no_looks(on, at)) || record.looks.held_for(on, at, own, mut unpacker) is .Some(_) { continue }
+        if worked.missing.contains(no_looks(on, at)) || record.looks.are_in_parts(on.container, on.runs[at].directory) || record.looks.held_for(on, at, own, mut unpacker) is .Some(_) { continue }
         let looks = record.looks.work_out(on, at, own, stop)?
         if looks.is_whole() { worked.looks.push((record.looks.section_of(looks.run), looks.encode(own))) } else { worked.note(no_looks(on, at)) }
+    }
+    worked
+}
+
+/// The whole steps of charts that the first run lacks which has ended and lacks some (`facts.all.step_tables`): one run after the other, each in a revision, so that nobody holds those of a whole campaign and what is made
+/// stays made. Like `work_out`, but that nobody waits for them who opens the recording: they come behind the findings, so
+/// that a game that starts meanwhile takes no finding away. A campaign of 22 years takes a minute of processors, one evening's hours a few seconds.
+pub fn work_out_steps(on: record.file.Recording, stop: record.write.Stop) -> WorkedOut needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let unpacker = on.container.unpacker()
+    let worked = WorkedOut { tables: [], looks: [], missing: record.write.missing(on.container, mut unpacker), has_notes: false }
+    unpacker.close()
+    for run in on.runs {
+        stop.check()?
+        worked.tables.append_move(facts.all.step_tables(on, run, worked.missing, stop)?)
+        if !worked.tables.is_empty() { return worked }
     }
     worked
 }
@@ -67,6 +93,11 @@ fn WorkedOut.note(mut worked: WorkedOut, note: record.write.LeftOut) {
 fn no_table(on: record.file.Recording, at: u64, finding: facts.all.Finding) -> record.write.LeftOut {
     let (name, version) = finding.called()
     record.write.LeftOut { run: on.runs[at].directory.run, name: "${record.write.FINDING}$name", version }
+}
+/// The same of its leaves by country.
+fn no_leaves(on: record.file.Recording, at: u64, finding: facts.all.Finding) -> record.write.LeftOut {
+    let (name, version) = facts.all.leaves_called(finding) ?? ("", 0)
+    record.write.LeftOut { run: on.runs[at].directory.run, name, version }
 }
 /// The note that a run's looks can't be made.
 fn no_looks(on: record.file.Recording, at: u64) -> record.write.LeftOut { record.write.LeftOut { run: on.runs[at].directory.run, name: record.looks.section_of(on.runs[at].directory.run), version: record.looks.VERSION.to_u32() } }

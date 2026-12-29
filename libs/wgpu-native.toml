@@ -7,7 +7,7 @@ patches = ["errors-are-values.patch", "wgpu-30.patch", "handles.patch", "offers.
 [cargo]
 toolchain = "1.100.1"
 submodules = ["ffi/webgpu-headers"]
-features = ["wgsl", "spirv", "vulkan", "dx12", "gles"]
+features = ["wgsl", "spirv", "vulkan"]
 env = { WGPU_NATIVE_VERSION = "v30.0.1" }
 
 [take]

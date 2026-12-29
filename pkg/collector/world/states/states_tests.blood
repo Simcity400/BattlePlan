@@ -3,6 +3,8 @@ namespace collector.world.states
 /// Where the database of buildings names the infrastructure, and where that keeps its largest level in a state.
 priv const INFRASTRUCTURE_AT: u64 = 0x3b0
 priv const STATE_MAXIMUM_AT: u64 = 0x2b8
+priv const ENABLE_TECHNOLOGIES_AT: u64 = 0x1ec
+priv const TECHNOLOGY_LIMITS_AT: u64 = 0x58
 priv const PER_LEVEL_AT: u64 = 0x33e_5080
 priv const DEFAULT_MAXIMUM_AT: u64 = 0x33e_5274
 /// Where the program names the database of states. There is none, and that can be read: what can't is looked for again at every hour.
@@ -44,14 +46,16 @@ priv fn mapped() -> (collector.world.Made, [u64; 2]) {
 priv fn marks(which: collector.timing.Marks) -> u32 { std.arena.Ordinal.index(which).to_u32() }
 /// An hour, with a look of its own.
 priv fn live(mut states: States, made: collector.world.Made, hour: i32) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
-    let times = collector.timing.TableTimes.new()
-    let (is_whole, told) = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        states.each_picture() { mut picture => picture.compare_by_reading() }
-        let is_whole = states.read(collector.projection.At { game: collector.world.GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }, mut times)
-        let told = states.tell(collector.projection.Stretch.from_hour(1, 0), mut times)
-        states.each_picture() { mut picture => picture.settled() }
-        (is_whole, told)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        read_hour(mut states, hour)
     }
+}
+priv fn read_hour(mut states: States, hour: i32) -> Tables needs { collector.core.Reading, collector.workers.Crews } {
+    let times = collector.timing.TableTimes.new()
+    states.each_picture() { mut picture => picture.compare_by_reading() }
+    let is_whole = states.read(collector.projection.At { game: collector.world.GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }, mut times)
+    let told = states.tell(collector.projection.Stretch.from_hour(1, 0), mut times)
+    states.each_picture() { mut picture => picture.settled() }
     assert is_whole
     told
 }
@@ -144,6 +148,125 @@ test "a script asks for the states it lists, or for all" {
     assert asked_of(collector.core.ScriptedMaps { all_controllers: true, victory_point: true, ..collector.core.ScriptedMaps.none() }, 6) == (true, true)
 }
 
+test "the state panel notices a bonus and a control share changing without any hook" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        assert collector.timing.Marking.open(marks(.States), 16) != 0 && collector.timing.Marking.open(marks(.Occupation), 16) != 0
+        let (made, places, buildings, _) = built()
+        let groups = made.alloc(16)
+        made.put_list(places[0] + 0x198, groups, 2)
+        made.put_32(places[0] + 0x1b0, 10)
+        made.put_32(groups, 7)
+        made.put_32(groups + 4, 4)
+        made.put_32(groups + 8, 3)
+        made.put_32(groups + 12, 6)
+        let states = States.new(collector.core.ScriptedMaps.none())
+        let first = states_in(live(mut states, made, 1).states)
+        assert first[0].controller_weights is .Value(.Some(weights)) && weights.total == 10 && weights.entries[0].weight == 4 && weights.entries[1].country == 3
+        assert first[0].building_limits is .Value(.Some(before)) && before.entries[0].maximum == 5
+        assert first[0].province_limits == .Value(.Some([])) && first[0].slot_queues == .Value(.Some(record.tables.domains.world.SlotQueues { planned: 0, entries: [] }))
+        let out = std.bytes.Bytes.new()
+        record.rows.put_rows(first, mut out)?
+        let at: u64 = 0
+        let stored: Vec<record.tables.domains.world.StateRow> = record.rows.take_rows(first.len(), out, mut at)?
+        assert stored == first && at == out.len()
+        let cells = record.rows.Cells.new()
+        record.rows.put_row_cells(first[0], std.u64.MAX, mut cells)?
+        for field in cells.len() - 4..cells.len() { cells.states[field] = .Unrecorded }
+        let old: record.tables.domains.world.StateRow = record.rows.row_from_cells(record.rows.Row.key(first[0]), std.u64.MAX, cells)?
+        assert old.controller_weights is .NotRecorded && old.building_limits is .NotRecorded
+        assert old.province_limits is .NotRecorded && old.slot_queues is .NotRecorded
+        states.settled()
+        made.put_32(groups + 4, 7)
+        made.put_32(groups + 12, 3)
+        made.put_32(buildings[0] + 0x1e8, 0xffff)
+        let after = states_in(live(mut states, made, 2).states)
+        assert after.len() == 1 && after[0].controller_weights is .Value(.Some(other)) && other.entries[1].weight == 3
+        assert after[0].building_limits is .Value(.Some(changed)) && changed.entries[0].maximum == 4 && changed.entries[0].bonus == -1
+        states.settled()
+        assert live(mut states, made, 3).states is .Same { .. }
+        states.settled()
+        made.put_32(places[0] + 0x1a4, 3)
+        let partial = states_in(live(mut states, made, 4).states)
+        assert partial[0].controller_weights == .Value(.None) && partial[0].building_limits == after[0].building_limits
+        states.settled()
+        collector.timing.Marking.close(marks(.States))
+        collector.timing.Marking.close(marks(.Occupation))
+    }
+}
+
+test "the panel follows a new country object even when the controller number and the old technology stay the same" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        assert collector.timing.Marking.open(marks(.States), 16) != 0 && collector.timing.Marking.open(marks(.Occupation), 16) != 0
+        let (made, places, buildings, _) = built()
+        let kind = made.long_at(buildings[0] + engine.world.Building.TEMPLATE.offset)
+        made.put_32(kind + ENABLE_TECHNOLOGIES_AT, 1)
+        for state in places {
+            made.put_32(state + engine.world.State.CONTROLLER.offset, 1)
+            made.put_32(state + engine.world.State.OWNER.offset, 1)
+        }
+        let (first, other, united) = (made.alloc(0x1800), made.alloc(0x1800), made.alloc(0x1800))
+        for (country, id, level) in [(first, 1u32, 3u32), (other, 1, 4), (united, 2, 5)] {
+            made.put_table(country, engine.country.Country.VTABLE_RVA)
+            made.put_32(country + engine.country.Country.ID.offset, id)
+            let tech = made.alloc(0x100)
+            made.put_64(country + engine.country.Country.TECHNOLOGY_STATUS.offset, tech)
+            made.put_numbers(tech + TECHNOLOGY_LIMITS_AT, [0, level])
+        }
+        let header = collector.world.GAME + engine.world.GameState.COUNTRIES.offset
+        let links = collector.world.GAME + engine.world.GameState.COUNTRY_LINKS.offset
+        made.put_addresses(header, [0, first, united])
+        made.put_numbers(links, [0, 1, 2])
+        let states = States.new(collector.core.ScriptedMaps.none())
+        let slots = made.long_at(header)
+        let numbers = made.long_at(links)
+        for (hour, country, maximum) in [(1i32, first, 3i32), (2, first, 3), (3, other, 4), (4, united, 5)] {
+            made.put_64(slots + 8, country)
+            if country == united { made.put_32(numbers + 4, 2) }
+            provide { engine.memory.Memory.Recorded(made.image()), engine.memory.Known.Nothing } {
+                let known = engine.intel.CountryMemory.new()
+                known.prepare(collector.world.GAME)
+                provide { engine.memory.Known.Countries(known) } {
+                    assert engine.memory.Known.country_in(1) is .Some(now) && now.pointer == country
+                    let _ = read_hour(mut states, hour)
+                    states.settled()
+                    assert states.census.rows[0].infrastructure is .Some(road) && road.maximum == maximum
+                    assert states.census.panel.rows[0].buildings() is .Some(limits) && limits.entries[0].maximum == maximum
+                }
+            }
+        }
+        collector.timing.Marking.close(marks(.States))
+        collector.timing.Marking.close(marks(.Occupation))
+    }
+}
+
+test "a queue alone changes a shared slot even when the state and its building level stand still" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        assert collector.timing.Marking.open(marks(.States), 16) != 0 && collector.timing.Marking.open(marks(.Occupation), 16) != 0
+        let (made, _, buildings, _) = built()
+        let kind = made.long_at(buildings[0] + engine.world.Building.TEMPLATE.offset)
+        made.put_8(kind + 0x2c0, 1)
+        let line = made.alloc(0x100)
+        made.put_addresses(buildings[0] + engine.world.Building.PRIMARY_CONSTRUCTION_LINES.offset, [line])
+        made.put_32(line + 0x48, 1)
+        let states = States.new(collector.core.ScriptedMaps.none())
+        let first = states_in(live(mut states, made, 1).states)
+        assert first[0].slot_queues is .Value(.Some(queues)) && queues.planned == 3 && queues.entries.len() == 1 && queues.entries[0].building_type == 77 && queues.entries[0].occupied == 3
+        states.settled()
+        made.put_32(line + 0x48, 2)
+        let changed = states_in(live(mut states, made, 2).states)
+        assert changed.len() == 1 && changed[0].slot_queues is .Value(.Some(next)) && next.planned == 4 && next.entries[0].occupied == 4
+        let out = std.bytes.Bytes.new()
+        record.rows.put_rows(changed, mut out)?
+        let at: u64 = 0
+        let stored: Vec<record.tables.domains.world.StateRow> = record.rows.take_rows(changed.len(), out, mut at)?
+        assert stored == changed && at == out.len()
+        states.settled()
+        assert live(mut states, made, 3).states is .Same { .. }
+        collector.timing.Marking.close(marks(.States))
+        collector.timing.Marking.close(marks(.Occupation))
+    }
+}
+
 /// The same with a category for each state, and a building of infrastructure in both.
 priv fn built() -> (collector.world.Made, [u64; 2], [u64; 2], [u64; 2]) needs { exe.sites.Sites } {
     let (made, states) = mapped()
@@ -157,6 +280,8 @@ priv fn built() -> (collector.world.Made, [u64; 2], [u64; 2], [u64; 2]) needs { 
     made.put_32(kind + 0x2c4, exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition))
     made.put_64(database + INFRASTRUCTURE_AT, kind)
     made.put_addresses(database + 0x280, [kind])
+    made.put_addresses(database + engine.parts.BuildingDatabase.TEMPLATES.offset, [0, kind])
+    made.put_32(kind + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, 1)
     made.more.clear()
     made.put_elsewhere(engine.parts.BuildingDatabase.SINGLETON_RVA.at, number_bytes(database))
     made.put_elsewhere(PER_LEVEL_AT, number_bytes((-10_000i64).to_u64()))
@@ -175,7 +300,7 @@ priv fn built() -> (collector.world.Made, [u64; 2], [u64; 2], [u64; 2]) needs { 
         made.put_64(buildings[i] + engine.world.Building.TEMPLATE.offset, kind)
         made.put_32(buildings[i] + engine.world.Building.LEVEL.offset, 0x0002_0002)
         let status = states[i] + engine.world.State.BUILDING_STATUS.offset
-        made.put_numbers(status + engine.world.ProvinceBuildings.BUILDING_INDICES.offset, [0])
+        made.put_numbers(status + engine.world.ProvinceBuildings.BUILDING_INDICES.offset, [0xffff_ffff, 0])
         made.put_addresses(status + engine.world.ProvinceBuildings.BUILDINGS.offset, [buildings[i]])
     }
     (made, states, buildings, categories)

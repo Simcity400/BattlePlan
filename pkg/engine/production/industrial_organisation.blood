@@ -9,17 +9,17 @@ pub const IndustrialOrganisation.REFERENCE: engine.memory.Field<IndustrialOrgani
 pub const IndustrialOrganisation.REFERENCE_TYPE_ID: u32 = 79
 pub const IndustrialOrganisation.TOKEN: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x38 }
 const IndustrialOrganisation.TABLE: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0 }
-const IndustrialOrganisation.NAME: engine.memory.Field<IndustrialOrganisation, engine.memory.Text> = engine.memory.Field { offset: 0x60 }
+pub const IndustrialOrganisation.NAME: engine.memory.Field<IndustrialOrganisation, engine.memory.Text> = engine.memory.Field { offset: 0x60 }
 const IndustrialOrganisation.ICON: engine.memory.Field<IndustrialOrganisation, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
 /// The table of designs: where it lies, how many are in it, the last place of its buckets and how many lie behind them.
-const IndustrialOrganisation.HISTORY: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0xf8 }
+pub const IndustrialOrganisation.HISTORY: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0xf8 }
 const IndustrialOrganisation.HISTORY_COUNT: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x100 }
 const IndustrialOrganisation.HISTORY_LAST: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x104 }
 const IndustrialOrganisation.HISTORY_OVERFLOW: engine.memory.Field<IndustrialOrganisation, u8> = engine.memory.Field { offset: 0x108 }
 const IndustrialOrganisation.OWNER: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: engine.parts.IndustrialOrganisation.OWNER.offset }
 
 /// A design in the table: how far it lies from its bucket, plus one, the design, when it was drawn up and how many were built.
-priv const HISTORY_STRIDE: u64 = 0x40
+pub const HISTORY_STRIDE: u64 = 0x40
 priv const HISTORY_DISTANCE: u64 = 0x04
 priv const HISTORY_ITEM: u64 = 0x08
 priv const HISTORY_HOUR: u64 = 0x20
@@ -112,6 +112,30 @@ priv fn push_organisations<A: IndustrialOrganisationVisitor>(game_state: u64, sl
     has_country
 }
 
+/// The production status of a country, and where each of its organisations lies, for whoever reads them one by one.
+pub fn IndustrialOrganisation.members_of(country: engine.memory.Country) -> (u64, Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = engine.equipment.ProductionStatus.manager(country)?
+    let list = need(the<engine.equipment.ProductionStatus>(status).list(engine.equipment.ProductionStatus.ORGANISATIONS, 8), "organisation array unreadable or invalid")?
+    let members: Vec<u64> = []
+    list.pages("organisation pointers unreadable") { _ordinal, page => for one in page { members.push(one) } }?
+    (status, move members)
+}
+/// One organisation as `walk_with` tells it: its row, and its designs onto `history`. Where these can't be read there are none, and `history_failure` says why.
+pub fn IndustrialOrganisation.read_at(pointer: u64, country: u32, ordinal: u32, mut history: Vec<HistoryRow>, mut history_failure: Option<str>, mut bytes: Vec<u8>) -> IndustrialOrganisationRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.parts.IndustrialOrganisation.VTABLE_RVA, "organisation module address overflow")?
+    let fields = OrganisationFields.read(engine.memory.gather([pointer], ORGANISATION_SHAPE), 0, table)?
+    let row = fields.row(country, ordinal, mut bytes)?
+    history_failure = .None
+    if fields.history.count == 0 { return row }
+    let before = history.len()
+    let pushed = try fields.history.push_rows(row.reference, mut history)
+    if pushed is .Err(refused) {
+        history.truncate(before)
+        history_failure = .Some(refused.why.clone())
+    }
+    row
+}
+
 priv const ORGANISATION_SHAPE: engine.memory.Shape<IndustrialOrganisation> = engine.memory.Shape.new([
     engine.memory.Part { from: 0, length: 16 }
     IndustrialOrganisation.TOKEN.part()
@@ -171,7 +195,7 @@ priv fn push_organisation_text(text: engine.memory.TextAt, mut bytes: Vec<u8>, w
 priv struct DesignHistory { data: u64, count: u32, slots: u64 }
 
 /// How many places a table has: a power of two for the buckets, and behind them so many as the game adds to such a table.
-priv fn history_slots(last: u32, overflow: u8) -> u64 {
+pub fn history_slots(last: u32, overflow: u8) -> u64 {
     if last == std.u32.MAX { return 0 }
     let buckets = last + 1
     if buckets < 2 || buckets > 1u32 << 30 || buckets.popcount() != 1 || overflow.to_u32() != buckets.trailing_zeros() + 2 { return 0 }

@@ -19,9 +19,15 @@ pub fn Container.verify(container: Container, mut unpacker: Unpacker) -> Verifie
     container.verify_claims(container.distinct_claims(mut unpacker)?, mut unpacker)?
 }
 
-/// The same of some runs only.
-pub fn Container.verify_runs(container: Container, wanted: u32 -> bool, mut unpacker: Unpacker) -> Verified needs { Reading } fails { Refused } {
-    let Tally { claims, .. } = container.tally_of(false, wanted, mut unpacker)?
+/// The same of some runs only, and of each only what an hour from `since` on needs: its keys and words, and every epoch and every block of a log that reaches that far. Nothing of a run for
+/// which `since` answers with the largest number there is.
+pub fn Container.verify_runs(container: Container, since: RunRef -> i32, mut unpacker: Unpacker) -> Verified needs { Reading } fails { Refused } {
+    let tally = Tally.nothing()
+    for run in container.runs {
+        let from = since(run)
+        if from <= run.through { tally.claim_run(container, run, from, mut unpacker)? }
+    }
+    let Tally { claims, .. } = tally
     container.verify_claims(one_each(move claims), mut unpacker)?
 }
 
@@ -124,10 +130,38 @@ fn Sound.note(mut sound: Sound, extent: Extent, part: u32) {
     sound.noted.push((part, extent))
 }
 
+/// Resumable state of one full-file damage scan across short time slices.
+/// Keeps the cursor, cached run directory/year page, verified extents, and
+/// accumulated damage so resuming after `go_on() == false` continues in O(1)
+/// without re-walking healthy prefixes or re-scanning damaged blocks.
+pub struct DamageScan {
+    stage: u8 = 0
+    item: u64 = 0
+    table: u64 = 0
+    phase: u8 = 0
+    index: u64 = 0
+    year: u64 = 0
+    entry: u64 = 0
+    year_whole: bool = true
+    hours: Option<(i32, i32)> = .None
+    parts: Vec<DamagedPart> = []
+    known: Map<u64, bool> = Map.new()
+    now: Sound = Sound.nothing()
+    run_dir: Vec<RunDirectory> = []
+    year_list: Vec<EpochList> = []
+}
+pub fn DamageScan.new() -> DamageScan { DamageScan {} }
+/// Moves healthy sections verified so far into `sound` when a scan stops early.
+pub fn DamageScan.flush(mut scan: DamageScan, mut sound: Sound) {
+    for (part, extent) in scan.now.noted { sound.note(extent, part) }
+    scan.now.noted = []
+    sound.noted = []
+}
+
 /// Which parts are damaged, also those that no page shows and no question asks for: a reader is told only of what he reads. Every section's
 /// bytes are held against their check, and the blocks of logs are read to their end.
 ///
-/// It reads the whole file, so it is for a task beside the frames, once for a recording that was opened. `go_on` is asked before each table;
+/// It reads the whole file, so it is for a task beside the frames, once for a recording that was opened. `go_on` is asked between sections;
 /// nothing comes back once it says no. Fails when the recording was written anew or can't be read at the moment.
 pub fn Container.damaged_parts(container: Container, go_on: () -> bool, mut unpacker: Unpacker) -> Option<Vec<DamagedPart>> needs { Reading } fails { Refused } {
     let sound = Sound.nothing()
@@ -135,27 +169,98 @@ pub fn Container.damaged_parts(container: Container, go_on: () -> bool, mut unpa
 }
 /// The same for a file that is scanned after each save: of what is `sound` nothing is read again, and what is found whole now is added, also when the scan comes to no end. Damage is told each time.
 pub fn Container.damaged_since(container: Container, mut sound: Sound, go_on: () -> bool, mut unpacker: Unpacker) -> Option<Vec<DamagedPart>> needs { Reading } fails { Refused } {
-    let now = Sound.nothing()
-    let found = try container.scan(sound, mut now, go_on, mut unpacker)
-    // Behind a whole scan nothing is kept of sections that no state names any more.
-    if found is .Ok(.Some(_)) { sound = move now } else { for (part, extent) in now.noted { sound.note(extent, part) } }
-    sound.noted = []
+    let scan = DamageScan.new()
+    let found = try scan.step(container, mut sound, go_on, mut unpacker)
+    if !(found is .Ok(.Some(_))) { scan.flush(mut sound) }
     found?
 }
-priv fn Container.scan(container: Container, before: Sound, mut now: Sound, go_on: () -> bool, mut unpacker: Unpacker) -> Option<Vec<DamagedPart>> needs { Reading } fails { Refused } {
-    let parts: Vec<DamagedPart> = []
-    let known: Map<u64, bool> = Map.new()
-    for fact in container.root.facts { if container.is_hurt(fact.extent, before, mut now, mut known, mut unpacker)? { parts.push(DamagedPart { what: "the facts ${fact.name}", hours: .None }) } }
-    for named in container.root.named { if container.is_hurt(named.extent, before, mut now, mut known, mut unpacker)? { parts.push(DamagedPart { what: "the section ${named.name}", hours: .None }) } }
-    for run in container.runs {
-        let directory = container.run_directory(run, mut unpacker)?
-        for table in directory.tables {
-            if !go_on() { return .None }
-            let hours = container.damaged_hours(directory, table, before, mut now, mut known, mut unpacker)?
-            if hours is .Some(_) { parts.push(DamagedPart { what: container.root.table_name(table.table), hours }) }
+
+/// Advances a resumable scan until `go_on` returns false or the whole file has been checked.
+/// At least one uncached check runs whenever `go_on` is true on entry, guaranteeing forward
+/// progress even if a single damaged section exceeds a slice budget.
+pub fn DamageScan.step(mut scan: DamageScan, container: Container, mut sound: Sound, go_on: () -> bool, mut unpacker: Unpacker) -> Option<Vec<DamagedPart>> needs { Reading } fails { Refused } {
+    if scan.stage >= 3 { return .Some(std.mem.replace(mut scan.parts, [])) }
+    if !go_on() { return .None }
+    let did_work = false
+    while scan.stage == 0 {
+        if scan.item >= container.root.facts.len() {
+            scan.stage = 1
+            scan.item = 0
+            break
         }
+        let fact = container.root.facts[scan.item]
+        if !sound.has(fact.extent, AS_BYTES) {
+            if did_work && !go_on() { return .None }
+            did_work = true
+            if container.is_hurt(fact.extent, sound, mut scan.now, mut scan.known, mut unpacker)? { scan.parts.push(DamagedPart { what: "the facts ${fact.name}", hours: .None }) }
+        } else {
+            scan.now.note(fact.extent, AS_BYTES)
+        }
+        scan.item += 1
     }
-    .Some(parts)
+    while scan.stage == 1 {
+        if scan.item >= container.root.named.len() {
+            scan.stage = 2
+            scan.item = 0
+            break
+        }
+        let named = container.root.named[scan.item]
+        if !sound.has(named.extent, AS_BYTES) {
+            if did_work && !go_on() { return .None }
+            did_work = true
+            if container.is_hurt(named.extent, sound, mut scan.now, mut scan.known, mut unpacker)? { scan.parts.push(DamagedPart { what: "the section ${named.name}", hours: .None }) }
+        } else {
+            scan.now.note(named.extent, AS_BYTES)
+        }
+        scan.item += 1
+    }
+    while scan.stage == 2 {
+        if scan.item >= container.runs.len() {
+            scan.stage = 3
+            break
+        }
+        let directory = if move (try scan.run_dir.pop()) is .Ok(cached) { cached } else {
+            if did_work && !go_on() { return .None }
+            did_work = true
+            scan.table = 0
+            scan.phase = 0
+            scan.index = 0
+            scan.year = 0
+            scan.entry = 0
+            scan.year_whole = true
+            scan.hours = .None
+            scan.year_list.clear()
+            container.run_directory(container.runs[scan.item], mut unpacker)?
+        }
+        let done = scan.step_run(container, directory, sound, go_on, mut did_work, mut unpacker)?
+        if !done {
+            scan.run_dir.push(move directory)
+            return .None
+        }
+        scan.item += 1
+        scan.table = 0
+    }
+    // Behind a whole scan nothing is kept of sections that no state names any more.
+    sound = std.mem.replace(mut scan.now, Sound.nothing())
+    sound.noted = []
+    .Some(std.mem.replace(mut scan.parts, []))
+}
+
+priv fn DamageScan.step_run(mut scan: DamageScan, container: Container, directory: RunDirectory, before: Sound, go_on: () -> bool, mut did_work: bool, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {
+    while scan.table < directory.tables.len() {
+        let table = directory.tables[scan.table]
+        if !scan.step_table(container, directory, table, before, go_on, mut did_work, mut unpacker)? { return false }
+        if scan.hours is .Some(_) { scan.parts.push(DamagedPart { what: container.root.table_name(table.table), hours: scan.hours }) }
+        scan.hours = .None
+        scan.table += 1
+        scan.phase = 0
+        scan.index = 0
+        scan.year = 0
+        scan.entry = 0
+        scan.year_whole = true
+        scan.year_list.clear()
+    }
+    true
 }
 
 /// Verify just the table of the run that a reader had to leave on disk.
@@ -164,67 +269,135 @@ pub fn Recording.table_damage(on: Recording, run: u32, id: TableId) -> Option<(i
     let .Some(table) = own.directory.table(id) else { return .None }
     let unpacker = on.container.unpacker()
     defer unpacker.close()
-    let now = Sound.nothing()
-    let known: Map<u64, bool> = Map.new()
-    on.container.damaged_hours(own.directory, table, Sound.nothing(), mut now, mut known, mut unpacker)?
+    let (scan, did_work) = (DamageScan.new(), false)
+    let _ = scan.step_table(on.container, own.directory, table, Sound.nothing(), { => true }, mut did_work, mut unpacker)?
+    scan.hours
 }
 
-priv fn Container.damaged_hours(container: Container, directory: RunDirectory, table: TableDirectory, before: Sound, mut now: Sound, mut known: Map<u64, bool>, mut unpacker: Unpacker) -> Option<(i32, i32)> needs { Reading } fails { Refused } {
-    let hours: Option<(i32, i32)> = .None
-    for block in table.key_blocks { if container.is_hurt(block.section.extent, before, mut now, mut known, mut unpacker)? { widen(mut hours, directory.first, directory.through) } }
-    for block in table.log_blocks {
+priv fn DamageScan.step_table(mut scan: DamageScan, container: Container, directory: RunDirectory, table: TableDirectory, before: Sound, go_on: () -> bool, mut did_work: bool, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {
+    while scan.phase == 0 {
+        if scan.index >= table.key_blocks.len() {
+            scan.phase = 1
+            scan.index = 0
+            break
+        }
+        let block = table.key_blocks[scan.index]
+        if !before.has(block.section.extent, AS_BYTES) {
+            if did_work && !go_on() { return false }
+            did_work = true
+            if container.is_hurt(block.section.extent, before, mut scan.now, mut scan.known, mut unpacker)? { widen(mut scan.hours, directory.first, directory.through) }
+        } else {
+            scan.now.note(block.section.extent, AS_BYTES)
+        }
+        scan.index += 1
+    }
+    while scan.phase == 1 {
+        if scan.index >= table.log_blocks.len() {
+            scan.phase = 2
+            scan.index = 0
+            break
+        }
+        let block = table.log_blocks[scan.index]
         let (extent, part) = (block.section.extent, if block.section.slot is .Some(slot) { AS_LOG + 1 + slot.to_u32() } else { AS_LOG })
         if !before.has(extent, part) {
+            if did_work && !go_on() { return false }
+            did_work = true
             let read = try container.log_rows(table, block, mut unpacker)
-            if damages(read)? {
-                widen(mut hours, block.first, block.last)
-                continue
-            }
+            if damages(read)? { widen(mut scan.hours, block.first, block.last) } else { scan.now.note(extent, part) }
+        } else {
+            scan.now.note(extent, part)
         }
-        now.note(extent, part)
+        scan.index += 1
     }
-    for block in table.amendments {
+    while scan.phase == 2 {
+        if scan.index >= table.amendments.len() {
+            scan.phase = 3
+            scan.index = 0
+            scan.year = 0
+            scan.entry = 0
+            scan.year_whole = true
+            scan.year_list.clear()
+            break
+        }
+        let block = table.amendments[scan.index]
         if !before.has(block.extent, AS_LOG) {
+            if did_work && !go_on() { return false }
+            did_work = true
             let read = try container.log_amendments(table, block, mut unpacker)
-            if damages(read)? {
-                widen(mut hours, block.first, block.last)
+            if damages(read)? { widen(mut scan.hours, block.first, block.last) } else { scan.now.note(block.extent, AS_LOG) }
+        } else {
+            scan.now.note(block.extent, AS_LOG)
+        }
+        scan.index += 1
+    }
+    while scan.phase == 3 {
+        if scan.index >= table.columns.len() {
+            scan.phase = 4
+            break
+        }
+        let column = table.columns[scan.index]
+        while scan.year <= column.years.len() {
+            let page: Option<Extent> = if scan.year < column.years.len() { column.years[scan.year] } else { .None }
+            if page is .Some(own) && before.has(own, AS_YEAR) {
+                scan.now.note(own, AS_YEAR)
+                scan.year += 1
+                scan.entry = 0
+                scan.year_whole = true
+                scan.year_list.clear()
                 continue
             }
+            let list = if move (try scan.year_list.pop()) is .Ok(cached) { cached } else {
+                if did_work && !go_on() { return false }
+                did_work = true
+                let read = try container.epochs_written(column, scan.year, column.years.len(), mut unpacker)
+                if damages(read)? {
+                    let from = directory.first.to_i64() + scan.year.to_i64() * HOURS_A_YEAR.to_i64()
+                    widen(mut scan.hours, from.to_i32(), std.num.min(from + HOURS_A_YEAR.to_i64() - 1, directory.through.to_i64()).to_i32())
+                    scan.year += 1
+                    scan.entry = 0
+                    scan.year_whole = true
+                    continue
+                }
+                let .Ok(decoded) = move read else {
+                    scan.year += 1
+                    scan.entry = 0
+                    scan.year_whole = true
+                    continue
+                }
+                scan.entry = 0
+                scan.year_whole = true
+                move decoded
+            }
+            while scan.entry < list.entries.len() {
+                if did_work && !go_on() {
+                    scan.year_list.push(move list)
+                    return false
+                }
+                did_work = true
+                let entry = list.entries[scan.entry]
+                let parts = list.parts_of(entry)
+                for at in 0..parts.len() {
+                    let part = parts[at]
+                    let is_hurt = if page is .Some(_) { container.is_damaged(part.section.extent, mut scan.known, mut unpacker)? } else { container.is_hurt(part.section.extent, before, mut scan.now, mut scan.known, mut unpacker)? }
+                    if !is_hurt { continue }
+                    scan.year_whole = false
+                    // The first part holds the snapshot. Later ones are needed only past their boundary, as in parts_due.
+                    if at == 0 { widen(mut scan.hours, entry.first, entry.last) }
+                    else if part.after < entry.last { widen(mut scan.hours, part.after + 1, entry.last) }
+                }
+                scan.entry += 1
+            }
+            if page is .Some(own) && scan.year_whole { scan.now.note(own, AS_YEAR) }
+            scan.year += 1
+            scan.entry = 0
+            scan.year_whole = true
         }
-        now.note(block.extent, AS_LOG)
+        scan.index += 1
+        scan.year = 0
+        scan.entry = 0
+        scan.year_whole = true
     }
-    for column in table.columns { for year in 0..=column.years.len() { container.scan_year(directory, column, year, mut hours, before, mut now, mut known, mut unpacker)? } }
-    hours
-}
-/// The epochs of a year that is over, or behind the last one those that are in no page yet.
-priv fn Container.scan_year(
-    container: Container, directory: RunDirectory, column: ColumnDirectory, year: u64, mut hours: Option<(i32, i32)>, before: Sound, mut now: Sound, mut known: Map<u64, bool>, mut unpacker: Unpacker,
-) needs { Reading } fails { Refused } {
-    let page: Option<Extent> = if year < column.years.len() { column.years[year] } else { .None }
-    if page is .Some(own) && before.has(own, AS_YEAR) {
-        now.note(own, AS_YEAR)
-        return
-    }
-    let read = try container.epochs_written(column, year, column.years.len(), mut unpacker)
-    if damages(read)? {
-        let from = directory.first.to_i64() + year.to_i64() * HOURS_A_YEAR.to_i64()
-        widen(mut hours, from.to_i32(), std.num.min(from + HOURS_A_YEAR.to_i64() - 1, directory.through.to_i64()).to_i32())
-    }
-    let .Ok(list) = move read else { return }
-    let is_whole = true
-    for entry in list.entries {
-        let parts = list.parts_of(entry)
-        for at in 0..parts.len() {
-            let part = parts[at]
-            let is_hurt = if page is .Some(_) { container.is_damaged(part.section.extent, mut known, mut unpacker)? } else { container.is_hurt(part.section.extent, before, mut now, mut known, mut unpacker)? }
-            if !is_hurt { continue }
-            is_whole = false
-            // The first part holds the snapshot. Later ones are needed only past their boundary, as in parts_due.
-            if at == 0 { widen(mut hours, entry.first, entry.last) }
-            else if part.after < entry.last { widen(mut hours, part.after + 1, entry.last) }
-        }
-    }
-    if page is .Some(own) && is_whole { now.note(own, AS_YEAR) }
+    true
 }
 /// `is_damaged` with what an earlier scan has found.
 priv fn Container.is_hurt(container: Container, extent: Extent, before: Sound, mut now: Sound, mut known: Map<u64, bool>, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {

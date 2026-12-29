@@ -150,7 +150,7 @@ test "a battle and a ship are told again when something in them differs, however
         let third = told(mut battles, 3)
         assert third.details is .Changed { rows, .. } && rows.len() == 1 && third.ships == .Same { on: 2 }
         battles.buffers.weapons.terms[0].raw = 1
-        assert told(mut battles, 4).ships is .Changed { rows, .. } && rows.len() == 1
+        assert told(mut battles, 4).ships is .ChangedCells { cells, .. } && cells.len() == 1
         battles.buffers.commander_timed_traits[1].remaining_days = 1
         assert told(mut battles, 5).details is .Changed { rows, .. } && rows.len() == 1
         // The trait of somebody else is nothing to him.
@@ -214,5 +214,56 @@ test "a province with a battle has a row that says what kind it is" {
             provide { engine.memory.Memory.Recorded(provinces(fought_over).image()) } { places.read(collector.naval.made_hour(1, look)) }
             assert places.went == .Rows(1) && places.known == [fought_over] && places.combats == [77u64] && places.kinds == [record.tables.domains.weather.NavalProvinceCombatRow.NAVAL] && places.looked == look
         }
+    }
+}
+
+/// The columns of the ship's cells that say something, or `.None` when it isn't told as cells.
+priv fn told_columns(mut battles: Battles, number: i32) -> Option<Vec<u64>> needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
+    let tables = told(mut battles, number)
+    let .ChangedCells { cells, .. } = tables.ships else { return .None }
+    let one = record.rows.Cells.new()
+    cells.put_cells(0, mut one)
+    .Some([column for column in 0..one.len() if !(one.states[column] is .Absent)])
+}
+test "a ship that fights says the columns that differ and no other, each at its own place" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let names = [column.name.clone() for column in record.rows.Row.columns<record.tables.domains.land.NavalCombatShipRow>()]
+        assert names.len() == SHIP_COLUMNS && names[NAME] == "name" && names[SUNK_BY] == "sunk_by" && names[LAST_TARGET] == "last_target" && names[RECEIVED_DAMAGE] == "received_damage" && names[CONTEXT] == "weapon_context" && names[NAVAL_HITS] == "naval_hits"
+        let battles = fought()
+        let _ = told(mut battles, 1)
+        // Each number by itself: what is told is the column that is called like it.
+        let numbers = ["owner", "state", "convoy", "build_cost_ic", "pride", "variant", "arrival_hours", "detection_state", "escape_progress", "live_ship", "strength", "organisation", "maximum_hit_points", "formation_flags"]
+        for i in 0..numbers.len() {
+            match i {
+                0 => battles.ships[0].member.owner += 1
+                1 => battles.ships[0].member.state += 1
+                2 => battles.ships[0].convoy += 1
+                3 => battles.ships[0].build_cost_ic += 1
+                4 => battles.ships[0].pride += 1
+                5 => battles.ships[0].variant += 1
+                6 => battles.ships[0].arrival_hours += 1
+                7 => battles.ships[0].detection_state += 1
+                8 => battles.ships[0].escape_progress += 1
+                9 => battles.ships[0].live_ship += 1
+                10 => battles.ships[0].strength += 1
+                11 => battles.ships[0].organisation += 1
+                12 => battles.ships[0].maximum_hit_points += 1
+                _ => battles.ships[0].formation_flags += 1
+            }
+            let columns = told_columns(mut battles, 2 + i.to_i32()) ?? []
+            assert columns.len() == 1 && names[columns[0]] == numbers[i]
+        }
+        battles.ships[0].last_target.is_convoy = 1
+        assert told_columns(mut battles, 40) == .Some([LAST_TARGET])
+        battles.ships[0].received_damage[5] = 3
+        battles.ships[0].strength = 9
+        assert told_columns(mut battles, 41) == .Some([RECEIVED_DAMAGE, 28])
+        // Whatever stands in a list or a text brings all of these, and no number.
+        battles.buffers.naval_hits[0].damage = 5
+        assert told_columns(mut battles, 42) == .Some([NAME, TYPE_NAME, SPRITE, SUNK_BY, CONTEXT, DAMAGE, AIR_HITS, NAVAL_HITS])
+        // A ship that comes says all.
+        battles.ships.push(ship(6, 1, 0))
+        battles.went.participants = .Rows(2)
+        assert (told_columns(mut battles, 43) ?? []).len() == SHIP_COLUMNS
     }
 }

@@ -76,6 +76,7 @@ fn rows_over(on: record.file.Recording, run: u64, first: i32, through: i32, look
         match move read {
             .Ok(ground) => grounds.push(ground)
             .Err(why) => {
+                if !why.is_damage() { fail .Held(why) }
                 inputs.refuse(0, first, through, why.text())
                 rows[0] = []
             }

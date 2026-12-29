@@ -167,7 +167,8 @@ priv fn choice_of(histories: record.hour.Histories, segment: str, parent: str) -
 /// Reads nothing. In a frame: some microseconds.
 pub fn Campaign.want(mut campaign: Campaign, shown: [facts.all.Dataset], others: [facts.all.Dataset]) {
     let now = distinct(shown)
-    if now != campaign.wants.shown {
+    let page_changed = now != campaign.wants.shown
+    if page_changed {
         campaign.wants.before = std.mem.replace(mut campaign.wants.shown, now.clone())
         campaign.wants.texts = script.triggers.TableSet {}
         campaign.wants.newest = []
@@ -180,7 +181,18 @@ pub fn Campaign.want(mut campaign: Campaign, shown: [facts.all.Dataset], others:
     campaign.wants.again = campaign.unsure.clone()
     campaign.wants.trouble = .None
     campaign.let_go_of_unwanted()
+    if page_changed && campaign.unshown != .Held { campaign.let_go_of_unwanted_findings() }
     campaign.count_anew()
+}
+/// Whether what other pages than the shown one rest on is held as well, and read for them ahead: right as long as there is memory for it, for those pages are one click away. No lets go of it at once, and of what is still
+/// on its way as it comes. Whether that is another answer than before: then what is missing is another list as well (`Campaign.missing`), and whoever works on the old one has to hear it.
+pub fn Campaign.hold_unshown(mut campaign: Campaign, on: bool) -> bool {
+    let unshown: Unshown = if on { .Held } else { .LetGo }
+    if campaign.unshown == unshown { return false }
+    campaign.unshown = unshown
+    if !on { campaign.let_go_of_unwanted_findings() }
+    campaign.count_anew()
+    true
 }
 /// Whether it is told already that just these are wanted.
 pub fn Campaign.wants_these(campaign: Campaign, shown: [facts.all.Dataset], others: [facts.all.Dataset]) -> bool {
@@ -224,6 +236,48 @@ fn distinct(datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> {
     for dataset in datasets { if !own.contains(dataset) { own.push(dataset) } }
     own
 }
+/// Minimum uncompressed size of a finding before dropping or packing it off-page.
+const PACK_FINDING_FROM: u64 = 1_048_576
+/// Drops large unshown file-backed findings (stored compressed in the recording) and unshown swept findings that already have a worker-packed copy in `campaign.packed`.
+/// Runs in O(runs * findings) without compressing or forgetting line entries on the UI thread.
+fn Campaign.let_go_of_unwanted_findings(mut campaign: Campaign) {
+    let keep = findings_of(campaign.wants.shown)
+    if !keep.contains(.Tenures) { keep.push(.Tenures) }
+    for place in 0..campaign.found.len() {
+        let run = campaign.found[place].run
+        for finding in facts.all.FINDINGS {
+            if finding == .Tenures || finding == .MapEngaged || !campaign.found[place].has(finding) || finding.serves(keep) { continue }
+            if !campaign.swept.contains((run, finding)) && campaign.found[place].finding_memory(finding) >= PACK_FINDING_FROM && place < campaign.recording.runs.len() && facts.all.is_held_in(campaign.recording, campaign.recording.runs[place], finding) {
+                campaign.found[place].drop_finding(finding)
+            }
+        }
+        for packed in campaign.packed {
+            if packed.run != run || packed.finding.serves(keep) || !campaign.found[place].has(packed.finding) { continue }
+            campaign.found[place].drop_finding(packed.finding)
+            campaign.swept.retain { own => own != (run, packed.finding) }
+        }
+    }
+    campaign.histories_over.retain { own => campaign.wants.shown.contains(own.dataset) }
+}
+/// Whether a dataset's findings already lie compressed in the recording file or in memory (`packed`), so pre-loading it for unshown pages would only hold unused RAM.
+fn Campaign.is_ready_on_demand(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
+    let findings = dataset.findings()
+    if findings.is_empty() || campaign.recording.runs.is_empty() { return false }
+    findings.all({ finding =>
+        let all_runs = true
+        for place in 0..campaign.recording.runs.len() {
+            let run = campaign.recording.runs[place].directory.run
+            let held = place < campaign.found.len() && campaign.found[place].has(finding)
+            let packed = campaign.packed.any({ own => own.run == run && own.finding.brings(finding) })
+            if !held && !packed && !facts.all.is_held_in(campaign.recording, campaign.recording.runs[place], finding) {
+                all_runs = false
+                break
+            }
+        }
+        all_runs
+    })
+}
+fn Campaign.due_ahead(campaign: Campaign, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> { [dataset for dataset in campaign.due(datasets) if campaign.unshown == .Held || !campaign.is_ready_on_demand(dataset)] }
 fn Campaign.let_go_of_unwanted(mut campaign: Campaign) {
     if campaign.shelf.rows.is_empty() { return }
     let pages = campaign.wants.shown.clone()
@@ -262,7 +316,7 @@ pub fn Campaign.progress(campaign: Campaign) -> Progress {
 fn Campaign.count_left(campaign: Campaign) -> u32 {
     let left: u32 = 0
     if campaign.lacks_tenures() || !campaign.due(campaign.wants.shown).is_empty() { left += 1 }
-    if !campaign.due(campaign.wants.others).is_empty() { left += 1 }
+    if !campaign.due_ahead(campaign.wants.others).is_empty() { left += 1 }
     let (shown_orders, others_orders) = campaign.orders_due_all()
     if campaign.lacks_epochs() { left += 1 }
     left += (shown_orders.len() + others_orders.len()).to_u32()
@@ -296,7 +350,7 @@ pub fn Campaign.readiness_for(campaign: Campaign, line: u64, dataset: facts.all.
     if campaign.is_live() && waits_for_end(dataset, over_time) { return .StillRecording }
     if campaign.wants.lacking.contains(dataset) { return .Making }
     let has_line_facts = (!dataset.goes_by_orders() || campaign.has_orders(line, needs_full_orders(dataset))) && (!(dataset is .Holders { .. }) || campaign.has_tenures)
-    if campaign.is_made(dataset) && has_line_facts { return .Ready }
+    if campaign.is_made(dataset) && campaign.has_findings(dataset) && has_line_facts { return .Ready }
     // Its newest page can be asked. Any other is awaited (`facts.all.GivenPage.is_awaited`).
     if facts.all.has_newest(campaign.found, dataset) { return .Ready }
     if campaign.wants.trouble is .Some(why) { .Refused(value.missing.Missing.whole(why)) } else { .Making }

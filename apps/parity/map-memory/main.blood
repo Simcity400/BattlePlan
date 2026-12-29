@@ -1,10 +1,10 @@
-/// `parity_map_memory memory GAME USER CACHE OUT DXC RECORDING HOUR X,Z,HEIGHT;.. [TURNS]`: what our map holds in memory at each stage and who holds it.
+/// `parity_map_memory memory GAME USER CACHE OUT RECORDING HOUR X,Z,HEIGHT;.. [TURNS]`: what our map holds in memory at each stage and who holds it.
 /// `parity_map_memory asked SECONDS`: whether somebody may ask how far the card is while other threads load.
 /// `parity_map_memory shots ..`: still pictures of the same build, as `parity_m2 shots`.
 namespace parity_map_memory
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } { provide { map.world.PartReader.Own } {
         let args = std.os.args()
         if args.is_empty() || args[0] == "memory" { return parity_m2.memory() }
         if args[0] != "asked" { return parity_m2.pictures() }
@@ -16,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 2
             }
         }
-    } } }
+    } }
 }
 
 /// One thread sends work and asks until it is done, as whoever reads a film's picture back does; four others load meanwhile, and so send and wait for

@@ -16,7 +16,6 @@ priv fn CardWords.kind(kind: wgpu.CardKind) -> str {
 priv fn CardWords.backend(backend: wgpu.Backend) -> str {
     match backend {
         .Vulkan => "Vulkan"
-        .Dx12 => "Dx12"
         .Gl => "Gl"
     }
 }

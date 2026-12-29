@@ -17,12 +17,12 @@ priv const BETWEEN: u64 = 40
 
 fn late(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All, std.sys.Clock } fails { Broken } {
     let anchor = sys.process.Anchor.now()
-    let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[7])).stored() ?? 0
+    let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[6])).stored() ?? 0
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let opened = try record.file.Recording.open_runs(bench.args[6], .Today, mut unpacker)
+    let opened = try record.file.Recording.open_runs(bench.args[5], .Today, mut unpacker)
     match move opened {
-        .Err(_) => fail Broken { why: "cannot open ${bench.args[6]}" }
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[5]}" }
         .Ok(on) => {
             on.hold_epochs()
             let parts = map.world.Parts.nothing()
@@ -95,14 +95,14 @@ priv fn flown_late(bench: Bench, on: record.file.Recording, hour: i32, mut kept:
     let graphics = asked.graphics
     graphics.raid_icons = false
     let options = map.layers.run.MapOptions { graphics, overlay: map.layers.run.Overlay.shown(graphics, .None), ..every_option() }
-    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let own_reads = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height: 3000.0f32, target: .None }, bench.basis.limits, own_reads, moment)
     while memory.next() is .Some(step) {
         let news = memory.read(on, step)
         if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
     }
-    let ends = [own.clone() for own in bench.args[8].split(";")]
+    let ends = [own.clone() for own in bench.args[7].split(";")]
     let place = place_of(WholeHour { bench, asked, on, memory, line, moment, world: parts.world(bench.basis), options, marked }, ends[0])
     let camera = camera_of("$place,2900", bench.basis)?
     out.lines("places", ["${camera.center[0]},${camera.center[1]}"])
@@ -121,7 +121,7 @@ priv fn flown_late(bench: Bench, on: record.file.Recording, hour: i32, mut kept:
             .Err(broken) => lent.log.waits.push("no interface: ${broken.why}")
         }
     }
-    let course = Course { places: [camera.center, camera.center], legs: legs_played(), camera, law, options: options.clone() }
+    let course = Course { screen: SCREEN, places: [camera.center, camera.center], legs: legs_played(), camera, law, options: options.clone() }
     lent.log.flight = "late"
     let done = try pictures_late(Late { bench, asked, on, memory, line, moment, options, marked, shape }, Beside { jobs, answers, news, gone }, mut kept, mut parts, mut lent, mut course, mut view_, mut over, mut timer, mut card, mut ring)
     answers.close_drain { move read => read.discard() }
@@ -179,13 +179,13 @@ priv fn pictures_late(own: Late, beside: Beside, mut kept: Vec<map.world.Arrival
         let place = map.base.Placement.over(course.places[0], height).on(bench.basis.size(), bench.basis.camera)
         let pictures: u64 = 0
         while pictures < 60 || pictures < 900 && (view_.slot.waits() || view_.asks() is .Some(_)) {
-            rest_late(of, given, source, place, .Stands, course.clock + 4.0f32, course.clock + pictures.to_f32() * 0.1f32, mut view_, beside, mut card, mut ring)?
+            rest_late(of, given, source, place, STANDING, .Stands, course.clock + 4.0f32, course.clock + pictures.to_f32() * 0.1f32, mut view_, beside, mut card, mut ring)?
             pictures += 1
         }
         let rested = view_.read(given.world, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
         view_.slot = map.view.HourSlot.new(own.memory.history)
         view_.restart()
-        for _ in 0..3 { rest_late(of, given, source, place, .Jumps, course.clock + 4.0f32, course.clock + 100.0f32, mut view_, beside, mut card, mut ring)? }
+        for _ in 0..3 { rest_late(of, given, source, place, STANDING, .Jumps, course.clock + 4.0f32, course.clock + 100.0f32, mut view_, beside, mut card, mut ring)? }
         let alone = view_.read(given.world, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
         let differ: u64 = 0
         for at in 0..std.num.min(rested.len(), alone.len()) / 4 { if rested[at * 4..at * 4 + 4] != alone[at * 4..at * 4 + 4] { differ += 1 } }
@@ -245,9 +245,9 @@ priv fn read_one_late(bench: Bench, given: map.view.MapGiven, beside: Beside, mu
         .Err(.Full { item }) | .Err(.Closed { item }) => map.view.ModelsRead.discard(move item)
     }
 }
-priv fn rest_late(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, camera: map.base.Camera, pace: map.view.Pace, ambient: f32, gliding: f32, mut view_: map.view.View, beside: Beside, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+priv fn rest_late(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, camera: map.base.Camera, leave_out: map.view.LeaveOut, pace: map.view.Pace, ambient: f32, gliding: f32, mut view_: map.view.View, beside: Beside, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
     let nobody = Out { bytes: std.bytes.Bytes.new() }
-    let turn = map.view.ViewTurn { hour: of.moment.at.hour, pace, clocks: map.view.Clocks { ambient, gliding }, camera, target: .None, options: of.options, marked: of.marked, interface: true, leave_out: STANDING }
+    let turn = map.view.ViewTurn { hour: of.moment.at.hour, pace, clocks: map.view.Clocks { ambient, gliding }, camera, target: .None, options: of.options, marked: of.marked, interface: true, leave_out }
     draw_one(given, source, turn, mut view_, mut card, mut ring, mut nobody, "") catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     while beside.answers.len() > 0 { take_late(given, beside, mut view_, mut card)? }
     let .Some(asked) = view_.asks() else { return }

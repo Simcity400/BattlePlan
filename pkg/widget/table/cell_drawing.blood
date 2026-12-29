@@ -66,8 +66,12 @@ pub fn CellPen.put(mut pen: CellPen, at: CellPlace, x: f32, move line: draw.text
 }
 /// Writes as many words as fit and answers where they end.
 pub fn CellPen.write(mut pen: CellPen, at: CellPlace, x: f32, text: str, role: draw.style.TypeRole, ink: draw.marks.Rgba, room: f32) -> f32 needs { draw.text.Measure } {
-    if at.cx.width(text, role) > room { pen.is_partial = true }
-    let .Some(line) = at.cx.fit_words(text, role, room) else { return x }
+    if text.is_empty() {
+        if 0.0 > room { pen.is_partial = true }
+        return x
+    }
+    let .Some(line) = at.cx.fit_words(text, role, room) else { pen.is_partial = true; return x }
+    if line.truncated { pen.is_partial = true }
     x + pen.put(at, x, move line, ink)
 }
 /// The word for something that is missing, or a place that waits for it.
@@ -89,16 +93,20 @@ pub fn CellPen.figure_text(mut pen: CellPen, at: CellPlace, item: Item, from: f3
     pen.shown.push((item.field, shown_of(item.text)))
     let role = at.figure_role()
     let words = drawn_figure(at.model, at.row, at.column, item, at.col.form)
-    if at.cx.width(words, role) > room {
+    let line = at.cx.shape(words, role, .None)
+    if line.width > room {
         let forms: Vec<str> = []
         if item.figure is .Some(own) { if own.figure() is .Some(x) { forms = value.format.shorter_forms(x, at.model.columns[at.column].format) } }
+        let changed = false
         for form in forms {
             words = form.clone()
+            changed = true
             if at.cx.width(form, role) <= room { break }
         }
+        if changed { line = at.cx.shape(words, role, .None) }
     }
     if !value.format.same_figure(words, item.text.unabbreviated) && !value.format.same_figure(words, item.text.exact) { pen.is_partial = true }
-    (from + pen.put(at, from, at.cx.shape(words, role, .None), ink), words)
+    (from + pen.put(at, from, move line, ink), words)
 }
 /// A picture in the middle of the row. Answers its width.
 pub fn CellPen.art(mut pen: CellPen, at: CellPlace, x: f32, width: f32, height: f32, art: value.Art, field: Field, is_alone: bool) -> f32 {
@@ -239,16 +247,16 @@ pub fn CellPen.figure(mut pen: CellPen, at: CellPlace, prefix: Option<Item>, amo
     }
     let suffix: str = ""
     if of is .Some(whole) { if !amount.text.look.is_missing() && !whole.text.look.is_missing() { suffix = "/${whole.text.drawn}" } }
-    let behind = at.cx.shape(suffix, at.figure_role(), .None)
-    let reserve: f32 = if suffix.is_empty() { 0.0 } else { behind.width }
+    let behind: Option<draw.text.Line> = if suffix.is_empty() { .None } else { .Some(at.cx.shape(suffix, at.figure_role(), .None)) }
+    let reserve: f32 = if behind is .Some(own) { own.width } else { 0.0 }
     let ink = at.primary()
     if column.is_balance { ink = match widget.core.Tone.balance(own.amount) { .Negative => at.cx.ink(st.negative_ink), .Positive => at.cx.ink(st.positive_ink), _ => ink } } else if amount.text.look is .Zero && kind is .Shaded { ink = at.tertiary() }
     let (end, words) = pen.figure_text(at, amount, cursor, (at.x1 - cursor - reserve).max(0.0), ink)
     cursor = end
     printed.push(words)
-    if !suffix.is_empty() {
-        if cursor + behind.width <= at.x1 {
-            cursor += pen.put(at, cursor, move behind, at.tertiary())
+    if move behind is .Some(own) {
+        if cursor + own.width <= at.x1 {
+            cursor += pen.put(at, cursor, move own, at.tertiary())
             if of is .Some(whole) { pen.shown.push((.Of, shown_of(whole.text))) }
             printed.push(suffix)
         } else { pen.is_partial = true }
@@ -404,12 +412,29 @@ pub fn CellPen.text(mut pen: CellPen, at: CellPlace, text: Item, note: Option<It
         let sub_height = cx.letters(st.sub_font).line_height
         if sub.drawn != named.drawn && !is_flag_only && line_height + sub_height <= at.height() {
             let top = (at.middle() - (line_height + sub_height) * 0.5).round()
-            if cx.width(named.drawn, role) > room { pen.is_partial = true }
-            pen.stack(x, top, line_height, cx.fit_words(named.drawn, role, room) ?? fit_label(cx, named.drawn, role, room), ink)
-            let width = cx.width(sub.drawn, st.sub_font)
-            pen.is_sub_whole = width <= room.max(0.0)
-            if width > room { pen.is_partial = true }
-            pen.stack(x, top + line_height, sub_height, cx.fit_words(sub.drawn, st.sub_font, room) ?? fit_label(cx, sub.drawn, st.sub_font, room), at.tertiary())
+            if named.drawn.is_empty() {
+                if 0.0 > room { pen.is_partial = true }
+                pen.stack(x, top, line_height, fit_label(cx, named.drawn, role, room), ink)
+            } else if cx.fit_words(named.drawn, role, room) is .Some(line) {
+                if line.truncated { pen.is_partial = true }
+                pen.stack(x, top, line_height, move line, ink)
+            } else {
+                pen.is_partial = true
+                pen.stack(x, top, line_height, fit_label(cx, named.drawn, role, room), ink)
+            }
+            if sub.drawn.is_empty() {
+                pen.is_sub_whole = true
+                if 0.0 > room { pen.is_partial = true }
+                pen.stack(x, top + line_height, sub_height, fit_label(cx, sub.drawn, st.sub_font, room), at.tertiary())
+            } else if cx.fit_words(sub.drawn, st.sub_font, room) is .Some(line) {
+                pen.is_sub_whole = !line.truncated || (room < 0.0 && cx.width(sub.drawn, st.sub_font) <= 0.0)
+                if line.truncated { pen.is_partial = true }
+                pen.stack(x, top + line_height, sub_height, move line, at.tertiary())
+            } else {
+                pen.is_sub_whole = room < 0.0 && cx.width(sub.drawn, st.sub_font) <= 0.0
+                pen.is_partial = true
+                pen.stack(x, top + line_height, sub_height, fit_label(cx, sub.drawn, st.sub_font, room), at.tertiary())
+            }
             pen.shown.push((.Sub, shown_of(sub)))
             if note is .Some(_) { pen.is_partial = true }
             return "${named.drawn}, ${sub.drawn}"
@@ -418,20 +443,31 @@ pub fn CellPen.text(mut pen: CellPen, at: CellPlace, text: Item, note: Option<It
     if is_flag_only { pen.is_partial = true }
     if !is_flag_only && !is_status && line_height + line_height <= at.height() { if pen.two_lines(at, named.drawn, note, is_who, x, role, ink) is .Some(printed) { return printed } }
     if note is .Some(own) && !is_who { return pen.status_note(at, named.drawn, own.text.drawn, x, role, ink) }
-    let is_whole = !is_flag_only && cx.width(named.drawn, role) <= at.x1 - x
+    let is_whole = false
     let end = x
     if !is_flag_only {
-        if is_cut || !is_whole && cx.fit_words(named.drawn, role, room) is .None {
+        if is_cut {
+            is_whole = note is .Some(_) && cx.width(named.drawn, role) <= room
             pen.is_partial = true
             end = x + pen.put(at, x, fit_label(cx, named.drawn, role, room), ink)
-        } else { end = pen.write(at, x, named.drawn, role, ink, room) }
+        } else if named.drawn.is_empty() {
+            is_whole = 0.0 <= room
+            if !is_whole { pen.is_partial = true }
+        } else if cx.fit_words(named.drawn, role, room) is .Some(line) {
+            is_whole = !line.truncated
+            if line.truncated { pen.is_partial = true }
+            end = x + pen.put(at, x, move line, ink)
+        } else {
+            pen.is_partial = true
+            end = x + pen.put(at, x, fit_label(cx, named.drawn, role, room), ink)
+        }
     }
     let printed = named.drawn.clone()
     if note is .Some(own) {
         let words = if is_who { " · ${own.text.drawn}" } else { " ${own.text.drawn}" }
         let left = at.x1 - end
-        if is_whole && cx.width(words, st.note_font) <= left {
-            let _ = pen.write(at, end, words, st.note_font, at.secondary(), left)
+        if is_whole && cx.fit_entire(words, st.note_font, left) is .Some(line) {
+            let _ = pen.put(at, end, move line, at.secondary())
             pen.shown.push((.Note, .Exact))
         } else { pen.is_partial = true }
         printed.push(words)
@@ -566,20 +602,21 @@ pub fn CellPen.list(mut pen: CellPen, at: CellPlace, whole: Item, items: Vec<Ite
             let name = items[i].text.drawn.clone()
             x += pen.art(at, x, st.flag_w, st.flag_h, art_or_letter(arts[i], name), .Art(i), false) + st.flag_gap
             pen.shown.push((items[i].field, shown_of(items[i].text)))
-            let width = at.cx.width(name, st.name_font)
-            let _ = pen.write(at, x, name, st.name_font, at.primary(), width.ceil())
-            x += width
+            if !name.is_empty() {
+                let line = at.cx.shape(name, st.name_font, .None)
+                x += pen.put(at, x, move line, at.primary())
+            }
             printed.push(items[i].text.exact.clone())
         }
     } else if items.len() == 1 && arts[0] is .None {
         let room = (at.x1 - left - st.action_pad_x - st.action_pad_x).max(0.0)
-        if at.cx.width(first, .Label) > room { pen.is_partial = true }
         if at.cx.fit_words(first, .Label, room) is .Some(line) {
+            if line.truncated { pen.is_partial = true }
             let height = st.action_height.min(at.height())
             let rect = draw.marks.Rect.from_size(left, (at.middle() - height * 0.5).round(), line.width + st.action_pad_x + st.action_pad_x, height)
             pen.fill(rect, at.cx.ink(st.control_band), height * 0.5)
-            let _ = pen.put(at, rect.x0 + st.action_pad_x, line, at.secondary())
-        }
+            let _ = pen.put(at, rect.x0 + st.action_pad_x, move line, at.secondary())
+        } else if !first.is_empty() { pen.is_partial = true }
         pen.shown.push((items[0].field, shown_of(items[0].text)))
         printed.push(items[0].text.exact.clone())
     } else { pen.flags(at, items, arts, is_led && items.len() > 1, mut printed) }
@@ -597,8 +634,8 @@ pub fn CellPen.flags(mut pen: CellPen, at: CellPlace, items: Vec<Item>, arts: Ve
     let room = at.x1 - left
     let step = st.flag_w + st.flags_gap
     let n = items.len()
-    let arrow = at.cx.shape(if has_arrow { ARROW.clone() } else { "" }, st.note_font, .None)
-    let lead: f32 = if has_arrow { arrow.width + st.flags_gap } else { 0.0 }
+    let arrow: Option<draw.text.Line> = if has_arrow { .Some(at.cx.shape(ARROW, st.note_font, .None)) } else { .None }
+    let lead: f32 = if arrow is .Some(own) { own.width + st.flags_gap } else { 0.0 }
     let shown = n
     while shown > 0 {
         let led: f32 = if shown > 1 { lead } else { 0.0 }
@@ -608,7 +645,9 @@ pub fn CellPen.flags(mut pen: CellPen, at: CellPlace, items: Vec<Item>, arts: Ve
     }
     let x = left
     for i in 0..shown {
-        if has_arrow && i == 1 { x += pen.put(at, x, at.cx.shape(ARROW, st.note_font, .None), at.tertiary()) + st.flags_gap }
+        if has_arrow && i == 1 {
+            if move std.mem.replace(mut arrow, .None) is .Some(own) { x += pen.put(at, x, move own, at.tertiary()) + st.flags_gap }
+        }
         let _ = pen.art(at, x, st.flag_w, st.flag_h, art_or_letter(arts[i], items[i].text.drawn), .Art(i), true)
         pen.shown.push((items[i].field, shown_of(items[i].text)))
         x += step

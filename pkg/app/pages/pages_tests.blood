@@ -11,6 +11,7 @@ priv layer Ruled: draw.text.Measure {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [one.char_count().to_f32() * style.size * 0.5 for one in words] }
 }
 priv const WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 800.0f32, y1: 600.0f32 }
 priv fn icon_menu() -> draw.marks.Key { draw.marks.Key.of("icon colour") }
@@ -96,7 +97,10 @@ priv fn app_with_update() -> settings.app.App {
     let .Ok(effects) = checked else { assert false; return state }
     for effect in effects { if effect is .Update(.Check { token }) {
         let found = settings.app.Found.AvailableWithNotes(settings.app.OfferedWithNotes { version: "1.5.0", offer: .Update, notes: [note("1.5.0"), note("1.4.0")] })
-        if (try state.step(.Update(.Checked(settings.app.CheckedVersion { token, found })))) is .Err(_) { assert false }
+        let .Ok(next) = try state.step(.Update(.Checked(settings.app.CheckedVersion { token, found }))) else { assert false; return state }
+        let .Update(.Download { token: download }) = next[0] else { assert false; return state }
+        let ready = settings.app.DownloadedVersion { token: download, blocked: .None }
+        if (try state.step(.Update(.Downloaded(ready)))) is .Err(_) { assert false }
     } }
     state
 }
@@ -470,6 +474,8 @@ priv layer PlainLetters: draw.text.Plain {
     }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [one.char_count().to_f32() * style.size * 0.5 for one in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 
 test "a cut theme name has its tip by keyboard and the clipboard holds the entire theme" {
@@ -651,5 +657,53 @@ test "point 293: Dress.look changes cx.look when scale, scheme, or typography ch
         let d = larger.look(design, drawings, .Full).cx.look
         assert a == a2 && a != 0
         assert a != b && a != c && a != d && b != c && b != d && c != d
+    }
+}
+
+test "E438: a failure plate in a short viewport keeps Details and Hide Details inside the area directly, after resize, and after scrolling" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat, is_reduced: true }
+        let (s, router, told): (app.menus.Surfaces, ui.route.Router, Vec<ui.route.Told>) = (app.menus.Surfaces.new(), ui.route.Router.new(), [])
+        let key = draw.marks.Key.of("e438 map")
+        let surface = key.child(false)
+        let lines = ""
+        for n in 0..40 { lines.push("line $n of failure detail\n") }
+        let plate = app.bars.Plate.Status { box: ui.controls.Status { tone: .Error, title: "Map Couldn\u{2019}t Open", action: .Some("Try Again"), reason: .Some("The map is not drawn."), details: .Some(lines) }, retry: .None }
+        let short_area = draw.marks.Rect.of(232.0, 126.0, 1280.0, 240.0)
+        let tall_area = draw.marks.Rect.of(232.0, 126.0, 1280.0, 720.0)
+        // Direct open at 1280x240: Details is inside the viewport.
+        s.begin(look, draw.marks.Rect.of(0.0, 0.0, 1280.0, 240.0), 1.0, 1.0)
+        show_plate(mut s, key, short_area, plate, false, true)
+        s.finish([], mut router, mut told)
+        let .Some(details_btn) = s.place_of(surface, ui.controls.toggle_key(key)) else { assert false; return }
+        assert details_btn.y0 >= short_area.y0 - 0.5 && details_btn.y1 <= short_area.y1 + 0.5 && details_btn.height() > 1.0
+        // Opening Details at 1280x240 keeps Hide Details inside the viewport, also after scrolling down.
+        s.begin(look, draw.marks.Rect.of(0.0, 0.0, 1280.0, 240.0), 2.0, 1.0)
+        show_plate(mut s, key, short_area, plate, true, true)
+        s.finish([], mut router, mut told)
+        let .Some(hide_top) = s.place_of(surface, ui.controls.toggle_key(key)) else { assert false; return }
+        assert hide_top.y0 >= short_area.y0 - 0.5 && hide_top.y1 <= short_area.y1 + 0.5 && hide_top.height() > 1.0
+        s.scroll_to(surface, key.child("page"), 1000.0)
+        s.begin(look, draw.marks.Rect.of(0.0, 0.0, 1280.0, 240.0), 3.0, 1.0)
+        show_plate(mut s, key, short_area, plate, true, true)
+        s.finish([], mut router, mut told)
+        let .Some(hide_bottom) = s.place_of(surface, ui.controls.toggle_key(key)) else { assert false; return }
+        assert hide_bottom.y0 >= short_area.y0 - 0.5 && hide_bottom.y1 <= short_area.y1 + 0.5 && hide_bottom.height() > 1.0
+        let .Some(copy_bottom) = s.place_of(surface, ui.controls.copy_key(report_key(key))) else { assert false; return }
+        assert copy_bottom.y0 >= short_area.y0 - 0.5 && copy_bottom.y1 <= short_area.y1 + 0.5 && copy_bottom.height() > 1.0
+        // Opening Details at 1280x720 then resizing to 1280x240 keeps Hide Details inside the viewport.
+        s.scroll_to(surface, key.child("page"), 0.0)
+        s.begin(look, draw.marks.Rect.of(0.0, 0.0, 1280.0, 720.0), 4.0, 1.0)
+        show_plate(mut s, key, tall_area, plate, true, true)
+        s.finish([], mut router, mut told)
+        s.begin(look, draw.marks.Rect.of(0.0, 0.0, 1280.0, 240.0), 5.0, 1.0)
+        show_plate(mut s, key, short_area, plate, true, true)
+        s.finish([], mut router, mut told)
+        let .Some(hide_resized) = s.place_of(surface, ui.controls.toggle_key(key)) else { assert false; return }
+        assert hide_resized.y0 >= short_area.y0 - 0.5 && hide_resized.y1 <= short_area.y1 + 0.5 && hide_resized.height() > 1.0
     }
 }

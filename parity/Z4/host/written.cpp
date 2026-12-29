@@ -18,12 +18,17 @@ static void note_all() {
 }
 
 static bool finalize(const Recorder &r, const wchar_t *name, DWORD wanted = 0) {
+    // Today's app takes a session away once it has finished it.
     std::error_code wrong;
     std::filesystem::create_directories(folder + L"\\kept", wrong);
     std::filesystem::copy(r.session, folder + L"\\kept\\" + std::filesystem::path(r.session).filename().wstring(), std::filesystem::copy_options::recursive, wrong);
     if (wrong) { check(false, "the test keeps a copy of %ls: %s", r.session.c_str(), wrong.message().c_str()); return false; }
     static wchar_t program[MAX_PATH * 4];
-    if (!GetEnvironmentVariableW(L"RUST_CLI", program, ARRAYSIZE(program))) { printf("NOT RUN today's app finishes our session: RUST_CLI names no command line\n"); return false; }
+    DWORD length = GetEnvironmentVariableW(L"RUST_CLI", program, ARRAYSIZE(program));
+    if (!length || length >= ARRAYSIZE(program)) {
+        check(false, "today's app must finish our session: RUST_CLI is missing or too long");
+        return false;
+    }
     std::wstring line = L"\"" + std::wstring(program) + L"\" dev finalize \"" + r.session + L"\" --out \"" + r.replay + L"\"";
     SECURITY_ATTRIBUTES inherited{sizeof inherited, nullptr, TRUE};
     STARTUPINFOW start{};
@@ -105,6 +110,7 @@ static void written() {
     Recorder two(dll, folder, true);
     place(two, L"session-2");
     check(two.attach() && two.reads(), "a second recording of the same game, which stands still");
+    // The game is let go before the writer has said anything about the hour that he has already.
     play_hour();
     play_settled(two, 9);
     two.settle_status();
@@ -154,6 +160,7 @@ static void late() {
     check_game();
 }
 
+// A disk that takes nothing for a while, as far as the recording goes.
 static std::atomic<bool> is_full{false};
 static std::atomic<uint32_t> times_refused{0}, refusals_left{0};
 static BOOL(WINAPI *plain_write)(HANDLE, LPCVOID, DWORD, LPDWORD, LPOVERLAPPED);
@@ -196,6 +203,7 @@ static void disk() {
     r.rehearse(AT_WRITE, NOTHING, 0);
     bool all = wait_until([&] { return hours_written(r) == 12; }, 20000);
     check(all && !refusals_left, "one refusal costs one hour, and the seven behind it, which were read before anybody knew, are there: %llu of 12", hours_written(r));
+    // So long that a recording that asks for whole hours less and less often would miss a day.
     is_full = true;
     size_t tried = 0;
     for (int i = 0; i < 40; i++) { uint32_t before = times_refused; play_settled(r, 1); lost.push_back(this_hour()); tried += wait_until([&] { return times_refused > before; }, 20000); }
@@ -207,8 +215,10 @@ static void disk() {
     is_full = true;
     for (int i = 0; i < 3; i++) { play_settled(r, 1); lost.push_back(this_hour()); }
     load_another(0, game_world.hour - 2, 3);
+    // The world itself is told as well, before its first update. The core counts no hour for it.
     lost.push_back(this_hour());
     for (int i = 0; i < 2; i++) { uint32_t before = times_refused; play_settled(r, 1); lost.push_back(this_hour()); wait_until([&] { return times_refused > before; }, 20000); }
+    // The writer comes behind the reader: what he hasn't tried yet the disk would take.
     bool refused = wait_until([&] { return in_status(r.status(), "dropped_frames") == lost.size() - 1; }, 20000);
     check(refused, "every hour until then is refused before the disk takes one again: %llu of %zu", in_status(r.status(), "dropped_frames"), lost.size() - 1);
     is_full = false;
@@ -224,6 +234,7 @@ static void disk() {
     check_game();
 }
 
+// Hours that nobody can read: right behind a load, and at the end. The first ones of a world are asked for again until the next update begins, so the last of them is there, and late.
 static void unread_hours() {
     game_world.hour = 100;
     play_hour();
@@ -253,6 +264,7 @@ static void unread_hours() {
     check_game();
 }
 
+// The reader stands still while hours end, in the middle of a campaign and behind a load: they are missing by their clocks, and nobody has loaded anything meanwhile. The last of them is read once the reader is back.
 static void gone_on_without() {
     game_world.hour = 100;
     play_hour();
@@ -282,25 +294,183 @@ static void gone_on_without() {
     check_game();
 }
 
-static void one_unread() {
+// With the real reader: one hour of a campaign is given up behind its clock. The hour behind it is whole.
+static void one_unread(bool pressure = false) {
     game_world.hour = 100;
     play_hour();
     Recorder r(dll, folder);
     check(r.attach() && r.reads(), "ready");
     play_settled(r, 5);
-    r.rehearse(AT_NOBODY, TRAP, 1);
+    const auto point = pressure ? AT_FRAME : AT_NOBODY;
+    r.rehearse(point, TRAP, 1);
     play_settled(r, 1);
     std::vector<Played> lost{this_hour()};
-    check(r.reached(AT_NOBODY) != 0, "the hour was given up behind its clock");
-    play_settled(r, 6);
+    check(r.reached(point) != 0, "the hour was given up behind its clock");
+    play_settled(r, pressure ? 682 : 6);
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     check(has(r.status(), "\"dropped_frames\":1,"), "the last status counts one lost hour");
     note_all();
     put_list(L"lost.txt", lost);
+    if (pressure) {
+        check(has(r.status(), "\"hours\":687,"), "all 682 hours behind the allocation refusal were counted");
+        Recorder next(dll, folder, true);
+        place(next, L"session-2");
+        check(next.attach() && next.reads(), "the same game can be recorded again");
+        play_settled(next, 2);
+        check(next.leave(), "the second collector leaves");
+        check_left(next, nullptr);
+        check(has(next.status(), "\"hours\":2,") && has(next.status(), "\"dropped_frames\":0,"), "both following hours were recorded");
+    }
     check_game();
 }
 
+// With the real reader: the game goes on without it in each job of a reading. Each such hour is read once more before the next update, and says that it is late.
+static void cut_in_each_job() {
+    enum { JOBS = 14 };
+    game_world.hour = 100;
+    play_hour();
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    play_settled(r, 5);
+    std::vector<Played> late;
+    size_t reached = 0;
+    for (int job = 1; job <= JOBS && !r.has_stopped(); job++) {
+        r.rehearse(AT_PART, CUT, job);
+        play_settled(r, 1);
+        Sleep(20); // until the reader is back nobody hears an update begin
+        late.push_back(this_hour());
+        reached += r.reached(AT_PART) != 0;
+        play_settled(r, 2);
+    }
+    check(!r.has_stopped() && reached == JOBS, "%zu readings were cut in one job each, and the recording goes on: %s", reached, r.file(L"bin\\collector.error.txt").c_str());
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    std::string status = r.status();
+    check(has(status, "\"dropped_frames\":0,") && has(status, "\"readings_cut_short\":14") && has(status, "\"worker_panic\":null") && in_status(status, "hours") == 5 + JOBS * 3, "no hour is lost and nothing trapped: %llu hours", in_status(status, "hours"));
+    note_all();
+    put_list(L"lost.txt", {});
+    put_list(L"late.txt", late);
+    check_game();
+}
+// With the real reader: one of its jobs traps, three times in a run. Each time that hour is missing, and the next one is read whole by a new reader.
+static void trap_in_jobs(Place place, std::initializer_list<int> jobs) {
+    game_world.hour = 100;
+    play_hour();
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    play_settled(r, 5);
+    std::vector<Played> lost;
+    for (int job : jobs) {
+        r.rehearse(place, TRAP, job);
+        play_settled(r, 1);
+        lost.push_back(this_hour());
+        check(r.reached(place) != 0 && !r.has_stopped(), "job %d traps, and the recording goes on: %s", job, r.file(L"bin\\collector.error.txt").c_str());
+        play_settled(r, 4);
+    }
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    std::string status = r.status();
+    check(has(status, ("\"dropped_frames\":" + std::to_string(lost.size()) + ",").c_str()) && has(status, ("\"readings_broken\":" + std::to_string(lost.size())).c_str()) && in_status(status, "hours") == 5 + 4 * lost.size(), "just those %zu hours are lost, of %llu", lost.size(), in_status(status, "hours"));
+    note_all();
+    put_list(L"lost.txt", lost);
+    check_game();
+}
+
+// With the real reader: a job that a job of the reading has dealt out itself traps, three times in a run, each time in an hour that is read whole because the one before it was given up.
+static void trap_when_whole(Place at) {
+    enum { TIMES = 3 };
+    game_world.hour = 100;
+    play_hour();
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    play_settled(r, 5);
+    std::vector<Played> lost;
+    for (int i = 0; i < TIMES; i++) {
+        for (Place one : {AT_NOBODY, at}) {
+            r.rehearse(one, TRAP, 1);
+            play_settled(r, 1);
+            lost.push_back(this_hour());
+            check(r.reached(one) != 0 && !r.has_stopped(), "it is lost, and the recording goes on: %s", r.file(L"bin\\collector.error.txt").c_str());
+        }
+        play_settled(r, 3);
+    }
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    std::string status = r.status();
+    check(in_status(status, "dropped_frames") == 2 * TIMES && in_status(status, "readings_broken") == TIMES && in_status(status, "hours") == 5 + 3 * TIMES, "just those hours are lost: %llu, and %llu are there", in_status(status, "dropped_frames"), in_status(status, "hours"));
+    note_all();
+    put_list(L"lost.txt", lost);
+    check_game();
+}
+// With the real reader: a job that a job of the reading has dealt out itself traps at every hour from here on. The third ends the recording by name, and the same game is recorded again.
+static void trap_in_each_hour(Place at) {
+    enum { MOST = 3 };
+    game_world.hour = 100;
+    play_hour();
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    play_settled(r, 5);
+    r.rehearse(AT_NOBODY, TRAP, 1); // so that the hour behind it is read whole
+    play_settled(r, 1);
+    r.rehearse(at, ALWAYS, 0);
+    int hours = 0;
+    while (hours < 3 * MOST && !r.has_stopped()) { play_hour(); hours++; wait_until([&] { return r.has_stopped() || !r.look().unread; }, 10000); }
+    check(hours == MOST, "a trap in each hour stops the recording at the third: %d", hours);
+    if (!r.has_stopped()) { r.leave(); return; }
+    check(r.wait_done() && r.wait_gone(), "the collector takes itself out, without being called off");
+    check_left(r, "reading an hour: ");
+    std::string status = r.status();
+    check(has(status, "\"readings_broken\":3") && has(status, "\"dropped_frames\":4,"), "the status counts the four hours: %llu", in_status(status, "dropped_frames"));
+    Recorder next(dll, folder, true);
+    place(next, L"session-2");
+    check(next.attach() && next.reads(), "the same game can be recorded again");
+    play_settled(next, 3);
+    check(next.leave(), "the second collector leaves");
+    check_left(next, nullptr);
+    check(has(next.status(), "\"hours\":3,") && has(next.status(), "\"dropped_frames\":0,"), "and all hours behind it were recorded");
+    check_game();
+}
+// With the real reader: every job that a job of the reading deals out itself traps once, in an hour that is read whole. Each time that hour is lost and no other, and the next one is there.
+static void trap_in_each_errand() {
+    enum { AT_ONCE = 3, MOST = 400, LEAST = 20 };
+    game_world.hour = 100;
+    play_hour();
+    std::string doors;
+    size_t trapped = 0, wrong = 0;
+    bool is_over = false;
+    for (int job = 1; !is_over && job < MOST;) {
+        Recorder r(dll, folder + L"\\" + std::to_wstring(job));
+        if (!r.attach() || !r.reads()) { check(false, "ready, job %d", job); return; }
+        play_settled(r, 1);
+        size_t here = 0, unread = 0;
+        for (int i = 0; i < AT_ONCE && !is_over; i++, job++) {
+            r.rehearse(AT_NOBODY, TRAP, 1);
+            play_settled(r, 1);
+            unread++;
+            r.rehearse(AT_INNER, TRAP, job);
+            play_settled(r, 1);
+            is_over = !r.reached(AT_INNER);
+            r.rehearse(AT_INNER, NOTHING, 0);
+            here += !is_over;
+            play_settled(r, 2);
+        }
+        std::string steps = r.file(L"progress");
+        bool goes_on = !r.has_stopped();
+        bool right = r.leave() && goes_on && in_status(r.status(), "readings_broken") == here && in_status(r.status(), "dropped_frames") == here + unread;
+        if (!right) { wrong++; printf("INFO up to job %d: %llu broken, %llu lost, not %zu and %zu\n", job, in_status(r.status(), "readings_broken"), in_status(r.status(), "dropped_frames"), here, here + unread); }
+        trapped += here;
+        for (size_t at = 0; (at = steps.find("drilled ", at)) != std::string::npos; at++) {
+            std::string name = steps.substr(at + 8, steps.find_first_of(" \r\n", at + 8) - at - 8);
+            if (!has(doors, (" " + name + ",").c_str())) doors += " " + name + ",";
+        }
+    }
+    check(trapped >= LEAST && is_over, "each job that a job deals out has trapped once, %zu of them, behind these doors:%s", trapped, doors.c_str());
+    check(wrong == 0, "each trap costs its hour and no other, and the recording goes on: %zu recordings are wrong", wrong);
+    check_game();
+}
+
+// With the real reader: another campaign is loaded of which nothing but the clock can be read, and then the first one again. The lost hours are the other one's.
 static void world_unread() {
     game_world.hour = 100;
     play_hour();
@@ -321,6 +491,47 @@ static void world_unread() {
     check_game();
 }
 
+// Refuse a real request and its retry, then let the same game go on with memory again.
+static void one_allocation() {
+    extern void refuse_one_allocation(HMODULE, DWORD);
+    extern int64_t refused_requests();
+    game_world.hour = 100;
+    play_hour();
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    play_settled(r, 5);
+    r.settle_status();
+    r.rehearse(AT_LOCKED_READ, WAIT, 1);
+    // The next game call inside play_hour may need the reader to finish.
+    // Release it from here before the watchdog has to let the game go on.
+    bool ready = false;
+    std::thread control([&] {
+        ready = wait_until([&] { return r.reached(AT_LOCKED_READ) != 0; }) && is_hooked();
+        if (ready) refuse_one_allocation(r.module, r.reached(AT_LOCKED_READ));
+        r.rehearse(AT_LOCKED_READ, NOTHING, 0);
+    });
+    play_hour();
+    control.join();
+    check(ready, "the reader waits at hour 107");
+    check(wait_until([&] { return refused_requests() == 2; }), "the request and retry both failed");
+    check(wait_until([&] { return r.has_stopped() || !r.look().unread; }), "the reader answered");
+    std::vector<Played> lost{this_hour()};
+    for (int i = 0; i < 682 && !r.has_stopped(); i++) {
+        play_hour();
+        if (!wait_until([&] { return r.has_stopped() || !r.look().unread; })) break;
+    }
+    check(!r.has_stopped() && game_world.hour == 789, "recording went on for all 682 hours");
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    check(has(r.status(), "\"dropped_frames\":1,"), "the last status counts one lost hour");
+    check(has(r.file(L"progress"), " reading_refused_bytes at 107: "), "the refused allocation names the missing hour in progress");
+    check(r.file(L"collector-failure-detail.json").empty(), "a transient refusal is not a terminal failure");
+    note_all();
+    put_list(L"lost.txt", lost);
+    check_game();
+}
+
+// With the real reader and the real writer: in one hour five tables are told as of an hour that the recording hasn't got. Each is refused by name in that hour, and no hour is lost. The writer names a table once, so whether the next hour has it whole is asked of the recording (whole_game.py, R16).
 static void some_refused() {
     game_world.hour = 100;
     play_hour();
@@ -346,6 +557,7 @@ static void some_refused() {
     check_game();
 }
 
+// A second recording of a paused game: the disk refuses its first hour, and nobody can read the last two.
 static void again() {
     game_world.hour = 100;
     play_hour();
@@ -386,6 +598,7 @@ static void snapshot(const Recorder &r, const wchar_t *name) {
     write_file(folder + L"\\" + name, status.data(), status.size());
 }
 
+/// A read in the middle of a change. With two in a row the writer learns that the first was lost only after both repairs.
 static void doubt(bool whole, bool twice) {
     if (whole) lay_world();
     game_world.hour = 100;
@@ -407,6 +620,7 @@ static void doubt(bool whole, bool twice) {
     update();
     stock_does = &update;
     set_stock(QUIET_ROW, 5000, 0);
+    // The update in the middle of the writer waits until the hour before it has been read, and that one is read past the writer.
     std::string half = std::to_string(game_world.hour - 1) + "\n";
     if (twice) {
         stock_does = &update;
@@ -444,9 +658,9 @@ static void commands_trap() {
     check(wait_until([&] { return r.reached(AT_WRITE) != 0; }), "the writer is held up");
     play_settled(r, 6);
     std::string read = std::to_string(game_world.hour) + "\n";
-    r.rehearse(AT_READ, TRAP, 1);
-    play_hour();
-    check(wait_until([&] { return r.has_stopped(); }), "the reader traps, and what the players did can't be taken any more: the recording stops with seven hours unwritten");
+    r.rehearse(AT_READ, ALWAYS, 0);
+    for (int i = 0; i < 3; i++) { play_hour(); wait_until([&] { return r.has_stopped() || !r.look().unread; }); }
+    check(wait_until([&] { return r.has_stopped(); }), "the reader traps in every hour, and what the players did can't be taken any more: the recording stops with seven hours unwritten");
     r.rehearse(AT_WRITE, NOTHING, 0);
     check(r.wait_done() && r.wait_gone(), "done and gone");
     check_left(r, "reading an hour: ");
@@ -480,6 +694,8 @@ static void poisoned(Place place_of_trap) {
     check(left, "the DLL finishes, and leaves the game");
     if (!left) printf("INFO %s\n", one.file(L"bin\\collector.resident.txt").c_str());
     std::string status = one.status();
+    // The reader may find the poisoned queue before the writer reports the trap.
+    // In either order the last status must identify the writer and the actual trap.
     const char *poison = "the hours that wait to be written: a trap has spoilt it";
     bool queue_first = place_of_trap == AT_QUEUE && has(status, poison);
     check_left(one, queue_first ? poison : "writing the recording: ");
@@ -494,6 +710,7 @@ static void poisoned(Place place_of_trap) {
     note_all();
     std::string count = std::to_string(hours) + "\n";
     write_file(folder + L"\\count.txt", count.data(), count.size());
+    // The hour at which the game stood when we came is a frame as well.
     bool finished = finalize(one, L"finalize-1.txt", 1);
     check(finished && has(one.file(L"..\\finalize-1.txt"), ("hours_saved=" + std::to_string(hours + 1) + "\n").c_str()), "and has every hour that we counted");
     if (!finished) return;
@@ -510,6 +727,7 @@ static void poisoned(Place place_of_trap) {
 }
 
 extern "C" void game_enter_passage(Seen *);
+/* The lists that the game was started with are being read by a hook when the first capture comes: it breaks off there, or takes its time. */
 static void roster(bool traps) {
     lay_world();
     game_world.hour = 100;
@@ -523,6 +741,7 @@ static void roster(bool traps) {
     int hours = 0;
     for (; hours < 10 && !r.has_stopped(); hours++) { play_hour(); wait_until([&] { return r.has_stopped() || !r.look().unread; }, 3000); }
     bool goes_on = !r.has_stopped();
+    /* The DLL can't leave while that hook stands in it. */
     if (!traps) { r.rehearse(AT_LOCKED_HOOK, NOTHING, 0); command.join(); }
     if (!goes_on) r.wait_done();
     check(goes_on, "the recording goes on, whoever was at them: %s", r.file(L"bin\\collector.error.txt").c_str());
@@ -535,6 +754,7 @@ static void roster(bool traps) {
     check(in_status(r.status(), "hours") >= 10, "its hours are recorded: %llu", in_status(r.status(), "hours"));
 }
 
+/* The game doesn't run with what the recorder expects, or nobody can read what it runs with: every hour is recorded all the same, and the session says how sure its content is. */
 static void content(const char *expected, bool is_there, const char *state, const char *why) {
     lay_world();
     lay_content(is_there);
@@ -563,4 +783,6 @@ static const char NO_DLC[] = LISTS("", "\"M:/mods/a\",\"M:/game\"", A_MOD ",null
 static const char ORDER[] = LISTS("", "\"M:/game/dlc/dlc001\",\"M:/mods/a\",\"M:/game\"", A_DLC "," A_MOD ",null");
 static const char TOLD[] = LISTS("{\"text\":\"the settings on the disk are others\"}", "\"M:/mods/a\",\"M:/game/dlc/dlc001\",\"M:/game\"", A_MOD "," A_DLC ",null");
 
-const std::vector<Scenario> written_scenarios = {{L"whole-content", [] { content(nullptr, true, "verified", ""); }}, {L"whole-content-told", [] { content(TOLD, true, "partial", "the settings on the disk are others"); }}, {L"whole-content-other", [] { content(NO_DLC, true, "unverified", "mount 2, highest priority first, was not expected"); }}, {L"whole-content-order", [] { content(ORDER, true, "partial", "was mounted in another order"); }}, {L"whole-content-gone", [] { content(nullptr, false, "unverified", "DLC map unavailable"); }}, {L"whole-roster-trap", [] { roster(true); }}, {L"whole-roster-slow", [] { roster(false); }}, {L"written-queue", [] { poisoned(AT_QUEUE); }}, {L"written-said", [] { poisoned(AT_SAID); }}, {L"written-writer", [] { poisoned(AT_WRITER); }}, {L"written", written}, {L"written-late", late}, {L"written-doubt", [] { doubt(false, false); }}, {L"written-trap", commands_trap}, {L"written-disk", disk}, {L"written-unread", unread_hours}, {L"written-again", again}, {L"written-cut", gone_on_without}, {L"whole", [] { lay_world(); written(); }}, {L"whole-late", [] { lay_world(); late(); }}, {L"whole-doubt", [] { doubt(true, false); }}, {L"whole-doubt-disk", [] { doubt(true, true); }}, {L"whole-unread", [] { lay_world(); one_unread(); }}, {L"whole-world", [] { lay_world(); world_unread(); }}, {L"whole-refused", [] { lay_world(); some_refused(); }}};
+const std::vector<Scenario> written_scenarios = {{L"whole-content", [] { content(nullptr, true, "verified", ""); }}, {L"whole-content-told", [] { content(TOLD, true, "partial", "the settings on the disk are others"); }}, {L"whole-content-other", [] { content(NO_DLC, true, "unverified", "mount 2, highest priority first, was not expected"); }}, {L"whole-content-order", [] { content(ORDER, true, "partial", "was mounted in another order"); }}, {L"whole-content-gone", [] { content(nullptr, false, "unverified", "DLC map unavailable"); }}, {L"whole-roster-trap", [] { roster(true); }}, {L"whole-roster-slow", [] { roster(false); }}, {L"written-queue", [] { poisoned(AT_QUEUE); }}, {L"written-said", [] { poisoned(AT_SAID); }}, {L"written-writer", [] { poisoned(AT_WRITER); }}, {L"written", written}, {L"written-late", late}, {L"written-doubt", doubt}, {L"written-trap", commands_trap}, {L"written-disk", disk}, {L"written-unread", unread_hours}, {L"written-again", again}, {L"written-cut", gone_on_without}, {L"whole", [] { lay_world(); written(); }}, {L"whole-late", [] { lay_world(); late(); }}, {L"whole-pressure", [] { lay_world(); one_unread(true); }}, {L"whole-doubt", [] { doubt(true, false); }}, {L"whole-doubt-disk", [] { doubt(true, true); }}, {L"whole-unread", [] { lay_world(); one_unread(); }}, {L"whole-world", [] { lay_world(); world_unread(); }}, {L"whole-refused", [] { lay_world(); some_refused(); }}, {L"whole-cut", [] { lay_world(); cut_in_each_job(); }}, {L"whole-trap", [] { lay_world(); trap_in_jobs(AT_PART, {1, 7, 14}); }}, {L"whole-trap-told", [] { lay_world(); trap_in_jobs(AT_JOB, {1, 5, 10}); }}, {L"whole-trap-errand", [] { lay_world(); trap_when_whole(AT_ERRAND); }}, {L"whole-trap-daily", [] { lay_world(); trap_when_whole(AT_DAILY); }},
+    {L"whole-allocation", [] { lay_world(); one_allocation(); }},
+    {L"whole-errand-again", [] { lay_world(); trap_in_each_hour(AT_ERRAND); }}, {L"whole-daily-again", [] { lay_world(); trap_in_each_hour(AT_DAILY); }}, {L"whole-trap-inner", [] { lay_world(); trap_in_each_errand(); }}};

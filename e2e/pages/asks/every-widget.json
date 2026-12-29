@@ -3,7 +3,7 @@
  "from": ["acceptance.rs every_widget_on_overview", "acceptance.rs every_widget_on_politics", "acceptance.rs every_widget_on_diplomacy", "acceptance.rs every_widget_on_economy", "acceptance.rs every_widget_on_research", "acceptance.rs every_widget_on_army", "acceptance.rs every_widget_on_air", "acceptance.rs every_widget_on_navy", "acceptance.rs every_widget_on_occupation", "acceptance.rs every_widget_on_intelligence"],
  "recordings": {"campaign": "two-days"},
  "steps": [
-  {"for": "category", "in": "$([category for category in defaults.categories])", "do": [
+  {"for": "category", "in": "$([category for category in defaults.categories])", "lanes": 4, "joins": [], "do": [
     {"fresh": "$(category)"},
     {"check": ["views = [view for view in defaults.categories[category] if view != 'map/default']"]},
     {"pages": {"front": ["army-size/lines"], "$(category)": "$(views)"}},
@@ -21,7 +21,7 @@
       "opened = {drawn.placement: read_json(f'{run}/open{drawn.placement}.json') for drawn in probe.dashboard.widgets}",
       "all(opened[drawn.placement].popover == drawn.placement and on(opened[drawn.placement], drawn.name + ' · Widget Settings') for drawn in probe.dashboard.widgets)",
       "all(drawn.placement in it.releases for drawn in probe.dashboard.widgets) and done.popover is None",
-      "all(drawn.body in ('picture', 'choose') or drawn.body == 'not-recorded' and drawn.reason.strip() for drawn in done.dashboard.widgets)",
+      "all(drawn.body in ('picture', 'choose') or drawn.body == 'not-recorded' and drawn.reason is None for drawn in done.dashboard.widgets)",
       "all(not drawn.faults for drawn in done.dashboard.widgets)"]}]}
  ]
 }

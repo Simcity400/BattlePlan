@@ -36,6 +36,11 @@ fn record(request: agent.request.Request, asker: Asker) -> agent.Reply needs { O
     let name = recorder_name() catch { refused => return agent.Reply.failed(refused.clone()) }
     let command = request.command.name()
     let wire = request.wire()
+    if request.data.is_none() {
+        let folders = provide { std.sys.Env.Fixed(Variables.all()) } { sys.process.Folders.from_env() }
+        if (try folders.config()) is .Ok(config) { let _ = game.json.put(mut wire, "profile", game.json.of_text(config)) }
+        if (try folders.data()) is .Ok(data) { let _ = game.json.put(mut wire, "dataFolder", game.json.of_text(data)) }
+    }
     if request.text("waiting").is_some() { let _ = game.json.put(mut wire, "command", game.json.of_text("record finish")) }
     let unheard = match (try ask_recorder(name, wire, request, asker)) { .Ok(reply) => return reply, .Err(unheard) => unheard }
     if unheard.kind != .NotFound { return agent.Reply.failed(unheard_recorder(unheard, command == "record status")) }

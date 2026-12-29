@@ -77,7 +77,7 @@ pub fn write(m: bnaga.Module, info: bnaga.ModuleInfo, o: Options, p: PipelineOpt
     }
     let .Some(at) = found else { fail .EntryPointNotFound }
     let features = needed_features(m, info, at, o, p, bounds)?
-    let namer = bnaga.back.Namer.new(.Glsl, PREFIXES.to_vec())
+    let namer = bnaga.back.Namer.glsl(PREFIXES.to_vec())
     let names = namer.name_module(m)
     let w = Writer { names, namer, features, forwarding: bnaga.back.Forwarding.new(), global_names: Vec.filled(m.globals.len(), "") }
     let entry = m.entry_points[at]

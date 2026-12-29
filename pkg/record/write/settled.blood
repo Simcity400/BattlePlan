@@ -32,12 +32,14 @@ pub struct Begun {
 /// Reads back a section that was written in this session or before.
 fn Writer.read(writer: Writer, extent: record.file.Extent, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { Writing } fails { NotWritten } {
     let stored = writer.file.read(extent.offset, extent.stored.to_u64())?
-    unstored(move stored, extent, mut unpacker) catch { why => fail .Held(why) }
-}
-
-priv fn unstored(move stored: Vec<u8>, extent: record.file.Extent, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { codec.zstd.Library } fails { record.file.Refused } {
-    if record.file.check_of(stored) != extent.check { fail record.file.damaged("an extent", "at ${extent.offset} differs from its check") }
-    unpacker.unpack(extent.codec, stored, extent.raw)?
+    if record.file.check_of(stored) != extent.check { fail .Held(record.file.damaged("an extent", "at ${extent.offset} differs from its check")) }
+    if extent.codec == .ZstdOn {
+        // A later run may share keys with an earlier one. base_of requires a standalone base.
+        let base = record.file.base_of(extent, stored) catch { why => fail .Held(why) }
+        let whole = writer.read(base, mut unpacker)?
+        return unpacker.unpack_on(whole, stored, extent.raw) catch { why => fail .Held(why) }
+    }
+    unpacker.unpack(extent.codec, stored, extent.raw) catch { why => fail .Held(why) }
 }
 
 /// The body of a named section.

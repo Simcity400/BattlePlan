@@ -78,11 +78,15 @@ fn spending_table(currency: facts.politics.Currency, options: views.shared.Optio
     let own_rows: Vec<u32> = [row.to_u32() for row in rows]
     let names = views.shared.Work.names(on, mut work, 0, own_rows)?
     let answer = work.answer(0)?
+    spending_table_for(answer, move rows, move names, look, on.hour())?
+}
+fn spending_table_for(answer: facts.kit.Answer, move rows: Vec<u64>, move names: facts.kit.Names, look: PowerLook, hour: i32) -> widget.table.Model fails { views.shared.Fault } {
     let spent = SpentRows.of(answer, move rows, move names)
     let head = spent.parts.find_index({ part => part.is_empty() })
+    let composition: Option<str> = if head is .Some(at) { facts.politics.said_beside(answer, spent.rows[at]) } else { .None }
     let whole: value.Value<value.number.Fixed> = if head is .Some(at) { views.shared.figure_at(answer, SPENT_FIGURE, spent.rows[at], "Spending was not recorded") } else { value.not_recorded(value.Reason.of("The recording holds no whole for this country at this hour.")) }
     let (gained, lost) = (of_the_whole(answer, head, spent, GAINED_FIGURE), of_the_whole(answer, head, spent, LOST_FIGURE))
-    let table = widget.table.Builder.new(on.hour())
+    let table = widget.table.Builder.new(hour)
     let columns = SpentColumns.of(mut table, look)
     table.sort(columns.spent, .Descending)
     table.spec.noun = .Some(("Category", "Categories"))
@@ -94,11 +98,12 @@ fn spending_table(currency: facts.politics.Currency, options: views.shared.Optio
         if whole is .Absent { gap: .NotRecorded, reason } { fail views.shared.not_recorded(reason.text().to_owned()) }
         table.spec.empty = .Some(match whole {
             .Absent { reason, .. } => widget.table.NoRows { message: reason.text().to_owned(), is_unavailable: true }
-            .Part { .. } => widget.table.NoRows { message: "No Spending Recorded" }
-            .Known(_) => widget.table.NoRows { message: "Nothing Spent Yet" }
+            .Part { .. } => widget.table.NoRows { message: composition ?? "No Spending Recorded" }
+            .Known(_) => widget.table.NoRows { message: composition ?? "Nothing Spent Yet" }
         })
         return views.shared.built(move table)?
     }
+    if composition is .Some(why) { table.warn(why) }
     if whole.reason() is .Some(why) { table.warn(why.text().to_owned()) }
     if gained is .Some(told) && told.reason() is .Some(why) { table.warn(why.text().to_owned()) }
     if look.has_lost && lost is .Some(told) && told.reason() is .Some(why) { table.warn(why.text().to_owned()) }

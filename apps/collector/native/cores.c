@@ -7,6 +7,7 @@ static __declspec(thread) u32 kept_from = CORE_NOBODY;
 static __declspec(thread) u32 confined;
 _Atomic(u64) core_away_captures, core_away_failures;
 
+// Only what the game may use: whoever holds it to four processors has a computer with four, for the game and for us.
 void core_cores_read(void) {
     static __declspec(align(8)) uint8_t bytes[64 * 1024];
     ULONG length = 0;
@@ -66,4 +67,13 @@ void core_keep_away(u32 processor) {
         confined = n != 0;
     }
 }
-void core_read_away(void) { if (confined && core_of(GetCurrentProcessorNumber()) != core_of(kept_from)) atomic_fetch_add(&core_away_captures, 1); }
+static __declspec(thread) u32 was_away;
+static u32 is_away(void) { return confined && core_of(GetCurrentProcessorNumber()) != core_of(kept_from); }
+void core_read_away(void) {
+    if (was_away || is_away()) atomic_fetch_add(&core_away_captures, 1);
+    was_away = 0;
+}
+void core_may_go_anywhere(void) {
+    was_away = is_away();
+    core_keep_away(CORE_NOBODY);
+}

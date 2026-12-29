@@ -1,4 +1,4 @@
-/// `parity_m14 COMMAND GAME USER CACHE OUT DXC`
+/// `parity_m14 COMMAND GAME USER CACHE OUT`
 ///
 /// `fog`  ours alone, on a card: the fog of war of hours that are made up, each cell of the picture beside `IntelCells.cell`, and in how many
 ///        provinces an impact has a place. What the Rust app makes of a recorded hour is not compared yet.
@@ -6,11 +6,11 @@ namespace parity_m14
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() < 6 || args[0] != "fog" {
-        std.sys.Stdio.eprintln("usage: fog GAME USER CACHE OUT DXC")
+    if args.len() < 5 || args[0] != "fog" {
+        std.sys.Stdio.eprintln("usage: fog GAME USER CACHE OUT")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } {
         let out: Vec<str> = []
         if (try run(args, mut out)) is .Err(broken) { out.push("refused ${broken.why}") }
         let text = "${std.text.join(out, "\n")}\n"
@@ -19,7 +19,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             return 1
         }
         0
-    } }
+    }
 }
 
 pub struct Broken { why: str }
@@ -41,7 +41,7 @@ priv fn run(args: Vec<str>, mut out: Vec<str>) needs { All } fails { Broken } {
         user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
-    let shaders = shade.Store.open(args[5], .Some("${args[3]}/shaders"))
+    let shaders = shade.Store.open(.Some("${args[3]}/shaders"))
     let read = try load_basis(move mount, ask, shaders)
     match move read {
         .Err(failure) => {

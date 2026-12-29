@@ -120,11 +120,15 @@ pub struct DealSweep {
     /// Hours went by in which `known` was not kept up.
     is_behind: bool
     is_listed: bool
-    /// Terms whose first design could not be named yet, by their places.
-    unread: Vec<u32>
+    /// Terms whose first design could not be named yet, with their places.
+    unread: Vec<UnreadTerms>
     names: DesignTexts
+    /// How many terms and names of designs were given out already (`shed`).
+    gone_terms: u32
+    given_designs: u64
 }
-pub fn DealSweep.new() -> DealSweep { DealSweep { found: MarketDeals.nothing(), known: Set.new(), kept: Map.new(), is_behind: true, is_listed: false, unread: [], names: DesignTexts.new() } }
+priv struct UnreadTerms { place: u32, items: Vec<DealItem> }
+pub fn DealSweep.new() -> DealSweep { DealSweep { found: MarketDeals.nothing(), known: Set.new(), kept: Map.new(), is_behind: true, is_listed: false, unread: [], names: DesignTexts.new(), gone_terms: 0, given_designs: 0 } }
 pub fn DealSweep.found(mut sweep: DealSweep) -> MarketDeals { std.mem.replace(mut sweep.found, MarketDeals.nothing()) }
 impl facts.sweep.Sweep for DealSweep {
     fn reads(_sweep: DealSweep) -> Vec<facts.kit.Field> {
@@ -162,9 +166,22 @@ impl facts.sweep.Sweep for DealSweep {
     fn goes_back(_sweep: DealSweep) -> bool { false }
     fn end(mut sweep: DealSweep, through: i32) {
         facts.sweep.close(mut sweep.found.dark, through.saturating_add(1))
-        sweep.found.designs = std.mem.replace(mut sweep.names.texts, [])
+        sweep.found.designs = sweep.names.texts.slice(sweep.given_designs, sweep.names.texts.len())
+    }
+    /// The words are few and looked for again, so they stay for the last part.
+    fn shed(mut sweep: DealSweep) -> Option<Vec<u8>> {
+        if sweep.found.events.len() * std.mem.size_of<DealEvent>() + sweep.found.terms.len() * TERMS_BYTES < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, MarketDeals.nothing())
+        sweep.gone_terms += part.terms.len().to_u32()
+        part.designs = sweep.names.texts.slice(sweep.given_designs, sweep.names.texts.len())
+        sweep.given_designs = sweep.names.texts.len()
+        sweep.found.texts = std.mem.take(mut part.texts)
+        sweep.found.dark = facts.sweep.open_dark(mut part.dark)
+        facts.sweep.part_of(part)
     }
 }
+/// Terms and what they lead to, about.
+priv const TERMS_BYTES: u64 = 96
 priv fn sight_of(at: i32, what: u8) -> DealEvent {
     let nobody = DealSide { state: SIDE_NOBODY, slot: 0, why: 0 }
     DealEvent { at, hour: at, what, is_request: false, agreement: .None, seller_id: .None, seller: nobody, buyer: nobody, variant: .None, design: .None, amount: .None, total: .None, flags: .None, ordinal: .None, terms: .None }
@@ -234,9 +251,9 @@ priv fn DealSweep.terms_of(mut sweep: DealSweep, past: facts.sweep.Past, key: re
         items.push(DealItem { variant: item.variant, amount: item.amount_raw, price, design: 0 })
     }
     let own = sweep.name_items(past, items)
-    if own.is_unread { sweep.unread.push(sweep.found.terms.len().to_u32()) }
+    let place = sweep.gone_terms + sweep.found.terms.len().to_u32()
+    if own.is_unread { sweep.unread.push(UnreadTerms { place, items: own.items.clone() }) }
     sweep.found.terms.push(own)
-    let place = sweep.found.terms.len().to_u32() - 1
     sweep.kept.insert(key, place)
     .Some(place)
 }
@@ -284,13 +301,12 @@ priv fn DealSweep.name_again(mut sweep: DealSweep, past: facts.sweep.Past) {
     let is_asked = false
     for table in [facts.kit.VARIANT_DEFINITIONS, facts.kit.LEXICAL_TOKENS, facts.kit.COUNTRY_APPEARANCE, facts.kit.COUNTRY_LINKS, facts.kit.TAG_HOLDERS] { if has_moved(past, table) { is_asked = true } }
     if !is_asked { return }
-    let left: Vec<u32> = []
-    for place in std.mem.replace(mut sweep.unread, []) {
-        let items = sweep.found.terms[place.to_u64()].items.clone()
-        let own = sweep.name_items(past, items)
-        if own.is_unread { left.push(place); continue }
+    let left: Vec<UnreadTerms> = []
+    for unread in move std.mem.replace(mut sweep.unread, []) {
+        let own = sweep.name_items(past, unread.items)
+        if own.is_unread { left.push(unread); continue }
         sweep.found.terms.push(own)
-        sweep.found.events.push(DealEvent { ordinal: .Some(place.to_i64()), terms: .Some(sweep.found.terms.len().to_u32() - 1), ..sight_of(past.hour, TERMS_NAMED) })
+        sweep.found.events.push(DealEvent { ordinal: .Some(unread.place.to_i64()), terms: .Some(sweep.gone_terms + sweep.found.terms.len().to_u32() - 1), ..sight_of(past.hour, TERMS_NAMED) })
     }
     sweep.unread = move left
 }

@@ -15,13 +15,13 @@ priv fn before_the_tasks(words: [str], made: update.Made, desk: app.agent.Desk, 
     look_at(prepared is .Known { .. } && recalled_pipelines(places.data).is_empty() && take_reopening(places.lasting, made.version) is .None)
     look_at(own.launch()? is .None && resolved("a.battleplan")? == "")
     let size = window.Size { width: 1500, height: 950 }
-    let running = Running.new(".", places, sound_of(true))
+    let running = Running.new(places, sound_of(true))
     let wrong = run_hidden(running, Begins { args: own.to_owned(), aside, size, scale: 1.0, made: made.clone(), prepared: prepared.clone() }, desk, door, std.sync.Atomic.new(true))
     running.close()
     wrong
 }
 /// The updater's half.
-priv fn updating(closing: app.turn.Closing) -> Option<str> needs { update.install.Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native, sys.blocks.Native } { provide { Updating(closing.link()) } { update.Host.busy() } }
+priv fn updating(closing: app.turn.Closing) -> Option<str> needs { update.install.Shell, tray.linux.Forwarded, std.sys.Env, sys.blocks.Native } { provide { Updating(closing.link(), .None, std.sys.Env.snapshot()) } { update.Host.busy() } }
 
 test "a program is known by its own name and by its first word" {
     assert stem_of("C:\\p\\battleplan-cli.exe") == app.agent.CLI_NAME || !(std.os.target() is .Windows)

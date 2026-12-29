@@ -3,8 +3,8 @@
 ///
 /// provide { draw.text.Plain.Glyphs(text, choice), draw.text.Measure.Pilled(look) } { .. }
 ///
-/// Sheets are built on one thread, so these two do not cross into workers: Blood lets no lent `glyph.Text` stand behind a
-/// service that does.
+/// These two do not cross into workers: Blood lets no lent `glyph.Text` stand behind a service that does. A task that lays out beside
+/// the turns provides them for itself, over a hand of its own on the same text (`glyph.Text.again`).
 namespace draw.text
 
 /// How a "not recorded" word looks.
@@ -20,6 +20,8 @@ pub service Measure {
     fn width(words: str, style: glyph.TypeStyle) -> f32 from {}
     /// The width of the widest, 0 for none.
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 from {}
+    /// Widths of all strings in order.
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> from {}
 }
 
 /// Text without pills, straight from the fonts.
@@ -27,11 +29,16 @@ pub service Plain {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText from {}
     fn width(words: str, style: glyph.TypeStyle) -> f32 from {}
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 from {}
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> from {}
+    /// Single-lock fast path for tabular numeric lines, returning both the shaped line and the 0..9 rolling glyph ids.
+    fn shape_number(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> from {}
 }
 pub layer Plain.Glyphs(text: view glyph.Text, choice: glyph.Choice): Plain needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { text.shape(choice, words, style, max_width) }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { text.width(choice, words, style) }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { text.widest(choice, words, style) }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { text.widths(choice, words, style) }
+    fn shape_number(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .Some(text.shape_with_digits(choice, words, style, max_width)) }
 }
 
 pub layer Measure.Pilled(look: PillLook): Measure needs { Plain } {
@@ -49,12 +56,25 @@ pub layer Measure.Pilled(look: PillLook): Measure needs { Plain } {
         }
         most
     }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> {
+        if words.is_empty() { return [] }
+        if !words.any({ one => holds_unrecorded(one) }) { return Plain.widths_of(words, style) }
+        [line_width(look, one, style) for one in words]
+    }
 }
 
 priv fn line_of(move shaped: glyph.ShapedText) -> Line { Line { glyphs: move shaped.glyphs, width: shaped.width, ascent: shaped.ascent, descent: shaped.descent, truncated: shaped.truncated } }
 
 priv fn shape_line(look: PillLook, words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> Line needs { Plain } {
     if !holds_unrecorded(words) {
+        if style.tabular && has_digit(words) && is_plain_number(words) {
+            if move Plain.shape_number(words, style, max_width) is .Some((shaped, digits)) {
+                let line = line_of(move shaped)
+                line.is_number = !line.truncated
+                if line.is_number { if digits is .Some(ids) { line.digits = match_digits(line, words, ids) } }
+                return line
+            }
+        }
         let line = line_of(Plain.shape(words, style, max_width))
         line.is_number = style.tabular && !line.truncated && has_digit(words)
         if line.is_number { line.digits = rolling_digits(line, words, style) }
@@ -119,8 +139,7 @@ priv fn has_digit(words: str) -> bool {
     for i in 0..words.len() { if words.byte(i) >= '0' && words.byte(i) <= '9' { return true } }
     false
 }
-/// The letters 0 to 9 of a line that is one plain number, so that it can roll to another.
-priv fn rolling_digits(line: Line, words: str, style: glyph.TypeStyle) -> Option<[glyph.GlyphId; 10]> needs { Plain } {
+priv fn is_plain_number(words: str) -> bool {
     let trimmed = game.text.trim(words)
     let (from, to): (u64, u64) = (0, trimmed.len())
     loop {
@@ -132,20 +151,31 @@ priv fn rolling_digits(line: Line, words: str, style: glyph.TypeStyle) -> Option
     let points: u32 = 0
     for i in from..to {
         let c = trimmed.byte(i)
-        if c == '.' { points += 1 } else if !(c >= '0' && c <= '9' || c == ',') { return .None }
+        if c == '.' { points += 1 } else if !(c >= '0' && c <= '9' || c == ',') { return false }
     }
+    points <= 1
+}
+priv fn match_digits(line: Line, words: str, digits: [glyph.GlyphId; 10]) -> Option<[glyph.GlyphId; 10]> {
     let letters: u64 = 0
     for _ in words.chars() { letters += 1 }
-    if points > 1 || line.glyphs.len() != letters { return .None }
-    let shaped = Plain.shape("0123456789", style, .None)
-    if shaped.glyphs.len() != 10 { return .None }
-    let digits: [glyph.GlyphId; 10] = [shaped.glyphs[0].id; 10]
-    for i in 0..10 { digits[i] = shaped.glyphs[i].id }
+    if line.glyphs.len() != letters { return .None }
     let at: u64 = 0
     for c in words.chars() {
         if c >= '0' && c <= '9' && digits[(c - '0').to_u64()] != line.glyphs[at].id { return .None }
         at += 1
     }
     .Some(digits)
+}
+/// The letters 0 to 9 of a line that is one plain number, so that it can roll to another.
+priv fn rolling_digits(line: Line, words: str, style: glyph.TypeStyle) -> Option<[glyph.GlyphId; 10]> needs { Plain } {
+    if !is_plain_number(words) { return .None }
+    let letters: u64 = 0
+    for _ in words.chars() { letters += 1 }
+    if line.glyphs.len() != letters { return .None }
+    let shaped = Plain.shape("0123456789", style, .None)
+    if shaped.glyphs.len() != 10 { return .None }
+    let digits: [glyph.GlyphId; 10] = [shaped.glyphs[0].id; 10]
+    for i in 0..10 { digits[i] = shaped.glyphs[i].id }
+    match_digits(line, words, digits)
 }
 priv fn is_unit(c: u8) -> bool { c == '%' || c == 'K' || c == 'M' || c == 'B' || c == 'T' }

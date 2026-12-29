@@ -245,6 +245,8 @@ struct Held {
     comparison: Comparison = .NotPutOff
     /// One or none. In a list, because that is handed over, and what lies in an option is copied: the hashes of all the game's files, 40 MB.
     comparing: Vec<Comparing> = []
+    /// What it says, one or none, until somebody may hear it.
+    weighed: Vec<Weighed> = []
     /// The indexes of names that are being made (`Mount.remember_some`).
     remembering: Option<Remembering> = .None
     /// What today's definitions may call otherwise, once somebody has asked, and for which layers. Several readers want it.

@@ -36,11 +36,10 @@ test "a card shows nothing from after its hour, and no key twice" {
     let now = Row { key: value.RowKey.of("b"), of: .Item(Item { title: widget.family.named("x"), date: .Some(.Hour(100)) }) }
     assert why_not([late]).contains("dated after the card's hour") && why_not([now]) == ""
 }
-test "a change is no figure where one of its readings is only partly known" {
+test "a change uses both readings" {
     let part = value.part(value.number.Fixed.integer(5), value.Reason.of("some"), .Partial)
     assert change_of(widget.family.counted(9), widget.family.counted(4)) == widget.family.counted(5)
-    let own = change_of(part, widget.family.counted(4))
-    assert own is .Absent { gap, reason } && gap is .NotApplicable && "${reason.text()}" == "$CHANGE_PARTIAL some"
+    assert change_of(part, widget.family.counted(4)).figure() == .Some(value.number.Fixed.integer(1))
 }
 /// Rows of small pictures in a body of this width. Answers how many stand in the first line.
 priv fn in_first_line(width: f32, count: u64) -> u64 needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {

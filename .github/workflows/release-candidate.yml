@@ -44,7 +44,6 @@ permissions:
   contents: read
 
 env:
-  BATTLEPLAN_LINUX_DXC_URL: ${{ vars.BATTLEPLAN_LINUX_DXC_URL }}
   PROFILE: release
   PYTHONUTF8: '1'
 
@@ -89,38 +88,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build:
-    name: ${{ matrix.label }}
+    name: Compile for ${{ matrix.system }} x64
     needs: version
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - id: windows-app
-            label: Windows x64 app + CLI
-            runner: ${{ vars.BATTLEPLAN_WINDOWS_BUILD_RUNNER || 'windows-latest' }}
-            system: windows
-            programs: battleplan cli
-            files: battleplan.exe battleplan-cli.exe SDL3.dll wgpu_native.dll
-          - id: windows-recorder
-            label: Windows x64 recorder
-            runner: windows-latest
-            system: windows
-            programs: recorder
-            files: battleplan-recorder.exe
-          - id: windows-collector
-            label: Windows x64 collector
-            runner: windows-latest
-            system: windows
-            programs: collector
-            files: collector.dll
-          - id: linux
-            label: Linux x64 app, recorder and collector
-            runner: ${{ vars.BATTLEPLAN_LINUX_BUILD_RUNNER || 'ubuntu-24.04' }}
-            system: linux
-            programs: linux-app linux-recorder linux-collector
-            files: battleplan battleplan-linux-recorder libbattleplan_collector.so libwgpu_native.so
+        system: [windows, linux]
     defaults:
       run:
         shell: bash
@@ -139,27 +114,30 @@ jobs:
 
       - name: Make the runner ready for Blood
         uses: ./.github/actions/blood
-        env:
-          BATTLEPLAN_BLOOD_ARCHIVE: ${{ vars[format('BATTLEPLAN_BLOOD_{0}_URL', matrix.system)] }}
         with:
-          target: ${{ matrix.system }}
+          target: cross
+          windows-sdk: ${{ matrix.system == 'windows' }}
 
-      - name: Build ${{ matrix.label }}
+      - name: Compile the programs and graphics library
         env:
           BATTLEPLAN_VERSION: ${{ needs.version.outputs.version }}
-          BATTLEPLAN_RELEASES: ${{ needs.version.outputs.feed != 'none' && needs.version.outputs.feed || '' }}
-          PROGRAMS: ${{ matrix.programs }}
-          FILES: ${{ matrix.files }}
+          BATTLEPLAN_RELEASES: ${{ needs.version.outputs.feed }}
           SYSTEM: ${{ matrix.system }}
         run: |
-          for program in $PROGRAMS; do python tools/blood.py build "$program"; done
-          python tools/blood/packages.py gather "$SYSTEM" --into "$RUNNER_TEMP/out" --only $FILES
+          sdk=()
+          if [[ "$SYSTEM" == windows ]]; then sdk=(--xwin "$RUNNER_TEMP/xwin"); fi
+          python tools/blood/release_build.py "$SYSTEM" --kit "$RUNNER_TEMP/compilers/kit" --out "$RUNNER_TEMP/out" "${sdk[@]}"
           ls -lh "$RUNNER_TEMP/out"
 
-      - name: Keep ${{ matrix.label }}
+      - name: Check the programs for leaks before upload
+        env:
+          LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
+        run: python tools/leak-gate.py "$RUNNER_TEMP/out"
+
+      - name: Keep the ${{ matrix.system }} programs
         uses: actions/upload-artifact@v7
         with:
-          name: bin-${{ matrix.id }}-${{ github.run_id }}
+          name: bin-${{ matrix.system }}-${{ github.run_id }}
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
           retention-days: 1
@@ -201,15 +179,17 @@ jobs:
       - name: Take the built Windows programs
         uses: actions/download-artifact@v8
         with:
-          pattern: bin-windows-*-${{ github.run_id }}
-          merge-multiple: true
+          name: bin-windows-${{ github.run_id }}
           path: ${{ runner.temp }}/prebuilt
 
-      - name: Fetch the pinned shader compiler and NSIS
+      - name: Check the Windows programs before packing
+        run: |
+          python tools/blood/asks.py commands/help shell/undrawn-end --program "$RUNNER_TEMP/prebuilt/battleplan.exe"
+          python tools/blood/packages.py record-runtime "$RUNNER_TEMP/prebuilt"
+
+      - name: Fetch the pinned NSIS installer tools
         run: |
           mkdir -p "$RUNNER_TEMP/inputs"
-          url=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['dxc']['source_url'])")
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.zip" "$url"
           version=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['nsis']['version'])")
           digest=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['nsis'].get('archive_sha256', ''))")
           if [[ -z "$digest" ]]; then
@@ -229,7 +209,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           python tools/package_release.py pack --platform windows-x86_64 --version $env:VERSION --profile $env:PROFILE `
-            --feed $env:FEED --out (Join-Path $env:RUNNER_TEMP 'windows') --dxc-archive (Join-Path $env:RUNNER_TEMP 'inputs\dxc.zip') `
+            --feed $env:FEED --out (Join-Path $env:RUNNER_TEMP 'windows') `
             --prebuilt-dir (Join-Path $env:RUNNER_TEMP 'prebuilt') --makensis $env:NSIS --seven-zip 'C:\Program Files\7-Zip\7z.exe'
           if ($LASTEXITCODE -ne 0) { throw "The Windows package was not built (exit $LASTEXITCODE)." }
 
@@ -302,8 +282,6 @@ jobs:
           tools/linux-setup.sh --pack &
           pid_setup=$!
           python tools/blood/libs.py --linux-runtime
-          url=$(python -c "import sys; sys.path.insert(0, 'tools'); import ci; print(ci.shader_compiler('linux').address)")
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.tar.gz" "$url"
           release=$(python -c "import json; print(json.load(open('packaging/linux/appimage/shipped.json'))['runtime']['release'])")
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/runtime-x86_64" \
             "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
@@ -318,22 +296,17 @@ jobs:
       - name: Take the matching Windows programs for Proton
         uses: actions/download-artifact@v8
         with:
-          pattern: bin-windows-*-${{ github.run_id }}
-          merge-multiple: true
+          name: bin-windows-${{ github.run_id }}
           path: ${{ runner.temp }}/prebuilt
 
       - name: Pack the Debian package and the AppImage
         env:
-          MAINTAINER: ${{ vars.BATTLEPLAN_DEB_MAINTAINER }}
+          MAINTAINER: 'BattlePlan <noreply@github.com>'
           REPOSITORY: ${{ github.repository }}
         run: |
-          if [[ -z "$MAINTAINER" ]]; then
-            echo "::error::The Debian package names its maintainer from the BATTLEPLAN_DEB_MAINTAINER variable (\"NAME <EMAIL>\"), which is not set."
-            exit 1
-          fi
           chmod +x "$RUNNER_TEMP/bin/battleplan" "$RUNNER_TEMP/bin/battleplan-linux-recorder"
           date=$(git log -1 --format=%ct HEAD)
-          common=(--version "$VERSION" --profile "$PROFILE" --feed "$FEED" --dxc-archive "$RUNNER_TEMP/inputs/dxc.tar.gz"
+          common=(--version "$VERSION" --profile "$PROFILE" --feed "$FEED"
                   --app "$RUNNER_TEMP/bin/battleplan" --prebuilt-dir "$RUNNER_TEMP/prebuilt" --commit "$COMMIT" --source-date "$date")
           python tools/package_release.py pack --platform linux-deb-amd64 "${common[@]}" --out "$RUNNER_TEMP/deb" \
             --maintainer "$MAINTAINER" --homepage "https://github.com/$REPOSITORY" &

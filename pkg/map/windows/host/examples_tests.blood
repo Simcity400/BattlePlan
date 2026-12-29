@@ -7,9 +7,9 @@ priv fn swallow<T: ?Discard>(move own: T) { swallow<T>(move own) }
 
 test "every signature of the host can be called as its example says" {
     if std.u64.black_box(0) == 1 {
-        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } { provide { shade.Com } {
+        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } {
             every_example()
-        } }
+        }
     }
 }
 

@@ -4,7 +4,7 @@ namespace collector.core
 
 @derive(Copy)
 @repr(u32)
-pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody, Hour, Lowered, Held, Tell, Waits, NoSlot, LongWay, Pass, Help, Told, Witness, Queue, Said, Writer, Asked, Stack, Part, Job }
+pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody, Hour, Lowered, Held, Tell, Waits, NoSlot, LongWay, Pass, Help, Told, Witness, Queue, Said, Writer, Asked, Stack, Part, Job, LockedTell, Over, Kept, Errand, Daily, Inner, CoarseClock }
 
 pub shareable extern service Rehearsal {
     pub fn reach(place: Rehearsed) -> u32 = "core_reach"
@@ -28,6 +28,7 @@ priv fn panic_on_purpose(nothing: [u64]) { assert nothing[nothing.len()] == 0 }
 
 priv const TRAP: u32 = 1
 priv const ALWAYS: u32 = 3
+priv const BEHIND_STOP: u32 = 10
 /// A failure that collector.json asks for (`--alloc-fault PHASE:ORDINAL` of today's recorder). The phases lie in the core.
 priv fn prepare_fault(session: Session) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.mem.Arena, std.sys.Clock } fails { Failure } {
     let .Some(fault) = session.config.alloc_fault else { return }
@@ -42,9 +43,18 @@ priv fn prepare_fault(session: Session) needs { Win, Core, Rehearsal, engine.mem
         "unread" => .Nobody
         "world" => .Queue
         "refused" => .Said
+        // The reader traps in the middle of the list of the hours that wait, and goes on: the next hour finds it spoilt.
+        "queue" => .Writer
+        // The writer stands at this hour until Stop is pressed, and traps then.
+        "stopped" => .Write
         _ => fail Failure { why: "alloc_fault names an unsupported phase" }
     }
-    Rehearsal.rehearse(place, if fault.phase == "world" { ALWAYS } else { TRAP }, fault.ordinal.to_i64())
+    let what = match fault.phase {
+        "world" => ALWAYS
+        "stopped" => BEHIND_STOP
+        _ => TRAP
+    }
+    Rehearsal.rehearse(place, what, fault.ordinal.to_i64())
 }
 
 /// The game's own bytes at the place of one hook, against those that the site table expects.

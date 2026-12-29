@@ -130,7 +130,7 @@ pub fn Told.at_first<R>(move told: Told<R>) -> Told<R> {
 /// Brings rows into the order of their keys. False when two have the same.
 fn by_key<R: record.rows.Row>(mut rows: Vec<R>) -> bool {
     if are_rising(rows) { return true }
-    rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+    record.rows.sort_rows(mut rows)
     are_rising(rows)
 }
 /// Whether the key of each row is above that of the one before it.
@@ -185,3 +185,6 @@ priv fn put_rows<R: record.rows.Row>(rows: [R], kept: [u64], mut batch: record.c
         batch.push(record.rows.Row.key(rows[i]), cells)?
     }
 }
+
+/// The number before the next one: `.None` while none was given.
+pub fn before(next: u64) -> Option<u64> { if next == 0 { .None } else { .Some(next - 1) } }

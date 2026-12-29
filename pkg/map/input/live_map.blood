@@ -74,6 +74,9 @@ pub linear struct LiveMap {
     /// The hour that is made ready (`LiveMap.ask_ahead`), and what of it nobody has begun yet.
     readied: Option<record.file.RunHour> = .None
     unready: Vec<ReadyPart> = []
+    /// What lay under the pointer in the last picture, and of which the window was written ahead last, for which hour.
+    pointed_at: Option<PointedAt> = .None
+    pointed_ready: Option<(record.file.RunHour, PointedAt)> = .None
     /// Whether nothing is missing that somebody waits for, so that the lanes may go ahead of him (`LiveMap.works_ahead`).
     is_free: bool = true
     /// What the first window of a battle needs was read ahead.
@@ -95,13 +98,15 @@ pub linear struct LiveMap {
     /// Where the camera stood in the turn before, if the user has put it there, and which place the app was told last.
     resting: Option<settings.map.Place> = .None
     placed: Option<settings.map.Place> = .None
-    /// By how much the window shows less than the whole height of the game's picture, as the app was told last.
+    /// The last projection kept for export. None is the game's full vertical field of view.
     told_scale: Option<f32> = .None
     /// The hour jumped since somebody last heard the map.
     has_jumped: bool = false
-    /// When its first picture was there, whether everything is, and whether the first picture was (the cover is gone).
+    /// When its first picture was there, whether everything is, whether everything is but parts of the still map (`has_all`) and but those that this camera doesn't show, and whether the first picture was (the cover is gone).
     revealed: Option<f64> = .None
     is_whole: bool = false
+    lacks_parts_alone: bool = false
+    is_seen_whole: bool = false
     is_shown_whole: bool = false
     /// Whether a film's picture still lacks what the scripts say of its hour. Anywhere else that comes into a map that is seen.
     lacks_scripts: bool = false
@@ -144,7 +149,7 @@ struct HeldClick { ask: map.input.clicks.ClickAsk, place: Option<map.raids.Offer
 /// A sound of the interface. `control`: what was clicked, so that a second click begins it anew.
 struct Heard { effect: str, control: Option<u64>, order: u64 }
 @derive(Copy, Eq)
-enum AskedFor { Click, Raid, Card, Pointer, Window, Names, NextHour, State, Ready, ReadyCard, Warm, Scripts, Models, Passes, Shape, Sprites, Cursors }
+enum AskedFor { Click, Raid, Card, Pointer, Window(u64), Names, NextHour, State, Ready, ReadyCard, Warm, Scripts, Models, Passes, Shape, Sprites, Cursors }
 /// A job that was handed out and has not come back. `question`: of those that ask about the picture on the screen.
 @derive(Copy, Eq)
 struct UnderWay { ticket: u64, asked: AskedFor, question: Option<Question> = .None }
@@ -182,19 +187,19 @@ pub fn LiveMap.open(card: wgpu.Card, given: map.view.MapGiven, source: map.view.
     let basis = given.world.basis()
     let kept: Option<settings.map.ViewerOptions> = begins.kept.options.clone()
     let choices = MapChoices.new(kept ?? wants.options.to_owned(), wants, begins.capture, basis.settings.options)
-    let projection = projection_of(now)
-    let camera = camera_at(basis, begins.kept.place ?? begins.opening, projection)
+    let camera = camera_at(basis, begins.kept.place ?? begins.opening, projection_of(now))
+    let eye = MapEye { map: [camera], is_manual: begins.kept.place is .Some(_) }
+    eye.fit(now)
     let counts = map.view.sample_counts(card)
     let shape = map.view.ViewShape.of(now.size, choices.options.graphics, counts)
-    let view_ = map.view.View.open(card, given, source.held.history, camera, shape, begins.format, move passes)?
+    let view_ = map.view.View.open(card, given, source.held.history, eye.map[0], shape, begins.format, move passes)?
     // The app does, between two of its rounds (`LiveMap.options`).
     view_.asks_held = true
     for hour in move first { view_.slot.begin_with(move hour, source.held.history) }
-    let eye = MapEye { map: [camera], is_manual: begins.kept.place is .Some(_) }
     match (try map.view.steering.CameraLaw.of(basis)) { .Ok(law) => eye.law.push(law), .Err(_) => {} }
     let live = LiveMap {
         view_: Vec.new_linear<map.view.View>(), over: Vec.new_linear<Overlay>(), format: begins.format, number: std.perf.now_ns(), eye, choices, selected: map.input.clicks.Selected.nothing(), focus: map.windows.land_combat.host.Focus.new(), capture: begins.capture, counts
-        partial: if begins.partial is .Some(reason) { .Some(reason.to_owned()) } else { .None }
+        partial: if begins.partial is .Some(reason) { .Some(reason.to_owned()) } else { .None }, told_scale: begins.kept.projection_scale
         ui_scale: wants.interface_scale, resting: begins.kept.place, placed: begins.kept.place, picks: PickRoom.new(), reads: map.view.OwnReads.nothing(), recent: map.counters.base.RecentSounds.new(), voice: map.counters.base.VoiceGate.new()
     }
     live.view_.push_linear(move view_)
@@ -218,9 +223,11 @@ pub fn LiveMap.close(move own: LiveMap, mut ring: wgpu.Ring) needs { wgpu.Gpu } 
 /// targets again, so it is there with the picture after that. For `settings.map.MapEffect.Park`. Under 0.1 ms.
 pub fn LiveMap.leave(mut own: LiveMap) needs { wgpu.Gpu } {
     own.view_[0].leave()
+    own.hide_interface()
     own.let_go()
     own.is_new = true
     own.is_whole = false
+    own.is_seen_whole = false
 }
 /// Behind `leave`: what the map held for the game's scripts, to be dropped beside the turns (`View.give_up_scripts`).
 pub fn LiveMap.give_up_scripts(mut own: LiveMap) -> Vec<script.triggers.World> { own.view_[0].give_up_scripts() }
@@ -258,7 +265,7 @@ pub fn LiveMap.let_go(mut own: LiveMap) {
     own.presses.forget()
     own.second.forget()
     own.pulled = .None
-    own.over[0].window.dragging = false
+    for window in mut own.over[0].windows { window.dragging = false }
 }
 /// A screen reader or a script does something to a control that `say` has named. False: there is no such control, or it can't do that. 1 us.
 pub fn LiveMap.asked(mut own: LiveMap, thing: draw.marks.Key, action: window.access.Action) -> bool {
@@ -303,10 +310,13 @@ pub fn LiveMap.look_at(mut own: LiveMap, province: u32) {
 /// Opens a window as a click on what it stands for does, for whoever has no pointer: programs that measure and compare.
 pub fn LiveMap.open_window(mut own: LiveMap, selection: map.reads.combat.Selection) {
     own.new_click()
-    own.over[0].window.open(selection, .None)
+    own.over[0].open_window(selection, .None)
 }
 /// Whether the last picture had a window of the game in it.
-pub fn LiveMap.has_window(own: LiveMap) -> bool { own.over[0].window.drawn() is .Some(_) }
+pub fn LiveMap.has_window(own: LiveMap) -> bool {
+    for window in own.over[0].windows { if window.is_drawn || !window.standing.is_empty() { return true } }
+    false
+}
 /// The recording has gone on, and the map has a hand on its newer state: what the file refused before or left open is asked once more. Camera, windows and what is chosen stay, and an open window
 /// is read again while it shows what it had. `partial`: why hours of it are missing, as `MapBegins.partial`. Free.
 pub fn LiveMap.has_grown(mut own: LiveMap, partial: Option<str>) {
@@ -314,8 +324,8 @@ pub fn LiveMap.has_grown(mut own: LiveMap, partial: Option<str>) {
     own.refusals.retain({ held => held.asked is .Passes })
     own.unread = .None
     // A reply that brings pictures can arrive after the hand changed, with the same selection, hour and seek.
-    own.under_way.retain({ held => held.asked != .Window })
-    own.over[0].window.grown()
+    own.under_way.retain({ held => !(held.asked is .Window(_)) })
+    for window in mut own.over[0].windows { window.grown() }
     own.is_restless = true
 }
 
@@ -453,6 +463,8 @@ fn LiveMap.shown_options(own: LiveMap) -> view map.layers.run.MapOptions from { 
 }
 /// Why it still moves, in a sentence for agents ("The map is still moving to its place."). A comparison, and a text if it does.
 pub fn LiveMap.moving(own: LiveMap) -> Option<str> { own.what_moves() }
+/// Bounded animations of the map running on this picture (`map.camera`, `map.tooltip`, `map.window`), or `map` for ambient drift alone.
+pub fn LiveMap.motion_names(own: LiveMap, mut out: Vec<str>) { own.what_animates(mut out) }
 /// Its first picture still grows clear. Everything can be read and nothing leaves its place.
 pub fn LiveMap.is_fading_in(own: LiveMap) -> bool { own.is_revealing() }
 /// What the pointer waits for: "the map's flags and pictures are loading", a card that is being written. Some comparisons.
@@ -470,7 +482,11 @@ pub fn LiveMap.land_battles(own: LiveMap, source: map.view.Source) -> Option<(u6
 /// The layers that refuse this hour, by name and with why, in the words of the app. A film stops with them, on the screen they stand among the limitations. Empty nearly always: some
 /// comparisons.
 pub fn LiveMap.refused_layers(own: LiveMap) -> Vec<str> {
-    let out = [told_refusal(own_layer, why) for (own_layer, why) in own.view_[0].slot.layers.refusals()]
+    // Layers run again as the parts they need arrive. Only the whole picture can say which of them a film must refuse.
+    let out: Vec<str> = []
+    if own.is_whole || !(own.at is .Film(_)) {
+        for (layer, why) in own.view_[0].slot.layers.refusals() { out.push(told_refusal(layer, why)) }
+    }
     // A film waits for whatever its picture lacks, and a recording that stays out of reach would let it wait for good.
     if own.at is .Film(_) {
         if own.unread is .Some(left) && left.times >= ASKS_OF_FILM { out.push("${job_name(left.asked)}: ${left.why}") }

@@ -2,8 +2,7 @@
 ///
 /// Every strip stands in one list of its stretch: for its class, or for the edge of a zone or an outline that runs along it. All lists of a
 /// view lie in one buffer whose size never changes, with the numbers of each draw in front, so that an hour only writes the stretches in
-/// which something is drawn otherwise, and the commands of a picture stay as they are. Only the lists of the level that is drawn are
-/// written; the others wait until the camera comes to them.
+/// which something is drawn otherwise, and the commands of a picture stay as they are.
 namespace map.lines
 
 /// What a strip is drawn for. Of several the later one counts, and in a picture zones lie between the two outlines.
@@ -14,7 +13,7 @@ priv const POINTED: u8 = 3
 /// Lists of a stretch: for each of the four one for provinces, states and countries. Strips of another kind stand in the first of the three.
 const LISTS: u64 = 12
 /// A strip that is not drawn at all.
-priv const NOWHERE: u8 = 0xff
+const NOWHERE: u8 = 0xff
 /// Numbers of a draw: how many corners, how often, the first of them, the first vertex, and a 0.
 const DRAW_WORDS: u64 = 5
 
@@ -37,7 +36,6 @@ priv enum ZoneEdges { Highlighted, Ordinary, Hidden }
 /// What the commands of a picture depend on. While it stays, they do.
 @derive(Copy, Eq)
 priv struct BordersDrawn {
-    level: u32 = 0
     land: bool = false
     sea: bool = false
     straits: bool = false
@@ -73,8 +71,8 @@ pub struct BordersView {
     lists: Vec<wgpu.Buffer> = []
     /// By strip its list.
     list_of: Vec<u8> = []
-    /// By stretch, bit n: its lists of level n on the card are old.
-    stale: Vec<u8> = []
+    /// Each stretch is rewritten when its strips change class or their device buffer is lost.
+    stale: Vec<bool> = []
     /// By draw how many corners it has.
     corners: Vec<u32> = []
     /// How many strips are drawn plainly as borders of provinces, states, countries and impassable land.
@@ -86,10 +84,10 @@ pub struct BordersView {
     marks: Vec<u8> = []
     outlined: Vec<OutlinedDraw> = []
     outlined_now: Vec<OutlinedDraw> = []
-    triangles: map.base.Words = map.base.Words {}
+    /// The triangles that the card lays before the next picture.
+    jobs: StripJobs = StripJobs {}
     drawn: BordersDrawn = BordersDrawn {}
-    /// Whether the lists of the level that the camera asks for are still on their way, so that the other level is drawn.
-    fills: bool = false
+    near: NearBorders = NearBorders {}
 }
 
 priv const BORDER_SLOTS: [map.ground.Shown; 16] = [
@@ -127,7 +125,7 @@ pub fn BordersView.open(borders: Borders, relief: map.world.Relief, opening: map
         .Err(fault) => view_.refusals.push(map.base.Refusal { pass: "straits", why: "Map shader straits: 1 refused pass: ${fault.why}" })
     }
     if !borders.laid.strips.is_empty() {
-        let usage = wgpu.BufferUsage.INDEX | wgpu.BufferUsage.INDIRECT | wgpu.BufferUsage.COPY_DST
+        let usage = wgpu.BufferUsage.INDEX | wgpu.BufferUsage.INDIRECT | wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST
         view_.lists.push(opening.card.new_buffer(wgpu.BufferAsk { label: "border lists", size: borders.laid.list_words.to_u64() * 4, usage })?)
     }
     view_
@@ -143,6 +141,8 @@ pub fn BordersView.release(mut view_: BordersView) needs { wgpu.Gpu } {
     for tied in mut view_.straits { tied.release() }
     for buffer in view_.lists { buffer.release() }
     view_.lists.clear()
+    view_.jobs.release()
+    view_.near.release()
 }
 
 priv struct OpenedBorders { tied: map.base.Tied, plain_moves: map.base.Moves, colored_moves: map.base.Moves, notes: Vec<str> }
@@ -231,11 +231,11 @@ priv fn made_straits(picture: wgpu.TextureFormat, relief: map.world.Relief, open
 }
 
 /// The class of the strips of a kind, but for those on open land, whose class the hour says.
-priv fn StripKind.class(kind: StripKind) -> u32 { match kind { .Impassable => 3, .Sea => 4, .SeaRegion => 5, .Land | .Coast => 0 } }
+fn StripKind.class(kind: StripKind) -> u32 { match kind { .Impassable => 3, .Sea => 4, .SeaRegion => 5, .Land | .Coast => 0 } }
 
 /// Which draw of a view's lists a list has.
 @inline
-priv fn draw_number(stretch: u64, level: u64, list: u64) -> u64 { (stretch * LEVELS + level) * LISTS + list }
+priv fn draw_number(stretch: u64, list: u64) -> u64 { stretch * LISTS + list }
 
 @inline
 priv fn mark_of(marks: [u8], province: u32) -> u8 { if province.to_u64() < marks.len() { marks[province.to_u64()] } else { 0 } }
@@ -254,8 +254,8 @@ fn BordersView.take(mut view_: BordersView, borders: Borders, classes: BorderCla
     if classes_stand && !is_new && view_.outlines == outlines { return false }
     if is_new {
         view_.list_of = Vec.filled(laid.strips.len(), NOWHERE)
-        view_.stale = Vec.filled(laid.stretches.len(), 3u8)
-        view_.corners = Vec.filled(laid.stretches.len() * LEVELS * LISTS, 0u32)
+        view_.stale = Vec.filled(laid.stretches.len(), true)
+        view_.corners = Vec.filled(laid.stretches.len() * LISTS, 0u32)
     }
     let is_outlined_anew = is_new || view_.outlines != outlines
     if is_outlined_anew {
@@ -302,7 +302,7 @@ fn BordersView.sort_strips(mut view_: BordersView, laid: BorderStrips, classes: 
             differs = true
         }
         if differs {
-            view_.stale[number] = 3
+            view_.stale[number] = true
             changed = true
         }
     }
@@ -318,69 +318,51 @@ priv fn BordersView.count_plain(mut view_: BordersView, kind: StripKind, list: u
     if is_more { view_.plain[class] = view_.plain[class] + 1 } else { view_.plain[class] = view_.plain[class] - 1 }
 }
 
-/// Lays out the lists of a stretch and writes them with the numbers of their draws.
-priv fn BordersView.lay(mut view_: BordersView, laid: BorderStrips, number: u64, level: u64, mut writes: map.base.Writes) {
+/// Lays out the draws of a stretch and tells the card which strips belong to each of its lists.
+priv fn BordersView.lay(mut view_: BordersView, laid: BorderStrips, number: u64, mut writes: map.base.Writes) {
+    let draws: [u32; 60] = [0; 60]
+    lay_stretch(laid, view_.list_of, number, mut draws, mut view_.jobs)
+    for list in 0..LISTS { view_.corners[draw_number(number, list)] = draws[list * DRAW_WORDS] }
+    writes.put(view_.lists[0], draw_number(number, 0) * DRAW_WORDS * 4, draws)
+}
+/// The draws of the lists of a stretch, one behind the other, and the strips of each in the order in which they lie.
+fn lay_stretch(laid: BorderStrips, list_of: [u8], number: u64, mut draws: [u32; 60], mut jobs: StripJobs) {
     let stretch = laid.stretches[number]
     let (first, end) = (stretch.first.to_u64(), (stretch.first + stretch.count).to_u64())
-    // First how long each list is, then where the next strip of it goes.
-    let next: [u64; 12] = [0; 12]
+    // First how long each list is, then where each list starts in the stretch.
+    let next: [u32; 12] = [0; 12]
     for at in first..end {
-        let list = view_.list_of[at]
-        if list != NOWHERE { next[list.to_u64()] = next[list.to_u64()] + triangle_words(laid.strips[at].points[level].to_u32()).to_u64() }
+        let list = list_of[at]
+        if list != NOWHERE { next[list.to_u64()] = next[list.to_u64()] + triangle_words(laid.strips[at].points.to_u32()) }
     }
-    let draws: [u32; 60] = [0; 60]
-    let used: u64 = 0
+    let used = stretch.at
     for list in 0..LISTS {
-        let corners = (next[list] * 2).to_u32()
-        view_.corners[draw_number(number, level, list)] = corners
-        draws[list * DRAW_WORDS] = corners
+        let words = next[list]
+        draws[list * DRAW_WORDS] = words * 2
         draws[list * DRAW_WORDS + 1] = 1
-        draws[list * DRAW_WORDS + 2] = ((stretch.at[level].to_u64() + used) * 2).to_u32()
-        draws[list * DRAW_WORDS + 3] = stretch.base[level].to_u32()
-        let size = next[list]
+        draws[list * DRAW_WORDS + 2] = used * 2
+        draws[list * DRAW_WORDS + 3] = stretch.base.to_u32()
         next[list] = used
-        used += size
+        used += words
     }
-    view_.triangles.clear()
-    let _ = view_.triangles.set_aside(used)
     for at in first..end {
-        let list = view_.list_of[at]
+        let list = list_of[at]
         if list == NOWHERE { continue }
         let strip = laid.strips[at]
-        let place = next[list.to_u64()]
-        let low = strip.first[level].to_u32()
-        // Two triangles between two points: low, low + 2, low + 1 and low + 2, low + 3, low + 1.
-        let (one, two, three) = (low | ((low + 2) << 16), (low + 1) | ((low + 2) << 16), (low + 3) | ((low + 1) << 16))
-        for _ in 1..strip.points[level].to_u64() {
-            view_.triangles.room[place] = one
-            view_.triangles.room[place + 1] = two
-            view_.triangles.room[place + 2] = three
-            // Behind the last vertex that two bytes can name the sum runs over, and is not used any more.
-            one = one.wrapping_add(0x0002_0002)
-            two = two.wrapping_add(0x0002_0002)
-            three = three.wrapping_add(0x0002_0002)
-            place += 3
-        }
-        next[list.to_u64()] = place
+        jobs.add(.Halves, strip.first.to_u32(), strip.points.to_u32(), next[list.to_u64()])
+        next[list.to_u64()] = next[list.to_u64()] + triangle_words(strip.points.to_u32())
     }
-    writes.put(view_.lists[0], draw_number(number, level, 0) * DRAW_WORDS * 4, draws)
-    writes.put(view_.lists[0], stretch.at[level].to_u64() * 4, view_.triangles.view_of())
 }
 
-priv fn BordersView.is_stale(view_: BordersView, level: u64) -> bool { view_.stale.any({ own => own >> level.to_u8() & 1 != 0 }) }
-
-/// Lays out the old lists of a level, or a piece of them. Whether there were any.
-priv fn BordersView.lay_level(mut view_: BordersView, laid: BorderStrips, level: u64, is_piece: bool, mut writes: map.base.Writes) -> bool {
-    let (is_laid, words) = (false, 0u64)
-    for number in 0..view_.stale.len() {
-        if view_.stale[number] >> level.to_u8() & 1 == 0 { continue }
-        view_.lay(laid, number, level, mut writes)
-        view_.stale[number] = view_.stale[number] & ~(1u8 << level.to_u8())
-        is_laid = true
-        words += view_.triangles.len()
-        if is_piece && words * 4 >= PIECE_BYTES { break }
-    }
-    is_laid
+/// Has the card lay the lists that `prepare` found to be old, behind the copies of the picture.
+fn BordersView.run(view_: BordersView, borders: Borders, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    view_.jobs.run(borders.program, mut encoder)
+    view_.near.jobs.run(borders.program, mut encoder)
+}
+/// Once that is written down.
+fn BordersView.has_run(mut view_: BordersView) {
+    view_.jobs.clear()
+    view_.near.jobs.clear()
 }
 
 /// How strongly borders still show at a height.
@@ -388,25 +370,24 @@ priv fn fade_of(height: f32, ends: [f32; 2]) -> f32 { if height.is_nan() || heig
 
 fn BordersView.prepare(mut view_: BordersView, borders: Borders, given: LinesGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let camera = given.seen.camera
-    let level: u64 = if is_coarse(camera, given.world_size) { 1 } else { 0 }
-    let before = view_.drawn.level.to_u64()
-    view_.fills = false
     let is_laid = false
+    // Of a picture that nobody has written down.
+    if !view_.jobs.is_empty() || !view_.near.jobs.is_empty() { view_.lost() }
     if !view_.lists.is_empty() {
-        if given.later && level != before {
-            // The other level's lists come in pieces, and until then the lines stay as fine as they were.
-            is_laid = view_.lay_level(borders.laid, level, true, mut writes)
-            if view_.is_stale(level) {
-                view_.fills = true
-                level = before
-            }
+        for number in 0..view_.stale.len() {
+            if !view_.stale[number] { continue }
+            view_.lay(borders.laid, number, mut writes)
+            view_.stale[number] = false
+            is_laid = true
         }
-        if !view_.fills || view_.is_stale(level) { if view_.lay_level(borders.laid, level, false, mut writes) { is_laid = true } }
-        // With nothing else to do the lists of the other level go ahead, so that they are there when the camera comes to it.
-        if given.later && !is_laid { let _ = view_.lay_level(borders.laid, 1 - level, true, mut writes) }
+        view_.jobs.settle(borders.program, view_.lists[0], card, mut writes)?
     }
-    let changed = false
-    if is_laid || view_.drawn.level.to_u64() != level { changed = view_.find_outlined(borders.laid, level) }
+    let changed = is_laid && view_.find_outlined(borders.laid)
+    if !view_.lists.is_empty() {
+        let laid: view BorderStrips = borders.laid
+        let piece = map.base.Footing.of(camera.view_projection(given.seen.size), laid.low, laid.high)
+        if view_.near.follow(laid, view_.list_of, is_laid, given.seen.copies, piece, borders.program, card, mut writes)? { changed = true }
+    }
     let of_provinces = if given.province_borders { fade_of(camera.height, camera.defines.border_fades[0]) } else { 0.0f32 }
     let of_states = fade_of(camera.height, camera.defines.border_fades[1])
     let blocks = view_.drawn.blocks
@@ -428,7 +409,7 @@ fn BordersView.prepare(mut view_: BordersView, borders: Borders, given: LinesGiv
     for tied in view_.straits { constants.keep_behind(tied.widest_block()) }
     let graphics = given.graphics
     let drawn = BordersDrawn {
-        level: level.to_u32(), land: given.interface && graphics.land_borders(), sea: given.interface && graphics.sea_borders(), straits: given.interface && graphics.strait_crossings()
+        land: given.interface && graphics.land_borders(), sea: given.interface && graphics.sea_borders(), straits: given.interface && graphics.strait_crossings()
         provinces: of_provinces > 0.0f32, states: of_states > 0.0f32, blocks
         zones: if !given.interface { .Hidden } else if graphics.demilitarized_zones() { .Highlighted } else if graphics.land_borders() { .Ordinary } else { .Hidden }
     }
@@ -442,7 +423,7 @@ priv fn put_block(mut constants: map.base.Constants, color: [f32; 4], time: f32,
 
 /// Lists what is drawn for zones and outlines, class by class: first the picked one, then zones, then what is under the pointer. Whether it
 /// is something else than before.
-priv fn BordersView.find_outlined(mut view_: BordersView, laid: BorderStrips, level: u64) -> bool {
+priv fn BordersView.find_outlined(mut view_: BordersView, laid: BorderStrips) -> bool {
     view_.outlined_now.clear()
     for class in 0..BORDER_CLASSES.len() {
         for reason in [PICKED, ZONE, POINTED] {
@@ -450,7 +431,7 @@ priv fn BordersView.find_outlined(mut view_: BordersView, laid: BorderStrips, le
                 let kind = laid.stretches[number].kind
                 let is_open = kind == .Land && class < 3
                 if !is_open && (kind == .Land || kind.class().to_u64() != class) { continue }
-                let draw = draw_number(number, level, reason.to_u64() * 3 + (if is_open { class } else { 0 }))
+                let draw = draw_number(number, reason.to_u64() * 3 + (if is_open { class } else { 0 }))
                 if view_.corners[draw] > 0 { view_.outlined_now.push(OutlinedDraw { class: class.to_u32(), reason, draw: draw.to_u32() }) }
             }
         }
@@ -482,14 +463,20 @@ fn BordersView.bind(mut view_: BordersView, borders: Borders, relief: map.world.
 
 /// Draws the plain strips of a class with a block of constants.
 priv fn BordersView.draw_class(view_: BordersView, borders: Borders, class: u32, block: u32, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let own = view_.near.drawn(class, PLAIN)
+    if view_.near.is_drawn && own.count == 0 { return }
     let tied: view map.base.Tied = view_.strips[0]
     tied.set_pictures(mut pass, class.to_u64())
     tied.set_constants(mut pass, [constants.frame(copy), 0, view_.drawn.blocks + block * map.base.CONSTANTS_STEP, 0], 0)
+    if view_.near.is_drawn {
+        pass.draw_indexed(own.count, 1, own.first, 0, 0)
+        return
+    }
     for number in 0..borders.laid.stretches.len() {
         let kind = borders.laid.stretches[number].kind
         let is_open = kind == .Land && class < 3
         if !is_open && (kind == .Land || kind == .Coast || kind.class() != class) { continue }
-        pass.draw_indexed_indirect(view_.lists[0], draw_number(number, view_.drawn.level.to_u64(), if is_open { class.to_u64() } else { 0 }) * DRAW_WORDS * 4)
+        pass.draw_indexed_indirect(view_.lists[0], draw_number(number, if is_open { class.to_u64() } else { 0 }) * DRAW_WORDS * 4)
     }
 }
 
@@ -498,7 +485,7 @@ priv fn BordersView.begin(view_: BordersView, borders: Borders, mut pass: wgpu.R
     if view_.strips.is_empty() || view_.lists.is_empty() || borders.vertices.is_empty() { return false }
     view_.strips[0].begin(mut pass)
     pass.set_vertex(0, borders.vertices[0].whole())
-    pass.set_index(view_.lists[0].whole(), .Uint16)
+    if view_.near.is_drawn { pass.set_index(view_.near.buffer.buffer().whole(), .Uint32) } else { pass.set_index(view_.lists[0].whole(), .Uint16) }
     true
 }
 
@@ -530,7 +517,12 @@ fn BordersView.draw_sea(view_: BordersView, borders: Borders, constants: map.bas
         }
         // What was set last: a class and a block.
         let held: Option<(u32, u32)> = .None
+        let held_near: Option<(u32, u8)> = .None
         for own in view_.outlined {
+            let few = view_.near.drawn(own.class, own.reason)
+            // Of a class and a reason there is one draw then, and it stands for all stretches.
+            if view_.near.is_drawn && (few.count == 0 || held_near == .Some((own.class, own.reason))) { continue }
+            held_near = .Some((own.class, own.reason))
             let wanted: Option<u32> = if own.reason == PICKED { .Some(PICKED_BLOCK) } else if own.reason == POINTED { .Some(POINTED_BLOCK) } else { view_.drawn.zone_block(own.class) }
             let .Some(block) = wanted else { continue }
             if held != .Some((own.class, block)) {
@@ -538,7 +530,7 @@ fn BordersView.draw_sea(view_: BordersView, borders: Borders, constants: map.bas
                 view_.strips[0].set_constants(mut pass, [constants.frame(copy), 0, view_.drawn.blocks + block * map.base.CONSTANTS_STEP, 0], 0)
                 held = .Some((own.class, block))
             }
-            pass.draw_indexed_indirect(view_.lists[0], own.draw.to_u64() * DRAW_WORDS * 4)
+            if view_.near.is_drawn { pass.draw_indexed(few.count, 1, few.first, 0, 0) } else { pass.draw_indexed_indirect(view_.lists[0], own.draw.to_u64() * DRAW_WORDS * 4) }
         }
     }
     if !view_.drawn.straits || borders.strait_corners == 0 { return }
@@ -571,4 +563,9 @@ fn BordersView.motion(view_: BordersView, fog: bool) -> [map.base.Motion; 2] {
 }
 
 /// The lists that were written last never reached the card: all are laid out again.
-fn BordersView.lost(mut view_: BordersView) { for at in 0..view_.stale.len() { view_.stale[at] = 3 } }
+fn BordersView.lost(mut view_: BordersView) {
+    for at in 0..view_.stale.len() { view_.stale[at] = true }
+    view_.jobs.clear()
+    view_.near.held = .None
+    view_.near.jobs.clear()
+}

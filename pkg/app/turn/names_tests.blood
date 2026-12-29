@@ -2,12 +2,13 @@
 namespace app.turn
 
 /// Keeps the jobs that the app sends out.
-priv layer Caught(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+priv layer Caught(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
     fn send(move work: Work) { let _ = works.send(move work) }
     fn order(move work: InstalledWork) { let _ = move work }
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { task.close() }
+    fn lay(move task: LayTask) { task.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(_window: Option<wgpu.Window>) {}
@@ -95,11 +96,11 @@ priv fn opened_with(
 
 test "a campaign that opens on the history that was looked at last gets the names of that one, asked for once" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             // The keeper begins with the right one, and is asked nothing more.
             for kept in [false, true] {
                 let (orders, making) = (std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
@@ -148,11 +149,11 @@ priv fn App.holds_back(a: App) -> bool {
 }
 test "what a campaign was opened with is not made before the game's files are read, whether a map goes first or not" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let works = std.sync.Channel.unbounded<Work>()
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             for has_map in [true, false] {
                 let (orders, making) = (std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
                 let own = an_app("C:/nowhere")
@@ -183,11 +184,11 @@ test "what a campaign was opened with is not made before the game's files are re
 
 test "an open window has made what it asks for, although no widget of the page brings it, and lets go of it when it closes" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
             own.names(token, lines[0])
@@ -226,11 +227,11 @@ test "an open window has made what it asks for, although no widget of the page b
 priv fn App.preview_now(a: App) -> (bool, i32) { if a.state.export().configuring() is .Some(open) { (open.preview is .Rendering(_), open.job.preview_hour()) } else { (false, 0) } }
 test "an export knows how large the view is and asks for its preview before anybody has touched the dialog" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let _ = opened(mut own, works, orders, making, false, .None)
             let _ = own.act(.ExportOf(.Map))
@@ -272,13 +273,72 @@ priv fn two_widgets() -> settings.pages.Catalogue {
     catalogue.pages = [settings.pages.DefaultPage { id: settings.pages.PageId { text: "overview" }, label: "Overview", placements }]
     catalogue
 }
-test "the export of one widget knows the size of that widget while nobody lays out the page, and says so when it is not there" {
+/// One page whose map lies far below what is seen of it.
+priv fn map_far_below() -> settings.pages.Catalogue {
+    let (half, map) = (settings.pages.Share.new(1, 2), dash.kinds.map_view())
+    let catalogue = two_widgets()
+    catalogue.views.push(settings.pages.ViewEntry { view: map.clone(), title: "Map", category: "Map", least_rows: 4, size: settings.pages.Size { w: half, h: 10 }, options: [], times: [.Follow], totals: .None, is_map: true })
+    let y: u16 = 10
+    // What stands between them: a page has no empty rows.
+    for number in 3..9u32 {
+        if catalogue.placement(catalogue.views[0].view, settings.pages.PlacementId { number }, .Some(settings.pages.Cell { x: settings.pages.Share.new(0, 2), y, w: settings.pages.Share.new(1, 1), h: 10 })) is .Some(own) { catalogue.pages[0].placements.push(own) }
+        y += 10
+    }
+    if catalogue.placement(map, settings.pages.PlacementId { number: 9 }, .Some(settings.pages.Cell { x: settings.pages.Share.new(0, 2), y, w: half, h: 10 })) is .Some(own) { catalogue.pages[0].placements.push(own) }
+    catalogue
+}
+/// The second turn puts the widgets where the first has scrolled to.
+priv fn App.lies_scrolled(mut a: App, to: f32) needs { Drawing } {
+    a.ui.scrolls.jump(a.state.pages().shown(), to, a.page.most_offset())
+    a.show_page()
+    a.show_page()
+}
+test "a page whose map is out of sight stops no keeper, and the map is awaited until the page is laid out and as soon as it comes into sight" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        let told: Vec<bool> = []
+        let (is_placed, before, below, seen, away): (bool, bool, bool, bool, bool) = (false, false, true, false, true)
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app_of("C:/nowhere", map_far_below())
+            let _ = opened(mut own, works, orders, making, false, .None)
+            let _ = own.act(.Go(.Analytics))
+            is_placed = own.state.map_place() == .Some(.Widget(settings.pages.PlacementId { number: 9 })) && !own.own.maps.was_whole
+            own.show_bars()
+            // The turn of the click: nobody knows yet where the map lies.
+            before = own.waits_for_map()
+            own.tell_keepers_to_wait()
+            own.tell_map_cut()
+            own.lay_page()
+            own.show_page()
+            below = own.waits_for_map()
+            own.tell_keepers_to_wait()
+            // Scrolled to, it goes first.
+            own.lies_scrolled(own.page.most_offset())
+            seen = own.waits_for_map()
+            own.tell_keepers_to_wait()
+            own.lies_scrolled(0.0)
+            away = own.waits_for_map()
+            own.close()
+        } }
+        while orders.try_recv() is .Ok(order) { if order is .GiveWay(waits) { told.push(waits) } }
+        host.close()
+        works.release()
+        orders.release()
+        making.close_drain { move left => left.discard() }
+        assert is_placed && before && !below && seen && !away
+        assert told == [true, false, true]
+    }
+}
+test "the export of one widget knows the size of that widget while nobody lays out the page, and says so when it is not there" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file)?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app_of("C:/nowhere", two_widgets())
             let _ = opened(mut own, works, orders, making, false, .None)
             let _ = own.act(.Go(.Analytics))
@@ -310,11 +370,11 @@ priv fn App.preview_fault(a: App) -> Option<str> { if a.state.export().configuri
 
 test "an export asks for its preview and plays it although nobody touches anything" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let _ = opened(mut own, works, orders, making, false, .None)
             let _ = own.act(.ExportOf(.Map))
@@ -343,11 +403,11 @@ test "an export asks for its preview and plays it although nobody touches anythi
 
 test "who goes to another history and back before its names have come keeps the names of the first" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
             own.names(token, lines[0])
@@ -405,11 +465,11 @@ priv fn App.groups_for(a: App) -> Option<campaign.content.Memberships> needs { D
 
 test "a visible map is still loading before its first picture has a box" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
             assert own.with_content(token)
@@ -436,11 +496,11 @@ test "a visible map is still loading before its first picture has a box" {
 test "same hour in another history: late countries and factions never reach the heading or a command" {
     let .Some(tip) = dash.kinds.Kinds.new().built().placement(settings.pages.ViewRef { kind: "factories", view: "country" }, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
             let inbox = Inbox.new()
@@ -499,6 +559,25 @@ test "same hour in another history: late countries and factions never reach the 
                 own.own.held[0].is_settled = true
                 own.clock.is_due = false
                 assert own.has_all() && !own.own.held[0].is_naming()
+                // The maker and the names are ready, but the compared player's list is still on its way.
+                let widgets: Vec<dash.page.WidgetAt> = [dash.page.WidgetAt {
+                    placement: tip.id, title: "", name: "", rect: draw.marks.Rect {}, role: .Some(ROLE)
+                }]
+                own.own.held[0].asked_groups = .Some(line)
+                own.own.held[0].listed = []
+                own.own.held[0].listed_of = .None
+                assert own.own.held[0].waits_for_comparison(widgets)
+                widgets[0].is_hidden = true
+                assert !own.own.held[0].waits_for_comparison(widgets)
+                widgets[0].is_hidden = false
+                widgets[0].is_excluded = true
+                assert !own.own.held[0].waits_for_comparison(widgets)
+                widgets[0].is_excluded = false
+                widgets[0].role = .None
+                assert !own.own.held[0].waits_for_comparison(widgets)
+                widgets[0].role = .Some(ROLE)
+                own.hand(token, .Listed { line, countries: lists[next].clone() })
+                assert !own.own.held[0].waits_for_comparison(widgets)
                 own.own.held[0].is_named_in_part = true
                 assert !own.has_all()
                 own.names(token, previous)
@@ -535,11 +614,11 @@ test "same hour in another history: late countries and factions never reach the 
 
 test "another setting for hidden content asks anew for everything that names something, once" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
             own.names(token, lines[0])
@@ -563,8 +642,9 @@ test "another setting for hidden content asks anew for everything that names som
             let has_names = !own.own.held[0].is_naming()
             own.own.held[0].is_named_in_part = true
             let names_wait = own.own.held[0].is_naming() && !own.has_all()
+            let had_speeds = own.own.held[0].told.levels is .Unread
             own.hand(token, .NoContent("no game"))
-            let is_given_up = !own.own.held[0].is_naming()
+            let is_given_up = !own.own.held[0].is_naming() && had_speeds && own.own.held[0].told.levels == .Missing("no game")
             own.hand(token, .Settled)
             let is_over = own.own.held[0].is_settled
             own.close()
@@ -579,11 +659,11 @@ test "another setting for hidden content asks anew for everything that names som
 
 test "while the campaign plays freed memory goes back behind a turn that made no picture, and behind no other" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let _ = opened(mut own, works, orders, making, false, .None)
             let first = own.own.held[0].campaign.lines[0].stretches[0].first
@@ -626,11 +706,11 @@ test "while the campaign plays freed memory goes back behind a turn that made no
 
 test "only damage to the open revision is announced and a later reply keeps its warning once" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file.slice(0, 661))?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, _) = opened(mut own, works, orders, making, false, .None)
             let revision = own.own.held[0].campaign.recording.container.revision()
@@ -676,11 +756,11 @@ test "only damage to the open revision is announced and a later reply keeps its 
 
 test "live recording: a newer state that cannot be opened keeps the campaign, is tried again, and is told only when it goes on failing" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file.slice(0, 661))?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, _) = opened(mut own, works, orders, making, false, .None)
             let first = own.own.held[0].campaign.recording.container.revision()
@@ -716,11 +796,11 @@ test "live recording: a newer state that cannot be opened keeps the campaign, is
 }
 test "live recording: the header and the pickers keep their countries over each save until the keeper has told those of the newer state" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file.slice(0, 661))?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
             let end = own.own.held[0].campaign.lines[0].through()
@@ -827,16 +907,17 @@ fn saved_map_hours(own: campaign.open.Campaign, maps: Maps) -> StillHours needs 
     let hand = campaign.open.Hand.open(own.known(), record.write.Stop.new())?
     let line = own.lines[0].clone()
     let options = map.input.options_of(maps.options, maps.shown, .Full, true, false)
-    let (held, first) = map.view.Held.at_first(hand.recording, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, CUTOFFS, moment_near(line, line.through()))
-    StillHours { hand: move hand, line, held, first: [first], flags: [], capture: .Full, partial: .None, place: settings.map.Place { x: 0.0, z: 0.0, height: 1800.0 } }
+    let heights = map.layers.run.Heights { height: 1800.0f32, target: .None }
+    let (held, first) = map.view.Held.at_first(hand.recording, options, heights, CUTOFFS, moment_near(line, line.through()))
+    StillHours { hand: move hand, line, held, first: [first], flags: [], capture: .Full, partial: .None, place: settings.map.Place { x: 0.0, z: 0.0, height: heights.height }, heights }
 }
 test "live recording: the hours of an open map go on to a save, and until then it keeps its hour" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file.slice(0, 661))?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, _) = opened(mut own, works, orders, making, false, .None)
             match move (try own.map_hours()) {
@@ -892,11 +973,11 @@ test "live recording: the hours of an open map go on to a save, and until then i
 
 test "names of the new files belong to their first share and requests for the old files are over" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
             let _ = asked(orders)
@@ -916,8 +997,12 @@ test "names of the new files belong to their first share and requests for the ol
             let third = own.with_content(token)
             own.follow_campaigns()
             let (after, more) = (own.is_named(0), asked(orders))
+            // Restoring the original mod uses the same paths and comparison mode as the preceding edit.
+            let changed = own.own.maps.installation
+            own.hand(token, .OtherFiles { than_recorded: true })
+            let renewed = own.own.maps.installation != changed && own.own.maps.load == load + 2 && own.own.held[0].compares_now
             own.close()
-            assert first && second && third && is_named && stays && is_anew
+            assert first && second && third && is_named && stays && is_anew && renewed
             assert refused_early && after && more.is_empty()
         } }
         host.close()
@@ -940,7 +1025,7 @@ priv fn App.with_content(mut a: App, token: settings.machine.Token) -> bool need
     let .Some(files) = move a.files_for_names() else { return false }
     let own = campaign.content.Content.nothing(files)
     files.close()
-    a.hand(token, .Content { own: move own, told: campaign.open.ToldByContent {}, is_answer: false })
+    a.hand(token, .Content { own: move own, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, is_answer: false })
     true
 }
 
@@ -963,12 +1048,12 @@ test "the map's list hears what the keeper's comparison has found, whichever of 
         let second = mounted_for_map(identity, bytes, places)?
         errdefer { let _ = second.close() }
         let finding = found_by_keeper(identity, bytes, places)?
-        provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.heap.Native } {
+        provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.heap.Native } {
             std.sys.Fs.write(FILE, file)?
             let host = app.simulator.host.Host.new()
             let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
             let told: Vec<bool> = []
-            provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
                 let own = an_app("C:/nowhere")
                 let (token, _, _) = opened(mut own, works, orders, making, false, .None)
                 // The map stands and the comparison is under way.
@@ -999,13 +1084,57 @@ test "the map's list hears what the keeper's comparison has found, whichever of 
     }
 }
 
+test "live recording: a header keeps its countries when the files turn out to be the campaign's, and what was refused until then is asked once more" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-header-stays")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (identity, bytes, places) = a_made_game(folder.path().replace("\\", "/"))?
+        let file = std.sys.Fs.read("pkg/record/vectors/saved.recording")?
+        let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+        let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
+        // Before and behind the comparison, out of the same files.
+        let (before, after, was_held_back) = provide { lua.Native, sys.maths.C } {
+            let files = campaign.content.Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
+            let early = campaign.content.Content.nothing(files)
+            for _ in 0..999 { if files.is_compared() || (try files.settle(stop)) is .Err(_) { break } }
+            let is_right = early.is_held_back() && files.is_compared() && !files.are_not_as_drawn()
+            files.vouch()
+            let late = campaign.content.Content.nothing(files)
+            files.close()
+            (move early, move late, is_right)
+        }
+        provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.heap.Native } {
+            let _ = try std.sys.Fs.write(FILE, file)
+            let host = app.simulator.host.Host.new()
+            let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+            provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+                let own = an_app("C:/nowhere")
+                let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
+                own.hand(token, .Content { own: move before, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, is_answer: false })
+                own.names(token, lines[0])
+                own.hand(token, .Listed { line: lines[0], countries: list_through("First", "AAA", own.own.held[0].campaign.lines[0].through()) })
+                let (shown, source, naming, era) = (own.shown_names(), own.own.art.source, own.own.held[0].naming, own.own.held[0].files_era)
+                own.hand(token, .Content { own: move after, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, is_answer: false })
+                // Neither the header nor a picture goes for it, and there is something to draw a map by all the while.
+                let stays = own.shown_names() == shown && own.own.art.source == source && !own.own.held[0].own.is_empty() && own.own.held[0].names_of == .Some(lines[0])
+                let is_asked = own.own.held[0].naming != naming && own.own.held[0].files_era != era && !own.own.held[0].own[0].is_held_back()
+                own.close()
+                assert shown == [("ONE", "First"), ("AAA", "Third")] && was_held_back && stays && is_asked
+            } }
+            host.close()
+            works.release()
+            orders.release()
+            making.close_drain { move left => left.discard() }
+        }
+    }
+}
 test "live recording: what the keeper could not tell for a while is asked again when he can, and its notice is over" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (token, _, _) = opened(mut own, works, orders, making, false, .None)
             let about: settings.machine.About = .Fact(app.bars.ABOUT_FLAGS)
@@ -1038,11 +1167,11 @@ priv fn told_apart(first: Vec<str>, last: Vec<str>) -> str {
 }
 test "whatever is done, everything that can be read afterwards stands in the picture of that very turn, whatever still moves" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write(FILE, file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { Caught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let (own, inbox) = (an_app_of("C:/nowhere", dash.kinds.Kinds.new().built()), Inbox.new())
             let (token, place, lines) = opened(mut own, works, orders, making, false, .None)
             own.names(token, lines[place])
@@ -1073,6 +1202,123 @@ test "whatever is done, everything that can be read afterwards stands in the pic
             own.close()
             // All of them in one line: whoever mends one sees the others.
             assert std.text.join(wrong, " || ") == ""
+        } }
+        host.close()
+        works.release()
+        orders.release()
+        making.close_drain { move left => left.discard() }
+    }
+}
+
+priv fn flag_set(flags: [app.bars.Flag]) -> Vec<(str, str)> {
+    let out = [(own.tag.clone(), own.art.clone()) for own in flags]
+    out.sort_by({ a, b =>
+        let tags = std.Ord.cmp(a.0, b.0)
+        if tags is .Equal { std.Ord.cmp(a.1, b.1) } else { tags }
+    })
+    out
+}
+
+priv fn many_countries(h0: i32, h1: i32, h2: i32, h3: i32, h4: i32) -> dash.countries.Countries {
+    let spans: Vec<campaign.content.LookSpan> = []
+    for slot in 1u32..441u32 {
+        let tag = "C${slot}"
+        let name = "Country ${slot}"
+        let art: Option<value.Art> = if slot % 2 == 0 { .Some(value.Art.of("flag_$slot", tag.clone())) } else { .None }
+        if slot == 1 {
+            let look0 = facts.rules.Identity { name: value.text_or(.Some("Weimar"), value.Reason.of("")), paint: .Some(facts.kit.Rgb { red: 1, green: 2, blue: 3 }), art: .Some(value.Art.of("flag_weimar", "GER")) }
+            let look1 = facts.rules.Identity { name: value.text_or(.Some("Alpha Reich"), value.Reason.of("")), paint: .Some(facts.kit.Rgb { red: 4, green: 5, blue: 6 }), art: .Some(value.Art.of("flag_reich", "GER")) }
+            let look2 = facts.rules.Identity { name: value.text_or(.Some("Alpha Reich"), value.Reason.of("")), paint: .Some(facts.kit.Rgb { red: 4, green: 5, blue: 6 }), art: .None }
+            spans.push(campaign.content.LookSpan { slot: 1, tag: "GER", first: h0, last: h1 - 1, goes_on: false, look: look0 })
+            spans.push(campaign.content.LookSpan { slot: 1, tag: "GER", first: h1, last: h3 - 1, goes_on: true, look: look1 })
+            spans.push(campaign.content.LookSpan { slot: 1, tag: "GER", first: h3, last: h4, goes_on: true, look: look2 })
+        } else if slot == 4 {
+            let look = facts.rules.Identity { name: value.text_or(.Some("Spain"), value.Reason.of("")), paint: .None, art: .Some(value.Art.of("flag_spr", "SPR")) }
+            spans.push(campaign.content.LookSpan { slot: 4, tag: "SPR", first: h0, last: h4, goes_on: false, look })
+        } else if slot == 7 {
+            let look = facts.rules.Identity { name: value.text_or(.Some("Nationalists"), value.Reason.of("")), paint: .None, art: .Some(value.Art.of("flag_nat", "SPR")) }
+            spans.push(campaign.content.LookSpan { slot: 7, tag: "SPR", first: h2, last: h4 - 1, goes_on: false, look })
+        } else {
+            let look = facts.rules.Identity { name: value.text_or(.Some(name), value.Reason.of("")), paint: .None, art }
+            spans.push(campaign.content.LookSpan { slot, tag, first: h0, last: h4, goes_on: false, look })
+        }
+    }
+    dash.countries.Countries.of(move spans, std.BTreeMap.new())
+}
+
+test "follow_head updates only changed countries and matches the full list across boundaries" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file)?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let (token, place, lines) = opened(mut own, works, orders, making, false, .None)
+            let stretch = own.own.held[0].campaign.lines[place].stretches[0]
+            let span = stretch.last - stretch.first
+            assert span >= 4
+            let (h0, h1, h2, h3, h4) = (stretch.first, stretch.first + span / 4, stretch.first + span / 2, stretch.first + (span * 3) / 4, stretch.last)
+            let countries = many_countries(h0, h1, h2, h3, h4)
+            own.names(token, lines[place])
+            own.hand(token, .Listed { line: lines[place], countries: countries.clone() })
+            let _ = own.act(.Playback(.Seek(h0)))
+            assert own.state.sample() is .Some(s) && s.hour() == h0
+            own.follow_head()
+            let initial = countries.listed(h0)
+            assert own.head.countries == initial.countries
+            // Step across single-country rename (h1), civil war split (h2), flag removal (h3), civil war end (h4), and back.
+            let single_step_allocs: u64 = 0
+            for hour in [h1, h2, h3, h4, h2, h0, h3] {
+                let _ = own.act(.Playback(.Seek(hour)))
+                assert own.state.sample() is .Some(s) && s.hour() == hour
+                let before = std.perf.heap_allocs()
+                own.follow_head()
+                let used = std.perf.heap_allocs().saturating_sub(before)
+                if hour == h1 { single_step_allocs = used }
+                let expected = countries.listed(hour)
+                assert own.head.countries == expected.countries
+                let expected_flags: Vec<app.bars.Flag> = []
+                for c in expected.countries { if c.art is .Some(art) { expected_flags.push(app.bars.Flag { tag: c.tag.clone(), art: art.clone() }) } }
+                assert flag_set(own.head.flags) == flag_set(expected_flags)
+            }
+            // A single-country change among 440 countries must not copy all 440 entries or flags.
+            assert single_step_allocs < 80
+            own.close()
+        } }
+        host.close()
+        works.release()
+        orders.release()
+        making.close_drain { move left => left.discard() }
+    }
+}
+
+test "a detail window that still loads counts as lacking in marks, app wait and has_all" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file)?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
+            own.names(token, lines[0])
+            let inbox = Inbox.new()
+            let shown = settings.details.Shown { recording: settings.campaigns.RecordingId { text: "" }, revision: "", branch: 0 }
+            if own.state.campaigns().shown_in(ROLE) is .Some(now) { shown = settings.details.Shown.of(now) }
+            let _ = own.act(.Go(.Analytics))
+            let _ = own.act(.Details(.Viewport(settings.details.Area { x: 0.0, y: 0.0, w: 1280.0, h: 800.0 })))
+            let _ = own.act(.Details(.Open(settings.details.Opening {
+                endpoint: "battle:land", subject: "land:7", title: "Land Battle", from: .Chrome, source: .None, size: (400.0, 300.0), fit: .Centred, shown, hour: 100, stamp: 0, parent: .None, pauses: false, clock: .Fixed
+            })))
+            let frame = own.turn(Turn { is_asked: true }, MapStill.none())
+            let lacks = own.lacks_something()
+            let told = own.turn_told(frame)
+            let settled = own.has_all()
+            let seen = own.see(app.agent.Look {}, inbox, MapStill.none())
+            inbox.close()
+            own.close()
+            assert lacks && told.contains("window") && !settled && seen.awaited.any({ one => one.title == "Window" }) && !seen.is_pictured()
         } }
         host.close()
         works.release()

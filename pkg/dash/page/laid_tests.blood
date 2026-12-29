@@ -1,0 +1,289 @@
+/// Widgets that are laid out beside the turns come to what the turn would have made of them, whatever happens while they are away.
+namespace dash.page
+
+priv fn look_of(kit: widget.family.Kit) -> LayLook {
+    let cx = kit.cx()
+    LayLook { tokens: cx.tokens.to_owned(), styles: Box.new(cx.styles.to_owned()), drawings: cx.drawings.to_owned(), design: kit.design.clone(), look: cx.look }
+}
+/// The widgets of the pages that the app comes with, and of pages with every view there is, eight on each: a user puts together what he likes.
+fn any_pages(catalogue: settings.pages.Catalogue) -> Vec<Vec<settings.pages.Placement>> {
+    let out: Vec<Vec<settings.pages.Placement>> = [page.placements.clone() for page in catalogue.pages if !page.placements.is_empty()]
+    let own: Vec<settings.pages.Placement> = []
+    for at in 0..catalogue.views.len() {
+        if catalogue.placement(catalogue.views[at].view, settings.pages.PlacementId { number: 1_000 + at.to_u32() }, .None) is .Some(placement) { own.push(placement) }
+        if own.len() == 8 { out.push(std.mem.replace(mut own, [])) }
+    }
+    if !own.is_empty() { out.push(own) }
+    out
+}
+/// What the app does with the page in a turn. `away`: the widgets that are being laid out; the page that has nobody for that is given none.
+priv fn turn_with(mut page: Page, shown: Shown, track: Track, opened: campaign.open.Campaign, moment: Moment, kit: widget.family.Kit, is_beside: bool, mut away: Vec<LayJob>) needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, draw.text.Plain, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    page.show(shown, kit.cx())
+    let _ = page.read(track, opened, moment)
+    page.lay_beside(is_beside)
+    let _ = page.build(moment, draw.marks.Fades.NONE, kit.cx(), kit.design)
+    for job in move page.take_lays() { away.push(move job) }
+}
+/// Every widget that is away comes back. `is_past`: something that it was laid out with is another thing by now.
+priv fn bring_all(mut page: Page, kit: widget.family.Kit, catalogue: settings.pages.Catalogue, is_past: bool, mut away: Vec<LayJob>) -> u64 needs { std.sys.Clock, value.missing.Met, draw.text.Plain, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let count: u64 = 0
+    for own in move std.mem.replace(mut away, []) {
+        let job = own
+        job.run(look_of(kit))
+        if page.take_laid(move job, is_past, catalogue) { count += 1 }
+    }
+    count
+}
+/// Whether one of them has brought a picture behind which something newer waits.
+priv fn holds_any(page: Page) -> bool { page.leaves[page.at].tiles.any({ tile => tile.bodies.holds_back() }) }
+/// As dear as widgets are, or the clock of a test says that all of them cost nothing.
+priv fn make_dear(mut page: Page) { for leaf in mut page.leaves { for tile in mut leaf.tiles { tile.cost = 9_000_000 } } }
+/// Whether each widget shows the same: marks and their colours, the words, and what stands in the place of a picture.
+priv fn look_alike(one: Page, mut two: Page, mut first: Page) -> bool {
+    for at in 0..one.widgets().len() {
+        if one.painted(at) != two.painted(at) || one.body(at) != two.body(at) || one.hour_of(at) != two.hour_of(at) { return false }
+        if first.marks_said(at) != two.marks_said(at) { return false }
+    }
+    true
+}
+priv fn alike(mut one: Page, mut two: Page) -> bool { let kept = one.clone(); look_alike(kept, mut two, mut one) }
+
+test "a widget that is laid out beside the turns shows what one shows that the turn has laid out, whatever the page does meanwhile" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let kit = widget.family.Kit.new()
+        let (kinds, icons, around) = (dash.kinds.Kinds.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let catalogue = kinds.built()
+        let role = settings.campaigns.Role { number: 0 }
+        let on = record.file.Recording.open_newest("r", mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let opened = campaign.open.Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer opened.close()
+        let extent = game.time.Extent { first: opened.lines[0].stretches[0].first, last: opened.lines[0].through() }
+        let follow: dash.countries.Follow = .Player
+        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
+        let gone: u64 = 0
+        for shown_page in any_pages(catalogue) {
+            let placements: [settings.pages.Placement] = shown_page.view_of()
+            opened.prepare(datasets_of(kinds, catalogue, placements, role, role)) catch { why => assert why.text() == "" }
+            let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, at.to_f32() * 420.0, 700.0, at.to_f32() * 420.0 + 400.0) for at in 0..placements.len()]
+            let wide: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, at.to_f32() * 420.0, 900.0, at.to_f32() * 420.0 + 300.0) for at in 0..placements.len()]
+            let area = draw.marks.Rect.of(0.0, 0.0, 900.0, placements.len().to_f32() * 420.0)
+            let (one, two) = (place_named("one"), place_named("two"))
+            let shown = Shown { kinds, place: one, catalogue, role, placements, rects, area, height: area.height(), icons, around, previews: [] }
+            let wider = Shown { kinds, place: one, catalogue, role, placements, rects: wide, area, height: area.height(), icons, around, previews: [] }
+            let other = Shown { kinds, place: two, catalogue, role, placements, rects, area, height: area.height(), icons, around, previews: [] }
+            let (page, turned, away, none): (Page, Page, Vec<LayJob>, Vec<LayJob>) = (Page.new(), Page.new(), [], [])
+            let at = Moment.resting(5_000)
+            turn_with(mut page, shown, track, opened, at, kit, true, mut away)
+            turn_with(mut turned, shown, track, opened, at, kit, false, mut none)
+            // Each widget with a picture goes, and nothing of it is there before it is back.
+            assert none.is_empty() && !turned.leaves[0].tiles.any({ tile => tile.is_out() })
+            for i in 0..placements.len() {
+                let has_picture = turned.leaves[0].tiles[i].given.body.shows_picture() && turned.leaves[0].tiles[i].shown_hour is .Some(_)
+                assert page.is_out(i) == has_picture
+                if has_picture { gone += 1; assert page.is_waiting() && page.waiting().contains(placements[i].id) }
+            }
+            let count = away.len()
+            // Turns go by, and nobody is sent twice.
+            for _ in 0..2 { turn_with(mut page, shown, track, opened, at, kit, true, mut away) }
+            assert away.len() == count && bring_all(mut page, kit, catalogue, false, mut away) == count
+            turn_with(mut page, shown, track, opened, at, kit, true, mut away)
+            assert away.is_empty() && alike(mut turned, mut page)
+            // The hour goes on and back while they are away, twice; the page gets another width; it is left, and they come back to a page that nobody sees.
+            for (step, hour) in [(0u64, 5_030i32), (1u64, 5_300i32), (2u64, 5_020i32), (3u64, 5_600i32)] {
+                make_dear(mut page)
+                turn_with(mut page, shown, track, opened, Moment.resting(hour), kit, true, mut away)
+                let then = hour + 40
+                turn_with(mut page, if step == 1 { wider } else { shown }, track, opened, Moment.resting(then), kit, true, mut away)
+                if step == 2 { turn_with(mut page, other, track, opened, Moment.resting(then), kit, false, mut none) }
+                let _ = bring_all(mut page, kit, catalogue, step == 3, mut away)
+                for _ in 0..8 {
+                    make_dear(mut page)
+                    turn_with(mut page, if step == 1 { wider } else { shown }, track, opened, Moment.resting(then), kit, true, mut away)
+                    if away.is_empty() && !holds_any(page) { break }
+                    let _ = bring_all(mut page, kit, catalogue, false, mut away)
+                }
+                assert away.is_empty() && !holds_any(page) && !page.leaves[page.at].tiles.any({ tile => tile.is_out() })
+                turn_with(mut turned, if step == 1 { wider } else { shown }, track, opened, Moment.resting(then), kit, false, mut none)
+                assert alike(mut turned, mut page)
+            }
+            // The campaign is another one by now: nothing of the old one is waited for, and what comes back late finds nobody.
+            make_dear(mut page)
+            turn_with(mut page, shown, track, opened, Moment.resting(5_900), kit, true, mut away)
+            page.clear()
+            assert bring_all(mut page, kit, catalogue, false, mut away) == 0
+        }
+        assert gone > 0
+    }
+}
+/// How long each widget was away without a break, turn for turn, and whether what stands of it is as new as can be. `oldest`: the hour of the oldest picture that may still be handed over, `narrowest`: the width of it.
+priv fn count_turn(page: Page, mut gone: Vec<u64>, mut before: Vec<u64>, oldest: i32, newest: i32, narrowest: f32) -> u64 {
+    let stood: u64 = 0
+    for i in 0..page.leaves[0].tiles.len() {
+        let tile: view Tile = page.leaves[0].tiles[i]
+        if !tile.given.body.shows_picture() || tile.shown_hour is .None { continue }
+        if tile.is_out() { gone[i] += 1; continue }
+        gone[i] = 0
+        // The card gets it in this turn.
+        assert tile.changed > before[i]
+        before[i] = tile.changed
+        stood += 1
+        let own: view widget.core.Widget = tile.bodies.own()
+        if own.kept.given is .Some(given) { assert given.width >= narrowest }
+        if tile.drawn.time is .Follow && own.kept.sheet.hour() is .Some(hour) { assert hour >= oldest && hour <= newest }
+    }
+    stood
+}
+test "a widget for which every turn brings something new shows each picture that is laid out for it, while the window, the hour or the time moves" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let kit = widget.family.Kit.new()
+        let (kinds, icons, around) = (dash.kinds.Kinds.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let catalogue = kinds.built()
+        let role = settings.campaigns.Role { number: 0 }
+        let on = record.file.Recording.open_newest("r", mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let opened = campaign.open.Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer opened.close()
+        let extent = game.time.Extent { first: opened.lines[0].stretches[0].first, last: opened.lines[0].through() }
+        let follow: dash.countries.Follow = .Player
+        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
+        let area = draw.marks.Rect.of(0.0, 0.0, 1_000.0, 20_000.0)
+        let one = place_named("one")
+        let (stood, went, number): (u64, u64, u64) = (0, 0, 0)
+        // How many turns somebody thinks about the page while it plays, and how many somebody lays it out.
+        let paces: [(u64, u64); 5] = [(1, 1), (2, 2), (3, 3), (1, 3), (3, 1)]
+        for shown_page in any_pages(catalogue) {
+            let placements: [settings.pages.Placement] = shown_page.view_of()
+            opened.prepare(datasets_of(kinds, catalogue, placements, role, role)) catch { why => assert why.text() == "" }
+            // The edge of the window, and the hour forth and back.
+            for way in 0..3 {
+                let (page, away): (Page, Vec<LayJob>) = (Page.new(), [])
+                let (gone, before) = (Vec.filled(placements.len(), 0u64), Vec.filled(placements.len(), 0u64))
+                for step in 0..12i32 {
+                    let width = 700.0 + (if way == 0 { step.to_f32() * 5.0 } else { 0.0 })
+                    let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, at.to_f32() * 420.0, width, at.to_f32() * 420.0 + 400.0) for at in 0..placements.len()]
+                    let shown = Shown { kinds, place: one, catalogue, role, placements, rects, area, height: area.height(), icons, around, previews: [] }
+                    let hour = if way == 1 { 5_000 + step * 20 } else if way == 2 { 5_900 - step * 20 } else { 5_000 }
+                    let last = std.num.max(step - 1, 0)
+                    let was = if way == 1 { 5_000 + last * 20 } else if way == 2 { 5_900 - last * 20 } else { 5_000 }
+                    let _ = bring_all(mut page, kit, catalogue, false, mut away)
+                    make_dear(mut page)
+                    turn_with(mut page, shown, track, opened, Moment.resting(hour), kit, true, mut away)
+                    went += away.len()
+                    stood += count_turn(page, mut gone, mut before, std.num.min(hour, was), std.num.max(hour, was), if step == 0 || way > 0 { width } else { width - 5.0 })
+                    // Never away for two turns on end, although each brings something.
+                    assert !gone.any({ count => count > 1 })
+                    // Whoever still waits for something gets the next turn without asking.
+                    if holds_any(page) { assert page.next_turn() == .Some(0.0) && page.is_waiting() }
+                }
+            }
+            // Time plays, a day in each turn.
+            let (thinks, lays) = paces[number % paces.len()]
+            number += 1
+            let (page, ticket, plays, back): (Page, u64, Vec<PlayJob>, u64) = (Page.new(), 0, [], 0)
+            let (away, dues): (Vec<LayJob>, Vec<u64>) = ([], [])
+            let (gone, before) = (Vec.filled(placements.len(), 0u64), Vec.filled(placements.len(), 0u64))
+            let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, at.to_f32() * 420.0, 700.0, at.to_f32() * 420.0 + 400.0) for at in 0..placements.len()]
+            let shown = Shown { kinds, place: one, catalogue, role, placements, rects, area, height: area.height(), icons, around, previews: [] }
+            for step in 0..20u64 {
+                let hour = 5_000 + step.to_i32() * 24
+                let at = Moment { position: hour.to_f64(), hours_per_second: 1_440.0, is_playing: true, dt: 0.0166 }
+                let (jobs, whens): (Vec<LayJob>, Vec<u64>) = (std.mem.replace(mut away, []), std.mem.replace(mut dues, []))
+                let (here, n): (Vec<LayJob>, u64) = ([], 0)
+                for job in move jobs {
+                    if whens[n] <= step { here.push(move job) } else { away.push(move job); dues.push(whens[n]) }
+                    n += 1
+                }
+                let _ = bring_all(mut page, kit, catalogue, false, mut here)
+                if !plays.is_empty() && back <= step { bring(mut page, kinds, opened, at, mut plays) }
+                make_dear(mut page)
+                page.show(shown, kit.cx())
+                let is_idle = plays.is_empty()
+                turn_of(mut page, track, at, mut ticket, mut plays)
+                if is_idle { back = step + thinks }
+                page.lay_beside(true)
+                let _ = page.build(at, draw.marks.Fades.NONE, kit.cx(), kit.design)
+                for job in move page.take_lays() { away.push(move job); dues.push(step + lays); went += 1 }
+                stood += count_turn(page, mut gone, mut before, hour - (thinks * 2 + lays + 1).to_i32() * 24, hour, 700.0)
+                assert !gone.any({ count => count > lays })
+            }
+        }
+        assert stood > 0 && went > 0
+    }
+}
+priv fn a_row(name: str, count: i64) -> widget.bars.BarRow { widget.bars.BarRow { key: value.RowKey.of(name), name: widget.family.named(name), figure: .Some(widget.family.counted(count)), action: .Some("details") } }
+/// Clicks the row where it stands on the sheet. What the window that opens is about.
+priv fn click_row(mut page: Page, name: str, kit: widget.family.Kit) -> str needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(rect) = page.leaves[0].tiles[0].bodies.widget.place_of(widget.bars.Target.Row(value.RowKey.of(name)).key()) else { return "" }
+    let at = rect.centre()
+    let _ = page.input(0, .Moved(at), 0, kit.cx())
+    let _ = page.input(0, .Pressed { at, button: .Primary, mods: window.input.Mods {} }, 1, kit.cx())
+    let done = page.input(0, .Released { at, button: .Primary, mods: window.input.Mods {} }, 2, kit.cx())
+    for own in done.asked { if own is .Body(.OpenDetail(open)) { return open.subject.clone() } }
+    ""
+}
+test "a click on a widget that was away is meant for the picture it has brought, whatever is newer by then" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let (kit, page) = (widget.family.Kit.new(), Page.new())
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (place, box) = (place_named("one"), draw.marks.Rect.of(0.0, 0.0, 420.0, 300.0))
+        let shown = Shown { kinds, place, catalogue, role: settings.campaigns.Role { number: 0 }, placements: [a_widget(1)], rects: [box], area: box, height: 300.0, icons, around, previews: [] }
+        page.show(shown, kit.cx())
+        let spec = widget.bars.Spec { form: .Race, label: "Ships" }
+        let tile = tile_of(1)
+        tile.bodies.bars.push(BarsHeld { given: widget.bars.Given { now: widget.bars.Bars { hour: 100, spec: spec.clone(), rows: [a_row("First", 30), a_row("Second", 20), a_row("Third", 10)] }, stamp: draw.marks.Stamp { bits: 1 } } })
+        tile.shown_hour = .Some(100)
+        tile.given = widget.family.framed(420.0, 300.0, tile.bodies.stamp())
+        tile.size(box, box, .None, 1.0, true)
+        tile.is_head_due = false
+        let job = tile.set_out(1, draw.marks.Fades.NONE, kit.cx())
+        // The next hour has one row, another one.
+        tile.bodies.take(.Bars(Box.new(widget.bars.Bars { hour: 200, spec, rows: [a_row("Fourth", 40)] })), false)
+        tile.bodies.set_stamp(draw.marks.Stamp { bits: 2 })
+        tile.shown_hour = .Some(200)
+        page.leaves[0].tiles[0] = move tile
+        assert page.is_out(0)
+        job.run(look_of(kit))
+        assert page.take_laid(move job, false, catalogue) && !page.is_out(0)
+        // A window that is opened from there is about the hour of the row.
+        assert page.hour_of(0) == .Some(100)
+        // Before the turn that shows it, for what waited, and behind that turn, for whoever sees it.
+        assert click_row(mut page, "Third", kit) == "Third"
+        make_dear(mut page)
+        page.lay_beside(true)
+        let _ = page.build(Moment.resting(200), draw.marks.Fades.NONE, kit.cx(), kit.design)
+        assert !page.is_out(0) && page.is_waiting() && page.next_turn() == .Some(0.0) && page.hour_of(0) == .Some(100)
+        assert click_row(mut page, "Second", kit) == "Second" && click_row(mut page, "Fourth", kit) == ""
+        // A turn that builds once more (`Page.fit_rows`) has not shown it yet.
+        page.builds_again = true
+        let _ = page.build(Moment.resting(200), draw.marks.Fades.NONE, kit.cx(), kit.design)
+        assert page.leaves[0].tiles[0].bodies.holds_back() && click_row(mut page, "Second", kit) == "Second"
+        // With the next turn comes the newer one, whether the page is shown anew or not.
+        let _ = page.build(Moment.resting(200), draw.marks.Fades.NONE, kit.cx(), kit.design)
+        assert !page.leaves[0].tiles[0].bodies.holds_back()
+        assert page.hour_of(0) == .Some(200) && click_row(mut page, "Fourth", kit) == "Fourth" && click_row(mut page, "Third", kit) == ""
+        // On another page, or behind another campaign, nothing is meant for this widget any more, though one there has its number.
+        let visit = page.visits()
+        let two = place_named("two")
+        page.show(Shown { kinds, place: two, catalogue, role: settings.campaigns.Role { number: 0 }, placements: [a_widget(1)], rects: [box], area: box, height: 300.0, icons, around, previews: [] }, kit.cx())
+        assert page.at(settings.pages.PlacementId { number: 1 }) == .Some(0) && page.visits() == visit + 1
+        page.clear()
+        assert page.visits() == visit + 2
+    }
+}
+test "cheap widgets are laid out in the turn as long as all of them together are cheap, and what a hand does on one has a cost of its own" {
+    let tile = tile_of(1)
+    tile.note_cost(3_000_000, true)
+    tile.note_cost(100_000, true)
+    assert tile.cost == 2_250_000 && tile.cost_touched == 0
+    tile.note_cost(200_000, false)
+    assert tile.cost == 2_250_000 && tile.cost_touched == 200_000
+    for _ in 0..20 { tile.note_cost(100_000, true) }
+    assert tile.cost < 110_000 && tile.cost >= 100_000
+}

@@ -134,6 +134,9 @@ pub fn Selection.finish(mut selection: Selection, mut prints: Prints, is_complet
     } else { selection.is_whole = true }
 }
 
+/// The next hour is as this one was: the same owners, nobody touched, and whoever is read in every hour is read again.
+pub fn Selection.goes_on(mut selection: Selection, hour: i32) { selection.hour = hour }
+
 /// Whether there still is such an owner, as far as one can say.
 pub fn Selection.is_there(selection: Selection, owner: u32) -> bool { !selection.has_all || selection.seen.contains(owner) }
 /// Whether anybody is read at all.

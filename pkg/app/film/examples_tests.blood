@@ -174,10 +174,6 @@ test "a film's card is told by the first hour that it leaves out" {
     let hour = FilmFrame { index: 4, seconds: 0.2, shows: .Hour { hour: 20, fraction: 0.5, begins: true } }
     assert !hour.is_card() && hour.hour() == 20
 }
-test "the compiler of shaders is looked for beside the program" {
-    let name = if std.os.target() is .Windows { "dxcompiler.dll" } else { "libdxcompiler.so" }
-    assert beside_program("C:/Programs/BattlePlan/battleplan.exe") == "C:/Programs/BattlePlan/$name"
-}
 test "an encoder that is there hides why others are not" {
     let none = app.pages.Encoders { media_foundation: .Some("no Windows"), ffmpeg: .Some("no FFmpeg") }
     let both = app.film.encoder.Allowed { backends: [.MediaFoundation, .Ffmpeg] }

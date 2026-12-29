@@ -1,0 +1,174 @@
+/// The logs of politics by country (`facts.sweep.Whose`).
+namespace facts.politics
+
+/// What the rows of the feed name.
+priv struct FeedMoves { texts: facts.sweep.Moved, scopes: facts.sweep.Moved, looks: facts.sweep.Moved, aims: facts.sweep.Moved, factions: facts.sweep.Moved, guarantees: facts.sweep.Moved, steps: Vec<FeedStep> }
+priv fn FeedMoves.of(found: FoundFeed) -> FeedMoves {
+    let moves = FeedMoves {
+        texts: facts.sweep.Moved.of(found.texts.len()), scopes: facts.sweep.Moved.of(found.scopes.len()), looks: facts.sweep.Moved.of(found.looks.len()), aims: facts.sweep.Moved.of(found.aims.len())
+        factions: facts.sweep.Moved.of(found.factions.len()), guarantees: facts.sweep.Moved.of(found.guarantees.len()), steps: []
+    }
+    // The first text is always the empty one.
+    let _ = moves.texts.place(0)
+    moves
+}
+/// As `FoundFeed.is_word` says what each of them names.
+priv fn FeedMoves.word(mut moves: FeedMoves, word: FeedWord) -> FeedWord {
+    match word.code {
+        SAID | WEAPON_NAME | CATEGORY_NAME | OPTION_NOT_OFFERED => FeedWord { a: moves.texts.place(word.a), ..word }
+        SAID_IN_PART | PROJECT_NAME => FeedWord { a: moves.texts.place(word.a), b: moves.texts.place(word.b), ..word }
+        NOT_SAID | DOES_NOT_APPLY => FeedWord { b: moves.texts.place(word.b), ..word }
+        EVENT_TITLE => FeedWord { a: moves.texts.place(word.a), b: moves.scopes.place(word.b), ..word }
+        DECISION_NAME => FeedWord { a: moves.texts.place(word.a), b: moves.looks.place(word.b), c: moves.aims.place(word.c), ..word }
+        WINDOW_TITLE => FeedWord { a: moves.texts.place(word.a), b: moves.texts.place(word.b), c: moves.texts.place(word.c), ..word }
+        FACTION_NAME => FeedWord { a: moves.factions.place(word.a), ..word }
+        OPTION_TEXT => FeedWord { a: moves.texts.place(word.a), c: moves.scopes.place(word.c), ..word }
+        DESCRIPTION_TEXT => FeedWord { a: moves.texts.place(word.a), b: moves.scopes.place(word.b), c: if word.c < 2 { word.c } else { moves.texts.place(word.c - 2) + 2 }, ..word }
+        PROVINCE_NAME => FeedWord { c: moves.texts.place(word.c), ..word }
+        GUARANTEE_START => FeedWord { a: moves.guarantees.place(word.a), ..word }
+        _ => word
+    }
+}
+priv fn FeedMoves.side(mut moves: FeedMoves, side: FeedSide) -> FeedSide { if side.state < 2 { side } else { FeedSide { at: moves.texts.place(side.at), ..side } } }
+priv fn FeedMoves.row(mut moves: FeedMoves, found: FoundFeed, row: FeedRow) -> FeedRow {
+    let first = moves.steps.len().to_u32()
+    for at in row.first..row.last {
+        let step = found.steps[at.to_u64()]
+        let party: Option<FeedSide> = if step.party is .Some(side) { .Some(moves.side(side)) } else { .None }
+        let own = FeedStep { text: moves.word(step.text), party, amount: FeedAmount { why: moves.texts.place(step.amount.why), ..step.amount }, ..step }
+        moves.steps.push(own)
+    }
+    let last = moves.steps.len().to_u32()
+    FeedRow { guarantee: moves.guarantees.maybe(row.guarantee), event: moves.word(row.event), actor: moves.side(row.actor), target: moves.side(row.target), first, last, ..row }
+}
+priv fn moved_look(look: DecisionLook, mut texts: facts.sweep.Moved) -> DecisionLook { DecisionLook { tag: texts.maybe(look.tag), missing: texts.maybe(look.missing), cosmetic: texts.place(look.cosmetic), ruling: texts.place(look.ruling) } }
+priv fn moved_scopes(held: HeldScopes, scopes: facts.sweep.Moved, mut texts: facts.sweep.Moved) -> HeldScopes {
+    let lists: Vec<FoundScopes> = []
+    for at in scopes.taken() {
+        let list: Vec<FoundScope> = []
+        for scope in held.at(at.to_u64()).list {
+            let names: Option<[u32; 3]> = if scope.names is .Some(own) { .Some([texts.place(own[0]), texts.place(own[1]), texts.place(own[2])]) } else { .None }
+            list.push(FoundScope { why: texts.place(scope.why), names, ..scope })
+        }
+        lists.push(FoundScopes { list })
+    }
+    HeldScopes.of(lists)
+}
+/// The rows of a run are its own. What a slot was called at an hour is asked by rows of later runs too, and of other countries: that is in the leaf of nobody.
+impl facts.sweep.Whose for FoundFeed {
+    fn whose(found: FoundFeed) -> Vec<(u64, u32)> { facts.sweep.whose_rows(found.log, FEED_COUNTRY) }
+    fn about_these(found: FoundFeed, things: [u64]) -> FoundFeed {
+        let taken = facts.sweep.rows_taken(found.log, facts.sweep.rows_named(found.log, things))
+        let moves = FeedMoves.of(found)
+        let (rows, changes): (Vec<FeedRow>, Vec<FeedRow>) = ([], [])
+        for at in taken.rows { let own = moves.row(found, found.rows[at.to_u64()]); rows.push(own) }
+        for at in taken.changes { let own = moves.row(found, found.changes[at.to_u64()]); changes.push(own) }
+        let (guarantees, looks, aims, factions): (Vec<FeedGuarantee>, Vec<DecisionLook>, Vec<FeedAim>, Vec<FeedFaction>) = ([], [], [], [])
+        let texts = moves.texts
+        for at in moves.guarantees.taken() { let own = found.guarantees[at.to_u64()]; guarantees.push(FeedGuarantee { tags: [texts.maybe(own.tags[0]), texts.maybe(own.tags[1])], ..own }) }
+        for at in moves.looks.taken() { looks.push(moved_look(found.looks[at.to_u64()], mut texts)) }
+        for at in moves.aims.taken() {
+            let own = found.aims[at.to_u64()]
+            let country: Option<FeedSide> = if own.country is .Some(side) { .Some(if side.state < 2 { side } else { FeedSide { at: texts.place(side.at), ..side } }) } else { .None }
+            aims.push(FeedAim { country, ..own })
+        }
+        for at in moves.factions.taken() { let own = found.factions[at.to_u64()]; factions.push(FeedFaction { stored: texts.maybe(own.stored), spelled: texts.maybe(own.spelled), ..own }) }
+        let scopes = moved_scopes(found.scopes, moves.scopes, mut texts)
+        FoundFeed { log: taken.log.clone(), rows, changes, steps: moves.steps.clone(), guarantees, spans: [], factions, looks, aims, scopes, texts: texts.texts(found.texts) }
+    }
+    fn has_shares() -> bool { true }
+    fn nobody(found: FoundFeed, _first: i32, _left: Option<i32>) -> FoundFeed {
+        let own = facts.sweep.Whose.about_these(found, [])
+        let texts = facts.sweep.Moved.of(found.texts.len())
+        let _ = texts.place(0)
+        own.spans = []
+        for span in found.spans { own.spans.push(TagSpan { tag: texts.place(span.tag), ..span }) }
+        own.texts = texts.texts(found.texts)
+        own
+    }
+    fn shares(mut own: Vec<FoundFeed>, runs: [u32], nobodies: Vec<FoundFeed>) -> bool {
+        if own.len() != runs.len() || nobodies.len() != runs.len() { return false }
+        for at in 0..own.len() {
+            let before = own[at].texts.len().to_u32()
+            for text in nobodies[at].texts { own[at].texts.push(text.clone()) }
+            own[at].spans = [TagSpan { tag: span.tag + before, ..span } for span in nobodies[at].spans]
+        }
+        true
+    }
+}
+
+priv fn moved_text(told: FoundText, mut texts: facts.sweep.Moved) -> FoundText { FoundText { text: texts.place(told.text), why: texts.place(told.why), ..told } }
+priv fn moved_cost(cost: FoundCost, mut texts: facts.sweep.Moved) -> FoundCost { FoundCost { why: texts.place(cost.why), ..cost } }
+priv fn moved_decision(found: FoundDecisions, said: DecisionSaid, mut steps: Vec<DecisionStep>, mut texts: facts.sweep.Moved) -> DecisionSaid {
+    let first = steps.len().to_u32()
+    for at in said.first..said.last {
+        let step = found.steps[at.to_u64()]
+        steps.push(DecisionStep { what: texts.place(step.what), status: moved_text(step.status, mut texts), political: moved_cost(step.political, mut texts), command: moved_cost(step.command, mut texts), ..step })
+    }
+    DecisionSaid { status: moved_text(said.status, mut texts), political: moved_cost(said.political, mut texts), command: moved_cost(said.command, mut texts), first, last: steps.len().to_u32(), ..said }
+}
+/// Every run begins a list of its own.
+impl facts.sweep.Whose for FoundDecisions {
+    fn whose(found: FoundDecisions) -> Vec<(u64, u32)> { facts.sweep.whose_rows(found.log, DECISION_COUNTRY) }
+    fn about_these(found: FoundDecisions, things: [u64]) -> FoundDecisions {
+        let taken = facts.sweep.rows_taken(found.log, facts.sweep.rows_named(found.log, things))
+        let (texts, looks) = (facts.sweep.Moved.of(found.texts.len()), facts.sweep.Moved.of(found.looks.len()))
+        let own = FoundDecisions { log: taken.log.clone(), ..FoundDecisions.nothing() }
+        for at in taken.rows {
+            let row = found.rows[at.to_u64()]
+            let said = moved_decision(found, row.said, mut own.steps, mut texts)
+            own.rows.push(DecisionRow { token: texts.maybe(row.token), look: looks.maybe(row.look), said, ..row })
+        }
+        for at in taken.changes { let said = moved_decision(found, found.changes[at.to_u64()], mut own.steps, mut texts); own.changes.push(said) }
+        for at in looks.taken() { own.looks.push(moved_look(found.looks[at.to_u64()], mut texts)) }
+        own.texts = texts.texts(found.texts)
+        own
+    }
+}
+
+/// An event is known again by the number under which the game lets it wait, in whichever list of the game it stands. One without a number is a thing of its own.
+priv fn thing_of_choice(event: ChoiceEvent) -> Option<u64> {
+    match event.what {
+        .ListBegins | .ListEnds | .Partial => .None
+        _ => if event.instance is .Some(number) { .Some(number.to_u64()) } else { .Some((1u64 << 63) | (event.sequence & 0x7fff_ffff_ffff_ffff)) }
+    }
+}
+impl facts.sweep.Whose for ChoiceEvents {
+    fn goes_on() -> bool { true }
+    fn whose(found: ChoiceEvents) -> Vec<(u64, u32)> {
+        let all: Vec<(u64, u32)> = []
+        for event in found.events {
+            let .Some(thing) = thing_of_choice(event) else { continue }
+            all.push((thing, record.write.NOBODY))
+            if event.receiver.state == NAMED { all.push((thing, event.receiver.slot)) }
+        }
+        all
+    }
+    fn about_these(found: ChoiceEvents, things: [u64]) -> ChoiceEvents {
+        let (texts, scopes) = (facts.sweep.Moved.of(found.texts.len()), facts.sweep.Moved.of(found.scopes.len()))
+        let events: Vec<ChoiceEvent> = []
+        for event in found.events {
+            if thing_of_choice(event) is .Some(thing) && !facts.sweep.is_among(things, thing) { continue }
+            // What a window was called stands where others have the number of an option.
+            let number: Option<i64> = if event.what == .Shown && event.number is .Some(place) { .Some(texts.place(place.to_u32()).to_i64()) } else { event.number }
+            events.push(ChoiceEvent { text: texts.maybe(event.text), scopes: scopes.maybe(event.scopes), number, ..event })
+        }
+        let dark: Vec<facts.kit.DarkHours> = []
+        for own in found.dark { dark.push(facts.kit.DarkHours { why: texts.place(own.why), ..own }) }
+        let unplaced: Vec<facts.kit.DarkHours> = []
+        for own in found.unplaced { unplaced.push(facts.kit.DarkHours { why: texts.place(own.why), ..own }) }
+        let about = moved_scopes(found.scopes, scopes, mut texts)
+        ChoiceEvents { events, scopes: about, dark, unplaced, texts: texts.texts(found.texts) }
+    }
+}
+
+impl facts.sweep.Whose for GovernmentFound {
+    fn whose(found: GovernmentFound) -> Vec<(u64, u32)> { facts.sweep.whose_rows(found.log, GOVERNMENT_COUNTRY) }
+    fn about_these(found: GovernmentFound, things: [u64]) -> GovernmentFound {
+        let taken = facts.sweep.rows_taken(found.log, facts.sweep.rows_named(found.log, things))
+        let texts = facts.sweep.Moved.of(found.texts.len())
+        let changes: Vec<GovernmentChange> = []
+        for at in taken.rows { let own = found.changes[at.to_u64()]; changes.push(GovernmentChange { ideology: texts.place(own.ideology), no_slot: texts.place(own.no_slot), ..own }) }
+        GovernmentFound { log: taken.log.clone(), changes, texts: texts.texts(found.texts) }
+    }
+}

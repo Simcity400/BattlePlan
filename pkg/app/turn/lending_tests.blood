@@ -1,12 +1,13 @@
 /// Cold-open fleet lending: waits for sea parts and names, shares one loan, and drops superseded slot or branch requests.
 namespace app.turn
 
-priv layer LendCaught(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+priv layer LendCaught(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
     fn send(move work: Work) { let _ = works.send(move work) }
     fn order(move work: InstalledWork) { let _ = move work }
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { task.close() }
+    fn lay(move task: LayTask) { task.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(_window: Option<wgpu.Window>) {}
@@ -74,7 +75,7 @@ priv fn lend_content(mut own: App, role: settings.campaigns.Role, token: setting
     files.close()
     unpacker.close()
     let queue: Vec<settings.app.AppEvent> = []
-    own.take_piece(Piece { of: role, token, what: .Content { own: move content_own, told: campaign.open.ToldByContent {}, is_answer: read_sea } }, mut queue)
+    own.take_piece(Piece { of: role, token, what: .Content { own: move content_own, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, is_answer: read_sea } }, mut queue)
     if !queue.is_empty() { own.drain(move queue) }
     true
 }
@@ -100,13 +101,13 @@ priv fn lend_drain_lacked(orders: std.sync.Channel<KeeperWork>) -> Vec<campaign.
 
 test "cold-open fleet requests wait for sea parts and names, share one loan, and drop superseded branch and slot orders" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write("first.battleplan", file)?
         std.sys.Fs.write("second.battleplan", file)?
         let host = app.simulator.host.Host.new()
         let (works, orders0, making0) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
         let (orders1, making1) = (std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { LendCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { LendCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (role0, tok0, lines0, branches0) = lend_open_slot(mut own, works, orders0, making0, "first.battleplan", "first", false)
             let (role1, _tok1, _lines1, _branches1) = lend_open_slot(mut own, works, orders1, making1, "second.battleplan", "second", true)
@@ -161,7 +162,8 @@ test "cold-open fleet requests wait for sea parts and names, share one loan, and
             own.follow_campaigns()
             assert own.own.lending.is_empty() && !own.state.simulator().is_listing()
             let (hands_br_after, _) = lend_drain_works(works)
-            assert hands_br_after.is_empty()
+            // The first history is named. Only the page asks for a hand when we return to it (follow_play).
+            assert hands_br_after.len() == 1 && own.own.held[0].asked_hand == .Some(hands_br_after[0].0)
             let notices_br_err = own.state.notices().shown().len()
             let q3: Vec<settings.app.AppEvent> = []
             own.take_news(jobs_br_err[0].cancelled(host, app.simulator.host.NO_RECORDING), mut q3)
@@ -225,8 +227,9 @@ priv fn lend_reply(a: App, host: app.simulator.host.Host, orders: std.sync.Chann
     let held: view Held = a.own.held[0]
     let ask = OpeningAsk { role: held.role, token: held.token, reading: .Some(held.campaign.recording.container.revision()), ..an_opening("first.battleplan") }
     let (stops, lists) = (Stops.new(), LaneLists.new())
-    let (store, artwork) = (shade.Store.open("", .None), shade.Artwork.open(Option<wgpu.Card>.None))
-    let given = LaneGiven { since: Since {}, ask, on: held.campaign.recording, files, lists, orders, stops, shades: Shades { store, artwork }, host, inbox }
+    let (store, artwork) = (shade.Store.open(.None), shade.Artwork.open(Option<wgpu.Card>.None))
+    let shared_telling = campaign.content.Telling.new()
+    let given = LaneGiven { since: Since {}, ask, on: held.campaign.recording, files, telling: shared_telling, lists, orders, stops, shades: Shades { store, artwork }, host, inbox }
     let (content_own, book) = (campaign.content.Content.nothing(files), campaign.content.NameBook.new())
     let (count, answered) = (0u64, false)
     while move orders.try_recv() is .Ok(order) {
@@ -237,6 +240,7 @@ priv fn lend_reply(a: App, host: app.simulator.host.Host, orders: std.sync.Chann
             count += 1
         }
     }
+    shared_telling.close()
     content_own.close()
     artwork.close()
     store.close()
@@ -247,11 +251,11 @@ priv fn lend_reply(a: App, host: app.simulator.host.Host, orders: std.sync.Chann
 
 test "a film that was begun on one history gets its names, also when another history is shown before its hand is there" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write("first.battleplan", file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
-        provide { LendCaught(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { LendCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let own = an_app("C:/nowhere")
             let (role, token, lines, branches) = lend_open_slot(mut own, works, orders, making, "first.battleplan", "first", false)
             let queue: Vec<settings.app.AppEvent> = []

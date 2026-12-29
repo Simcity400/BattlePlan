@@ -16,42 +16,36 @@ pub struct Device {
     /// One, or none if the back end is another. The same goes for the rest.
     priv noop: Vec<bgpu_hal.noop.Device>
     priv vulkan: Vec<bgpu_hal.vulkan.Device>
-    priv dx12: Vec<bgpu_hal.dx12.Device>
+
     priv gles: Vec<bgpu_hal.gles.Device>
 }
 
 fn Device.from_noop(move d: bgpu_hal.noop.Device) -> Device {
     let one: Vec<bgpu_hal.noop.Device> = Vec.new_linear()
     one.push_linear(move d)
-    Device { backend: .Noop, noop: move one, vulkan: Vec.new_linear(), dx12: Vec.new_linear(), gles: Vec.new_linear() }
+    Device { backend: .Noop, noop: move one, vulkan: Vec.new_linear(), gles: Vec.new_linear() }
 }
 
 fn Device.from_vulkan(move d: bgpu_hal.vulkan.Device) -> Device {
     let one: Vec<bgpu_hal.vulkan.Device> = Vec.new_linear()
     one.push_linear(move d)
-    Device { backend: .Vulkan, noop: Vec.new_linear(), vulkan: move one, dx12: Vec.new_linear(), gles: Vec.new_linear() }
-}
-
-fn Device.from_dx12(move d: bgpu_hal.dx12.Device) -> Device {
-    let one: Vec<bgpu_hal.dx12.Device> = Vec.new_linear()
-    one.push_linear(move d)
-    Device { backend: .Dx12, noop: Vec.new_linear(), vulkan: Vec.new_linear(), dx12: move one, gles: Vec.new_linear() }
+    Device { backend: .Vulkan, noop: Vec.new_linear(), vulkan: move one, gles: Vec.new_linear() }
 }
 
 fn Device.from_gles(move d: bgpu_hal.gles.Device) -> Device {
     let one: Vec<bgpu_hal.gles.Device> = Vec.new_linear()
     one.push_linear(move d)
-    Device { backend: .Gles, noop: Vec.new_linear(), vulkan: Vec.new_linear(), dx12: Vec.new_linear(), gles: move one }
+    Device { backend: .Gles, noop: Vec.new_linear(), vulkan: Vec.new_linear(), gles: move one }
 }
 
 /// The device of the Vulkan back end, which `d` must be of.
 fn Device.as_vulkan(d: Device) -> view bgpu_hal.vulkan.Device { d.vulkan[0] }
 
 pub fn Device.close(move d: Device) needs { Gpu } {
-    let Device { noop: n, vulkan: v, dx12: x, gles: g, .. } = move d
+    let Device { noop: n, vulkan: v, gles: g, .. } = move d
     n.drain_with(|move x: bgpu_hal.noop.Device| { bgpu_hal.noop.Device.close(move x) })
     v.drain_with(|move x: bgpu_hal.vulkan.Device| { bgpu_hal.vulkan.Device.close(move x) })
-    x.drain_with(|move x: bgpu_hal.dx12.Device| { bgpu_hal.dx12.Device.close(move x) })
+
     g.drain_with(|move x: bgpu_hal.gles.Device| { bgpu_hal.gles.Device.close(move x) })
 }
 
@@ -61,7 +55,7 @@ pub fn Device.share(d: Device) -> Device needs { Gpu } {
     match d.backend {
         .Noop => Device.from_noop(d.noop[0].share()),
         .Vulkan => Device.from_vulkan(d.vulkan[0].share()),
-        .Dx12 => Device.from_dx12(d.dx12[0].share()),
+
         .Gles => Device.from_gles(d.gles[0].share()),
     }
 }
@@ -74,7 +68,7 @@ pub fn Device.create_buffer(d: Device, desc: BufferDescriptor) -> (Buffer, u64) 
     match d.backend {
         .Noop => d.noop[0].create_buffer(desc)?,
         .Vulkan => d.vulkan[0].create_buffer(desc)?,
-        .Dx12 => d.dx12[0].create_buffer(desc)?,
+
         .Gles => d.gles[0].create_buffer(desc)?,
     }
 }
@@ -84,7 +78,7 @@ pub fn Device.destroy_buffer(d: Device, buffer: Buffer) needs { Gpu } {
     match d.backend {
         .Noop => d.noop[0].destroy_buffer(buffer),
         .Vulkan => d.vulkan[0].destroy_buffer(buffer),
-        .Dx12 => d.dx12[0].destroy_buffer(buffer),
+
         .Gles => d.gles[0].destroy_buffer(buffer),
     }
 }
@@ -104,7 +98,7 @@ pub fn Device.map_buffer(d: Device, buffer: Buffer, range: MemoryRange) -> Buffe
     match d.backend {
         .Noop => d.noop[0].map_buffer(buffer, range),
         .Vulkan => d.vulkan[0].map_buffer(buffer, range)?,
-        .Dx12 => d.dx12[0].map_buffer(buffer, range)?,
+
         .Gles => d.gles[0].map_buffer(buffer, range)?,
     }
 }
@@ -114,7 +108,7 @@ pub fn Device.unmap_buffer(d: Device, buffer: Buffer) needs { Gpu } {
     match d.backend {
         .Noop => (),
         .Vulkan => d.vulkan[0].unmap_buffer(buffer),
-        .Dx12 => d.dx12[0].unmap_buffer(buffer),
+
         .Gles => d.gles[0].unmap_buffer(buffer),
     }
 }
@@ -124,7 +118,7 @@ pub fn Device.flush_mapped_ranges(d: Device, buffer: Buffer, ranges: [MemoryRang
     match d.backend {
         .Noop => (),
         .Vulkan => d.vulkan[0].flush_mapped_ranges(buffer, ranges),
-        .Dx12 => (),
+
         .Gles => d.gles[0].flush_mapped_ranges(buffer, ranges),
     }
 }
@@ -134,7 +128,7 @@ pub fn Device.invalidate_mapped_ranges(d: Device, buffer: Buffer, ranges: [Memor
     match d.backend {
         .Noop => (),
         .Vulkan => d.vulkan[0].invalidate_mapped_ranges(buffer, ranges)?,
-        .Dx12 => (),
+
         .Gles => d.gles[0].invalidate_mapped_ranges(buffer, ranges),
     }
 }
@@ -144,7 +138,7 @@ pub fn Device.create_texture(d: Device, desc: TextureDescriptor) -> Texture need
     match d.backend {
         .Noop => d.noop[0].create_texture(desc),
         .Vulkan => d.vulkan[0].create_texture(desc)?,
-        .Dx12 => d.dx12[0].create_texture(desc)?,
+
         .Gles => d.gles[0].create_texture(desc)?,
     }
 }
@@ -153,7 +147,7 @@ pub fn Device.destroy_texture(d: Device, texture: Texture) needs { Gpu } {
     match d.backend {
         .Noop => d.noop[0].unmake("t", texture.id.to_u32()),
         .Vulkan => d.vulkan[0].destroy_texture(texture),
-        .Dx12 => d.dx12[0].destroy_texture(texture),
+
         .Gles => d.gles[0].destroy_texture(texture),
     }
 }
@@ -165,7 +159,7 @@ pub fn Device.create_texture_view(d: Device, texture: Texture, desc: TextureView
     match d.backend {
         .Noop => d.noop[0].create_texture_view(texture, desc),
         .Vulkan => d.vulkan[0].create_texture_view(texture, desc)?,
-        .Dx12 => d.dx12[0].create_texture_view(texture, desc)?,
+
         .Gles => d.gles[0].create_texture_view(texture, desc),
     }
 }
@@ -174,7 +168,7 @@ pub fn Device.destroy_texture_view(d: Device, view_: TextureView) needs { Gpu } 
     match d.backend {
         .Noop => d.noop[0].unmake("v", view_.id.to_u32()),
         .Vulkan => d.vulkan[0].destroy_texture_view(view_),
-        .Dx12 => d.dx12[0].destroy_texture_view(view_),
+
         .Gles => (),
     }
 }
@@ -183,7 +177,7 @@ pub fn Device.create_sampler(d: Device, desc: SamplerDescriptor) -> Sampler need
     match d.backend {
         .Noop => d.noop[0].create_sampler(desc),
         .Vulkan => d.vulkan[0].create_sampler(desc)?,
-        .Dx12 => d.dx12[0].create_sampler(desc)?,
+
         .Gles => d.gles[0].create_sampler(desc)?,
     }
 }
@@ -192,7 +186,7 @@ pub fn Device.destroy_sampler(d: Device, sampler: Sampler) needs { Gpu } {
     match d.backend {
         .Noop => d.noop[0].unmake("s", sampler.entry),
         .Vulkan => d.vulkan[0].destroy_sampler(sampler),
-        .Dx12 => d.dx12[0].destroy_sampler(sampler),
+
         .Gles => d.gles[0].destroy_sampler(sampler),
     }
 }
@@ -201,7 +195,7 @@ pub fn Device.destroy_sampler(d: Device, sampler: Sampler) needs { Gpu } {
 pub fn Device.create_keeper(d: Device) -> CommandEncoder needs { Gpu, std.Log } fails { DeviceError } {
     if d.backend is .Vulkan {
         let made = d.vulkan[0].create_command_encoder(.None, true)?
-        return CommandEncoder { backend: .Vulkan, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: move made, dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() }
+        return CommandEncoder { backend: .Vulkan, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: move made, gles: bgpu_hal.gles.CommandEncoder.empty() }
     }
     d.create_command_encoder(.None)?
 }
@@ -209,33 +203,24 @@ pub fn Device.create_keeper(d: Device) -> CommandEncoder needs { Gpu, std.Log } 
 /// Whether a command buffer can run more than once.
 pub fn Device.can_keep(d: Device) -> bool { !(d.backend is .Gles) }
 
-/// Whether the GPU may have the same command buffer several times at once. Direct3D wants each run to be over before the next one, and so
-/// does Vulkan unless it is told before.
+/// Whether the GPU may have the same command buffer several times at once.
 pub fn Device.runs_at_once(d: Device) -> bool {
     match d.backend {
         .Noop => true,
         .Vulkan => d.vulkan[0].c.workarounds.kept_commands_run_at_once,
-        .Dx12 | .Gles => false,
+        .Gles => false,
     }
 }
-
-/// Whether one encoder of [[Device.create_keeper]] holds any number of command buffers. Direct3D gives the memory of all of them back at
-/// once, so there each has an encoder of its own.
-pub fn Device.keeps_many(d: Device) -> bool { !(d.backend is .Dx12) }
 
 /// Makes an encoder, closed, for the queue the device was opened with.
 pub fn Device.create_command_encoder(d: Device, label: Option<view str>) -> CommandEncoder needs { Gpu, std.Log } fails { DeviceError } {
     match d.backend {
-        .Noop => CommandEncoder { backend: .Noop, noop: d.noop[0].create_command_encoder(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() },
+        .Noop => CommandEncoder { backend: .Noop, noop: d.noop[0].create_command_encoder(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() },
         .Vulkan => {
             let made = d.vulkan[0].create_command_encoder(label, false)?
-            CommandEncoder { backend: .Vulkan, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: move made, dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() }
+            CommandEncoder { backend: .Vulkan, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: move made, gles: bgpu_hal.gles.CommandEncoder.empty() }
         }
-        .Dx12 => {
-            let made = d.dx12[0].create_command_encoder(label)?
-            CommandEncoder { backend: .Dx12, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), dx12: move made, gles: bgpu_hal.gles.CommandEncoder.empty() }
-        }
-        .Gles => CommandEncoder { backend: .Gles, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: d.gles[0].create_command_encoder() },
+        .Gles => CommandEncoder { backend: .Gles, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), gles: d.gles[0].create_command_encoder() },
     }
 }
 
@@ -243,7 +228,7 @@ pub fn Device.create_bind_group_layout(d: Device, desc: BindGroupLayoutDescripto
     match d.backend {
         .Noop => d.noop[0].create_bind_group_layout(desc),
         .Vulkan => d.vulkan[0].create_bind_group_layout(desc)?,
-        .Dx12 => d.dx12[0].create_bind_group_layout(desc),
+
         .Gles => d.gles[0].create_bind_group_layout(desc),
     }
 }
@@ -252,7 +237,7 @@ pub fn Device.destroy_bind_group_layout(d: Device, layout: BindGroupLayout) need
     match d.backend {
         .Noop => d.noop[0].unmake("l", layout.entry),
         .Vulkan => d.vulkan[0].destroy_bind_group_layout(layout),
-        .Dx12 => d.dx12[0].destroy_bind_group_layout(layout),
+
         .Gles => d.gles[0].destroy_bind_group_layout(layout),
     }
 }
@@ -261,7 +246,7 @@ pub fn Device.create_pipeline_layout(d: Device, desc: PipelineLayoutDescriptor) 
     match d.backend {
         .Noop => d.noop[0].create_pipeline_layout(desc),
         .Vulkan => d.vulkan[0].create_pipeline_layout(desc)?,
-        .Dx12 => d.dx12[0].create_pipeline_layout(desc)?,
+
         .Gles => d.gles[0].create_pipeline_layout(desc)?,
     }
 }
@@ -270,7 +255,7 @@ pub fn Device.destroy_pipeline_layout(d: Device, layout: PipelineLayout) needs {
     match d.backend {
         .Noop => d.noop[0].unmake("y", layout.entry),
         .Vulkan => d.vulkan[0].destroy_pipeline_layout(layout),
-        .Dx12 => d.dx12[0].destroy_pipeline_layout(layout),
+
         .Gles => d.gles[0].destroy_pipeline_layout(layout),
     }
 }
@@ -279,7 +264,7 @@ pub fn Device.create_bind_group(d: Device, desc: BindGroupDescriptor) -> BindGro
     match d.backend {
         .Noop => d.noop[0].create_bind_group(desc),
         .Vulkan => d.vulkan[0].create_bind_group(desc)?,
-        .Dx12 => d.dx12[0].create_bind_group(desc)?,
+
         .Gles => d.gles[0].create_bind_group(desc)?,
     }
 }
@@ -288,7 +273,7 @@ pub fn Device.destroy_bind_group(d: Device, group: BindGroup) needs { Gpu } {
     match d.backend {
         .Noop => d.noop[0].unmake("g", group.pool),
         .Vulkan => d.vulkan[0].destroy_bind_group(group),
-        .Dx12 => d.dx12[0].destroy_bind_group(group),
+
         .Gles => d.gles[0].destroy_bind_group(group),
     }
 }
@@ -298,7 +283,7 @@ pub fn Device.create_shader_module(d: Device, desc: ShaderModuleDescriptor, move
     match d.backend {
         .Noop => d.noop[0].create_shader_module(),
         .Vulkan => d.vulkan[0].create_shader_module(desc, move shader)?,
-        .Dx12 => d.dx12[0].create_shader_module(desc, move shader)?,
+
         .Gles => d.gles[0].create_shader_module(desc, move shader)?,
     }
 }
@@ -307,7 +292,7 @@ pub fn Device.destroy_shader_module(d: Device, module: ShaderModule) needs { Gpu
     match d.backend {
         .Noop => d.noop[0].unmake("m", module.entry),
         .Vulkan => d.vulkan[0].destroy_shader_module(module),
-        .Dx12 => d.dx12[0].destroy_shader_module(module),
+
         .Gles => d.gles[0].destroy_shader_module(module),
     }
 }
@@ -317,7 +302,7 @@ pub fn Device.create_render_pipeline(d: Device, desc: RenderPipelineDescriptor) 
     match d.backend {
         .Noop => d.noop[0].create_render_pipeline(desc),
         .Vulkan => d.vulkan[0].create_render_pipeline(desc)?,
-        .Dx12 => d.dx12[0].create_render_pipeline(desc)?,
+
         .Gles => d.gles[0].create_render_pipeline(desc)?,
     }
 }
@@ -326,7 +311,7 @@ pub fn Device.destroy_render_pipeline(d: Device, pipeline: RenderPipeline) needs
     match d.backend {
         .Noop => d.noop[0].unmake("r", pipeline.raw.to_u32()),
         .Vulkan => d.vulkan[0].destroy_pipeline(pipeline.raw),
-        .Dx12 => d.dx12[0].destroy_pipeline(pipeline.raw),
+
         .Gles => d.gles[0].destroy_pipeline(pipeline.raw),
     }
 }
@@ -335,7 +320,7 @@ pub fn Device.create_compute_pipeline(d: Device, desc: ComputePipelineDescriptor
     match d.backend {
         .Noop => d.noop[0].create_compute_pipeline(desc),
         .Vulkan => d.vulkan[0].create_compute_pipeline(desc)?,
-        .Dx12 => d.dx12[0].create_compute_pipeline(desc)?,
+
         .Gles => d.gles[0].create_compute_pipeline(desc)?,
     }
 }
@@ -344,7 +329,7 @@ pub fn Device.destroy_compute_pipeline(d: Device, pipeline: ComputePipeline) nee
     match d.backend {
         .Noop => d.noop[0].unmake("p", pipeline.raw.to_u32()),
         .Vulkan => d.vulkan[0].destroy_pipeline(pipeline.raw),
-        .Dx12 => d.dx12[0].destroy_pipeline(pipeline.raw),
+
         .Gles => d.gles[0].destroy_pipeline(pipeline.raw),
     }
 }
@@ -353,7 +338,7 @@ pub fn Device.create_ray_tracing_pipeline(d: Device, desc: RayTracingPipelineDes
     match d.backend {
         .Noop => d.noop[0].create_ray_tracing_pipeline(desc),
         .Vulkan => d.vulkan[0].create_ray_tracing_pipeline(desc)?,
-        .Dx12 => RayTracingPipeline {},
+
         .Gles => RayTracingPipeline {},
     }
 }
@@ -362,7 +347,7 @@ pub fn Device.destroy_ray_tracing_pipeline(d: Device, pipeline: RayTracingPipeli
     match d.backend {
         .Noop => d.noop[0].unmake("n", pipeline.raw.to_u32()),
         .Vulkan => d.vulkan[0].destroy_pipeline(pipeline.raw),
-        .Dx12 => (),
+
         .Gles => (),
     }
 }
@@ -373,7 +358,7 @@ pub fn Device.get_raytracing_pipeline_group_data(d: Device, pipeline: RayTracing
     match d.backend {
         .Noop => Vec.filled(((groups.end - groups.start) * bgpu_hal.noop.GROUP_DATA_SIZE).to_u64(), 0u8),
         .Vulkan => d.vulkan[0].get_raytracing_pipeline_group_data(pipeline, groups)?,
-        .Dx12 => [],
+
         .Gles => [],
     }
 }
@@ -383,7 +368,7 @@ pub fn Device.create_pipeline_cache(d: Device, desc: PipelineCacheDescriptor) ->
     match d.backend {
         .Noop => d.noop[0].create_pipeline_cache(desc),
         .Vulkan => d.vulkan[0].create_pipeline_cache(desc)?,
-        .Dx12 => PipelineCache {},
+
         .Gles => PipelineCache {},
     }
 }
@@ -393,7 +378,7 @@ pub fn Device.pipeline_cache_validation_key(d: Device) -> Option<[u8; 16]> {
     match d.backend {
         .Noop => .None,
         .Vulkan => .Some(d.vulkan[0].pipeline_cache_validation_key()),
-        .Dx12 => .None,
+
         .Gles => .None,
     }
 }
@@ -402,7 +387,7 @@ pub fn Device.destroy_pipeline_cache(d: Device, cache: PipelineCache) needs { Gp
     match d.backend {
         .Noop => d.noop[0].unmake("k", cache.raw.to_u32()),
         .Vulkan => d.vulkan[0].destroy_pipeline_cache(cache),
-        .Dx12 => (),
+
         .Gles => (),
     }
 }
@@ -412,7 +397,7 @@ pub fn Device.pipeline_cache_get_data(d: Device, cache: PipelineCache) -> Option
     match d.backend {
         .Noop => .None,
         .Vulkan => d.vulkan[0].pipeline_cache_get_data(cache),
-        .Dx12 => .None,
+
         .Gles => .None,
     }
 }
@@ -421,7 +406,7 @@ pub fn Device.create_query_set(d: Device, desc: bgpu_types.QuerySetDescriptor) -
     match d.backend {
         .Noop => d.noop[0].create_query_set(desc),
         .Vulkan => d.vulkan[0].create_query_set(desc)?,
-        .Dx12 => d.dx12[0].create_query_set(desc)?,
+
         .Gles => d.gles[0].create_query_set(desc)?,
     }
 }
@@ -430,7 +415,7 @@ pub fn Device.destroy_query_set(d: Device, set: QuerySet) needs { Gpu } {
     match d.backend {
         .Noop => d.noop[0].unmake("q", set.raw.to_u32()),
         .Vulkan => d.vulkan[0].destroy_query_set(set),
-        .Dx12 => d.dx12[0].destroy_query_set(set),
+
         .Gles => d.gles[0].destroy_query_set(set),
     }
 }
@@ -440,7 +425,7 @@ pub fn Device.create_fence(d: Device) -> Fence needs { Gpu, std.Log } fails { De
     match d.backend {
         .Noop => d.noop[0].create_fence(),
         .Vulkan => d.vulkan[0].create_fence()?,
-        .Dx12 => d.dx12[0].create_fence()?,
+
         .Gles => d.gles[0].create_fence(),
     }
 }
@@ -449,7 +434,7 @@ pub fn Device.destroy_fence(d: Device, fence: Fence) needs { Gpu } {
     match d.backend {
         .Noop => d.noop[0].destroy_fence(fence),
         .Vulkan => d.vulkan[0].destroy_fence(fence),
-        .Dx12 => d.dx12[0].destroy_fence(fence),
+
         .Gles => d.gles[0].destroy_fence(fence),
     }
 }
@@ -459,7 +444,7 @@ pub fn Device.get_fence_value(d: Device, fence: Fence) -> u64 needs { Gpu, std.L
     match d.backend {
         .Noop => d.noop[0].get_fence_value(fence),
         .Vulkan => d.vulkan[0].get_fence_value(fence)?,
-        .Dx12 => d.dx12[0].get_fence_value(fence)?,
+
         .Gles => d.gles[0].get_fence_value(fence),
     }
 }
@@ -470,7 +455,7 @@ pub fn Device.wait(d: Device, fence: Fence, value: u64, timeout: Option<std.time
     match d.backend {
         .Noop => d.noop[0].wait(fence, value),
         .Vulkan => d.vulkan[0].wait(fence, value, timeout)?,
-        .Dx12 => d.dx12[0].wait(fence, value, timeout)?,
+
         .Gles => d.gles[0].wait(fence, value, timeout)?,
     }
 }
@@ -479,7 +464,7 @@ pub fn Device.create_acceleration_structure(d: Device, desc: AccelerationStructu
     match d.backend {
         .Noop => d.noop[0].create_acceleration_structure(desc),
         .Vulkan => d.vulkan[0].create_acceleration_structure(desc)?,
-        .Dx12 => d.dx12[0].create_acceleration_structure(desc)?,
+
         .Gles => AccelerationStructure {},
     }
 }
@@ -488,7 +473,7 @@ pub fn Device.get_acceleration_structure_build_sizes(d: Device, desc: GetAcceler
     match d.backend {
         .Noop => bgpu_hal.noop.build_sizes(desc),
         .Vulkan => d.vulkan[0].get_acceleration_structure_build_sizes(desc),
-        .Dx12 => d.dx12[0].get_acceleration_structure_build_sizes(desc),
+
         .Gles => AccelerationStructureBuildSizes {},
     }
 }
@@ -498,7 +483,7 @@ pub fn Device.get_acceleration_structure_device_address(d: Device, structure: Ac
     match d.backend {
         .Noop => structure.raw,
         .Vulkan => d.vulkan[0].get_acceleration_structure_device_address(structure),
-        .Dx12 => d.dx12[0].get_acceleration_structure_device_address(structure),
+
         .Gles => 0,
     }
 }
@@ -507,7 +492,7 @@ pub fn Device.destroy_acceleration_structure(d: Device, structure: AccelerationS
     match d.backend {
         .Noop => d.noop[0].unmake("a", structure.raw.to_u32()),
         .Vulkan => d.vulkan[0].destroy_acceleration_structure(structure),
-        .Dx12 => d.dx12[0].destroy_acceleration_structure(structure),
+
         .Gles => (),
     }
 }
@@ -517,7 +502,7 @@ pub fn Device.tlas_instance_to_bytes(d: Device, instance: TlasInstance, mut out:
     match d.backend {
         .Noop => d.noop[0].tlas_instance_to_bytes(instance, mut out),
         .Vulkan => bgpu_hal.vulkan.tlas_instance_to_bytes(instance, mut out),
-        .Dx12 => bgpu_hal.dx12.tlas_instance_to_bytes(instance, mut out),
+
         .Gles => (),
     }
 }
@@ -550,7 +535,7 @@ pub fn Device.get_internal_counters(d: Device) -> bgpu_types.HalCounters {
     let m = match d.backend {
         .Noop => MemoryCount {},
         .Vulkan => d.vulkan[0].count_memory(),
-        .Dx12 => d.dx12[0].count_memory(),
+
         .Gles => d.gles[0].count_memory(),
     }
     bgpu_types.HalCounters {
@@ -564,7 +549,7 @@ pub fn Device.generate_allocator_report(d: Device) -> Option<bgpu_types.Allocato
     match d.backend {
         .Noop => .None,
         .Vulkan => .Some(d.vulkan[0].generate_allocator_report()),
-        .Dx12 => .Some(d.dx12[0].generate_allocator_report()),
+
         .Gles => .None,
     }
 }
@@ -574,7 +559,7 @@ pub fn Device.check_if_oom(d: Device) needs { Gpu, std.Log } fails { DeviceError
     match d.backend {
         .Noop => (),
         .Vulkan => d.vulkan[0].check_if_oom()?,
-        .Dx12 => d.dx12[0].check_if_oom()?,
+
         .Gles => (),
     }
 }
@@ -584,7 +569,7 @@ pub fn Device.take_calls(d: Device) -> Vec<str> {
     match d.backend {
         .Noop => d.noop[0].take_calls(),
         .Vulkan => [],
-        .Dx12 => [],
+
         .Gles => [],
     }
 }

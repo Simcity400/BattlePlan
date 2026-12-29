@@ -300,10 +300,13 @@ pub fn civilian_use(at: record.file.RunHour, found: CivilianFound, entry: Civili
         answer.keys.push(key)
         answer.push_said(USE_FROM, 0, facts.kit.NOTHING)
         answer.push_said(USE_COUNTRY, line.slot.to_i64(), 0)
-        answer.push_said(USE_SINCE, own.since.to_i64(), 0)
+        // The boundary is the last change of either rate. When output is
+        // unknown, the last known factory allocation alone cannot date it.
+        push_use(mut answer, USE_SINCE, own.since.to_i64(), unknown, 1, texts, mut said)
         push_use(mut answer, USE_FACTORIES, own.factories ?? 0, missing, 1, texts, mut said)
         push_use(mut answer, USE_IC, output_of(own.factories ?? 0, output), if missing != 0 { missing } else { unknown }, 1, texts, mut said)
-        push_use(mut answer, USE_FACTORY_SUM, own.sums.0, if lower != 0 { lower } else { own.lost.0 }, 0, texts, mut said)
+        if unknown != 0 { push_use(mut answer, USE_FACTORY_SUM, 0, unknown, 1, texts, mut said) }
+        else { push_use(mut answer, USE_FACTORY_SUM, own.sums.0, if lower != 0 { lower } else { own.lost.0 }, 0, texts, mut said) }
         push_use(mut answer, USE_IC_SUM, own.sums.1, if lower != 0 { lower } else { own.lost.1 }, 0, texts, mut said)
         let id: facts.kit.NameId = if line.used >> USE_TOP_SHIFT == PROJECTS_USE + 1 && (line.used >> USE_MID_SHIFT) & 15 == 1 {
             answer.word(entry.project_name(line.used))

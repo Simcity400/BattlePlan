@@ -2,7 +2,7 @@
 namespace content.units.naval_path
 
 /// The way from one sea zone into another. Without a free one every crossing's rule counts, or none.
-@derive(Default)
+@derive(Default, content.kept.Keep)
 pub struct RegionEdge {
     pub to: u32
     pub unrestricted: bool

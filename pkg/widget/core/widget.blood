@@ -29,6 +29,8 @@ pub struct WidgetGiven {
     pub level: u64 = 0
     pub fades_in_play: bool = true
     pub opened: Option<Control> = .None
+    /// So many seconds pass before it shows that it is loading: where pictures are made beside the frames most are there two frames later, and dots for so short a time would only blink.
+    pub busy_after: f32 = 0.0f32
 }
 /// What the body may read of what is around it: the measure, where the header shows all of it, and the foot. `list` and
 /// `across`: how its rows are scrolled, walked and pointed at, and how far its columns are scrolled.
@@ -184,6 +186,8 @@ priv fn Widget.body_shown(w: Widget, given: WidgetGiven) -> value.body.Body {
 }
 pub fn WidgetGiven.is_choosing(given: WidgetGiven) -> bool { if given.body is .Blocked { ask, .. } { !ask.rows.is_empty() } else { false } }
 pub fn WidgetGiven.is_loading(given: WidgetGiven) -> bool { given.body is .Loading { .. } | .UpdatingAnalytics { .. } || !given.has_data() && given.body.shows_picture() }
+/// Whether it is loading and doesn't show it yet.
+priv fn Widget.is_quiet(w: Widget, given: WidgetGiven) -> bool { w.loading_for < given.busy_after && given.is_loading() }
 priv fn held_look(w: Widget, given: WidgetGiven, f: draw.style.FrameStyle) -> HeldLook { if given.body is .Held { .. } { HeldLook.after(w.held_for, w.playing && given.frame.changing.is_empty(), f) } else { HeldLook {} } }
 /// Whether the body of the family is what is shown.
 priv fn shows_body(w: Widget, given: WidgetGiven) -> bool { w.has_body && given.has_data() }
@@ -355,6 +359,7 @@ priv fn Widget.build_once<L: std.Storable>(mut w: Widget, given: WidgetGiven, mu
             layout_of = .Some(made)
         }
         let is_same = laid.is_same && has_body && had_before
+        let body_left = w.has_body && !has_body
         if w.has_body != has_body { w.drawn.clear() }
         w.has_body = has_body
         w.is_empty = laid.is_empty
@@ -428,8 +433,9 @@ priv fn Widget.build_once<L: std.Storable>(mut w: Widget, given: WidgetGiven, mu
         } else { w.draw_state_in(given, body_shown, at, body_cx) }
         if ring is .Some(own) { draw_key_ring(mut w.kept.sheet.out, a.layout, own.0, .Some(own.1), cx) }
         w.look = zoomed
-        let at_once = std.mem.replace(mut w.is_at_once, false) || w.is_resized || w.playing && !(given.fades_in_play && w.kept.moves.row_clips.is_empty())
+        let at_once = std.mem.replace(mut w.is_at_once, false) || w.is_resized || body_left || w.playing && !(given.fades_in_play && w.kept.moves.row_clips.is_empty())
         settle_sheet(mut w.kept, if at_once { draw.marks.Fades.NONE } else { fades })
+        if body_left { w.kept.sheet.finish_fades() }
         w.say_fault(given, cx)
         check_presses(mut w)
         w.kept.due = due
@@ -516,6 +522,7 @@ priv fn Widget.draw_crumbs(mut w: Widget, foot: FootGiven, layout: FrameLayout, 
     if placed is .Some(now) { w.placed = now }
 }
 priv fn Widget.draw_state_in(mut w: Widget, given: WidgetGiven, body: value.body.Body, at: draw.marks.Rect, cx: Cx) -> Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if w.is_quiet(given) { return Due {} }
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
         if body is .Blocked { ask, .. } {
             if !ask.rows.is_empty() {
@@ -583,7 +590,9 @@ pub fn Widget.step(mut w: Widget, given: WidgetGiven, time: FrameTime, cx: Cx) -
     w.playing = time.playing
     if held_look(w, given, f) != before || w.reduced != time.reduced { w.kept.is_due = true }
     w.reduced = time.reduced
+    let was_quiet = w.is_quiet(given)
     w.loading_for = if given.is_loading() { w.loading_for + time.dt } else { 0.0 }
+    if w.is_quiet(given) != was_quiet { w.kept.is_due = true }
     let is_said = w.loading_for >= seconds(f.loading_label_delay_ms)
     if is_said != w.is_said { w.kept.is_due = true }
     w.is_said = is_said
@@ -622,6 +631,7 @@ priv fn ask_list(mut w: Widget, f: draw.style.FrameStyle) { w.glides_in = if w.p
 pub fn Widget.next_step(w: Widget, given: WidgetGiven, f: draw.style.FrameStyle) -> Option<f32> {
     if w.kept.given is .Some(own) { if own != given && !w.is_settled_as(given) { return .Some(0.0) } }
     let due = sooner(w.kept.next_frame(), w.glides_in)
+    if w.is_quiet(given) { due = sooner(due, .Some(given.busy_after - w.loading_for)) }
     if given.is_loading() && !w.is_said { due = sooner(due, .Some((seconds(f.loading_label_delay_ms) - w.loading_for).max(0.0))) }
     if given.body is .Held { .. } { for after in [f.held_badge_delay_ms, f.held_dim_ms] { if w.held_for < seconds(after) { due = sooner(due, .Some(seconds(after) - w.held_for)) } } }
     due
@@ -690,11 +700,6 @@ priv fn Widget.frame_tip(w: Widget, given: WidgetGiven, keys: Option<str>) -> Op
     let .Some(layout) = w.layout else { return .None }
     let frame = given.frame
     let way = if frame.back is .Some(drill) { drill.path_in(frame.title) } else { frame.title.clone() }
-    if control is .Title && frame.hour_note is .Some((_, note)) && layout.title is .Some(title) {
-        let rect = draw.marks.Rect.of(title.0, 0.0, title.0 + title.1.width, layout.body.y0)
-        let details = if w.placed.note is .Some(foot) { "$note · $foot" } else { note.clone() }
-        return .Some(Tooltip { sub: .Some(details), ..plain_tip(way, rect) })
-    }
     if control is .Title | .Scope && w.placed.note is .Some(note) && w.placed.scope is .Some(place) { return .Some(Tooltip { sub: .Some(note.clone()), ..plain_tip(way, place) }) }
     match control {
         .Total => if w.foot.total is .Some(total) && w.placed.total is .Some(place) { return .Some(total_tip(total.in_all(w.foot.all), place)) }

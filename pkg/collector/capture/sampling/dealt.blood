@@ -21,6 +21,8 @@ namespace collector.capture.sampling
 /// What every job of an hour looks at and none changes.
 struct Sight {
     when: When
+    /// Whoever isn't called.
+    rests: Rests
     /// Every army and army group, and how reading them went.
     roots: Vec<engine.army.OrdersGroupRoot>
     roots_went: engine.memory.Outcome
@@ -76,7 +78,7 @@ enum Found {
     Transports(Result<Vec<engine.land.UnitRow>, engine.memory.Refused>)
     Rest(RestLeft)
 }
-/// `is_whole`: no helper of its own has trapped.
+/// `is_whole`: there was memory for the jobs of its own.
 struct Read { errand: Errand, found: Found, is_whole: bool, took: Took }
 struct Round { errands: Vec<Errand>, sight: Sight }
 
@@ -234,7 +236,7 @@ priv fn Left.take(mut left: Left, move found: Found) {
     }
 }
 
-/// Deals the units out and puts each back into its place. `.None`: a helper has trapped.
+/// Deals the units out and puts each back into its place. `.None`: there was no memory for the jobs.
 fn Parts.deal_out(mut parts: Parts, move sight: Sight, mut costs: Costs, is_alone: bool) -> Option<Left> needs { Behind } {
     let left = Left { events: sight.events.clone() }
     let clock = std.time.Timer.start()
@@ -341,10 +343,10 @@ priv const SIGHT: collector.slots.Fixed<Sight> = collector.slots.Fixed.at(.Readi
 
 /// One round of the readers' crew. Without a crew this thread does all of it.
 ///
-/// Traps when a job has trapped, for the recording is over then and its parts are gone; the core keeps the words of the first trap. The same when there is no memory for some small blocks: the parts went with them.
+/// Traps when a job has trapped, for its parts are gone and with them the reader; the core keeps the words of the first trap. The same when there is no memory for some small blocks: the parts went with them.
 fn do_with_crew(move round: Round) -> Vec<Read> needs { collector.slots.Native, collector.workers.Crews } {
     let Round { errands, sight } = move round
-    // One is there only behind a trap, in a recording that has ended.
+    // One is there only behind a trap, which has cost that hour.
     SIGHT.close()
     assert SIGHT.open(move sight)
     let done = collector.workers.Crew.Readers.map<Errand, Read>(collector.workers.Crews.reading_part(), move errands)

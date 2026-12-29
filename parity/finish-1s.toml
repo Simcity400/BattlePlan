@@ -1,0 +1,66 @@
+how = """
+What the end of a recording takes, and whether the findings that go in while it is written are those of a sweep over the finished file (27 December 2026, third round, programs k2, k6, k8 and k9).
+
+  parity_finish_1s again FILE INTO [HOURS [RUN]] [fault=1 to 7] [batch=HOURS]     writes every run of a finished recording anew, hour by hour, with commits and compactions every 168 hours and the findings beside
+                                                                                  them in parts, reads them back and compares each of the 54 byte for byte with a sweep over the new file; says what each sweep costs
+  parity_finish_1s end FOLDER RECORDING FACTS [GAME USER CACHE] [over=HOURS] [cut=HOURS] [capture=N] [leaves=MS] [ahead]   a journal through the live writer. From hour `over` on the game is over and the clock runs; `cut`: the first
+                                                                                  writer is gone without a word then and another one goes on; `capture`: which session
+  parity_finish_1s check FILE                                                     the findings that a recording holds, against a sweep. Also for files that an older program wrote
+  parity_finish_1s long COPY HOURS [plain] [apart]                                        opens the longest run of a finished recording again, in a copy, goes on for some hours and ends it: the end behind 22 years in ten minutes
+  parity_finish_1s two FOLDER_A FACTS_A FOLDER_B FACTS_B INTO first=H second=H    two campaigns in one session of the game, both ended at its end
+  parity_finish_1s pass FILE                                                      the pass after play
+  python parity/recorder-app/ends.py HELPER ROOM OUT                        the recorder's helper from the last hour to its word that the recording is saved: stopped by hand, the game closed, the game killed
+  parity_finish_1s looks FILE                                                     what the looks of the map cost, whole and for the last hours
+FOLDER: the played journals of recorder-cpu (room36, roomwar, roomuk, roomlong), and Q5's rooms `loads` (python parity/Q5/rooms.py make loads) and `captures`.
+`again` compares new code with itself. That the findings are still those of before is shown by `check` over files of f0 (before this unit) and g4.
+"""
+folders = ["pkg/record/write", "pkg/facts/sweep", "pkg/facts/kit", "pkg/facts/land", "pkg/facts/all", "pkg/facts/naval", "pkg/facts/politics", "pkg/facts/economy", "pkg/facts/wars", "pkg/record/looks", "pkg/record/journal", "pkg/publish/live", "pkg/recorder/after"]
+
+cost = """THE END BEHIND 22 YEARS (captures/decades, one run of 192,960 hours, 504 more hours, four processors of a shared sandbox, one run each, clock / processors): k2 932 / 870 ms, k6 1,472 / 870, k8 987 / 700, so the clock says more of the sandbox than of us; of k8: the sweeps' end
+219, their last parts 57, the last commit 68, what lay loose 642 (k6 1,106). Without findings k6 557 / 370. On this computer beside the playing game k6 1,558 / 563, k7 1,130 / 844, of it 213 for the disk; there the ticks of the clock
+are 15 ms. So the writer's end no longer grows with the campaign (9.2 MB of findings were left after uk8's 30,048 hours alone, now 8.1 after 193,464), but it stands AT a second and not safely under it.
+THROUGH THE HELPER (ends.py), from the last hour to `Finished`, stopped, closed and killed, four processors: k6's state at load 4 to 9: room36 0.21 to 0.36 s, roomwar 0.52 to 0.72, roomuk 0.56 to 0.62, roomlong 0.49 to 1.00.
+WHILE THE COLLECTOR LETS GO the helper commits and puts together (`work_ahead`). Left for the end then, k9, middle of three rounds by turns, ms by the clock: room36 265 to 68, roomuk 459 to 106, roomwar 686 to 280, roomlong 319 to
+193, the journal with loads 258 to 68; the files grow by 0.1 to 0.7 %. From the last hour on, with a collector that takes 300 ms (leaves=300, counted in; k10, middle of four pairs, load 9 to 12): room36 651 to 393, roomuk 1,110 to
+637, roomlong 552 to 464; roomwar 1,142 to 1,248, two pairs better and two worse: there the work ahead takes longer than 300 ms and is broken off, so in the war it gains nothing. The helper of f53443f3e1 without such a wait: 0.29 to
+0.67 s for all four, stopped and closed, load 5 to 9.
+IN THE REAL GAME, before this unit (captures/z4/less2, `Stop to save-ready`, 8 sessions each, 4 threads, the middle): war 1.32 s ours, 1.28 today's; 1936 1.73 ours, 0.82 today's. The collector's own letting go is 0.40 of it.
+No session of the real game has been played with this unit's helper, and the panel's own drawing is not timed.
+
+THE FILE at the end: the journal with loads (4 runs) 6.78 MB, 9.16 before this round, 4.66 after the pass: what is left of it is the last run, which ended before its first compaction. Runs before the last one take what
+they take after the pass. One run: room36 2.44, roomuk 6.54, roomwar 11.6 (the pass makes 10.8 of it).
+
+THE SWEEPS beside the game, thread time an hour: 0.13 to 0.26 ms in peace, 0.78 in uk8's first 3,000 hours, 0.52 to 0.71 in long8's war (1.0 before). The limit of 0.5 is not reached in the war: courses of battles 151 us, land
+battles 110, naval battles 68, research 42, losses 41. Over the 22 years a year costs what is fought in it; only raids (14 to 90 us) and decisions (12 to 35) rise with the length, by rows that never go.
+THE LOOKS of the map in parts beside the hours: 0.12 ms an hour. The last hours are worked out when the recording opens.
+MEMORY of the finder: the whole program 586 MB behind 22 years without findings, 962 with them and at most 1,299 while it read all of them."""
+
+[[case]]
+name = "beside"
+kind = "digests"
+what = "again: fixture8 whole (1,015 hours), loads8 whole (3 runs, 2,200 hours), uk8's first 3,000, long8's war whole (4,074): 0 of 54 findings differ in any run, and the looks in parts are those of the whole run"
+
+[[case]]
+name = "journals"
+kind = "digests"
+what = "end and check: the journal with loads (4 runs), whole and with a writer that dies at hour 150; two sessions with the pass between them: 54 of 54 in every run, before any pass"
+
+[[case]]
+name = "two"
+kind = "digests"
+what = "two: seven pairings of the war and uk in one session: 14 ends say saved, and each file has 54 of 54"
+
+[[case]]
+name = "ahead"
+kind = "digests"
+what = "end over= ahead, and with leaves=300: 54 of 54 in room36, roomuk, roomwar, roomlong and each of the 4 runs with loads. In record/write/hours the power cut test goes through it, and every hour of 8 made recordings reads back"
+
+[[case]]
+name = "older"
+kind = "digests"
+what = "check of g5 over the war and uk as f0 wrote them, and over 3,000 hours of long8's sixth run as g4 did: 54 of 54 the same (not run again)"
+
+[[case]]
+name = "faults"
+kind = "digests"
+what = "again loads8, first run, with what the writer could get wrong (state of f8, not run again): a change lost 36 findings differ, a row that went stays 14, log rows lost 6, a standing not told 1, a change an hour late 34, two keys exchanged 20, another number 36. In this round the merge itself had lost the telling of numbers: 28 of 54 differed"

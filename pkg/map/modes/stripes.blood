@@ -9,6 +9,8 @@ pub struct Stripes {
     pub any: bool
     /// Why something has no stripe, and how often, by the reason.
     pub refused: Vec<(str, u64)>
+    /// Keys of the mission regions of all selected wings, in increasing order.
+    pub air_targets: Vec<u32> = []
     priv ground: Ground
     priv ties: ColourTies
     /// By number of a country the stripe of its land, `NO_SHADE` for none and `STRAY_SHADE` without a link.
@@ -24,6 +26,7 @@ pub struct Stripes {
 /// What the game's files say of the stripes, read once.
 struct StripeRules {
     air: Result<AirStripes, str>
+    radar: Result<u32, str>
     occupation_alpha: Result<f32, str>
     navy: Result<NavyStripes, str>
     range: Result<map.reads.air.RangeDefines, str>
@@ -37,6 +40,7 @@ struct StripeRules {
 struct AirStripes {
     allowed: u32
     blocked: u32
+    fade: f32
     /// Enemies, allies and ourselves, where no wing is chosen.
     fallback: [u32; 3]
     country_alpha: u32
@@ -57,6 +61,8 @@ priv fn four(rules: content.defines_values.Defines, section: str, name: str, wor
     [held[0].to_f32(), held[1].to_f32(), held[2].to_f32(), held[3].to_f32()]
 }
 
+priv fn radar_color(rules: content.defines_values.Defines) -> u32 fails { content.Failure } { cut_color(four(rules, "NMapMode", "RADAR_RANGE_STRIPES_COLOR", "requires")?) }
+
 fn AirStripes.load(rules: content.defines_values.Defines) -> AirStripes fails { content.Failure } {
     let enemy = four(rules, "NMapMode", "STRATEGIC_MODE_ENEMY_STRIPES_COLOR", "requires")?
     let ally = four(rules, "NMapMode", "STRATEGIC_MODE_ALLY_STRIPES_COLOR", "requires")?
@@ -67,6 +73,7 @@ fn AirStripes.load(rules: content.defines_values.Defines) -> AirStripes fails { 
         has_fallback: alpha > 0.0f32 || enemy[3] > 0.0f32 || ally[3] > 0.0f32 || own[3] > 0.0f32
         allowed: cut_color(four(rules, "NMapMode", "AIR_RANGE_CAN_ASSIGN_MISSION_STRIPES_COLOR", "requires")?)
         blocked: cut_color(four(rules, "NMapMode", "AIR_RANGE_CANNOT_ASSIGN_MISSION_STRIPES_COLOR", "requires")?)
+        fade: rules.number("NMapMode", "AIR_REGION_FADE_WHEN_WING_SELECTED")?.to_f32()
     }
 }
 
@@ -107,9 +114,10 @@ fn StripeRules.read(basis: map.world.Basis) -> StripeRules needs { map.world.Loa
         }
     }
     StripeRules {
-        air: reason(layers.graphics_define("Air assignment stripes", shown, basis.rules, { rules => try AirStripes.load(rules) }))
-        occupation_alpha: reason(layers.graphics_define("occupation country stripes", shown, basis.rules, { rules => try alpha_in(rules) }))
-        navy: reason(layers.graphics_define("Navy local selection colours", shown, basis.rules, { rules => try NavyStripes.load(rules) }))
+        air: reason(layers.graphics_define("Air assignment stripes", shown, basis.drawing_rules(), { rules => try AirStripes.load(rules) }))
+        radar: reason(layers.graphics_define("Radar range stripes", shown, basis.drawing_rules(), { rules => try radar_color(rules) }))
+        occupation_alpha: reason(layers.graphics_define("occupation country stripes", shown, basis.drawing_rules(), { rules => try alpha_in(rules) }))
+        navy: reason(layers.graphics_define("Navy local selection colours", shown, basis.drawing_rules(), { rules => try NavyStripes.load(rules) }))
         range: reason(try range_in(basis.rules)), geometry, shapes, is_naval
     }
 }
@@ -132,6 +140,8 @@ pub fn Stripes.nothing() -> Stripes {
 }
 
 priv const RELATION_OTHER: map.hour.NumberColumn = map.hour.number(.AirCountryRelations, "other")
+priv const RADAR_STATE: map.hour.NumberColumn = map.hour.number(.RadarCoverage, "state")
+priv const RADAR_PROVINCES: map.hour.ByteColumn = map.hour.bytes(.RadarCoverage, "provinces")
 priv const HELD_STATES: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "controlled_states")
 priv const PROVINCE_HELD_BY: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
 priv const SHIP_FORCE: map.hour.NumberColumn = map.hour.number(.Ships, "task_force")
@@ -144,7 +154,11 @@ priv const LEDGER_FORCES: map.hour.ByteColumn = map.hour.bytes(.NavalMissionLedg
 
 /// Adds the columns that the stripes of this mode read. Three modes have some: `.StrategicAir`, `.StrategicNavy`, and `.Resistance` with
 /// `.Compliance`. The columns of wings, their bases and ships are only wanted `with_choice`, when wings or fleets are chosen.
-pub fn Stripes.wants(mode: MapMode, with_choice: bool, mut wanted: map.hour.Wanted) {
+pub fn Stripes.wants(mode: MapMode, with_choice: bool, mut wanted: map.hour.Wanted, radar: bool = false) {
+    if radar {
+        wanted.number(RADAR_STATE)
+        wanted.bytes(RADAR_PROVINCES)
+    }
     if mode.is(.StrategicAir) {
         for column in [RELATION_OTHER, LOOK_RED, LOOK_GREEN, LOOK_BLUE, PROVINCE_HELD_BY] { wanted.number(column) }
         if with_choice {
@@ -167,6 +181,7 @@ pub fn Stripes.wants(mode: MapMode, with_choice: bool, mut wanted: map.hour.Want
 
 /// Takes every stripe away, for a mode without any.
 pub fn Stripes.clear(mut stripes: Stripes) {
+    stripes.air_targets.clear()
     if stripes.any { map.reads.fill(mut stripes.colors, stripes.colors.len(), 0u32) }
     stripes.any = false
     stripes.refused.clear()
@@ -174,6 +189,7 @@ pub fn Stripes.clear(mut stripes: Stripes) {
 
 /// No stripe yet, and room for all provinces.
 fn Stripes.begin(mut stripes: Stripes, provinces: u64) {
+    stripes.air_targets.clear()
     map.reads.fill(mut stripes.colors, provinces, 0u32)
     stripes.refused.clear()
     stripes.any = false
@@ -191,6 +207,79 @@ fn Stripes.refuse(mut stripes: Stripes, why: str, times: u64) {
 
 @inline
 priv fn Stripes.paint(mut stripes: Stripes, province: u32, color: u32) { if province.to_u64() < stripes.colors.len() { stripes.colors[province.to_u64()] = color } }
+
+/// The hovered station paints its recorded province list over other stripes (140e8e350, 14194d770).
+pub fn Stripes.show_radar(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, station: (u32, u32), modes: Modes) {
+    if stripes.colors.len() != modes.areas.region_of.len() { stripes.begin(modes.areas.region_of.len()) }
+    if (try stripes.mark_station(hour, viewer, station, modes)) is .Err(refused) { stripes.refuse(refused.why, 1) }
+    stripes.settle()
+}
+
+priv fn Stripes.mark_station(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, station: (u32, u32), modes: Modes) fails { map.hour.Withheld } {
+    let color = lent(modes.stripes.radar)?.to_owned()
+    let coverage = whole_at(hour, .RadarCoverage)?
+    let states = coverage.numbers(RADAR_STATE)?
+    let provinces = coverage.bytes(RADAR_PROVINCES)?
+    let rows = coverage.there(mut stripes.rows)
+    for index in rows {
+        let row = index.to_u64()
+        if states.value(row) != .Some(station.0.to_i64()) || viewer.slot((coverage.key(row).low >> 32).to_u32()) != .Some(station.1) { continue }
+        let .Some(list) = provinces.value(row, mut stripes.text) else { fail map.hour.withheld("RadarCoverage provinces are unavailable") }
+        for at in 0..list.len() / 4 {
+            let province = word_at(list, at)
+            if province != 0 && province.to_u64() < stripes.colors.len() { stripes.colors[province.to_u64()] = color }
+        }
+        return
+    }
+    fail map.hour.withheld("RadarCoverage has no station in state ${station.0} for controller ${station.1}")
+}
+
+/// 140c16000 squares in fixed point and then takes the whole number. 140ab45b0
+/// measures from the original province's mean pixel, wrapping at the map seam.
+fn gun_distance(width: i32, origin: [i32; 2], end: [i32; 2]) -> i32 {
+    let dx = origin[0].wrapping_sub(end[0])
+    let dy = origin[1].wrapping_sub(end[1])
+    let across = if dx < 0 { 0i32.wrapping_sub(dx) } else { dx }
+    let x = if across > width / 2 { width.wrapping_sub(across) } else { dx }
+    x.wrapping_mul(x).wrapping_add(dy.wrapping_mul(dy))
+}
+
+fn gun_limit(radius: i64) -> i32 { game.number.div_euclid(radius.wrapping_mul(radius) / 100_000, 100_000).to_i32() }
+
+/// CGameState::InitializeProvinces (1401e40f0) builds an adjacency for each range.
+/// 140c15900 walks neighbours inside the radius, with the origin already visited.
+/// 140c15d30 discards sea and lake provinces only *after* that walk.
+pub fn Stripes.of_gun(mut stripes: Stripes, basis: map.world.Basis, province: u32, radius: i64) fails { map.hour.Withheld } {
+    let movement = basis.movement()?
+    let .Some(origin) = basis.geometry.map_position(province) else { fail map.hour.withheld("railway gun province $province lacks its mean position") }
+    let .Some(terrain) = movement.map.terrain(province) else { fail map.hour.withheld("railway gun province $province lacks terrain") }
+    if terrain.flags & 3 != 1 { return }
+    let limit = gun_limit(radius)
+    let queue: Vec<u32> = [province]
+    let visited: Set<u32> = Set.new()
+    let _ = visited.insert(province)
+    let land: Vec<u32> = []
+    let at: u64 = 0
+    while at < queue.len() {
+        let from_ = queue[at]
+        let .Some(neighbours) = movement.map.neighbours(from_) else { fail map.hour.withheld("railway gun range lacks neighbours of province $from_") }
+        for next in neighbours {
+            if visited.contains(next) { continue }
+            let _ = visited.insert(next)
+            let .Some(position) = basis.geometry.map_position(next) else { fail map.hour.withheld("railway gun range lacks position of province $next") }
+            if gun_distance(basis.geometry.width.to_i32(), origin, position) > limit { continue }
+            queue.push(next)
+            let .Some(ground) = movement.map.terrain(next) else { fail map.hour.withheld("railway gun range lacks terrain of province $next") }
+            if ground.flags & 3 == 1 { land.push(next) }
+        }
+        at += 1
+    }
+    let shade = four(basis.rules, "NMapMode", "RAILWAY_GUN_RANGE_STRIPES_COLOR", "requires") catch { why => fail map.hour.withheld(why.why) }
+    stripes.begin(basis.geometry.end().to_u64())
+    let color = cut_color(shade)
+    for next in land { stripes.paint(next, color) }
+    stripes.settle()
+}
 
 /// For the air mode: the regions that one of the chosen `wings` reaches, or without wings the land of friends and enemies.
 pub fn Stripes.of_air(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, wings: [u64], modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } {
@@ -301,12 +390,24 @@ fn farthest(wings: [u64], range: (u64) -> Option<(u64, i64)> fails E) -> Vec<Fli
     flights
 }
 
+/// A wing highlights the region it has orders for, even when another wing on its base flies farther.
+fn Stripes.missions(mut stripes: Stripes, hour: map.hour.Hour, wings: [u64]) fails { map.hour.Withheld } {
+    let table = whole_at(hour, .AirWings)?
+    let regions = table.numbers(map.hour.number(.AirWings, "mission_region"))?
+    for wing in wings {
+        let .Some(row) = table.find(record.file.Key { high: 0, low: wing }) else { continue }
+        if regions.value(row) is .Some(id) && id > 0 { stripes.air_targets.push(id.to_u32().wrapping_add(1)) }
+    }
+    stripes.air_targets.sort()
+    stripes.air_targets.dedup()
+}
+
 /// Stripes on every region: whether one of the chosen wings can be sent there.
 priv fn Stripes.lay_reach(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, wings: [u64], modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } {
     let reads: Vec<record.derive.Reads> = []
     for read in map.reads.air.RANGE_READS { reads.push(read.clone()) }
     for read in record.derive.air.BASE_READS { reads.push(read.clone()) }
-    let _ = whole_at(hour, .AirWings)?
+    stripes.missions(hour, wings)?
     let frame = map.reads.frame_of(hour, reads)?
     let found = said_once(try record.derive.air.AirRegistry.read(frame))?
     let .Some(registry) = found else { fail map.hour.withheld("Air assignment base registry is unavailable") }

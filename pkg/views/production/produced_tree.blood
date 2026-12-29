@@ -41,7 +41,7 @@ fn Produced.name(own: Produced, node: Node, is_naval: bool) -> value.Value<value
 }
 fn factory_label(is_naval: bool) -> str { facts.shared.Category.factory(if is_naval { .OtherShips } else { .Land }) }
 /// A name as people read it.
-fn name_shown(name: value.Value<value.Text>) -> str { text_of_name(name) ?? value.missing.NOT_RECORDED.clone() }
+fn name_shown(name: value.Value<value.Text>) -> str { text_of_name(name) ?? value.missing.BLANK.clone() }
 /// "Infantry Equipment Produced", "Medium Tank Conversions", or the widget's own title at the top.
 fn Produced.title(own: Produced, nodes: [Node], widget_title: str) -> str {
     if nodes.is_empty() { return widget_title.clone() }

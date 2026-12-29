@@ -36,6 +36,7 @@ import tempfile
 import time
 
 import asks
+import bill
 import blood
 import e2e
 import inputs
@@ -68,13 +69,16 @@ def tree(path):
     return inputs.hashes(path.parent, [path.name])[path.name] if path.is_file() else None
 
 
+JUDGES = ("judge.py", "asks.py", "e2e.py", "inputs.py", "alike.py", "shown.py", "started.py", "standin.py", "shapes.py")
+
+
 def used(path, look):
     """Every file that decides a part besides the program, by a name without this computer's folders, and its bytes as they are
     now: its assertions, the code that judges, its fixtures, what it is compared with, and the game that it reads."""
     script = read(path)
     here = Path(__file__).parent
     sources = {part.name: part for part in (path, asks.MADE, asks.DEFAULTS, inputs.PROFILE, asks.SCRIPTS / "inputs.toml")}
-    sources.update({name: here / name for name in ("judge.py", "asks.py", "e2e.py", "inputs.py", "alike.py", "shown.py", "started.py", "standin.py", "shapes.py")})
+    sources.update({name: here / name for name in JUDGES})
     found = {name: blood.sha256(source) if source.is_file() else None for name, source in sources.items()}
     if look:
         kept = path.with_name(f"{path.stem}.kept.json")
@@ -109,6 +113,13 @@ def used(path, look):
 
 def fingerprint(path, look):
     return hashlib.sha256(json.dumps(used(path, look), sort_keys=True).encode()).hexdigest()
+
+
+def asked(path, look):
+    """What a part asks of a program and with which inputs, and not who judges the answers or by which pictures: as long as this is
+    the same, a program does the same for it."""
+    held = {name: value for name, value in used(path, look).items() if name not in JUDGES and name not in ("kept", "pictures") and not name.startswith("kept/")}
+    return hashlib.sha256(json.dumps(held, sort_keys=True).encode()).hexdigest()
 
 
 def system_of(script, look):
@@ -217,7 +228,7 @@ def collect(plan, releases, folders):
     return int(bool(missing or failed))
 
 
-def judge_picture(program, path, name, look, out, result, seconds):
+def judge_picture(program, path, name, look, out, result, seconds, sown=None):
     record = path.with_name(f"{path.stem}.kept.json")
     was = read(record).get("looks", {}).get(look) if record.exists() else None
     if not was:
@@ -231,6 +242,7 @@ def judge_picture(program, path, name, look, out, result, seconds):
         result["passed"] = count
 
     options = argparse.Namespace(confirm=False, marks=False, program="blood")
+    e2e.SOWN = sown
     e2e.against(script, program, None, look, target, out, options, was, progress=progress, seconds=seconds, say=lambda line: None)
 
 
@@ -240,10 +252,12 @@ def collection_info():
     return {"root": str(root.resolve()), "source": source, "pictures": inputs.named()["pictures"]["kept"]}
 
 
-def run(part, case, program, out, args):
+def run(part, case, program, out, args, spent=None):
     name, path, look = case
-    script = read(path)
-    result = {"part": part, "case": name, "look": look, "sha256": fingerprint(path, look),
+    script, spent = read(path), spent or bill.Unread()
+    with spent.spent("fingerprint"):
+        sha256 = fingerprint(path, look)
+    result = {"part": part, "case": name, "look": look, "sha256": sha256,
               "collection": collection_info(),
               "planned": len(script["steps"]), "passed": 0, "error": None}
     began = time.monotonic()
@@ -251,17 +265,20 @@ def run(part, case, program, out, args):
         if (system_of(script, look) or HERE) != HERE:
             raise inputs.Refused(f"requires {system_of(script, look)}")
         if look:
-            judge_picture(program, path, name, look, out / "pictures", result, args.seconds)
+            with spent.spent("look"):
+                judge_picture(program, path, name, look, out / "pictures", result, args.seconds, getattr(args, "seed", None))
         else:
-            _, _, trouble, _, result["passed"], result["planned"] = asks.run_table(name, script, program, 0, wall=args.seconds)
+            _, _, trouble, _, result["passed"], result["planned"], result["wrong"] = asks.run_table(name, script, program, 0, wall=args.seconds, spent=spent, patience=getattr(args, "patience", None), schema=getattr(args, "schema", None),
+                                                                                             one_server=getattr(args, "one_server", False), warm=getattr(args, "warm", None), seed=getattr(args, "seed", None))
             if trouble:
                 result["error"] = str(trouble)
         if not result["error"] and (not result["passed"] or result["passed"] != result["planned"]):
             result["error"] = "incomplete steps"
-        if not result["error"] and fingerprint(path, look) != result["sha256"]:
-            result["error"] = "its inputs changed while it ran"
+        with spent.spent("fingerprint"):
+            if not result["error"] and fingerprint(path, look) != result["sha256"]:
+                result["error"] = "its inputs changed while it ran"
     except Exception as trouble:
-        result["error"] = f"{type(trouble).__name__}: {trouble}"
+        result["error"], result["wrong"] = f"{type(trouble).__name__}: {trouble}", getattr(trouble, "wrong", None)
     result["seconds"] = round(time.monotonic() - began, 3)
     return result
 
@@ -386,6 +403,8 @@ def main(argv):
         print(f"{'FAIL' if error else 'pass'} {index} {case[0]} {case[2] or 'asks'} "
               f"{result['passed']}/{result['planned']} steps {result['seconds']:.1f} s"
               + (f" {error}" if error else ""), flush=True)
+    # The release and the content stack are shared across the batch. An interruption
+    # before their second reading must leave nothing that --collect could count.
     changed = ["the release"] if release(program)[1] != digest else []
     for stack, expected in sorted(before.items()):
         if stack not in inputs.stacks() or inputs.stack_bytes(stack) != expected:

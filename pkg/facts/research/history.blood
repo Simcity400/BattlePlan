@@ -100,7 +100,7 @@ impl facts.sweep.Lasting for ResearchFound {
     fn rest(mut found: ResearchFound) { found.spans.pack() }
     fn memory(found: ResearchFound) -> u64 { found.spans.memory() + facts.sweep.list_bytes(found.technologies) + facts.sweep.texts_bytes(found.texts) }
 }
-priv fn ResearchFound.put_in_order(mut found: ResearchFound) { found.technologies.sort_by_key { one => (one.id, one.hour) } }
+fn ResearchFound.put_in_order(mut found: ResearchFound) { found.technologies.sort_by_key { one => (one.id, one.hour) } }
 
 const ASSIGNED_HANDLE: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("technology_handle")
 const ASSIGNED_ENDED: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("ended_by_hour")
@@ -203,6 +203,11 @@ impl facts.sweep.Sweep for ResearchSweep {
     fn end(mut sweep: ResearchSweep, through: i32) {
         sweep.found.spans = facts.kit.HeldRows.of(sweep.book.finish(through))
         sweep.found.put_in_order()
+    }
+    /// Nearly all of it are the spans of readings. The technologies are few, and their words are looked for again.
+    fn shed(mut sweep: ResearchSweep) -> Option<Vec<u8>> {
+        if sweep.book.weight() < facts.sweep.WORTH_SHEDDING { return .None }
+        facts.sweep.part_of(ResearchFound { spans: facts.kit.HeldRows.loose(sweep.book.shed()), technologies: [], texts: [] })
     }
 }
 priv fn history_refused(tables: facts.kit.Tables) -> Option<str> {

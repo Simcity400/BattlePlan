@@ -23,6 +23,7 @@ import time
 
 HOURS = {"fixture8": 60759395, "long8": 60811158, "uk8": 60788120}
 KNOWN = json.loads((Path(__file__).resolve().parent / "known.json").read_text(encoding="utf-8")) if (Path(__file__).resolve().parent / "known.json").exists() else []
+# So much more than Rust's middle reading is no more than chance: a part of it, and at least so many milliseconds or megabytes.
 MARGIN = (1.15, {"ms": 40, "cpu": 40, "MB": 8})
 
 
@@ -161,6 +162,7 @@ def ask(program, env, words, patience=240, is_cold=False):
     if is_cold:
         shutil.rmtree(Path(env["BATTLEPLAN_CACHE"].removeprefix("Z:")), ignore_errors=True)
         Path(env["BATTLEPLAN_CACHE"].removeprefix("Z:")).mkdir(parents=True, exist_ok=True)
+        # The Rust app keeps what it found in a recording beside its settings, too.
         for one in Path(env["COMPARED_HOME"]).iterdir():
             if one.name not in ("settings.json", "folders.json"):
                 shutil.rmtree(one, ignore_errors=True) if one.is_dir() else one.unlink()
@@ -196,6 +198,7 @@ def shown(costs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("rust", "ours"):
+        # On a sandbox L: is there for the programs alone.
         parser.add_argument(name, type=lambda text: text if PureWindowsPath(text).is_absolute() else str(Path(text).resolve()))
     parser.add_argument("work", type=lambda text: Path(text).resolve())
     parser.add_argument("--also", action="append", default=[])
@@ -233,6 +236,7 @@ def main():
         try:
             words = ["data", "read", f"{options.inputs}/{recording}.battleplan", dataset, "--hour", str(HOURS[recording]), "--limit", "0"]
             said, costs = {}, {name: [] for name, _ in programs}
+            # What the first one of a dataset brings into the system's memory serves all of them, so nobody is timed for it.
             for turn in range(options.rounds + (options.rounds > 1)):
                 for name, program in programs if turn % 2 else programs[::-1]:
                     said[name], cost = ask(program, envs[name], words, is_cold=not options.warm)
@@ -255,6 +259,7 @@ def main():
             for name, _ in programs:
                 for unit in total[name]:
                     total[name][unit] += statistics.median(cost[unit] for cost in costs[name])
+            # A timed-out or empty Rust reference cannot pass comparison: record it as incomplete and fail the run.
             if said["rust"][0] < 0 or not said["rust"][1].strip():
                 silent.append(f"{recording} {dataset}")
                 continue

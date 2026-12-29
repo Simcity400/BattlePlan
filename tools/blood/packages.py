@@ -2,7 +2,7 @@
 
     python tools/blood/packages.py files windows-x86_64|linux-deb-amd64|linux-appimage-x86_64
     python tools/blood/packages.py check [--root DIR]
-    python tools/blood/packages.py gather windows|linux --into NEW [--from DIR] [--only FILE ...]
+    python tools/blood/packages.py gather windows|linux --into NEW [--from DIR] [--only FILE ...] [--tested-runtime DIR]
 
 `check` compares the manifests in DIR or this checkout and reports each difference. `gather` lays the finished
 programs and the libraries they need beside them in one folder, from which tools/package_release.py packs.
@@ -27,15 +27,18 @@ WINDOWS, LINUX = "windows-x86_64", ("linux-deb-amd64", "linux-appimage-x86_64")
 BESIDE = "usr/lib/battleplan/"
 PROTON = BESIDE + "proton/"
 SETUP = ("packaging/windows/BattlePlan.nsi", "packaging/windows/setup_coordination.nsh", "packaging/windows/setup_recovery.nsh")
+# Every file must be staged, flushed, published and removable on both success and failure.
 ACTIONS = ("BP_LAY_FILE", "BP_DELETE_FILE", "BP_WAIT_FILE", "BP_FLUSH_FILE", "BP_PUBLISH_FILE", "BP_DROP_FILE")
 INSTALLER, TRAY, PIPE = "pkg/update/install/windows.blood", "pkg/tray/program/program.blood", "pkg/update/control/control.blood"
 FEED, FLAGS = "pkg/update/feed/feed.blood", "pkg/update/install/install.blood"
+# A name of setup, its place in packaging/windows/shipped.json, and the Blood file that has to write it the same way.
 NAMES = (
     ("BP_SETUP_MUTEX", "setup_mutex", INSTALLER), ("BP_RUN_KEY", "run_key", TRAY), ("BP_RUN_VALUE", "run_value", TRAY),
     ("BP_UNINST_KEY", "uninstall_key", INSTALLER), ("BP_PROG_ID", "prog_id", None), ("BP_FILE_EXT", "extension", None),
     ("BP_FILE_DESC", "file_description", None), ("BP_CAPABILITIES_KEY", "capabilities_key", None), ("BP_PRODUCT_NAME", "name", None),
     ("BP_RECORDER_PRODUCT_NAME", "recorder_name", None),
 )
+# Words that one side says and the other hears: what they are, how setup writes them, and where and how Blood does.
 WORDS = (
     ("the pipe that asks a program to close", "\\\\.\\pipe\\BattlePlan.$BpMySession.${role}", PIPE, "pipe\\\\BattlePlan.$session."),
     ("the role of the app at that pipe", '"dashboard"', PIPE, '"dashboard"'),
@@ -65,6 +68,25 @@ def files(platform, root=ROOT):
     return [entry["path"] for entry in manifest(platform, root)["entries"] if entry.get("location", "install_dir") == "install_dir"]
 
 
+def runtime_names(spec):
+    """The DLLs beside the desktop, excluding the collector loaded by the game."""
+    return [entry["path"] for entry in spec["entries"] if entry["path"].endswith(".dll") and not entry.get("program")]
+
+
+def runtime_hashes(folder, spec):
+    hashes = {}
+    for name in runtime_names(spec):
+        with (folder / name).open("rb") as file:
+            hashes[name] = hashlib.file_digest(file, "sha256").hexdigest()
+    return hashes
+
+
+def record_runtime(built, into, spec):
+    """Carry the tested build's hashes through packaging, independent of which files the packer stages."""
+    hashes = runtime_hashes(built, spec)
+    (into / "tested-libraries.json").write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8")
+
+
 def libraries(root=ROOT):
     """The libraries that libs/*.toml lays where the programs are linked against them, each by its name with its place."""
     found = {}
@@ -88,38 +110,12 @@ def unshipped(root):
                 yield f"libs/ lays {name} beside our programs, but {platform} doesn't ship {place}"
 
 
-def pins(root):
-    """A shader compiler that is another one than the pinned: with it the map looks otherwise, and nobody says so."""
-    import ci
-    pinned = ci.shader_compiler("windows")
-    held = manifest(WINDOWS, root)["tools"]["dxc"]
-    if (held["source_url"], held["archive_sha256"]) != (pinned.address, pinned.sha256):
-        yield "packaging/windows/shipped.json names another shader compiler than tools/ci.py pins"
-    pinned = ci.shader_compiler("linux")
-    for platform in LINUX:
-        for entry in manifest(platform, root)["entries"]:
-            if entry.get("from") == "dxc" and entry["sha256"] != pinned.member_sha256:
-                yield f"{platform} holds another shader compiler than tools/ci.py pins"
-
-
-def made_of(root):
-    """What the graphics library is built from: its commit, how it is built, the release of Rust and every patch, by one SHA-256. It is
-    the same before and after the switch, which moves the release of Rust from rust-toolchain.toml into the pin."""
-    path = workspace(root) / "libs" / "wgpu-native.toml"
-    pin = tomllib.loads(path.read_text(encoding="utf-8"))
-    how = {name: value for name, value in pin["cargo"].items() if name != "toolchain"}
-    rust = pin["cargo"].get("toolchain") or tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
-    parts = [json.dumps([pin["commit"], how, rust], sort_keys=True).encode()]
-    parts += [(path.with_suffix("") / name).read_bytes().replace(b"\r\n", b"\n") for name in pin["patches"]]
-    return hashlib.sha256(b"\0".join(parts)).hexdigest()
-
-
-def graphics(root):
-    """The graphics library is ours to build, and setup refuses other bytes than the pinned ones, but only after an hour of compiling."""
-    entry = next(entry for entry in manifest(WINDOWS, root)["entries"] if entry["path"] == "wgpu_native.dll")
-    if (made := made_of(root)) != entry["source_build"]:
-        yield (f"libs/wgpu-native.toml or one of its patches has changed since packaging/windows/shipped.json pinned wgpu_native.dll: run "
-               f"python tools/blood.py libs, then write the new SHA-256 of wgpu_native.dll there and source_build {made}")
+def ours(path):
+    """The graphics library that ships is made of vendor/bgpu, by the same commit as the programs. wgpu-native can lie in its place."""
+    import bgpu
+    if path.name in {name for name, *_ in bgpu.SYSTEMS.values()} and path.is_file() and not bgpu.lies_in(path.parent):
+        raise Refused(f"{path} is wgpu-native, and the packages ship our own graphics library: run python tools/blood.py libs")
+    return path
 
 
 def setup(root):
@@ -175,6 +171,7 @@ def linux(root):
             if path not in held:
                 yield f"{platform} lacks {path}, which starts the native game"
     if any(path in files(platform, root) for platform in LINUX for path in native):
+        # A number of the native game that nobody has looked up yet would end the player's game.
         asked = subprocess.run([sys.executable, str(root / "tools" / "blood" / "linux.py"), "left"], cwd=root, capture_output=True, text=True)
         if asked.returncode:
             yield f"the Linux packages hold the native recorder, but numbers of that game are missing: {(asked.stdout + asked.stderr).strip()[:300]}"
@@ -217,12 +214,12 @@ def licences(root):
             yield f"{copy_path} does not match {source}"
 
 
-PARTS = (unshipped, pins, graphics, setup, linux, key, licences)
+PARTS = (unshipped, setup, linux, key, licences)
 
 
 def problems(root=ROOT):
     """Why the manifests and the code don't fit, a sentence each: a library that libs/*.toml lays beside a program and no package
-    ships; a shader compiler that isn't the pinned one; a graphics library whose patches changed behind its pin; a file that setup installs and its backup, its rollback or uninstall
+    ships; a file that setup installs and its backup, its rollback or uninstall
     forgets; a mutex, pipe, registry value or file name that setup and the Blood code write differently; a licence that is
     missing or in no package's notices; the native recorder while numbers of the native game are missing."""
     root = Path(root).resolve()
@@ -233,7 +230,7 @@ def problems(root=ROOT):
 def gather(system, into, built=None, root=ROOT, only=()):
     """Lays the programs of `built` (the folder of released programs) that a system's packages hold, and the libraries that they
     are linked against, into the new folder `into`. For Windows everything beside setup's own files; for Linux the app and what
-    lies beside it but for the shader compiler, which the packers take from its archive. `only` names some of them, for a runner that builds a part."""
+    lies beside it. `only` names some of them, for a runner that builds a part."""
     into, built = Path(into), Path(built or workspace(root) / "build" / "release")
     if into.exists() and any(into.iterdir()):
         raise Refused(f"{into} is not empty; give a new folder")
@@ -246,7 +243,7 @@ def gather(system, into, built=None, root=ROOT, only=()):
     names, laid = [name for name in names if not only or name in only], libraries(root)
     into.mkdir(parents=True, exist_ok=True)
     for name in names:
-        source = laid.get(name, built / name)
+        source = ours(laid[name]) if name in laid else built / name
         if not source.is_file():
             raise Refused(f"{source} is not there: {'python tools/blood.py libs' if name in laid else 'python tools/blood.py build'} makes it")
         shutil.copy2(source, into / name)
@@ -260,17 +257,24 @@ def main(arguments):
     command.add_argument("platform")
     command = commands.add_parser("check")
     command.add_argument("--root", type=Path, default=ROOT)
+    command = commands.add_parser("record-runtime", help="record the hashes of the DLLs tested with the Windows desktop")
+    command.add_argument("folder", type=Path)
     command = commands.add_parser("gather")
     command.add_argument("system", choices=("windows", "linux"))
     command.add_argument("--into", type=Path, required=True)
     command.add_argument("--from", dest="built", type=Path)
     command.add_argument("--only", nargs="+", default=[], metavar="FILE")
+    command.add_argument("--tested-runtime", type=Path, help="Windows desktop folder used for the release checks")
     asked = parser.parse_args(arguments)
     try:
         if asked.command == "files":
             print("\n".join(files(asked.platform)))
+        elif asked.command == "record-runtime":
+            record_runtime(asked.folder, asked.folder, manifest(WINDOWS, ROOT))
         elif asked.command == "gather":
             print("\n".join(gather(asked.system, asked.into, asked.built, only=asked.only)))
+            if asked.tested_runtime:
+                record_runtime(asked.tested_runtime, asked.into, manifest(WINDOWS, ROOT))
         elif found := problems(asked.root):
             print("\n".join(found), file=sys.stderr)
             return 1

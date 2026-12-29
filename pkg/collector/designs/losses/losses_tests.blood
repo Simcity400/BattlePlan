@@ -215,10 +215,16 @@ test "a fight that costs equipment is told once, and one that costs nothing not 
         tables = losses.tell(at, events, stretch, Hooks { has_losses: true, no_deletions: .Some("division_discard: withheld") }, mut times)
         assert tables.losses is .Changed { rows, .. } && rows.any({ one => one.country == 1 && one.cause == .LandCombat && one.variant == DESIGN_HANDLE && one.amount_raw == 60 })
         assert tables.losses is .Changed { rows, .. } && rows[0].coverage == .Value(.SupplementalUnavailable) && tables.deletions == .Unavailable("division_discard: withheld")
+        // A reader that begins anew behind a trap hears the event for the first time, and its texts are still there: nobody has settled.
+        let other = Losses.new()
+        let _ = other.tell(at, events, stretch, all, mut times)
+        assert other.status().events == losses.status().events && other.texts.len() == losses.texts.len() && !losses.texts.is_empty()
         // The frame was lost, so the event comes once more, but it isn't played again.
         at.hour = 22
         tables = losses.tell(at, events, stretch, all, mut times)
         assert tables.losses is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 2 && tables.deletions == .Whole([])
+        losses.settled()
+        assert losses.texts.is_empty()
         at.hour = 23
         tables = losses.tell(at, [], stretch, Hooks { has_losses: false, no_deletions: .None }, mut times)
         assert tables.losses is .Unavailable(_) && tables.deletions is .Unavailable(_) && losses.status().handed_over == 1

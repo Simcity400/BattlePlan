@@ -289,12 +289,13 @@ pub fn licence_totals(at: record.file.RunHour, found: LicenceRates, rates: facts
     let answer = facts.kit.Answer.new(at, SUM_DECIMALS)
     let all = facts.shared.rates_at(rates, entry.rates, 2, at.hour)
     // As the Rust app: by giver and licensee, those without a giver last.
-    for own in all {
+    for index in 0..all.len() {
+        let own: view facts.shared.RateAt = all[index]
         let (from, to, design) = (own.key.from, own.key.to, own.key.of)
         answer.keys.push(facts.kit.RowKey { high: (to.to_u64() << 32) | from.to_u64(), low: design })
         answer.push(LicenceSum.From.place(), if from == facts.shared.NO_GIVER { .Nothing } else { .Known(from.to_i64()) })
         answer.push(LicenceSum.To.place(), .Known(to.to_i64()))
-        answer.push(LicenceSum.Since.place(), .Known(own.since.to_i64()))
+        answer.push(LicenceSum.Since.place(), rate_since(all.view_of()[index..index + 1], own.since))
         push_rate(mut answer, (LicenceSum.Paid.place(), LicenceSum.BankedPaid.place()), own.rates[0], own.totals[0], own.since)
         push_rate(mut answer, (LicenceSum.Made.place(), LicenceSum.BankedMade.place()), own.rates[1], own.totals[1], own.since)
         let loose: facts.kit.NameId = if from == facts.shared.NO_GIVER { .Number(if found.several_at(entry, to, design, at.hour) { 1 } else { 0 }) } else { .Nothing }

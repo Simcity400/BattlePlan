@@ -1,0 +1,17 @@
+folders = ["pkg/facts/sweep", "pkg/facts/all", "pkg/facts/kit", "pkg/campaign/open", "pkg/record/write"]
+
+[[cost]]
+what = "reading one finding out of real2, ms by the clock, three rounds by turns on this computer's Linux beside a build, two processors: before (parts one behind the other) and now, least / middle / most"
+ours = "research 285 / 332 / 653 before, 139 / 148 / 298 now; event choices 25 / 34 / 51 and 33 / 40 / 66; power spending 17 / 19 / 23 and 15 / 16 / 17; naval battles 9 / 14 / 15 and 5 / 6 / 13. Noise is as large as the smaller ones"
+[[cost]]
+what = "the 54 findings of uk8 as one row each, one after the other, sandbox, one round: those over 5 ms"
+ours = "battle courses 229 (asked by no page), research 54, land battles 40, construction 23, feed 12, service records 12, event choices 9"
+[[cost]]
+what = "size: uk8 with all findings"
+ours = "299.6 to 322.4 MB, 7.6 percent; making them 10 s by the clock on a sandbox"
+[[cost]]
+what = "uk8 as the Rust app wrote it | the same with today's findings: the eleven pages one after the other, `parity_spain_pages tour`, a sandbox of 8 threads at a load of 9 to 13, three rounds by turns, middle. No window, no card. First look: ms until crew, leader and draws had done everything for the page; ms of all processors"
+ours = "Overview 1,024 | 655, 3,180 | 1,480; Country 1,743 | 1,664, 9,160 | 6,530; Politics 738 | 146, 9,720 | 2,000; Diplomacy 196 | 153, 2,200 | 1,490; Economy 499 | 424; Research 117 | 126; Army 678 | 339, 2,160 | 1,060; Air 489 | 389; Navy 388 | 332; Occupation 90 | 104; Intelligence 64 | 33. Sweeps in the three rounds: 138 | 0. Second looks: no difference beyond the noise"
+[[cost]]
+what = "NOT measured: the app in its window over a file with findings (the one flight of version 33 that got the computer was over the Rust app's file), 4 threads, 22 years, views added by chance, a new recording read by the mended app"
+ours = "-"

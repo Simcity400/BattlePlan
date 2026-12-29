@@ -179,6 +179,8 @@ pub struct LeaderTraitValues {
 }
 @derive(Eq)
 pub struct LeaderSkillValues { pub category: i32, pub skill: str, pub level: i32, pub block: ModifierBlock }
+/// Verified skill rows and the recorded tables whose rows could not be recovered.
+pub struct LeaderSkills { pub levels: Vec<LeaderSkillValues>, pub refused: Option<str> }
 
 /// How a country is called and looks at an hour. `art`: its flag, all names under which the game looks for one. `paint`: its colour on
 /// the map, nothing where the recording does not have it.

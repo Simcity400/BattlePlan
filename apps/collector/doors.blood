@@ -87,7 +87,7 @@
 ///
 /// **heap.c: everything the DLL allocates lies in one heap of its own,** and what Blood reserves from Windows is written down.
 /// Unloading gives both back whole, with what the game's threads still held. `core_refused_bytes` tells a trap for want of
-/// memory from all others.
+/// memory from all others. Blocks of more than a page are not given back to Windows but go round, by size: an hour takes what the one before it gave back. What no hour has wanted for more than a day goes back.
 ///
 /// **walk.c: the way out of another thread's stack.** The thread stands still only while its registers and its stack are
 /// copied; Windows then unwinds the copy, so nobody waits for a lock that a stopped thread holds. A function without unwind
@@ -95,6 +95,18 @@
 /// generated code nobody knows what it has pushed. Then every word of the stack may be a way back. Whoever is looked at is raised, for
 /// he has to run to answer and may be a thread that gets no turn for seconds. So are we, from the first look to `core_walk_ends`:
 /// whoever lowers himself goes to the end of the queue, and doing that after each of a hundred threads took four seconds.
+///
+/// **side.c: what we do beside the game gives way to it.** Once an hour is read and the gate is open, the thread that tells it and the one that writes it go two steps below the game's threads, and
+/// anywhere: then they only have the time of a processor that the game leaves idle. In its next batch the game's helpers want the processors, and where those are few a thread of ours at the game's own priority makes one of them wait until
+/// ours has had its turn. Before that batch some are idle, so giving way can win something only for work that lasts into it. Today's app does the same with the threads that write. A thread below the game may stand still for seconds, so each of these raises both of them at once:
+/// - the hour's end, before the gate is shut, and the next hour's end when the last one isn't told yet;
+/// - a thread of the game that waits for a lock of ours, and then above the game, and none of our own (they wait for each other in three of four hours, and nobody of the game for them), for at its own priority the thread that holds it would queue behind others (`core_take`, `lock_take`, `slots_pause`, and `wait_or_fall`, where Blood's own locks sleep). A thread of ours that only waits for work says so (`core_waits_idle`);
+/// - whoever of the game wants memory while one of the two is in the heap, whose lock Windows holds and nobody can try. Each side says that it goes in before it looks for the other, so one of them sees the other: ours steps back
+///   then, and theirs looks a hundred times, for whoever is in there and has a processor is out within a microsecond or so;
+/// - half a second without an end, looked at 50 times a second by the collector's own thread, for a paused game ends no hour. It asks nobody whether anything is left to do: the world behind a load, and what the writer does behind an hour's record and between hours, stand in no count;
+/// - the end of the recording, for good.
+/// Nobody gives way for 1,024 hours behind one that was read late, and for sixteen, or more when it comes again soon, behind four in a row that weren't told before the next one ended: others leave no processor idle then.
+/// The writer keeps the game's priority while more than eight hours wait for it, until none does. Linux lets no thread rise again that has given way, so there nobody does.
 ///
 /// **exceptions.c: counts the game's C++ exceptions.** Windows calls the counter for every exception in the process and gives no
 /// word when the last such call is over. So the counter lies in two pages of its own, which stay in the game for good.

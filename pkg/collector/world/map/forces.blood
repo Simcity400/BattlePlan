@@ -14,18 +14,11 @@ pub struct ForceTables {
 /// What a row is made from besides its texts, which are its record.
 @derive(Copy, Eq)
 priv struct FleetNote { owner: u32, home_base: u32, leader: Option<u64>, has_name: bool }
-/// `experience` as the recording keeps it, so that less than a step makes no row.
+/// What of a ship isn't among its numbers that run on (`RUNS`).
 @derive(Copy, Eq)
 priv struct ShipNote {
     task_force: u64
-    strength: i64
-    organisation: i64
-    experience: i64
-    category: u32
-    sunk_convoys: i32
     class_id: i32
-    acquired_manpower: Option<i32>
-    required_manpower: Option<i32>
     has_name: bool
     naming: Option<Naming>
 }
@@ -131,7 +124,7 @@ fn Forces.walk_the_game(mut forces: Forces, state: u64) needs { engine.memory.Ga
 }
 
 priv fn text_at(bytes: [u8], span: engine.memory.Span) -> [u8] from { bytes } { bytes[span.start..span.start + span.length] }
-/// The tables of the hour that was read last. Once for each `read`. The names of a ship are a record of its note, so a ship as it was costs a comparison.
+/// The tables of the hour that was read last. Once for each `read`. A ship of a group that is what it was costs nothing, and one of any other a comparison: its names are a record of its note.
 pub fn Forces.tell(mut forces: Forces, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ForceTables needs { collector.core.Afterwards } {
     let hour = forces.hour
     let counted = std.mem.replace(mut forces.counted, Counted {})
@@ -168,41 +161,54 @@ priv fn Forces.tell_ships(mut forces: Forces, moment: collector.projection.Momen
     // Out of the way, so that the rows can be looked at while what was told changes.
     let held = std.mem.replace(mut forces.held_ships, collector.projection.Held.new())
     let shelf = forces.afloat.shelf.view_of()
-    let rows: Vec<(u64, u64)> = []
-    for group in forces.afloat.order { for i in 0..shelf[group.to_u64()].rows.len() { rows.push((group.to_u64(), i)) } }
-    let told = held.tell_noted(moment, forces.went.ships, rows
+    let fleet = forces.afloat.rows()
+    held.expects(std.mem.take(mut fleet.others))
+    held.only_runs(std.mem.take(mut fleet.copied))
+    let told = held.tell_running(moment, forces.went.ships, fleet.rows, RUNS
+        { at, mut running => ship_runs(shelf[at.0].rows[at.1], mut running) }
         { at, mut record => ship_note(shelf[at.0].rows[at.1], shelf[at.0].naming, mut record) }
-        { at => ship_of(shelf[at.0].rows[at.1], shelf[at.0].naming) })
+        { before, now, is_same => same_of_ship(before, now, is_same) }
+        { at, _note, left_out => ship_of(shelf[at.0].rows[at.1], shelf[at.0].naming, left_out) })
     forces.held_ships = move held
+    forces.afloat.told(move fleet, !forces.is_walked && forces.went.ships is .Rows(_))
     told
 }
-priv fn ship_note(row: engine.ship.ShipRow, texts: engine.ship.FleetShipNaming, mut record: collector.projection.Record) -> (uint.U128, Option<ShipNote>) {
+/// The columns of what `Afloat` only copies of a ship: strength, organisation, experience, category, sunk convoys and the two of its crew.
+priv const RUNS: [u64; 7] = [1, 2, 3, 4, 5, 7, 8]
+priv fn ship_runs(row: engine.ship.ShipRow, mut running: collector.projection.Running) {
+    running.number(row.strength)
+    running.number(row.organisation)
+    running.number(row.experience)
+    running.number(row.category.to_i64())
+    running.number(row.sunk_convoys.to_i64())
+    running.optional(if row.acquired_manpower is .Some(men) { .Some(men.to_i64()) } else { .None })
+    running.optional(if row.required_manpower is .Some(men) { .Some(men.to_i64()) } else { .None })
+}
+priv const NAME: u64 = 9
+priv const NAMING: u64 = 10
+/// A bit for each column that says what it said. Name and naming lie in the record.
+priv fn same_of_ship(before: ShipNote, now: ShipNote, is_same: bool) -> u64 {
+    let mask: u64 = 0
+    if before.task_force == now.task_force { mask |= 1 }
+    if before.class_id == now.class_id { mask |= 1u64 << 6 }
+    if is_same && before.has_name == now.has_name { mask |= 1u64 << NAME }
+    if is_same && before.naming == now.naming { mask |= 1u64 << NAMING }
+    mask
+}
+priv fn ship_note(row: engine.ship.ShipRow, texts: engine.ship.FleetShipNaming, mut record: collector.projection.Record) -> (uint.U128, ShipNote) {
     if row.name is .Some(span) { record.text(text_at(texts.ship_names, span)) }
     let naming: Option<Naming> = .None
     if row.naming is .Some(own) {
         record.text(text_at(texts.ship_overrides, own.override_name))
         naming = .Some(Naming { kind: own.kind, order: own.order, ordered: own.ordered, programmatic: own.programmatic, equipment: own.equipment })
     }
-    (uint.U128.from_u64(row.id), .Some(ShipNote {
-        task_force: row.task_force
-        strength: row.strength
-        organisation: row.organisation
-        experience: row.experience - row.experience % EXPERIENCE_STEP
-        category: row.category
-        sunk_convoys: row.sunk_convoys
-        class_id: row.class_id
-        acquired_manpower: row.acquired_manpower
-        required_manpower: row.required_manpower
-        has_name: row.name.is_some()
-        naming
-    }))
+    (uint.U128.from_u64(row.id), ShipNote { task_force: row.task_force, class_id: row.class_id, has_name: row.name.is_some(), naming })
 }
-/// The step of `ShipRow.experience`, towards zero.
-priv const EXPERIENCE_STEP: i64 = 1000
-priv fn ship_of(row: engine.ship.ShipRow, texts: engine.ship.FleetShipNaming) -> record.tables.domains.naval.ShipRow {
-    let name: Option<Vec<u8>> = if row.name is .Some(span) { .Some(text_at(texts.ship_names, span).to_vec()) } else { .None }
+/// `left_out` has a bit for each column that the row needn't say.
+priv fn ship_of(row: engine.ship.ShipRow, texts: engine.ship.FleetShipNaming, left_out: u64) -> record.tables.domains.naval.ShipRow {
+    let name: Option<Vec<u8>> = if left_out >> NAME & 1 == 0 && row.name is .Some(span) { .Some(text_at(texts.ship_names, span).to_vec()) } else { .None }
     let naming: Option<record.tables.domains.naval.ShipNamingOperands> = .None
-    if row.naming is .Some(own) {
+    if left_out >> NAMING & 1 == 0 && row.naming is .Some(own) {
         naming = .Some(record.tables.domains.naval.ShipNamingOperands { kind: own.kind, order: own.order, ordered: own.ordered, override_name: text_at(texts.ship_overrides, own.override_name).to_vec(), programmatic: own.programmatic, equipment: own.equipment })
     }
     record.tables.domains.naval.ShipRow {

@@ -134,15 +134,63 @@ pub fn Batch.push(mut batch: Batch, key: uint.U128, cells: record.rows.Cells) fa
     for i in 0..cells.len() { batch.columns[i].push(row, cells, i)? }
 }
 
-priv fn Given.push(mut given: Given, row: u64, cells: record.rows.Cells, column: u64) fails { record.Invalid } {
-    let state = cells.states[column]
-    if state == .Absent {
-        if !given.sparse {
-            given.sparse = true
-            for before in 0..row { given.rows.push(before.to_u32()) }
-        }
-        return
+/// Adds a row of which only the columns in `asked` are given, one cell behind the other (`Cells.only_asked`). `dense` has a bit for each column that every row so far has given: all of them before the first.
+///
+/// It costs as much as the row gives, however wide the table is.
+pub fn Batch.push_asked(mut batch: Batch, key: uint.U128, asked: u64, cells: record.rows.Cells, mut dense: u64) fails { record.Invalid } {
+    let row = batch.keys.len()
+    if row >= std.u32.MAX.to_u64() { fail record.Invalid { why: "A batch holds more than 2^32 rows" } }
+    if cells.len() != asked.popcount() { fail record.Invalid { why: "A batch row carries other than one cell per column" } }
+    batch.keys.push(key)
+    let left = dense & ~asked
+    while left != 0 {
+        let column = left.trailing_zeros()
+        left &= left - 1
+        batch.columns[column].leave_out(row)
     }
+    dense &= asked
+    left = asked
+    let cell: u64 = 0
+    while left != 0 {
+        let column = left.trailing_zeros()
+        left &= left - 1
+        batch.columns[column].take(row, cells, cell)?
+        cell += 1
+    }
+}
+
+/// Adds a row of which only some columns of numbers are given: those in `asked`, all of which stand in `columns`, with their numbers side by side. `there` has a bit for each of these that is there. `dense` as for `push_asked`.
+pub fn Batch.push_numbers(mut batch: Batch, key: uint.U128, asked: u64, columns: [u64], numbers: [i64], there: u64, mut dense: u64) fails { record.Invalid } {
+    let row = batch.keys.len()
+    if row >= std.u32.MAX.to_u64() { fail record.Invalid { why: "A batch holds more than 2^32 rows" } }
+    batch.keys.push(key)
+    let left = dense & ~asked
+    while left != 0 {
+        let column = left.trailing_zeros()
+        left &= left - 1
+        batch.columns[column].leave_out(row)
+    }
+    dense &= asked
+    for i in 0..columns.len() { if asked >> columns[i] & 1 != 0 { batch.columns[columns[i]].take_number(row, numbers[i], there >> i & 1 != 0) } }
+}
+priv fn Given.take_number(mut given: Given, row: u64, number: i64, is_there: bool) {
+    if given.sparse { given.rows.push(row.to_u32()) }
+    if !is_there && given.states.is_empty() { for _ in 0..given.count { given.states.push(.Value) } }
+    if !is_there || !given.states.is_empty() { given.states.push(if is_there { .Value } else { .Missing }) }
+    given.count += 1
+    given.numbers.push(number)
+}
+
+/// The row gives nothing of this column.
+priv fn Given.leave_out(mut given: Given, row: u64) {
+    if given.sparse { return }
+    given.sparse = true
+    for before in 0..row { given.rows.push(before.to_u32()) }
+}
+priv fn Given.push(mut given: Given, row: u64, cells: record.rows.Cells, column: u64) fails { record.Invalid } { if cells.states[column] == .Absent { given.leave_out(row) } else { given.take(row, cells, column)? } }
+/// The row's cell at this place among `cells`, which isn't `Absent`.
+priv fn Given.take(mut given: Given, row: u64, cells: record.rows.Cells, column: u64) fails { record.Invalid } {
+    let state = cells.states[column]
     if given.sparse { given.rows.push(row.to_u32()) }
     if state != .Value && given.states.is_empty() { for _ in 0..given.count { given.states.push(.Value) } }
     if state != .Value || !given.states.is_empty() { given.states.push(state) }

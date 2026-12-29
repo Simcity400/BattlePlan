@@ -1,0 +1,23 @@
+{
+ "about": "Undo disappears at the end of a widget reset countdown and the page comes to rest without input",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"Frames": {"Open": [1, "Settings"]}}}, 2],
+   "so": [
+    "title = widget(it, 1).name",
+    "field = box(it, 'Title')",
+    "beside_it = box(it, 'Export Widget')",
+    "usual_title = entry(it, 1).title"]},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"Frames": {"Open": [1, "Settings"]}}}, 2, {"snapshot": "open_"}, {"click": "$([(field[2] + beside_it[0]) / 2, middle(field)[1]])"}, 1, {"text": "Mine"}, {"key": "Enter"}, 2, "settle", 1, {"snapshot": "titled"}, {"press": "Reset Widget"}, 2, {"snapshot": "reset"},
+             326, {"snapshot": "last_second"}, 45, {"snapshot": "expired"}, 30],
+   "so": [
+    "entry(open_, 1).popover == 'Settings' and on(open_, title + ' · Widget Settings') and not on(open_, 'Reset Widget')",
+    "entry(titled, 1).title == 'Mine' and on(titled, 'Reset Widget')",
+    "entry(reset, 1).undo_seconds > 5 and entry(reset, 1).title == usual_title and on(reset, 'Undo')",
+    "0 < entry(last_second, 1).undo_seconds <= 1 and on(last_second, 'Undo')",
+    "entry(expired, 1).undo_seconds is None and not on(expired, 'Undo')",
+    "expired.frames.drawn > last_second.frames.drawn and it.frames.drawn == expired.frames.drawn"]}
+ ]
+}

@@ -17,6 +17,7 @@ class OpinionRows(unittest.TestCase):
             )
 
     def test_hidden_opinion_replaced_by_duplicate(self):
+        # Both old writers elide the two known opinions. Only the summary sees the substitution.
         common = "new 1\nnew 2\nnew 3\n"
         rust = "seed 1\ndetails 42 !a\n" + common + "lines 7 7592474566537948076\n"
         blood = "seed 1\ndetails 42 !b\n" + common + "lines 7 4767706012035710394\n"
@@ -39,6 +40,7 @@ class OpinionRows(unittest.TestCase):
         self.assertEqual(self.judge(rust, blood).returncode, 1)
 
     def test_unpaired_opinion_beside_second_difference_reports_both(self):
+        # An unpaired opinion beside another difference must fail and report BOTH places.
         common = "new 1\nnew 2\nnew 3\n"
         rust = "seed 1\ndetails 42 10\n" + common + "same 1 2\nlines 7\n"
         blood = "seed 1\ndetails 42 11\n" + common + "same 1 1\nlines 6\n"
@@ -48,6 +50,7 @@ class OpinionRows(unittest.TestCase):
         self.assertIn("changed: opinion", done.stdout)
         self.assertIn("Places that differ: 2", done.stdout)
 
+        # Even when the second difference is only a refusal reason, the unpaired opinion still fails and both are reported.
         rust_reason = "seed 1\ndetails 42 !a\n" + common + "same 1 2\nlines 7\n"
         blood_reason = "seed 1\ndetails 42 !b\n" + common + "same 1 1\nlines 6\n"
         done_reason = self.judge(rust_reason, blood_reason)

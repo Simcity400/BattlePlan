@@ -49,10 +49,13 @@ struct Field {
     line: u64
     branch: u64 = 0
     naming: u64 = 0
+    called: u64 = 0
     board: campaign.open.Board
     search: SearchSlot = .Empty
     /// The charts that are being drawn beside the frames, by the number of their job.
     drawing: Option<u64> = .None
+    /// The same for those that nobody waits for.
+    drawing_ahead: Option<u64> = .None
     /// What the views work with, for the hour and for the next one.
     work: views.shared.Work
     ahead: views.shared.Work
@@ -62,6 +65,8 @@ struct Field {
     said_for: record.hour.Held = record.hour.Held { from: 1, until: 0 }
     seen: Option<SeenTrack> = .None
     is_due: bool = true
+    /// Nobody has read this campaign for the page since the page was turned to: what stands there is of then (`Page.think`, `Page.play`).
+    is_turned_to: bool = true
     /// Whether this campaign was read since the last build, and whether it was before that one.
     is_read: bool = false
     is_open: bool = false
@@ -91,16 +96,30 @@ enum Late { Drew { ticket: u64, drawn: Option<campaign.open.DrawnLines> }, Searc
 struct SeenTrack { extent: game.time.Extent, name: Option<str>, follow: dash.countries.Follow, player: Option<u32>, is_choosing: bool, has_countries: bool, groups: Vec<dash.groups.Known>, colours: Option<std.BTreeMap<str, [u8; 3]>> }
 fn Field.new(role: settings.campaigns.Role, era: u64, line: u64) -> Field { Field { role, era, line, board: campaign.open.Board.nothing(), work: views.shared.Work.nothing(), ahead: views.shared.Work.nothing() } }
 /// Its page is not shown any more (`Board.rest`).
-fn Field.rest(mut field: Field) {
-    field.board.rest()
+fn Field.rest(mut field: Field, mut left: campaign.open.Left) {
+    field.board.rest(mut left)
+    field.rest_searcher(mut left)
+}
+fn Field.rest_searcher(mut field: Field, mut left: campaign.open.Left) {
     match move std.mem.replace(mut field.search, .Empty) {
         .Ready(own) => {
             let searcher = move own
-            searcher.rest()
+            searcher.rest(mut left)
             field.search = .Ready(move searcher)
         }
         other => field.search = move other
     }
+}
+/// Its page is left for another: drops row answers, widget work and search indices. Charts and log pages stay on the board.
+fn Field.let_go(mut field: Field, mut left: campaign.open.Left) {
+    field.board.let_go(mut left)
+    field.rest_searcher(mut left)
+    field.search = .Empty
+    field.drawing = .None
+    field.work = views.shared.Work.nothing()
+    field.ahead = views.shared.Work.nothing()
+    field.asked = []
+    field.is_due = true
 }
 /// Whether all that the headers and options rest on is what it was. Compares in place, without memory.
 fn Field.has_seen(field: Field, track: Track) -> bool {
@@ -261,15 +280,17 @@ fn options_for(kinds: dash.kinds.Kinds, at: u64, placement: settings.pages.Place
 pub fn Page.read(mut page: Page, track: Track, campaign: campaign.open.Campaign, moment: Moment) -> campaign.open.Turned needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, draw.text.Plain, sys.maths.C, sys.maths.C64 } {
     if page.is_blank() { return .Rested }
     let own = page.at
-    let at = page.field_of(track)
+    let at = page.field_of(track, campaign.called_version())
     // It is open beside this page, also when this turn can't read it.
     page.leaves[own].fields[at].is_read = true
     // Its pictures are being made beside the frames: they come, and this turn has nothing to ask with.
     if page.leaves[own].fields[at].away is .Some(_) { return .Rested }
+    page.leaves[own].fields[at].is_turned_to = false
     if !page.leaves[own].fields[at].minds.is_empty() { page.leaves[own].end_play(at, if track.offset is .Some(by) { moment.hour().saturating_add(by) } else { std.i32.MAX }, track) }
     if track.searches_beside { page.leaves[own].fields[at].board.search_beside() }
     if track.lines_beside { page.leaves[own].fields[at].board.lines_beside() }
     if track.line >= campaign.lines.len() { return .Rested }
+    page.leaves[own].fields[at].asked_hour = if track.offset is .Some(by) { .Some(moment.hour().saturating_add(by)) } else { .None }
     // A campaign whose beginning is not set has no hour beside this page. One behind its last says so of each widget that follows.
     let hour = if track.offset is .Some(by) { moment.hour().saturating_add(by) } else { track.extent.last.saturating_add(1) }
     let next: Option<i32> = .None
@@ -286,19 +307,25 @@ pub fn Page.read(mut page: Page, track: Track, campaign: campaign.open.Campaign,
     if done is .Ok(turned) { turned } else { .Rewritten }
 }
 /// The field for this campaign. All that was kept of another recording or history goes, on every page.
-fn Page.field_of(mut page: Page, track: Track) -> u64 {
+fn Page.field_of(mut page: Page, track: Track, called: u64) -> u64 {
     let has_other_names = false
     for n in 0..page.leaves.len() {
         let known = page.leaves[n].fields.find_index({ field => field.role == track.role })
         let .Some(i) = known else { continue }
         if page.leaves[n].fields[i].era == track.era && page.leaves[n].fields[i].line == track.line {
-            if page.leaves[n].fields[i].naming == track.naming { continue }
-            page.leaves[n].fields[i].name_anew(track.naming)
+            if page.leaves[n].fields[i].naming == track.naming && page.leaves[n].fields[i].called == called { continue }
+            if page.leaves[n].fields[i].called == called && page.leaves[n].fields[i].search is .Ready(_) {
+                page.leaves[n].fields[i].more_names(track.naming)
+            } else {
+                page.leaves[n].fields[i].name_anew(track.naming)
+                page.leaves[n].fields[i].called = called
+            }
             for tile in mut page.leaves[n].tiles { if tile.role == .Some(track.role) { tile.name_anew() } }
             has_other_names = true
             continue
         }
         page.leaves[n].fields[i] = Field.new(track.role, track.era, track.line)
+        page.leaves[n].fields[i].called = called
         for tile in mut page.leaves[n].tiles { if tile.role == .Some(track.role) { tile.forget() } }
     }
     // The countries of its hours are called otherwise as well.
@@ -309,7 +336,23 @@ fn Page.field_of(mut page: Page, track: Track) -> u64 {
     if at == page.leaves[own].fields.len() { page.leaves[own].fields.push(Field.new(track.role, track.era, track.line)) }
     page.leaves[own].fields[at].branch = track.branch
     page.leaves[own].fields[at].naming = track.naming
+    page.leaves[own].fields[at].called = called
     at
+}
+/// More parts or texts arrived for the same files: keep whole names in the searcher's index instead of discarding them.
+fn Field.more_names(mut field: Field, naming: u64) {
+    field.naming = naming
+    match move std.mem.replace(mut field.search, .Empty) {
+        .Ready(own) => {
+            let searcher = move own
+            searcher.keep_whole_names()
+            field.search = .Ready(move searcher)
+        }
+        other => field.search = move other
+    }
+    field.work = views.shared.Work.nothing()
+    field.ahead = views.shared.Work.nothing()
+    field.is_due = true
 }
 /// What the views kept has names in it: countries of lines and what columns are called.
 fn Field.name_anew(mut field: Field, naming: u64) {
@@ -379,8 +422,11 @@ priv fn present(mut tiles: Vec<Tile>, mut field: Field, track: Track, hour: i32)
     let held = record.hour.Held.EVER
     for tile in mut tiles { if tile.role == .Some(track.role) { held = held.and(tile.present(track, hour)) } }
     field.said_for = held
-    field.seen = .Some(SeenTrack { extent: track.extent, name: track.name.clone(), follow: track.follow.to_owned(), player: track.player, is_choosing: track.is_choosing, has_countries: track.countries is .Some(_), groups: track.groups.to_vec(), colours: if track.colours is .Some(own) { .Some(own.to_owned()) } else { .None } })
+    field.seen = .Some(seen_of(track))
     field.is_due = false
+}
+fn seen_of(track: Track) -> SeenTrack {
+    SeenTrack { extent: track.extent, name: track.name.clone(), follow: track.follow.to_owned(), player: track.player, is_choosing: track.is_choosing, has_countries: track.countries is .Some(_), groups: track.groups.to_vec(), colours: if track.colours is .Some(own) { .Some(own.to_owned()) } else { .None } }
 }
 /// Which of the groups the campaign has told answers this.
 priv fn place_among(groups: [dash.groups.Known], wanted: Option<dash.groups.Wanted>) -> Option<u64> { if wanted is .Some(own) { groups.find_index({ told => told.answers(own) }) } else { .None } }
@@ -669,11 +715,6 @@ priv fn make(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, aro
         }
         done = try tiles[at].make(field.board, mut field.work, mut field.ahead, mut stands, around, track, campaign, now)
         if done is .Err(_) { break }
-        let note: Option<(str, str)> = if tiles[at].picture_hour() is .Some(hour) { campaign.hour_note(track.line, hour, tiles[at].questions) } else { .None }
-        if tiles[at].head.hour_note != note {
-            tiles[at].head.hour_note = move note
-            tiles[at].is_head_due = true
-        }
     }
     std.mem.swap(mut field.work.answers, mut field.board.given)
     std.mem.swap(mut field.ahead.answers, mut field.board.ahead)
@@ -710,7 +751,13 @@ priv fn Tile.make(mut tile: Tile, board: campaign.open.Board, mut work: views.sh
         if !is_held { tile.shown_hour = .None; tile.blocked = .None; tile.blocked_next = .None; tile.is_make_due = true }
         return
     }
-    if tile.is_right_at(shown) { tile.use_chosen(); tile.take_exact(at, board, mut work, mut stands, track, campaign)?; return }
+    if tile.is_right_at(shown) {
+        tile.use_chosen()
+        // The hour was another one meanwhile, or another country was picked, and it is what stands there again (`Tile.hold_until`).
+        if tile.given.body is .Held { .. } { tile.say_body(.Picture) }
+        tile.take_exact(at, board, mut work, mut stands, track, campaign)?
+        return
+    }
     // The options are lent to the view while the widget takes its picture over, so they go out of it for the call.
     let held = std.mem.replace(mut tile.options, .None)
     let .Some(options) = lent(held) else { return }
@@ -893,7 +940,7 @@ pub fn Page.waiting(page: Page) -> Vec<settings.pages.PlacementId> {
 }
 /// Whether there is one.
 pub fn Page.is_waiting(page: Page) -> bool { !page.is_blank() && page.leaves[page.at].tiles.any({ tile => tile.is_waiting() || !tile.is_hidden && tile.is_behind_clock(page.leaves[page.at].fields) }) }
-priv fn Tile.is_waiting(tile: Tile) -> bool { !tile.is_hidden && !tile.is_map && tile.given.body is .Held { .. } | .Loading { .. } | .Waiting | .UpdatingAnalytics { .. } }
+fn Tile.is_waiting(tile: Tile) -> bool { !tile.is_hidden && !tile.is_map && (tile.is_out() || tile.bodies.holds_back() || tile.given.body is .Held { .. } | .Loading { .. } | .Waiting | .UpdatingAnalytics { .. }) }
 
 /// Whether an open Event Feed Settings menu wants whole-branch counts for this campaign's board.
 pub fn Page.want_feed_counts(mut page: Page, role: settings.campaigns.Role, want: bool) {
@@ -938,16 +985,35 @@ priv fn projection_failure(body: value.body.Body) -> Option<str> {
 pub fn Page.search_job(mut page: Page, role: settings.campaigns.Role, own: campaign.open.Campaign, ticket: u64, may_go_ahead: bool) -> Option<(campaign.open.SearchJob, campaign.open.Searcher)> {
     if page.is_blank() { return .None }
     let at = page.at
-    for field in mut page.leaves[at].fields {
-        if field.role != role { continue }
-        let job = field.board.search_job(own, may_go_ahead)?
-        let searcher = match move std.mem.replace(mut field.search, .Busy(ticket)) {
-            .Ready(saved) => move saved
-            .Empty | .Busy(_) => campaign.open.Searcher.nothing()
-        }
-        return .Some((move job, move searcher))
+    let .Some(place) = page.leaves[at].fields.find_index({ field => field.role == role }) else { return .None }
+    let (era, line, called) = (page.leaves[at].fields[place].era, page.leaves[at].fields[place].line, page.leaves[at].fields[place].called)
+    let job = page.leaves[at].fields[place].board.search_job(own, may_go_ahead)?
+    let borrowed: Option<campaign.open.Searcher> = match move std.mem.replace(mut page.leaves[at].fields[place].search, .Busy(ticket)) {
+        .Ready(saved) => .Some(move saved)
+        .Empty | .Busy(_) => .None
     }
-    .None
+    let searcher = match move borrowed {
+        .Some(saved) => move saved
+        .None => page.borrow_searcher(at, role, era, line, called)
+    }
+    .Some((move job, move searcher))
+}
+/// Borrows a ready `Searcher` (holding cached log-row names) from another page of the same campaign, history and naming generation.
+fn Page.borrow_searcher(mut page: Page, skip: u64, role: settings.campaigns.Role, era: u64, line: u64, called: u64) -> campaign.open.Searcher {
+    for n in 0..page.leaves.len() {
+        if n == skip { continue }
+        for field in mut page.leaves[n].fields {
+            if field.role != role || field.era != era || field.line != line || field.called != called { continue }
+            if field.search is .Ready(_) {
+                if move std.mem.replace(mut field.search, .Empty) is .Ready(saved) {
+                    let reused = move saved
+                    reused.rest(mut page.left)
+                    return reused
+                }
+            }
+        }
+    }
+    campaign.open.Searcher.nothing()
 }
 /// The charts that the page of this campaign wants drawn, if none are under way for it.
 pub fn Page.lines_job(mut page: Page, role: settings.campaigns.Role, campaign: campaign.open.Campaign, ticket: u64) -> Option<campaign.open.LinesJob> {
@@ -961,15 +1027,31 @@ pub fn Page.lines_job(mut page: Page, role: settings.campaigns.Role, campaign: c
     }
     .None
 }
+/// What the next choice in its widgets needs, for a page of which nothing is missing (`Board.lines_ahead`).
+pub fn Page.lines_ahead(mut page: Page, role: settings.campaigns.Role, campaign: campaign.open.Campaign, ticket: u64) -> Option<campaign.open.LinesJob> {
+    if page.is_blank() { return .None }
+    let at = page.at
+    for field in mut page.leaves[at].fields {
+        if field.role != role { continue }
+        let job = field.board.lines_ahead(campaign)?
+        field.drawing_ahead = .Some(ticket)
+        return .Some(move job)
+    }
+    .None
+}
 /// A chart of such a job, or none when it cannot be drawn. The page may be out of sight by now: its charts are there when it comes back.
 pub fn Page.drew(mut page: Page, role: settings.campaigns.Role, ticket: u64, campaign: campaign.open.Campaign, move drawn: Option<campaign.open.DrawnLines>) {
     for leaf in mut page.leaves {
         for field in mut leaf.fields {
-            if field.role != role || field.drawing != .Some(ticket) { continue }
+            let is_ahead = field.drawing_ahead == .Some(ticket)
+            if field.role != role || (field.drawing != .Some(ticket) && !is_ahead) { continue }
             if field.away is .Some(_) { field.late.push(.Drew { ticket, drawn: move drawn }); return }
             if move drawn is .Some(lines) {
-                if lines.is_last() { field.drawing = .None }
+                if lines.is_last() { if is_ahead { field.drawing_ahead = .None } else { field.drawing = .None } }
                 let _ = field.board.take_lines(campaign, move lines)
+            } else if is_ahead {
+                field.drawing_ahead = .None
+                field.board.lose_ahead()
             } else {
                 field.drawing = .None
                 field.board.lose_lines()
@@ -1001,7 +1083,7 @@ pub fn Page.searched(mut page: Page, role: settings.campaigns.Role, ticket: u64,
             if move found is .Some((answer, searcher)) {
                 let own = move searcher
                 // The page was left while it was away.
-                if at != shown { own.rest() }
+                if at != shown { own.rest(mut page.left) }
                 if field.board.take_search(campaign, move answer) { field.search = .Ready(move own) }
             } else { field.board.lose_search() }
             return

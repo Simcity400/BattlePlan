@@ -1,0 +1,66 @@
+unit = "game-exact"
+folders = ["pkg/content/settings", "pkg/map/base", "pkg/map/input", "pkg/map/names", "pkg/map/windows/controls", "pkg/map/windows/land_combat/host", "pkg/map/lines", "pkg/map/ground", "pkg/map/models", "pkg/map/view", "pkg/map/layers/run", "pkg/map/layers/forces", "pkg/map/layers/infrastructure", "pkg/map/units", "pkg/map/counters/naval", "pkg/app/turn", "pkg/app/film"]
+rust = "viewer before withdrawal of the exceptions in ADR 1307"
+compare = "Use the same campaign and mod stack, opening country, camera, GUI scale, viewport and elapsed time. Compare at the physical 1280 by 720 minimum and on either side of it."
+
+[[case]]
+name = "campaign camera and map windows"
+kind = "test"
+what = "input_tests.blood drives the live eye across window sizes, places two names on a single anchor, projects a point through the eye and opens Find, modes and states. The controls and land combat window tests check the boundary, minimap, scale and mode text. The state test changes the physical screen while keeping the logical size fixed."
+
+[[case]]
+name = "line geometry and terrain"
+kind = "test"
+what = "lines_tests.blood checks every point and the complete upload on a change. land_tests.blood checks an odd block stride and sky_tests.blood checks winter with unsorted regions and repeated provinces."
+
+[[case]]
+name = "trains and fades"
+kind = "test"
+what = "trains_tests.blood drives a closed route with mesh lengths distinct from its couplings and an open route with an unknown mesh span. motion_tests.blood drives the camera across name and railway cutoffs. Check a moving camera against the same path in a film for figures, shadows, terrain occlusion and railways after the assets arrive."
+
+[[case]]
+name = "the hour on screen"
+kind = "test"
+what = "run_tests.blood changes five ready layers in one picture. shown_tests.blood changes a ready mode during play. input_tests.blood exports an untouched map both ways across the screen minimum."
+
+[[allowed]]
+part = "campaign camera and vertical field of view"
+approved = true
+agreed = "the lead, 2026-12-29, 02:00"
+reason = """
+Game 140e4e2c0 uses the first province of the capital state at height 310. 1412f3690 supplies the default. The Rust viewer fits the whole latitude span and scales the field of view with window height even on a full screen."""
+
+[[allowed]]
+part = "campaign windows and mode text"
+approved = true
+agreed = "the lead, 2026-12-29, 02:00"
+reason = """
+The GUI files supply positions, size, the open minimap and mode text. 14183ae40 raises Find. 141615dd0 and 1412c8b40 show a list and a state without raising them. The Rust viewer fits and raises windows, moves them away from clicks and adds hints even at the reference size."""
+
+[[allowed]]
+part = "overprinted names and signed projection"
+approved = true
+agreed = "the lead, 2026-12-29, 02:00"
+reason = """
+ProjectWorldPointToViewport divides by signed w. The game draws overlapping labels in depth order. The Rust viewer culls at half the near plane and suppresses names on collision (former ADR 1307)."""
+
+[[allowed]]
+part = "border and river geometry"
+approved = true
+agreed = "the lead, 2026-12-29, 02:00"
+reason = """
+The game adjusts widths, techniques and fades with height. Rust also discards points using a projected tolerance. The full strips apply at every zoom (ADR 1301)."""
+
+[[allowed]]
+part = "train clearance"
+approved = true
+agreed = "the lead, 2026-12-29, 02:00"
+reason = """
+141cf91e0 and 1423049a0 measure the root mesh's Z limits with a clearance and the wagon scale. 141cf89a0 uses that length at closed ends. Rust sums the coupling distances."""
+
+[[allowed]]
+part = "terrain distance on odd block grids"
+approved = true
+agreed = "the lead, 2026-12-29, 02:00"
+reason = """
+The game reduces whole pairs and uses twice the whole group count as stride. Rust rounds the group count up. Use the game index where defined (ADR 1305)."""

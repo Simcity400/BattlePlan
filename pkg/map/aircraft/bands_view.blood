@@ -415,8 +415,7 @@ pub fn BandsView.prepare(mut view_: BandsView, arrows: map.view.Arrows, heights:
 /// Writes the corners that the card lacks. Whether they lie in another buffer now.
 priv fn BandsView.send(mut view_: BandsView, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if view_.corners.is_empty() { return false }
-    let is_new = view_.buffer.fit(card, view_.corners.len() * CORNER_BYTES, 65536)?
-    if is_new { view_.sent = 0 }
+    let is_new = view_.buffer.fit_on(card, view_.corners.len() * CORNER_BYTES, 65536, view_.sent * CORNER_BYTES, mut writes)?
     if view_.sent == view_.corners.len() { return is_new }
     view_.words.clear()
     view_.words.reserve((view_.corners.len() - view_.sent) * 8)

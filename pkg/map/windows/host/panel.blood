@@ -17,6 +17,7 @@ pub linear struct Panel {
     plain: map.gui.sprites.Batch
     lights: Vec<Lit>
     lit: Option<Light>
+    opacity: f32 = 1.0
     /// How large it is in pixels of the interface, and of the screen at the last `fill`.
     size: [u32; 2]
     pixels: [u32; 2]
@@ -69,9 +70,11 @@ pub fn Tip.sprites(tip: Tip, given: map.gui.files.Given<map.gui.sprites.WindowAr
 }
 /// Lights up a picture or a button, or none, by the clock of its sprites; no layout. The sprites are put together anew only when another light goes
 /// on; while one moves only its clock is set.
-pub fn Panel.light(mut panel: Panel, light: Option<Light>) {
-    if panel.lit == light { return }
-    let goes_on = if panel.lit is .Some(last) && light is .Some(now) { last.which == now.which && last.is_down == now.is_down } else { false }
+pub fn Panel.light(mut panel: Panel, light: Option<Light>) { panel.light_at(light, 1.0) }
+pub fn Panel.light_at(mut panel: Panel, light: Option<Light>, opacity: f32) {
+    if panel.lit == light && panel.opacity == opacity { return }
+    let goes_on = panel.opacity == opacity && (if panel.lit is .Some(last) && light is .Some(now) { last.which == now.which && last.is_down == now.is_down } else { false })
+    panel.opacity = opacity
     panel.lit = light
     if !goes_on { return panel.put_light() }
     if light is .Some(now) && now.which.to_u64() < panel.lights.len() { set_clocks(mut panel.painter.batch, panel.lights[now.which.to_u64()], now.seconds) }
@@ -80,9 +83,8 @@ pub fn Panel.light(mut panel: Panel, light: Option<Light>) {
 priv fn Panel.put_light(mut panel: Panel) {
     panel.painter.batch.clear()
     panel.painter.batch.append(panel.plain)
-    let .Some(light) = panel.lit else { return }
-    if light.which.to_u64() >= panel.lights.len() { return }
-    light_up(mut panel.painter.batch, panel.lights[light.which.to_u64()], light)
+    if panel.lit is .Some(light) && light.which.to_u64() < panel.lights.len() { light_up(mut panel.painter.batch, panel.lights[light.which.to_u64()], light) }
+    panel.painter.batch.fade_panel(panel.opacity)
 }
 fn light_up(mut batch: map.gui.sprites.Batch, own: Lit, light: Light) {
     let first = batch.now.quads.len()

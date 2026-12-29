@@ -67,7 +67,7 @@ pub fn save_waiting(recordings: str, campaign: str, naming: Naming) -> Option<Sa
 
 priv fn save_waiting_locked(recordings: str, campaign: str, naming: Naming) -> Option<SavedAs> needs { publish.Outside } fails { publish.Failed } {
     let .Some(path) = locate(recordings, campaign)? else { return .None }
-    let placed = save_located(Places { session: "", recordings: recordings.clone() }, campaign, path, naming, .Ended { through: .None, heard: .None })?
+    let placed = save_located(Places { session: "", recordings: recordings.clone() }, campaign, path, naming, .Ended { through: .None, heard: .None, renames: false })?
     if placed.unrenamed is .Some(why) { say(why) }
     .Some(SavedAs { path: placed.path, by_tag: placed.by_tag })
 }
@@ -89,7 +89,7 @@ priv fn save_recovered_locked(places: Places, session_id: u64, campaign: str, na
     let is_own = !cursors.is_empty() && cursors[cursors.len() - 1].finished && cursors[cursors.len() - 1].source == source && cursors[cursors.len() - 1].session == session_id
     if !is_own { fail failure(path, "the latest hours do not belong to this finished session") }
     if newest.saved == .Some(newest.revision) && !is_unsaved_recording(path) { return SavedAs { path, by_tag: .None } }
-    let placed = save_located(places, campaign, path, naming, .Ended { through: .None, heard: .None })?
+    let placed = save_located(places, campaign, path, naming, .Ended { through: .None, heard: .None, renames: false })?
     if placed.unrenamed is .Some(why) { say(why) }
     SavedAs { path: placed.path, by_tag: placed.by_tag }
 }

@@ -77,7 +77,7 @@ priv fn Lane.fill<S: Sweep>(mut lane: Lane<S>, shared: Shared) {
         let number = lane.tables[table].table
         let is_keyed = shared.keyed[lane.of[table]]
         if !is_keyed && shared.run.directory.table(.Recorded(number)) is .Some(_) { past.hide(table, true) }
-        if is_keyed && is_log(shared.run, number) { past.logs.push(LogHours { table, born: [] }) }
+        if is_keyed && is_log(shared.run.directory, number) { past.logs.push(LogHours { table, born: [] }) }
     }
     lane.stands = [Standing { stand: table.stand, is_damaged: false } for table in past.tables.held]
     lane.past = move past

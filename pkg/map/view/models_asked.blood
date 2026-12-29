@@ -30,8 +30,6 @@ pub struct ModelsAsked {
     figure_shard: map.units.Shard
     plane_shard: map.units.Shard
     quality: map.ground.Quality
-    /// Whether the view needs to know which hills hide what from a free camera.
-    wants_sight: bool
 }
 
 pub linear struct ModelsRead {
@@ -45,8 +43,6 @@ pub linear struct ModelsRead {
     given_up: Vec<map.units.EntityId>
     notes: Vec<str>
     effects: Vec<map.models.KnownEffects>
-    /// One, or none when nobody asked.
-    sight: Vec<map.gui.sprites.TerrainSight>
     /// One, or none once they were sent.
     uploads: Vec<map.base.Uploads>
 }
@@ -57,23 +53,20 @@ pub fn View.asks(view_: View) -> Option<ModelsAsked> {
     let lacking: view [Vec<map.units.EntityId>; 2] = view_.figures.lacking
     let pictures = view_.figures.unpainted(view_.passes.lines)
     let judged = view_.figures.unjudged.clone()
-    let wants_sight = view_.camera.is_free() && view_.terrain.is_empty()
     let flights: [map.aircraft.FlightAsk] = view_.figures.flights.pending
     if lacking[0].is_empty() && lacking[1].is_empty() {
-        if view_.figures.is_opened() && !wants_sight && pictures.is_empty() && judged.is_empty() && flights.is_empty() { return .None }
-        // No model has to be read, for flight paths and terrain sight neither. Without anything else the answer only lets the view open more of what has come.
+        if pictures.is_empty() && judged.is_empty() && flights.is_empty() { return .None }
         let nothing = map.units.Stock.new()
-        return .Some(ModelsAsked { flights: flights.to_vec(), figures: [], planes: [], judged, pictures, figure_shard: nothing.shard(), plane_shard: nothing.shard(), quality: view_.passes.quality, wants_sight })
+        return .Some(ModelsAsked { flights: flights.to_vec(), figures: [], planes: [], judged, pictures, figure_shard: nothing.shard(), plane_shard: nothing.shard(), quality: view_.passes.quality })
     }
-    .Some(ModelsAsked { flights: flights.to_vec(), figures: lacking[0].clone(), planes: lacking[1].clone(), judged, pictures, figure_shard: view_.figures.unit_stock.shard(), plane_shard: view_.figures.plane_stock.shard(), quality: view_.passes.quality, wants_sight })
+    .Some(ModelsAsked { flights: flights.to_vec(), figures: lacking[0].clone(), planes: lacking[1].clone(), judged, pictures, figure_shard: view_.figures.unit_stock.shard(), plane_shard: view_.figures.plane_stock.shard(), quality: view_.passes.quality })
 }
 
 /// Reads them, brings them to the card and makes their pipelines, several side by side: 5 to 50 ms for each. What cannot be read is told when the view receives it,
 /// and is not asked for again.
 pub fn ModelsAsked.read(move asked: ModelsAsked, load: map.world.LoadGiven, given: MapGiven) -> ModelsRead needs { map.world.Loading, std.tasks.Tasks } {
-    let ModelsAsked { figures, planes, judged, pictures, figure_shard, plane_shard, quality, wants_sight, flights } = move asked
-    let read = ModelsRead { figures: [], planes: [], judged: [], pictures: [], given_up: [], notes: [], effects: [], sight: [], uploads: Vec.new_linear<map.base.Uploads>() }
-    if wants_sight { read.sight.push(map.gui.sprites.TerrainSight.new(load.basis.heights())) }
+    let ModelsAsked { figures, planes, judged, pictures, figure_shard, plane_shard, quality, flights } = move asked
+    let read = ModelsRead { figures: [], planes: [], judged: [], pictures: [], given_up: [], notes: [], effects: [], uploads: Vec.new_linear<map.base.Uploads>() }
     if !flights.is_empty() && !given.world.parts.aircraft.is_empty() {
         read.flights = .Some(map.aircraft.measure_flights(flights, given.world.parts.aircraft[0], load.basis.heights()))
     }
@@ -133,14 +126,10 @@ priv fn ModelsRead.give_up(mut read: ModelsRead, entities: Vec<map.units.EntityI
     read.notes.push("Unit models: $why")
 }
 
-/// How long the pipelines of models that have come are looked up between two pictures of a camera that moves, and how long their pictures are tied in one: a quarter of what 95 of 100 pictures
-/// may take.
-const OPENING_SHARE: u64 = 1_000_000
-
-/// Takes them in. The next picture shows them, or while a camera moves as many as can be opened in a short time: `View.asks` goes on asking until all are.
+/// Make the received models available together for the next picture.
 pub fn View.receive(mut view_: View, given: MapGiven, move read: ModelsRead, mut card: wgpu.Card, mut notes: Vec<str>) needs { map.world.Loading } fails { wgpu.CardFault } {
     let sent = try read.send(mut card)
-    let ModelsRead { figures, planes, judged, pictures, given_up, notes: told, effects, sight, uploads, flights } = move read
+    let ModelsRead { figures, planes, judged, pictures, given_up, notes: told, effects, uploads, flights } = move read
     uploads.drain_with { move left => left.discard() }
     if sent is .Err(fault) {
         for own in figures { own.art.release() }
@@ -167,14 +156,15 @@ pub fn View.receive(mut view_: View, given: MapGiven, move read: ModelsRead, mut
         view_.figures.is_judged = true
     }
     view_.figures.unjudged.clear()
-    if !sight.is_empty() { view_.terrain = move sight }
     if move flights is .Some(measured) && !given.world.parts.aircraft.is_empty() {
         view_.figures.flights.receive(move measured, given.world.parts.aircraft[0], view_.figures.plane_stock)
     }
     for own in move effects { view_.figures.models.learn(move own) }
-    // Who stands where stays as it is, so the shadows that are held would go on without those that are drawn from now on.
-    if !view_.figures.is_opened() { view_.cast_held.lost() }
-    if view_.now is .Some(now) && now.later { view_.figures.open_some(given.world, opening, OPENING_SHARE) } else { while !view_.figures.is_opened() { view_.figures.open_some(given.world, opening, std.u64.MAX) } }
+    for at in 0..FIGURE_KINDS {
+        if !view_.figures.unopened[at] { continue }
+        view_.figures.open_models(given.world, opening, FigureKind.of(at))
+        view_.figures.unopened[at] = false
+    }
     view_.figures.forget_lacking()
     view_.asked.clear()
     // Newly available models can cast shadows at the same hour and camera.

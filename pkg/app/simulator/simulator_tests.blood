@@ -65,6 +65,49 @@ priv fn with_look(work: (app.bars.Look) -> ()) needs { sys.maths.C64 } {
     work(app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat, is_reduced: true })
 }
 
+test "the recorded battles menu tells each reason once alongside the battles it can list" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let sim = settings.simulator.Simulator.new(settings.simulator.Shelf.new())
+        let id = settings.campaigns.RecordingId { text: "r" }
+        let source: Option<view settings.campaigns.RecordingId> = .Some(id)
+        let _ = sim.follow(source)
+        let requested = sim.step(.List(settings.simulator.ListAsked { branch: 1, hour: 5 }))?
+        let .List { token: ticket, .. } = requested[0] else { assert false; return }
+        let gaps: Vec<str> = [
+            "The recording does not hold countries at some battles' last hour, so their tags are missing.",
+            "The recording does not hold where some battles stood in their last hour, so they are in unknown waters.",
+            "The recording does not hold which ships sank in the last hour of 1 battle, so more may have sunk there than are shown.",
+            "The recording does not hold all who fought in the last hour of 1000 battles. Missing are 2000 convoys of ENG, 1000 ships of GER that were there before."
+        ]
+        let line = naval.setup.BattleLine { start_hour: 3, end_hour: 5, area: "Sea zone 5521", sides: [["DEN"], ["ENG"]], ships: [2, 1], sunk: [0, 1], convoys: false }
+        let recorded = naval.setup.Recorded { branch: 1, hour: 5, battles: [line], battle_gaps: gaps.clone(), ..naval.setup.Recorded.usual() }
+        let _ = sim.answer(.Listed { token: ticket, result: .Ok(move recorded) })?
+        let catalogue = catalogue_of()
+        let setup = battle()
+        with_look { look =>
+            let page = SimulatorPage.new()
+            let desk = Desk { sim, catalogue, setup, names: ["", ""], playhead: .Some((1, 5)), stage: .Setting, scale: look.scale }
+            let surfaces = app.menus.Surfaces.new()
+            let router = ui.route.Router.new()
+            surfaces.begin(look, TALL, 1.0, 0.016)
+            surfaces.page(SimulatorSurface.Battles.key(), TALL, draw.marks.Stamp { bits: 1 }) { mut m =>
+                m.column(m.kit.c.menu_item_gap) { mut m => page.battles_menu(mut m, desk) }
+            }
+            let told: Vec<ui.route.Told> = []
+            surfaces.finish([], mut router, mut told)
+            let spoken = ui.spoken.Page.new()
+            spoken.begin("", TALL.width(), TALL.height(), 1.0)
+            surfaces.say(mut spoken, router)
+            let .Some(tree) = spoken.finish(router.focused) else { assert false; return }
+            let notes: Vec<str> = []
+            for node in tree.nodes {
+                if node.value is .Some(text) && gaps.contains(text) { notes.push(text.clone()) }
+            }
+            assert notes == gaps
+            assert tree.nodes.any({ node => node.label == "Denmark against Britain, Sea zone 5521" })
+        }
+    }
+}
 test "the page says that the ships are read, and why they can't be" {
     provide { Ruled, sys.maths.C, sys.maths.C64 } {
         with_look { look =>

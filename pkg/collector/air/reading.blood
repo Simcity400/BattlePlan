@@ -24,6 +24,7 @@ fn Flights.new() -> Flights { Flights { wings: collector.air.wings.Wings.new(), 
 /// Reads the wings. Answers whose aircraft have to be read.
 fn Flights.begin(mut flights: Flights, asked: Asked, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> Vec<collector.air.wings.Wanted> needs { collector.core.Reading } {
     let at = asked.at
+    if asked.rests.has(.Wings) { return times.timed(.WingEquipment, { mut _times => flights.equipment.begin(flights.wings.listed(), true, at.look) }) }
     times.timed(.AirWings, { mut _times => withheld.reading(.AirWings, { => flights.wings.read(at, asked.hooks, asked.mode, asked.is_scored) }) })
     // One walk makes these too. A table without any time counts as not looked at.
     if is_due(.WingCumulative, at, asked.mode) { times.timed(.WingCumulative, { mut _times => () }) }
@@ -47,7 +48,7 @@ priv const WINGS_AT_HAND: u64 = 256
 /// The same for bases on land.
 priv const BASES_AT_HAND: u64 = 64
 
-/// False when a thread that helped has trapped.
+/// False when there was no memory for the jobs.
 priv fn Flights.read(mut flights: Flights, asked: Asked, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     let wanted = flights.begin(asked, mut withheld, mut times)
     let read: Vec<collector.air.wings.Aircraft> = []
@@ -93,7 +94,7 @@ priv fn read_bases(mut bases: collector.air.bases.Bases, at: collector.projectio
 
 /// What every job of the hour is told.
 @derive(Copy)
-struct Asked { at: collector.projection.At, hooks: Hooks, mode: record.file.CaptureMode, is_scored: bool }
+struct Asked { at: collector.projection.At, hooks: Hooks, rests: collector.capture.sampling.Rests, mode: record.file.CaptureMode, is_scored: bool }
 
 /// A job of the hour: what it keeps from hour to hour goes along and comes back. One of them is there, the others are empty.
 struct Errand {
@@ -110,7 +111,7 @@ struct Errand {
     statistics: Option<collector.air.sightings.Statistics> = .None
     withheld: collector.memory.Withheld
     times: collector.timing.TableTimes
-    /// False when a thread that helped has trapped.
+    /// False when there was no memory for the jobs.
     is_whole: bool = true
 }
 fn Errand.of(asked: Asked) -> Errand { Errand { asked, withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new() } }

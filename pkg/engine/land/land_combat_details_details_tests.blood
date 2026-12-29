@@ -113,15 +113,15 @@ priv fn put_leader_rules(mut made: engine.ship.MadeGame) {
 
 priv struct Fight { row: DetailsRow, arenas: DetailArenas }
 priv fn Fight.said(fight: Fight, span: engine.memory.Span) -> [u8] from { fight } { fight.arenas.text[span.start..span.start + span.length] }
-priv fn fight_of(made: engine.ship.MadeGame, with_members: bool) -> Result<Fight, engine.memory.Refused> {
+priv fn fight_of(made: engine.ship.MadeGame, with_members: bool) -> Result<Fight, engine.memory.Refused> { provide { engine.equipment.PreImages.Nothing } { fight_in(made, with_members, mut LandCombatDetailsDetailsLeaders.new()) } }
+priv fn fight_in(made: engine.ship.MadeGame, with_members: bool, mut leaders: LandCombatDetailsDetailsLeaders) -> Result<Fight, engine.memory.Refused> needs { engine.equipment.PreImages } {
     let arenas = DetailArenas.new()
     let found: Result<DetailsRow, engine.memory.Refused> = .Err(engine.memory.Refused { why: "no battle" })
-    let walk = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+    let walk = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
         let rows: Vec<engine.army.LandCombatRow> = []
         let participants: Vec<u64> = []
         let pointers: Vec<u64> = []
         let commanders = LandCombatDetailsDetailsCommanders.new()
-        let leaders = LandCombatDetailsDetailsLeaders.new()
         try engine.army.LandCombat.walk_members(CLASH_GAME, mut rows, mut participants, mut pointers) { source, members =>
             let known: Option<engine.army.LandCombatMembers> = if with_members { .Some(members) } else { .None }
             found = try LandCombatDetailsDetails.read_details_sharing(source, known, mut commanders, mut leaders, mut arenas)
@@ -180,6 +180,51 @@ test "of two leaders with one skill the field marshal counts, with his traits an
         let other: view SideDetails = fight.row.sides[1]
         assert other.commander == 0 && other.next_skill.is_none() && other.learning_threshold.is_none() && other.skill_modifiers.is_none() && other.side_input_refusals == [.None, .None, .None]
     }
+}
+
+priv fn read_again(made: engine.ship.MadeGame, mut leaders: LandCombatDetailsDetailsLeaders) -> bool { provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { leaders.renew(CLASH_GAME, .Who(MARSHAL)) } }
+test "who leads stands from hour to hour until he is read again, and his experience is that of the hour" {
+    let made = led_clash()
+    put_leader_rules(mut made)
+    let leaders = LandCombatDetailsDetailsLeaders.new()
+    provide { engine.equipment.PreImages.Nothing } {
+        let _ = fight_in(made, true, mut leaders)?
+        assert leaders.take_fresh() == [LeaderAsked.Who(MARSHAL)] && leaders.take_fresh().is_empty()
+        leaders.next_hour()
+        made.put_i64(MARSHAL + engine.army.UnitLeader.EXPERIENCE.offset, 77)
+        made.put_i64(0xe508, 400_000)
+        let next = fight_in(made, true, mut leaders)?
+        assert next.row == fight_of(made, true)?.row && next.arenas.learning == fight_of(made, true)?.arenas.learning && next.arenas.learning[0].experience == 400_000
+        assert leaders.take_fresh().is_empty()
+        // Another army of his is seen once somebody has read him again, and then everything is as if nobody had known him.
+        made.put_u64(MARSHAL + engine.army.ArmyLeader.FORMATION_REFERENCE.offset, (20 << 32) | 4721)
+        put_short(mut made, MARSHAL_TRAIT + engine.parts.UnitLeaderTrait.TOKEN.offset, std.bytes.of_str("other"))
+        leaders.next_hour()
+        assert fight_in(made, true, mut leaders)?.row.sides[0].commander_formation == (19 << 32) | 4721
+        assert read_again(made, mut leaders)
+        let (kept, anew) = (fight_in(made, true, mut leaders)?, fight_of(made, true)?)
+        assert kept.row == anew.row && kept.arenas.text == anew.arenas.text && kept.arenas.traits == anew.arenas.traits
+        // One who can't be read is asked for anew, and says why.
+        made.put_u64(MARSHAL_TRAIT, 0)
+        assert !read_again(made, mut leaders)
+        assert why(fight_in(made, true, mut leaders)) == "land combat object vtable mismatch"
+    }
+}
+priv layer engine.equipment.PreImages.Torn: engine.equipment.PreImages { fn image(_array: u64) -> Option<Result<engine.equipment.HolderImage, engine.memory.Refused>> { .Some(.Err(engine.memory.Refused { why: "torn" })) } }
+test "a leader whose portraits are written at this moment is shown as the hook has kept him" {
+    let made = led_clash()
+    let leaders = LandCombatDetailsDetailsLeaders.new()
+    let _ = provide { engine.equipment.PreImages.Nothing } { fight_in(made, true, mut leaders)? }
+    // As if he had a character, whose portraits lie somewhere.
+    let place = leaders.known.index_of_opt(MARSHAL) ?? { assert false; return }
+    leaders.known.with_value_mut(place, { mut known =>
+        known.portraits = 0x9900
+        known.presentation.character = 5
+    })
+    let quiet = provide { engine.equipment.PreImages.Nothing } { fight_in(made, true, mut leaders)? }
+    assert quiet.row.sides[0].presentation.character == 5
+    let written = provide { engine.equipment.PreImages.Torn } { fight_in(made, true, mut leaders)? }
+    assert written.row.sides[0].presentation.character == 0
 }
 
 test "what the program keeps for leaders may be missing without the leader" {

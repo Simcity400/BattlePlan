@@ -107,6 +107,23 @@ impl Sweep for Picky {
     fn wake(sweep: Picky) -> i32 { let _ = sweep.one; std.i32.MAX }
     fn remembers(sweep: Picky) -> i32 { let _ = sweep.one; std.i32.MAX }
     fn end(mut sweep: Picky, through: i32) { let _ = (sweep.one, through) }
+    fn shed(mut sweep: Picky) -> Option<Vec<u8>> { let _ = sweep.one; .Some([1]) }
+}
+
+test "a restart needs the same parts at the same cuts before it can finish a finding" {
+    let run = record.file.RunDirectory.starting(0, record.file.RunStart.nowhere())
+    for before in [1u64, 2u64] {
+        let sweeps: Vec<Picky> = [Picky { one: false }]
+        let passage = Passage.beside(move sweeps, run)
+        passage.shed_from_here([[std.hash.blake3([1u8]) for _ in 0..before]])
+        passage.take(run, record.write.Told { through: 25, tables: [] }, record.write.Stop.new())?
+        assert passage.counts == [1u64] && passage.take_parts().is_empty()
+        assert passage.is_whole_in(run) == (before == 1)
+    }
+    let sweeps: Vec<Picky> = [Picky { one: false }]
+    let changed = Passage.beside(move sweeps, run)
+    changed.shed_from_here([[std.hash.blake3([2u8])]])
+    assert (try changed.take(run, record.write.Told { through: 25, tables: [] }, record.write.Stop.new())) is .Err(.Held(.Inconsistent { .. }))
 }
 
 priv fn rows_of_all(sweeps: [Picky]) -> Vec<facts.kit.KeyRange> {
@@ -198,5 +215,60 @@ test "a table that is led from hour to hour knows the rows that are there as one
             assert rows_told(past.at(facts.kit.PRODUCTION_LINES)) == now
             before = now
         }
+    }
+}
+
+/// One number and a value in bytes for each of a succession of short-lived rows.
+priv struct Remembering { since: i32 = 0 }
+impl Sweep for Remembering {
+    fn reads(sweep: Remembering) -> Vec<facts.kit.Field> { let _ = sweep.since; [NUMBER, TEXT] }
+    fn hour(mut sweep: Remembering, mut past: Past) { sweep.since = past.hour - 2 }
+    fn wake(sweep: Remembering) -> i32 { let _ = sweep.since; std.i32.MAX }
+    fn goes_back(sweep: Remembering) -> bool { let _ = sweep.since; true }
+    fn remembers(sweep: Remembering) -> i32 { sweep.since }
+    fn end(mut sweep: Remembering, through: i32) { let _ = sweep.since; let _ = through }
+}
+
+test "a live sweep reuses the cells of gone rows and keeps their file numbers across a rewind and a return" {
+    let run = record.file.RunDirectory.starting(0, record.file.RunStart.nowhere())
+    for field in [NUMBER, TEXT] {
+        run.tables.push(record.write.table_of(.Recorded(field.table), .State, [(.Alive, .Number, 2), (.Value(field.column), field.kind(), 0)]))
+    }
+    let sweeps: Vec<Remembering> = [Remembering { since: 0 }]
+    let passage = Passage.beside(move sweeps, run)
+    let stop = record.write.Stop.new()
+    for hour in 0..129i32 {
+        let row = if hour == 128 { 0u64 } else { hour.to_u64() }
+        let told = record.write.Told { through: hour, tables: [] }
+        for field in [NUMBER, TEXT] {
+            let alive = record.write.ToldColumn.none(.Number)
+            let values = record.write.ToldColumn.none(field.kind())
+            if hour > 0 {
+                alive.add(hour.to_u64() - 1, hour, .Absent, 0, [])
+                values.add(hour.to_u64() - 1, hour, .Absent, 0, [])
+            }
+            alive.add(row, hour, .Value, 1, [])
+            values.add(row, hour, .Value, hour.to_i64() + 1, [hour.to_u8()])
+            let keys: Vec<record.file.Key> = if hour == 128 { [] } else { [facts.kit.key(0, row)] }
+            told.tables.push(record.write.ToldTable { table: .Recorded(field.table), keys, alive, columns: [(field.column, values)], standings: [], rows: .None })
+        }
+        passage.take(run, move told, stop)?
+        let lines: view facts.kit.TableAt = passage.past.at(facts.kit.PRODUCTION_LINES)
+        assert lines.rows() == [row.to_u32()] && lines.find(0, row) == .Some(row.to_u32())
+        assert lines.number(NUMBER, row.to_u32()) == .Some(hour.to_i64() + 1)
+        assert (passage.past.at(facts.kit.TAG_HOLDERS).bytes(TEXT, row.to_u32()) ?? []).eq([hour.to_u8()])
+    }
+    assert passage.past.moves(facts.kit.PRODUCTION_LINES).died == [127u32]
+    passage.past.go_to(126)
+    assert passage.past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 126) == .Some(127)
+    assert !passage.past.at(facts.kit.PRODUCTION_LINES).holds(0)
+    assert (passage.past.at(facts.kit.TAG_HOLDERS).bytes(TEXT, 126) ?? []).eq([126u8])
+    passage.past.go_to(128)
+    assert passage.past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(129)
+    assert (passage.past.at(facts.kit.TAG_HOLDERS).bytes(TEXT, 0) ?? []).eq([128u8])
+    for table in passage.past.tables.held {
+        assert table.keys.len() == 128 && table.key(127) == facts.kit.key(0, 127)
+        // The old row and the new one can overlap within the hour.
+        assert table.planes[0].len() <= 2 && table.alive.len() <= 2
     }
 }

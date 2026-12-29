@@ -87,6 +87,64 @@ priv fn BattleDetails.count_of(details: BattleDetails, kind: u8) -> u64 {
     if kind == COURSE { details.courses.len() } else if kind == COUNTRIES { details.countries.len() } else if kind == FLEETS { details.fleets.len() } else if kind == SHIP { details.ships.len() } else { 0 }
 }
 
+/// How many of each list were given out already (`BattleSweep.shed`). The lists that somebody looks a thing up in stay, and only what is new in them goes.
+@derive(Copy)
+struct DetailsGone { children: u32, courses: u32, countries: u32, fleets: u32, ships: u32, entries: u32, sides: u64, fleet_sides: u64, words: u64 }
+fn DetailsGone.nothing() -> DetailsGone { DetailsGone { children: 0, courses: 0, countries: 0, fleets: 0, ships: 0, entries: 0, sides: 0, fleet_sides: 0, words: 0 } }
+/// The memory that a part would give back, about.
+fn DetailWatch.weight(watch: DetailWatch, details: BattleDetails) -> u64 {
+    watch.book.weight() + (details.rows.len() + details.changes.len()) * std.mem.size_of<DetailStep>() + details.children.len() * std.mem.size_of<DetailChild>() + details.courses.len() * std.mem.size_of<FoundCourse>()
+        + (details.countries.len() + details.fleets.len()) * std.mem.size_of<FoundPair>() + details.entries.len() * std.mem.size_of<record.tables.base.SunkShipEntry>()
+}
+/// Takes out what nothing changes any more.
+fn DetailWatch.shed(mut watch: DetailWatch, mut details: BattleDetails) -> BattleDetails {
+    let part = std.mem.replace(mut details, BattleDetails.nothing())
+    let gone = watch.gone
+    watch.gone = DetailsGone {
+        children: gone.children + part.children.len().to_u32(), courses: gone.courses + part.courses.len().to_u32(), countries: gone.countries + part.countries.len().to_u32(), fleets: gone.fleets + part.fleets.len().to_u32()
+        ships: gone.ships + part.ships.len().to_u32(), entries: gone.entries + part.entries.len().to_u32(), sides: part.sides.len(), fleet_sides: part.fleet_sides.len(), words: part.words.len()
+    }
+    part.log = watch.book.shed()
+    details.sides = part.sides.clone()
+    details.fleet_sides = part.fleet_sides.clone()
+    details.words = part.words.clone()
+    details.texts = std.mem.take(mut part.texts)
+    part.drop_given(gone)
+    part
+}
+/// Leaves what an earlier part has of the lists that stay.
+priv fn BattleDetails.drop_given(mut details: BattleDetails, gone: DetailsGone) {
+    if gone.sides > 0 { details.sides = details.sides.slice(gone.sides, details.sides.len()) }
+    if gone.fleet_sides > 0 { details.fleet_sides = details.fleet_sides.slice(gone.fleet_sides, details.fleet_sides.len()) }
+    if gone.words > 0 { details.words = details.words.slice(gone.words, details.words.len()) }
+}
+/// The rows of a run out of its parts.
+fn BattleDetails.joined(move parts: Vec<BattleDetails>) -> BattleDetails {
+    let all = BattleDetails.nothing()
+    let logs: Vec<facts.kit.LogRows> = []
+    let changes: Vec<DetailStep> = []
+    for part in move parts {
+        let BattleDetails { log, rows, changes: told, children, courses, countries, fleets, ships, sides, fleet_sides, entries, words, texts } = part
+        logs.push(log)
+        changes.append_move(told)
+        all.rows.append_move(rows)
+        all.children.append_move(children)
+        all.courses.append_move(courses)
+        all.countries.append_move(countries)
+        all.fleets.append_move(fleets)
+        all.ships.append_move(ships)
+        all.sides.append_move(sides)
+        all.fleet_sides.append_move(fleet_sides)
+        all.entries.append_move(entries)
+        all.words.append_move(words)
+        all.texts = texts
+    }
+    let (log, order) = facts.sweep.joined_log(logs)
+    all.log = log
+    all.changes = [changes[at.to_u64()] for at in order if at.to_u64() < changes.len()]
+    all
+}
+
 /// A battle that something may still happen to. `result`: the number of its result. `sources`: the combats that it sums up, with their hours.
 /// `emitted`: the ships that were named in it. `combats`, `results`: what the row is found under. `last_*`: what the rows below it told last.
 priv struct Detail {
@@ -129,16 +187,18 @@ struct DetailWatch {
     list: SunkList
     /// How many different entries of the list were looked at.
     entries: u64
+    gone: DetailsGone
     wake: i32
 }
 fn DetailWatch.new(run: u32) -> DetailWatch {
-    DetailWatch { run, book: facts.sweep.LogBook.new(), battles: [], lives: Map.new(), results: Map.new(), active: [], by_combat: Map.new(), unread: [], crews: Map.new(), regrouped: [], list: SunkList.new(), entries: 0, wake: std.i32.MAX }
+    DetailWatch { run, book: facts.sweep.LogBook.new(), battles: [], lives: Map.new(), results: Map.new(), active: [], by_combat: Map.new(), unread: [], crews: Map.new(), regrouped: [], list: SunkList.new(), entries: 0, gone: DetailsGone.nothing(), wake: std.i32.MAX }
 }
 fn DetailWatch.tell(mut watch: DetailWatch, hour: i32, dark: Option<str>) { watch.book.tell(hour, dark) }
 fn DetailWatch.end(mut watch: DetailWatch, through: i32, mut details: BattleDetails) {
     let (log, order) = watch.book.finish(through)
     details.log = log
     details.changes = [details.changes[at.to_u64()] for at in order]
+    details.drop_given(watch.gone)
 }
 
 /// The tables of which a change of standing has everything looked at again.
@@ -200,6 +260,7 @@ priv fn DetailWatch.note_combat(mut watch: DetailWatch, combat: u64, place: u32)
 /// A battle that goes on. Nothing is looked at once its result is there, or while no row about it moves. `fought`: the battles of which more moved than the
 /// planes or the name of a fleet.
 priv fn DetailWatch.follow(mut watch: DetailWatch, tables: facts.kit.Tables, hour: i32, live: LiveRow, is_all: bool, moved: [u64], fought: [u64], mut crowds: CrowdBook, mut told: SideBook, mut details: BattleDetails, mut touched: Vec<u32>) {
+    let gone = watch.gone
     let known = watch.lives.get_cloned((live.combat, live.first_hour))
     let place: u32 = if known is .Some(own) { own } else {
         let now = DetailShown { is_result: false, combat: live.combat, start: live.first_hour, end: .None, end_seen: false, province: .None, port_strike: false, status: GOES_ON, sides: FoundPair { attacker: 0, defender: 0 }, ship_read: .None }
@@ -220,8 +281,8 @@ priv fn DetailWatch.follow(mut watch: DetailWatch, tables: facts.kit.Tables, hou
         watch.battles[own].now.status = GOES_ON
         let ic = lost_ic(watch.battles[own].lost, sunk)
         watch.battles[own].course = FoundCourse { status: GOES_ON, resulted: false, ships: crowd.ships, convoys: crowd.convoys, sunk, convoys_sunk, ic }
-        watch.battles[own].tell_course(hour, mut details)
-        watch.battles[own].tell_countries(hour, mut details)
+        watch.battles[own].tell_course(hour, gone, mut details)
+        watch.battles[own].tell_countries(hour, gone, mut details)
     }
     touched.push(place)
     // The names of the fleets are put together only when others fight or one of them moved.
@@ -233,7 +294,7 @@ priv fn DetailWatch.follow(mut watch: DetailWatch, tables: facts.kit.Tables, hou
     let fleets = FoundPair { attacker, defender }
     if watch.battles[own].last_fleets != .Some(fleets) {
         details.fleets.push(fleets)
-        watch.battles[own].pending.push(DetailChild { hour, kind: FLEETS, place: details.fleets.len().to_u32() - 1 })
+        watch.battles[own].pending.push(DetailChild { hour, kind: FLEETS, place: gone.fleets + details.fleets.len().to_u32() - 1 })
         watch.battles[own].last_fleets = .Some(fleets)
     }
 }
@@ -247,20 +308,20 @@ priv fn Detail.place_side(mut own: Detail, side: u64, told: SideNow) {
     if told.slots.is_empty() && !own.slots[side].slots.is_empty() { return }
     own.slots[side] = SideNow { slots: told.slots.clone(), why: told.why.clone() }
 }
-priv fn Detail.tell_course(mut own: Detail, hour: i32, mut details: BattleDetails) {
+priv fn Detail.tell_course(mut own: Detail, hour: i32, gone: DetailsGone, mut details: BattleDetails) {
     if own.last_course == .Some(own.course) { return }
     details.courses.push(own.course)
-    own.pending.push(DetailChild { hour, kind: COURSE, place: details.courses.len().to_u32() - 1 })
+    own.pending.push(DetailChild { hour, kind: COURSE, place: gone.courses + details.courses.len().to_u32() - 1 })
     own.last_course = .Some(own.course)
 }
-priv fn Detail.tell_countries(mut own: Detail, hour: i32, mut details: BattleDetails) {
+priv fn Detail.tell_countries(mut own: Detail, hour: i32, gone: DetailsGone, mut details: BattleDetails) {
     let (attackers, defenders) = (own.slots[0].found(mut details.texts), own.slots[1].found(mut details.texts))
     let (attacker, defender) = (side_place(mut details.sides, attackers), side_place(mut details.sides, defenders))
     let pair = FoundPair { attacker, defender }
     own.now.sides = pair
     if own.last_countries == .Some(pair) { return }
     details.countries.push(pair)
-    own.pending.push(DetailChild { hour, kind: COUNTRIES, place: details.countries.len().to_u32() - 1 })
+    own.pending.push(DetailChild { hour, kind: COUNTRIES, place: gone.countries + details.countries.len().to_u32() - 1 })
     own.last_countries = .Some(pair)
 }
 /// The fleets of both sides by their task forces, and those by which the battle is looked at again.
@@ -297,6 +358,7 @@ fn fleet_name(fleets: facts.kit.TableAt, row: u32) -> Option<str> {
     if read is .Some(.Some(bytes)) { clean_text(bytes) } else { .None }
 }
 priv fn DetailWatch.end_battles(mut watch: DetailWatch, at: BattleHour, mut details: BattleDetails, mut touched: Vec<u32>) {
+    let gone = watch.gone
     for (combat, first_hour) in watch.active {
         if at.has_live(combat, first_hour) { continue }
         let .Some(place) = watch.lives.get_cloned((combat, first_hour)) else { continue }
@@ -306,13 +368,14 @@ priv fn DetailWatch.end_battles(mut watch: DetailWatch, at: BattleHour, mut deta
         watch.battles[own].now.end_seen = true
         watch.battles[own].course.status = ENDED
         watch.battles[own].course.resulted = false
-        watch.battles[own].tell_course(at.hour, mut details)
+        watch.battles[own].tell_course(at.hour, gone, mut details)
         touched.push(place)
     }
     for (combat, _) in watch.active { if !at.lives.any({ live => live.combat == combat }) { let _ = watch.crews.remove(combat) } }
     watch.active = [(live.combat, live.first_hour) for live in at.lives]
 }
 priv fn DetailWatch.take_results(mut watch: DetailWatch, past: facts.sweep.Past, at: BattleHour, origins: Origins, is_all: bool, mut details: BattleDetails, mut touched: Vec<u32>) {
+    let gone = watch.gone
     let results: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULTS)
     let seen: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_OBSERVATIONS)
     let sources: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_SOURCES)
@@ -359,8 +422,8 @@ priv fn DetailWatch.take_results(mut watch: DetailWatch, past: facts.sweep.Past,
         for side in 0..2u64 { watch.battles[own].place_side(side, sides[side]) }
         watch.battles[own].course.status = status
         watch.battles[own].course.resulted = true
-        watch.battles[own].tell_course(at.hour, mut details)
-        watch.battles[own].tell_countries(at.hour, mut details)
+        watch.battles[own].tell_course(at.hour, gone, mut details)
+        watch.battles[own].tell_countries(at.hour, gone, mut details)
         touched.push(place)
     }
 }
@@ -400,19 +463,19 @@ priv fn DetailWatch.name_ships(mut watch: DetailWatch, past: facts.sweep.Past, h
             let own = place.to_u64()
             if !watch.battles[own].holds(combat, sink_hour) || watch.battles[own].emitted.contains(emitted) { continue }
             watch.battles[own].emitted.push(emitted.clone())
-            if named is .None { named = .Some(details.name_ship(past.tables, watch.list.known[ship])) }
+            if named is .None { named = .Some(details.name_ship(past.tables, watch.list.known[ship], watch.gone)) }
             watch.battles[own].pending.push(DetailChild { hour, kind: SHIP, place: named ?? 0 })
             touched.push(place)
         }
     }
 }
 /// Keeps what a ship and its cause are called by.
-priv fn BattleDetails.name_ship(mut details: BattleDetails, tables: facts.kit.Tables, entry: record.tables.base.SunkShipEntry) -> u32 {
+priv fn BattleDetails.name_ship(mut details: BattleDetails, tables: facts.kit.Tables, entry: record.tables.base.SunkShipEntry, gone: DetailsGone) -> u32 {
     details.entries.push(entry.clone())
     let word = details.word(tables, entry.class_token)
     let killer_word = details.word(tables, if entry.attribution_class_present != 0 { entry.attribution_class_token } else { 0 })
-    details.ships.push(NamedSunk { entry: details.entries.len().to_u32() - 1, word, killer_word })
-    details.ships.len().to_u32() - 1
+    details.ships.push(NamedSunk { entry: gone.entries + details.entries.len().to_u32() - 1, word, killer_word })
+    gone.ships + details.ships.len().to_u32() - 1
 }
 /// The place of a class's spelling. Where it cannot be read it is taken as none.
 priv fn BattleDetails.word(mut details: BattleDetails, tables: facts.kit.Tables, token: u32) -> u32 {
@@ -430,9 +493,9 @@ priv fn DetailWatch.publish(mut watch: DetailWatch, place: u32, hour: i32, mut d
     let (combats, results) = (new_numbers(watch.battles[own].combats, watch.battles[own].told_combats), new_numbers(watch.battles[own].results, watch.battles[own].told_results))
     let is_new = watch.battles[own].shown is .None
     if !is_new && watch.battles[own].shown == .Some(now) && children.is_empty() && combats.is_empty() && results.is_empty() { return }
-    let first = details.children.len().to_u32()
+    let first = watch.gone.children + details.children.len().to_u32()
     details.children.append_copy(children)
-    let step = DetailStep { shown: now, first, end: details.children.len().to_u32() }
+    let step = DetailStep { shown: now, first, end: watch.gone.children + details.children.len().to_u32() }
     if is_new {
         watch.battles[own].row = watch.book.born(hour, place.to_u64())
         details.rows.push(step)
@@ -642,30 +705,4 @@ pub fn capitalised(text: str) -> str {
     out.push(game.text.upper(first))
     out.push(text[first.len()..])
     out
-}
-/// The rows of a run out of its parts.
-fn BattleDetails.joined(move parts: Vec<BattleDetails>) -> BattleDetails {
-    let all = BattleDetails.nothing()
-    let logs: Vec<facts.kit.LogRows> = []
-    let changes: Vec<DetailStep> = []
-    for part in move parts {
-        let BattleDetails { log, rows, changes: told, children, courses, countries, fleets, ships, sides, fleet_sides, entries, words, texts } = part
-        logs.push(log)
-        changes.append_move(told)
-        all.rows.append_move(rows)
-        all.children.append_move(children)
-        all.courses.append_move(courses)
-        all.countries.append_move(countries)
-        all.fleets.append_move(fleets)
-        all.ships.append_move(ships)
-        all.sides.append_move(sides)
-        all.fleet_sides.append_move(fleet_sides)
-        all.entries.append_move(entries)
-        all.words.append_move(words)
-        all.texts = texts
-    }
-    let (log, order) = facts.sweep.joined_log(logs)
-    all.log = log
-    all.changes = [changes[at.to_u64()] for at in order if at.to_u64() < changes.len()]
-    all
 }

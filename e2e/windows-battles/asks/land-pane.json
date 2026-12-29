@@ -1,0 +1,24 @@
+{
+ "about": "Click a land battle in the Land Battles widget on a page: app wait --pictured settles only once the game window has a picture, and the battle pane shows the combat window rather than a dark loading box",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "stack": "campaign",
+ "session": "battle",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(changed(defaults.settings, 'folders.game', game), 'map.muted', True))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(user)"}},
+  [["session", "start", "battle", "--size", "1500x950", "--scale", "1", "--idle", "5", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(campaign)", "--hour", "60820000", "--timeout", "600"]],
+  [["app", "show", "analytics", "--timeout", "60"]],
+  [["app", "page", "--new", "Battles", "--no-settle"]],
+  [["app", "page", "Battles", "--add", "land-battles/default", "--timeout", "120"]],
+  [["app", "widget", "Land Battles", "--expand", "--timeout", "120"]],
+  [["app", "click", "9th Battle of Amiens", "--within", "Land Battles", "--role", "cell", "--timeout", "60"]],
+  [["app", "wait", "--pictured", "--timeout", "60"], "it.met is True"],
+  [["app", "ui", "--all", "--limit", "0"], "one(it.nodes, role='dialog', name='Land Battle') is not None", "game_pane = one(it.nodes, role='group', name='Battle Window')", "game_pane.value is None", "rect = game_pane.box"],
+  [["app", "shot"], "pane = picture(it.path).part(rect, inside=12)", "varied(pane)", "apart(pane, 0 * pane + pane[0, 0]) > 20"],
+  [["session", "stop", "battle"]]
+ ]
+}

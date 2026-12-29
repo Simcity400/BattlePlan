@@ -197,7 +197,7 @@ test "the same battle keeps its row when the full log replaces the early page" {
 test "the list of battles has those as well that the chosen country came into later" {
     let on = views.shared.Known { hour: HOUR, world: views.shared.World.nobody(), tenures: facts.shared.Tenures.none("nobody knows"), room: views.shared.Room {} }
     assert land_battles_page(made_options(.LandBattles, []), on).filter is .None
-    assert land_battles_page(made_options(.LandBattles, [(views.shared.COUNTRY, .Country(.Some("GER#5")))]), on).filter == .Some(facts.kit.Filter.of(facts.land.BATTLES_COUNTRY, [5, facts.kit.joined_later(5)]))
+    assert land_battles_page(made_options(.LandBattles, [(views.shared.COUNTRY, .Country(.Some("GER#5")))]), on).filter == .Some(facts.kit.Filter.of_countries(facts.land.BATTLES_COUNTRY, [5, facts.kit.joined_later(5)]))
 }
 test "battles are numbered by their place, and won or lost for the chosen country" {
     assert [ordinal(number) for number in [1i64, 2, 3, 4, 11, 12, 13, 21, 102, 111]] == ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "102nd", "111th"]

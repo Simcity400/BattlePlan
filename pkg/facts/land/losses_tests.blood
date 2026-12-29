@@ -6,6 +6,7 @@ priv const GERMANS: u32 = 1
 priv const ITALIANS: u32 = 2
 priv const FIRST: u64 = 77u64 << 32
 priv const GROUP: u64 = 900
+
 /// The hour at which day number `of` of March 1939 begins; 32 is the first of April.
 fn march(of: i32) -> i32 { game.time.month_first_hour(1939 * 12 + 2) + (of - 1) * 24 }
 
@@ -15,7 +16,7 @@ fn march(of: i32) -> i32 { game.time.month_first_hour(1939 * 12 + 2) + (of - 1) 
 struct Scene {
     hour: i32, fights: bool = true, units: i64 = 100, later: i32 = 0, readable: bool = true, germans_play: bool = true, players_read: bool = true, is_group: bool = false, italy: bool = true
     /// The army has no order any more, whatever it was.
-    gone: bool = false
+    gone: bool = false, second_design: Option<i64> = .None
 }
 
 priv fn number(value: i64) -> facts.kit.Made { .Number(value) }
@@ -27,7 +28,15 @@ fn tables_of(scene: Scene) -> Vec<facts.kit.TableAt> {
     let whole: facts.kit.Stand = if scene.readable { .Complete } else { .Unavailable }
     let log = facts.kit.made_table([facts.kit.COMBAT_LOG_GROUPS.rows()], whole, [(facts.kit.key(GERMANS.to_u64(), FIRST), [])])
     let months = facts.kit.made_table([MONTH_DATE], .Complete, [(facts.kit.key(GERMANS.to_u64() << 8, 77u64 << 40), [on_the_second(scene.later)])])
-    let listed = facts.kit.made_table([LISTED_DATE, LISTED_AMOUNT], .Complete, [(facts.kit.key(GERMANS.to_u64() << 24, (77u64 << 56) | 3), [on_the_second(scene.later), number(scene.units)])])
+    let designs: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    let tokens: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for (design, units) in [(3u64, Option<i64>.Some(scene.units)), (4, scene.second_design)] {
+        if units is .Some(amount) {
+            designs.push((facts.kit.key(GERMANS.to_u64() << 24, (77u64 << 56) | design), [on_the_second(scene.later), number(amount)]))
+            tokens.push((facts.kit.key(0, (design << 32) | DESIGN_REFERENCE), [number(8)]))
+        }
+    }
+    let listed = facts.kit.made_table([LISTED_DATE, LISTED_AMOUNT], .Complete, designs)
     let players = facts.kit.made_table([PLAYER], if scene.players_read { .Complete } else { .InPart }, [(facts.kit.key(0, 1), [number(GERMANS.to_i64())]), (facts.kit.key(0, 2), [number(ITALIANS.to_i64())])])
     if !scene.fights {
         log = facts.kit.without(move log, 0)
@@ -42,7 +51,7 @@ fn tables_of(scene: Scene) -> Vec<facts.kit.TableAt> {
     let orders = facts.kit.made_table([IS_GROUP, PARENT, ORDERS_NAME], .Complete, [(facts.kit.key(0, FIRST), [number(if scene.is_group { 1 } else { 0 }), number(GROUP.to_i64()), .Missing]), (facts.kit.key(0, GROUP), [number(1), number(0), .Bytes(name.into_vec())])])
     made.push(if scene.gone { facts.kit.without(move orders, 0) } else { move orders })
     made.push(facts.kit.made_table([READ_HOUR], .Complete, [(facts.kit.key(0, (facts.kit.COMBAT_LOG_EQUIPMENT.id.to_u64() << 32) | GERMANS.to_u64()), [number(march(60).to_i64())])]))
-    made.push(facts.kit.made_table([DESIGN_TOKEN], .Complete, [(facts.kit.key(0, (3u64 << 32) | DESIGN_REFERENCE), [number(8)])]))
+    made.push(facts.kit.made_table([DESIGN_TOKEN], .Complete, tokens))
     made.push(facts.kit.made_table([WORD], .Complete, [(facts.kit.key(0, 8), [facts.kit.text("rifle")])]))
     let fields = losses_reads()
     for field in LOGGING_READS { fields.push(field) }
@@ -82,6 +91,19 @@ fn rows_of(answer: facts.kit.Answer) -> Vec<(str, i64, str)> {
 }
 priv fn whole_line() -> LossEntry { LossEntry.first(march(1)) }
 const SPRING: i32 = 1939 * 12 + 2
+
+test "two designs of one type with a monthly loss beyond i64 name the missing amount" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for more in [0i64, 1] {
+            let scene = Scene { hour: march(1), units: std.i64.MAX, second_design: .Some(more) }
+            let found = find_in([scene], march(2))
+            let rows = told(found, scene, whole_line(), .Type)
+            assert rows[0].0 == "s5/m$SPRING/t:rifle_type"
+            if more == 0 { assert rows[0].1 == std.i64.MAX && rows[0].2 == "" }
+            else { assert rows[0].2 == Unknown.Amount.text() }
+        }
+    }
+}
 
 test "a month keeps what the log held in the last hour that had it, however it is split" {
     let after = Scene { hour: march(7), fights: false }

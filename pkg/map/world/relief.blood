@@ -83,6 +83,9 @@ pub fn Relief.unread() -> Relief { Relief { pictures: [], own_heights: [], refle
 pub fn Relief.is_unread(relief: Relief) -> bool { relief.pictures.is_empty() }
 pub fn Relief.picture(relief: Relief, paint: Paint) -> map.base.CardPicture { relief.pictures[std.arena.Ordinal.index(paint)] }
 
+/// Whether the shaders of the ground sample the height of each pixel of the map.
+pub fn Relief.samples_map(relief: Relief) -> bool { !relief.pictures.is_empty() && relief.own_heights.is_empty() }
+
 /// The height of each pixel of the map, whatever the shaders of the ground sample.
 pub fn Relief.map_heights(relief: Relief) -> map.base.CardPicture { if relief.own_heights.is_empty() { relief.picture(.Heights) } else { relief.own_heights[0] } }
 

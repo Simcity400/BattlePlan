@@ -22,7 +22,7 @@ pub enum Asked { Rows, Lines, Pages, Spans }
 pub struct WidgetAsk { pub key: u64, pub time: settings.pages.TimeMode, pub questions: facts.all.Questions, pub leads: Option<Asked> = .None }
 
 pub struct Board {
-    /// The answers, for `Campaign.names`, `keys`, `sorted`, `widest` and the like, at the places that `Board.place` tells.
+    /// The answers, for `Campaign.names`, `keys`, `sorted` and the like, at the places that `Board.place` tells.
     pub given: facts.all.Answers
     /// Those of `PageHour.next`, at the same places. Answers of one version show the same, also when one stands here and the other in `given`.
     pub ahead: facts.all.Answers
@@ -30,6 +30,8 @@ pub struct Board {
     /// Everything that is ready and asked, each once, with the hour where it is not the page's. The slots hold every question of all widgets;
     /// each ready one names its place in `asked`, `given` and `ahead`.
     asked: facts.all.Questions
+    /// All that its widgets ask, ready or not, in the order of the slots.
+    wanted: facts.all.Questions = facts.all.Questions {}
     rows: Vec<Slot>
     lines: Vec<Slot>
     pages: Vec<Slot>
@@ -56,6 +58,7 @@ pub struct Board {
     did: Did
     searching: Searching
     drawing: Drawing
+    whole: Whole
     /// The first widget whose rows the last turn had no time for.
     behind: Option<u64>
     /// The widget with which this turn began, and the one with which the next begins (`go_round`).
@@ -89,8 +92,8 @@ priv fn Widget.at(widget: Widget, list: Asked) -> [u64] from { widget } {
 }
 /// `fault`: why it is not answered in any hour for now. `body`: `.Picture`, or why there is no answer in this one. `version`: that of the answer.
 /// `asked`: its place in `Board.asked`, `given` and `ahead`, or nothing while its readiness is not `.Ready`. `is_beside`: somebody beside the frames looks
-/// for the page or draws the lines, or the next turn works out the rows. `is_awaited`: the newest rows are being looked for.
-priv struct Slot { ready: Readiness, fault: Option<value.body.Body>, body: value.body.Body, version: u64, asked: Option<u64> = .None, hour: Option<i32> = .None, is_beside: bool = false, is_awaited: bool = false, dataset: Option<facts.all.Dataset> = .None }
+/// for the page or draws the lines, or the next turn works out the rows. `is_awaited`: the newest rows are being looked for. `told`: `Campaign.told_with` when it was asked.
+priv struct Slot { ready: Readiness, fault: Option<value.body.Body>, body: value.body.Body, version: u64, asked: Option<u64> = .None, hour: Option<i32> = .None, is_beside: bool = false, is_awaited: bool = false, dataset: Option<facts.all.Dataset> = .None, told: u64 = 0 }
 priv fn Slot.new() -> Slot { Slot { ready: .Making, fault: .None, body: .Waiting, version: 0 } }
 priv fn Board.slots(board: Board, list: Asked) -> [Slot] from { board } {
     match list { .Rows => board.rows.view_of(), .Lines => board.lines.view_of(), .Pages => board.pages.view_of(), .Spans => board.spans.view_of() }
@@ -99,7 +102,7 @@ priv fn Board.slots(board: Board, list: Asked) -> [Slot] from { board } {
 pub fn Board.nothing() -> Board {
     Board {
         given: facts.all.Answers.nothing(), ahead: facts.all.Answers.nothing(), widgets: [], asked: facts.all.Questions {}, rows: [], lines: [], pages: [], spans: [], nobody: Shown.nothing()
-        held: record.hour.Held.EVER, line: 0, now: PageHour { hour: std.i32.MIN }, ahead_for: .None, state: 0, named: 0, moves: 0, is_due: true, is_laid: false, count: OWN_VERSIONS, did: Did {}, searching: Searching {}, drawing: Drawing {}, behind: .None, answering: ANSWERING, untold: []
+        held: record.hour.Held.EVER, line: 0, now: PageHour { hour: std.i32.MIN }, ahead_for: .None, state: 0, named: 0, moves: 0, is_due: true, is_laid: false, count: OWN_VERSIONS, did: Did {}, searching: Searching {}, drawing: Drawing {}, whole: Whole { answers: facts.all.Answers.nothing() }, behind: .None, answering: ANSWERING, untold: []
     }
 }
 /// The widgets that can be seen, whenever they are others or read something else than before. Reads that several share are asked once.
@@ -122,17 +125,39 @@ pub fn Board.ask(mut board: Board, asks: [WidgetAsk]) {
 priv fn key_at(widgets: [Widget], at: u64) -> Option<u64> { if at < widgets.len() { .Some(widgets[at].ask.key) } else { .None } }
 fn Board.place_or_first(board: Board, key: Option<u64>) -> u64 { if key is .Some(own) { board.find(own) ?? 0 } else { 0 } }
 
+/// What pages and campaigns have let go of between two frames. To free it takes 1 to 2 ms, which the turn of a click does not have: whoever takes it lets it fall beside the frames.
+pub struct Left { tables: Vec<facts.all.TablesLeft> = [], answers: Vec<facts.all.Answers> = [], found: Vec<facts.all.Found> = [], kept: Vec<record.hour.Kept> = [], columns: Vec<record.hour.ColumnsLeft> = [] }
+pub fn Left.is_empty(left: Left) -> bool { left.tables.is_empty() && left.answers.is_empty() && left.found.is_empty() && left.kept.is_empty() && left.columns.is_empty() }
+
 /// Nobody looks at the board for now: it keeps the answers of its hour, so whoever comes back to it in the same hour has its picture at once, and lets
 /// go of the tables behind them and of the hour that was read ahead. The turn of another hour reads them again.
-pub fn Board.rest(mut board: Board) {
-    board.given.let_go_of_tables()
+pub fn Board.rest(mut board: Board, mut left: Left) {
+    left.tables.push(board.given.part_with_tables())
     board.rest_searching()
     let before = std.mem.replace(mut board.ahead, facts.all.Answers.nothing())
     board.ahead.searches.is_beside = before.searches.is_beside
     board.ahead.drawn.is_beside = before.drawn.is_beside
+    left.answers.push(before)
+    // The turn after it is no rest: it reads the next hour again, if there was one.
+    if board.ahead_for is .Some(_) { board.is_due = true }
     board.ahead_for = .None
     for widget in mut board.widgets { widget.shown.next = .None }
-    // The turn after it is no rest: it reads the next hour again, if there is one.
+}
+/// Lets go of per-hour row answers, tables, search copies and private histories on an unshown page while keeping drawn charts and log pages.
+pub fn Board.let_go(mut board: Board, mut left: Left) {
+    board.rest(mut left)
+    board.lose_search()
+    let lines_beside = board.drawing.is_beside
+    board.drawing = Drawing { is_beside: lines_beside }
+    board.behind = .None
+    board.given.let_go_of_rows()
+    board.is_laid = false
+    for slot in mut board.rows { slot.asked = .None; slot.version = 0 }
+    for widget in mut board.widgets {
+        widget.shown = Shown.nothing()
+        widget.seen.clear()
+    }
+    board.held = record.hour.Held.EVER
     board.is_due = true
 }
 /// How many tables it holds.
@@ -160,7 +185,7 @@ pub enum Turned {
 /// (95 of 100: 1.2) once the columns of the page are held, 1.0 (1.5) before that.
 pub fn Campaign.turn(campaign: Campaign, line: u64, now: PageHour, mut board: Board) -> Turned needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     if campaign.begin_turn(line, now, mut board) is .Some(turned) { return turned }
-    let is_turned = board.go_on_to(now)
+    let is_turned = board.go_on_to(campaign.lines[line], now)
     let read = try campaign.answer_all(line, now.hour, board.asked, mut board.given)
     if read is .Err(_) { return board.keep_before(is_turned) }
     campaign.end_turn(line, now, is_turned, true, mut board)
@@ -170,12 +195,14 @@ pub fn Campaign.turn(campaign: Campaign, line: u64, now: PageHour, mut board: Bo
 pub fn Campaign.turn_in_time(campaign: Campaign, line: u64, now: PageHour, begun: std.time.Timer, mut board: Board) -> Turned needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     if !board.drawing.is_beside { return campaign.turn(line, now, mut board) }
     if campaign.begin_turn(line, now, mut board) is .Some(turned) { return turned }
-    let is_turned = board.go_on_to(now)
+    let is_turned = board.go_on_to(campaign.lines[line], now)
     let read = try campaign.answer_what_fits(line, now.hour, begun, mut board)
     if read is .Err(_) { return board.keep_before(is_turned) }
     // A page that fills the turn with this hour has no time for the next one.
     campaign.end_turn(line, now, is_turned, board.behind is .None && begun.elapsed_ns() < TIME_FOR_NEXT, mut board)
 }
+/// Somebody beside the frames asks for it, and what he has goes out at once: each turn then answers one widget, however much time there is. `on`: from now on; else as many as a turn has time for.
+pub fn Board.answer_one_by_one(mut board: Board, on: bool) { board.answering = if on { 0 } else { ANSWERING } }
 /// Settles what the board asks now; nothing more is to be done where nothing changes.
 priv fn Campaign.begin_turn(campaign: Campaign, line: u64, now: PageHour, mut board: Board) -> Option<Turned> needs { facts.kit.Content } {
     board.did = Did {}
@@ -185,7 +212,13 @@ priv fn Campaign.begin_turn(campaign: Campaign, line: u64, now: PageHour, mut bo
     board.ahead.go_on(now.jumps, now.is_playing, now.has_time)
     board.given.await_rest(board.awaits_rest())
     board.ahead.await_rest(board.awaits_rest())
-    let is_other = board.is_due || board.line != own.id || board.state != campaign.state || board.named != campaign.named || board.moves != campaign.moves
+    let is_other = board.is_due || board.line != own.id || board.state != campaign.state || board.named != campaign.named || !board.stands(campaign, line)
+    if !is_other && board.moves != campaign.moves {
+        board.moves = campaign.moves
+        board.untold = campaign.unwanted(board.wanted.datasets())
+        board.parts = campaign.parts_of(line, board.wanted)
+        board.newest = campaign.newest_of(line, board.wanted)
+    }
     if !is_other && board.behind is .None && board.rests(now) && !board.is_time_again() {
         // The page may still have pictures to make.
         board.began = board.start
@@ -198,6 +231,7 @@ priv fn Campaign.begin_turn(campaign: Campaign, line: u64, now: PageHour, mut bo
     let is_only_more = board.called == campaign.called
     if board.state != campaign.state {
         board.drawing.is_lost = false
+        board.whole.is_lost = false
         // Only a campaign that took the place of the one asked before can say from which hour on it tells something else.
         let from = if board.state == campaign.came_from { campaign.anew_from } else { std.i32.MIN }
         // The recording says what it said, and only something of the game's files has come: what does not rest on that stays, also the lines that somebody draws now. A campaign that took another's place may
@@ -207,12 +241,17 @@ priv fn Campaign.begin_turn(campaign: Campaign, line: u64, now: PageHour, mut bo
         let is_named_anew = board.named != campaign.named
         board.given.start_anew(from, { dataset => if !is_same { .Nothing } else if is_named_anew { campaign.stays_since(dataset, renewed).without_names(dataset) } else { campaign.stays_since(dataset, renewed) } }, { dataset => is_same && is_only_more && !(dataset.descriptor().needs_content && campaign.rests_on_news(dataset, renewed)) })
         board.ahead.start_anew(from, { _ => .Nothing }, { dataset => is_same && is_only_more && !(dataset.descriptor().needs_content && campaign.rests_on_news(dataset, renewed)) })
-        if is_same && board.drawing.is_away && board.drawing.state == board.state && !board.drawing.sent.any({ dataset => campaign.rests_on_news(dataset, renewed) }) { board.drawing.state = campaign.state }
+        if is_same {
+            board.drawing.away.go_on(board.state, renewed, campaign)
+            board.whole.away.go_on(board.state, renewed, campaign)
+        }
+        board.whole.answers.start_anew(from, { dataset => if !is_same { .Nothing } else if is_named_anew { campaign.stays_since(dataset, renewed).without_names(dataset) } else { campaign.stays_since(dataset, renewed) } }, { _ => false })
         if board.state == campaign.came_from {
             let orders_from = campaign.orders_anew_from(own.id)
             if orders_from < from {
                 forget_order_charts(mut board.given, orders_from)
                 forget_order_charts(mut board.ahead, orders_from)
+                forget_order_charts(mut board.whole.answers, orders_from)
             }
         }
     } else if board.named != campaign.named {
@@ -220,10 +259,11 @@ priv fn Campaign.begin_turn(campaign: Campaign, line: u64, now: PageHour, mut bo
         let all: facts.all.Stays = .All
         board.given.start_anew(std.i32.MAX, { dataset => all.without_names(dataset) }, { _ => is_only_more })
         board.ahead.start_anew(std.i32.MAX, { dataset => all.without_names(dataset) }, { _ => is_only_more })
+        board.whole.answers.start_anew(std.i32.MAX, { dataset => all.without_names(dataset) }, { _ => is_only_more })
     }
     if is_other {
         board.is_laid = false
-        board.plan(campaign, line)
+        board.plan(campaign, line, now.hour)
         board.ahead_for = .None
     }
     board.line = own.id
@@ -235,10 +275,10 @@ priv fn Campaign.begin_turn(campaign: Campaign, line: u64, now: PageHour, mut bo
     .None
 }
 /// The answers that were read ahead become those of the hour, if they are of it.
-priv fn Board.go_on_to(mut board: Board, now: PageHour) -> bool {
+priv fn Board.go_on_to(mut board: Board, line: record.hour.Line, now: PageHour) -> bool {
     let is_turned = board.ahead_for == .Some(now.hour)
     if is_turned { std.mem.swap(mut board.given, mut board.ahead) }
-    board.lay_drawn()
+    board.lay_drawn(line, now.hour)
     is_turned
 }
 priv fn Board.keep_before(mut board: Board, is_turned: bool) -> Turned {
@@ -308,7 +348,9 @@ priv fn Campaign.answer_what_fits(campaign: Campaign, line: u64, hour: i32, begu
     let widgets: Vec<Vec<u64>> = [places_asked(widget.slots.rows, board.rows) for widget in board.widgets]
     board.began = if board.start < widgets.len() { board.start } else { 0 }
     board.behind = .None
-    let behind = campaign.answer_in_turn(line, hour, board.asked.rows, widgets, board.began, begun, board.answering, mut board.given)?
+    let coming: Vec<(facts.all.Dataset, Option<i32>)> = []
+    for slot in board.rows { if slot.asked is .None && slot.ready is .Making && slot.dataset is .Some(dataset) { coming.push((dataset, slot.hour)) } }
+    let behind = campaign.answer_in_turn(line, hour, board.asked.rows, coming, widgets, board.began, begun, board.answering, mut board.given)?
     board.behind = behind
     board.go_round(.None)
 }
@@ -349,6 +391,37 @@ priv fn Board.is_time_again(mut board: Board) -> bool {
     board.rested = if board.is_unread { board.rested + 1 } else { 0 }
     board.rested >= TURNS_UNTIL_AGAIN
 }
+/// Whether a turn at this hour of the line, a place in `Campaign.lines`, would have something to work out: the page can then have somebody beside the frames do it. No where it would only see that nothing is new.
+pub fn Board.has_work(board: Board, campaign: Campaign, line: u64, now: PageHour) -> bool {
+    if line >= campaign.lines.len() { return false }
+    board.is_due || board.behind is .Some(_) || board.line != campaign.lines[line].id || board.state != campaign.state || board.named != campaign.named || !board.stands(campaign, line) || !board.rests(now)
+}
+/// Whether each question would be answered now as it was at the last turn: as ready as then, with nothing that came for it since, and with the same words where something is still being made. What is wanted is counted anew at each turn to
+/// another page, and what is made comes for all pages: a page that was answered has no work for that.
+priv fn Board.stands(board: Board, campaign: Campaign, line: u64) -> bool {
+    if board.moves == campaign.moves { return true }
+    let (id, hour) = (campaign.lines[line].id, board.now.hour)
+    let all: view facts.all.Questions = board.wanted
+    for list in LISTS { if board.slots(list).any({ slot => slot.dataset is .Some(own) && slot.told != campaign.told_with(own) }) { return false } }
+    for at in 0..all.rows.len() { if campaign.readiness_of_rows(line, all.rows[at]) != board.rows[at].ready { return false } }
+    for at in 0..all.lines.len() { if campaign.readiness_beside_chart(line, all.lines[at], board.given, id, hour) != board.lines[at].ready { return false } }
+    for at in 0..all.pages.len() { if campaign.readiness_beside_page(line, all.pages[at], board.given, id, hour) != board.pages[at].ready { return false } }
+    for at in 0..all.spans.len() { if campaign.readiness_of_spans(line, all.spans[at]) != board.spans[at].ready { return false } }
+    for at in 0..board.widgets.len() {
+        let own: view Widget = board.widgets[at]
+        if own.shown.body is .Loading { .. } | .UpdatingAnalytics { .. } && own.shown.body != campaign.being_made(own.ask.questions, board.is_making(at)) { return false }
+    }
+    true
+}
+/// A chart that was drawn stays ready while what it was drawn from is made or read once more, and so does a page of a log.
+priv fn Campaign.readiness_beside_chart(campaign: Campaign, line: u64, question: facts.all.LinesQuestion, given: facts.all.Answers, id: u64, hour: i32) -> Readiness {
+    let ready = campaign.readiness_of_lines(line, question)
+    if ready is .Making && !campaign.wants.lacking.contains(question.dataset) && given.has_chart(question, id, question.hour ?? hour) { .Ready } else { ready }
+}
+priv fn Campaign.readiness_beside_page(campaign: Campaign, line: u64, question: facts.all.PageQuestion, given: facts.all.Answers, id: u64, hour: i32) -> Readiness {
+    let ready = campaign.readiness_of_page(line, question)
+    if ready is .Making && !campaign.wants.lacking.contains(question.dataset) && given.has_page(question, id, question.hour ?? hour) { .Ready } else { ready }
+}
 /// Whether nothing would come out otherwise than at the last turn.
 priv fn Board.rests(board: Board, now: PageHour) -> bool {
     if now.hour == board.now.hour && now.next == board.now.next { return true }
@@ -373,12 +446,13 @@ priv fn Board.pass_to(mut board: Board, now: PageHour) {
 /// kept by its place. Questions whose readiness is not `.Ready` are not asked until it is, so no early refusal or half-made block is kept.
 ///
 /// Whether a table has lines is asked here, so not in every hour.
-priv fn Board.plan(mut board: Board, campaign: Campaign, line: u64) needs { facts.kit.Content } {
+priv fn Board.plan(mut board: Board, campaign: Campaign, line: u64, hour: i32) needs { facts.kit.Content } {
+    let line_id = campaign.lines[line].id
     let asks: Vec<facts.all.Questions> = [at_hours_of(widget.ask, campaign.lines[line]) for widget in board.widgets]
     let (all, slots) = facts.all.joined(asks)
     let of_rows: Vec<Readiness> = [campaign.readiness_of_rows(line, own) for own in all.rows]
-    let of_lines: Vec<Readiness> = [campaign.readiness_of_lines(line, own) for own in all.lines]
-    let of_pages: Vec<Readiness> = [campaign.readiness_of_page(line, own) for own in all.pages]
+    let of_lines: Vec<Readiness> = [campaign.readiness_beside_chart(line, own, board.given, line_id, hour) for own in all.lines]
+    let of_pages: Vec<Readiness> = [campaign.readiness_beside_page(line, own, board.given, line_id, hour) for own in all.pages]
     let of_spans: Vec<Readiness> = [campaign.readiness_of_spans(line, own) for own in all.spans]
     let row_hours: Vec<Option<i32>> = [own.hour for own in all.rows]
     let line_hours: Vec<Option<i32>> = [own.hour for own in all.lines]
@@ -397,10 +471,10 @@ priv fn Board.plan(mut board: Board, campaign: Campaign, line: u64) needs { fact
     board.parts = campaign.parts_of(line, all)
     board.newest = campaign.newest_of(line, all)
     // One that is not ready stands nowhere among those that are asked, and a report names it all the same.
-    for at in 0..board.rows.len() { board.rows[at].dataset = .Some(all.rows[at].dataset) }
-    for at in 0..board.lines.len() { board.lines[at].dataset = .Some(all.lines[at].dataset) }
-    for at in 0..board.pages.len() { board.pages[at].dataset = .Some(all.pages[at].dataset) }
-    for at in 0..board.spans.len() { board.spans[at].dataset = .Some(all.spans[at].dataset) }
+    for at in 0..board.rows.len() { board.rows[at].dataset = .Some(all.rows[at].dataset); board.rows[at].told = campaign.told_with(all.rows[at].dataset) }
+    for at in 0..board.lines.len() { board.lines[at].dataset = .Some(all.lines[at].dataset); board.lines[at].told = campaign.told_with(all.lines[at].dataset) }
+    for at in 0..board.pages.len() { board.pages[at].dataset = .Some(all.pages[at].dataset); board.pages[at].told = campaign.told_with(all.pages[at].dataset) }
+    for at in 0..board.spans.len() { board.spans[at].dataset = .Some(all.spans[at].dataset); board.spans[at].told = campaign.told_with(all.spans[at].dataset) }
     for at in 0..board.lines.len() { if board.lines[at].fault is .None && all.lines[at].dataset.over_time(all.lines[at].lists, .All) is .Never { board.lines[at].fault = .Some(not_over_time(all.lines[at].dataset)) } }
     for at in 0..slots.len() {
         let own: view facts.all.Places = slots[at]
@@ -412,6 +486,7 @@ priv fn Board.plan(mut board: Board, campaign: Campaign, line: u64) needs { fact
         }
         board.widgets[at].slots = slots[at].clone()
     }
+    board.wanted = all
 }
 priv fn plan_list<T: Eq + Clone>(all: [T], before: [T], ready: [Readiness], hours: Vec<Option<i32>>) -> (Vec<T>, Vec<Slot>) {
     let live: Vec<T> = [all[at].clone() for at in 0..all.len() if ready[at] == .Ready]
@@ -519,7 +594,7 @@ priv fn Board.lend_charts(mut board: Board) {
 /// How many hours lines may lie apart and still have the same steps, but for one or two.
 priv const NEAR: i64 = 64
 priv fn has_steps_of(own: facts.all.GivenLines, other: facts.all.GivenLines) -> bool {
-    own.lines.version > 0 && own.dataset == other.dataset && own.reach == other.reach && own.lines.frame.shift == other.lines.frame.shift && (own.lines.hour.to_i64() - other.lines.hour.to_i64()).abs() <= NEAR
+    own.lines.version > 0 && own.is_like(other) && own.lines.frame.shift == other.lines.frame.shift && (own.lines.hour.to_i64() - other.lines.hour.to_i64()).abs() <= NEAR
 }
 
 /// Says of each question whether it has an answer, and for how long all of it stays as it is.
@@ -839,7 +914,7 @@ pub fn Board.newest_asked(board: Board) -> [NewestAsk] from { board } { board.ne
 /// Those that the pages do not want and that are not there.
 priv fn Campaign.unwanted(campaign: Campaign, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> {
     if campaign.lines.is_empty() { return [] }
-    [dataset for dataset in datasets if !campaign.is_made(dataset) && !campaign.wants.shown.contains(dataset) && !campaign.wants.others.contains(dataset)]
+    [dataset for dataset in datasets if (!campaign.is_made(dataset) || !campaign.has_findings(dataset)) && !campaign.wants.shown.contains(dataset) && !campaign.wants.others.contains(dataset)]
 }
 
 /// How often a widget's questions had to be worked out since it came onto the board; 0 for one that is not on it.
@@ -864,7 +939,7 @@ pub fn Board.waits_for(board: Board, key: u64) -> Vec<str> {
             words.push("$of of ${dataset.descriptor().name} ${if slot.ready is .Making { "is being made" } else { "is asked for" }}")
         }
     }
-    if !words.is_empty() { words.push("${board.given.drawn.due.len()} charts are wanted${if board.drawing.is_away { ", some are drawn" } else { "" }}, ${if board.behind is .Some(_) { "rows go on" } else { "no rows are left" }}") }
+    if !words.is_empty() { words.push("${board.given.drawn.due.len()} charts are wanted${if board.drawing.away.is_away { ", some are drawn" } else { "" }}, ${if board.behind is .Some(_) { "rows go on" } else { "no rows are left" }}") }
     words
 }
 /// The user wants a widget that failed to be tried again: the next turn reads anew what it shows.

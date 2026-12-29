@@ -10,7 +10,17 @@ priv struct Boundary {
     provinces: Set<u32> = Set.new()
     states: Set<(u32, u32)> = Set.new()
     enemies: Set<(u32, u32)> = Set.new()
+    /// The same for whoever has a division lent by a country of the battle: one that left it hours ago is credited with its damage when the battle ends.
+    borrowers: Set<(u32, u32)> = Set.new()
     losses: Map<u32, i64> = Map.new()
+    /// Men that came back to the states of a country in a battle's losses.
+    returned: Map<u32, i64> = Map.new()
+    /// The casualties that all wars against the other side of such a battle have counted. A country without such a war isn't in it.
+    counted: Map<u32, i64> = Map.new()
+    sounds: SoundPlaces = SoundPlaces {}
+    /// How many battles on land and at sea the game's list had, before and after.
+    battles_before: u64 = 0
+    battles_after: u64 = 0
     war_lists: Set<u32> = Set.new()
     recounted: Set<u32> = Set.new()
     route_states: Set<(u32, u32)> = Set.new()
@@ -79,17 +89,30 @@ priv fn observe_boundary(
         let _ = changed.provinces.insert(old.province)
         for row in participants {
             let _ = changed.divisions.insert(row.id)
-            let _ = changed.groups.insert((row.roster_owner, (row.orders_group >> 32).to_u32()))
+            let group = (row.orders_group >> 32).to_u32()
+            let _ = changed.groups.insert((row.roster_owner, group))
+            // Every country whose men stand in the division books its own losses under the division's army (140cc9520).
+            if sampled<record.tables.domains.land.DivisionLandInputsRow>(a, .DivisionLandInputs, row.id, mut cells)? is .Some(men) {
+                for one in men.manpower {
+                    let _ = changed.groups.insert((one.country, group))
+                }
+            }
             for province in [old.province, row.province] {
                 if sampled<record.tables.domains.world.ProvinceRow>(a, .Provinces, province.to_u64(), mut cells)? is .Some(where_at) {
                     let _ = changed.states.insert((where_at.state, row.roster_owner))
                 }
             }
         }
-        for attacker in participants[..old.attackers.len()] {
-            for defender in participants[old.attackers.len()..] {
-                let _ = changed.enemies.insert((attacker.roster_owner, defender.roster_owner))
-                let _ = changed.enemies.insert((defender.roster_owner, attacker.roster_owner))
+        for pair in opponents(a, old, mut cells)? { let _ = changed.enemies.insert(pair) }
+        if a[record.tables.Table.Divisions.id().to_u64()] is .Ok(units) {
+            for other in units.rows {
+                let unit: record.tables.domains.land.DivisionRow = units.typed(other.to_u64(), mut cells)?
+                if unit.expeditionary_owner == 0 { continue }
+                for (own, foes) in [(old.attackers.clone(), old.defenders.clone()), (old.defenders.clone(), old.attackers.clone())] {
+                    let is_lender = participants.any({ row => row.roster_owner == unit.roster_owner && own.any({ one => one == row.id }) })
+                    if !is_lender { continue }
+                    for row in participants { if foes.any({ one => one == row.id }) { let _ = changed.borrowers.insert((unit.expeditionary_owner, row.roster_owner)) } }
+                }
             }
         }
     }
@@ -97,13 +120,84 @@ priv fn observe_boundary(
     if a[log] is .Ok(before) && b[log] is .Ok(after) {
         for place in after.rows {
             let at = place.to_u64()
-            if before.row_of(after.keys[at]).is_some() { continue }
             let row: record.tables.domains.economy.CombatLogManpowerRow = after.typed(at, mut cells)?
-            if row.reason != 0 || row.date != hour || !changed.groups.contains((row.country, row.group)) { continue }
+            if row.reason != 0 || !changed.groups.contains((row.country, row.group)) { continue }
+            let lost = row.losses_0.to_i64()
+            if before.row_of(after.keys[at]) is .Some(there) {
+                let old: record.tables.domains.economy.CombatLogManpowerRow = before.typed(there, mut cells)?
+                if old.reason != row.reason || old.date != row.date { continue }
+                lost -= old.losses_0.to_i64()
+            } else if row.date != hour { continue }
+            if lost <= 0 { continue }
             let prior = changed.losses.lookup(row.country) ?? 0
-            let _ = changed.losses.insert(row.country, prior + row.losses_0.to_i64())
+            let _ = changed.losses.insert(row.country, prior + lost)
         }
     }
+    // Of the men that a division loses some go back to the states of their country, and only the rest are casualties of the war (140cc9520, RemoveFraction).
+    let states = record.tables.Table.States.id().to_u64()
+    if !changed.losses.is_empty() && a[states] is .Ok(before) && b[states] is .Ok(after) {
+        for place in after.rows {
+            let at = place.to_u64()
+            let .Some(there) = before.row_of(after.keys[at]) else { continue }
+            let old: record.tables.domains.world.StateRow = before.typed(there, mut cells)?
+            let row: record.tables.domains.world.StateRow = after.typed(at, mut cells)?
+            let back = row.manpower_available.to_i64() - old.manpower_available.to_i64()
+            if back <= 0 || old.owner != row.owner || old.controller != row.controller || old.manpower_locked != row.manpower_locked || !changed.losses.contains(row.owner) { continue }
+            let _ = changed.returned.insert(row.owner, (changed.returned.lookup(row.owner) ?? 0) + back)
+        }
+    }
+    let relations = record.tables.Table.WarRelations.id().to_u64()
+    if a[relations] is .Ok(before) && b[relations] is .Ok(after) {
+        for place in after.rows {
+            let at = place.to_u64()
+            let .Some(there) = before.row_of(after.keys[at]) else { continue }
+            let old: record.tables.domains.world.WarRelationRow = before.typed(there, mut cells)?
+            let row: record.tables.domains.world.WarRelationRow = after.typed(at, mut cells)?
+            if !changed.enemies.contains((row.first_country, row.second_country)) { continue }
+            for (side, more) in [(row.first_country, row.first_casualties - old.first_casualties), (row.second_country, row.second_casualties - old.second_casualties)] {
+                let _ = changed.counted.insert(side, (changed.counted.lookup(side) ?? 0) + more)
+            }
+        }
+    }
+    let naval = record.tables.Table.NavalCombats.id().to_u64()
+    if a[naval] is .Ok(before) && b[naval] is .Ok(after) {
+        changed.battles_before = ending.rows.len() + before.rows.len()
+        changed.battles_after = starting.rows.len() + after.rows.len()
+    }
+}
+
+/// Whether the wars of `side` count what its groups have lost, but for the men who went back. More men than were lost cannot have come back, so they say nothing of the wars.
+priv fn Boundary.balances(changed: Boundary, side: u32) -> bool {
+    let .Some(lost) = changed.losses.lookup(side) else { return false }
+    let .Some(counted) = changed.counted.lookup(side) else { return false }
+    let back = changed.returned.lookup(side) ?? 0
+    lost == counted || lost == counted + back || (back > lost && counted >= 0 && counted < lost)
+}
+/// Whether the men who came back to the states of `side` are those whom it lost and no war counts. Without a war of its own they are counted for whoever has its men (140cc9520), and there are at most as many.
+priv fn Boundary.can_return(changed: Boundary, side: u32) -> bool {
+    let .Some(back) = changed.returned.lookup(side) else { return false }
+    let .Some(lost) = changed.losses.lookup(side) else { return false }
+    if changed.counted.lookup(side) is .Some(counted) { back == lost - counted } else { back <= lost }
+}
+
+/// The countries that count against one another in a battle, both ways round: whose a division is, for whom it fights, and whose men stand in it.
+priv fn opponents(side: [Result<record.hour.TableRows, record.hour.TableRefused>], battle: record.tables.domains.land.LandCombatRow, mut cells: record.rows.Cells) -> Vec<(u32, u32)> fails { record.Invalid } {
+    let sides: [Vec<u32>; 2] = [[], []]
+    for (at, units) in [(0u64, battle.attackers.clone()), (1, battle.defenders.clone())] {
+        for unit in units {
+            if sampled<record.tables.domains.land.DivisionRow>(side, .Divisions, unit, mut cells)? is .Some(row) {
+                sides[at].push(row.roster_owner)
+                if row.expeditionary_owner != 0 { sides[at].push(row.expeditionary_owner) }
+            }
+            if sampled<record.tables.domains.land.DivisionLandInputsRow>(side, .DivisionLandInputs, unit, mut cells)? is .Some(men) { for one in men.manpower { sides[at].push(one.country) } }
+        }
+    }
+    let pairs: Vec<(u32, u32)> = []
+    for one in sides[0] { for other in sides[1] {
+        pairs.push((one, other))
+        pairs.push((other, one))
+    } }
+    pairs
 }
 
 priv fn left_battle(
@@ -147,12 +241,56 @@ priv fn new_battle_log(changed: Boundary, table: record.tables.Table, rows: reco
     }
 }
 
+/// Where the game puts the sound of a battle in each province, as other hours of the two recordings have it. None: they have it in two places.
+struct SoundPlaces { centers: Map<u32, Option<(f32, f32)>> = Map.new(), reach: Option<f32> = .None }
+
+/// A source of one province stands in its middle and reaches as far as every other such source.
+fn SoundPlaces.learn(mut places: SoundPlaces, rows: record.hour.TableRows) fails { record.Invalid } {
+    let cells = record.rows.Cells.new()
+    for place in rows.rows { places.note(rows.typed(place.to_u64(), mut cells)?) }
+}
+fn SoundPlaces.note(mut places: SoundPlaces, row: record.tables.domains.presentation.BattleSoundRow) {
+    if row.provinces.len() != 1 { return }
+    let center = (std.f32.from_bits(row.center_x), std.f32.from_bits(row.center_z))
+    let known = places.centers.lookup(row.provinces[0]) ?? .Some(center)
+    let _ = places.centers.insert(row.provinces[0], if known == .Some(center) { known } else { .None })
+    if places.reach is .None { places.reach = .Some(std.f32.from_bits(row.radius)) }
+}
+
+/// The circle that the game draws around these provinces (1406ba6b0), as bits: middle and half the diagonal of the box around their places, wider by the reach of one source on every side.
+fn SoundPlaces.circle(places: SoundPlaces, provinces: [u32]) -> Option<(u32, u32, u32)> {
+    let .Some(reach) = places.reach else { return .None }
+    if provinces.is_empty() { return .None }
+    let .Some(.Some(first)) = places.centers.lookup(provinces[0]) else { return .None }
+    let (low, high) = (first, first)
+    for province in provinces[1..] {
+        let .Some(.Some((x, z))) = places.centers.lookup(province) else { return .None }
+        low = (if x < low.0 { x } else { low.0 }, if z < low.1 { z } else { low.1 })
+        high = (if x > high.0 { x } else { high.0 }, if z > high.1 { z } else { high.1 })
+    }
+    if provinces.len() == 1 { return .Some((first.0.to_bits(), first.1.to_bits(), reach.to_bits())) }
+    let (width, height) = ((high.0 + reach) - (low.0 - reach), (high.1 + reach) - (low.1 - reach))
+    let (x, z) = ((high.0 + reach + (low.0 - reach)) * 0.5, (high.1 + reach + (low.1 - reach)) * 0.5)
+    .Some((x.to_bits(), z.to_bits(), ((width * width + height * height) * 0.25).sqrt().to_bits()))
+}
+
+/// A source that only one of the two has: its circle follows from its provinces. Which object it was and whether it sounded nobody else has seen.
+fn SoundPlaces.judged(places: SoundPlaces, row: record.tables.domains.presentation.BattleSoundRow, why: str) -> Verdict {
+    if row.provinces.is_empty() { return .Wrong(", a source without a province") }
+    if row.provinces.len() == 1 && places.reach is .Some(reach) && reach.to_bits() != row.radius { return .Wrong(", not as large as every other source of one province") }
+    let .Some(circle) = places.circle(row.provinces) else { return .Open("$why; need center_x, center_z, radius, sounding and object, no other hour has the place of each province") }
+    if circle != (row.center_x, row.center_z, row.radius) { return .Wrong(", its circle isn't the one around its provinces") }
+    .Open("$why; the circle is the one around its provinces, need sounding and object")
+}
+
 /// Sound sources are numbered afresh when the game drops a battle. Account
 /// for a surviving source once, with all its fields except the ordinal.
 priv fn judge_sounds(a: record.hour.TableRows, b: record.hour.TableRows, changed: Boundary) -> Judged fails { record.Invalid } {
     let found: [Vec<Apart>; 3] = [[], [], []]
     let cells = record.rows.Cells.new()
     let matched: Set<u32> = Set.new()
+    // One source holds the battles that lie near one another. Without the one between them it falls apart.
+    let parted: Set<u32> = Set.new()
     for place in a.rows {
         let old: record.tables.domains.presentation.BattleSoundRow = a.typed(place.to_u64(), mut cells)?
         let seen = false
@@ -171,11 +309,36 @@ priv fn judge_sounds(a: record.hour.TableRows, b: record.hour.TableRows, changed
         for province in old.provinces {
             if !changed.provinces.contains(province) { ended = false }
         }
-        let verdict: Verdict = if ended { .Open("need the sound when these battles closed") } else { .Wrong(", no matching source") }
-        add(mut found, "only in ending", verdict, told_key(a.keys[place.to_u64()]))
+        let pieces: Vec<u32> = []
+        let rest: Vec<u32> = [province for province in old.provinces if !changed.provinces.contains(province)]
+        if !ended && rest.len() < old.provinces.len() {
+            let found_in: Vec<u32> = []
+            for other in b.rows {
+                let fresh: record.tables.domains.presentation.BattleSoundRow = b.typed(other.to_u64(), mut cells)?
+                if matched.contains(other) || fresh.provinces.is_empty() || !fresh.provinces.any({ province => rest.any({ one => one == province }) }) { continue }
+                pieces.push(other)
+                for province in fresh.provinces { found_in.push(province) }
+            }
+            rest.sort_unstable()
+            found_in.sort_unstable()
+            if found_in != rest { pieces.clear() }
+        }
+        // Where nobody else has seen a province, its own piece says where it is. Then the whole has to fit it.
+        let places = changed.sounds.clone()
+        for piece in pieces {
+            let _ = parted.insert(piece)
+            let part: record.tables.domains.presentation.BattleSoundRow = b.typed(piece.to_u64(), mut cells)?
+            if part.provinces.len() == 1 && !places.centers.contains(part.provinces[0]) { places.note(part) }
+        }
+        let verdict: Verdict = if !ended && pieces.is_empty() { .Wrong(", no matching source") }
+            else { places.judged(old, if ended { "these battles closed" } else { "without the battle that ended the source falls into ${pieces.len()}, which hold all its other provinces" }) }
+        add(mut found, if places.circle(old.provinces).is_some() { "only in ending" } else { "only in ending, circle not compared" }, verdict, told_key(a.keys[place.to_u64()]))
     }
     for place in b.rows {
-        if !matched.contains(place) { add(mut found, "only in starting", .Wrong(""), told_key(b.keys[place.to_u64()])) }
+        if matched.contains(place) { continue }
+        let fresh: record.tables.domains.presentation.BattleSoundRow = b.typed(place.to_u64(), mut cells)?
+        let verdict: Verdict = if parted.contains(place) { changed.sounds.judged(fresh, "a part of the source that fell apart") } else { .Wrong("") }
+        add(mut found, if changed.sounds.circle(fresh.provinces).is_some() { "only in starting" } else { "only in starting, circle not compared" }, verdict, told_key(b.keys[place.to_u64()]))
     }
     finish_judged(found)
 }
@@ -190,6 +353,7 @@ priv fn at_boundary(table: record.tables.Table, column: str, cell: SharedCell, a
             .DivisionLandInputs => column == "manpower"
             .DivisionMovement => column is "combat_count" | "combat_role" | "combat_province" | "combat_references" | "target" | "path" | "path_total" | "numerator" | "movement_priority"
             .DivisionStatus => column is "combat_movement" | "entrenchment_cap" | "strength_factor" | "attack_stats" | "movement_stats" | "career_counter"
+                | "experience" | "move_flags" | "organisation_exact" | "maximum_organisation_exact"
             .DivisionPanelStats => column.starts_with("panel_stats[") || column == "suppression"
             _ => false
         }
@@ -213,11 +377,44 @@ priv fn at_boundary(table: record.tables.Table, column: str, cell: SharedCell, a
                 && (event_for(ctx, old.controller) || event_for(ctx, old.owner)) {
                 return .Some(.Open("state manpower balances; need the controller's event choice and its effect on recruitment"))
             }
+            if old.manpower_locked == fresh.manpower_locked && fresh.manpower_available > old.manpower_available && ctx.changed.can_return(fresh.owner) {
+                return .Some(.Open("${ctx.changed.returned.lookup(fresh.owner) ?? 0} of the men lost in the battle that ended went back; need the share of each state"))
+            }
         }
-        .CountryFactories if column.ends_with("_total_raw") || column.ends_with("_owned_raw") || column.ends_with("_controlled_raw") || column.ends_with("_damaged_raw") => {
+        .CountryFactories if column.ends_with("_raw") || column.ends_with("_levels") || column.ends_with("_used") => {
+            if traded(ctx, country) is .Some(party) { return .Some(.Open("country $party's trade recounted both parties and their subjects; need the factories of $country at that moment")) }
+            if !column.ends_with("_raw") { return .None }
             if event_for(ctx, country) || event_for(ctx, overlord) {
                 return .Some(.Open("need the factory recalculation after an event choice by this country or its overlord"))
             }
+        }
+        .CountryResources if column == "production_demand" => {
+            let of = (key.low >> 32).to_u32()
+            if traded(ctx, of) is .Some(party) { return .Some(.Open("country $party's trade dealt the factories of $of out anew; need its lines at that moment")) }
+        }
+        .CombatLogManpower if column == "losses_0" => {
+            let row: record.tables.domains.economy.CombatLogManpowerRow = b.typed(hb, mut cells)?
+            if row.reason == 0 && ctx.changed.groups.contains((row.country, row.group)) && ctx.changed.losses.contains(row.country) {
+                return .Some(.Open("this group fought in the battle that ended; need its last losses"))
+            }
+        }
+        .NavalCombats if column == "registry_ordinal" => {
+            // The last battle of the list takes the place of the one that ended.
+            let (before, after) = (ctx.changed.battles_before, ctx.changed.battles_after)
+            let (from, to) = (a.columns[cell.column].numbers[ha], b.columns[cell.column].numbers[hb])
+            if ctx.changed.battles.len() == 1 && before == after + 1 && from == after.to_i64() && to < from {
+                for place in b.rows {
+                    let other = place.to_u64()
+                    let was = if a.row_of(b.keys[other]) is .Some(there) { a.columns[cell.column].numbers[there] } else { -1 }
+                    if other != hb && (b.columns[cell.column].numbers[other] == to || was == to) { return .Some(.Wrong(", another naval battle holds this place")) }
+                }
+                return .Some(.Open("the last battle of the game's list took the place of the one that ended; need the place of that land battle"))
+            }
+        }
+        .LandCombatDetails if column == "side_inputs" => {
+            let old: record.tables.domains.land.LandCombatDetailsRow = a.typed(ha, mut cells)?
+            let fresh: record.tables.domains.land.LandCombatDetailsRow = b.typed(hb, mut cells)?
+            return bonus_of_orders(old, fresh, ctx)
         }
         .NavalCombatShips if column == "weapon_context" => {
             let old: record.tables.domains.land.NavalCombatShipRow = a.typed(ha, mut cells)?
@@ -230,8 +427,7 @@ priv fn at_boundary(table: record.tables.Table, column: str, cell: SharedCell, a
         .WarRelations if column == "first_casualties" || column == "second_casualties" => {
             let first = (key.low >> 32).to_u32()
             let side = if column == "first_casualties" { first } else { country }
-            let delta = b.columns[cell.column].numbers[hb].wrapping_sub(a.columns[cell.column].numbers[ha])
-            if ctx.changed.enemies.contains((first, country)) && ctx.changed.losses.lookup(side) == .Some(delta) {
+            if ctx.changed.enemies.contains((first, country)) && ctx.changed.balances(side) {
                 return .Some(.Open("casualties balance with this hour's group losses; need the order that closed the battle"))
             }
         }
@@ -241,6 +437,7 @@ priv fn at_boundary(table: record.tables.Table, column: str, cell: SharedCell, a
             if ctx.changed.enemies.contains((row.first_country, row.second_country)) || ctx.changed.enemies.contains((first, row.second_country)) {
                 return .Some(.Open("need final equipment damage from this side of the closed battle"))
             }
+            if ctx.changed.borrowers.contains((row.first_country, row.second_country)) { return .Some(.Open("need the damage that a division lent to ${row.first_country} did before it left the battle that ended")) }
         }
         .Autonomy if column == "score" => {
             if ctx.changed.losses.contains(overlord) { return .Some(.Open("need the subject's contribution when its overlord's battle ended")) }
@@ -248,4 +445,36 @@ priv fn at_boundary(table: record.tables.Table, column: str, cell: SharedCell, a
         _ => {}
     }
     .None
+}
+
+/// Who ordered a trade that recounted this country: itself, whom it trades with, or the same for one of its overlords. Only trades that came or went between the looks link two countries.
+priv fn traded(ctx: SharedContext, country: u32) -> Option<u32> {
+    let .Ok(ordered) = ctx.ordered else { return .None }
+    let party = country
+    let seen: Set<u32> = Set.new()
+    while party != 0 && seen.insert(party) {
+        if ctx.owners.partners.lookup(party) is .Some(partners) {
+            if ordered.has(party, "CCreateTradeCommand") { return .Some(party) }
+            for partner in partners { if partner != 0 && ordered.has(partner, "CCreateTradeCommand") { return .Some(partner) } }
+        }
+        party = ctx.changed.overlords.lookup(party) ?? 0
+    }
+    .None
+}
+
+/// A leader adds one of two bonuses to a battle: another one when none of the side's divisions has an order of his headquarters. So the order lists of his country decide which.
+priv fn bonus_of_orders(old: record.tables.domains.land.LandCombatDetailsRow, fresh: record.tables.domains.land.LandCombatDetailsRow, ctx: SharedContext) -> Option<Verdict> {
+    let .Ok(ordered) = ctx.ordered else { return .None }
+    let .Value(before) = old.side_inputs else { return .None }
+    let .Value(after) = fresh.side_inputs else { return .None }
+    let of: u32 = 0
+    for side in 0u64..2 {
+        if before[side] == after[side] { continue }
+        let aligned = record.tables.domains.land.LandCombatSideInputs { skill_modifiers: after[side].skill_modifiers, ..before[side].clone() }
+        if aligned != after[side] || old.sides[side].commander != fresh.sides[side].commander || before[side].skill_modifiers.is_none() || after[side].skill_modifiers.is_none() { return .None }
+        of = fresh.sides[side].commander_country
+        if of == 0 || !["COrderDeleteAllCommand", "COrderReplaceRootCommands", "COrderNewFrontCommand", "COrderAssignCommand", "COrderUnassignCommand"].any({ kind => ordered.has(of, kind) }) { return .None }
+    }
+    if of == 0 { return .None }
+    .Some(.Open("country $of changed its orders; need which divisions of the side follow the headquarters' order"))
 }

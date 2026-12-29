@@ -144,6 +144,37 @@ test "a member's account keeps each balance, each choice and each goal it had a 
     }
 }
 
+test "population growth follows the selected faction manpower upgrade only" {
+    let table = ACCOUNT_AT + FactionMemberStatus.UPGRADES.offset
+    let made = account_of_one()
+    made.put_i64(CHOICE + FactionUpgradeDefinition.MANPOWER_SHARE.offset, 12_345)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } {
+        assert share_of(table)? == 0
+    }
+    made.put_32(NODES_AT + FactionUpgradeNode.GROUP.offset, game.values.fixed_tokens.FixedToken.FactionMemberManpowerUpgrade.id())
+    // Keep the country's diplomacy pointer clear of the account's upgrade table in both layouts.
+    let country = engine.memory.Country { pointer: 0x800, canonical_slot: 1, id: 4999 }
+    made.put_64(country.pointer + Country.DIPLOMACY_STATUS.offset, 0x1800)
+    made.put_table(0x1800, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    made.put_64(0x1800 + engine.parts.DiplomacyStatus.COUNTRY.offset, country.pointer)
+    made.put_64(0x200 + engine.world.GameState.FACTION_SYSTEM.offset, 0x700)
+    made.put_table(0x700, FactionSystem.VTABLE_RVA)
+    made.put_list(0x700 + FactionMemberStatus.ACCOUNTS.offset, ACCOUNT_AT - FactionMemberStatus.STRIDE, 2)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } {
+        assert FactionMemberStatus.manpower_share(0x200, country)? == 0
+    }
+    made.put_64(0x1800 + engine.parts.DiplomacyStatus.FACTION.offset, 0x1c00)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } {
+        assert FactionMemberStatus.manpower_share(0x200, country)? == 12_345
+        let other = engine.memory.Country { id: 4998, ..country }
+        assert (try FactionMemberStatus.manpower_share(0x200, other)).is_err()
+    }
+    let unknown = exe.sites.Synthetic { withheld_token: .Some(.FactionMemberManpowerUpgrade), ..STATUS_HERE }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(unknown), engine.memory.Known.Nothing } {
+        assert (try share_of(table)).is_err()
+    }
+}
+
 test "choices that do not fit their table are refused" {
     let table = ACCOUNT_AT + FactionMemberStatus.UPGRADES.offset
     let ended = account_of_one()

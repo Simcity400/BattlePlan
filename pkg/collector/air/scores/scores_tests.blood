@@ -20,6 +20,8 @@ priv fn known(mut countries: Countries, made: collector.sorties.Made) -> Vec<eng
         let at = collector.sorties.hour_of(5)
         at.look = collector.timing.Marking.look()
         countries.reuse = collector.air.Reuse { kept: 0, read: 0 }
+        // Where each war lies is a piece of the picture, which this test has none of.
+        countries.wars = try air_wars(at.game)
         countries.read_sites(at)
     }
     [own.read.state for own in countries.sites]

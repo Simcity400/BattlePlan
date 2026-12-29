@@ -232,12 +232,17 @@ pub fn Characters.merge(mut characters: Characters, move other: Characters) {
 fn Characters.add_name(mut characters: Characters, token: str, name: Authored) { characters.names.insert(token.clone(), agreed_with(characters.names.get_cloned(token), name)) }
 fn Characters.add_portraits(mut characters: Characters, token: str, move portraits: Portraits) {
     if characters.portraits.get_cloned(token) is .Some(before) {
-        let own = before
-        for (place, portrait) in portraits.held {
-            let known = own.held.find_index({ one => one.0 == place })
-            if known is .Some(at) { own.held[at].1 = agreed_with(.Some(own.held[at].1.clone()), portrait) } else { own.held.push((place, portrait.clone())) }
+        let merged = Portraits { held: [] }
+        for role in 0..PORTRAIT_ROLES.len() {
+            for size in 0..PORTRAIT_SIZES.len() {
+                let place = portrait_place(role, size)
+                let a = before.get(place) ?? .Missing
+                let b = portraits.get(place) ?? .Missing
+                if a is .Missing && b is .Missing { continue }
+                merged.held.push((place, agreed_with(.Some(a), b)))
+            }
         }
-        characters.portraits.insert(token.clone(), own)
+        characters.portraits.insert(token.clone(), move merged)
         return
     }
     characters.portraits.insert(token.clone(), move portraits)
@@ -254,7 +259,12 @@ priv fn Portraits.get(portraits: Portraits, place: u8) -> Option<Authored> {
 }
 priv fn Portraits.by_name(portraits: Portraits) -> std.BTreeMap<(str, str), Authored> {
     let out: std.BTreeMap<(str, str), Authored> = std.BTreeMap.new()
-    for (place, portrait) in portraits.held { out.insert((PORTRAIT_ROLES[place.to_u64() / PORTRAIT_SIZES.len()].clone(), PORTRAIT_SIZES[place.to_u64() % PORTRAIT_SIZES.len()].clone()), portrait.clone()) }
+    for role in 0..PORTRAIT_ROLES.len() {
+        for size in 0..PORTRAIT_SIZES.len() {
+            let own = portraits.get(portrait_place(role, size)) ?? .Missing
+            out.insert((PORTRAIT_ROLES[role].clone(), PORTRAIT_SIZES[size].clone()), own)
+        }
+    }
     out
 }
 
@@ -280,7 +290,7 @@ pub fn Characters.to_static_lookup(characters: Characters) -> StaticCharacters {
     }
     for at in 0..characters.portraits.len() {
         let small: Vec<(u8, Authored)> = []
-        for role in 0u64..6 { if characters.portraits.values_view()[at].get(portrait_place(role, 0)) is .Some(portrait) { small.push((role.to_u8(), portrait)) } }
+        for role in 0u64..6 { if characters.portraits.values_view()[at].get(portrait_place(role, 0)) is .Some(portrait) { if !(portrait is .Missing) { small.push((role.to_u8(), portrait)) } } }
         if !small.is_empty() { out.small_portraits.insert(characters.portraits.keys_view()[at].clone(), small) }
     }
     out

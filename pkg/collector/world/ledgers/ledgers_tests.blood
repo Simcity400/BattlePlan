@@ -5,7 +5,7 @@ priv fn one(id: u64, move item: collector.observe.changes.strikes.Item) -> colle
 priv fn identity(id: u32) -> engine.events.CountryIdentity { engine.events.CountryIdentity { reference: id, id, instance: id + 7 } }
 priv fn strike(id: u64) -> collector.observe.changes.strikes.Told {
     one(id, .Strike(collector.observe.changes.strikes.StrikeAt {
-        hour: 60_827_795
+        impact_order: id + 871, hour: 60_827_795
         strike: engine.events.NuclearStrikeSitesStrike { launcher: identity(4_999), nuke_type: 1, province: 13_000, state: 1_204, owner: identity(1_500), controller: 77 }
     }))
 }
@@ -33,6 +33,12 @@ test "a strike keeps its target and all that it did, and pairs each unit within 
     let rows = strikes_of(told) catch { engine.memory.Refused { .. } => return assert false }
     assert rows.len() == 2
     let first = rows[0]
+    assert first.impact_order == .Value(875)
+    let cells = record.rows.Cells.new()
+    record.rows.put_row_cells(first, std.u64.MAX, mut cells)?
+    cells.states[cells.len() - 1] = .Unrecorded
+    let prior: record.tables.domains.events.NuclearStrikeRow = record.rows.row_from_cells(record.rows.Row.key(first), std.u64.MAX, cells)?
+    assert prior.impact_order is .NotRecorded && prior.province == first.province
     assert first.id == 4 && first.hour == 60_827_795 && first.launcher.instance == 5_006 && first.nuke_type == 1 && first.province == 13_000 && first.state == 1_204 && first.owner.id == 1_500 && first.controller == 77
     assert first.war_support == [record.tables.domains.events.NuclearWarSupport { country: 1_500, before_raw: 50_000, after_raw: 0 }]
     assert paired(first) == [(1u64, 900_000, 300_000), (9, 100_000, 0), (1, 300_000, 100_000)] && first.units[1].organisation_before.is_none() && first.units[0].manpower_after == 30_000

@@ -170,6 +170,7 @@ def saving():
         program.send_signal(signal.SIGTERM)
         out, errors = program.communicate(timeout=60)
         is_in_order = program.returncode == 0 and '"ok":true' in out and not at.sockets()
+        # The next one has it in its list, and saves it when somebody asks.
         said = at.ask("record", "settings", "--set", "autoSave=on")
         waits = at.wait(lambda: [one["campaign"] for one in at.ask("record", "status")["result"].get("waiting", [])] == [CAMPAIGN], 40)
         said = at.ask("record", "stop", "--waiting", CAMPAIGN)
@@ -276,6 +277,7 @@ def window():
     holds("and the recorder goes on without it", at.running() == stands and at.ask("record", "settings")["ok"], at.running())
     program, is_there = opened()
     time.sleep(1)
+    # The system ends a program that stands still when the one that started it goes (SIGHUP), so this one was started by the first window.
     os.kill(stands[0], signal.SIGSTOP)
     time.sleep(0.5)
     began = time.monotonic()
@@ -311,10 +313,12 @@ def driverless():
     """No card can draw it: a box says so and waits for its reader, for whoever starts it from a menu sees no console."""
     at = Home()
     (here / "out").mkdir(exist_ok=True)
+    # A desktop session has a language; without one SDL's box ends at the first letter that isn't ASCII.
     at.env.update(VK_DRIVER_FILES="/nonexistent", LANG="C.UTF-8")
     boxes = lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "BattlePlan Recorder"], capture_output=True, text=True, check=False).stdout.split()
     program = subprocess.Popen([str(here / "lx10"), "--recorder"], env=at.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     came = at.wait(lambda: bool(boxes()), 30)
+    # Longer than the window's tasks have to end.
     time.sleep(4)
     subprocess.run(["import", "-window", "root", str(here / "out" / "driverless.png")], check=False)
     holds("a box says that it can't be drawn, and waits", came and program.poll() is None and bool(boxes()), (came, program.poll(), boxes()))

@@ -26,7 +26,14 @@ fn stand_of(known: Known) -> Stand needs { record.file.Reading } {
 /// brought. Beside the frames. None when it was stopped.
 ///
 /// `wait`: called before it is read once more, with how often that was already; false when nobody wants to know any more.
-pub fn check(known: Known, stop: record.write.Stop, mut sound: record.file.Sound, wait: (u64) -> bool) -> Option<Checked> needs { record.file.Reading, std.tasks.Tasks } { certain({ => stand_of(known) }, { => scanned(known, stop, mut sound) }, wait) }
+pub fn check(known: Known, stop: record.write.Stop, mut sound: record.file.Sound, wait: (u64) -> bool) -> Option<Checked> needs { record.file.Reading, std.tasks.Tasks } {
+    check_yielding(known, stop, mut sound, { => false }, { => true }, wait)
+}
+
+/// The same in pieces: `should_yield` cuts a piece short while keeping `sound`, and `wait_ready` pauses until active work is done (false stops the check).
+pub fn check_yielding(known: Known, stop: record.write.Stop, mut sound: record.file.Sound, should_yield: () -> bool, wait_ready: () -> bool, wait: (u64) -> bool) -> Option<Checked> needs { record.file.Reading, std.tasks.Tasks } {
+    certain({ => stand_of(known) }, { => scanned(known, stop, mut sound, should_yield, wait_ready) }, wait)
+}
 
 fn certain(stand: () -> Stand, read: () -> Option<Checked>, wait: (u64) -> bool) -> Option<Checked> {
     let before: Option<(Stood, Checked)> = .None
@@ -46,12 +53,22 @@ fn certain(stand: () -> Stand, read: () -> Option<Checked>, wait: (u64) -> bool)
     }
 }
 
-priv fn scanned(known: Known, stop: record.write.Stop, mut sound: record.file.Sound) -> Option<Checked> needs { record.file.Reading, std.tasks.Tasks } {
+priv fn scanned(known: Known, stop: record.write.Stop, mut sound: record.file.Sound, should_yield: () -> bool, wait_ready: () -> bool) -> Option<Checked> needs { record.file.Reading, std.tasks.Tasks } {
+    if stop.is_asked() || !wait_ready() { return .None }
     let hand = Hand.open(known, stop) catch { why => return if why is .Stopped { .None } else { .Some(.Unreadable(why.text())) } }
     defer hand.close()
     let unpacker = hand.recording.container.unpacker()
     defer unpacker.close()
-    let parts = hand.recording.container.damaged_since(mut sound, { => !stop.is_asked() }, mut unpacker) catch { why => return .Some(.Unreadable(why.text())) }
-    let .Some(all) = parts else { return .None }
-    .Some(if all.is_empty() { .Whole } else { .Damaged(all) })
+    let scan = record.file.DamageScan.new()
+    loop {
+        let parts = scan.step(hand.recording.container, mut sound, { => !stop.is_asked() && !should_yield() }, mut unpacker) catch { why => {
+            scan.flush(mut sound)
+            return .Some(.Unreadable(why.text()))
+        } }
+        if parts is .Some(all) { return .Some(if all.is_empty() { .Whole } else { .Damaged(all) }) }
+        if stop.is_asked() || !wait_ready() {
+            scan.flush(mut sound)
+            return .None
+        }
+    }
 }

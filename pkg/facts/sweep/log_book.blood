@@ -2,8 +2,9 @@
 /// can be asked for (`facts.kit.LogRows`): when each came, by what it is chosen, when it became another one, and in which hours nobody knows.
 namespace facts.sweep
 
-pub struct LogBook { rows: facts.kit.LogRows, dark: Option<u32> }
-pub fn LogBook.new() -> LogBook { LogBook { rows: facts.kit.LogRows.nothing(), dark: .None } }
+/// `gone`: how many rows were given out already (`shed`), and `last`: the hour of the last one.
+pub struct LogBook { rows: facts.kit.LogRows, dark: Option<u32>, gone: u32, last: i32 }
+pub fn LogBook.new() -> LogBook { LogBook { rows: facts.kit.LogRows.nothing(), dark: .None, gone: 0, last: std.i32.MIN } }
 
 /// Says for each hour that the sweep is called for whether the log can be told in it. `dark`: why not.
 pub fn LogBook.tell(mut book: LogBook, hour: i32, dark: Option<str>) {
@@ -15,10 +16,10 @@ pub fn LogBook.tell(mut book: LogBook, hour: i32, dark: Option<str>) {
 }
 /// A row came in this hour, which is no earlier than that of the row before. Returns its place.
 pub fn LogBook.born(mut book: LogBook, hour: i32, id: u64) -> u32 {
-    let count = book.rows.born.len()
-    assert count == 0 || book.rows.born[count - 1].hour <= hour
+    assert book.last <= hour
+    book.last = hour
     book.rows.born.push(facts.kit.Birth { hour, id })
-    count.to_u32()
+    book.gone + book.rows.born.len().to_u32() - 1
 }
 /// From an hour on the row is found under a value of a column, such as a country that has a part in it. Said once for each value.
 pub fn LogBook.choose(mut book: LogBook, row: u32, column: u8, value: u64, since: i32) { book.rows.chosen.push(facts.kit.Chosen { column: column.to_u32(), value, row, since }) }
@@ -30,6 +31,16 @@ pub fn LogBook.finish(mut book: LogBook, through: i32) -> (facts.kit.LogRows, Ve
     close(mut book.rows.dark, through.saturating_add(1))
     in_order(std.mem.replace(mut book.rows, facts.kit.LogRows.nothing()))
 }
+/// Gives out what was told so far, in the order in which it was told: a part for `joined_log`. Dark hours that go on stay, and so do the reasons, which stand in the last part.
+pub fn LogBook.shed(mut book: LogBook) -> facts.kit.LogRows {
+    let rows = std.mem.replace(mut book.rows, facts.kit.LogRows.nothing())
+    book.gone += rows.born.len().to_u32()
+    book.rows.reasons = std.mem.take(mut rows.reasons)
+    book.rows.dark = open_dark(mut rows.dark)
+    rows
+}
+/// The memory that a part of so much would give back.
+pub fn LogBook.weight(book: LogBook) -> u64 { book.rows.born.len() * std.mem.size_of<facts.kit.Birth>() + book.rows.chosen.len() * std.mem.size_of<facts.kit.Chosen>() + book.rows.amended.len() * std.mem.size_of<facts.kit.Amended>() }
 /// The rows of a run out of its parts, as `finish` tells them, with the order of the changes.
 pub fn joined_log(move parts: Vec<facts.kit.LogRows>) -> (facts.kit.LogRows, Vec<u32>) {
     let all = facts.kit.LogRows.nothing()
@@ -42,6 +53,14 @@ pub fn joined_log(move parts: Vec<facts.kit.LogRows>) -> (facts.kit.LogRows, Vec
         all.reasons = reasons
     }
     in_order(move all)
+}
+/// Takes the dark hours out that go on.
+fn open_dark(mut dark: Vec<facts.kit.DarkHours>) -> Vec<facts.kit.DarkHours> {
+    let count = dark.len()
+    if count == 0 || dark[count - 1].last != std.i32.MAX { return [] }
+    let open = dark[count - 1]
+    dark.truncate(count - 1)
+    [open]
 }
 priv fn in_order(move all: facts.kit.LogRows) -> (facts.kit.LogRows, Vec<u32>) {
     let rows = move all

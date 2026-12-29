@@ -1,0 +1,105 @@
+/// Goes along with the runs that are written and hands their findings back in parts (`publish.live.Finder`).
+namespace recorder.after
+
+struct FollowedRun { key: u64, campaign: Vec<u8>, following: facts.all.Following }
+
+/// One for a recorder, before the first hour.
+pub fn finder() -> publish.live.Finder {
+    let names = facts.all.found_names()
+    names.push(record.write.FoundName { name: record.looks.PARTS_NAME, version: record.looks.VERSION.to_u32() })
+    publish.live.Finder.new(facts.all.followed(), names)
+}
+
+/// Does what the writers say, one after the other, until `Finder.end` was called. On a task of its own beside the one that writes. Nothing while the game takes all that it can get (`record.session.Pace.stand_back`).
+pub fn find_beside(finder: publish.live.Finder, pace: record.session.Pace) needs { record.file.Reading, std.sys.Clock, std.tasks.Tasks } {
+    let runs: Vec<FollowedRun> = []
+    let never = record.write.Stop.new()
+    while finder.next() is .Some(job) {
+        pace.stand_back({ => finder.is_awaited() })
+        do_job(finder, job, mut runs, never)
+    }
+}
+/// `never`: nobody ends the hours that are written now.
+fn do_job(finder: publish.live.Finder, move job: publish.live.FinderJob, mut runs: Vec<FollowedRun>, never: record.write.Stop) needs { record.file.Reading, std.tasks.Tasks } {
+    let publish.live.FinderJob { key, step } = move job
+    match move step {
+        .Begins { campaign, declared } => {
+            runs.retain { own => own.campaign != campaign }
+            runs.push(FollowedRun { key, campaign, following: facts.all.Following.begin(declared) })
+        }
+        .GoesOn { campaign, path, length, run } => {
+            runs.retain { own => own.campaign != campaign }
+            let made: Option<facts.all.Following> = if finder.goes_through(key) { gone_on(finder, key, path, length, run) } else { .None }
+            if move made is .Some(following) { runs.push(FollowedRun { key, campaign, following: move following }) }
+            finder.answer(key, .CaughtUp)
+        }
+        .Hours(told) => {
+            let .Some(at) = runs.find_index({ own => own.key == key }) else { return }
+            let taken = try runs[at].following.take(move told, never)
+            match move taken {
+                .Ok(parts) => if !parts.is_empty() { finder.answer(key, .Parts(parts)) }
+                .Err(_) => { let _ = taken_out(mut runs, key) }
+            }
+        }
+        .Looks { path, place, run, from, rules } => {
+            let answer: publish.live.FinderAnswer = if finder.goes_through(key) {
+                looks_from(path, place, run, from, rules, finder.gives_up)
+            } else { .Looks(.None) }
+            finder.answer(key, move answer)
+        }
+        .Ends(through) => {
+            let own = taken_out(mut runs, key)
+            if move own is .Some(following) { finder.answer(key, .Parts(facts.all.Following.end(move following, through))) }
+            finder.answer(key, .Ended)
+        }
+    }
+}
+priv fn taken_out(mut runs: Vec<FollowedRun>, key: u64) -> Option<facts.all.Following> {
+    let all = std.mem.replace(mut runs, [])
+    let found: Option<facts.all.Following> = .None
+    for own in move all {
+        let FollowedRun { key: number, campaign, following } = own
+        if number == key { found = .Some(move following) } else { runs.push(FollowedRun { key: number, campaign, following }) }
+    }
+    found
+}
+/// The looks of a run from an hour on, and the hour behind them.
+priv fn looks_from(path: str, place: record.file.RevisionPlace, run: u32, from: i32, rules: record.looks.Rules, stop: record.write.Stop) -> publish.live.FinderAnswer needs { record.file.Reading, std.tasks.Tasks } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_until(path, place, mut unpacker)
+    let .Ok(on) = move opened else { return .Looks(.None) }
+    defer on.close()
+    let .Some(at) = on.runs.find_index({ held => held.directory.run == run }) else { return .Looks(.None) }
+    let next = on.runs[at].directory.through.saturating_add(1)
+    let made = try record.looks.part_from(on, at, from, rules, stop)
+    match move made {
+        .Ok(.Some(bytes)) => .Looks(.Some((bytes, next)))
+        // A row refused while the file was being moved need not be missing
+        // from the new revision. Only a stable read can rule out later parts.
+        .Ok(.None) => if on.container.still_holds() { .IncompleteLooks } else { .Looks(.None) }
+        .Err(_) => .Looks(.None)
+    }
+}
+/// Goes through a run up to the last hour that the recording holds, and gives out its parts on the way. Nothing when it can't be read so far: then the run ends without findings.
+priv fn gone_on(finder: publish.live.Finder, key: u64, path: str, length: u64, run: u32) -> Option<facts.all.Following> needs { record.file.Reading, std.tasks.Tasks } {
+    let opened = try record.file.Container.open_until(path, length)
+    let .Ok(container) = move opened else { return .None }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    // The recorder writes on meanwhile and lays the file's end anew. That end is kept here, and then the recorder may.
+    let held = try container.hold_tail(container.moves_from(mut unpacker))
+    if held is .Err(_) { container.close(); return .None }
+    let made = try record.file.Recording.from_container(move container, mut unpacker)
+    finder.answer(key, .Opened)
+    let .Ok(on) = move made else { return .None }
+    defer on.close()
+    let at = on.runs.find_index({ held => held.directory.run == run })?
+    let begun = try facts.all.Following.along(on, on.runs[at], finder.gives_up, mut unpacker)
+    let .Ok(following) = move begun else { return .None }
+    for year in 0..facts.sweep.years_of(on.runs[at].directory) {
+        let read = try following.read_year(on, on.runs[at], year, finder.gives_up, mut unpacker)
+        match move read { .Ok(parts) => finder.answer(key, .Parts(parts)), .Err(_) => return .None }
+    }
+    if following.go_on() { .Some(move following) } else { .None }
+}

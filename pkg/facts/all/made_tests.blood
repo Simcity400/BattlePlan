@@ -5,7 +5,7 @@ namespace facts.all
 pub fn Answers.made_of(rows: [(Dataset, facts.kit.Answer)]) -> Answers {
     let answers = Answers.nothing()
     for (dataset, answer) in rows {
-        answers.of.push(Given { dataset, which: .All, lists: [], entry: .None, hour: 0, answer: answer.clone(), book: facts.kit.NameBook.new(), widths: [], kept: .Nothing })
+        answers.of.push(Given { dataset, which: .All, lists: [], entry: .None, hour: 0, answer: answer.clone(), book: facts.kit.NameBook.new(), kept: .Nothing })
     }
     answers
 }

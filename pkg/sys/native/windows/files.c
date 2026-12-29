@@ -193,6 +193,11 @@ uint64_t sys_open_file(const uint8_t *path, size_t length, uint64_t *told, size_
     return (uint64_t)(uintptr_t)file;
 }
 
+void sys_file_stands_back(uint64_t file) {
+    _Alignas(8) FILE_IO_PRIORITY_HINT_INFO hint = {.PriorityHint = IoPriorityHintVeryLow};
+    SetFileInformationByHandle((HANDLE)(uintptr_t)file, FileIoPriorityHintInfo, &hint, sizeof hint);
+}
+
 uint64_t sys_read_on(uint64_t file, uint8_t *to, size_t room) {
     size_t got = 0;
     while (got < room) {
@@ -206,10 +211,12 @@ uint64_t sys_read_on(uint64_t file, uint8_t *to, size_t room) {
 
 void sys_shut_file(uint64_t file) { CloseHandle((HANDLE)(uintptr_t)file); }
 
+// Which drive a path lies on, without asking the drive: `record.drives` keeps whoever draws or closes away from one that may go or stop answering.
 enum { DRIVE_OTHER, DRIVE_KEPT, DRIVE_LOOSE, DRIVE_SHARED };
 
 static int is_share_name(const wchar_t *name) { return wcsstr(name, L"\\;") || !wcsncmp(name, L"\\??\\UNC\\", 8) || !_wcsnicmp(name, L"\\Device\\Mup\\", 12); }
 
+// `subst` gives a letter to a folder, which may lie on a share.
 static uint32_t kind_of_letter(wchar_t letter) {
     for (int depth = 0; depth < 8; depth++) {
         wchar_t root[4] = {letter, L':', 0, 0}, name[1024];
@@ -225,6 +232,7 @@ static uint32_t kind_of_letter(wchar_t letter) {
     return DRIVE_OTHER;
 }
 
+// A letter is looked up again after a second: a stick may have come under it, or a share.
 static uint32_t kept_kind_of_letter(wchar_t letter) {
     static volatile LONG64 known[26];
     volatile LONG64 *own = &known[letter - L'a'];
@@ -235,6 +243,7 @@ static uint32_t kept_kind_of_letter(wchar_t letter) {
     return kind;
 }
 
+// The kind, and into `to` the name of the drive: `c:` or `\\server\share`, in small letters. `told` gets how long the name is.
 uint32_t sys_drive_of(const uint8_t *path, size_t length, uint8_t *to, size_t room, uint64_t *told, size_t counted) {
     if (!counted || room < 8) return DRIVE_OTHER;
     told[0] = 0;
@@ -258,6 +267,7 @@ uint32_t sys_drive_of(const uint8_t *path, size_t length, uint8_t *to, size_t ro
     wchar_t letter = 0;
     if (length > at + 1 && path[at + 1] == ':') letter = path[at] | 32;
     else if (!is_long) {
+        // Beginning at the working folder.
         wchar_t here[4] = {0};
         wchar_t *folder = HeapAlloc(GetProcessHeap(), 0, 32768 * sizeof *folder);
         if (folder) {
@@ -274,6 +284,7 @@ uint32_t sys_drive_of(const uint8_t *path, size_t length, uint8_t *to, size_t ro
     return kept_kind_of_letter(letter);
 }
 
+// Whether a folder of the path, or its end, leads elsewhere, as a junction or a symbolic link does. Asks only up to there.
 uint32_t sys_drive_has_link(const uint8_t *path, size_t length) {
     wchar_t *text = path_for_windows(path, length);
     if (!text) return 1;
@@ -292,6 +303,7 @@ uint32_t sys_drive_has_link(const uint8_t *path, size_t length) {
     return leads;
 }
 
+// The drives that let somebody wait too long: how many calls still hang there, and whether one has answered since.
 struct hanging { struct hanging *next; uint32_t calls; size_t length; uint8_t name[]; };
 static SRWLOCK hanging_lock = SRWLOCK_INIT;
 static struct hanging *hanging_on;
@@ -302,6 +314,7 @@ static struct hanging **place_of_hanging(const uint8_t *name, size_t length) {
     return place;
 }
 
+// Twice the calls that hang there, and one more while nobody has had an answer in time since.
 uint32_t sys_drive_hanging(const uint8_t *name, size_t length, int32_t change) {
     AcquireSRWLockExclusive(&hanging_lock);
     struct hanging **place = place_of_hanging(name, length);
@@ -318,6 +331,7 @@ uint32_t sys_drive_hanging(const uint8_t *name, size_t length, int32_t change) {
     return told;
 }
 
+// It has answered: the next question may take its time again.
 void sys_drive_answers(const uint8_t *name, size_t length) {
     AcquireSRWLockExclusive(&hanging_lock);
     struct hanging **place = place_of_hanging(name, length), *own = *place;
@@ -328,6 +342,7 @@ void sys_drive_answers(const uint8_t *name, size_t length) {
     ReleaseSRWLockExclusive(&hanging_lock);
 }
 
+// Runs `work` on a thread that may wait as long as a drive likes. Windows keeps such threads for the next one.
 struct errand { uint64_t (*work)(uint64_t); uint64_t given; };
 
 static DWORD WINAPI run_errand(void *given) {

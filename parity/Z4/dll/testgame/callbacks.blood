@@ -58,7 +58,13 @@ pub fn grant_after(mut call: collector.core.Call) -> bool needs { Asked } {
 
 priv const NAME_BYTES: u64 = 256
 
-/// Names go to the recording as text of any length, so they wait in Blood, not in an event.
+/// So that whoever reads a kept text can tell whether it still is the one that the event names.
+pub fn sum_of(bytes: [u8]) -> u64 {
+    let sum: u64 = 1
+    for byte in bytes { sum = sum.wrapping_mul(31).wrapping_add(byte.to_u64()) }
+    sum
+}
+/// Names go to the recording as text of any length, so they wait in Blood, not in an event. The event names a kept copy as well, as those of the real units do.
 pub fn rename_after(mut call: collector.core.Call) -> bool needs { Asked } {
     let bytes: Vec<u8> = Vec.filled(std.num.min(call.arguments[2], NAME_BYTES), 0)
     if !engine.memory.Memory.copy(call.arguments[1], mut bytes) { return collector.core.refuse("rename: a name is unreadable") }
@@ -67,7 +73,8 @@ pub fn rename_after(mut call: collector.core.Call) -> bool needs { Asked } {
         collector.core.rehearse(.LockedHook)
         names.push(collector.capture.Name { row, text: std.text.from_utf8_lossy(bytes) })
     }
-    call.report([row.to_u64(), call.arguments[2], 0, 0, 0, 0])
+    let .Some(text) = collector.memory.keep(bytes) else { return collector.core.refuse("rename: no memory for a name") }
+    call.report([row.to_u64(), call.arguments[2], text, sum_of(bytes), 0, 0])
     true
 }
 
@@ -87,6 +94,29 @@ pub fn strike_after(mut call: collector.core.Call) -> bool needs { Asked, std.sy
     call.report([a[0], call.kept[0], a[2], a[3] << 32 | a[4].to_u32().to_u64(), a[6], call.result])
     true
 }
+
+/// Mostly the list doesn't grow, and then C asks neither of these two (`collector.core.idles`).
+pub fn enroll_before(mut call: collector.core.Call) -> bool needs { Asked } {
+    call.kept[0] = length_of(call.arguments[0])
+    true
+}
+pub fn enroll_after(mut call: collector.core.Call) -> bool needs { Asked } {
+    let now = length_of(call.arguments[0])
+    // Every second name opens the market, and the next one shuts it.
+    if call.kept[0] != 0 { collector.slots.Local.TestgameOpen.store(now & 1) }
+    call.report([call.kept[0], now, call.result, 0, 0, 0])
+    true
+}
+/// Nobody comes to these two while the market is shut on this thread (`collector.core.idles_without`).
+pub fn quote_before(mut call: collector.core.Call) -> bool needs { Asked } {
+    call.kept[0] = collector.slots.Local.TestgameOpen.load() + 1
+    true
+}
+pub fn quote_after(mut call: collector.core.Call) -> bool needs { Asked } {
+    call.report([collector.slots.Local.TestgameOpen.load(), call.arguments[0], call.result, call.kept[0], 0, 0])
+    true
+}
+priv fn length_of(list: u64) -> u64 needs { engine.memory.Memory } { if engine.memory.List.read(list, 8) is .Some(found) { found.count.to_u64() | 1 << 32 } else { 0 } }
 
 /// Only the thread that plays the hours asks for a forecast, in the middle of a batch: whoever breaks off here is that one.
 pub fn forecast_after(mut call: collector.core.Call) -> bool needs { Asked } {

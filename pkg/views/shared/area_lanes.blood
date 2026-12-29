@@ -72,11 +72,11 @@ fn lane_order(options: Options, lanes: [AreaLane], last: i32) -> Vec<u32> {
     numbers_of(arranged_lanes(lanes_by_hand(options), picked, seen))
 }
 
-/// Hours without a recording up to the last one that is shown.
-fn lane_gaps(lines: facts.kit.Lines) -> Vec<widget.lanes.Gap> {
-    let (first, last) = (lines.frame.first, lines.frame.last)
+/// Only interruptions in the recording break a lane. An unread value still rules out saying there was no activity.
+fn lane_gaps(bands: [widget.chart.DarkSpan], first: i32, last: i32) -> Vec<widget.lanes.Gap> {
     let gaps: Vec<widget.lanes.Gap> = []
-    for span in dark_spans(lines, first) {
+    for span in bands {
+        if !span.kind.is_gap() { continue }
         let from = std.num.max(span.first, first)
         let until = std.num.min(span.last ?? last, last)
         if from <= until { gaps.push(widget.lanes.Gap { first: from, last: until }) }

@@ -66,12 +66,13 @@ impl facts.kit.Parted for RaidSaid {
         }
     }
 }
-/// The rows of a run, each with its raider, and what the run did to those of the runs before it. `changes`: one for each of `log.amended`.
-pub struct RaidLog { pub log: facts.kit.LogRows, rows: Vec<(u32, RaidSaid)>, changes: facts.kit.HeldList<RaidSaid>, words: Vec<str>, start: OpenRaids }
+/// The rows of a run, each with its raider, and what the run did to those of the runs before it. `changes`: one for each of `log.amended`. `end`: how things stood in its last hour.
+pub struct RaidLog { pub log: facts.kit.LogRows, rows: Vec<(u32, RaidSaid)>, changes: facts.kit.HeldList<RaidSaid>, words: Vec<str>, start: OpenRaids, end: Option<(i32, OpenRaids)> = .None }
 pub fn RaidLog.memory(log: RaidLog) -> u64 {
-    let going = log.start.open.len() * std.mem.size_of<(record.file.Key, GoingRaid)>()
-    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + log.changes.memory() + words_bytes(log.words) + going + words_bytes(log.start.words)
+    let going = log.start.memory() + (if facts.all.lent(log.end) is .Some(end) { end.1.memory() } else { 0 })
+    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + log.changes.memory() + words_bytes(log.words) + going
 }
+priv fn OpenRaids.memory(open: OpenRaids) -> u64 { open.places.len() * std.mem.size_of<(record.file.Key, u32)>() + open.going.len() * std.mem.size_of<GoingRaid>() + words_bytes(open.words) }
 /// The log of hours that nobody has told yet, for those in front of the newest raids (`facts.all.NewestLog`).
 pub fn RaidLog.untold(first: i32, last: i32, why: str) -> RaidLog {
     let log = facts.kit.LogRows.nothing()
@@ -82,38 +83,53 @@ pub fn RaidLog.untold(first: i32, last: i32, why: str) -> RaidLog {
 /// A raid that something may still happen to. `run`, `row`: where its row stands. `under`: the slots that the row is found under.
 @derive(Eq)
 priv struct GoingRaid { run: u32, row: u32, raider: u32, phase: i32, has_ended: bool, went_blind: bool, said: RaidSaid, under: Vec<u32> }
-/// Everything that goes from a run into the next.
-pub struct OpenRaids { open: std.BTreeMap<record.file.Key, GoingRaid>, next: u64, words: Vec<str> }
-pub fn OpenRaids.nothing() -> OpenRaids { OpenRaids { open: std.BTreeMap.new(), next: 0, words: [] } }
-fn OpenRaids.twin(open: OpenRaids) -> OpenRaids { OpenRaids { open: open.open.clone(), next: open.next, words: open.words.clone() } }
+/// Everything that goes from a run into the next. `places`: where each raid stands in `going`, which also holds some that are over.
+pub struct OpenRaids { places: Map<record.file.Key, u32>, going: Vec<GoingRaid>, next: u64, words: Vec<str> }
+pub fn OpenRaids.nothing() -> OpenRaids { OpenRaids { places: Map.new(), going: [], next: 0, words: [] } }
+/// Without those that are over.
+fn OpenRaids.twin(open: OpenRaids) -> OpenRaids {
+    let own = OpenRaids { next: open.next, words: open.words.clone(), ..OpenRaids.nothing() }
+    let keys: Vec<(u32, record.file.Key)> = []
+    open.places.for_each { key, place => keys.push((place, key)) }
+    keys.sort()
+    for (place, key) in keys {
+        own.places.insert(key, own.going.len().to_u32())
+        own.going.push(open.going[place.to_u64()].clone())
+    }
+    own
+}
 /// Hours were not recorded: whatever was open is told no further, and begins anew after them.
 pub fn OpenRaids.breaks_off(mut open: OpenRaids) { open = OpenRaids { words: open.words.clone(), ..OpenRaids.nothing() } }
 
-/// The rows of a run on their way. `known`: the texts of the finding that are among the words already.
-priv struct RaidMaking { run: u32, book: facts.sweep.LogBook, rows: Vec<(u32, RaidSaid)>, changes: Vec<RaidSaid>, known: Map<u32, u32> }
+/// The rows of a run on their way. `known`: for each text of the finding its place among the words, or `NOT_YET`.
+priv struct RaidMaking { run: u32, book: facts.sweep.LogBook, rows: Vec<(u32, RaidSaid)>, changes: Vec<RaidSaid>, known: Vec<u32> }
+priv const NOT_YET: u32 = std.u32.MAX
 /// The rows of a run, which begins as `start` says. Once for each run when a recording is opened, never in a frame.
 pub fn raid_log(found: RaidEvents, run: u32, hours: facts.all.RunSpan, move start: OpenRaids) -> RaidLog {
     let begun = start.twin()
-    let (log, _) = replay_raids(found, run, hours, move start)
-    RaidLog { start: move begun, ..log }
+    let (log, open) = replay_raids(found, run, hours, move start)
+    RaidLog { start: move begun, end: .Some((hours.last, move open)), ..log }
 }
 /// How things stood at the end of these hours of a run.
 pub fn raids_at(found: RaidEvents, log: RaidLog, run: u32, hours: facts.all.RunSpan) -> OpenRaids {
+    if facts.all.lent(log.end) is .Some(end) && end.0 == hours.last { return end.1.twin() }
     let (_, open) = replay_raids(found, run, hours, log.start.twin())
     open
 }
 priv fn replay_raids(found: RaidEvents, run: u32, hours: facts.all.RunSpan, move start: OpenRaids) -> (RaidLog, OpenRaids) {
     let open = move start
-    let making = RaidMaking { run, book: facts.sweep.LogBook.new(), rows: [], changes: [], known: Map.new() }
-    // By key, the place of what counts now.
-    let live: std.BTreeMap<record.file.Key, u64> = std.BTreeMap.new()
+    let making = RaidMaking { run, book: facts.sweep.LogBook.new(), rows: [], changes: [], known: Vec.filled(found.texts.len(), NOT_YET) }
+    // One for each hour of a preparation, so they are many. By key, the place of what counts now.
+    let raids = found.raids.rows()
+    let live: Map<record.file.Key, u64> = Map.new()
+    let moved: Vec<record.file.Key> = []
     let next_raid: u64 = 0
     let was_told = false
     let hour = hours.first
     while hour <= hours.last {
-        let moved: Vec<record.file.Key> = []
-        while next_raid < found.raids.len() && found.raids.at(next_raid).hour <= hour {
-            let one = found.raids.at(next_raid)
+        moved.clear()
+        while next_raid < raids.len() && raids[next_raid].hour <= hour {
+            let one: view FoundRaid = raids[next_raid]
             let key = one.key()
             if one.gone { let _ = live.remove(key) } else { live.insert(key, next_raid) }
             moved.push(key)
@@ -121,23 +137,23 @@ priv fn replay_raids(found: RaidEvents, run: u32, hours: facts.all.RunSpan, move
         }
         if dark_at(found.dark, hour) is .Some(place) {
             making.book.tell(hour, .Some(std.text.from_utf8_lossy(found.texts[place.to_u64()])))
-            open.go_blind(mut making, hour, found, place)
+            open.go_blind(mut making, hour, found.texts, place)
             was_told = false
         } else {
             making.book.tell(hour, .None)
             // After hours that nobody could tell, and in the first of a run, every raid is looked at.
             if !was_told {
                 live.for_each { key, _ => moved.push(key) }
-                open.open.for_each { key, _ => moved.push(key) }
+                open.places.for_each { key, _ => moved.push(key) }
             }
             moved.sort()
             moved.dedup()
-            for key in moved { if live.get_cloned(key) is .Some(place) { open.follow(mut making, hour, found, place) } }
+            for key in moved { if live.get_cloned(key) is .Some(place) { open.follow(mut making, hour, found.texts, raids[place]) } }
             for key in moved { if live.get_cloned(key) is .None { open.leave(mut making, hour, key) } }
             was_told = true
         }
         let next = next_turn(found.dark, hour)
-        if next_raid < found.raids.len() { next = std.num.min(next, found.raids.at(next_raid).hour) }
+        if next_raid < raids.len() { next = std.num.min(next, raids[next_raid].hour) }
         if next <= hour { break }
         hour = next
     }
@@ -152,39 +168,40 @@ priv fn OpenRaids.say(mut open: OpenRaids, text: str) -> u32 {
     open.words.len().to_u32() - 1
 }
 /// A text of the finding among the words.
-priv fn OpenRaids.word(mut open: OpenRaids, mut making: RaidMaking, found: RaidEvents, place: Option<u32>) -> Option<u32> {
-    let at = place?
-    if making.known.get_cloned(at) is .Some(held) { return .Some(held) }
-    let word = open.say(std.text.from_utf8_lossy(found.texts[at.to_u64()]))
-    making.known.insert(at, word)
-    .Some(word)
+priv fn OpenRaids.word(mut open: OpenRaids, mut making: RaidMaking, texts: [Vec<u8>], place: Option<u32>) -> Option<u32> {
+    let at = (place?).to_u64()
+    if making.known[at] == NOT_YET { making.known[at] = open.say(std.text.from_utf8_lossy(texts[at])) }
+    .Some(making.known[at])
 }
-/// The row says something else from this hour on.
-priv fn RaidMaking.amend(mut making: RaidMaking, held: GoingRaid, said: RaidSaid, hour: i32) {
-    if held.said == said { return }
+/// The raid at a place says something else from this hour on.
+priv fn OpenRaids.amend(mut open: OpenRaids, mut making: RaidMaking, place: u64, said: RaidSaid, hour: i32) {
+    if open.going[place].said == said { return }
     making.changes.push(said)
-    making.book.amend(held.run, held.row, hour)
+    making.book.amend(open.going[place].run, open.going[place].row, hour)
+    open.going[place].said = said
 }
-priv fn OpenRaids.go_blind(mut open: OpenRaids, mut making: RaidMaking, hour: i32, found: RaidEvents, place: u32) {
-    let why = open.word(mut making, found, .Some(place))
-    let keys: Vec<record.file.Key> = []
-    open.open.for_each { key, held => if !held.has_ended { keys.push(key) } }
-    for key in keys {
-        let .Some(held) = open.open.remove(key) else { continue }
-        let said = RaidSaid { state: .Untold, why, ..held.said }
-        making.amend(held, said, hour)
-        open.open.insert(key, GoingRaid { said, went_blind: true, ..held })
+priv fn OpenRaids.go_blind(mut open: OpenRaids, mut making: RaidMaking, hour: i32, texts: [Vec<u8>], place: u32) {
+    let why = open.word(mut making, texts, .Some(place))
+    let places: Vec<u32> = []
+    open.places.for_each { _, own => places.push(own) }
+    for own in places {
+        let at = own.to_u64()
+        if open.going[at].has_ended { continue }
+        let said = RaidSaid { state: .Untold, why, ..open.going[at].said }
+        open.amend(mut making, at, said, hour)
+        open.going[at].went_blind = true
     }
 }
 /// Takes up what the recorder has of a raid in this hour.
-priv fn OpenRaids.follow(mut open: OpenRaids, mut making: RaidMaking, hour: i32, found: RaidEvents, place: u64) {
-    let now = found.raids.at(place)
-    let held = open.open.remove(now.key())
-    if held is .Some(old) && (old.raider != now.raider || now.phase < old.phase) {
+priv fn OpenRaids.follow(mut open: OpenRaids, mut making: RaidMaking, hour: i32, texts: [Vec<u8>], now: FoundRaid) {
+    let held = open.places.get_cloned(now.key())
+    if held is .Some(place) && (open.going[place.to_u64()].raider != now.raider || now.phase < open.going[place.to_u64()].phase) {
         // Another raid under the same key: the old one is over, and nobody saw how.
-        if !old.has_ended {
+        let at = place.to_u64()
+        if !open.going[at].has_ended {
             let unseen = open.say(RAID_UNSEEN)
-            making.amend(old, RaidSaid { date: hour, state: .Unseen, why: .Some(unseen), preparation: NO_PREPARING, ..old.said }, hour)
+            let said = RaidSaid { date: hour, state: .Unseen, why: .Some(unseen), preparation: NO_PREPARING, ..open.going[at].said }
+            open.amend(mut making, at, said, hour)
         }
         held = .None
     }
@@ -193,23 +210,27 @@ priv fn OpenRaids.follow(mut open: OpenRaids, mut making: RaidMaking, hour: i32,
     let why: Option<u32> = if reason.is_empty() { .None } else { .Some(open.say(reason)) }
     let is_preparing = now.phase == game.values.raids.PHASE_PREPARING || now.phase == game.values.raids.PHASE_PREPARED
     let preparation = if !is_preparing { NO_PREPARING } else if now.preparation is .Some(count) && count >= 0 { count } else { PREPARING_LOST }
-    let (word, where_it_is, nobody) = (open.word(mut making, found, now.word), open.word(mut making, found, now.place), open.word(mut making, found, now.nobody))
-    if held is .Some(own) {
-        let said = RaidSaid { state, why, preparation, ..own.said }
-        if is_over && !own.has_ended { said.date = now.ended ?? hour }
+    let (word, where_it_is, nobody) = (open.word(mut making, texts, now.word), open.word(mut making, texts, now.place), open.word(mut making, texts, now.nobody))
+    if held is .Some(place) {
+        let at = place.to_u64()
+        let was = open.going[at].said
+        let said = RaidSaid { state, why, preparation, ..was }
+        if is_over && !open.going[at].has_ended { said.date = now.ended ?? hour }
         // A word that cannot be read any more doesn't take the place of one that could.
-        if now.word is .Some(at) && found.texts[at.to_u64()].len() > 0 && found.texts[at.to_u64()][0] == '=' { said.word = word }
-        let under = own.under.clone()
+        if now.word is .Some(text) && texts[text.to_u64()].len() > 0 && texts[text.to_u64()][0] == '=' { said.word = word }
         if now.victim is .Some(_) || now.told { said.victim = now.victim; said.nobody = nobody }
-        if now.victim is .Some(slot) && !under.contains(slot) {
-            under.push(slot)
-            if own.run == making.run { making.book.choose(own.row, RAID_COUNTRY_COLUMN, slot.to_u64(), hour) } else {
-                making.book.rows.chosen_before.push(facts.kit.ChosenBefore { run: own.run, row: own.row, column: RAID_COUNTRY_COLUMN.to_u32(), value: slot.to_u64(), since: hour })
+        if now.victim is .Some(slot) && !open.going[at].under.contains(slot) {
+            open.going[at].under.push(slot)
+            let (run, row) = (open.going[at].run, open.going[at].row)
+            if run == making.run { making.book.choose(row, RAID_COUNTRY_COLUMN, slot.to_u64(), hour) } else {
+                making.book.rows.chosen_before.push(facts.kit.ChosenBefore { run, row, column: RAID_COUNTRY_COLUMN.to_u32(), value: slot.to_u64(), since: hour })
             }
         }
-        if own.said.place is .None { said.place = where_it_is }
-        making.amend(own, said, hour)
-        open.open.insert(now.key(), GoingRaid { run: own.run, row: own.row, raider: own.raider, phase: now.phase, has_ended: own.has_ended || is_over, went_blind: false, said, under })
+        if was.place is .None { said.place = where_it_is }
+        open.amend(mut making, at, said, hour)
+        open.going[at].phase = now.phase
+        open.going[at].has_ended = open.going[at].has_ended || is_over
+        open.going[at].went_blind = false
         return
     }
     let said = RaidSaid { date: if is_over { now.ended ?? hour } else { hour }, state, why, preparation, victim: now.victim, nobody, word, place: where_it_is }
@@ -219,14 +240,18 @@ priv fn OpenRaids.follow(mut open: OpenRaids, mut making: RaidMaking, hour: i32,
     if now.victim is .Some(slot) && slot != now.raider { under.push(slot) }
     for slot in under { making.book.choose(row, RAID_COUNTRY_COLUMN, slot.to_u64(), hour) }
     making.rows.push((now.raider, said))
-    open.open.insert(now.key(), GoingRaid { run: making.run, row, raider: now.raider, phase: now.phase, has_ended: is_over, went_blind: false, said, under })
+    open.places.insert(now.key(), open.going.len().to_u32())
+    open.going.push(GoingRaid { run: making.run, row, raider: now.raider, phase: now.phase, has_ended: is_over, went_blind: false, said, under })
 }
 /// Tells of one that is gone. One that had ended was told whole.
 priv fn OpenRaids.leave(mut open: OpenRaids, mut making: RaidMaking, hour: i32, key: record.file.Key) {
-    let .Some(held) = open.open.remove(key) else { return }
-    if held.has_ended { return }
-    let why = open.say(if held.went_blind { RAID_BLIND_ENDED } else { RAID_UNSEEN })
-    making.amend(held, RaidSaid { date: hour, state: if held.went_blind { .Untold } else { .Unseen }, why: .Some(why), preparation: NO_PREPARING, ..held.said }, hour)
+    let .Some(place) = open.places.remove(key) else { return }
+    let at = place.to_u64()
+    if open.going[at].has_ended { return }
+    let went_blind = open.going[at].went_blind
+    let why = open.say(if went_blind { RAID_BLIND_ENDED } else { RAID_UNSEEN })
+    let said = RaidSaid { date: hour, state: if went_blind { .Untold } else { .Unseen }, why: .Some(why), preparation: NO_PREPARING, ..open.going[at].said }
+    open.amend(mut making, at, said, hour)
 }
 
 /// The figures of a row: the hour of its last step, the slots of raider and victim, the hours of preparation, and the place of a column that

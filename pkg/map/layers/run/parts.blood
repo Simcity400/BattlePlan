@@ -15,7 +15,7 @@ fn Layer.parts(layer: Layer) -> Vec<map.world.Step> {
         .Convoys => [.Figures, .UnitRules, .Arrows]
         .Ships => [.Figures, .Counters]
         .Aircraft => [.Aircraft, .Figures]
-        .Units => [.Figures]
+        .Units | .Mines => [.Figures]
         .Orders => [.Arrows, .Sprites, .UnitRules]
         .Buildings => [.Buildings]
         .Naval => [.Fills]

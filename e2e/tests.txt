@@ -729,6 +729,7 @@ map-modes/chosen-again | map-modes | script | map-modes/chosen-again | waits for
 naval-simulator/four-commands | naval-simulator | script | naval-simulator/four-commands | passes Rust
 naval-simulator/page-stop-search | naval-simulator | script | naval-simulator/page-stop-search | passes Rust
 naval-simulator/page-unread | naval-simulator | script | naval-simulator/page-unread | passes Rust
+cameras/busy-map | cameras | script | cameras/busy-map | passes ours
 cameras/failure-details | cameras | script | cameras/failure-details | waits for ours
 cameras/first-hours | cameras | script | cameras/first-hours | waits for ours
 cameras/history-during-open | cameras | script | cameras/history-during-open | waits for ours
@@ -780,6 +781,7 @@ data-states/formats | data-states | script | data-states/formats | passes Rust
 data-states/save-upgrade | data-states | script | data-states/save-upgrade | waits for ours
 data-states/session-starts-twice | data-states | script | data-states/session-starts-twice | waits for ours
 export/cancel-map | export | script | export/cancel-map | waits for ours
+export/compare-files | export | script | export/compare-files | waits for ours
 export/film-across-load | export | script | export/film-across-load | waits for ours
 export/large-preview | export | script | export/large-preview | waits for ours
 export/long-marks | export | script | export/long-marks | waits for ours
@@ -791,10 +793,12 @@ export/map-dialog-and-command | export | script | export/map-dialog-and-command 
 export/on-screen | export | script | export/on-screen | passes Rust
 export/presets | export | script | export/presets | passes Rust
 export/preview-settings | export | script | export/preview-settings | waits for ours
+export/preview-terrain | export | script | export/preview-terrain | waits for ours
 export/refused | export | script | export/refused | passes Rust
 export/save-partial | export | script | export/save-partial | waits for made
 export/trimmed-loop | export | script | export/trimmed-loop | waits for ours
 export/viewport-and-follow | export | script | export/viewport-and-follow | waits for ours
+export/widget-footer | export | script | export/widget-footer | passes ours
 export/widget-view | export | script | export/widget-view | waits for ours
 library/failed-opens | library | script | library/failed-opens | waits for ours
 library/row-menu | library | script | library/row-menu | waits for ours
@@ -819,6 +823,8 @@ settings/remove-image | settings | script | settings/remove-image | passes Rust
 settings/two-shortcuts | settings | script | settings/two-shortcuts | passes both
 settings/widget-defaults | settings | script | settings/widget-defaults | passes both
 shell/agents-window | shell | script | shell/agents-window | waits for ours
+shell/hidden-page-idle | shell | script | shell/hidden-page-idle | passes ours
+shell/key-search-focus | shell | script | shell/key-search-focus | passes ours
 shell/user-active | shell | script | shell/user-active | waits for ours
 shell/whole-at-once | shell | script | shell/whole-at-once | waits for ours
 spoken/below-the-edge | spoken | script | spoken/below-the-edge | waits for ours
@@ -830,6 +836,7 @@ spoken/settings | spoken | script | spoken/settings | waits for ours
 widgets-bars/folded-sections | widgets-bars | script | widgets-bars/folded-sections | waits for ours
 widgets-bars/wars-to-choose | widgets-bars | script | widgets-bars/wars-to-choose | passes Rust
 widgets-menus/collect | widgets-menus | script | widgets-menus/collect | passes Rust
+widgets-menus/menu-keys | widgets-menus | script | widgets-menus/menu-keys | passes ours
 widgets-menus/use-default | widgets-menus | script | widgets-menus/use-default | passes Rust
 widgets-shares/ring-by-hand | widgets-shares | script | widgets-shares/ring-by-hand | passes Rust
 widgets-shares/three-forms | widgets-shares | script | widgets-shares/three-forms | waits for ours
@@ -841,7 +848,10 @@ widgets-tables/figures-ireland | widgets-tables | script | widgets-tables/figure
 widgets-tables/logs-in-order | widgets-tables | script | widgets-tables/logs-in-order | passes Rust
 widgets-tables/losses-in-full | widgets-tables | script | widgets-tables/losses-in-full | passes ours
 widgets-tables/manpower-pool | widgets-tables | script | widgets-tables/manpower-pool | passes both
+widgets-tables/research-history | widgets-tables | script | widgets-tables/research-history | passes ours
 widgets-tables/ships-at-one-hour | widgets-tables | script | widgets-tables/ships-at-one-hour | waits for ours
+widgets-tables/timeline-wheel | widgets-tables | script | widgets-tables/timeline-wheel | passes ours
 widgets-tables/war-and-doctrine | widgets-tables | script | widgets-tables/war-and-doctrine | passes both
+windows-battles/land-pane | windows-battles | script | windows-battles/land-pane | waits for ours
 windows-battles/naval-folds | windows-battles | script | windows-battles/naval-folds | passes Rust
 windows-battles/naval-map | windows-battles | script | windows-battles/naval-map | passes Rust

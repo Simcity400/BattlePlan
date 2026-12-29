@@ -1,0 +1,46 @@
+/// Each define of a whole test installation, removed once after all the Lua has run.
+namespace map.world
+
+test "each omitted define leaves the camera and page rules readable and names its default" {
+    provide { lua.Native, sys.maths.C } {
+        let text = ""
+        for (path, bytes) in move exe.synthetic.Map.quarters().facts() {
+            if path == "common/defines/00_defines.lua" { text = std.text.from_utf8_lossy(bytes) }
+        }
+        let source = std.bytes.of_str(text)
+        let book = content.layers.Notebook.new()
+        defer { let _ = book.close() }
+        let notes = book.define_notes()
+        let asked: std.BTreeSet<str> = std.BTreeSet.new()
+        for line in text.split("\n") {
+            if !line.starts_with("NDefines.") { continue }
+            let parts = line.split(" = ")
+            let path = parts[0].split(".")
+            let (section, name) = (path[1].clone(), path[2].clone())
+            let drop = std.bytes.of_str("${parts[0]} = nil")
+            let rules = content.defines_values.Defines.load([("rules.lua", source.clone()), ("omit.lua", drop)])?
+            rules.for_game(notes)
+            let camera = map.base.MapDefines.load(rules, 70.0)?
+            let recursion = rules.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION")?
+            if name == "GRADIENT_BORDERS_REFRESH_FREQ" { assert camera.gradient_field.refresh_seconds == 0.0f32 }
+            if name == "MAX_SCRIPTED_LOC_RECURSION" { assert recursion == 0 }
+            let value = parts[1].clone()
+            if value == "true" || value == "false" {
+                assert !rules.boolean(section, name)?
+            } else if value.starts_with("\"") {
+                assert rules.text(section, name)? == ""
+            } else if value.starts_with("{ {") {
+                assert rules.number_lists(section, name)?.is_empty()
+            } else if value.starts_with("{") {
+                let _ = rules.numbers(section, name)?
+            } else {
+                assert rules.number(section, name)? == 0.0
+            }
+            assert asked.insert(parts[0].clone())
+        }
+        let warnings: Vec<str> = []
+        book.so_far().append_to(mut warnings)
+        assert !asked.is_empty() && warnings.len() == asked.len()
+        for line in warnings { assert asked.contains(line.split(" ")[0]) }
+    }
+}

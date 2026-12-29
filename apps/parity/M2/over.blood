@@ -76,7 +76,7 @@ priv fn Over.lay_names(mut own: Over, now: OverGiven, seen: map.view.Shown, made
     if now.left_out.labels { return }
     if seen.layers.out(.Labels) is .Some(out) {
         let admission = seen.admission
-        own.labels.paint(out.labels[0], icons, given, .None, true, { province => if basis.box_of(province) is .Some(bounds) { admission.admits(bounds) } else { false } }, mut own.walk, mut own.painter.batch)
+        own.labels.paint(out.labels[0], icons, given, { province => if basis.box_of(province) is .Some(bounds) { admission.admits(bounds) } else { false } }, mut own.walk, mut own.painter.batch)
     }
 }
 fn Over.fill(mut own: Over, given: map.view.MapGiven, card: wgpu.Card, size: [u32; 2] = PICTURE) needs { All } fails { wgpu.CardFault } {

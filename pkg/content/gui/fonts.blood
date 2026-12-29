@@ -137,8 +137,7 @@ priv fn is_text(reader: content.script.native.Reader, word: str) -> bool { reade
 priv fn skip(mut reader: content.script.native.Reader, count: u64) { for _ in 0..count { let _ = reader.advance() } }
 priv fn read_glyphs(bytes: [u8], page: u32, mut out: GlyphSet) {
     let lexed = content.script.native.lex(bytes, .KeepMark)
-    let content.script.native.Lexed { tokens } = move lexed
-    let reader = content.script.native.Reader.new(tokens)
+    let reader = content.script.native.Reader.new(move lexed)
     while !at_end(mut reader) {
         match std.text.from_utf8_lossy(content.parser.lower(reader.current.c_str())) {
             "info" | "common" | "page" | "chars" => skip(mut reader, 1)

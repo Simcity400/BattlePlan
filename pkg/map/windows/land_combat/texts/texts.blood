@@ -17,9 +17,20 @@ pub struct Wording {
     pub texts: view content.texts.localisation.Localisation
     /// Without any, each picture that a text names counts as there, whatever frame of it the text asks for.
     pub art: Option<view map.gui.sprites.Art>
+    /// True during speculative background pre-warming so missing icon lookups do not mark the visible map incomplete.
+    pub for_later: bool = false
+    /// Pictures that were read for just this text and go into `art` with it.
+    pub coming: Option<view map.gui.sprites.SpriteArrival> = .None
+}
+/// What is known of a sprite that is here, or comes with the text.
+pub fn Wording.sprite(words: Wording, art: map.gui.sprites.Art, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.SpriteInfo> from { words, art } {
+    if words.coming is .Some(own) && own.sprite(sprite) is .Some(info) { return .Some(info) }
+    if words.for_later { art.sprite_later(sprite) } else { art.sprite(sprite) }
 }
 /// For texts that a window of the interface shows.
 pub fn Wording.of(texts: content.texts.localisation.Localisation, art: map.gui.sprites.Art) -> Wording from { texts, art } { Wording { texts, art: .Some(art) } }
+/// Same as `of`, choosing whether missing sprites are noted for background loading alone.
+pub fn Wording.of_later(texts: content.texts.localisation.Localisation, art: map.gui.sprites.Art, for_later: bool) -> Wording from { texts, art } { Wording { texts, art: .Some(art), for_later } }
 /// For whoever draws the small pictures himself.
 pub fn Wording.bare(texts: content.texts.localisation.Localisation) -> Wording from { texts } { Wording { texts, art: .None } }
 
@@ -29,7 +40,7 @@ pub fn Wording.icon(words: Wording, name: str) -> Option<(u32, i64)> {
     let (names, frame) = content.texts.localisation.icon_lookup(name)
     for own in names {
         let .Some(id) = art.find(own) else { continue }
-        let .Some(info) = art.sprite(id) else { continue }
+        let .Some(info) = words.sprite(art, id) else { continue }
         if info.frames >= 0 && info.missing is .None && info.refusals.is_empty() { return .Some((std.num.max(info.frames, 1).to_u32(), (frame ?? 0).to_i64())) }
     }
     .None

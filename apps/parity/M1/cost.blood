@@ -177,7 +177,7 @@ fn shaders_cost(args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Sto
     out.lines("shaders of a start", lines)
 }
 priv fn one_start(args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, asked: bool) -> (u64, u64, u64, u64) needs { All } fails { Broken } {
-    let shaders = shade.Store.open(args[6], .Some("${args[3]}/start"))
+    let shaders = shade.Store.open(.Some("${args[3]}/start"))
     defer shaders.close()
     let basis = basis_with(args, ask, shaders, stop)?
     defer basis.close()

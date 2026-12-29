@@ -325,6 +325,7 @@ impl facts.sweep.Sweep for MonthSweep {
     }
     /// The last hour of the running month and the first of the next, and the one from which on nobody knows what was spent.
     fn wake(sweep: MonthSweep) -> i32 { sweep.wake }
+    fn goes_back(_sweep: MonthSweep) -> bool { true }
     fn remembers(sweep: MonthSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
     fn end(mut sweep: MonthSweep, through: i32) {
         for one in mut sweep.found.repairing { if one.last == std.i32.MAX { one.last = through } }

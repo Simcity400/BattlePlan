@@ -16,6 +16,7 @@ def read(path):
         elif op == "+P": pipes[w[4]] += int(w[3])
     groups = collections.Counter(); counts = collections.Counter()
     for size, shape in best.values():
+        # What lies in one buffer here lies in many there, so buffers are only told apart by their size.
         name = "buffers" if shape is None else f"{shape[0]} pictures" if shape[0][:2] == "BC" or size < 1.5e6 else f"{shape[0]} {shape[1]} mips {shape[2]} samples {shape[3]}"
         groups[name] += size; counts[name] += 1
     return most, groups, counts, pipes

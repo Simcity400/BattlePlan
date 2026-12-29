@@ -1,5 +1,11 @@
 folders = ["pkg/campaign/open", "pkg/facts/all"]
 
+# Any page, not the eleven built-in ones: the measure (tools/blood/any_page.py), the newest rows of logs for the countries that a page shows, and what is looked at once in the hour of a load.
+#
+# Compared, in tests alone: the first page of one country's moments out of the end of a run against the whole feed, 40 rows, equal; the ten counts over a load, each with every change of a made-up load that has to stop it and no
+# other, as before.
+# NOT done: the program after the mends against the one before, by words or by time. No build of it was made.
+# Two cases can be slower and are not timed: a country with few Decisions, Events or Feed rows, which the leader follows back up to two years while the page's other widgets wait for him; Battles or Raids of such a country on 4 threads.
 
 [[cost]]
 what = "version 29, BEFORE the mends: every view of the catalogue alone on an empty page, uncached, uk8, 16 threads, one flight, ms until whole: half, and the longest"

@@ -253,7 +253,7 @@ priv fn Database.apply(mut database: Database, words: content.script.Vocabulary,
     let .Some(cause) = read.unsettled else { return (notes, .None) }
     // Every word from there on may be the name of a group.
     let lost: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for token in content.script.native.lex(bytes, .SkipMark).tokens {
+    for token in content.script.native.lex(bytes, .SkipMark).tokens() {
         if token.line < cause.line || token.kind == .End && ends_file(token.text) { continue }
         let _ = lost.insert(content.parser.lower(content.parser.c_string(token.text)))
     }

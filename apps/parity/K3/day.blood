@@ -174,6 +174,8 @@ fn day(game_path: str, trace_path: str, defs: [str], out: str) needs { std.sys.F
     let (calls, plan) = plan_of(bytes, places, ties, late)?
     let text: str = ""
     let counts: Vec<u64> = Vec.filled(lines.len(), 0u64)
+    // Of each hook how often its call came to nothing without the lock, and how many events it told.
+    let (alone, tells): (Vec<u64>, Vec<u64>) = (Vec.filled(lines.len(), 0u64), Vec.filled(lines.len(), 0u64))
     let words = keywords.fixed_words()
     let nobody = record.tables.domains.events.EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }
     let feed = collector.observe.events.feed.Feed.new(.None, nobody) catch { engine.memory.Refused { why } => fail Failure { text: why } }
@@ -233,12 +235,14 @@ fn day(game_path: str, trace_path: str, defs: [str], out: str) needs { std.sys.F
                         }
                     } else if line < of_feed {
                         let seen = calls[moment.call].seen
-                        play_hook(std.arena.Ordinal.of(line), moment.is_after, mut seen)
+                        let was_enough = provide { OneByOne() } { play_hook(std.arena.Ordinal.of(line), moment.is_after, mut seen) }
+                        if was_enough { alone[line] += 1 }
                         calls[moment.call].seen = seen
                     } else { collector.observe.events.windows.act(std.arena.Ordinal.of(line - of_feed), calls[moment.call].seen) }
                     if is_targeted && moment.is_after { if before.lookup(moment.call) is .Some(inside) { inside.go() } }
                     told = collector.observe.events.notes.Told.taken()
                 }
+                tells[line] += told.len()
                 for fields in told {
                     number += 1
                     events.push(collector.core.Event { number, hook: collector.observe.events.feed.teller(), thread: calls[moment.call].thread, fields, world: 1 })
@@ -249,7 +253,7 @@ fn day(game_path: str, trace_path: str, defs: [str], out: str) needs { std.sys.F
         let told = engine.trace.Replay.told()
         std.sys.Stdio.eprintln("reads ${told.reads}, at their place ${told.exact}, older ${told.carried}, changed later ${told.changed_later}, refused ${told.refused}")
     }
-    for i in 0..lines.len() { if counts[i] != 0 { std.sys.Stdio.eprintln("${counts[i]} ${lines[i].name}") } }
+    for i in 0..lines.len() { if counts[i] != 0 { std.sys.Stdio.eprintln("${counts[i]} ${lines[i].name}: ${alone[i]} to nothing, ${tells[i]} events") } }
     write_file(out, text)?
 }
 

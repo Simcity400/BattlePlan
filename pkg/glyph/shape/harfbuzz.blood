@@ -13,6 +13,8 @@ pub shareable extern service HarfBuzz {
     fn font_set_place(font: u64, @ptr place: [i32], count: u32) = "hb_font_set_var_coords_normalized"
     /// Ours, in `native/shaper.cc`: a font on top of another whose glyphs have these advances, if any, and our boxes.
     fn font_measured(font: u64, @ptr advances: [i32], count: u32) -> u64 = "glyph_font_measured"
+    fn shape_into(font: u64, @ptr text: [u8], len: i32, flags: u32, rtl: i32, script: u32, equal_digits: i32, alone: i32, @ptr mut out: [RunGlyph], cap: u32) -> u32 = "glyph_shape_into"
+    fn copy_run(@ptr mut out: [RunGlyph], cap: u32) = "glyph_copy_run"
     fn buffer_create() -> u64 = "hb_buffer_create"
     fn buffer_destroy(buffer: u64) = "hb_buffer_destroy"
     /// The text goes as its address and its length, which C takes as an `int`.
@@ -35,6 +37,8 @@ pub shareable extern service HarfBuzz {
 /// `hb_glyph_info_t` and `hb_glyph_position_t`.
 @repr(C) @derive(Copy) pub struct Info { glyph: u32, mask: u32, cluster: u32, own: u32, own_too: u32 }
 @repr(C) @derive(Copy) pub struct Position { advance: i32, advance_down: i32, x: i32, y: i32, own: u32 }
+/// Compact shaped glyph output from the reusable thread-local HarfBuzz buffer.
+@repr(C) @derive(Copy) pub struct RunGlyph { pub glyph: u32 = 0, pub cluster: u32 = 0, pub advance: i32 = 0, pub x: i32 = 0, pub y: i32 = 0 }
 
 priv const READ_ONLY: i32 = 1
 priv const LEFT_TO_RIGHT: i32 = 4
@@ -61,11 +65,16 @@ pub fn Shaper.open(file: [u8], index: u32, weight: Option<u16>) -> Shaper needs 
 }
 /// The same for a place on the font's axes; an empty one is the font as it is.
 pub fn Shaper.open_at(file: [u8], index: u32, place: [i16]) -> Shaper needs { HarfBuzz } {
+    let outlines: Option<glyph.outline.Font> = if place.len() > 0 { (try glyph.outline.Font.read(file, index)).ok() } else { Option<glyph.outline.Font>.None }
+    Shaper.open_with(file, index, outlines, place)
+}
+/// Opens a shaper with pre-parsed outlines and variation coordinates, avoiding duplicate font parsing.
+pub fn Shaper.open_with(file: [u8], index: u32, outlines: Option<glyph.outline.Font>, place: [i16]) -> Shaper needs { HarfBuzz } {
     let blob = HarfBuzz.blob_create(file, file.len().to_u32(), READ_ONLY, 0, 0)
     let face = HarfBuzz.face_create(blob, index)
     let font = HarfBuzz.font_create(face)
     let advances: Vec<i32> = []
-    if place.len() > 0 && (try glyph.outline.Font.read(file, index)).ok() is .Some(outlines) {
+    if place.len() > 0 && outlines is .Some(outlines) {
         let wide: Vec<i32> = [at.to_i32() for at in place]
         HarfBuzz.font_set_place(font, wide, wide.len().to_u32())
         advances = outlines.advances(place)
@@ -85,39 +94,57 @@ pub struct Ask { flags: u32, right_to_left: bool, script: Option<Script>, equal_
 /// Glyphs from left to right, and where each stands. Clusters count bytes from the start of the part.
 pub struct Shaped { infos: Vec<Info>, positions: Vec<Position> }
 
+/// Shapes `from..to` into a stack buffer for short runs (<= 64 glyphs) or a Vec for longer ones, invoking `take` on the resulting slice.
+pub fn Shaper.shape_run(shaper: Shaper, text: str, from: u64, to: u64, ask: Ask, take: ([RunGlyph]) -> () from { take }) needs { HarfBuzz } {
+    let part: view str = text[from..to]
+    let bytes: [u8] = part
+    let stack: [RunGlyph; 64] = [RunGlyph {}; 64]
+    let script: u32 = if ask.script is .Some(s) { s.tag() } else { 0 }
+    let count = HarfBuzz.shape_into(shaper.font, bytes, bytes.len().to_i32(), ask.flags, if ask.right_to_left { 1 } else { 0 }, script, if ask.equal_digits { 1 } else { 0 }, 0, mut stack, 64).to_u64()
+    if count <= 64 {
+        take(stack[0..count])
+        return
+    }
+    let big: Vec<RunGlyph> = [RunGlyph {} for _ in 0..count]
+    HarfBuzz.copy_run(mut big, count.to_u32())
+    take(big)
+}
+
 /// The glyphs of the bytes `from..to` of a text, in one script and direction. What stands around them has no say.
 pub fn Shaper.shape(shaper: Shaper, text: str, from: u64, to: u64, ask: Ask) -> Shaped needs { HarfBuzz } {
-    let part: view str = text[from..to]
-    let buffer = HarfBuzz.buffer_create()
-    HarfBuzz.buffer_set_flags(buffer, ask.flags)
-    HarfBuzz.buffer_add_utf8(buffer, part, 0, part.len().to_i32())
-    HarfBuzz.buffer_guess(buffer)
-    // The guess names the computer's own language, which would make a text depend on where it is read.
-    HarfBuzz.buffer_set_language(buffer, 0)
-    HarfBuzz.buffer_set_direction(buffer, if ask.right_to_left { RIGHT_TO_LEFT } else { LEFT_TO_RIGHT })
-    if ask.script is .Some(script) { HarfBuzz.buffer_set_script(buffer, script.tag()) }
-    else if ask.right_to_left && HarfBuzz.buffer_script(buffer) == 0 { HarfBuzz.buffer_set_script(buffer, EITHER_WAY) }
-    shaper.finish(buffer, ask.equal_digits)
+    let infos: Vec<Info> = []
+    let positions: Vec<Position> = []
+    shaper.shape_run(text, from, to, ask) { runs =>
+        infos.reserve(runs.len())
+        positions.reserve(runs.len())
+        for r in runs {
+            infos.push(Info { glyph: r.glyph, mask: 0, cluster: r.cluster, own: 0, own_too: 0 })
+            positions.push(Position { advance: r.advance, advance_down: 0, x: r.x, y: r.y, own: 0 })
+        }
+    }
+    Shaped { infos, positions }
 }
 /// The same where the first letter with a script says which script all of it has and where it begins.
 pub fn Shaper.shape_alone(shaper: Shaper, text: str, from: u64, to: u64, flags: u32) -> Shaped needs { HarfBuzz } {
     let part: view str = text[from..to]
-    let buffer = HarfBuzz.buffer_create()
-    HarfBuzz.buffer_set_flags(buffer, flags)
-    HarfBuzz.buffer_add_utf8(buffer, part, 0, part.len().to_i32())
-    HarfBuzz.buffer_guess(buffer)
-    HarfBuzz.buffer_set_language(buffer, 0)
-    shaper.finish(buffer, false)
-}
-priv fn Shaper.finish(shaper: Shaper, buffer: u64, equal_digits: bool) -> Shaped needs { HarfBuzz } {
-    HarfBuzz.shape(shaper.font, buffer, EQUAL_DIGITS, if equal_digits { 1 } else { 0 })
-    let count = HarfBuzz.buffer_length(buffer).to_u64()
-    let infos: Vec<Info> = [Info { glyph: 0, mask: 0, cluster: 0, own: 0, own_too: 0 } for _ in 0..count]
-    let positions: Vec<Position> = [Position { advance: 0, advance_down: 0, x: 0, y: 0, own: 0 } for _ in 0..count]
-    if count > 0 {
-        let _ = HarfBuzz.copy_infos(mut infos, HarfBuzz.buffer_infos(buffer, 0), count * 20)
-        let _ = HarfBuzz.copy_positions(mut positions, HarfBuzz.buffer_positions(buffer, 0), count * 20)
+    let bytes: [u8] = part
+    let stack: [RunGlyph; 64] = [RunGlyph {}; 64]
+    let count = HarfBuzz.shape_into(shaper.font, bytes, bytes.len().to_i32(), flags, 0, 0, 0, 1, mut stack, 64).to_u64()
+    let infos: Vec<Info> = Vec.with_capacity(count)
+    let positions: Vec<Position> = Vec.with_capacity(count)
+    if count <= 64 {
+        for i in 0..count {
+            let r = stack[i]
+            infos.push(Info { glyph: r.glyph, mask: 0, cluster: r.cluster, own: 0, own_too: 0 })
+            positions.push(Position { advance: r.advance, advance_down: 0, x: r.x, y: r.y, own: 0 })
+        }
+        return Shaped { infos, positions }
     }
-    HarfBuzz.buffer_destroy(buffer)
+    let big: Vec<RunGlyph> = [RunGlyph {} for _ in 0..count]
+    HarfBuzz.copy_run(mut big, count.to_u32())
+    for r in big {
+        infos.push(Info { glyph: r.glyph, mask: 0, cluster: r.cluster, own: 0, own_too: 0 })
+        positions.push(Position { advance: r.advance, advance_down: 0, x: r.x, y: r.y, own: 0 })
+    }
     Shaped { infos, positions }
 }

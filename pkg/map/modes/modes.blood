@@ -158,7 +158,7 @@ pub fn Modes.read(basis: map.world.Basis, mut notes: Vec<str>) -> Modes needs { 
     let scripted = content.map.scripted_map_modes.read(layers)?
     for refused in scripted.refusal_counts() { notes.push("Scripted map modes: ${refused.1} unread entries ${refused.0}") }
     let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
-    let looks = match move layers.graphics_define("map modes", shown, basis.rules, { rules => try ModeLooks.load(rules) }) {
+    let looks = match move layers.graphics_define("map modes", shown, basis.drawing_rules(), { rules => try ModeLooks.load(rules) }) {
         .Ok(own) => own
         .Err(failure) => fail failure
     }

@@ -1,12 +1,13 @@
 namespace app.turn
 
 /// Keeps what the desktop is asked about its windows, in its order.
-priv layer AskedOfWindows(sent: view std.sync.Channel<str>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+priv layer AskedOfWindows(sent: view std.sync.Channel<str>): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
     fn send(move work: Work) { let _ = move work }
     fn order(move work: InstalledWork) { let _ = move work }
     fn film(move job: FilmJob) { job.drop() }
     fn read(move part: ControlsRead) { part.close() }
     fn play(move task: PlayTask) { task.close() }
+    fn lay(move task: LayTask) { task.close() }
     fn throw_away(move old: Old) { old.close() }
     fn ask(move ask: window.Ask) {
         let word: str = match ask { .Show(_) | .ShowQuietly(_) => "show", .Return(_) => "return", .ToFront(_) => "front", .Hide(_) => "hide", .GoAtOnce { on, .. } => if on { "may go" } else { "must stay" }, _ => "" }
@@ -72,10 +73,10 @@ priv fn is_closed_by_hand(desk: app.agent.Desk, inbox: Inbox) {
 }
 
 test "a launch that is at the door when the app closes hears that it closes, and never yes" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let host = app.simulator.host.Host.new()
         let sent = std.sync.Channel.unbounded<str>()
-        provide { AskedOfWindows(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { AskedOfWindows(sent), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let answers: Vec<str> = []
             let asked: Vec<Vec<str>> = []
             // The launch came first, and the click lies unheard behind it: of the desktop, or of the app's own button, which nobody counts.
@@ -122,10 +123,10 @@ test "the window may go at the click before the app has taken a turn" {
 }
 
 test "windows that went at the click stay away while something is written, and come back only to ask" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let host = app.simulator.host.Host.new()
         let sent = std.sync.Channel.unbounded<str>()
-        provide { AskedOfWindows(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { AskedOfWindows(sent), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let (inbox, desk) = (Inbox.new(), a_desk())
             let own = an_app("C:/nowhere")
             own.is_windowed = true
@@ -162,10 +163,10 @@ test "windows that went at the click stay away while something is written, and c
 }
 
 test "a launch brings the window to the front while the app finishes its last save or asks, and hears yes only while it stays" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let host = app.simulator.host.Host.new()
         let sent = std.sync.Channel.unbounded<str>()
-        provide { AskedOfWindows(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { AskedOfWindows(sent), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let answers: Vec<str> = []
             let fronts: Vec<Vec<str>> = []
             for (stands, open) in [(Stands.Staying, Option<str>.None), (Stands.Finishing, .None), (Stands.Asking, .None), (Stands.Asking, .Some("C:/b.battleplan"))] {
@@ -209,10 +210,10 @@ priv fn step_turns(mut own: App, inbox: Inbox, desk: app.agent.Desk, steps: u64,
 }
 
 test "a save that takes longer than ten seconds brings the window back without the keyboard and waits until it finishes" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let host = app.simulator.host.Host.new()
         let sent = std.sync.Channel.unbounded<str>()
-        provide { AskedOfWindows(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { AskedOfWindows(sent), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             let (inbox, desk) = (Inbox.new(), a_desk())
             let own = an_app("C:/nowhere")
             own.is_windowed = true
@@ -253,10 +254,10 @@ test "a save that takes longer than ten seconds brings the window back without t
 }
 
 test "a drive away, a locked file, a full disk and a sign-out each do what closing demands" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, sys.errors.Native, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, sys.errors.Native, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let host = app.simulator.host.Host.new()
         let sent = std.sync.Channel.unbounded<str>()
-        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), AskedOfWindows(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), AskedOfWindows(sent), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             // (a) Drive that is away: checking a silent folder holds close past 10 s, returns the window, and finishes when the drive answers.
             let (inbox, desk) = (Inbox.new(), a_desk())
             let own = an_app("C:/nowhere")

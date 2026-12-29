@@ -33,8 +33,8 @@ struct Places {
 }
 /// On Linux BattlePlan has the folders, and starts this program when it is needed.
 fn Places.is_battleplans(places: Places) -> bool { places.linux.is_some() || places.is_unseen }
-/// The folder that everything of this recorder lies in, for requests that name one by `--data`. Under Proton nothing: whoever asks there names it as Linux does.
-fn Places.data(places: Places) -> Option<str> { if places.linux.is_some() { .None } else { (try places.folders.data()).ok() } }
+/// The settings and data folders of this recorder. Under Proton the caller uses Linux paths.
+fn Places.profile(places: Places) -> Option<sys.process.Folders> { if places.linux.is_some() { .None } else { .Some(places.folders.clone()) } }
 fn Places.store(places: Places) -> record.settings.FolderStore fails { tray.state.Fault } {
     record.settings.FolderStore.of(places.folders) catch { none => fail tray.state.Fault { cause: .Unknown, details: .Some(none.why.clone()) } }
 }

@@ -11,7 +11,7 @@ priv const NO_FIELD_RULES: map.base.FieldDefines = map.base.FieldDefines { cente
 priv const CAMERA_RULES: map.base.MapDefines = map.base.MapDefines {
     tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [900.0f32, 500.0f32, 300.0f32], moon: [800.0f32, 250.0f32], second_latitude: [600.0f32, 700.0f32]
     gradient_borders: [1.0f32, 2.0f32, 3.0f32, 4.0f32], shadows: [320.0f32, 100.0f32], fog: [400.0f32, 200.0f32], tree_fade: [0.0f32, 0.0f32], ambient: [[0.0f32, 0.0f32, 0.0f32]; 6]
-    sun_diffuse: [1.0f32, 1.0f32, 1.0f32, 2.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 3.0f32], raid_icons: [0.0f32, 0.0f32], raid_icons_raid_mode: 0.0f32, sun_specular: 5.0f32, cubemap: 6.0f32
+    sun_diffuse: [1.0f32, 1.0f32, 1.0f32, 2.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 3.0f32], raid_icons: [10.0f32, 600.0f32], raid_icons_raid_mode: 1500.0f32, sun_specular: 5.0f32, cubemap: 6.0f32
     country_names_cutoff: 260.0f32, gradient_field: NO_FIELD_RULES, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 220.0f32, map_objects_cutoff: 350.0f32
     railway_cutoff: 300.0f32, railway_cutoff_speed: 1.0f32, projection: .FitHeight
 }
@@ -42,13 +42,31 @@ test "the first picture is told of every layer, also of one that shows nothing" 
     assert [taken.is_new(slot, layer) for layer in all] == [false, true, true, false]
 }
 
-test "models of a part that comes later wait to be opened, and no others" {
-    let figures = FiguresShown.new()
-    let parts = map.world.Parts.nothing()
-    assert figures.is_opened()
-    provide { wgpu.Calls, wgpu.Memory } { figures.open_later(parts.bare(), [.Weather, .Rails, .Figures]) }
-    assert figures.unopened[FigureKind.Bridges.place()] && !figures.unopened[FigureKind.Units.place()] && !figures.is_opened()
-    // Pictures that have come are opened as well, and nothing beside their own kind.
+test "the ribbons and the ships of the trade routes both hear of another hour" {
+    let slot = HourSlot.new(map.hour.History.nothing())
+    let convoys = map.layers.forces.Convoys.nothing()
+    let out = map.layers.run.LayerOut.nothing()
+    out.convoys.push(convoys)
+    let layer = map.layers.run.LayerSlot.of(.Convoys, out, 0)
+    layer.stands = .Some(.At(map.hour.Moment { at: record.file.RunHour { run: 3, hour: 9 }, read_from: 0 }))
+    slot.layers.waves[map.layers.run.Layer.Convoys.wave()].push(layer)
+    let (view_taken, own, parts) = (Taken {}, FiguresShown.new(), map.world.Parts.nothing())
+    let step = HourStep { is_other: true, goes_on: true, time: 1.0f32 }
+    // One hour without a ship, and one in which the game's files name one.
+    for version in 1..3u64 {
+        for at in 0..slot.layers.waves.len() { for one in mut slot.layers.waves[at] {
+            one.version = version
+            if version == 2 { one.out.convoys[0].routes.convoy = .Some(map.units.EntityId { at: 7 }) }
+        } }
+        assert view_taken.is_new(slot, .Convoys)
+        own.take(parts.bare(), slot, step)
+        assert own.wanted.len() == version - 1
+    }
+    own.take(parts.bare(), slot, step)
+    assert own.wanted.len() == 1
+}
+
+test "new pictures request pipelines for their own kind" {
     let others = FiguresShown.new()
     others.take_pictures(PicturesRead { kind: .Sprawl, models: [], art: map.models.Art {} })
     assert others.unopened[FigureKind.Sprawl.place()] && !others.unopened[FigureKind.Bridges.place()]
@@ -56,7 +74,7 @@ test "models of a part that comes later wait to be opened, and no others" {
 
 test "a view reads for itself what its mode and marks ask for, and lists it once" {
     // Lists that stand in a constant cannot be lent.
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let (plain, air) = (options_of("default"), options_of("strategic_air"))
     let held = OwnHeld.nothing()
     assert held.follow(plain, nobody) && held.reads.version == 1
@@ -67,9 +85,12 @@ test "a view reads for itself what its mode and marks ask for, and lists it once
     let units = [map.base.Unit.Division(7)]
     let chosen = Marked { units, ..nobody }
     assert held.follow(plain, chosen) && held.reads.version == 2 && held.reads.beside.tables.len() > few
-    // Another unit needs no other column.
+    // A railway gun also needs its range with the ground. Another gun uses the same columns.
     let others = [map.base.Unit.Division(8), map.base.Unit.RailwayGun(9)]
-    assert !held.follow(plain, Marked { units: others, ..nobody })
+    assert held.follow(plain, Marked { units: others, ..nobody }) && !held.reads.front.tables.is_empty()
+    let pointed: [u64; 1] = [11]
+    assert !held.follow(plain, Marked { units: others, pointed_guns: pointed, ..nobody })
+    assert held.follow(plain, Marked { pointed_guns: pointed, ..nobody }) && !held.reads.front.tables.is_empty()
     // Wings count in the air mode alone, and task forces colour seas only in the naval one.
     let wings: [u64; 1] = [3]
     assert held.follow(plain, nobody) && !held.follow(plain, Marked { wings, ..nobody })
@@ -85,7 +106,7 @@ test "a view reads for itself what its mode and marks ask for, and lists it once
 
 test "while the columns of a first click are still to come everything that was marked before goes on" {
     let (units, wings) = ([map.base.Unit.Division(3)], [5u64])
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [], pointed_province: .Some(9) }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [], pointed_province: .Some(9) }
     let air = options_of("strategic_air")
     let held = OwnHeld.nothing()
     let _ = held.follow(air, nobody)
@@ -127,7 +148,7 @@ test "while the columns of a first click are still to come everything that was m
 
 test "what is marked is noticed part by part" {
     // Lists that stand in a constant cannot be lent.
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let hour = MarkedHeld {}
     assert !hour.follow(nobody).any
     let (units, wings, bases): ([map.base.Unit; 1], [u64; 2], [u64; 1]) = ([map.base.Unit.TaskForce(5)], [1, 2], [9])
@@ -139,7 +160,7 @@ test "what is marked is noticed part by part" {
 
 test "the clocks of a picture" {
     // Lists that stand in a constant cannot be lent.
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let options = options_of("default")
     let camera = camera_at(2816.0f32, 1800.0f32)
     let first = Times.of(turn_of(options, .Runs(2.0), camera, nobody), .None)
@@ -178,7 +199,7 @@ test "a map whose motion is held asks for a picture only while something glides"
 
 test "what glides lies behind the clock only while the campaign plays" {
     // Lists that stand in a constant cannot be lent.
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let options = options_of("default")
     let turn = turn_of(options, .Jumps, camera_at(2816.0f32, 1800.0f32), nobody)
     let held = GlideHead {}
@@ -230,7 +251,7 @@ test "passes that are left out are told in the app's order and words" {
 
 test "what a person sees and what a comparison leaves out" {
     // Lists that stand in a constant cannot be lent.
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let options = options_of("default")
     let turn = ViewTurn { leave_out: LeaveOut { trees: true, orders: true, models: true, finish: true }, ..turn_of(options, .Stands, camera_at(2816.0f32, 200.0f32), nobody) }
     let shows = Shows.of(turn)
@@ -253,7 +274,7 @@ test "what a person sees and what a comparison leaves out" {
 
 test "only a picture in which nothing stands on the ground is sent in two halves" {
     // Lists that stand in a constant cannot be lent.
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let options = options_of("default")
     let far = camera_at(2816.0f32, 1800.0f32)
     let shows = Shows.of(turn_of(options, .Jumps, far, nobody))
@@ -305,7 +326,7 @@ test "which hours playing passes over" {
 }
 
 test "commands are finished ahead for a picture that stands and for a step of the hour" {
-    let far = GroundKey { copies: 1, lights_up: true, sea_bed: true, trees: true, water: true }
+    let far = GroundKey { copies: 1, lights_up: true, sea_bed: true, trees: true, water: true, looks_at_bed: true }
     let over = OverKey { copies: 1, cameras: 1, sky: true }
     let rest = ListKey { half: .Rest, over }
     let first = ListKey { half: .First, ground: far }
@@ -318,6 +339,8 @@ test "commands are finished ahead for a picture that stands and for a step of th
     // Near the ground shadows stand while nobody moves. What lies in them is drawn in every picture, and the sea bed with it.
     let near = ListKey { half: .Whole, ground: GroundKey { cast: .Draw, receives: true, blurs: true, ..far }, over }
     let both = keys_ahead(near, .None)
+    // Inland, and with simple water, nobody looks at the sea bed.
+    for own in keys_ahead(ListKey { ground: GroundKey { looks_at_bed: false, ..near.ground }, ..near }, .None) { assert !own.ground.sea_bed }
     assert both.len() == 2 && both[0].ground.cast == .Keep && both[0].ground.sea_bed && both[1].ground.cast == .Draw && both[1].over == over
 }
 
@@ -474,6 +497,48 @@ test "a song ending just after the hour changes waits for the shown hour's chanc
         ring.close()
     }
 }
+test "a playing map takes a ready mode in the picture that asked for it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("pkg/record/vectors/following.recording", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (before, chosen) = (options_of("default"), options_of("strategic_air"))
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 1 }, stretches: [record.hour.Stretch { run: 1, first: 1000, last: 1200, read_from: 1000, began: 1000 }], joins: [], gaps: [], live: false }
+        let moment = map.hour.Moment.of(line, 1200)?
+        let (held, _) = Held.at_first(on, before, map.layers.run.Heights { height: 1800.0f32, target: .None }, HEIGHTS, moment)
+        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
+        defer passes.close()
+        defer shaders.close()
+        let parts = map.world.Parts.nothing()
+        let given = MapGiven { world: parts.bare(), passes, shaders }
+        let shape = ViewShape { size: WINDOW, full_resolution: true, quality: map.ground.Quality { samples: 1, high_shaders: false, reflections: false } }
+        let camera = camera_at(2816.0f32, 90.0f32)
+        let shown = ShownHour { line: 1, hour: 1200, viewer: .Some(7) }
+        let view_ = View.bare(camera, shape, shown)
+        view_.shown = .Some(shown)
+        view_.on_screen = [before]
+        view_.sight = [Sight.of(camera, WINDOW)]
+        view_.asks_held = true
+        let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+        let own = OwnFor.of(chosen, nobody)
+        let reads = own.reads(2)
+        let room = map.hour.Wanted.nothing()
+        view_.coming = [Coming {
+            options: chosen.clone(), own, reads, room: room.clone(), columns: map.hour.HourColumns.of(held.history, room)
+            all: map.hour.Chosen.nothing(), names: map.layers.run.Layers.nothing()
+        }]
+        let asked = ViewTurn { hour: 1200, ..turn_of(chosen, .Runs(24.0), camera, nobody) }
+        let waits = view_.awaits_options(given, Source { on, held, line }, asked)
+        let changed = view_.coming.is_empty() && view_.slot.pair.shown.moment() == .Some(moment)
+        let ring = wgpu.Ring.new()
+        view_.close(mut ring)
+        ring.close()
+        assert !waits && changed
+    }
+}
+
 test "a song asked for before the sound bank leaves cannot return chances from the old bank" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
         let unpacker = record.file.Unpacker.open()
@@ -484,7 +549,7 @@ test "a song asked for before the sound bank leaves cannot return chances from t
         let moment = map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 }
         let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 1 }, stretches: [], joins: [], gaps: [], live: false }
         let (held, _) = Held.at_first(on, options_of("default"), map.layers.run.Heights { height: 1800.0f32, target: .None }, HEIGHTS, moment)
-        let (passes, shaders) = (shade.Passes.open(), shade.Store.open("", .None))
+        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
         defer passes.close()
         defer shaders.close()
         let parts = map.world.Parts.nothing()
@@ -530,7 +595,7 @@ test "a sound keeps its number, and another one has another" {
 
 test "an outline is another one when its area or its colour is" {
     // Lists that stand in a constant cannot be lent.
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let hour = HourShown.new()
     let (area, other): ([u32; 2], [u32; 2]) = ([4, 5], [4, 6])
     let ring = Ringed { provinces: area, color: [1.0f32, 0.0f32, 0.0f32, 1.0f32] }
@@ -556,7 +621,7 @@ test "what is left out of an hour is told in the app's words" {
 
 test "what is missing of planes' missions is told in every mode, once" {
     // Lists that stand in a constant cannot be lent.
-    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     for mode in ["default", "strategic_navy", "resistance"] {
         let (plain, reported) = (options_of(mode), options_of(mode))
         reported.report = true
@@ -617,5 +682,80 @@ test "a part that nothing of the view's own reads leaves stripes, ways and plane
         let now = map.layers.run.PartsSeen.of(parts.bare())
         assert now.map == before.map && is_own_news(now.news(before)) == is_news
         before = now
+    }
+}
+
+test "a raid's planes go on within the hour while time runs, and stand at its beginning in a drag" {
+    // Lists that stand in a constant cannot be lent.
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+    let options = options_of("default")
+    let turn = turn_of(options, .Runs(0.5), camera_at(2816.0f32, 1800.0f32), nobody)
+    let shown: Option<record.file.RunHour> = .Some(record.file.RunHour { run: 0, hour: 100 })
+    assert Times.of(turn, .None).raids_passed(shown) == 0.0 && Times.of(ViewTurn { fraction: 0.25f32, ..turn }, .None).raids_passed(shown) == 0.25
+    assert Times.of(ViewTurn { fraction: 0.75f32, pace: .Stands, ..turn }, .None).raids_passed(shown) == 0.75 && Times.of(turn, .None).raids_passed(.None) == 0.0
+    // Where the raids of the next hour are not worked out yet they wait at the end of the shown one, and go on from there.
+    assert Times.of(ViewTurn { hour: 101, fraction: 0.5f32, ..turn }, .None).raids_passed(shown) == 1.0 && Times.of(ViewTurn { hour: 99, ..turn }, .None).raids_passed(shown) == 0.0
+    assert Times.of(ViewTurn { fraction: 0.5f32, pace: .Jumps, ..turn }, .None).raids_passed(shown) == 0.0
+}
+
+test "gun ranges follow the define order and take the floor of the raw stat" {
+    let ranges: [i64; 3] = [2_750_000, 1_250_000, 3_000_000]
+    assert gun_radius(99_999, ranges)? == 2_750_000
+    assert gun_radius(199_999, ranges)? == 1_250_000
+    assert gun_radius(200_000, ranges)? == 3_000_000
+    assert (try gun_radius(-1, ranges)).is_err() && (try gun_radius(300_000, ranges)).is_err()
+}
+
+test "the raids that could be started are asked for with the first picture of each hour under a hand, and what is worked out for an hour that was left ends" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let camera = camera_at(2816.0f32, 90.0f32)
+        let shape = ViewShape { size: WINDOW, full_resolution: true, quality: map.ground.Quality { samples: 1, high_shaders: false, reflections: false } }
+        let shown = ShownHour { line: 1, hour: 50, viewer: .Some(7) }
+        let view_ = View.bare(camera, shape, shown)
+        let options = options_of("default")
+        view_.asked = [ViewAsked {
+            hour: 50, fraction: 0.0f32, line: 1, recording: 4, past: [0; 3], scripts: (0, 0), world: 1, parts: map.layers.run.PartsSeen {}
+            camera, size: WINDOW, options: options.clone(), interface: true, radar: false, leave_out: LeaveOut {}, target: .None, person: .None
+        }]
+        // Whatever a hand does: it moves, slows down, stops or lets go.
+        assert view_.offers_for_world(true, .Jumps) == .Some(7) && view_.offers_for_world(true, .Stands) == .Some(7) && view_.offers_for_world(false, .Jumps) is .None && view_.offers_for_world(true, .Runs(24.0)) is .None
+        // Off-distance in Default mode skips offers unless report, needs_offers, or RaidMode asks for them.
+        view_.camera = camera_at(2816.0f32, 1791.0f32)
+        assert view_.offers_for_world(true, .Jumps) is .None && view_.offers_for_world(true, .Stands) is .None
+        view_.asked[0].options.report = true
+        assert view_.offers_for_world(true, .Stands) == .Some(7)
+        view_.asked[0].options.report = false
+        view_.asked[0].options.needs_offers = true
+        assert view_.offers_for_world(true, .Stands) == .Some(7)
+        view_.asked[0].options.needs_offers = false
+        view_.asked[0].options.mode = .Stock(.Raids)
+        assert view_.offers_for_world(true, .Stands) == .Some(7)
+        view_.asked[0].options.mode = .Stock(.Default)
+        view_.camera = camera
+        let (round, now, left, next) = (content.layers.Stop.new(), map.base.HourNow.new(), content.layers.Stop.new(), content.layers.Stop.new())
+        let (at_50, again) = (map.raids.OfferStop { round, now: .Some(now), left: .Some(left), hour: 50 }, map.raids.OfferStop { round, now: .Some(now), left: .Some(next), hour: 50 })
+        // The map stays and goes on. When it is back some of those at work have ended, so this job is over, and the next one for the same hour isn't. Time that plays is no reason.
+        let told: Vec<bool> = []
+        for hour in [Option.Some(50i32), .Some(51), .Some(50), .None] {
+            now.go_to(hour)
+            told.push(at_50.requested())
+        }
+        assert told == [false, true, true, true] && !again.requested()
+        now.go_to(.Some(50))
+        assert !again.requested()
+        now.go_to(.Some(51))
+        assert !map.raids.OfferStop { round, hour: 50 }.requested()
+        round.request()
+        assert map.raids.OfferStop { round, hour: 50 }.requested()
+        // What is asked for the shown hour says so, what is asked ahead or for a film doesn't.
+        let at = map.hour.Moment { at: record.file.RunHour { run: 3, hour: 50 }, read_from: 0 }
+        for is_for_now in [true, false] {
+            view_.scripts.asked = .None
+            let asked = view_.scripts.ask(.Some(at), false, .Some(7), .None, 0.0f32, is_for_now)
+            assert asked is .Some(job) && job.is_for_now == is_for_now
+        }
+        let ring = wgpu.Ring.new()
+        view_.close(mut ring)
+        ring.close()
     }
 }

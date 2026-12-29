@@ -15,6 +15,23 @@ pub const RESTARTS_FILE: str = "recorder-restarts.json"
 const LOADS_FILE: str = "loads.json"
 /// What the recorder gave the collector to know.
 const COLLECTOR_FILE: str = "bin/collector.json"
+/// The list in it of the branches that earlier sessions have and the recording lacks.
+pub const LEFT_BRANCHES: str = "left_branches"
+/// The list in it of the sessions that have handed over campaigns of which the recordings still lack hours: `session`, `campaigns` and what the collector reads.
+pub const HANDED_OVER: str = "handed_over"
+
+/// The sessions, by the names of their folders, whose hours of the campaign come before those of this one.
+pub fn sessions_before(session: str, campaign: str) -> Vec<str> needs { std.sys.Fs } {
+    let .Some(config) = read_json_if_whole(sys.files.join(session, COLLECTOR_FILE)) else { return [] }
+    let .Some(.List { items }) = config.get_view(HANDED_OVER) else { return [] }
+    let before: Vec<str> = []
+    for at in 0..items.len() {
+        let .Some(name) = game.json.text_at(items[at], "session") else { continue }
+        let .Some(.List { items: campaigns }) = items[at].get_view("campaigns") else { continue }
+        for own in 0..campaigns.len() { if campaigns[own].as_str() is .Some(named) && std.text.eq_ignore_ascii_case(named, campaign) { before.push(name.clone()) } }
+    }
+    before
+}
 /// What an older recorder left in a campaign's folder.
 const STATE_FILE: str = "recording.state"
 

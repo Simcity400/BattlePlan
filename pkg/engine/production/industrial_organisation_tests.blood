@@ -1,6 +1,11 @@
 /// Industrial organisations: who has which, what was built under them, and what they have become.
 namespace engine.production
 
+/// The collector's tests build the same organisation in their own image.
+pub const IndustrialOrganisationDetails.POINTS: u64 = DETAIL_POINTS.offset
+pub const IndustrialOrganisationDetails.UNLOCKED: u64 = DETAIL_UNLOCKED.offset
+pub const IndustrialOrganisationDetails.QUEUED: u64 = DETAIL_QUEUED.offset
+
 priv const ORG_STATUS: u64 = YARD
 priv const ORG_LIST: u64 = YARD + 0x600
 priv const ORGS: [u64; 2] = [YARD + 0x800, YARD + 0xc00]
@@ -150,7 +155,7 @@ test "a foreign organisation costs both tables" {
         (ORGS[1] + 8, (27u64 << 32) | 70, "organisation vtable or reference mismatch")
         (ORGS[1] + 8, 79, "organisation vtable or reference mismatch")
         (ORG_LIST + 8, YARD + 0x1400 - 16, "organisation fields unreadable")
-        (ORGS[1] + IndustrialOrganisation.NAME.offset + 16, 16, "organisation name unreadable or invalid")
+        (ORGS[1] + IndustrialOrganisation.NAME.offset + engine.memory.Text.LENGTH.offset, 16, "organisation name unreadable or invalid")
         (ORG_STATUS + engine.equipment.ProductionStatus.ORGANISATIONS.offset, YARD + 0x1400, "organisation pointers unreadable")
     ] {
         let works = organised_world(0)
@@ -165,13 +170,30 @@ test "a foreign organisation costs both tables" {
 priv const ORG: u64 = 0x1_1000
 priv const ORG_TRAITS: u64 = 0x1_2000
 priv const ORG_QUEUE: u64 = 0x1_3000
+
+test "the state copy alone supplies every organisation field, including both optional values" {
+    let reads: Vec<engine.memory.Stretch> = []
+    for part in IndustrialOrganisationDetails.STATE {
+        let bytes: Vec<u8> = []
+        bytes.resize_u8(part.length, 1)
+        reads.push(engine.memory.Stretch { address: ORG + part.from, bytes: move bytes })
+    }
+    let image = engine.memory.Image.joined(move reads)
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        let result = try read_state(the<IndustrialOrganisation>(ORG))
+        let .Ok(state) = result else { assert false; return }
+        assert state.cooldown_hour.is_some() && state.source_location.is_some()
+    }
+    assert IndustrialOrganisationDetails.POLICY_BYTES == OrganisationPolicy.CACHED_SCORE.offset + 8
+}
+
 priv fn detailed_organisation(length: u64) -> Works {
     let works = Works.new(0x1_0000, 0x3000 + length)
     for (at, word) in engine.memory.made_row(ORG + DETAIL_UNLOCKED.offset, ORG_TRAITS, []) { works.u64(at, word) }
     let variables = ORG + IndustrialOrganisationDetails.VARIABLES.offset
     works.table(variables, exe.Rva { at: 0x2853318 })
     works.u32(variables + engine.equipment.Variables.SEED.offset, 1)
-    works.table(variables + 0x18, exe.Rva { at: 0x30fd1a0 })
+    works.table(variables + engine.equipment.Variables.EMPTY_AT, engine.equipment.Variables.EMPTY_TABLE)
     works.table(ORG + IndustrialOrganisationDetails.FLAGS.offset, exe.Rva { at: 0x29d9d98 })
     works
 }
@@ -279,15 +301,15 @@ test "a policy keeps its name, country and score, which the game works out once"
     works.i32(policy + OrganisationPolicy.DAYS.offset, 31)
     works.u32(policy + OrganisationPolicy.COUNTRY.offset, std.u32.MAX)
     works.i64(policy + OrganisationPolicy.CACHED_SCORE.offset, std.i64.MIN)
-    works.text(policy + OrganisationPolicy.NAME.offset, "k", 0)
-    works.u8(policy + OrganisationPolicy.NAME.offset, 0xff)
-    works.u64(policy + OrganisationPolicy.NAME.offset + 16, 3)
+    let name = policy + OrganisationPolicy.NAME.offset
+    let header = engine.memory.made_text(name, 0, [0xff, 0, 0])
+    for i in 0..header.len() { works.u8(name + i, header[i]) }
     let rows: Vec<game.values.industrial_organisations.Policy> = []
     let read = game.values.industrial_organisations.Policy { token: 19, cost: -7, days: 31, country: std.u32.MAX, name: [0xff, 0, 0], cached_score_raw: std.i64.MIN }
     assert offered(works, status, mut rows, true) == "" && rows == [read.clone()]
     works.i32(policy + OrganisationPolicy.COST.offset, 23)
     works.i32(policy + OrganisationPolicy.DAYS.offset, 71)
-    works.u64(policy + OrganisationPolicy.NAME.offset + 24, 0)
+    works.u64(name + engine.memory.Text.LENGTH.offset, 16)
     assert offered(works, status, mut rows, false) == "" && rows == [game.values.industrial_organisations.Policy { cost: 23, days: 71, ..read.clone() }]
     // Asked to, the reader takes everything as it is now.
     works.text(policy + OrganisationPolicy.NAME.offset, "later", 0)

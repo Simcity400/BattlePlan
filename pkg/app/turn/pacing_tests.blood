@@ -166,23 +166,139 @@ test "a click ends the wait for the screen, a pointer that goes on does not, and
     assert is_awaited(.Redraw(NOBODY)) && is_awaited(.Redraw(BELL)) && is_awaited(.CloseAsked(MAIN)) && !is_awaited(.Input { window: MAIN, event: .Left }) && !is_awaited(.Redraw(MAIN))
 }
 
-test "a picture waits for an hour only as long as it is still there for its beat, and not at all where no picture is in the row" {
+/// A page whose parts come one behind the other, each every so many milliseconds and each worth a picture: how many of these milliseconds the task that draws sits in the driver, which takes one picture a beat and holds one more, and in
+/// which beat the last part is seen.
+priv fn page_comes(parts: u64, every: u64, waits: bool) -> (u64, u64) {
+    let (pace, now, row, stood, seen, come): (Pace, u64, u64, u64, u64, u64) = (Pace {}, 1000 * MS, 0, 0, 0, 0)
+    // `row`: the beat of the last picture that was handed over.
+    while come < parts {
+        let next = 1000 * MS + (come + 1) * every
+        if now < next { now = next }
+        come = std.num.min((now - 1000 * MS) / every, parts)
+        if waits {
+            now += pace.holds(now)
+            come = std.num.min((now - 1000 * MS) / every, parts)
+        }
+        now += 1 * MS
+        // While one waits the driver keeps whoever brings another.
+        if now < row * BEAT {
+            stood += row * BEAT - now
+            now = row * BEAT
+        }
+        row = std.num.max(now / BEAT, row) + 1
+        pace.made(now, .Some(window.Beat { left: (now / BEAT + 1) * BEAT - now, period: BEAT }), .Some(100.0))
+        seen = row
+    }
+    (stood, seen)
+}
+test "while the last picture waits for its beat none is handed over, so nobody sits in the driver with the card, and the last part of a page is seen no later" {
     let pace = Pace {}
-    assert pace.room(5 * MS) == 0
+    assert pace.holds(5 * MS) == 0
+    pace.made(102 * MS, .Some(window.Beat { left: 8 * MS, period: BEAT }), .Some(100.0))
+    assert pace.holds(102 * MS) == 8 * MS && pace.holds(109 * MS) == 1 * MS && pace.holds(110 * MS) == 0 && pace.holds(500 * MS) == 0
+    for every in [2 * MS, 3 * MS, 7 * MS, 12 * MS, 25 * MS] {
+        let (before, now) = (page_comes(20, every, false), page_comes(20, every, true))
+        assert now.0 == 0 && now.1 <= before.1
+        assert every >= BEAT || before.0 >= 20 * MS
+    }
+}
+
+test "a picture of a fade that waits for the row stays one, and an answer is still due" {
+    let (fade, answer) = (Clock { is_due: false, drawn_for: .Motion }, Clock { is_due: false, drawn_for: .Content })
+    fade.withhold()
+    answer.withhold()
+    assert fade.is_withheld && !fade.is_due && answer.is_due && !answer.is_withheld
+}
+test "whoever rang for a command that is being answered doesn't end the wait for the row, and what a task has made does" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, wgpu.Calls, wgpu.Memory } {
+        let inbox = Inbox.new()
+        inbox.ring()
+        let from = std.sys.Clock.now()
+        let first = inbox.wait_out(20 * MS, false)
+        // The bell lies in the other list by now.
+        let second = inbox.wait_out(20 * MS, false)
+        let slept_out = std.sys.Clock.now() - from
+        inbox.wake()
+        let news = inbox.wait_out(20_000 * MS, false)
+        let took = std.sys.Clock.now() - from
+        let bell = inbox.hear_bell()
+        inbox.close()
+        assert !first && !second && slept_out >= 40 * MS
+        assert news && took < 10_000 * MS && bell
+    }
+}
+
+test "a picture is made for the beat behind the one that takes the last, and for none where no picture is in the row" {
+    let pace = Pace {}
+    assert pace.to_beat(5 * MS) == 0
     // Taken up at 110, so the one that begins at 101 is made for 120.
     pace.made(101 * MS, .Some(window.Beat { left: 9 * MS, period: BEAT }), .Some(100.0))
-    assert pace.room(101 * MS) == 120 * MS - 2 * BEFORE_BEAT - 101 * MS && pace.room(110 * MS) == 0
-    // A hand that pulls while every hour takes 9 ms and the picture's own work 3: whoever waited each time comes near his beat, and then waits no longer. No beat goes without a picture.
-    let (now, missed) = (101 * MS, 0u64)
-    for _ in 0..200 {
-        let begun = now
-        let room = pace.room(now)
-        now += std.num.min(room, 9 * MS) + 3 * MS
-        if now > pace.until + BEAT { missed += 1 }
-        // The row takes it when the one before has gone up.
-        now = std.num.max(now, pace.until)
-        pace.made(now, .Some(window.Beat { left: BEAT - now % BEAT, period: BEAT }), .Some(100.0))
-        assert now > begun
+    assert pace.to_beat(101 * MS) == 19 * MS && pace.to_beat(109 * MS) == 11 * MS && pace.to_beat(110 * MS) == 0 && pace.to_beat(500 * MS) == 0
+}
+
+test "make_room takes a picture only when a visual turn is due and none waits in the row" {
+    let pace = Pace {}
+    pace.made(102 * MS, .Some(window.Beat { left: 8 * MS, period: BEAT }), .Some(100.0))
+    // While the previous picture waits in the row, make_room does not acquire even for a due visual turn.
+    assert !wants_room(.Some(0.0), pace.holds(102 * MS))
+    assert !wants_room(.Some(0.0), pace.holds(109 * MS))
+    // Once the beat clears the row, a due visual turn acquires before input, matching !should_rest_turn.
+    assert wants_room(.Some(0.0), pace.holds(110 * MS))
+    assert !should_rest_turn(false, false, .Some(0.0))
+    // Behind a rest or for a future/background poll (excluded from next_visual), make_room never reserves a texture.
+    assert !wants_room(.None, 0) && !wants_room(.Some(0.001), 0) && !wants_room(.Some(1.0), 0)
+    assert should_rest_turn(false, false, .None) && should_rest_turn(false, false, .Some(0.001))
+}
+
+test "what is made ahead asks for no picture, unless one was wanted before or the page lacks something" {
+    for (is_ahead, was_due, is_lacking, wants) in [(true, false, false, false), (true, true, false, true), (true, false, true, true), (false, false, false, true)] {
+        // Whoever has taken it in may have asked for a picture.
+        let clock = Clock { is_due: true, is_ahead }
+        assert clock.leaves_ahead(was_due, is_lacking) == is_ahead && clock.is_due == wants
     }
-    assert missed == 0
+}
+
+test "a turn that lacks content or built a layer is never marked as motion, and settling animations keep their bounded name" {
+    assert honest_drawn_for(.Motion, false, 0) == .Motion
+    assert honest_drawn_for(.Motion, true, 0) == .Content
+    assert honest_drawn_for(.Motion, false, 1) == .Content
+    assert honest_drawn_for(.Clock, true, 2) == .Clock
+    assert honest_drawn_for(.Content, false, 0) == .Content
+    assert merge_motions(["map.camera"], ["map"]) == ["map.camera"]
+    assert merge_motions(["map"], ["map.tooltip"]) == ["map.tooltip"]
+    assert merge_motions(["bars.play", "map.camera"], ["map.tooltip", "map"]) == ["bars.play", "map.camera", "map.tooltip"]
+    assert merge_motions(["map"], ["map"]) == ["map"]
+    assert merge_motions(["windows.playing"], ["simulator"]) == ["windows.playing", "simulator"]
+    assert merge_motions(["windows"], ["windows.playing"]) == ["windows"]
+    assert merge_motions([], []) == ["other"]
+}
+
+test "paced playback advances on exact screen beats without drift despite wakeup jitter" {
+    let pace = Pace { period: 10_526_316 }
+    let beat = 10_526_316.0 / 1e9
+    let raw_sum: f64 = 0.0
+    let play_sum: f64 = 0.0
+    for dt in [0.0092f64, 0.0118, 0.0098, 0.0112, 0.0101, 0.0109, 0.0095, 0.0115] {
+        raw_sum += dt
+        let step = pace.play_step(dt, true)
+        assert (step - beat).abs() < 1.0e-9
+        play_sum += step
+    }
+    assert (raw_sum - (play_sum + pace.play_drift)).abs() < 1.0e-9
+    // A mid-beat input wakeup carries its time into the next beat without double-stepping.
+    let pace2 = Pace { period: BEAT }
+    assert pace2.play_step(0.002, true) == 0.0
+    assert (pace2.play_step(0.008, true) - 0.01).abs() < 1.0e-9
+    // A missed beat advances by two exact beats.
+    assert (pace2.play_step(0.020, true) - 0.02).abs() < 1.0e-9
+    // Pausing or unpaced playback passes raw wall time and clears drift, and a 49 ms turn split on raw time never moves time before Pause.
+    let _ = pace2.play_step(0.003, true)
+    let raw_49 = app.base.Passed.of(0.049)
+    assert raw_49.before == 0.0 && (pace2.play_step(raw_49.after, false) - 0.049).abs() < 1.0e-9 && pace2.play_drift == 0.0
+    // A turn above the 50 ms split resets drift and leaves Passed.of untouched.
+    let _ = pace2.play_step(0.003, true)
+    let raw_51 = app.base.Passed.of(0.051)
+    assert raw_51.before > 0.0 && raw_51.after <= 0.01
+    pace2.reset_play()
+    assert pace2.play_drift == 0.0
 }

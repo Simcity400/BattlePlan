@@ -60,7 +60,7 @@ priv fn laid_small(container: record.file.Container, begun: Begun, mut tightener
         let base = tightener.base_of(names[part])
         let whole: Vec<u8> = if base is .Some(extent) { image.raw_of(container, extent, mut tightener.unpacker)? } else { [] }
         bytes += work.length() + whole.len()
-        let source: TightSource = if work is .Repack(extent) { .Taken(extent) } else { .Made(work) }
+        let source: TightSource = if work is .Repack(extent) { .Taken(extent) } else if work is .Linked { extent, .. } { .Taken(extent) } else { .Made(work) }
         jobs.push(TightJob { source, names: names[part].clone(), base, whole })
         parts.push(part)
         if bytes < ROUND { continue }
@@ -87,7 +87,10 @@ priv fn Image.pack_round(mut image: Image, container: record.file.Container, mov
 
 /// The raw bytes of a section of the recording, or of a part that is packed.
 priv fn Image.raw_of(image: Image, container: record.file.Container, extent: record.file.Extent, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { Writing } fails { NotWritten } {
-    if part_of(extent) is .Some(at) && image.parts[at].source is .Pressed(pressed) { return unpacker.unpack(pressed.codec, pressed.bytes, pressed.raw) catch { why => fail .Held(why) } }
+    if part_of(extent) is .Some(at) {
+        if image.parts[at].source is .Pressed(pressed) { return unpacker.unpack(pressed.codec, pressed.bytes, pressed.raw) catch { why => fail .Held(why) } }
+        if image.parts[at].source is .Copied(own) { return container.section(own, mut unpacker) catch { why => fail .Held(why) } }
+    }
     container.section(extent, mut unpacker) catch { why => fail .Held(why) }
 }
 
@@ -97,9 +100,29 @@ priv fn Image.names_of_parts(image: Image) -> Vec<Vec<u64>> {
     for new in image.finished {
         let .Some(at) = part_of(new.extent) else { continue }
         let .Directory(directory) = image.parts[at].source else { continue }
-        for used in uses_of(directory, image.pages_of(directory), .Openings) { if used.name is .Some(name) && part_of(used.extent) is .Some(part) { names[part].push(name) } }
+        image.name_parts(directory, mut names)
     }
+    for directory in image.open { image.name_parts(directory, mut names) }
     names
+}
+priv fn Image.name_parts(image: Image, directory: record.file.RunDirectory, mut names: Vec<Vec<u64>>) {
+    for used in uses_of(directory, image.pages_of(directory), .Openings) { if used.name is .Some(name) && part_of(used.extent) is .Some(part) { names[part].push(name) } }
+}
+
+/// What the runs that ended hold before `from`, for a run that goes on and began as they did. Of their epochs only those of the first year open a run.
+priv fn bases_before(container: record.file.Container, from: u64, mut unpacker: record.file.Unpacker) -> Map<u64, record.file.Extent> needs { Writing } fails { NotWritten } {
+    let bases: Map<u64, record.file.Extent> = Map.new()
+    for listed in container.runs {
+        if container.root.open.any({ run => run.run == listed.run }) || (listed.directory is .Some(extent) && extent.offset >= from) { continue }
+        let directory = container.run_directory(listed, mut unpacker) catch { why => fail .Held(why) }
+        for table in mut directory.tables { for column in mut table.columns { column.years.truncate(1) } }
+        let pages = pages_of(container, directory, mut unpacker) catch { why => fail .Held(why) }
+        for used in uses_of(directory, pages, .Openings) {
+            let extent = used.extent
+            if used.name is .Some(name) && extent.end() <= from && extent.codec != .ZstdOn && extent.raw.to_u64() <= BASE_MOST { bases.insert(name, extent) }
+        }
+    }
+    bases
 }
 
 /// Learns what the runs hold that stay before `from`.
@@ -113,6 +136,9 @@ priv fn Tightener.learn_bases(mut tightener: Tightener, container: record.file.C
         }
     }
 }
+
+/// So many raw bytes are packed before somebody is asked again whether it is still wanted: some hundredths of a second on four threads.
+priv const AT_ONCE: u64 = 8_388_608
 
 priv fn make_all(container: record.file.Container, move laying: Laying, mut presses: Presses, mut unpacker: record.file.Unpacker, go_on: () -> bool) -> Image needs { Writing } fails { NotWritten } {
     let Laying { image, works, ends, .. } = laying
@@ -130,10 +156,40 @@ priv fn make_all(container: record.file.Container, move laying: Laying, mut pres
         }
         return image
     }
-    for held in move works {
+    if image.open.is_empty() || container.runs.len() == container.root.open.len() {
+        for held in move works {
+            if !go_on() { fail .Stopped }
+            image.parts[held.part].source = .Pressed(make(container, held.work, press, mut presses, mut unpacker, never)?)
+        }
+        return image
+    }
+    // A run behind a load begins as an earlier one did, so most of its first tables are there already: before the image, or in it when that run ended a short time ago.
+    let bases = bases_before(container, image.begun.from, mut unpacker)?
+    let names = image.names_of_parts()
+    let works_of: Vec<Option<Work>> = Vec.from_fn(image.parts.len()) { _ => .None }
+    for held in move works { works_of[held.part] = .Some(held.work) }
+    // By number: what a part builds on is written before it.
+    for at in 0..image.parts.len() {
+        let work = std.mem.replace(mut works_of[at], .None)
+        let taken: Option<record.file.Extent> = if image.parts[at].source is .Copied(extent) && extent.codec != .ZstdOn { .Some(extent) } else { .None }
+        if work.is_none() && taken.is_none() { continue }
+        let base: Option<record.file.Extent> = if work is .Some(.Linked { .. }) { .None } else { base_among(bases, names[at]) }
+        if work.is_none() && base.is_none() && names[at].is_empty() { continue }
         if !go_on() { fail .Stopped }
-        let pressed = make(container, held.work, press, mut presses, mut unpacker, never)?
-        image.parts[held.part].source = .Pressed(pressed)
+        if base is .Some(own) {
+            let whole = image.raw_of(container, own, mut unpacker)?
+            if taken is .Some(extent) {
+                if make_linked(container.section(extent, mut unpacker) catch { why => fail .Held(why) }, extent.stored.to_u64(), own, whole, mut presses, never)? is .Some(pressed) { image.parts[at].source = .Pressed(pressed) }
+            } else if work is .Some(own_work) { image.parts[at].source = .Pressed(make_on(container, own_work, press, own, whole, mut presses, mut unpacker, never)?) }
+        } else if work is .Some(own_work) { image.parts[at].source = .Pressed(make(container, own_work, press, mut presses, mut unpacker, never)?) }
+        // Only what stays where it is put, and stands on its own.
+        if image.parts[at].role != .Final { continue }
+        let placed: Option<record.file.Extent> = match image.parts[at].source {
+            .Pressed(pressed) => .Some(record.file.Extent { offset: part_extent(at).offset, stored: pressed.bytes.len().to_u32(), raw: pressed.raw, codec: pressed.codec, check: 0 })
+            .Copied(extent) => .Some(record.file.Extent { offset: part_extent(at).offset, ..extent })
+            _ => .None
+        }
+        if placed is .Some(extent) && extent.codec != .ZstdOn && extent.raw.to_u64() <= BASE_MOST { for name in names[at] { if bases.get_cloned(name).is_none() { bases.insert(name, extent) } } }
     }
     image
 }
@@ -210,7 +266,7 @@ fn Laying.lay_run(mut laying: Laying, container: record.file.Container, move dir
         if !go_on() { fail .Stopped }
         let recovers = !ended && is_recovery(container.root.forms, directory.tables[number].table)
         let roles = if recovers { Roles { closed: .Tail, open: .Tail, short: .Tail, rest: .Tail } } else if ended { Roles { closed: .Final, open: .Final, short: .Final, rest: .Final } } else { Roles { closed: .Final, open: .Piece, short: .Log, rest: .Block } }
-        let place = RowsPlace { table: number, ended, recovers, roles }
+        let place = RowsPlace { table: number, ended, recovers, keeps_blocks: keeps_blocks(container.root.forms, directory.tables[number].table), roles, is_finding: finding_name(container.root.forms, directory.tables[number].table).is_some() }
         if directory.tables[number].shape == .Log {
             laid.push(LaidTable { lists: [], pages: 0, is_tail: [] })
             laying.lay_log(container, mut directory.tables[number], place, mut waiting, mut unpacker) catch { why => fail .Held(why) }
@@ -238,6 +294,12 @@ fn Laying.lay_run(mut laying: Laying, container: record.file.Container, move dir
     laying.pack_rows(mut directory, waiting)
     for number in 0..laid.len() { laying.add_pages(mut directory.tables[number], laid[number]) }
     directory
+}
+
+/// Whether whoever reads the table wants one of its blocks and not all.
+priv fn keeps_blocks(forms: [record.file.Form], table: record.file.TableId) -> bool {
+    let .Form(form) = table else { return false }
+    form.to_u64() < forms.len() && (is_leaves(forms[form.to_u64()].name) || is_steps(forms[form.to_u64()].name))
 }
 
 fn is_recovery(forms: [record.file.Form], table: record.file.TableId) -> bool {

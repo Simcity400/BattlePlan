@@ -1,5 +1,13 @@
 namespace map.view.ribbons
 
+test "the general's four links use the inclusive proximity limits" {
+    let rules = GeneralDefines { lines: true, close: 4, medium: 8, height: 321.0f32 }
+    assert rules.shows(321.0f32) && !rules.shows(321.1f32)
+    assert rules.line(-1) is .None && rules.line(0) == .Some(0) && rules.line(4) == .Some(1)
+    assert rules.line(5) == .Some(2) && rules.line(8) == .Some(2) && rules.line(9) == .Some(3)
+    assert GeneralDefines { lines: false, ..rules }.line(1) is .None
+}
+
 test "a way of length one, turned by a quarter with the game's own sine" {
     assert unit_way([300000, 400000]) == [60000, 80000] && unit_way([0, 0]) == [0, 0]
     // The game's sine ends behind its third term, so a quarter is neither 1 nor 0.

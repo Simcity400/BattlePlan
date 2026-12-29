@@ -126,17 +126,15 @@ fn recording_branches_answer() -> std.json.Value {
         ("branches", list(object([
             ("number", whole()), ("main", truth()), ("start", time()), ("end", time()), ("recordedHours", whole()),
             ("joins", list(object([("child", whole()), ("parent", whole()), ("at", time()), ("evidence", text()), ("candidates", list(object([("run", whole()), ("span", object([("first", time()), ("last", time())]))])))]))),
-            ("gaps", list(object([("first", time()), ("last", time()), ("reason", whole())]))),
-            ("uncertainHours?", list(object([("first", time()), ("last", time()), ("reason", whole())]))),
+            ("gaps", list(object([("first", time()), ("last", time())]))),
         ]))),
-        ("reasons", texts()),
     ])
 }
 fn recording_edit_answer() -> std.json.Value { object([("path", text()), ("name", maybe(text())), ("flag", maybe(text()))]) }
 fn data_datasets_answer() -> std.json.Value { object([("datasets", list(object([("name", text()), ("title", text()), ("kind", text()), ("version", whole()), ("cadence", text()), ("parameters", whole())])))]) }
 fn data_describe_answer() -> std.json.Value {
     object([
-        ("name", text()), ("title", text()), ("kind", text()), ("version", whole()), ("cadence", text()), ("content", truth()), ("key", text()), ("missing", text()),
+        ("name", text()), ("title", text()), ("kind", text()), ("version", whole()), ("cadence", text()), ("content", truth()), ("key", text()),
         ("parameters", list(object([("name", text()), ("default", text()), ("choices", texts()), ("meaning", text())]))),
         ("columns", list(object([("key", text()), ("label", text()), ("kind", text()), ("unit", maybe(text())), ("decimals", whole()), ("family", truth()), ("indexed", truth()), ("meaning", text())]))),
     ])
@@ -148,7 +146,7 @@ fn data_read_answer() -> std.json.Value {
             ("columns?", list(object([("key", text()), ("label", text()), ("kind", text()), ("unit", maybe(text())), ("decimals", whole())]))),
             ("reasons", texts()),
             ("readings?", list(reference("Reading"))), ("occurrences?", list(reference("Occurrence"))), ("runFields?", texts()), ("runs?", list(list(of_types(["integer", "boolean", "null"])))),
-            ("runDates?", list(list(maybe(text())))), ("gaps?", list(reference("Gap"))), ("asOf?", time()), ("count?", reference("Cell")), ("hidden?", object([("count", whole()), ("reason", whole())])), ("note?", text()), ("unmatchedKeys?", texts()), ("truncated", truth()), ("next?", text()),
+            ("runDates?", list(list(maybe(text())))), ("gaps?", list(reference("Gap"))), ("asOf?", time()), ("count?", maybe(whole())), ("hidden?", object([("count", whole()), ("reason", whole())])), ("note?", text()), ("unmatchedKeys?", texts()), ("truncated", truth()), ("next?", text()),
         ]),
         object([("format", text()), ("csv", text()), ("unmatchedKeys?", texts())]),
     ])
@@ -289,33 +287,22 @@ pub fn defs() -> std.json.Value {
         ])),
         ("Page", object([("id", text()), ("title", text()), ("widgets", list(object([("n", whole()), ("title", text()), ("body", text()), ("says?", text()), ("reason?", text()), ("control?", text())])))])),
         ("Notes", object([
-            ("missing?", either([object([("notRecorded", whole())]), object([("partial", of_type("null")), ("reason", whole())])])),
-            ("refused?", object([("notRecorded", whole())])),
             ("unplaced?", whole()),
-            ("breakdown?", object([("notRecorded", whole())])),
         ])),
         ("Reading", object([
-            ("hour", whole()), ("date", maybe(text())), ("shownDate?", maybe(text())), ("shows?", whole()), ("quality?", one_of(["exact", "coarse", "beyond"])),
-            ("notes?", reference("Notes")), ("rows?", list(list(reference("Cell")))), ("notRecorded?", whole()),
+            ("hour", whole()), ("date", maybe(text())), ("shownDate?", maybe(text())), ("shows?", whole()), ("quality?", one_of(["exact", "coarse", "beyond", "gap"])),
+            ("notes?", reference("Notes")), ("rows?", list(list(reference("Cell")))),
         ])),
         ("Occurrence", object([
             ("position", whole()), ("born", whole()), ("date", maybe(text())), ("id", whole()), ("amended", maybe(whole())), ("cells", list(reference("Cell"))),
             ("children", list(object([("hour", whole()), ("date", maybe(text())), ("cells", list(reference("Cell")))]))),
         ])),
-        ("Gap", object([("first", time()), ("last", maybe(time())), ("kind", one_of(["gap", "blind", "varies", "load"])), ("reason", whole())])),
+        ("Gap", object([("first", time()), ("last", maybe(time())), ("kind", one_of(["gap", "blind", "varies", "load"]))])),
         ("Cell", either([
             of_types(["number", "string", "null"]),
-            object([("partial", of_types(["number", "string"])), ("reason", whole())]),
-            object([("atLeast", of_types(["number", "string"])), ("reason", whole())]),
-            object([("notRecorded", whole())]),
-            object([("notApplicable", whole())]),
             object([("pending", whole())]),
             list(either([
-                of_type("string"),
-                object([("partial", text()), ("reason", whole())]),
-                object([("atLeast", text()), ("reason", whole())]),
-                object([("notRecorded", whole())]),
-                object([("notApplicable", whole())]),
+                of_types(["string", "null"]),
                 object([("pending", whole())]),
             ])),
         ])),

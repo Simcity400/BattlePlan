@@ -7,10 +7,19 @@ pub const FIRST: i32 = game.time.HOUR_EPOCH + 1_936 * game.time.weather_period.H
 /// Hours of a branch that follow each other. `load`: the mark of the save that was loaded for it, 0 for none.
 @derive(Copy)
 pub struct Stretch { pub branch: u64, pub first: i32, pub count: i32, pub load: i64, pub players: u32
-    /// Two more tables that not every hour reads: LexicalTokens, once a session, and PreferredTactics, once a day. `is_read_now` says when.
-    pub reads_rarely: bool = false
     /// The branch has begun already: an hour before this stretch failed, so the collector began a new run.
     pub goes_on: bool = false
+    /// The unit counter at FIRST, or none for a clock without counters.
+    pub units: Option<i32> = .Some(0)
+    /// Use 65,537 to share the low two bytes of the first key.
+    pub last_province: u32 = 39
+    /// Two more tables that not every hour reads: LexicalTokens, once a session, and PreferredTactics, once a day. `is_read_now` says when.
+    pub reads_rarely: bool = false
+    /// The hour that the branch began with, when this stretch goes on with it and says so again.
+    pub began: Option<i32> = .None
+    pub parent: record.records.Parentage = .Unknown
+    /// By which number of a branch the computer's clock goes, if not by its own.
+    pub clock: Option<u64> = .None
 }
 
 /// The first hour reads both. LexicalTokens is read once more against its rule, 30 hours later, and PreferredTactics is left out on its second day.
@@ -40,7 +49,7 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
     let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
     clock.hour = hour
     clock.play_session_started_at = stretch.load
-    clock.unit = .Some((hour - FIRST) * 10)
+    if stretch.units is .Some(units) { clock.unit = .Some(units + (hour - FIRST) * 10) }
     let campaign: record.tables.domains.world.CampaignRow = record.rows.blank_row(uint.U128.ZERO)?
     campaign.id = std.bytes.of_str(name)
     let players: Vec<record.tables.domains.world.PlayerRow> = []
@@ -50,7 +59,8 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
         players.push(player)
     }
     let provinces: Vec<record.tables.domains.world.ProvinceRow> = []
-    for id in 1..40u32 {
+    for index in 1..40u32 {
+        let id = if index == 39 { stretch.last_province } else { index }
         let province: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u32(id))?
         province.owner = owner_at(id, hour)
         province.controller_area = .Value(.None)
@@ -81,10 +91,16 @@ pub fn a_segment(session: u64, stretches: [Stretch]) -> Vec<u8> needs { codec.zs
 }
 
 pub fn segment_for(name: str, session: u64, stretches: [Stretch]) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
-    let out: Vec<u8> = record.spool.SpoolRecord.SessionStart(a_session(session)).encode()?
+    segment_in(name, a_session(session), stretches)?
+}
+
+/// The same with the game's own process start time, independent of its session number.
+pub fn segment_in(name: str, move started: record.records.Session, stretches: [Stretch]) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let session = started.id
+    let out: Vec<u8> = record.spool.SpoolRecord.SessionStart(move started).encode()?
     for stretch in stretches {
         let start = record.records.BranchStart {
-            id: stretch.branch, session, loaded_hour: if stretch.load == 0 { .None } else { .Some(stretch.first) }, first_hour: stretch.first, parent: .Unknown
+            id: stretch.branch, session, loaded_hour: if stretch.load == 0 { .None } else { .Some(stretch.began ?? stretch.first) }, first_hour: stretch.began ?? stretch.first, parent: stretch.parent
             reason: if stretch.load == 0 { .SessionStart } else { .LoadSignal }
         }
         if !stretch.goes_on { out.push_bytes(record.spool.SpoolRecord.BranchStart(start).encode()?) }
@@ -99,7 +115,7 @@ pub fn segment_for(name: str, session: u64, stretches: [Stretch]) -> Vec<u8> nee
             run.commit(ready)?
             let sealed = record.spool.Sealed.frame(mut made)?
             out.push_bytes(sealed.bytes)
-            let qpc = (stretch.branch * 1_000_000).wrapping_add((hour - FIRST).to_u64())
+            let qpc = ((stretch.clock ?? stretch.branch) * 1_000_000).wrapping_add((hour - FIRST).to_u64())
             out.push_bytes(record.spool.SpoolRecord.Control(.ClockWitness { session, qpc, hour, load_signal: if stretch.load == 0 { .None } else { .Some(stretch.load) } }).encode()?)
         }
     }
@@ -108,11 +124,15 @@ pub fn segment_for(name: str, session: u64, stretches: [Stretch]) -> Vec<u8> nee
 
 /// How many hours of the recording at `path` hold the provinces as the game had them. Fails a test when one doesn't.
 pub fn count_right_hours(path: str) -> u64 needs { publish.Outside } fails { record.file.Refused, record.file.NotOpened } {
+    count_with_keys(path, 39)?
+}
+
+pub fn count_with_keys(path: str, last: u32) -> u64 needs { publish.Outside } fails { record.file.Refused, record.file.NotOpened } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let recording = record.file.Recording.open_newest(path, mut unpacker)?
     defer recording.close()
-    count_right_in(recording)?
+    count_right_in(recording, last)?
 }
 
 /// The same of what a player sees: the hours up to the last save.
@@ -121,10 +141,10 @@ fn count_right_saved_hours(path: str) -> u64 needs { publish.Outside } fails { r
     defer unpacker.close()
     let recording = record.file.Recording.open(path, mut unpacker)?
     defer recording.close()
-    count_right_in(recording)?
+    count_right_in(recording, 39)?
 }
 
-priv fn count_right_in(recording: record.file.Recording) -> u64 needs { publish.Outside } fails { record.file.Refused } {
+priv fn count_right_in(recording: record.file.Recording, last: u32) -> u64 needs { publish.Outside } fails { record.file.Refused } {
     let kept = record.hour.Kept.nothing()
     let count: u64 = 0
     for run in recording.runs {
@@ -132,6 +152,7 @@ priv fn count_right_in(recording: record.file.Recording) -> u64 needs { publish.
             let (frame, _) = record.derive.read_frame(recording, kept, [record.derive.Reads { table: .Provinces, columns: "owner" }], record.file.RunHour { run: run.directory.run, hour })
             let rows: Vec<record.tables.domains.world.ProvinceRow> = frame.complete() catch { record.Invalid { why } => fail .Inconsistent { why } }
             assert rows.len() == 39
+            assert rows.any({ row => row.id == 1 }) && rows.any({ row => row.id == last })
             for row in rows { assert row.owner == owner_at(row.id, hour) }
             count += 1
         }

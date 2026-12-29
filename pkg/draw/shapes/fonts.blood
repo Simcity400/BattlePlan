@@ -309,6 +309,12 @@ fn Letters.measure(letters: Letters, face: u16, size: f32, scale: f32) -> Measur
     let pixels = size * one.share * scale
     Measure { unit: pixels / one.units, size: pixels, ascent, height: ascent - to_32nd(one.descent * point) + to_32nd(one.gap * point) }
 }
+/// How high one line of the first face of `style.family` is, in points (before rounding to whole pixels), matching egui's `Fonts::row_height`.
+pub fn Letters.row_height(letters: Letters, style: Style, scale: f32) -> f32 {
+    let list = letters.list_of(style.family)
+    let first_face = if letters.lists[list].faces.is_empty() { NO_FACE } else { letters.lists[list].faces[0] }
+    style.line_height ?? letters.measure(first_face, style.size, scale).height
+}
 
 /// How far the next letter stands, in units of the font, and its glyph: that of the character, else that of the box.
 fn Letters.sign_and_advance(mut letters: Letters, family: Family, face: u16, character: u32, weight: Option<f32>) -> (u32, f32) {

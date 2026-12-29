@@ -1,25 +1,68 @@
 /// The helper beside a recording, where something goes wrong around it.
 namespace recorder.session
 
+test "a replacement helper with the same process number cannot use an earlier answer" {
+    provide { std.sys.Host, sys.files.Native, sys.places.Native, sys.opened.Native } {
+        let folder = std.r#test.TempDir.with_prefix("reused-pid")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let session = folder.path().clone()
+        let before = Loans.none()
+        let first = before.publish(session, "lend", publish.made.CAMPAIGN)?
+        let other = "1f0e0d0c-0b0a-4908-8706-050403020100"
+        let second = before.publish(session, "release", other)?
+        let archive = path_in(session, "history-completed")
+        std.sys.Fs.make_dir_all(archive)?
+        for request in [first.clone(), second.clone()] {
+            std.sys.Fs.write(path_in(request.folder, "${request.token}.ack"), std.bytes.of_str("${request.token} ok"))?
+        }
+        // Killed after one return was archived and while the other was still pending.
+        std.sys.Fs.write(path_in(archive, "${first.token}.returned"), std.bytes.of_str("${first.token} ok"))?
+        for suffix in ["ack", "request"] {
+            let name = "${first.token}.$suffix"
+            std.sys.Fs.rename(path_in(first.folder, name), path_in(archive, name))?
+        }
+        give_back_left_over(session)
+        let after = Loans.none()
+        let next = after.publish(session, "lend", publish.made.CAMPAIGN)?
+        assert next.token != first.token && next.token != second.token
+        for suffix in ["ack", "returned"] {
+            let name = "${next.token}.$suffix"
+            assert !is_there(path_in(next.folder, name)) && !is_there(path_in(archive, name))
+        }
+        assert text_in(path_in(second.folder, "${second.token}.request")) == .Some("${second.token} release $other")
+        assert text_in(path_in(second.folder, "${second.token}.return")) == .Some(second.token.clone())
+    }
+}
+
 /// A session of 400 hours and 60 more on a second branch, whose collector has let go, with the note of what it was told.
 fn a_left_session(root: str) -> publish.session.Places needs { publish.Outside } fails { publish.Failed } {
-    let places = publish.session.Places { session: path_in(root, "sessions/1"), recordings: path_in(root, "recordings") }
     let first = publish.made.FIRST
     let segment = publish.made.a_segment(1, [
         publish.made.Stretch { branch: 1, first, count: 400, load: 0, players: 1 }
         publish.made.Stretch { branch: 2, first: first + 100, count: 60, load: 77, players: 1 }
     ]) catch { record.Invalid { why } | record.frame.Refused { why } => fail failed(why) }
+    session_with_journal(root, move segment)?
+}
+
+priv fn session_with_journal(root: str, move segment: Vec<u8>) -> publish.session.Places needs { publish.Outside } fails { publish.Failed } {
+    let places = publish.session.Places { session: path_in(root, "sessions/1"), recordings: path_in(root, "recordings") }
+    lay_session(places, move segment, [])?
+    places
+}
+/// `beside`: what its recorder has said to the collector besides.
+priv fn lay_session(places: publish.session.Places, move segment: Vec<u8>, beside: [(str, std.json.Value)]) needs { publish.Outside } fails { publish.Failed } {
     publish.made.write_journal(path_in(places.session, publish.made.CAMPAIGN), 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
     let start = std.bytes.Bytes.new()
     publish.made.a_session(1).put(mut start) catch { invalid => fail failed(invalid.why) }
-    let told = game.json.object([("session_id", game.json.of_u64(1)), ("session_start", game.json.list([game.json.of_u64(byte.to_u64()) for byte in start.view_of()])), ("replay_dir", game.json.of_text(places.recordings))])
+    let members: Vec<(str, std.json.Value)> = [("session_id", game.json.of_u64(1)), ("session_start", game.json.list([game.json.of_u64(byte.to_u64()) for byte in start.view_of()])), ("replay_dir", game.json.of_text(places.recordings))]
+    for own in beside { members.push(own.clone()) }
+    let told = game.json.object(move members)
     std.sys.Fs.make_dir_all(path_in(places.session, "bin")) catch { refused => fail refused_at(places.session, refused) }
     std.sys.Fs.make_dir_all(places.recordings) catch { refused => fail refused_at(places.recordings, refused) }
     std.sys.Fs.write(path_in(places.session, CONFIGURATION), std.bytes.of_str(sys.json.text(told))) catch { refused => fail refused_at(places.session, refused) }
     let witness: Vec<u8> = Vec.zeroed_u8(record.witness.BYTES)
     record.witness.prepare_into(1, publish.made.a_session(1).process_start_time, mut witness)
     std.sys.Fs.write(path_in(places.session, record.witness.FILE_NAME), witness) catch { refused => fail refused_at(places.session, refused) }
-    places
 }
 /// Everything is saved: the game has ended, and nobody asked for anything.
 priv fn an_end() -> FinishOrder {
@@ -29,33 +72,96 @@ priv fn an_end() -> FinishOrder {
         nothing_recorded_is_ok: false, is_refusal_noted: false, is_refusal_read: false
     }
 }
+/// A clock that goes a hundred times slower, so that on a busy computer too everything is taken over in the first step.
+priv layer Unhurried: std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() / 100 }
+    ..
+}
 /// What a helper says that gets these orders one behind the other.
 priv fn answers_to(orders: [Order]) -> Vec<News> needs { Helping } fails { publish.Failed } {
     let inbox = Inbox.new()
-    for order in orders { let _ = inbox.lines.send(order_line(order)) }
+    let came = std.bytes.Bytes.new()
+    for order in orders { came.push_str(order_line(order)) }
+    inbox.hear(mut came)
     std.sync.Channel.close(inbox.lines)
     let printed = provide { std.sys.Stdio.Capture } {
         serve(inbox)
         std.sys.Stdio.Capture.stdout_text() ?? ""
     }
-    let Inbox { lines, .. } = move inbox
-    lines.release()
+    inbox.close()
     let news: Vec<News> = []
     for line in game.text.lines(printed) { if news_in(line.to_owned()) is .Some(own) { news.push(own.clone()) } }
     news
 }
 
-test "a helper that can't gather the installation saves every hour, and the findings come after the end is told" {
+test "a load whose only evidence is a gap never counts as a recorded hour" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        for (asks, has_gap) in [(false, false), (true, false), (false, true), (true, true)] {
+            let folder = std.r#test.TempDir.with_prefix("gap-only")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().clone()
+            let first = publish.made.FIRST + 1_000
+            let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first, count: 0, load: 6, players: 1 }])?
+            let gap = record.records.Gap { branch: 1, first_hour: first, last_hour: first + 1, reason: "collector queue overflow" }
+            if has_gap { segment.push_bytes(record.spool.SpoolRecord.Gap(gap.clone()).encode()?) }
+            let places = session_with_journal(root, move segment)?
+            let ended = an_end()
+            if asks {
+                publish.session.begin_admissions(places, false)?
+                ended.admitted = .Some([])
+                ended.saves_by_itself = .Some(false)
+            }
+            let gather = no_installation()
+            let write = WriteOrder {
+                root: root.clone(), session: places.session.clone(), recordings: places.recordings.clone(), settings: "$root/settings.json", installation: gather.installation.clone(), saves: .None
+                now: Looked { loaded: .None, saves_by_itself: !asks, wants_names: false, left: [] }
+            }
+            let told = answers_to([.Gather(gather), .Write(write), .Rest, .Finish(ended), .Decided, .Decided])?
+            let was_finished = false
+            for answer in told {
+                let .Finished(saved) = answer else { continue }
+                assert saved.failed.is_none() && saved.waiting.is_empty()
+                assert waiting_in(saved.completed, true).is_empty()
+                was_finished = true
+                if asks {
+                    assert saved.recordings.is_empty()
+                    continue
+                }
+                assert saved.recordings.len() == 1
+                let container = record.file.Container.open(saved.recordings[0], .Today)?
+                defer container.close()
+                let unpacker = record.file.Unpacker.open()
+                defer unpacker.close()
+                let (records, runs) = record.session.read_records(container, mut unpacker)?
+                assert container.runs.is_empty() && runs.is_empty()
+                if has_gap { assert records.gaps == [gap.clone()] } else { assert records.gaps.is_empty() }
+            }
+            assert was_finished
+        }
+    }
+}
+
+test "a helper that can't gather the installation saves every hour and leaves only map engagement to the pass" {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
         let root = std.r#test.TempDir.with_prefix("ungathered")?.keep()
         let places = a_left_session(root)?
+        // Give findings room beside the game's facts, as in a real recording.
+        let pack: Vec<u8> = []
+        let dice: u64 = 1
+        for _ in 0..200_000u32 {
+            dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
+            pack.push((dice >> 56).to_u8())
+        }
+        std.sys.Fs.write(path_in(places.session, record.session.FACTS_FILE), record.session.encode_facts(publish.made.a_session(1).identity, pack)?)?
         let gone = Installation { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", why: .None }
         let write = WriteOrder {
             root: root.clone(), session: places.session.clone(), recordings: places.recordings.clone(), settings: "$root/settings.json", installation: gone.clone(), saves: .None
             now: Looked { loaded: .None, saves_by_itself: true, wants_names: false, left: [] }
         }
+        // On a slow computer not all of them are in it within the second: then it is saved without them, and they come once the recorder has written the session's record, which nobody does here.
+        std.sys.Fs.write(path_in(places.session, COMPLETED_FILE), b"{}")?
         // The last order is only there so that the line isn't at its end while the session is finished.
-        let news = answers_to([.Gather(GatherOrder { program: "$root/game/hoi4.exe", running: "$root/game/hoi4.exe", installation: gone, recorder_version: "1" }), .Write(write), .Rest, .Finish(an_end()), .Decided])?
+        let news = answers_to([.Gather(GatherOrder { program: "$root/game/hoi4.exe", running: "$root/game/hoi4.exe", installation: gone, recorder_version: "1" }), .Write(write), .Rest, .Finish(an_end()), .AddLater, .Decided])?
         let is_told = news.len() > 0 && news[0] is .Ungathered(_)
         let recordings: Vec<str> = []
         let wrong = "nothing was finished"
@@ -69,31 +175,125 @@ test "a helper that can't gather the installation saves every hour, and the find
         assert wrong == ""
         assert is_told && recordings.len() == 1
         let path = recordings[0].clone()
-        assert publish.made.count_right_hours(path)? == 460 && lacks_findings(path)?
-        // Findings get a tenth of the rest, and what these few hours need is as nothing beside the game's facts, which every other recording carries.
-        let pack: Vec<u8> = []
-        let dice: u64 = 1
-        for _ in 0..200_000u32 {
-            dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
-            pack.push((dice >> 56).to_u8())
-        }
-        let _ = publish.live.revise(path, publish.live.Added { facts: .Some(pack), ..publish.live.Added.nothing() })?
+        assert publish.made.count_right_hours(path)? == 460
+        assert missing_in_each_run(path, [.MapEngaged])?
         let saved = record.session.Newest.of(path)?
         assert saved.saved == .Some(saved.revision)
-        // Whoever had ended here would have lost nothing.
         let stop = record.write.Stop.new()
-        assert recorder.after.complete(path, .None, stop) is .Completed(_) && recorder.after.complete(path, .None, stop) == .Already && !lacks_findings(path)?
-        let after = record.session.Newest.of(path)?
-        assert after.saved == .Some(after.revision) && after.revision.number == saved.revision.number + 1 && publish.made.count_right_hours(path)? == 460
+        assert recorder.after.complete(path, .None, stop) is .Completed(_)
+        assert missing_in_each_run(path, [])?
+        let completed = record.session.Newest.of(path)?
+        assert completed.saved == .Some(completed.revision)
+        assert recorder.after.complete(path, .None, stop) == .Already && record.session.Newest.of(path)?.revision == completed.revision
         std.sys.Fs.remove_tree(root)?
     }
 }
-priv fn lacks_findings(path: str) -> bool needs { Helping } fails { record.file.NotOpened } {
+
+/// What a collector says of its game.
+priv fn says(session: str, rests: bool, beat: u64) needs { std.sys.Fs } {
+    let said = std.bytes.Bytes.new()
+    said.push_str("BPW1")
+    said.push_u32_le(if rests { 1 } else { 0 })
+    said.push_u64_le(beat)
+    let _ = try std.sys.Fs.write(path_in(session, record.session.GAME_WORD), said.into_vec())
+}
+/// Beside a helper whose game runs at full speed, until it waits. How long the recording was once it was there, half a second later, and as soon as it grew again.
+priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str, end: FinishOrder) -> (Vec<u64>, Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+    let (lengths, told): (Vec<u64>, Vec<str>) = ([], [])
+    while lines.recv_timeout(60 * SECOND) is .Ok(line) {
+        let said = game.text.trim(line).to_owned()
+        let .Some(news) = news_in(said) else { continue }
+        told.push(said)
+        if news is .Finished(_) | .Failed(_) { break }
+        if news is .Rested(_) { inbox.takes(.Finish(end.clone())) }
+        let .Recordings(paths) = news else { continue }
+        if !lengths.is_empty() { continue }
+        let path = paths[0].text.clone()
+        std.sys.Clock.sleep(std.time.seconds(1))
+        lengths.push((std.sys.Fs.stat(path) ?? continue).len)
+        std.sys.Clock.sleep(std.time.millis(500))
+        lengths.push((std.sys.Fs.stat(path) ?? continue).len)
+        says(session, true, 2)
+        for _ in 0..600u32 {
+            std.sys.Clock.sleep(std.time.millis(100))
+            let now = (std.sys.Fs.stat(path) ?? continue).len
+            if now > lengths[1] { lengths.push(now); break }
+        }
+        inbox.takes(.Rest)
+    }
+    std.sync.Channel.close(inbox.lines)
+    inbox.came.release(1)
+    (lengths, told)
+}
+test "while the game takes all that it can get only the first hour is written, and the others when it waits" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("full-speed")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().clone()
+        let places = a_left_session(root)?
+        std.sys.Fs.write(path_in(places.session, COMPLETED_FILE), b"{}")?
+        says(places.session, false, 1)
+        let gather = no_installation()
+        let write = WriteOrder {
+            root: root.clone(), session: places.session.clone(), recordings: places.recordings.clone(), settings: "$root/settings.json", installation: gather.installation.clone(), saves: .None
+            now: Looked { loaded: .None, saves_by_itself: true, wants_names: false, left: [] }
+        }
+        let (inbox, lines) = (Inbox.new(), std.sync.Channel.unbounded<str>())
+        inbox.takes(.Gather(gather))
+        inbox.takes(.Write(write))
+        let (session, end) = (places.session.clone(), an_end())
+        let (lengths, told) = scope {
+            let plays = fork { plays_and_rests(inbox, lines, session, end) }
+            provide { Overheard(lines) } { serve(inbox) }
+            plays.join_ok()
+        }
+        inbox.close()
+        lines.release()
+        assert lengths.len() == 3 && lengths[0] == lengths[1] && lengths[2] > lengths[1]
+        let recordings: Vec<str> = []
+        for line in told { if news_in(line) is .Some(.Finished(ended)) { recordings = ended.recordings.clone() } }
+        assert recordings.len() == 1 && publish.made.count_right_hours(recordings[0])? == 460
+    }
+}
+test "the disk that hours may wait on is half of what is free, and work goes on beside the game until half of that is gone" {
+    let room = Room {}
+    let told: Vec<bool> = []
+    for (waiting, free) in [(0u64, 100u64), (49, 51), (51, 49), (40, 60), (26, 74), (25, 75), (49, 51)] {
+        room.weigh(waiting, free)
+        told.push(room.is_short)
+    }
+    assert told == [false, false, true, true, true, false, false]
+}
+
+/// What a writer in the middle of a step finds when this order comes: how it may work, whether it rests, whether the order still waits to be taken, and whether it can
+/// still go below the game, which only Windows knows.
+priv fn heard_in_a_step(order: Order) -> str needs { std.sys.Fs, std.sys.Clock, sys.process.Native } {
+    let inbox = Inbox.new()
+    let came = std.bytes.Bytes.new()
+    came.push_str(order_line(order))
+    inbox.hear(mut came)
+    let (manner, holds_back, waits, is_below) = (inbox.pace.manner(), inbox.pace.step(.Writer), inbox.has_news(), inbox.give_way(true))
+    inbox.hurry()
+    inbox.close()
+    "${manner.name()}${if holds_back { ", rests" } else { "" }}${if waits { ", waits" } else { "" }}${if is_below { ", below" } else { "" }}"
+}
+test "nothing is held back from the moment on that the recorder says so, also in the middle of a commit" {
+    provide { std.tasks.PoolTasks, std.sys.Host, sys.process.Native } {
+        let told = scope {
+            let hears = fork { [heard_in_a_step(.GameSaved(GameSaved { campaign: "a", hour: 1 })), heard_in_a_step(.Promote), heard_in_a_step(.Rest)] }
+            hears.join_ok()
+        }
+        let playing = if std.os.target() is .Windows { "background, rests, waits, below" } else { "background, rests, waits" }
+        assert told == [playing, "foreground, waits", "foreground, waits"]
+    }
+}
+
+priv fn missing_in_each_run(path: str, expected: Vec<facts.all.Finding>) -> bool needs { Helping } fails { record.file.NotOpened } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
     defer on.close()
-    on.runs.any({ run => !facts.all.lacking(on, run).is_empty() })
+    !on.runs.is_empty() && on.runs.all({ run => facts.all.lacking(on, run) == expected })
 }
 
 /// Says 300 KB into its log, more than any pipe holds, before it does what the collector would do.
@@ -217,5 +417,390 @@ test "a helper that stands still is given up with a reason, and one that is stil
         busy.abort()
         assert given_up is .Gone(why) && why.contains("did not answer")
         assert waited_for is .Gone(why) && why.contains("ended with code 3")
+    }
+}
+
+/// The two branches overlap on the calendar. The panel counts the hours that were written.
+test "Stop plans, the waiting panel and the reopened hours agree through a load" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let campaign = publish.made.CAMPAIGN
+        let same = Option<str>.Some(campaign.clone())
+        let other = Option<str>.Some("1f0e0d0c-0b0a-4908-8706-050403020100")
+        let save = Option<Ending>.Some(Ending { discard: false, campaign: same.clone() })
+        let discard = Option<Ending>.Some(Ending { discard: true, campaign: same.clone() })
+        let cases: Vec<(Option<bool>, bool, Option<Ending>, publish.session.Destination, i64)> = [
+            // Without a load signal or command phase the first branch cannot be admitted.
+            (.None, false, .None, .Unsaved, 0)
+            (.None, false, .None, .Unsaved, 5)
+            (.None, true, .None, .Recording, 5)
+            (.Some(false), false, save, .Recording, 5)
+            (.Some(false), false, discard.clone(), .Unsaved, 5)
+            (.Some(true), false, discard, .Neither, 5)
+        ]
+        for (read, automatic, ending, expected, signal) in cases {
+            let folder = std.r#test.TempDir.with_prefix("stop-order")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().clone()
+            let first = publish.made.FIRST
+            let segment = publish.made.a_segment(1, [
+                publish.made.Stretch { branch: 1, first, count: 2, load: signal, players: 1 }
+                publish.made.Stretch { branch: 2, first, count: 1, load: 77, players: 1 }
+            ])?
+            let places = session_with_journal(root, move segment)?
+            publish.session.begin_admissions(places, false)?
+            let admitted = publish.session.Admissions.nothing()
+            for load in [signal, 77] { admitted.admit(places, campaign, load)? }
+            let ended = an_end()
+            ended.saves_by_itself = .Some(automatic)
+            ended.admitted = .Some([campaign.clone()])
+            ended.was_read_at_stop = read.is_some()
+            if read == .Some(true) { ended.read_at_stop = same.clone() }
+            ended.current = in_progress(same, read, other)
+            assert ended.current == if read == .Some(false) { Option<str>.None } else { same.clone() }
+            ended.ending = ending.clone()
+            let gather = no_installation()
+            let write = WriteOrder {
+                root: root.clone(), session: places.session.clone(), recordings: places.recordings.clone(), settings: "$root/settings.json", installation: gather.installation.clone(), saves: .Some(automatic)
+                now: Looked { loaded: same.clone(), saves_by_itself: automatic, wants_names: false, left: [] }
+            }
+            let answered = provide { Unhurried } { try answers_to([.Gather(gather), .Write(write), .Rest, .Finish(ended), .Decided, .Decided]) }
+            let told = answered?
+            let finished = false
+            for answer in told {
+                assert !(answer is .Failed(_))
+                let .Finished(result) = answer else { continue }
+                assert !finished && result.failed.is_none()
+                finished = true
+                let panel = waiting_in(result.completed, true)
+                let held = publish.session.locate(places.recordings, campaign)?
+                assert result.discarded == (expected == .Neither)
+                if expected == .Neither {
+                    assert held.is_none() && panel.is_empty() && result.recordings.is_empty() && result.waiting.is_empty()
+                    continue
+                }
+                let .Some(path) = held else { assert false; continue }
+                let count: u64 = if signal == 0 { 1 } else { 3 }
+                assert publish.made.count_right_hours(path)? == count
+                if signal == 0 {
+                    assert result.omitted.len() == 1 && result.omitted[0].hours == 2 && result.omitted[0].load.is_none()
+                } else { assert result.omitted.is_empty() }
+                let newest = record.session.Newest.of(path)?
+                if expected == .Recording {
+                    assert newest.saved == .Some(newest.revision) && result.recordings == [path.clone()]
+                    assert panel.is_empty() && result.waiting.is_empty()
+                } else {
+                    assert newest.saved.is_none() && result.recordings.is_empty() && result.waiting == [campaign.clone()]
+                    assert panel.len() == 1 && panel[0].campaign == campaign && panel[0].is_ended
+                    let last = if signal == 0 { first } else { first + 1 }
+                    assert panel[0].hours == .Some(count) && panel[0].first_hour == .Some(first) && panel[0].last_hour == .Some(last)
+                }
+            }
+            assert finished
+        }
+    }
+}
+
+/// Each look at the clock is a second later than the one before, so whoever has a second is through with the first look.
+priv layer Hurried(looks: std.sync.Atomic<u64>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() + looks.fetch_add(1, .Relaxed) * SECOND }
+    ..
+}
+/// What the helper says of the end of a session of 460 hours when the tray's recorder orders it: load 5 is let in if `lets_in`, 77 comes with the last 60. `behind` is what the recorder says from then on. `saves`: by themselves. `discards`: somebody chose that for the
+/// campaign. All hours wait, and there is no time for them.
+priv fn tray_end(root: str, lets_in: bool, saves: bool, discards: bool, behind: [Order]) -> (publish.session.Places, Vec<News>) needs { Helping } fails { publish.Failed } {
+    let (places, orders) = tray_orders(root, lets_in, saves, discards)?
+    // The recorder's part between the two steps is the session's record; here it is there already.
+    let saved: Vec<str> = if saves { [publish.made.CAMPAIGN.clone()] } else { [] }
+    publish.session.write_json(path_in(places.session, COMPLETED_FILE), game.json.object([("target", game.json.of_text(places.recordings)), (UNFINISHED, game.json.of_texts([publish.made.CAMPAIGN])), (SAVES, game.json.of_texts(saved))]))?
+    for order in behind { orders.push(order.clone()) }
+    let told = provide { Hurried(std.sync.Atomic<u64>.new(0u64)) } { try answers_to(orders) }
+    (places, told?)
+}
+/// The session, and what its recorder orders up to its end.
+priv fn tray_orders(root: str, lets_in: bool, saves: bool, discards: bool) -> (publish.session.Places, Vec<Order>) needs { Helping } fails { publish.Failed } {
+    let campaign = publish.made.CAMPAIGN
+    let first = publish.made.FIRST
+    let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first, count: 400, load: 5, players: 1 }, publish.made.Stretch { branch: 2, first: first + 100, count: 60, load: 77, players: 1 }]) catch { record.Invalid { why } | record.frame.Refused { why } => fail failed(why) }
+    let places = session_with_journal(root, move segment)?
+    publish.session.begin_admissions(places, false)?
+    let ended = an_end()
+    ended.admitted = .Some([])
+    if lets_in {
+        let admitted = publish.session.Admissions.nothing()
+        admitted.admit(places, campaign, 5)?
+        ended.admitted = .Some([campaign.clone()])
+    }
+    ended.saves_by_itself = .Some(saves)
+    if discards { ended.decisions = [Choice { campaign: campaign.clone(), discard: true }] }
+    let gather = no_installation()
+    let write = WriteOrder {
+        root: root.clone(), session: places.session.clone(), recordings: places.recordings.clone(), settings: "$root/settings.json", installation: gather.installation.clone(), saves: .Some(saves)
+        now: Looked { loaded: .None, saves_by_itself: saves, wants_names: false, left: [] }
+    }
+    publish.session.write_json(path_in(places.session, "status.json"), game.json.object([("hours", game.json.of_u64(460))]))?
+    (places, [.Gather(gather), .Write(write), .Rest, .Finish(ended)])
+}
+test "the tray's Stop is over before the hours that wait are taken over too, and only behind it their loads are asked about" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let campaign = publish.made.CAMPAIGN
+        for saves in [true, false] {
+            let folder = std.r#test.TempDir.with_prefix("tray-end")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let (places, told) = tray_end(folder.path(), true, saves, false, [.AddLater, .Decided, .Decided])?
+            let steps: Vec<FinishedNews> = []
+            let questions: Vec<u64> = []
+            for news in told {
+                assert !(news is .Failed(_))
+                if news is .Finished(step) { steps.push(step.clone()) }
+                if news is .Undecided(loads) {
+                    assert loads == [LoadNews { campaign: campaign.clone(), load: 77, recorded: true }]
+                    questions.push(steps.len())
+                }
+            }
+            assert steps.len() == 2 && questions == [1u64]
+            assert steps[0].failed.is_none() && steps[0].later == [campaign.clone()] && steps[0].hours_later == .Some(459) && steps[0].recordings.len() == if saves { 1u64 } else { 0 }
+            assert texts_at(steps[0].completed, UNFINISHED) == [campaign.clone()] && texts_at(steps[0].completed, SAVES).len() == if saves { 1u64 } else { 0 }
+            // Nobody wrote an answer down, so the hours of that load are left out by name.
+            assert steps[1].failed.is_none() && steps[1].omitted == [OmissionNews { campaign: campaign.clone(), load: .Some(77), hours: 60, refusal: .None }]
+            let path = publish.session.locate(places.recordings, campaign)? ?? ""
+            assert publish.made.count_right_hours(path)? == 400
+            let record = read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null
+            assert !is_unfinished(record) && waiting_in(record, true).len() == if saves { 0u64 } else { 1 }
+        }
+    }
+}
+test "a campaign that somebody discards goes with the hours that wait, and none comes back behind Stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("tray-discard")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (places, told) = tray_end(folder.path(), true, true, true, [.AddLater, .Decided, .Decided])?
+        let steps: Vec<FinishedNews> = []
+        for news in told {
+            assert !(news is .Failed(_) || news is .Undecided(_))
+            if news is .Finished(step) { steps.push(step.clone()) }
+        }
+        assert steps.len() == 1 && steps[0].failed.is_none() && steps[0].later.is_empty() && steps[0].recordings.is_empty() && steps[0].waiting.is_empty()
+        assert publish.session.locate(places.recordings, publish.made.CAMPAIGN)?.is_none() && publish.session.written_campaigns(places.session)?.is_empty()
+    }
+}
+
+test "a campaign whose load can't be decided at the end is owed, and the next start comes back to it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let campaign = publish.made.CAMPAIGN
+        let folder = std.r#test.TempDir.with_prefix("tray-undecidable")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (places, told) = tray_end(folder.path(), false, true, false, [.Undecidable("the disk is full"), .Undecidable("the disk is full"), .Decided])?
+        let steps: Vec<FinishedNews> = []
+        let refused = ""
+        for news in told {
+            if news is .Finished(step) { steps.push(step.clone()) }
+            if news is .Failed(why) { refused = why.clone() }
+        }
+        assert refused == ""
+        assert steps.len() == 1 && steps[0].recordings.is_empty() && steps[0].failed is .Some(why) && why.contains("the disk is full")
+        assert texts_at(steps[0].completed, UNFINISHED) == [campaign.clone()] && publish.session.written_campaigns(places.session)? == [campaign.clone()]
+    }
+}
+
+priv fn Inbox.takes(inbox: Inbox, order: Order) {
+    let _ = inbox.lines.send(game.text.trim(order_line(order)).to_owned())
+    inbox.came.release(1)
+}
+priv layer Overheard(lines: std.sync.Channel<str>): std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { let _ = lines.send(std.text.from_utf8_lossy(bytes)) }
+    ..
+}
+/// The recorder beside the helper, on a disk that is full at its first answer and has room again at the next. `decided`: what it writes down then, answer by answer. It writes the session's record, and has
+/// the hours added that still waited. What it heard.
+priv fn full_for_a_moment(inbox: Inbox, lines: std.sync.Channel<str>, session: str, decided: Vec<Vec<u8>>) -> Vec<str> needs { std.sys.Fs } {
+    let told: Vec<str> = []
+    let asked: u64 = 0
+    while lines.recv_timeout(60 * SECOND) is .Ok(line) {
+        let said = game.text.trim(line).to_owned()
+        let .Some(news) = news_in(said) else { continue }
+        told.push(said)
+        match news {
+            .Undecided(_) => {
+                if asked > 0 { let _ = try std.sys.Fs.write(path_in(session, publish.session.ADMISSIONS_FILE), decided[asked - 1]) }
+                inbox.takes(if asked == 0 { Order.Undecidable("the disk is full") } else { .Decided })
+                asked += 1
+            }
+            .Finished(step) => {
+                if step.later.is_empty() { break }
+                let _ = try std.sys.Fs.write(path_in(session, COMPLETED_FILE), std.bytes.of_str(sys.json.text(step.completed)))
+                inbox.takes(.AddLater)
+            }
+            .Failed(_) => break
+            _ => ()
+        }
+    }
+    std.sync.Channel.close(inbox.lines)
+    inbox.came.release(1)
+    told
+}
+test "a disk that is full for a moment at Stop costs no hour: the campaign is saved, owed and added to" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let campaign = publish.made.CAMPAIGN
+        let folder = std.r#test.TempDir.with_prefix("full-for-a-moment")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (places, orders) = tray_orders(folder.path(), false, true, false)?
+        // Load 5 is let in, and later 77 is refused.
+        let (file, undecided) = (path_in(places.session, publish.session.ADMISSIONS_FILE), std.sys.Fs.read(path_in(places.session, publish.session.ADMISSIONS_FILE))?)
+        let decided: Vec<Vec<u8>> = []
+        let admitted = publish.session.Admissions.nothing()
+        admitted.admit(places, campaign, 5)?
+        decided.push(std.sys.Fs.read(file)?)
+        admitted.refuse(places, campaign, 77, .Off)?
+        decided.push(std.sys.Fs.read(file)?)
+        std.sys.Fs.write(file, undecided)?
+        let (inbox, lines) = (Inbox.new(), std.sync.Channel.unbounded<str>())
+        for order in orders { inbox.takes(order) }
+        inbox.hurry()
+        let session = places.session.clone()
+        let heard = scope {
+            let records = fork { full_for_a_moment(inbox, lines, session, decided) }
+            provide { Hurried(std.sync.Atomic<u64>.new(0u64)), Overheard(lines) } { serve(inbox) }
+            records.join_ok()
+        }
+        inbox.close()
+        lines.release()
+        let steps: Vec<FinishedNews> = []
+        let asked: Vec<i64> = []
+        for line in heard {
+            let .Some(news) = news_in(line) else { continue }
+            assert !(news is .Failed(_))
+            if news is .Finished(step) { steps.push(step.clone()) }
+            if news is .Undecided(loads) { for own in loads { asked.push(own.load) } }
+        }
+        assert asked == [5i64, 5, 77] && steps.len() == 2
+        assert steps[0].failed.is_none() && steps[0].later == [campaign.clone()] && steps[0].recordings.len() == 1
+        assert texts_at(steps[0].completed, UNFINISHED) == [campaign.clone()] && texts_at(steps[0].completed, SAVES) == [campaign.clone()]
+        // Whoever comes after a kill in between finds it in this list, or refuses the session.
+        let pending = path_in(places.session, WAITING_FILE)
+        assert waiting_ids(pending, read_status(pending) ?? .Null)? == [campaign.clone()]
+        assert steps[1].failed.is_none() && steps[1].omitted == [OmissionNews { campaign: campaign.clone(), load: .Some(77), hours: 60, refusal: .Some(publish.session.Refusal.Off.name()) }]
+        assert publish.made.count_right_hours(publish.session.locate(places.recordings, campaign)? ?? "")? == 400
+        assert !is_unfinished(read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null) && publish.session.written_campaigns(places.session)?.is_empty()
+    }
+}
+
+test "a load that couldn't be written down is not decided, and is answered anew" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("unwritten")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = a_left_session(folder.path())?
+        publish.session.begin_admissions(places, false)?
+        let admission = Admission.resume(places)?
+        let file = path_in(places.session, publish.session.ADMISSIONS_FILE)
+        // A folder in its place: nobody can write it.
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.make_dir_all(path_in(file, "taken"))?
+        let asked = [LoadNews { campaign: publish.made.CAMPAIGN.clone(), load: 5, recorded: false }]
+        let (control, told) = (Control.new(), Mutex.new<Vec<str>>([]))
+        let (first, again, gone, then) = provide { Owner.Example(control, told) } {
+            let (first, again) = (admission.answer(asked), admission.answer(asked))
+            let gone = try std.sys.Fs.remove_tree(file)
+            (first, again, gone.is_ok(), admission.answer(asked))
+        }
+        control.close()
+        let _ = Mutex.into_inner(move told)
+        assert gone && first is .Undecidable(_) && again is .Undecidable(_) && then == .Decided
+        assert publish.session.session_admissions(places.session)? is .Some(held) && held.holds(publish.made.CAMPAIGN)
+    }
+}
+
+/// A helper that adds hours, asks, writes the answer down and is through.
+priv const ASKS: str = r#"
+read -r gather; read -r add; printf '%s\n' "$1"; read -r answer; printf '%s' "$answer" > "$3"; printf '%s\n' "$2"
+"#
+@target(os: "linux")
+test "whoever follows the helper behind Stop answers for the loads that it still meets" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let campaign = publish.made.CAMPAIGN
+        // `Owner.Example` lets in what was not recorded before, and refuses the rest.
+        for recorded in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("follows")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = a_left_session(folder.path())?
+            publish.session.begin_admissions(places, false)?
+            let admission = Admission.resume(places)?
+            admission.admit_opening(CampaignLoad { campaign: campaign.clone(), load: 0 })?
+            let all = FinishedNews { completed: .Null, failed: .None, recordings: ["/r/a.battleplan"], omitted: [OmissionNews { campaign: campaign.clone(), load: .Some(77), hours: 60, refusal: .Some(publish.session.Refusal.Off.name()) }], waiting: [], unrenamed: [], discarded: false, is_plain: false, failure_report: .None, phases: .Null }
+            let answer = path_in(folder.path(), "answer")
+            let words = [game.text.trim(news_line(.Undecided([LoadNews { campaign: campaign.clone(), load: 77, recorded }]))).to_owned(), game.text.trim(news_line(.Finished(all))).to_owned(), answer.clone()]
+            let crew = Crew.start(HelperProgram { path: .Some("/bin/bash"), args: ["-c", ASKS.clone(), "asks", words[0].clone(), words[1].clone(), words[2].clone()], stalls: 60 * SECOND }, no_installation())?
+            let (control, told) = (Control.new(), Mutex.new<Vec<str>>([]))
+            assert crew.add_later(admission, .Some(60))
+            crew.leave(control)
+            let recordings: Vec<str> = []
+            for adding in move control.take_adding() {
+                loop {
+                    match provide { Owner.Example(control, told) } { adding.next() } {
+                        .Left(hours) => assert hours == .Some(60)
+                        .All { recordings: saved, omitted, .. } => {
+                            assert omitted == [publish.session.Omission { campaign: campaign.clone(), load: .Some(77), hours: 60, refusal: .Some(.Off) }]
+                            recordings = saved.clone()
+                            break
+                        }
+                        .Failed(_) => break
+                    }
+                }
+                adding.end()
+            }
+            control.close()
+            let _ = Mutex.into_inner(move told)
+            assert recordings == ["/r/a.battleplan"] && order_in(text_in(answer) ?? "") == .Some(.Decided)
+            let decided = publish.session.session_admissions(places.session)?
+            assert decided is .Some(held) && held.loads.get_cloned(campaign) is .Some(loads) && loads.contains(77) == !recorded && held.has_refused(campaign) == recorded
+        }
+    }
+}
+
+/// A session of the same game that was begun while the hours of session 1 still waited: twenty hours behind load 99, which is let in if `lets_in`. What its recorder orders up to its end, and has written down by then.
+priv fn orders_behind(root: str, lets_in: bool) -> (publish.session.Places, Vec<Order>) needs { Helping } fails { publish.Failed } {
+    let campaign = publish.made.CAMPAIGN
+    let places = publish.session.Places { session: path_in(root, "sessions/2"), recordings: path_in(root, "recordings") }
+    let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 3, first: publish.made.FIRST + 300, count: 20, load: 99, players: 1 }]) catch { record.Invalid { why } | record.frame.Refused { why } => fail failed(why) }
+    lay_session(places, move segment, [(publish.session.HANDED_OVER, game.json.list([game.json.object([("session", game.json.of_text("1")), ("campaigns", game.json.of_texts([campaign.clone()]))])]))])?
+    publish.session.begin_admissions(places, false)?
+    if lets_in {
+        let admitted = publish.session.Admissions.nothing()
+        admitted.admit(places, campaign, 99)?
+    }
+    let ended = an_end()
+    ended.admitted = .Some(if lets_in { [campaign.clone()] } else { [] })
+    ended.saves_by_itself = .Some(true)
+    let gather = no_installation()
+    let write = WriteOrder {
+        root: root.clone(), session: places.session.clone(), recordings: places.recordings.clone(), settings: "$root/settings.json", installation: gather.installation.clone(), saves: .Some(true)
+        now: Looked { loaded: .None, saves_by_itself: true, wants_names: false, left: [] }
+    }
+    publish.session.write_json(path_in(places.session, "status.json"), game.json.object([("hours", game.json.of_u64(20))]))?
+    publish.session.write_json(path_in(places.session, COMPLETED_FILE), game.json.object([("target", game.json.of_text(places.recordings)), (UNFINISHED, game.json.of_texts([campaign.clone()])), (SAVES, game.json.of_texts([campaign.clone()]))]))?
+    (places, [.Gather(gather), .Write(write), .Rest, .Finish(ended), .AddLater, .Decided, .Decided])
+}
+test "a second Stop is over at once while hours of the first still wait, and the helper brings in both, one behind the other" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let campaign = publish.made.CAMPAIGN
+        for lets_in in [true, false] {
+            let folder = std.r#test.TempDir.with_prefix("second-stop")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            // The first one's helper went away before it had added anything.
+            let (one, _) = tray_end(folder.path(), true, true, false, [.Decided])?
+            let path = publish.session.locate(one.recordings, campaign)? ?? ""
+            assert is_unfinished(read_status(path_in(one.session, COMPLETED_FILE)) ?? .Null) && publish.made.count_right_hours(path)? == 1
+            let (two, orders) = orders_behind(folder.path(), lets_in)?
+            let steps: Vec<FinishedNews> = []
+            for news in answers_to(orders)? {
+                assert !(news is .Failed(_))
+                if news is .Finished(step) { steps.push(step.clone()) }
+            }
+            assert steps.len() == 2 && steps[0].failed.is_none() && steps[0].later == [campaign.clone()] && steps[0].hours_later == .Some(20) && steps[0].recordings == [path.clone()]
+            assert texts_at(steps[0].completed, UNFINISHED) == [campaign.clone()]
+            // Nobody had decided about load 77 of the first. The settings do, as at any later start, and they record everything.
+            assert steps[1].failed.is_none() && steps[1].omitted.len() == if lets_in { 0u64 } else { 1 }
+            assert publish.made.count_right_hours(publish.session.locate(one.recordings, campaign)? ?? "")? == if lets_in { 480u64 } else { 460 }
+            for places in [one, two] { assert !is_unfinished(read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null) && publish.session.written_campaigns(places.session)?.is_empty() }
+        }
     }
 }

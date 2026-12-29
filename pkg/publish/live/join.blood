@@ -77,7 +77,7 @@ priv fn counters_at(container: record.file.Container, runs: [Written], branch: u
 /// The hours that each branch has: those of earlier branches with recorded ones, the hours of others that are known to be missing,
 /// the numbers of all branches, and the hours of the run's own.
 priv fn LiveWriter.hours_of_branches(writer: LiveWriter, runs: [Written], run: RunNow, start: record.records.BranchStart) -> (Vec<record.hour.BranchHours>, Vec<(u64, i32, i32)>, Vec<u64>, record.hour.BranchHours) {
-    let all: Vec<record.hour.BranchHours> = [record.hour.BranchHours { start: known, first: std.i32.MAX, last: std.i32.MIN, recorded: [] } for known in writer.known.branches]
+    let all: Vec<record.hour.BranchHours> = [record.hour.BranchHours { start: known, first: std.i32.MAX, last: std.i32.MIN, recorded: [] } for known in writer.known.branches if !writer.began_later(known.session)]
     for held in runs {
         let .Some(at) = all.find_index({ hours => hours.start.id == held.started.branch }) else { continue }
         all[at].recorded.push((held.started.first_hour, held.through))

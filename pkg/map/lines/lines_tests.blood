@@ -1,16 +1,14 @@
 /// Borders, straits, rivers and railways on small maps made up here. What needs a card or the game's files is left to the comparison.
 namespace map.lines
 
-test "a line seen from high above keeps its ends, what must stay and its bends" {
-    let straight: [[f32; 2]; 5] = [[0.0f32, 0.0f32], [1.0f32, 0.0f32], [2.0f32, 0.0f32], [3.0f32, 0.0f32], [4.0f32, 0.0f32]]
-    let kept = simplify(5, [3], { a, b, at => beside(straight[a], straight[b], straight[at]).0 / TOLERANCE })
-    assert kept == [0u64, 3, 4]
-    let bent: [[f32; 2]; 5] = [[0.0f32, 0.0f32], [1.0f32, 0.0f32], [2.0f32, 2.0f32], [3.0f32, 0.0f32], [4.0f32, 0.0f32]]
-    let few = simplify(5, [], { a, b, at => beside(bent[a], bent[b], bent[at]).0 / TOLERANCE })
-    assert few == [0u64, 1, 2, 3, 4]
-    assert simplify(2, [], { _, _, _ => 9.0f32 }) == [0u64, 1]
-    // Behind the end of a stretch the end itself is the nearest place.
-    assert beside([0.0f32, 0.0f32], [2.0f32, 0.0f32], [5.0f32, 4.0f32]) == (5.0f32, 1.0f32)
+priv const NO_FIELD: map.base.FieldDefines = map.base.FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }
+priv const LOOKS: map.base.MapDefines = map.base.MapDefines {
+    tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [0.0f32, 0.0f32, 0.0f32], moon: [0.0f32, 0.0f32], second_latitude: [0.0f32, 0.0f32]
+    gradient_borders: [0.0f32, 0.0f32, 0.0f32, 0.0f32], shadows: [0.0f32, 0.0f32], fog: [0.0f32, 0.0f32], tree_fade: [0.0f32, 0.0f32]
+    ambient: [[0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]]
+    sun_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], raid_icons: [0.0f32, 0.0f32], raid_icons_raid_mode: 0.0f32, sun_specular: 0.0f32, cubemap: 0.0f32
+    country_names_cutoff: 0.0f32, gradient_field: NO_FIELD, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 0.0f32, map_objects_cutoff: 1100.0f32
+    railway_cutoff: 0.0f32, railway_cutoff_speed: 0.0f32, projection: .FitHeight
 }
 
 /// Eight by eight pixels: 1 in the west, 2 in the east.
@@ -44,7 +42,7 @@ test "a border is traced once, and once more across the seam of the map" {
     }
 }
 
-test "strips along a border, with all points and with fewer" {
+test "all zooms share the same border points and draw lists" {
     provide { std.tasks.PoolTasks } {
         let ids = halves()
         let heights: Vec<u8> = Vec.filled(64, 100u8)
@@ -53,11 +51,12 @@ test "strips along a border, with all points and with fewer" {
         let field = map.base.HeightField { width: 8, height: 8, values: heights }
         let laid = BorderStrips.of(land, ProvincePieces.of(land), dry_rules(), field, 1.0f32)?
         assert laid.strips.len() == 2 && laid.on_land == 2 && laid.open == 2 && laid.stretches.len() == 1
-        assert laid.strips[0] == LaidStrip { first: [0, 0], points: [8, 2] } && laid.strips[1] == LaidStrip { first: [16, 4], points: [8, 2] }
-        // Two vertices a point, sixteen bytes each: eight points and two for each strip.
-        assert laid.vertices.len() == 2 * (8 + 2) * 2 * 16
+        assert laid.strips[0] == LaidStrip { first: 0, points: 8 } && laid.strips[1] == LaidStrip { first: 16, points: 8 }
+        assert laid.vertices.len() == 2 * 8 * 2 * 16
         let stretch = laid.stretches[0]
-        assert stretch.words == [42u32, 6u32] && stretch.at == [120u32, 162u32] && stretch.base == [0i32, 32i32] && laid.list_words == 168
+        assert stretch.words == 42 && stretch.at == 60 && stretch.base == 0 && laid.list_words == 102
+        // The next opening takes them from the cache folder as they were.
+        assert content.kept.kept_value<BorderStrips>(content.kept.kept_bytes(laid))? == laid
         let other = map.base.HeightField { width: 4, height: 4, values: heights[..16] }
         assert (try BorderStrips.of(land, ProvincePieces.of(land), dry_rules(), other, 1.0f32)) is .Err(_)
     }
@@ -88,7 +87,7 @@ test "the hour says whether a border parts provinces, states or countries" {
 
 /// A view that has just been opened over these strips.
 priv fn sorted_anew(laid: BorderStrips, classes: BorderClasses) -> BordersView {
-    let own = BordersView { list_of: Vec.filled(laid.strips.len(), 0xffu8), stale: Vec.filled(laid.stretches.len(), 0u8) }
+    let own = BordersView { list_of: Vec.filled(laid.strips.len(), 0xffu8), stale: Vec.filled(laid.stretches.len(), false) }
     let _ = own.sort_strips(laid, classes, false, true)
     own
 }
@@ -96,9 +95,9 @@ test "from hour to hour each strip has the list that a new view gives it, and on
     let laid = BorderStrips {}
     for at in 0u32..12 {
         laid.provinces.push([at, at + 1])
-        laid.strips.push(LaidStrip { first: [0, 0], points: [2, 2] })
+        laid.strips.push(LaidStrip { first: 0, points: 2 })
     }
-    for at in 0u32..4 { laid.stretches.push(BorderStretch { first: at * 3, count: 3, kind: if at == 3 { .Coast } else { .Land }, base: [0i32, 0i32], words: [0u32, 0u32], at: [0u32, 0u32] }) }
+    for at in 0u32..4 { laid.stretches.push(BorderStretch { first: at * 3, count: 3, kind: if at == 3 { .Coast } else { .Land }, base: 0, words: 0, at: 0 }) }
     laid.on_land = 9
     let hours: Vec<Vec<u8>> = [
         [0, 1, 2, 0, 0, 0, 2, 2, 2], [0, 1, 2, 0, 0, 0, 2, 2, 2], [0, 1, 2, 0, 0, 1, 2, 2, 2], [0, 1, 1, 0, 0, 1, 2, 2, 0]
@@ -108,12 +107,12 @@ test "from hour to hour each strip has the list that a new view gives it, and on
     let own = sorted_anew(laid, BorderClasses { of_strip: hours[0].clone() })
     for at in 1..hours.len() {
         let (classes, before) = (BorderClasses { of_strip: hours[at].clone() }, own.list_of.clone())
-        for one in 0..own.stale.len() { own.stale[one] = 0 }
+        for one in 0..own.stale.len() { own.stale[one] = false }
         let changed = own.sort_strips(laid, classes, false, false)
         let anew = sorted_anew(laid, classes)
         assert own.list_of == anew.list_of && own.plain == anew.plain && changed == (own.list_of != before)
-        for one in 0u64..3 { assert (own.stale[one] != 0) == (own.list_of[one * 3..one * 3 + 3] != before[one * 3..one * 3 + 3]) }
-        assert own.stale[3] == 0
+        for one in 0u64..3 { assert own.stale[one] == (own.list_of[one * 3..one * 3 + 3] != before[one * 3..one * 3 + 3]) }
+        assert !own.stale[3]
     }
 }
 
@@ -140,8 +139,8 @@ test "a river is followed from its spring" {
         assert traced.rivers[0].points.len() == 6 && traced.rivers[0].points[0] == [1.0f32, 1.0f32] && traced.rivers[0].widths == [0u8, 3, 3, 3, 3, 3]
         let heights: Vec<u8> = Vec.filled(24, 100u8)
         let strips = RiverStrips.of(traced, map.base.HeightField { width: 8, height: 3, values: heights }, RiverRules { fade_from: 2.0f32, fade_to: 1.0f32 })
-        assert strips.ribbons == 1 && strips.fine.len() == 5 * 6 * 4 && strips.runs.len() == 1 && strips.runs[0] == RiverRun { first: 0, end: 30, direction: -1.0f32 }
-        assert strips.vertices.len() >= 6 * 2 * RIVER_VERTEX_BYTES && strips.coarse_runs.len() == 1
+        assert strips.ribbons == 1 && strips.indices.len() == 5 * 6 * 4 && strips.runs.len() == 1 && strips.runs[0] == RiverRun { first: 0, end: 30, direction: -1.0f32 }
+        assert strips.vertices.len() == 6 * 2 * RIVER_VERTEX_BYTES
     }
     assert (river_width(3) - 1.11f32).abs() < 0.0001f32
 }
@@ -232,7 +231,7 @@ test "strips that are kept are those that would be made anew" {
         ways.ports[3] = .Some([27.0f32, 10.0f32, 9.0f32])
         let _ = ways.ported.insert((1, 2), StillCrossing { crossing: Crossing { position: [20.0f32, 10.0f32, 9.0f32], direction: [1.0f32, 0.0f32, 0.0f32], half_width: 1.0f32, half_gap: 0.5f32 }, bridge: 1 })
         let heights = field_of(land)
-        let (strips, slow, most) = (RailStrips.nothing(), RailStrips.nothing(), 0u64)
+        let strips = RailStrips.nothing()
         let random = map.models.Random.new(7)
         for _ in 0u32..200 {
             let network = RailNetwork.nothing()
@@ -247,16 +246,11 @@ test "strips that are kept are those that would be made anew" {
                 if word % 7 == 0 { network.port(province) }
             }
             network.finish()
-            // One goes on piece by piece, and sometimes another network comes before it is done.
-            let _ = strips.renew(ways, heights, network, .None)
-            let (pieces, stops) = (1u64, random.next_word() % 4 == 0)
-            while !slow.renew(ways, heights, network, .Some(0)) && !stops { pieces += 1 }
-            most = std.num.max(most, pieces)
+            strips.renew(ways, heights, network)
             let fresh = RailStrips.nothing()
-            let _ = fresh.renew(ways, heights, network, .None)
-            assert is_like(strips, fresh) && (stops || is_like(slow, fresh))
+            fresh.renew(ways, heights, network)
+            assert is_like(strips, fresh)
         }
-        assert most > 3
     }
 }
 
@@ -266,7 +260,7 @@ test "railways fade when the camera passes their height" {
     assert fade.go(true, 2.0f32, 5.25f32, false) == 0.5f32 && fade.go(true, 2.0f32, 6.0f32, false) == 0.0f32 && !fade.shows()
     // A jump and a clock that goes back have the end value at once.
     assert fade.go(false, 2.0f32, 6.1f32, true) == 1.0f32 && fade.go(true, 2.0f32, 1.0f32, false) == 0.0f32
-    fade.hold(2.0f32)
+    assert fade.go(true, 2.0f32, 2.0f32, false) == 0.0f32
     assert fade.go(false, 2.0f32, 2.25f32, false) == 0.5f32
 }
 
@@ -300,36 +294,459 @@ priv fn RailCard.take(mut card: RailCard, mut view_: RailsView) {
 }
 priv fn new_rails() -> RailsView { RailsView { list: map.base.Growing { label: "list", usage: 0 } } }
 
-test "railways go to the card in pieces, and stay there while the camera is too high" {
+test "one picture receives every railway change, even after a failed upload" {
     let (strips, others) = (made_strips(400, 1), made_strips(401, 2))
-    let (whole, on_whole) = (new_rails(), RailCard { vertices: [], list: [] })
-    assert whole.take_strips(strips, false) && !whole.fills()
-    on_whole.take(mut whole)
     let (own, card) = (new_rails(), RailCard { vertices: [], list: [] })
-    let pictures: u64 = 0
-    while pictures == 0 || own.fills() {
-        assert own.take_strips(strips, true) && own.runs.len() == 400 && own.staged.len() * 4 < 2 * PIECE_BYTES
-        card.take(mut own)
-        pictures += 1
-    }
-    assert pictures >= 3 && card.vertices == on_whole.vertices && card.list == on_whole.list
-    // Nothing goes over again, also behind a stay above.
-    assert !own.take_strips(strips, true) && own.leave() && !own.leave() && !own.fills()
+    assert own.take_strips(strips, true) && own.runs.len() == 400
+    card.take(mut own)
+    assert !own.take_strips(strips, true) && own.leave() && !own.leave()
     assert !own.take_strips(strips, true)
-    // Another hour comes while the pieces are still under way: what never came is not taken for there.
-    let (late, on_late) = (new_rails(), RailCard { vertices: [], list: [] })
-    let _ = late.take_strips(strips, true)
-    on_late.take(mut late)
-    assert late.fills()
-    while late.fills() || late.runs.len() != 401 {
-        let _ = late.take_strips(others, true)
-        on_late.take(mut late)
-    }
-    for run in late.runs {
+    own.lost()
+    assert own.take_strips(others, true) && own.runs.len() == 401
+    let on_late = RailCard { vertices: [], list: [] }
+    on_late.take(mut own)
+    for run in own.runs {
         let held: view HeldRun = others.runs[run.province.to_u64() - 1]
         for at in 0..run.len.to_u64() {
-            assert on_late.list[run.listed.to_u64() + 5 + at] == run.first + at.to_u32()
+            assert on_late.list[run.first.to_u64() + at] == run.first + at.to_u32()
             for word in 0u64..6 { assert on_late.vertices[(run.first.to_u64() + at) * 6 + word] == held.vertices[at][word].to_bits() }
         }
     }
+}
+/// The sequence of drawn vertex strips as the GPU receives them from `view_.ranges`, splitting on `BREAK` and between draw calls.
+priv fn RailCard.drawn_strips(card: RailCard, view_: RailsView) -> Vec<Vec<[u32; 6]>> {
+    let strips: Vec<Vec<[u32; 6]>> = []
+    for own in view_.ranges {
+        let current: Vec<[u32; 6]> = []
+        for at in 0..own.1.to_u64() {
+            let index = card.list[own.0.to_u64() + at]
+            if index == BREAK {
+                if !current.is_empty() {
+                    strips.push(current)
+                    current = []
+                }
+            } else {
+                let base = index.to_u64() * 6
+                current.push([card.vertices[base], card.vertices[base + 1], card.vertices[base + 2], card.vertices[base + 3], card.vertices[base + 4], card.vertices[base + 5]])
+            }
+        }
+        if !current.is_empty() { strips.push(current) }
+    }
+    strips
+}
+/// Whether the card has every strip and its numbers where the draw looks for them, breaks in every free place, and draws every strip in strict ascending province order matching a fresh view.
+priv fn RailCard.has_all(card: RailCard, view_: RailsView, strips: RailStrips) -> bool {
+    if view_.lacks() { return false }
+    let live: Vec<bool> = Vec.filled(view_.end.to_u64(), false)
+    let expected: Vec<Vec<[u32; 6]>> = []
+    let at: u64 = 0
+    for held in strips.runs {
+        if held.vertices.is_empty() { continue }
+        if at == view_.runs.len() { return false }
+        let run = view_.runs[at]
+        at += 1
+        if run.room <= run.len || run.first + run.room > view_.end { return false }
+        for own in 0..run.room.to_u64() {
+            let slot = run.first.to_u64() + own
+            if live[slot] { return false }
+            live[slot] = true
+            if card.list[slot] != (if own < run.len.to_u64() { run.first + own.to_u32() } else { BREAK }) { return false }
+        }
+        let strip: Vec<[u32; 6]> = []
+        for own in 0..run.len.to_u64() {
+            let v = [held.vertices[own][w].to_bits() for w in 0u64..6]
+            for word in 0u64..6 { if card.vertices[(run.first.to_u64() + own) * 6 + word] != v[word] { return false } }
+            strip.push([v[0], v[1], v[2], v[3], v[4], v[5]])
+        }
+        expected.push(strip)
+    }
+    if at != view_.runs.len() { return false }
+    for slot in 0..view_.end.to_u64() { if !live[slot] && card.list[slot] != BREAK { return false } }
+    card.drawn_strips(view_) == expected
+}
+test "railways that nobody sees yet go to the card a piece a picture, and with the picture that shows them all that is left" {
+    // 1,000 provinces with 11,200 bytes each.
+    let strips = made_strips(1000, 1)
+    let (own, card, pictures) = (new_rails(), RailCard { vertices: [], list: [] }, 0u64)
+    while own.runs.is_empty() || own.fills() {
+        assert own.take_strips(strips, false) && own.staged.len() * 4 < PIECE_BYTES + 32_768
+        card.take(mut own)
+        pictures += 1
+    }
+    assert pictures == 11 && own.ranges.len() == 1 && card.has_all(own, strips) && !own.take_strips(strips, false)
+
+    // Three pieces, then the camera is there.
+    let (own, card) = (new_rails(), RailCard { vertices: [], list: [] })
+    for _ in 0..3 {
+        assert own.take_strips(strips, false)
+        card.take(mut own)
+    }
+    assert own.fills() && !card.has_all(own, strips) && own.take_strips(strips, true) && !own.fills()
+    card.take(mut own)
+    assert card.has_all(own, strips)
+
+    // Between the pieces the hour goes on, a picture never comes, the camera goes away and comes back, and a province without strips stands before the others.
+    let (own, card) = (new_rails(), RailCard { vertices: [], list: [] })
+    assert own.take_strips(strips, false)
+    card.take(mut own)
+    let others = made_strips(1000, 1)
+    others.runs[3].stamp = 7
+    others.runs[3].vertices[5][0] = 77.0f32
+    others.runs[900].stamp = 8
+    others.runs[900].vertices[6][1] = 78.0f32
+    assert own.take_strips(others, false)
+    own.lost()
+    assert own.take_strips(others, false) && own.leave() && !own.fills()
+    own.is_away = false
+    others.runs.insert(0, HeldRun { province: 0 })?
+    card.take(mut own)
+    while own.fills() {
+        assert own.take_strips(others, false)
+        card.take(mut own)
+    }
+    assert card.has_all(own, others)
+}
+
+test "railways that outgrow their buffers send what differs and nothing else" {
+    let (view_, card, most) = (new_rails(), RailCard { vertices: [], list: [] }, 0u64)
+    let _ = view_.take_strips(made_strips(200, 1), true)
+    card.take(mut view_)
+    let (vertices, list) = (view_.vertex_bytes, view_.list_bytes)
+    // One province more with each hour, far past the room that both buffers began with.
+    for count in 201u32..460 {
+        let strips = made_strips(count, 1)
+        assert view_.take_strips(strips, true)
+        most = std.num.max(most, view_.staged.len())
+        card.take(mut view_)
+        for run in view_.runs {
+            assert card.list[run.first.to_u64()] == run.first && card.vertices[run.first.to_u64() * 6] == strips.runs[run.province.to_u64() - 1].vertices[0][0].to_bits()
+        }
+    }
+    assert view_.vertex_bytes > vertices * 2 && view_.list_bytes > list && most < 4096
+}
+
+priv fn made_run(province: u32, len: u32, salt: u64) -> HeldRun {
+    let first = (province.to_u64() * 13 + salt).to_f32()
+    HeldRun { province, stamp: province.to_u64() * 1000 + salt * 10 + len.to_u64(), vertices: [[first, own.to_f32(), 0.0f32, 1.0f32, 2.0f32, 3.0f32] for own in 0u32..len] }
+}
+
+test "adding, growing or removing one province writes only that province's railway words" {
+    let (view_, card) = (new_rails(), RailCard { vertices: [], list: [] })
+    let strips = RailStrips.nothing()
+    for province in 2u32..502 { strips.runs.push(made_run(province, 200, 1)) }
+    assert view_.take_strips(strips, true) && view_.ranges.len() == 1
+    card.take(mut view_)
+    assert card.has_all(view_, strips)
+    // Inserting a province at the front must not rewrite the index list of the 500 behind it, yet still draws province 1 first.
+    let inserted = RailStrips.nothing()
+    inserted.runs.push(made_run(1, 200, 2))
+    for province in 2u32..502 { inserted.runs.push(made_run(province, 200, 1)) }
+    assert view_.take_strips(inserted, true) && view_.staged.len() < 4096 && view_.ranges.len() == 2
+    card.take(mut view_)
+    assert card.has_all(view_, inserted)
+    // Growing province 1 past its slot moves only province 1.
+    let grown = RailStrips.nothing()
+    grown.runs.push(made_run(1, 400, 3))
+    for province in 2u32..502 { grown.runs.push(made_run(province, 200, 1)) }
+    assert view_.take_strips(grown, true) && view_.staged.len() < 4096
+    card.take(mut view_)
+    assert card.has_all(view_, grown)
+    // Removing province 1 clears only its slot and leaves the 500 behind it untouched in one draw range again.
+    assert view_.take_strips(strips, true) && view_.staged.len() < 512 && view_.ranges.len() == 1
+    card.take(mut view_)
+    assert card.has_all(view_, strips)
+}
+
+/// Flat 64x64 map with two crossing railway lines (1-3 horizontal at z=30, 2-4 vertical at x=20) and no bridges.
+priv fn crossing_ways() -> RailWays {
+    RailWays {
+        rules: RailRules { lift: 0.1f32, bridge_lift: 0.0f32, half_widths: [0.0f32, 0.0f32], half_gaps: [0.0f32, 0.0f32], levels: 5 }
+        middles: [.None, .Some([10.0f32, 10.0f32, 30.0f32]), .Some([20.0f32, 10.0f32, 23.0f32]), .Some([50.0f32, 10.0f32, 30.0f32]), .Some([20.0f32, 10.0f32, 47.0f32])]
+        ports: [.None, .None, .None, .None, .None], starts: [0, 0, 1, 2, 2, 2], others: [3, 4]
+        crossings: [
+            StillCrossing { crossing: Crossing { position: [30.0f32, 10.0f32, 30.0f32], direction: [1.0f32, 0.0f32, 0.0f32], half_width: 0.0f32, half_gap: 0.0f32 }, bridge: 0 }
+            StillCrossing { crossing: Crossing { position: [20.0f32, 10.0f32, 35.0f32], direction: [0.0f32, 0.0f32, 1.0f32], half_width: 0.0f32, half_gap: 0.0f32 }, bridge: 0 }
+        ]
+    }
+}
+priv fn in_triangle_xz(px: f32, pz: f32, a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
+    let d1 = (px - b[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (pz - b[1])
+    let d2 = (px - c[0]) * (b[1] - c[1]) - (b[0] - c[0]) * (pz - c[1])
+    let d3 = (px - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (pz - a[1])
+    let has_neg = d1 < 0.0f32 || d2 < 0.0f32 || d3 < 0.0f32
+    let has_pos = d1 > 0.0f32 || d2 > 0.0f32 || d3 > 0.0f32
+    !(has_neg && has_pos)
+}
+/// Alpha-blends drawn railway strips (alpha 0.5 over black, red for level-1 horizontal 1-3 vs blue for level-2 vertical 2-4) on a 10x grid around the crossing (x=19..21, z=29..31).
+priv fn render_crossing(card: RailCard, view_: RailsView) -> (Vec<[f32; 3]>, u64) {
+    let strips = card.drawn_strips(view_)
+    let pixels: Vec<[f32; 3]> = Vec.filled(400, [0.0f32, 0.0f32, 0.0f32])
+    let hits: Vec<u32> = Vec.filled(400, 0u32)
+    for strip in strips {
+        if strip.len() < 3 { continue }
+        for tri in 0..strip.len() - 2 {
+            let a = [std.f32.from_bits(strip[tri][0]), std.f32.from_bits(strip[tri][2])]
+            let b = [std.f32.from_bits(strip[tri + 1][0]), std.f32.from_bits(strip[tri + 1][2])]
+            let c = [std.f32.from_bits(strip[tri + 2][0]), std.f32.from_bits(strip[tri + 2][2])]
+            let area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs()
+            if area < 1e-6f32 { continue }
+            let v_coord = std.f32.from_bits(strip[tri][5])
+            // Level 1 (provinces 1-3) has v in [0.0, 0.2] -> red; level 2 (provinces 2-4) has v in [0.2, 0.4] -> blue.
+            let color: [f32; 3] = if v_coord < 0.21f32 { [1.0f32, 0.0f32, 0.0f32] } else { [0.0f32, 0.0f32, 1.0f32] }
+            for gz in 0u64..20 {
+                let pz = 29.05f32 + gz.to_f32() * 0.1f32
+                for gx in 0u64..20 {
+                    let px = 19.05f32 + gx.to_f32() * 0.1f32
+                    if in_triangle_xz(px, pz, a, b, c) {
+                        let idx = gz * 20 + gx
+                        let dst = pixels[idx]
+                        pixels[idx] = [color[0] * 0.5f32 + dst[0] * 0.5f32, color[1] * 0.5f32 + dst[1] * 0.5f32, color[2] * 0.5f32 + dst[2] * 0.5f32]
+                        hits[idx] += 1
+                    }
+                }
+            }
+        }
+    }
+    let overlapped: u64 = 0
+    for h in hits { if h >= 2 { overlapped += 1 } }
+    (pixels, overlapped)
+}
+
+test "crossing railways whose lower province arrives later draw in the same ascending order as a fresh view" {
+    provide { std.tasks.PoolTasks, sys.maths.C } {
+        let (ways, land) = (crossing_ways(), Vec.filled(64 * 64, 100u8))
+        let heights = map.base.HeightField { width: 64, height: 64, values: land }
+        let first = RailStrips.nothing()
+        first.renew(ways, heights, network_of([(2, 4, 2)], [2, 4]))
+        let both = RailStrips.nothing()
+        both.renew(ways, heights, network_of([(1, 3, 1), (2, 4, 2)], [1, 2, 3, 4]))
+        // Play starts with 2-4, then adds 1-3 later.
+        let (played, play_card) = (new_rails(), RailCard { vertices: [], list: [] })
+        assert played.take_strips(first, true)
+        play_card.take(mut played)
+        assert played.take_strips(both, true)
+        play_card.take(mut played)
+        // Fresh view sees all four provinces at once.
+        let (fresh, fresh_card) = (new_rails(), RailCard { vertices: [], list: [] })
+        assert fresh.take_strips(both, true) && fresh.ranges.len() == 1
+        fresh_card.take(mut fresh)
+        assert play_card.has_all(played, both) && fresh_card.has_all(fresh, both)
+        let (play_px, play_overlap) = render_crossing(play_card, played)
+        let (fresh_px, fresh_overlap) = render_crossing(fresh_card, fresh)
+        assert play_overlap >= 80 && play_overlap == fresh_overlap
+        let diff: u64 = 0
+        for at in 0..play_px.len() {
+            if (play_px[at][0] - fresh_px[at][0]).abs() > 1e-5f32 || (play_px[at][1] - fresh_px[at][1]).abs() > 1e-5f32 || (play_px[at][2] - fresh_px[at][2]).abs() > 1e-5f32 { diff += 1 }
+        }
+        assert diff == 0
+    }
+}
+
+test "freeing, reusing and paging railway slots leaves every index word live or a break and matches fresh draw order" {
+    let (view_, card) = (new_rails(), RailCard { vertices: [], list: [] })
+    let state: u64 = 29
+    let lengths: Vec<u32> = Vec.filled(40, 0u32)
+    let salts: Vec<u64> = Vec.filled(40, 1u64)
+    for step in 0u64..150 {
+        for _ in 0u64..6 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            let roll = state >> 33
+            let at = roll % 40
+            let pick = (roll >> 7) % 5
+            if pick == 0 { lengths[at] = 0 } else if pick == 1 { lengths[at] = ((roll >> 11) % 300 + 1).to_u32() } else if pick == 2 { lengths[at] = ((roll >> 11) % 40 + 1).to_u32() } else { salts[at] += 1 }
+        }
+        let strips = RailStrips.nothing()
+        for at in 0u64..40 { if lengths[at] > 0 { strips.runs.push(made_run(at.to_u32() + 1, lengths[at], salts[at])) } }
+        let due = step % 4 != 0
+        let _ = view_.take_strips(strips, due)
+        if step % 13 == 0 { view_.lost() } else { card.take(mut view_) }
+        if step % 7 == 0 {
+            while view_.lacks() {
+                let _ = view_.take_strips(strips, false)
+                card.take(mut view_)
+            }
+            if !view_.is_sent { card.take(mut view_) }
+            assert card.has_all(view_, strips)
+        } else if due && view_.is_sent { assert card.has_all(view_, strips) }
+    }
+    // Removing all provinces shrinks `end` back to zero and leaves the free list empty.
+    let empty = RailStrips.nothing()
+    let _ = view_.take_strips(empty, true)
+    card.take(mut view_)
+    assert view_.end == 0 && view_.free.is_empty() && view_.ranges.is_empty() && card.has_all(view_, empty)
+}
+
+test "a piece of the railways goes over in two copies, however many provinces it has" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let (vertices, list) = (map.base.Growing { label: "vertices", usage: 0 }, map.base.Growing { label: "list", usage: 0 })
+        defer vertices.release()
+        defer list.release()
+        let _ = vertices.fit(card, 1024, 1024)?
+        let _ = list.fit(card, 1024, 1024)?
+        let strips = made_strips(300, 1)
+        for at in 0..strips.runs.len() { strips.runs[at].vertices.truncate(3 + at * 7 % 90) }
+        let (own, writes) = (new_rails(), map.base.Writes {})
+        assert own.take_strips(strips, true)
+        own.put_staged(vertices.buffer(), list.buffer(), mut writes)
+        assert own.spans.len() == 600 && writes.copies.len() == 2
+        // One province that changed in place writes only its own vertices.
+        own.is_sent = true
+        strips.runs[40].stamp = 7
+        strips.runs[40].vertices[0][0] = 7.0f32
+        writes.forget()
+        assert own.take_strips(strips, true)
+        own.put_staged(vertices.buffer(), list.buffer(), mut writes)
+        assert writes.copies.len() == 1 && writes.size() < 4096
+    }
+}
+
+/// The middle of the longest piece as it was found with a tree of all pixels that are left.
+priv fn middle_by_tree(line: [[u16; 2]]) -> [i32; 2] {
+    let left: std.BTreeSet<(i32, i32)> = std.BTreeSet.new()
+    for point in line { let _ = left.insert((point[1].to_i32(), point[0].to_i32())) }
+    let best: Vec<[i32; 2]> = []
+    while left.pop_first() is .Some(first) {
+        let piece: Vec<[i32; 2]> = [[first.1, first.0]]
+        let next: u64 = 0
+        while next < piece.len() {
+            let (x, z) = (piece[next][0], piece[next][1])
+            next += 1
+            for dz in -1i32..2 { for dx in -1i32..2 { if left.remove((z + dz, x + dx)) { piece.push([x + dx, z + dz]) } } }
+        }
+        if piece.len() > best.len() { best = piece }
+    }
+    let count = best.len().to_i64()
+    let out: [i32; 2] = [0, 0]
+    for axis in 0u64..2 {
+        let sum: i64 = 0
+        for point in best { sum += point[axis].to_i64() * 100000 / count }
+        out[axis] = ((sum + 50000) / 100000).to_i32()
+    }
+    out
+}
+test "the middle of a border's longest piece is the same out of a sorted list as out of a tree" {
+    let state: u64 = 11
+    for round in 0u64..300 {
+        let line: Vec<[u16; 2]> = []
+        // Some lie at the edges of the map's numbers.
+        let (x, z): (i64, i64) = if round % 5 == 0 { (0, 0) } else if round % 5 == 1 { (65_535, 65_535) } else { (300, 300) }
+        for _ in 0u64..2 + round % 60 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            let roll = state >> 33
+            let far: i64 = if roll % 11 == 0 { 7 } else { 1 }
+            x = std.num.min(std.num.max(x + ((roll >> 5) % 3).to_i64() * far - far, 0i64), 65_535i64)
+            z = std.num.min(std.num.max(z + ((roll >> 9) % 3).to_i64() * far - far, 0i64), 65_535i64)
+            line.push([x.to_u16(), z.to_u16()])
+        }
+        assert boundary_middle(line) == middle_by_tree(line)
+    }
+}
+
+test "the borders in sight are all that the picture shows, in the order of the whole lists" {
+    provide { std.tasks.PoolTasks, sys.maths.C } {
+        // Provinces of sixteen pixels a side, whose numbers lie anywhere on the map.
+        let size: u32 = 512
+        let ids: Vec<u32> = [((at % 512 / 16 + at / 512 / 16 * 32) * 397 % 1024 + 1).to_u32() for at in 0..512 * 512u64]
+        let picture = content.map.raster.ProvincePicture.of(size, size, ids)
+        let land = map.base.ProvinceMap.over(picture)
+        let rules = BorderRules { water: Vec.filled(1025, false), dry: Vec.filled(1025, true), alone: Vec.filled(1025, false), area: Vec.filled(1025, 0u32), impassable: Vec.filled(1025, false), crossings: Map.new() }
+        let laid = BorderStrips.of(land, ProvincePieces.of(land), rules, map.base.HeightField { width: size, height: size, values: Vec.filled(512 * 512, 120u8) }, 1.0f32)?
+        assert laid.strips.len() > 1500 && laid.ends.len() == laid.strips.len() && laid.stretches.len() > 1
+        let lists: Vec<u8> = [if at % 11 == 0 { NOWHERE } else { (at % 12).to_u8() } for at in 0..laid.strips.len()]
+        let screen: [u32; 2] = [1920, 1080]
+        let near = NearBorders { copies: [0.0f32, 512.0f32] }
+        for (middle, height) in [([256.0f32, 256.0f32], 60.0f32), ([505.0f32, 100.0f32], 60.0f32), ([200.0f32, 400.0f32], 110.0f32)] {
+            let camera = map.base.Placement.over(middle, height).on(map.base.MapSize { width: size, height: size }, LOOKS)
+            let .Some(piece) = map.base.Footing.of(camera.view_projection(screen), laid.low, laid.high) else { fail content.Failure.invalid("no piece of the map") }
+            assert near.find(laid, piece)
+            let near_words: Vec<u32> = []
+            near.jobs.clear()
+            for _ in 0..near.lay(laid, lists) { near_words.push(0) }
+            near.jobs.on_paper(mut near_words)
+            // Far fewer than there are, and none left out of which a corner is to be seen.
+            assert near.strips.len() > 0 && near.strips.len() < laid.strips.len() / 3
+            let stretch: u64 = 0
+            let wanted: Vec<Vec<u32>> = [[] for _ in 0..24]
+            for at in 0..laid.strips.len() {
+                while at >= (laid.stretches[stretch].first + laid.stretches[stretch].count).to_u64() { stretch += 1 }
+                let first = laid.stretches[stretch].base.to_u32() + laid.strips[at].first.to_u32()
+                let count = laid.strips[at].points.to_u32()
+                let is_listed = near.strips.contains(at.to_u32())
+                for corner in first..first + count * 2 { for offset in near.copies {
+                    let seen = camera.project([number_at(laid, corner, 0) + offset, number_at(laid, corner, 1), number_at(laid, corner, 2)], screen)
+                    if seen is .Some(own) { assert is_listed || own[0] < 0.0f32 || own[1] < 0.0f32 || own[0] > 1920.0f32 || own[1] > 1080.0f32 }
+                } }
+                if !is_listed || lists[at] == NOWHERE { continue }
+                let group = (lists[at] / 3).to_u64() * 6 + (lists[at] % 3).to_u64()
+                for point in 0u32..count - 1 { for corner in [0u32, 2, 1, 2, 3, 1] { wanted[group].push(first + point * 2 + corner) } }
+            }
+            for group in 0..24u64 {
+                let own = near.drawn((group % 6).to_u32(), (group / 6).to_u8())
+                assert near_words[own.first.to_u64()..(own.first + own.count).to_u64()] == wanted[group]
+            }
+        }
+        // Where more is seen than may go to the card at once, the whole lists are drawn.
+        let far = map.base.Placement.over([256.0f32, 256.0f32], 500.0f32).on(map.base.MapSize { width: size, height: size }, LOOKS)
+        let .Some(piece) = map.base.Footing.of(far.view_projection(screen), laid.low, laid.high) else { fail content.Failure.invalid("no piece of the map") }
+        assert !near.find(laid, piece, 100000) && near.find(laid, piece, 10000000)
+    }
+}
+priv fn number_at(laid: BorderStrips, vertex: u32, word: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(laid.vertices, vertex.to_u64() * 16 + word * 4)) }
+
+/// Lays the lists as `LAY_STRIPS` does on the card.
+priv fn StripJobs.on_paper(jobs: StripJobs, mut out: Vec<u32>) {
+    for job in 0..jobs.words.len() / JOB_WORDS {
+        let (first, at, kind) = (jobs.words[job * JOB_WORDS], jobs.words[job * JOB_WORDS + 1], jobs.words[job * JOB_WORDS + 2])
+        let count = kind & 0x7fff_ffff
+        assert count <= JOB_POINTS
+        for turn in 0u32..count {
+            let low = first + turn * 2
+            if kind & 0x8000_0000 != 0 {
+                for corner in 0u64..6 { out[(at + turn * 6).to_u64() + corner] = low + PAIR[corner] }
+            } else {
+                for word in 0u64..3 { out[(at + turn * 3).to_u64() + word] = (low + PAIR[word * 2]) | ((low + PAIR[word * 2 + 1]) << 16) }
+            }
+        }
+    }
+}
+/// The corners of the two triangles between two points.
+priv const PAIR: [u32; 6] = [0, 2, 1, 2, 3, 1]
+
+test "the card is told every triangle of the lists, long strips and many of them, and each once" {
+    let laid = BorderStrips {}
+    // The third stretch is one strip of as many points as two bytes can name, and the first two have more strips than stand in a row of groups.
+    let at: u32 = 5 * 12 * 3
+    for (count, points) in [(4000u32, 3u32), (300, 66), (1, 32768)] {
+        let first = laid.strips.len().to_u32()
+        for own in 0..count { laid.strips.push(LaidStrip { first: (own * points * 2 % 65536).to_u16(), points: points.to_u16() }) }
+        let words = count * (points - 1) * 3
+        laid.stretches.push(BorderStretch { kind: .Land, first, count, base: 7, words, at })
+        at += words
+    }
+    let list_of: Vec<u8> = [if own % 13 == 5 { NOWHERE } else { (own * 7 % 12).to_u8() } for own in 0..laid.strips.len()]
+    let jobs = StripJobs {}
+    let made: Vec<u32> = Vec.filled(at.to_u64(), 0u32)
+    let is_laid: Vec<u32> = made.clone()
+    let next: u64 = 5 * 12 * 3
+    for number in 0u64..3 {
+        let draws: [u32; 60] = [0; 60]
+        lay_stretch(laid, list_of, number, mut draws, mut jobs)
+        for list in 0u64..12 {
+            let wanted: Vec<u32> = []
+            for strip in laid.stretches[number].first.to_u64()..(laid.stretches[number].first + laid.stretches[number].count).to_u64() {
+                if list_of[strip].to_u64() != list { continue }
+                for point in 0u32..laid.strips[strip].points.to_u32() - 1 { for corner in PAIR { wanted.push(laid.strips[strip].first.to_u32() + point * 2 + corner) } }
+            }
+            assert draws[list * 5..list * 5 + 5] == [wanted.len().to_u32(), 1, (next * 2).to_u32(), 7, 0]
+            for word in 0..wanted.len() / 2 { is_laid[next + word] = wanted[word * 2] | (wanted[word * 2 + 1] << 16) }
+            next += wanted.len() / 2
+        }
+        next = if number < 2 { laid.stretches[number + 1].at.to_u64() } else { next }
+    }
+    jobs.fill_rows()
+    assert jobs.words.len() / JOB_WORDS > 4096 && jobs.words.len() % (4096 * JOB_WORDS) == 0
+    jobs.on_paper(mut made)
+    assert made == is_laid
 }

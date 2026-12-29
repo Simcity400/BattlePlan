@@ -66,7 +66,7 @@ priv fn country(identity: engine.events.CountryIdentity) -> record.tables.domain
 priv fn begun(id: u64, at: collector.observe.changes.strikes.StrikeAt) -> record.tables.domains.events.NuclearStrikeRow {
     record.tables.domains.events.NuclearStrikeRow {
         id, hour: at.hour, launcher: country(at.strike.launcher), nuke_type: at.strike.nuke_type, province: at.strike.province, state: at.strike.state, owner: country(at.strike.owner), controller: at.strike.controller
-        war_support: [], buildings: [], units: [], equipment: [], refusals: [], wings: []
+        war_support: [], buildings: [], units: [], equipment: [], refusals: [], wings: [], impact_order: .Value(at.impact_order)
     }
 }
 priv fn add(mut row: record.tables.domains.events.NuclearStrikeRow, mut units: Units, item: collector.observe.changes.strikes.Item) fails { engine.memory.Refused } {

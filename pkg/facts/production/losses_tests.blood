@@ -1,6 +1,14 @@
 /// What the recording says of its own count of losses, on a line that shows the first hour of a run and on one that shows it as the run before has it.
 namespace facts.production
 
+test "losses explain an unread division pool without displaying the game's handle" {
+    let words = "Equipment losses may be incomplete because one division's equipment could not be read"
+    for why in ["equipment pool unreadable", "equipment pool vtable unreadable or mismatch", "equipment entry unreadable"] {
+        assert plain_loss_reason("division 8589934593: $why; another cause") == "$words; another cause"
+    }
+    assert plain_loss_reason("division equipment was withheld") == "division equipment was withheld"
+}
+
 /// The run's own row and that of one country. In the first hour the count is only a part, ships were not read and losses on land not logged.
 priv fn coverage(is_first: bool) -> facts.kit.TableAt {
     let row = record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_COMPLETE.to_i64()

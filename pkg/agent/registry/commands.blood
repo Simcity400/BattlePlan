@@ -20,6 +20,7 @@ const RECORDING: Arg = spot("recording", .Path, "a .battleplan recording")
 const BRANCH: Arg = flag("branch", .Int, "a history number from `recording branches` (default the main history)")
 const JOIN: Arg = flag("join", .Text, "CHILD:PARENT history numbers: where a history goes on from").repeated()
 const BUTTON: Kind = .Choice(["primary", "secondary", "middle"])
+pub const VALUES: str = "Values are numbers, strings or lists of text. An empty cell or list entry is null in JSON and blank in CSV. A pending value is {\"pending\":i} where i indexes reasons.\n"
 const LIMIT: Arg = flag("limit", .Int, "at most this many entries in the reply (0 = all)").within(.AtLeast(0.0))
 const AFTER: Arg = flag("after", .Text, "the next cursor of a cut reply, for the following page")
 const MODS: Arg = flag("recording", .Path, "read this recording's mods, fleets and battles instead of the installed game's")
@@ -247,7 +248,7 @@ pub const COMMANDS: Vec<Row> = [
         args: together(reading_args(true), [flag("format", .Choice(["json", "csv"]), "csv returns the reading as CSV text in result.csv (default json)")])
         actions: []
         errors: joined([DATA_ERRORS, [known("session.replyTooLarge", .Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS])
-        notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last; `hidden` counts the ones in this page left out because the game never shows them (--show-hidden includes them). Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`."
+        notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last; `hidden` counts the ones in this page left out because the game never shows them (--show-hidden includes them). Histories: runs open at any hour asked.\n${VALUES}For the whole result in a file, use `data export`."
         example: "data read spain.battleplan land.army --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10"
     },
     Row {
@@ -486,7 +487,7 @@ pub const COMMANDS: Vec<Row> = [
         args: act([TARGET, ROLE, WITHIN])
         actions: []
         errors: UI_ERRORS
-        notes: "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is. The map's own cards come back as their text, under `lines`."
+        notes: "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values); a control has no card, and its accessible name and value (from `app ui`) say what it is. The map's own cards come back as their text, under `lines`."
         example: "app hover \"Manpower\" --role chart"
     },
     Row {

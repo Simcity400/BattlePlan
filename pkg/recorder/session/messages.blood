@@ -23,7 +23,11 @@ fn Installation.own_options(installation: Installation) -> content.layers.Resolv
 
 /// Mount the installation and hash what is new in it. `program` is the game's executable, and `running` leads to the one that runs.
 @derive(Eq, std.Json)
-struct GatherOrder { program: str, running: str, installation: Installation, recorder_version: str, mounted: Option<content.layers.Running> = .None }
+struct GatherOrder {
+    program: str, running: str, installation: Installation, recorder_version: str
+    mounted: Option<content.layers.Running> = .None
+    started: Option<u64> = .None
+}
 /// Write the recordings of a session while the game runs, until `Rest`. `saves`: nothing where every campaign is saved at the end.
 @derive(Eq, std.Json)
 struct WriteOrder { root: str, session: str, recordings: str, settings: str, installation: Installation, saves: Option<bool>, now: Looked }
@@ -34,6 +38,8 @@ struct Looked {
     loaded: Option<str>
     saves_by_itself: bool
     wants_names: bool
+    /// Somebody looks at a recording in this folder while it is written.
+    hours_shown: bool = false
     /// Campaigns that the game has left since the last time.
     left: Vec<CampaignLeft>
 }
@@ -107,6 +113,8 @@ enum Order {
     Undecidable(str)
     DiscardHeld(HeldOrder)
     Finish(FinishOrder)
+    /// The session's record is written, so the hours that still waited can be added behind it (`FinishedNews.later`).
+    AddLater
     Save(CampaignOrder)
     Discard(CampaignOrder)
     End(EndOrder)
@@ -120,8 +128,7 @@ enum Order {
 /// What was found in an installation, as the collector is told of it. `identity` is encoded and lacks the collector's hash.
 @derive(Eq, std.Json)
 struct GatheredNews {
-    /// Why no new session may begin with it. One that is there already goes on.
-    refusal: Option<str>
+    lacks_playset: bool = false
     identity: Vec<u8>
     lines: Vec<str>
     order_notes: std.json.Value
@@ -165,6 +172,10 @@ struct FinishedNews {
     concerns: Vec<str> = []
     /// How long each phase took after the game's end, in seconds, by its name in the report.
     phases: std.json.Value
+    /// Campaigns of which hours still wait in the journal. The helper adds them once it is told `AddLater`, and says `Finished` again when they are in their recordings.
+    later: Vec<str> = []
+    /// How many hours those are, if that is known.
+    hours_later: Option<u64> = .None
 }
 @derive(Eq, std.Json)
 struct NameNews { name: Option<str>, retry: bool }
@@ -198,6 +209,8 @@ enum News {
     /// Loads that somebody has to decide about before the session can be finished.
     Undecided(Vec<LoadNews>)
     Saving
+    /// So many hours still wait to be taken into the recordings, before they are saved or behind that. Once a second, so nobody hears it of an end that takes less.
+    HoursLeft(u64)
     Finished(FinishedNews)
     Done
     Saved(SavedNews)

@@ -15,7 +15,15 @@ pub struct DivisionRow {
     pub orders_group: u64
     pub reveal_skip: u8
     pub theatre: record.rows.Recorded<Option<u64>>
+    /// IEEE 754 bits of the stationary division's turn before the mesh correction.
+    pub standing_turn: record.rows.Recorded<Option<u32>>
+    @record.rows.Row(nested: true) pub figure_clock: record.rows.Recorded<Option<FigureClock>>
 }
+
+/// Name hash and zero-based alternative of the displayed root state.
+/// Age since entry and movement position are IEEE 754 binary64 seconds.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FigureClock { pub name: u32, pub variation: u32, pub age: u64, pub position: u64 }
 
 @derive(Eq, record.rows.Row)
 @record.rows.Row(key_bits: 64)

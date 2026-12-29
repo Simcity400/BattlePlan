@@ -23,67 +23,81 @@ fn idle_answer(request: agent.request.Request) -> Option<agent.Reply> {
     }
 }
 
-/// `record status`, `start`, `stop` and `settings` for whoever plays the native game. Nothing: he plays the one for Windows, and `recorder.proton.record` has it. The recorder is started when a
-/// command needs one. `is_taken_back` is asked twenty times a second. Status takes some milliseconds; start and stop up to their `--timeout`.
+/// `record status`, `start`, `stop` and `settings` for whoever plays the native game. An explicit Proton prefix chooses the Windows recorder before any native socket. A live native recorder for
+/// this profile is asked before checking launch prerequisites, so a moved player folder never hides a recording in progress. The recorder is started when a command needs one.
+/// `is_taken_back` is asked twenty times a second. Status takes some milliseconds; start and stop up to their `--timeout`.
 ///
 ///     tray.linux.record(request, setup, { => asker.is_cancelled() }) ?? through_proton(request, setup)
 pub fn record(request: agent.request.Request, setup: recorder.proton.Setup, is_taken_back: () -> bool) -> Option<agent.Reply> needs { Controlling } {
-    let found = try recorder.native.Chosen.find(setup)
-    match found {
-        .Ok(.None) => .None
-        .Ok(.Some(chosen)) => .Some(told_recorder(request, setup, chosen, is_taken_back))
-        .Err(refused) => {
-            if refused.is_unconfigured() && idle_answer(request) is .Some(reply) { return .Some(reply) }
-            .Some(agent.Reply.failed(failure_of(refused)))
-        }
-    }
+    if !(std.os.target() is .Linux) || publish.games.prefix_given().is_some() { return .None }
+    told_recorder(request, setup, is_taken_back, false)
 }
 priv fn unreachable(why: str) -> agent.Reply { agent.Reply.failed(agent.Failure.unavailable(recorder.proton.UNREACHABLE, why)) }
-fn told_recorder(request: agent.request.Request, setup: recorder.proton.Setup, chosen: recorder.native.Chosen, is_taken_back: () -> bool) -> agent.Reply needs { Controlling } {
+fn told_recorder(request: agent.request.Request, setup: recorder.proton.Setup, is_taken_back: () -> bool, for_restart: bool) -> Option<agent.Reply> needs { Controlling } {
     let command = request.command.name()
-    let name = tray.program.pipe_name() catch { broken => return agent.Reply.failed(agent.Failure.failed("recorder.pipe", broken.why)) }
-    let profile = setup.folders.config() catch { none => return unreachable(none.why) }
+    let name = tray.program.pipe_name() catch { broken => return .Some(agent.Reply.failed(agent.Failure.failed("recorder.pipe", broken.why))) }
+    let profile = setup.folders.config() catch { none => return .Some(unreachable(none.why)) }
+    let data = setup.folders.data() catch { none => return .Some(unreachable(none.why)) }
+    let chosen: Option<recorder.native.Chosen> = if command == "record start" { (try recorder.native.Chosen.find(setup)).ok() ?? .None } else { .None }
     let limit = limit_of(request)
     let until = std.sys.Clock.now().saturating_add(limit)
     let has_started = false
     loop {
         let left = until.saturating_sub(std.sys.Clock.now())
-        match (try ask_within(name, wire_of(request, profile, chosen, left), left + GRACE, is_taken_back)) {
+        match (try ask_within(name, wire_of(request, profile, data, chosen.clone(), left), left + GRACE, is_taken_back)) {
             .Ok(envelope) => {
                 let reply = agent.Reply { session: .None, ..agent.Reply.from_envelope(envelope) ?? unreachable("BattlePlan Recorder answered with something that isn't an envelope.") }
                 let code: str = if reply.result is .Err(failure) { failure.code.clone() } else { "" }
-                // One for another profile runs, and none for this one.
-                if code == tray.answers.BUSY && command == "record status" { return not_running() }
+                if code == tray.answers.BUSY {
+                    // Replacing the installation affects the other profile too.
+                    if for_restart { return .Some(reply) }
+                    if (try recorder.native.Chosen.find(setup)) is .Ok(.None) { return .None }
+                    // One for another profile runs, and none for this one.
+                    return .Some(if command == "record status" { not_running() } else { reply })
+                }
                 // It ends, and has done nothing. Another one is started once it has gone.
-                if code != tray.answers.LEAVING { return reply }
+                if code != tray.answers.LEAVING { return .Some(reply) }
             }
             .Err(.Absent) => {
+                if for_restart && publish.games.prefix_given().is_some() { return .None }
                 if !has_started {
-                    if idle_answer(request) is .Some(reply) { return reply }
-                    recorder.native.start(.Stand, setup) catch { refused => return agent.Reply.failed(failure_of(refused)) }
-                    has_started = true
+                    match (try recorder.native.Chosen.find(setup)) {
+                        .Ok(.None) => return .None
+                        .Ok(.Some(own)) => {
+                            chosen = .Some(own)
+                            if idle_answer(request) is .Some(reply) { return .Some(reply) }
+                            recorder.native.start(.Stand, setup) catch { refused => return .Some(agent.Reply.failed(failure_of(refused))) }
+                            has_started = true
+                        }
+                        .Err(refused) => {
+                            if refused.is_unconfigured() && idle_answer(request) is .Some(reply) { return .Some(reply) }
+                            return .Some(agent.Reply.failed(failure_of(refused)))
+                        }
+                    }
                 }
             }
-            .Err(.TakenBack) => return agent.Reply.failed(agent.Failure.failed("request.cancelled", "The request was cancelled.").with_hint("BattlePlan Recorder may still carry it out; `record status` says."))
-            .Err(.Late) => return if command == "record status" { unreachable("BattlePlan Recorder didn't answer in time.") } else { agent.Reply.failed(agent.Failure.timeout("BattlePlan Recorder didn't answer within ${limit / SECOND} seconds.").with_hint("`record status` says what it is doing.")) }
-            .Err(.Broken(why)) => return unreachable("BattlePlan Recorder didn't answer: $why.")
+            .Err(.TakenBack) => return .Some(agent.Reply.failed(agent.Failure.failed("request.cancelled", "The request was cancelled.").with_hint("BattlePlan Recorder may still carry it out; `record status` says.")))
+            .Err(.Late) => return .Some(if command == "record status" { unreachable("BattlePlan Recorder didn't answer in time.") } else { agent.Reply.failed(agent.Failure.timeout("BattlePlan Recorder didn't answer within ${limit / SECOND} seconds.").with_hint("`record status` says what it is doing.")) })
+            .Err(.Broken(why)) => return .Some(unreachable("BattlePlan Recorder didn't answer: $why."))
         }
-        if is_taken_back() { return agent.Reply.failed(agent.Failure.failed("request.cancelled", "The request was cancelled.")) }
-        if std.sys.Clock.now() >= until { return agent.Reply.failed(agent.Failure.timeout("BattlePlan Recorder didn't open its control pipe within ${limit / SECOND} seconds.")) }
+        if is_taken_back() { return .Some(agent.Reply.failed(agent.Failure.failed("request.cancelled", "The request was cancelled."))) }
+        if std.sys.Clock.now() >= until { return .Some(agent.Reply.failed(agent.Failure.timeout("BattlePlan Recorder didn't open its control pipe within ${limit / SECOND} seconds."))) }
         let _ = try std.tasks.sleep(std.time.millis(100))
     }
 }
 /// The request with what is left of its time, and for a start with the game as it is chosen now.
-fn wire_of(request: agent.request.Request, profile: str, chosen: recorder.native.Chosen, left: u64) -> std.json.Value {
+fn wire_of(request: agent.request.Request, profile: str, data: str, chosen: Option<recorder.native.Chosen>, left: u64) -> std.json.Value {
     let command = request.command.name()
     let word = if request.text("waiting").is_some() { "record finish" } else { command.clone() }
     let args = request.args.clone()
     if command == "record start" {
-        let _ = game.json.put(mut args, "game", game.json.of_text(chosen.game))
-        let _ = game.json.put(mut args, "user", game.json.of_text(chosen.user))
+        if chosen is .Some(own) {
+            let _ = game.json.put(mut args, "game", game.json.of_text(own.game))
+            let _ = game.json.put(mut args, "user", game.json.of_text(own.user))
+        }
     }
     if command != "record status" { let _ = game.json.put(mut args, "timeout", seconds(left)) }
-    game.json.object([("args", move args), ("command", game.json.of_text(word)), ("profile", game.json.of_text(profile))])
+    game.json.object([("args", move args), ("command", game.json.of_text(word)), ("dataFolder", game.json.of_text(data)), ("profile", game.json.of_text(profile))])
 }
 
 /// What the developer's tools take besides: they read recordings here.
@@ -175,11 +189,41 @@ priv fn tool_reply(tool: str, args: [str], here: str, version: str) -> agent.Rep
         _ => agent.Reply.failed(agent.Failure.unavailable("dev.windowsOnly", "dev $tool needs the Windows developer build."))
     }
 }
+/// Asked only when the user chooses Restart. The game for Windows has its own recorder in Proton.
+pub fn update_blocked(data: Option<str>) -> Option<str> needs { Controlling } {
+    if !(std.os.target() is .Linux) { return .None }
+    let setup = setup_of(data) catch { refused => return .Some(refused.why.clone()) }
+    let .Some(command) = agent.registry.find("record status") else { return .Some("BattlePlan couldn’t check the recorder before restarting.") }
+    let request = agent.request.Request.new(command, game.json.object([]))
+    if told_recorder(request, setup, { => false }, true) is .Some(reply) {
+        let blocked = restart_refusal(reply)
+        if blocked.is_some() || publish.games.prefix_given().is_none() { return blocked }
+    }
+    let envelope = recorder.proton.record("record status", [], setup) catch {
+        refused => return if refused.is_unconfigured() { .None } else { .Some(refused.why.clone()) }
+    }
+    let .Some(reply) = agent.Reply.from_envelope(envelope) else { return .Some("BattlePlan couldn’t read the Proton recorder’s answer. Try restarting again.") }
+    restart_refusal(reply)
+}
+
+priv fn restart_refusal(reply: agent.Reply) -> Option<str> {
+    let .Ok(status) = reply.result else {
+        if reply.result is .Err(failure) { return .Some(failure.message.clone()) }
+        return .Some("BattlePlan couldn’t check the recorder before restarting.")
+    }
+    match game.json.text_at(status, "recorder") {
+        .Some("notRunning") => .None
+        .Some("running") => .Some("BattlePlan Recorder is recording or saving a campaign. Restart once it finishes.")
+        _ => .Some("BattlePlan couldn’t check the recorder before restarting.")
+    }
+}
+
 /// What the recorder that stands by has on its way, if it has anything.
 pub fn recorded_now(setup: recorder.proton.Setup) -> Option<str> needs { Controlling } {
     let name: Option<str> = try tray.program.pipe_name()
     let profile: Option<str> = try setup.folders.config()
-    let said: Option<std.json.Value> = try ask_within(name?, request("record status", profile?, .None, []), 5 * SECOND, { => false })
+    let data: Option<str> = try setup.folders.data()
+    let said: Option<std.json.Value> = try ask_within(name?, request("record status", profile?, data?, .None, []), 5 * SECOND, { => false })
     let reply = agent.Reply.from_envelope(said?)?
     let .Ok(status) = reply.result else { return .None }
     if game.json.text_at(status, "recorder") != .Some("running") { return .None }

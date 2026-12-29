@@ -77,7 +77,7 @@ priv fn draw_mark(mut out: draw.marks.Out, at: draw.marks.Key, mark: LaneMark, c
     match mark {
         .Box { rect, radius, ink } => out.moving_rect(at, rect, draw.marks.RectStyle.filled(ink).with_radius(radius))
         .Outline { rect, radius, ink } => out.moving_rect(at, rect, cx.outline(ink, radius))
-        .Missing(rect) => out.moving_hatch(at, rect, cx.missing_hatch(0.0))
+        .Missing(rect) => out.moving_hatch(at, rect, cx.gap_hatch())
         .Stripes { rect, radius } => out.moving_hatch(at, rect, cx.stripes(radius))
         .Stroke { from, to, width, ink } => out.moving_line(at, draw.marks.Tween { from: (from.from, to.from), to: (from.to, to.to) }, width, ink)
         .Words { at: place, line, ink } => out.moving_text(at, place, line, ink)

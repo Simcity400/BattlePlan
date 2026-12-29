@@ -276,6 +276,7 @@ class Making:
             self.write({"start": start, "pair": pair, "at": at, "sides": held})
             pair += 1
             if not options.pairs:
+                # The first pair of the first start, with the control in it, which most of the others do without.
                 least = parts(options) if parts(options) > 1 else LEAST_PAIRS
                 options.pairs = whole_pairs(options, min(MOST_PAIRS, max(least, int(options.seconds / max(1e-3, time.monotonic() - began)))))
         asked = [(at, at, options.warm, count) for at, count in sorted(late.items())]
@@ -285,6 +286,7 @@ class Making:
             rounds, _ = programs.get("control", programs["rust"]).turn(options.operation, at, warm, count, settled=True)
             if any(one["behind"] for one in rounds):
                 raise Failed("Rust shows another hour even when it may take as long as it wants")
+            # Beside a goal every pair holds Rust's first turn, so that turn's exact pictures are those of all.
             for each in {name, *(part_of(options, one)[0] for one in range(options.pairs) if options.rust_beside)}:
                 self.write({"start": start, "at": each, "exact": [one["answer"] for one in rounds]})
 

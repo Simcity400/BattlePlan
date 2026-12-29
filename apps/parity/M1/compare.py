@@ -1,7 +1,7 @@
 """Compares unit M1 with the Rust app's own code: what the map's load reads and makes, and the camera's arithmetic.
 
     python apps/parity/M1/reference.py CHECKOUT OUT      builds the Rust side
-    python apps/parity/M1/compare.py --rust OUT/m1.exe --blood PROGRAM --game GAME --stacks DIR --work DIR [--dxc DLL]
+    python apps/parity/M1/compare.py --rust OUT/m1.exe --blood PROGRAM --game GAME --stacks DIR --work DIR
         [--recording FILE --hours FILE --names FILE] [KIND ...]
 
 KIND is `basis:STACK`, `facts:STACK`, `relief:STACK:QUALITY`, `beside:STACK:QUALITY` (as relief, while another task draws), `hours:STACK` or `uploads`; STACK is a user folder below --stacks or one that is made below WORK/stacks:
@@ -231,7 +231,7 @@ def where(a, b):
 
 def main():
     parser = argparse.ArgumentParser()
-    for name in ("rust", "blood", "game", "stacks", "work", "dxc", "recording", "hours", "names"):
+    for name in ("rust", "blood", "game", "stacks", "work", "recording", "hours", "names"):
         parser.add_argument(f"--{name}", type=Path, required=name in ("rust", "blood", "game", "stacks", "work"))
     parser.add_argument("--memory", action="store_true")
     parser.add_argument("--show", action="store_true", help="print each piece with its length and SHA-256")
@@ -241,8 +241,6 @@ def main():
         (args.work / name).mkdir(parents=True, exist_ok=True)
     own = args.work / "own"
     env = dict(os.environ, LOCALAPPDATA=str(own), APPDATA=str(own), BATTLEPLAN_CACHE=str(own / "cache"))
-    if args.dxc:
-        env["BATTLEPLAN_SHADER_COMPILER_DIR"] = str(args.dxc.parent)
     started = [] if os.name == "nt" else (["/usr/bin/time", "-f", "%M kilobytes at most"] if args.memory else []) + ["wine"]
     if not (args.work / "cases.bin").is_file():
         cases(args.work / "cases.bin")
@@ -257,7 +255,7 @@ def main():
     for kind in args.kinds or KINDS:
         what, stack, *rest = (kind + ":vanilla" if kind == "uploads" else kind).split(":")
         user = args.stacks / stack if (args.stacks / stack).is_dir() else args.work / "stacks" / stack
-        last = {"basis": [args.work / "cases.bin", args.dxc], "relief": [*rest, args.dxc], "beside": [*rest, args.dxc], "load": [*rest, args.dxc], "hours": [args.recording, args.hours, args.names]}.get(what, [])
+        last = {"basis": [args.work / "cases.bin"], "relief": rest, "beside": rest, "load": rest, "hours": [args.recording, args.hours, args.names]}.get(what, [])
         last = [str(one) for one in last if one]
         name = kind.replace(":", "-") + (f"-{args.recording.stem}-{args.hours.stem}" if what == "hours" else "")
         rust, blood = args.work / f"{name}-{rust_id}.rust", args.work / f"{name}.blood"

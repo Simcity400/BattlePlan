@@ -30,6 +30,7 @@ priv fn told(tables: facts.kit.Tables) -> str {
 /// Notes what it is shown in every so many hours, and in the hours around each change of a standing.
 priv struct Noting { every: i32, noted: Vec<(i32, str)>, stood: u64 }
 impl Sweep for Noting {
+    fn goes_back(_sweep: Noting) -> bool { true }
     fn reads(sweep: Noting) -> Vec<facts.kit.Field> { let _ = sweep.every; [field for field in READ] }
     fn hour(mut sweep: Noting, mut past: Past) {
         let stood = past.moves.any({ moves => moves.stood })

@@ -46,9 +46,11 @@ EMAIL = re.compile(rb"@(?<=[a-z0-9._%+-]{2}@)[a-z0-9-]{2,}(?:\.[a-z0-9-]+)*\.(?:
                    rb"au|ca|us|eu|ru|jp|cn|nl|se|no|fi|ch|at|be|it|es|pl|cz|br|in|nz|app|xyz|ai|gg|sh|cc)(?![a-z0-9-])")
 NOREPLY = re.compile(rb"@users\.noreply\.github\.com$|^noreply@github\.com$")
 CRYPTOGAMS = b"cryptogams by <appro@openssl.org>"
+# In pkg/exe/linux/readers.blood, two packed records straddle an @ and
+# the start of NO_OBJECT or NO_FUEL_RANGE. Require the bytes on both sides.
 READER_RECORDS = (
     (b"_name_rva000x]any100", b"@events.no_object0@0000jevents.natio"),
-    (b"nt.equipmentvariantx", b"@800dm1bship.no_fuel_range000xaold10"),
+    (b"nt.equipmentvariantx", b"@800gm1bship.no_fuel_range000xaold10"),
 )
 USER_TAIL = rb"[\\/]+users[\\/]+[^\\/\x00\s\"']+"
 RULES = {
@@ -232,6 +234,7 @@ def addresses(view):
             continue
         count += 1
     return count
+
 
 
 def seven_zip():

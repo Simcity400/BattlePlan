@@ -11,7 +11,7 @@ pub struct SoundBank {
 pub fn SoundBank.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> SoundBank needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let bank = SoundBank { read: [] }
     let basis = given.basis
-    let read = media.sound.read_book(basis.layers(), basis.rules, basis.names.names, given.ask.user_dir, mut notes)
+    let read = media.sound.read_book(basis.layers(), basis.drawing_rules(), basis.names.names, given.ask.user_dir, mut notes)
     if move read is .Some(own) { bank.read.push(own) }
     bank
 }

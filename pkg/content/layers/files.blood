@@ -26,15 +26,17 @@ pub fn database_paths(layers: Layers, folder: str) -> Vec<Vec<u8>> fails { conte
 }
 /// The paths below `root` that end with `filter`: a folder's own files first, then its folders, each by name.
 pub fn load_order(root: [u8], filter: [u8], paths: [Vec<u8>]) -> Vec<Vec<u8>> {
-    let kept: Vec<Vec<u8>> = []
-    for path in paths { if path.len() > root.len() && content.parser.same_word(path[..root.len()], root) && std.bytes.ends_with(path, filter) { kept.push(path[root.len()..].to_vec()) } }
-    kept.sort_by { a, b => by_folder(a, b) }
-    let out: Vec<Vec<u8>> = []
-    for path in kept {
-        let whole = std.bytes.Bytes.new()
-        whole.push_bytes(root)
-        whole.push_bytes(path)
-        out.push(whole.into_vec())
+    let below = root.len()
+    // Their places and not the paths themselves: a folder of models has ten thousand.
+    let kept: Vec<u64> = []
+    for at in 0..paths.len() { if paths[at].len() > below && content.parser.same_word(paths[at][..below], root) && std.bytes.ends_with(paths[at], filter) { kept.push(at) } }
+    kept.sort_by { a, b => by_folder(paths[a][below..], paths[b][below..]) }
+    let out: Vec<Vec<u8>> = Vec.with_capacity(kept.len())
+    for at in kept {
+        // Below `root` as it was asked for, however the file has it.
+        let whole = paths[at].clone()
+        for place in 0..below { whole[place] = root[place] }
+        out.push(whole)
     }
     out
 }

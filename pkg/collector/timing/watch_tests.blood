@@ -245,3 +245,25 @@ test "what was touched, taken at once, says the same as asking for each" {
         Marking.close(watch.number())
     }
 }
+
+test "what was touched is asked for by name as the watch itself is asked, however many there are" {
+    provide { Marking } {
+        for count in [0u64, 1, 7, 8, 9, 300, 5000] {
+            assert Marking.open(THINGS, count) == 1
+            let since = Marking.look()
+            // Names side by side, which would crowd each other, and some far away.
+            let own: Vec<u64> = [if i % 3 == 0 { i * 0x90 } else { 0x7ff0_0000_0000 + i } for i in 0..count]
+            for one in own { Marking.touch(THINGS, one) }
+            let _ = Marking.look()
+            let keys: Vec<u64> = []
+            let is_vouched = Marking.vouches(THINGS, since) != 0
+            push_touched(THINGS, since, mut keys)
+            let heard = Touched.of(is_vouched, move keys)
+            assert heard.is_vouched() && heard.names().len() == count
+            for one in own { assert !heard.is_same(one) }
+            for i in 0u64..6000 { assert heard.is_same(i * 0x90) == same(THINGS, i * 0x90, since) && heard.is_same(0x7ff0_0000_0000 + i) == same(THINGS, 0x7ff0_0000_0000 + i, since) }
+            assert !heard.is_same(std.u64.MAX) && !Touched.nothing().is_same(3)
+            Marking.close(THINGS)
+        }
+    }
+}

@@ -1,8 +1,7 @@
 /// The graphics library's translator puts each constant block into a struct of its own, takes one pointer to what is in it where the
 /// stage begins, and reads everything through that. With pointers that go all the way from the block an NVIDIA card gave other last
 /// bits (45 of 55 pixels of a unit's shadow), so the blocks and buffers here are read in the same way.
-/// A buffer moves into the storage class of its own for that: the library, which reads this again for Direct3D 12, takes a pointer to a
-/// list without an end nowhere else.
+/// The translator requires a pointer to a runtime array to use the storage class for buffers.
 namespace shade
 
 priv const STORAGE: str = "SPV_KHR_storage_buffer_storage_class"

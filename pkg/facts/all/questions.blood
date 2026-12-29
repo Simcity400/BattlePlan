@@ -11,6 +11,20 @@ pub struct Question { pub dataset: Dataset, pub which: facts.kit.Which = .All, p
 /// dataset splits a line into (`facts.shared.text_part`) come with that choice and are not named here.
 @derive(Eq)
 pub struct LinesQuestion { pub dataset: Dataset, pub reach: facts.kit.Reach, pub hour: Option<i32> = .None, pub lists: Vec<Vec<u32>> = [], pub which: facts.kit.Which = .All, pub parts: Vec<u32> = [] }
+/// The same for every line of the dataset, where it leaves some of them out: what the next choice in its widget is cut from (`Answers.cut_out`).
+pub fn LinesQuestion.whole(question: LinesQuestion) -> Option<LinesQuestion> {
+    let is_of_some = match question.which { .Of(slots) => !slots.is_empty(), _ => false }
+    if !(is_of_some && question.dataset.draws_countries()) && (question.parts.is_empty() || !question.dataset.draws_parts()) { return .None }
+    .Some(LinesQuestion { dataset: question.dataset, reach: question.reach, hour: question.hour, lists: question.lists.clone() })
+}
+/// Whether a line of the whole dataset is one that it asks for. What stands for every country is told to each.
+fn LinesQuestion.asks_for(question: LinesQuestion, key: u64) -> bool {
+    let (slot, part) = facts.shared.split_line(key)
+    if slot != std.u32.MAX && question.dataset.draws_countries() && !question.which.takes_country(slot) { return false }
+    if question.parts.is_empty() || !question.dataset.draws_parts() { return true }
+    if question.dataset is .EquipmentProduced { .. } && facts.production.is_design_part(part) { return facts.shared.asks_part(question.parts, facts.production.ONE_DESIGN) }
+    facts.shared.asks_part(question.parts, part) || (question.dataset is .Army { .. } && facts.shared.is_text_part(part))
+}
 /// A page of a log, as it is at the page's hour or at another one.
 @derive(Eq)
 pub struct PageQuestion { pub dataset: Dataset, pub ask: facts.kit.PageAsk, pub hour: Option<i32> = .None }
@@ -73,7 +87,7 @@ priv fn push_which(which: facts.kit.Which, mut more: Vec<str>) {
     }
 }
 priv fn push_lists(lists: [Vec<u32>], mut more: Vec<str>) { for list in lists { more.push("counted=${std.text.join(["$own" for own in list], ",")}") } }
-priv fn asked_as(dataset: Dataset, more: [str], hour: Option<i32>) -> str {
+fn asked_as(dataset: Dataset, more: [str], hour: Option<i32>) -> str {
     let own = dataset.descriptor()
     let parts: Vec<str> = []
     if !own.choices.is_empty() { parts.push(own.choices.clone()) }

@@ -18,7 +18,7 @@ pub fn Bars.hear(mut bars: Bars, told: [ui.route.Told], given: Given, look: Look
     bars.tips.turn(router, router.pointer() != bars.pointer, told, now)
     bars.has_search_keys = router.has_keys(draw.acts.BarAct.Search.key())
     if bars.is_alone() { return bars.hear_alone(told, given, look, mut wishes) }
-    bars.give_keys(mut wishes)
+    bars.give_keys(given, mut wishes)
     let is_naming = bars.is_naming
     for one in told {
         if is_key(one) { bars.has_typed = true }
@@ -51,13 +51,14 @@ pub fn Bars.hear(mut bars: Bars, told: [ui.route.Told], given: Given, look: Look
         }
         bars.pull_line(one, look, mut wishes)
     }
-    // A name that is being typed keeps the keyboard until Enter or Escape.
-    if is_naming && bars.is_naming && bars.laid.room(.PageName) is .Some(_) && !router.has_keys(draw.acts.BarAct.PageName.key()) { wishes.push(.Focus(.Some(draw.acts.BarAct.PageName.key()))) }
+    // A name that is being typed keeps the keyboard until Enter or Escape, unless a modal dialog covers the sidebar.
+    if !given.popups.is_dialog_open() && is_naming && bars.is_naming && bars.laid.room(.PageName) is .Some(_) && !router.has_keys(draw.acts.BarAct.PageName.key()) { wishes.push(.Focus(.Some(draw.acts.BarAct.PageName.key()))) }
 }
 /// Whether something was typed, wherever in the window.
 fn is_key(one: ui.route.Told) -> bool { match one { .Key { .. } | .Typed { .. } => true, .Into { what, .. } => what is .Key { .. } | .Typed(_), _ => false } }
 /// The keyboard goes where the bars wanted it, now that the place is there.
-fn Bars.give_keys(mut bars: Bars, mut wishes: Vec<Wish>) {
+fn Bars.give_keys(mut bars: Bars, given: Given, mut wishes: Vec<Wish>) {
+    if given.popups.is_dialog_open() { return }
     if bars.wants_search && bars.laid.room(.Search) is .Some(_) {
         bars.wants_search = false
         bars.wants_focus = false

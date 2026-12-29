@@ -85,6 +85,8 @@ priv struct Heard { clip: u32, age: f32 }
 pub struct Player {
     parts: Vec<Playing>
     samples: Vec<Option<Sample>>
+    observed: Option<Observed> = .None
+    movement_start: Option<f32> = .None
     last: f32 = -1.0f32
     requested: u64 = 0
     direct: Option<Play> = .None
@@ -289,6 +291,18 @@ priv fn Player.enter(mut player: Player, node: Node, at: u64, chosen: StateId, i
         if !node.has_mesh { previous = .Some((player.parts[at].clip, time - player.parts[at].start)) }
     }
     if node.has_mesh && player.played(node, at) is .Some(sample) { previous = .Some((sample.clip, sample.age)) }
+    if at == 0 {
+        player.movement_start = .None
+        if chosen == instance.play.state() && instance.observed is .Some(clock) && node.nth(chosen, clock.variation.to_u64()) is .Some(index) {
+            let clip: view Clip = node.clips[index.to_u64()]
+            let age = if clip.speed > 0.0f32 { (clock.position - clip.start) / clip.speed } else { clock.age }
+            if age.is_finite() {
+                player.movement_start = .Some(time - age)
+                player.parts[at] = Playing { requested: chosen, clip: index, start: time - clock.age, previous, random, completed: false }
+                return
+            }
+        }
+    }
     let picked = node.pick(chosen, mut random, player.native_choice)
     let .Some(number) = picked else {
         player.parts[at] = Playing.none()
@@ -327,9 +341,10 @@ priv fn Player.step(mut player: Player, rig: Rig, movements: Vec<Movement>, acto
         let node: view Node = rig.nodes[at]
         if node.has_mesh && player.played(node, at) is .Some(sample) { player.samples[at] = .Some(node.advanced(sample, time)) }
         let (changes, chosen) = player.choose(rig, at, instance)
-        if changes {
+        if changes || (at == 0 && player.observed != instance.observed) {
             if instance.play.is_direct() { player.keep_events(node, at, time, actor, instance) }
             player.enter(node, at, chosen, instance, time)
+            if at == 0 { player.observed = instance.observed }
         }
         let heard = player.move_on(rig, at, actor, instance, time)
         player.heard.push(heard)
@@ -347,6 +362,7 @@ priv fn Player.move_on(mut player: Player, rig: Rig, at: u64, actor: ActorKey, i
         return .None
     }
     let age = time - player.parts[at].start
+    if at == 0 && player.movement_start is .Some(start) { age = time - start }
     if at == 0 && instance.play == .Train { age = instance.phase + time }
     if node.follows_parent && node.holder.parent != NO_NODE && player.heard[node.holder.parent.to_u64()] is .Some(parent) {
         age = parent.age
@@ -360,6 +376,10 @@ priv fn Player.move_on(mut player: Player, rig: Rig, at: u64, actor: ActorKey, i
             let picked = node.pick(wanted, mut player.parts[at].random, native)
             let .Some(next) = picked else { break }
             let ends = player.parts[at].start + length
+            if at == 0 && player.movement_start is .Some(start) {
+                ends = start + length
+                player.movement_start = .None
+            }
             if instance.play.is_direct() { player.keep_events(node, at, ends, actor, instance) }
             player.parts[at].previous = .Some((number, length))
             number = next
@@ -427,7 +447,7 @@ priv fn Player.tell_one(mut player: Player, node: Node, at: u64, state: u32, pla
     let once = event.trigger_once && !is_kept
     let clock = told.age
     if once {
-        if instance.epoch != 0 || instance.play.is_place() || instance.play.is_named() {
+        if instance.epoch != 0 || instance.play.is_place() || instance.play.is_named() || (at == 0 && player.movement_start.is_some()) {
             if player.parts[at].clip != NO_CLIP { clock = time - player.parts[at].start }
         } else {
             clock = time + instance.phase

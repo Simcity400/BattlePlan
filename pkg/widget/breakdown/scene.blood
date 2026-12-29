@@ -60,7 +60,7 @@ priv fn figure_text(figure: value.Value<value.number.Fixed>, format: value.forma
     let .Some(x) = figure.figure() else { return whole }
     let .Ok(short) = try value.format.format_compact(x, format) else { return whole }
     if !short.compacted { return whole }
-    whole.drawn = if figure is .Part { bound: .AtLeast, .. } { "${short.text}${value.format.AT_LEAST}" } else { short.text.clone() }
+    whole.drawn = short.text.clone()
     whole
 }
 /// The words of an amount as they are drawn and as they are said; nothing where it is missing.

@@ -204,12 +204,22 @@ priv fn book_look(book: HashBook, path: str, listed: Option<FileStamp>) -> Answe
         opened.shut()
         return Answer { key, stamp, one_name, digest, settled: settled && said == one_name, read: false }
     }
+    read_whole(path, key, move opened)?
+}
+/// What the book will say of a file, by its bytes alone. `stands_back`: the drive has something more urgent to read.
+fn answer_of(path: str, stands_back: bool) -> Answer needs { content.Files } fails { content.Failure } {
+    let opened = sys.files.open_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    if stands_back { opened.stands_back() }
+    read_whole(path, book_name(path), move opened)?
+}
+priv fn read_whole(path: str, key: str, move opened: sys.files.Opened) -> Answer needs { content.Files } fails { content.Failure } {
+    let (stamp, one_name) = (stamp_in(opened.state), opened.names == 1)
     let read = try opened.digest()
     let same = opened.is_same()
     opened.shut()
     let (digest, length) = read? catch { std.sys.IoError { kind, .. } => fail system(kind) }
     if length != stamp.length || !same { fail content.Failure.invalid("content file changed while hashing: $path") }
-    Answer { key, stamp, one_name, digest, settled: false, read: true }
+    Answer { key: key.clone(), stamp, one_name, digest, settled: false, read: true }
 }
 priv fn book_settle(mut book: HashBook, move answer: Answer, size: u64) -> [u8; 32] {
     let Answer { key, stamp, one_name, digest, settled, read } = move answer

@@ -67,3 +67,22 @@ test "a row is there from its birth to the hour before its end" {
     open.end(10)
     assert open.spans == [[(7, 10)], [(0, 8)]]
 }
+priv fn blank_look(slot: u32) -> record.derive.names.Look { record.derive.names.Look { slot, id: slot, colour: .None, chain: [], built: .None, flag: record.derive.names.FlagInputs { appearance: .None, ruling: .None, group: .None } } }
+test "country oracle marks vacant, overlapping and gap hours as fallback" {
+    let asked: Vec<AskedLook> = [
+        AskedLook { key: [1], look: blank_look(5), tag: "SPR", is_vacant: false }
+        AskedLook { key: [2], look: blank_look(90), tag: "SPR", is_vacant: true }
+        AskedLook { key: [3], look: blank_look(90), tag: "SPR", is_vacant: false }
+    ]
+    let shown: Vec<Shown> = [
+        Shown { holder: 5, first: 0, last: 30, run: 0, made: 0 }
+        Shown { holder: 90, first: 0, last: 19, run: 0, made: 1 }
+        Shown { holder: 90, first: 20, last: 30, run: 0, made: 2 }
+    ]
+    let oracle = build_oracle(asked, ["SPR"], shown, [(0, 30)])
+    // Slot 5 is unique on [0, 30]; slot 90 is vacant on [0, 19] (Fallback) and unique on [20, 30].
+    assert oracle.by_slot.get_cloned(5) == .Some([script.texts.SlotChange { since: 0, known: .Country(0) }, script.texts.SlotChange { since: 31, known: .Fallback }])
+    assert oracle.by_slot.get_cloned(90) == .Some([script.texts.SlotChange { since: 0, known: .Fallback }, script.texts.SlotChange { since: 20, known: .Country(1) }, script.texts.SlotChange { since: 31, known: .Fallback }])
+    // Tag SPR has two holders on [0, 30] (slot 5 + slot 90, vacant or active), so by_tag falls back throughout.
+    assert oracle.by_tag.get_cloned("SPR") == .Some([script.texts.TagChange { since: 0, known: .Fallback }])
+}

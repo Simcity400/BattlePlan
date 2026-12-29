@@ -1,11 +1,15 @@
+# When pictures are made and what they wait for. What the Rust app does otherwise stands below; the rest is held by unit tests (pkg/app/turn/pacing_tests, pkg/app/agent/agent_tests,
+# pkg/app/bars/turns_tests), by the table e2e/shell/asks/whole-at-once.json and by `dropped` and `filled` of tools/blood/journey.py.
 unit = "motion-3"
 
 [[allowed]]
 where = "the Agent chip while an agent's reading runs beside the user's window (`data read`, `export`, ..)"
 why = "The Rust app names the agent from the first picture on, also for a reading that is over in a millisecond, so the chip flashes. Ours names him once the reading has lasted for a quarter of a second."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 where = "the user's window while an agent asks how it stands (`app wait`, `app ui`, `app state`, `app shot`, and `app map`, `app page`, `app widget`, `app settings` without anything to change)"
 why = "The Rust app answers between two of its pictures and takes one for each turn that the question waits for. Ours takes its own pictures in their own time: `app wait` looks again some sixty times a second, and only `app shot` asks for a picture. What the answers say is the same."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"

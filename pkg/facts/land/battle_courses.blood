@@ -88,7 +88,26 @@ impl facts.sweep.Lasting for BattleCourses {
             && found.progresses.all({ own => is_kept(own.why, texts) }) && found.losses.all({ loss => found.has_designs(loss.attacker) && found.has_designs(loss.defender) }) && found.designs.all({ design => is_kept(design.name, texts) })
     }
     fn joined(mut parts: Vec<BattleCourses>) -> Option<BattleCourses> {
-        let (logs, all): (Vec<facts.kit.LogRows>, BattleCourses) = ([], BattleCourses.nothing())
+        let (n_courses, n_saids, n_changes, n_steps, n_runs, n_closes, n_progresses, n_losses, n_designs, n_texts): (u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        for part in parts {
+            n_courses += part.courses.len()
+            n_saids += part.saids.len()
+            n_changes += part.changes.len()
+            n_steps += part.steps.len()
+            n_runs += part.runs.len()
+            n_closes += part.closes.len()
+            n_progresses += part.progresses.len()
+            n_losses += part.losses.len()
+            n_designs += part.designs.len()
+            n_texts += part.texts.len()
+        }
+        let logs: Vec<facts.kit.LogRows> = Vec.with_capacity(parts.len())
+        let all = BattleCourses {
+            log: facts.kit.LogRows.nothing()
+            courses: Vec.with_capacity(n_courses), saids: Vec.with_capacity(n_saids), changes: Vec.with_capacity(n_changes)
+            steps: Vec.with_capacity(n_steps), runs: Vec.with_capacity(n_runs), closes: Vec.with_capacity(n_closes)
+            progresses: Vec.with_capacity(n_progresses), losses: Vec.with_capacity(n_losses), designs: Vec.with_capacity(n_designs), texts: Vec.with_capacity(n_texts)
+        }
         for part in move std.mem.take(mut parts) {
             let BattleCourses { log, courses, saids, changes, steps, runs, closes, progresses, losses, designs, texts } = part
             logs.push(log)
@@ -114,16 +133,23 @@ impl facts.sweep.Lasting for BattleCourses {
             + facts.sweep.list_bytes(found.closes) + facts.sweep.list_bytes(found.progresses) + facts.sweep.list_bytes(found.losses) + facts.sweep.list_bytes(found.designs) + facts.sweep.texts_bytes(found.texts)
     }
 }
+priv fn BattleCourses.nothing() -> BattleCourses { BattleCourses { log: facts.kit.LogRows.nothing(), courses: [], saids: [], changes: [], steps: [], runs: [], closes: [], progresses: [], losses: [], designs: [], texts: [] } }
 /// `order`: that of the changes, which stand as they came. Steps of a battle stay in the order in which they came.
 priv fn BattleCourses.put_in_order(mut found: BattleCourses, move log: facts.kit.LogRows, order: [u32]) {
-    found.changes = [found.changes[at.to_u64()] for at in order]
+    let changes: Vec<u32> = Vec.with_capacity(order.len())
+    for at in order { changes.push(found.changes[at.to_u64()]) }
+    found.changes = move changes
     found.log = move log
-    // Steps of a battle stay in the order in which they came.
-    let rows: Vec<u32> = [step.row for step in found.steps]
-    let steps: Vec<u32> = facts.sweep.order_by_places(found.courses.len(), rows)
-    found.steps = [found.steps[at.to_u64()] for at in steps]
+    // The last of several parts tells of battles that began in the ones before: they stay as they came until all are together.
+    let count = found.courses.len()
+    if found.steps.any({ step => step.row.to_u64() >= count }) { return }
+    let rows: Vec<u32> = Vec.with_capacity(found.steps.len())
+    for step in found.steps { rows.push(step.row) }
+    let steps: Vec<u32> = facts.sweep.order_by_places(count, rows)
+    let ordered: Vec<CourseStep> = Vec.with_capacity(steps.len())
+    for at in steps { ordered.push(found.steps[at.to_u64()]) }
+    found.steps = move ordered
 }
-priv fn BattleCourses.nothing() -> BattleCourses { BattleCourses { log: facts.kit.LogRows.nothing(), courses: [], saids: [], changes: [], steps: [], runs: [], closes: [], progresses: [], losses: [], designs: [], texts: [] } }
 priv fn CourseSaid.is_sound(said: CourseSaid, texts: u64) -> bool {
     said.ending <= END_UNKNOWN_KIND && said.result <= RESULT_VANISHED && is_kept(said.place, texts) && is_kept(said.attacker.slots, texts) && is_kept(said.defender.slots, texts) && is_kept(said.men_why, texts) && is_kept(said.work_why, texts)
 }
@@ -163,6 +189,10 @@ pub struct CourseSweep {
     courses: Vec<OpenCourse>
     free: Vec<u32>
     next_id: u64
+    /// How many items of the lists were given out already (`shed`), the last that was said, and what stood in `designs` for the losses of battles that are on, by its first place.
+    gone: CoursesGone
+    last_said: Option<CourseSaid>
+    held_designs: Map<u32, Vec<LostDesign>>
     /// What the names of all designs follow from, as long as none of it moves, and the names that were asked for.
     designs: Option<facts.shared.Designs>
     named: Map<u64, NamedDesign>
@@ -198,10 +228,11 @@ priv fn CourseSweep.forget_names(mut sweep: CourseSweep, past: facts.sweep.Past)
     false
 }
 /// What is the same from hour to hour while nothing moves under it: by combat its sides, with their numbers among the texts, and its divisions as
-/// they are listed and each once; by design what it costs; by row of `DivisionLandInputs` a division's men. A combat keeps its place to the end of the run.
-priv struct KeptOfBattles { places: Map<u64, u32>, combats: Vec<KeptCombat>, prices: Map<u64, Option<i64>>, men: Vec<KeptMen> }
-/// `row`: in `LandCombats`, whatever the hour, or `NO_ROW` while the run has shown none for it.
-priv struct KeptCombat { row: u32, sides: Option<KeptSides>, lists: Option<KeptLists> }
+/// they are listed and each once; by design what it costs; by row of `DivisionLandInputs` a division's men. A combat keeps its place until a battle of its number has ended (`release`), and
+/// the places in `free` are for others.
+priv struct KeptOfBattles { places: Map<u64, u32>, combats: Vec<KeptCombat>, free: Vec<u32>, prices: Map<u64, Option<i64>>, men: Vec<KeptMen> }
+/// `of`: the combat. `row`: in `LandCombats`, whatever the hour, or `NO_ROW` while the run has shown none for it.
+priv struct KeptCombat { of: Option<u64>, row: u32, sides: Option<KeptSides>, lists: Option<KeptLists> }
 @derive(Copy)
 priv struct KeptSides { partly: [bool; 2], numbers: [u32; 2] }
 /// `row`: where it stands in the table that is asked, whatever the hour, or `NO_ROW` while the run has shown none for it.
@@ -211,13 +242,19 @@ priv const NO_ROW: u32 = std.u32.MAX
 priv struct KeptLists { listed: [Option<Vec<Member>>; 2], each: [Option<Vec<Member>>; 2] }
 @derive(Copy)
 priv enum KeptMen { Unasked, Unreadable, Of(i64) }
-priv fn KeptOfBattles.nothing() -> KeptOfBattles { KeptOfBattles { places: Map.new(), combats: [], prices: Map.new(), men: [] } }
+priv fn KeptOfBattles.nothing() -> KeptOfBattles { KeptOfBattles { places: Map.new(), combats: [], free: [], prices: Map.new(), men: [] } }
 priv fn KeptOfBattles.place(mut kept: KeptOfBattles, combat: u64) -> u32 {
     if kept.places.get_cloned(combat) is .Some(at) { return at }
-    let at = kept.combats.len().to_u32()
-    kept.combats.push(KeptCombat { row: NO_ROW, sides: .None, lists: .None })
+    let own = KeptCombat { of: .Some(combat), row: NO_ROW, sides: .None, lists: .None }
+    let at: u32 = if (try kept.free.pop()) is .Ok(place) { kept.combats[place.to_u64()] = move own; place } else { kept.combats.push(move own); kept.combats.len().to_u32() - 1 }
     kept.places.insert(combat, at)
     at
+}
+/// A battle of this combat has ended. Another one that has its number asks for a place anew.
+priv fn KeptOfBattles.release(mut kept: KeptOfBattles, combat: u64) {
+    let .Some(at) = kept.places.remove(combat) else { return }
+    kept.combats[at.to_u64()] = KeptCombat { of: .None, row: NO_ROW, sides: .None, lists: .None }
+    kept.free.push(at)
 }
 priv fn KeptOfBattles.forget_sides(mut kept: KeptOfBattles) { for at in 0..kept.combats.len() { kept.combats[at].sides = .None } }
 priv fn KeptOfBattles.forget_lists(mut kept: KeptOfBattles) { for at in 0..kept.combats.len() { kept.combats[at].lists = .None } }
@@ -243,22 +280,26 @@ priv fn KeptOfBattles.follow(mut kept: KeptOfBattles, past: facts.sweep.Past) {
     }
     if past.whole || stats.stood || past.moved(facts.kit.VARIANT_STATS) { kept.prices = Map.new() }
 }
+@derive(Copy)
+priv struct CoursesGone { saids: u32 = 0, runs: u32 = 0, closes: u32 = 0, progresses: u32 = 0, losses: u32 = 0, designs: u32 = 0 }
 /// `run`: its number in the recording.
 pub fn CourseSweep.new(run: u32) -> CourseSweep {
     CourseSweep {
-        run, seating: Seating.nothing(), texts: TextBook.nothing(), book: facts.sweep.LogBook.new(), found: BattleCourses.nothing(), watch: BattleWatch.nothing(), rosters: Rosters.nothing(), open: Map.new(), courses: [], free: [], next_id: 0, designs: .None, named: Map.new(), renamed: Set.new(), kept: KeptOfBattles.nothing()
+        run, seating: Seating.nothing(), texts: TextBook.nothing(), book: facts.sweep.LogBook.new(), found: BattleCourses.nothing(), gone: CoursesGone {}, last_said: .None, held_designs: Map.new(), watch: BattleWatch.nothing(), rosters: Rosters.nothing(), open: Map.new(), courses: [], free: [], next_id: 0, designs: .None, named: Map.new(), renamed: Set.new(), kept: KeptOfBattles.nothing()
     }
 }
 /// The same for one battle alone.
 pub fn CourseSweep.about(run: u32, about: BattleAbout) -> CourseSweep { CourseSweep { rosters: Rosters.of_combat(about.combat), about: .Some(about.clone()), ..CourseSweep.new(run) } }
 pub fn CourseSweep.found(move sweep: CourseSweep) -> BattleCourses {
     let CourseSweep { found, texts, .. } = move sweep
-    found.texts = texts.list.clone()
+    found.texts = texts.list
     found
 }
 impl facts.sweep.Sweep for CourseSweep {
     fn reads(sweep: CourseSweep) -> Vec<facts.kit.Field> { reads_about(all_of([battle_reads(), facts.shared.design_reads(), [BATTLE_EXACT, END_EXACT, DIVISION_MEN, DIVISION_ORGANISATION]]), sweep.about) }
     fn only(sweep: CourseSweep) -> Vec<facts.kit.KeyRange> { rows_about(sweep.about) }
+    /// Of the words only those of designs, for one battle: to unpack all of them was half of what somebody waits for who opens its window.
+    fn looks_up(sweep: CourseSweep) -> Vec<facts.sweep.LookUp> { if sweep.about is .Some(_) { [facts.shared.design_words()] } else { [] } }
     fn hour(mut sweep: CourseSweep, mut past: facts.sweep.Past) {
         sweep.seating.follow(past)
         let dark: Option<str> = .None
@@ -275,6 +316,31 @@ impl facts.sweep.Sweep for CourseSweep {
         let (log, order) = sweep.book.finish(through)
         sweep.found.put_in_order(move log, order)
     }
+    /// Everything was written down for good. Of the battles that are on only what was lost last is looked at again.
+    fn shed(mut sweep: CourseSweep) -> Option<Vec<u8>> {
+        let found: view BattleCourses = sweep.found
+        let weight = sweep.book.weight() + found.steps.len() * std.mem.size_of<CourseStep>() + found.runs.len() * std.mem.size_of<FoundRun>() + found.losses.len() * std.mem.size_of<FoundLoss>() + found.designs.len() * std.mem.size_of<LostDesign>() + found.saids.len() * std.mem.size_of<CourseSaid>()
+        if weight < facts.sweep.WORTH_SHEDDING { return .None }
+        let held: Map<u32, Vec<LostDesign>> = Map.new()
+        for course in sweep.courses {
+            if course.loss is .Some(loss) { for side in [loss.attacker, loss.defender] { if side.is_read && side.first < side.last { held.insert(side.first, sweep.designs_of(side)) } } }
+        }
+        let part = std.mem.replace(mut sweep.found, BattleCourses.nothing())
+        let gone = sweep.gone
+        sweep.gone = CoursesGone {
+            saids: gone.saids + part.saids.len().to_u32(), runs: gone.runs + part.runs.len().to_u32(), closes: gone.closes + part.closes.len().to_u32()
+            progresses: gone.progresses + part.progresses.len().to_u32(), losses: gone.losses + part.losses.len().to_u32(), designs: gone.designs + part.designs.len().to_u32()
+        }
+        sweep.held_designs = move held
+        part.log = sweep.book.shed()
+        part.texts = sweep.texts.shed()
+        facts.sweep.part_of(part)
+    }
+}
+/// The equipment that was lost on a side, wherever it stands by now.
+priv fn CourseSweep.designs_of(sweep: CourseSweep, side: LossSide) -> Vec<LostDesign> {
+    if side.first >= sweep.gone.designs { return sweep.found.designs[(side.first - sweep.gone.designs).to_u64()..(side.last - sweep.gone.designs).to_u64()].to_vec() }
+    sweep.held_designs.get_cloned(side.first) ?? []
 }
 
 /// Nobody can say who fights now. Runs end with the hour before, which is told when battles can be seen again.
@@ -346,9 +412,9 @@ priv fn CourseSweep.new_course(mut sweep: CourseSweep, said: CourseSaid) -> Open
 }
 /// Ends a run that is on with the hour before, or one that a dark hour cut off.
 priv fn CourseSweep.close_run(mut sweep: CourseSweep, mut course: OpenCourse, hour: i32) {
-    if course.closing is .Some(last) { course.steps.push((STEP_CLOSE, sweep.found.closes.len().to_u32())); sweep.found.closes.push(last) }
+    if course.closing is .Some(last) { course.steps.push((STEP_CLOSE, sweep.gone.closes + sweep.found.closes.len().to_u32())); sweep.found.closes.push(last) }
     course.closing = .None
-    if course.run is .Some(_) { course.steps.push((STEP_CLOSE, sweep.found.closes.len().to_u32())); sweep.found.closes.push(hour - 1) }
+    if course.run is .Some(_) { course.steps.push((STEP_CLOSE, sweep.gone.closes + sweep.found.closes.len().to_u32())); sweep.found.closes.push(hour - 1) }
     course.run = .None
 }
 priv fn CourseSweep.slots_kept(mut sweep: CourseSweep, slots: [u32]) -> u32 { if slots.is_empty() { 0 } else { sweep.texts.keep_text(std.text.join(["$slot" for slot in slots], ",")) } }
@@ -366,13 +432,13 @@ priv fn CourseSweep.live(mut sweep: CourseSweep, tables: facts.kit.Tables, battl
     let is_new = known is .None
     if is_new {
         let begun = sweep.new_course(CourseSaid { start_exact: battles.number(BATTLE_EXACT, battle.row) == .Some(1), ..CourseSaid.nothing() })
-        begun.combat = sweep.kept.place(battle.combat)
         let place = sweep.put_in(move begun)
         sweep.open.insert((battle.combat, battle.start), place)
         known = .Some(place)
     }
     let at = known ?? 0
     let course = sweep.take_out(at)
+    if course.combat == NO_ROW || sweep.kept.combats[course.combat.to_u64()].of != .Some(battle.combat) { course.combat = sweep.kept.place(battle.combat) }
     let kept = course.combat.to_u64()
     let combat_row: Option<u32> = if combats.complete() { sweep.kept.row_of(kept, combats, battle.combat) } else { .None }
     let own_sides = sweep.sides_of(tables, kept, battle.combat)
@@ -397,7 +463,7 @@ priv fn CourseSweep.live(mut sweep: CourseSweep, tables: facts.kit.Tables, battl
         let progress = sweep.kept_number(progress_of_battle(mut members.listed, divisions))
         if course.progress != .Some(FoundProgress { attacker: progress.0, why: progress.1 }) {
             course.progress = .Some(FoundProgress { attacker: progress.0, why: progress.1 })
-            course.steps.push((STEP_PROGRESS, sweep.found.progresses.len().to_u32()))
+            course.steps.push((STEP_PROGRESS, sweep.gone.progresses + sweep.found.progresses.len().to_u32()))
             sweep.found.progresses.push(FoundProgress { attacker: progress.0, why: progress.1 })
         }
         let attacker = sweep.run_side(mut members.each[0], inputs, sides[0], partly[0])
@@ -406,7 +472,7 @@ priv fn CourseSweep.live(mut sweep: CourseSweep, tables: facts.kit.Tables, battl
         let run = FoundRun { attacker, defender }
         if course.run != .Some(run) {
             course.run = .Some(run)
-            course.steps.push((STEP_RUN, sweep.found.runs.len().to_u32()))
+            course.steps.push((STEP_RUN, sweep.gone.runs + sweep.found.runs.len().to_u32()))
             sweep.found.runs.push(run)
         }
     } else { sweep.close_run(mut course, hour) }
@@ -425,7 +491,7 @@ priv fn CourseSweep.live(mut sweep: CourseSweep, tables: facts.kit.Tables, battl
 priv fn CourseSweep.has_renamed(sweep: CourseSweep, loss: Option<FoundLoss>) -> bool {
     let .Some(own) = loss else { return false }
     if sweep.renamed.is_empty() { return false }
-    for side in [own.attacker, own.defender] { for at in side.first..side.last { if sweep.renamed.contains(sweep.found.designs[at.to_u64()].variant) { return true } } }
+    for side in [own.attacker, own.defender] { if side.is_read && side.first < side.last && sweep.designs_of(side).any({ lost => sweep.renamed.contains(lost.variant) }) { return true } }
     false
 }
 /// The divisions of a side as they are listed.
@@ -569,25 +635,25 @@ priv fn CourseSweep.price_of(mut sweep: CourseSweep, stats: facts.kit.TableAt, v
 priv fn CourseSweep.is_same_loss(sweep: CourseSweep, held: LossSide, read: ReadLoss) -> bool {
     if held.men != read.men || held.work != read.work || held.no_prices != read.no_prices { return false }
     let .Some(designs) = read.designs else { return !held.is_read }
-    held.is_read && (held.last - held.first).to_u64() == designs.len() && sweep.found.designs[held.first.to_u64()..held.last.to_u64()] == designs.view_of()
+    held.is_read && (held.last - held.first).to_u64() == designs.len() && (designs.is_empty() || sweep.designs_of(held) == designs)
 }
 /// Writes down what was lost by now.
 priv fn CourseSweep.lose(mut sweep: CourseSweep, mut course: OpenCourse, kind: u8, attacker: ReadLoss, defender: ReadLoss) -> FoundLoss {
     let first = sweep.keep_loss(attacker)
     let second = sweep.keep_loss(defender)
     let loss = FoundLoss { attacker: first, defender: second }
-    course.steps.push((kind, sweep.found.losses.len().to_u32()))
+    course.steps.push((kind, sweep.gone.losses + sweep.found.losses.len().to_u32()))
     sweep.found.losses.push(loss)
     loss
 }
 priv fn CourseSweep.keep_loss(mut sweep: CourseSweep, read: ReadLoss) -> LossSide {
-    let first = sweep.found.designs.len().to_u32()
+    let first = sweep.gone.designs + sweep.found.designs.len().to_u32()
     let is_read = false
     if read.designs is .Some(designs) {
         is_read = true
         for design in designs { sweep.found.designs.push(design) }
     }
-    LossSide { men: read.men, work: read.work, no_prices: read.no_prices, is_read, first, last: sweep.found.designs.len().to_u32() }
+    LossSide { men: read.men, work: read.work, no_prices: read.no_prices, is_read, first, last: sweep.gone.designs + sweep.found.designs.len().to_u32() }
 }
 
 /// A battle whose end was told, and where it stands until that is written down.
@@ -649,7 +715,8 @@ priv fn CourseSweep.publish(mut sweep: CourseSweep, told: ToldCourse, hour: i32)
     let (combat, start, result_hour) = (told.combat, told.start, told.result_hour)
     if sweep.courses[told.at.to_u64()].has_news() {
         let own = sweep.take_out(told.at)
-        let said = if sweep.found.saids.is_empty() || sweep.found.saids[sweep.found.saids.len() - 1] != own.said { sweep.found.saids.push(own.said); sweep.found.saids.len().to_u32() - 1 } else { sweep.found.saids.len().to_u32() - 1 }
+        if sweep.last_said != .Some(own.said) { sweep.found.saids.push(own.said); sweep.last_said = .Some(own.said) }
+        let said = sweep.gone.saids + sweep.found.saids.len().to_u32() - 1
         let row: u32 = if own.row is .Some(held) {
             sweep.book.amend(sweep.run, held, hour)
             sweep.found.changes.push(said)
@@ -668,6 +735,7 @@ priv fn CourseSweep.publish(mut sweep: CourseSweep, told: ToldCourse, hour: i32)
     }
     if !told.closes { return }
     if result_hour is .None { let _ = sweep.open.remove((combat, start)) }
+    sweep.kept.release(combat)
     sweep.courses[told.at.to_u64()] = OpenCourse.nothing()
     sweep.free.push(told.at)
 }

@@ -1,3 +1,6 @@
+#ifndef _WIN32
+#define _GNU_SOURCE
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,6 +13,8 @@ enum { ROOM = 1 << 20 };
 static Event told[ROOM];
 static uint64_t count, numbered, passed[17];
 static uint32_t caller;
+static uint64_t world = 1;
+void cp_world(uint64_t number) { world = number; }
 
 void core_explain(uint32_t cause, const uint8_t *text, size_t length) {
     fprintf(stderr, "a callback refused (%u): %.*s\n", cause, (int)length, (const char *)text);
@@ -19,11 +24,11 @@ void core_event(Event *event) {
     if (count == ROOM) { fprintf(stderr, "too many events in one hour\n"); exit(3); }
     event->number = ++numbered;
     event->thread = caller;
-    event->world = 1;
+    event->world = world;
     told[count++] = *event;
 }
 uint64_t core_passed(uint32_t which) { return which < 17 ? passed[which] : 0; }
-uint64_t core_world_now(void) { return 1; }
+uint64_t core_world_now(void) { return world; }
 uint32_t core_has_stopped(void) { return 0; }
 static uint32_t closing;
 uint32_t core_reading_now(void) { return closing; }
@@ -44,6 +49,7 @@ uint32_t core_refusals(void) { return refusals; }
 uint64_t core_lapses(void) { return 0; }
 void core_family_cause(uint32_t family, uint8_t *text, size_t room, uint64_t *length) { (void)family; (void)text; (void)room; *length = 0; }
 const char *core_family_text(uint32_t family) { (void)family; return ""; }
+uint32_t core_idle(uint32_t hook, uint32_t argument, int64_t offset, uint32_t what) { (void)hook; (void)argument; (void)offset; (void)what; return 1; }
 uint32_t core_marks_open(uint32_t table, uint64_t rows) { (void)table; (void)rows; return 1; }
 uint32_t core_marks_take(uint32_t table, uint64_t *words, size_t given) { (void)table; (void)words; (void)given; return 1; }
 uint32_t core_exceptions(uint64_t *cpp, uint64_t *all) { *cpp = *all = 0; return 1; }
@@ -62,6 +68,11 @@ uint64_t cp_take(Event *out, size_t room) {
 
 #ifdef _WIN32
 #include <windows.h>
+static int takes(uint64_t address, size_t length) { return (uint64_t)VirtualAlloc((void *)address, length, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) == address; }
+#else
+#include <sys/mman.h>
+static int takes(uint64_t address, size_t length) { return (uint64_t)mmap((void *)address, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == address; }
+#endif
 enum { BLOCK = 1 << 16, PLACES = 1 << 17 };
 typedef struct Block { uint64_t number; uint8_t *known, *foreseen; } Block;
 static Block blocks[PLACES];
@@ -78,11 +89,16 @@ static Block *block_of(uint64_t number) {
 static Block *laid(uint64_t number, uint32_t poison) {
     Block *block = block_of(number);
     if (block->known) return block;
-    if (++held > PLACES / 2) return NULL;
-    block->number = number;
-    block->known = calloc(1, BLOCK / 8);
-    block->foreseen = calloc(1, BLOCK / 8);
-    if (!block->known || !block->foreseen || (uint64_t)VirtualAlloc((void *)(number * BLOCK), BLOCK, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != number * BLOCK) return NULL;
+    if (held >= PLACES / 2) return NULL;
+    uint8_t *known = calloc(1, BLOCK / 8);
+    uint8_t *foreseen = calloc(1, BLOCK / 8);
+    if (!known || !foreseen || !takes(number * BLOCK, BLOCK)) {
+        free(known);
+        free(foreseen);
+        return NULL;
+    }
+    ++held;
+    *block = (Block){number, known, foreseen};
     if (poison) memset((void *)(number * BLOCK), (int)poison, BLOCK);
     return block;
 }
@@ -181,6 +197,7 @@ uint64_t cp_strange(uint64_t *out, size_t room) {
     return all;
 }
 
+// What hooks read before today's app did: by the end of the hour it is known whether the app found it in that same hour.
 enum { AHEAD = 1 << 18, HOOKS = 4096 };
 static struct { uint64_t address; uint32_t length, hook; } ahead[AHEAD];
 static struct { uint64_t reads, soon, late, address; } by_hook[HOOKS];
@@ -192,6 +209,7 @@ void cp_reads_ahead(uint32_t hook, uint64_t address, uint64_t length) {
     ahead[ahead_count].length = (uint32_t)length;
     ahead[ahead_count++].hook = hook;
 }
+// Behind the hour's last read. The next hook with its reads, those that the app has read in this hour, those that it hasn't, and one of these. 0 behind the last.
 uint32_t cp_ahead(uint64_t *out, size_t room) {
     for (uint32_t i = 0; i < ahead_count; i++) {
         uint32_t hook = ahead[i].hook;
@@ -215,11 +233,13 @@ uint32_t cp_ahead(uint64_t *out, size_t room) {
     return 0;
 }
 
+// What is read, by whom: a label is a table's number, or 1000 and a unit's. One place for each line and label, so that a line counts once for each label in an hour.
 enum { LABELS = 1024, ALL = LABELS - 2, NOBODY = LABELS - 1, SEEN = 1 << 24 };
 static struct { uint64_t reads, bytes, lines, alone; } counted[LABELS];
 static struct { uint64_t line; uint32_t hour; uint16_t is_first, has_more; } seen[SEEN];
 static uint32_t label = NOBODY, counting = 1, told_label, places;
 static uint32_t outer[64], depth;
+// `wrong.py` says how a label comes here.
 void cp_label(uint64_t label_or_end) {
     if (label_or_end >> 62 & 1) label = outer[--depth % 64];
     else {
@@ -267,5 +287,27 @@ uint32_t cp_counted(uint64_t *out, size_t room) {
     counting++;
     places = 0;
     return 0;
+}
+
+// What this program holds of the computer's memory, with everything given back that it has only kept.
+#ifdef _WIN32
+typedef struct Counters { DWORD size, faults; SIZE_T most, now, u[6], private_bytes; } Counters;
+__declspec(dllimport) BOOL WINAPI K32GetProcessMemoryInfo(HANDLE, Counters *, DWORD);
+uint64_t cp_memory(void) {
+    Counters all = {.size = sizeof all};
+    HeapCompact(GetProcessHeap(), 0);
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), &all, sizeof all) ? all.private_bytes : 0;
+}
+#else
+#include <malloc.h>
+uint64_t cp_memory(void) {
+    uint64_t there = 0;
+    malloc_trim(0);
+    FILE *file = fopen("/proc/self/statm", "r");
+    if (!file) return 0;
+    while (fgetc(file) > ' ') {} // the second number: pages that are there
+    for (int c; (c = fgetc(file)) >= '0' && c <= '9';) there = there * 10 + (uint64_t)(c - '0');
+    fclose(file);
+    return there * 4096;
 }
 #endif

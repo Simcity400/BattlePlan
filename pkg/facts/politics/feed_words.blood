@@ -175,19 +175,25 @@ const STEP_NAMES: [str; 28] = [
 ]
 
 /// Texts, each once.
-pub struct FeedTexts { list: Vec<Vec<u8>>, places: Map<str, u32> }
+/// `gone`: how many were given out already (`shed`).
+pub struct FeedTexts { list: Vec<Vec<u8>>, places: Map<str, u32>, gone: u32 }
 /// The first is always the empty one.
 fn FeedTexts.new() -> FeedTexts {
-    let texts = FeedTexts { list: [], places: Map.new() }
+    let texts = FeedTexts { list: [], places: Map.new(), gone: 0 }
     let _ = texts.say("")
     texts
 }
 fn FeedTexts.say(mut texts: FeedTexts, text: str) -> u32 {
     if texts.places.get_cloned(text) is .Some(place) { return place }
-    let place = texts.list.len().to_u32()
+    let place = texts.gone + texts.list.len().to_u32()
     texts.list.push(std.bytes.of_str(text))
     texts.places.insert(text.clone(), place)
     place
+}
+/// Gives out those that came since the last time. Their places stay known.
+fn FeedTexts.shed(mut texts: FeedTexts) -> Vec<Vec<u8>> {
+    texts.gone += texts.list.len().to_u32()
+    std.mem.take(mut texts.list)
 }
 fn FeedTexts.known(mut texts: FeedTexts, text: str) -> FeedWord { FeedWord { code: SAID, a: texts.say(text), b: 0, c: 0 } }
 fn FeedTexts.in_part(mut texts: FeedTexts, text: str, why: str) -> FeedWord {

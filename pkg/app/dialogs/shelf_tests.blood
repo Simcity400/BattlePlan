@@ -6,6 +6,7 @@ priv layer Ruled: draw.text.Measure {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [one.char_count().to_f32() * style.size * 0.5 for one in words] }
 }
 priv const WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1600.0f32, y1: 1000.0f32 }
 priv fn view_of(kind: str, name: str) -> settings.pages.ViewRef { settings.pages.ViewRef { kind: kind.clone(), view: name.clone() } }
@@ -116,7 +117,7 @@ priv fn started() -> settings.app.App {
 priv struct Stage { state: settings.app.App, shelf: Shelf, s: app.menus.Surfaces, dialogs: Dialogs, router: ui.route.Router, now: f64 = 0.0, drilled: Vec<settings.pages.Placement> = [] }
 priv fn given_of(state: settings.app.App, shelf: Shelf, unavailable: [(settings.pages.ViewRef, str)]) -> Given from { state, shelf, unavailable } { Given { app: state, shelf, unavailable, film: .None, adding: .None, playhead: .None } }
 /// One turn as the app runs it: what is wished for is done before anything is shown.
-priv fn Stage.turn(mut g: Stage, look: app.bars.Look, move event: window.input.Event) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn Stage.turn(mut g: Stage, look: app.bars.Look, move event: window.input.Event, map: Option<view MapStill> = .None) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     g.now += 0.1
     let layers: Vec<ui.route.Layer> = []
     let told: Vec<ui.route.Told> = []
@@ -126,7 +127,7 @@ priv fn Stage.turn(mut g: Stage, look: app.bars.Look, move event: window.input.E
     g.dialogs.put_places(given_of(g.state, g.shelf, none), look, mut layers)
     g.router.turn(layers, [move event], g.now, mut told)
     g.s.hear(told, layers, mut g.router, g.now)
-    let adding = AddingGiven { drilled: g.drilled }
+    let adding = AddingGiven { map, drilled: g.drilled }
     g.dialogs.hear(mut g.s, told, Given { adding: .Some(adding), ..given_of(g.state, g.shelf, none) }, look, g.router, g.now, mut wishes)
     for wish in wishes { if wish is .App(event) { let _ = try g.state.step(event.view().clone()) } }
     g.s.begin(look, WINDOW, g.now, 1.0)
@@ -199,6 +200,30 @@ test "a preview drilled into another view adds that view and leaves the gallery'
         g.press(look, view_key(1).child("add"))
         assert g.state.pages().placements()[1].view == view_of("size", "lines")
         assert g.state.pages().placements()[1].root.is_empty()
+    }
+}
+
+test "the map gallery gives the refusal room beside its warning icon" {
+    provide { Ruled, Unmet, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat, is_reduced: true }
+        let state = started()
+        for event in [settings.pages.PagesEvent.Edit, settings.pages.PagesEvent.Picker] { let _ = try state.step(.Pages(event.clone())) }
+        let g = Stage { state, shelf: some_shelf(some_catalogue()), s: app.menus.Surfaces.new(), dialogs: Dialogs.new(), router: ui.route.Router.new() }
+        g.turn(look, .Focused(true))
+        g.press(look, adding_key("look").child(1u64))
+        g.press(look, search_key())
+        let still = MapStill.Failed("The game files could not be read")
+        g.turn(look, .Text("Campaign Map"), .Some(still))
+        let spoken = ui.spoken.Page.new()
+        spoken.begin("", WINDOW.width(), WINDOW.height(), 1.0)
+        g.s.say(mut spoken, g.router)
+        let .Some(gallery) = spoken.finish(g.router.focused) else { assert false; return }
+        assert gallery.nodes.any({ node => node.label == "Add Campaign Map · Map" })
+        assert gallery.nodes.any({ node => node.role is .Alert && node.label == "No Map Picture" && node.description == "The game files could not be read" && node.bounds is .Some(box) && box.right > box.left })
     }
 }
 

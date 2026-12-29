@@ -1,3 +1,4 @@
+# Only for linking. This compiler runtime goes with the headers and glibc version of Ubuntu 21.10.
 version = "11.2.0-7ubuntu2"
 address = "https://old-releases.ubuntu.com/ubuntu/pool/main/g/gcc-11/libgcc-s1_11.2.0-7ubuntu2_amd64.deb"
 sha256 = "47986b7de738256b050333d66f893b61e505459c581224b2fb42b8c8d77efea4"

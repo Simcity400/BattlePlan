@@ -181,12 +181,12 @@ pub fn GroundIcons.load(given: map.world.LoadGiven, mut uploads: map.base.Upload
     }
     let resources = resources_or_why(basis, layers, mut notes)
     if resources is .Err(why) { notes.push("The resources map mode draws no state icons: $why") }
-    let straits = Straits.of(rules_of_straits(basis, layers, mut notes), strait_cutoff(basis.rules), basis.game_version)
+    let straits = Straits.of(rules_of_straits(basis, layers, mut notes), strait_cutoff(basis.drawing_rules()), basis.game_version)
     for at in 0..straits.icons.len() {
         let own = straits.icons[at]
         if basis.stacks.at(own.province, map.base.STANDSTILL) is .Some(stand) { straits.icons[at].world = .Some([stand[0] + own.offset[0], stand[1] + own.offset[1], stand[2] + own.offset[2]]) }
     }
-    let read = layers.graphics_define("map labels", shown_rules(basis), basis.rules, { rules => try label_rules(rules) })
+    let read = layers.graphics_define("map labels", shown_rules(basis), basis.drawing_rules(), { rules => try label_rules(rules) })
     let (labels, priorities) = match move read {
         .Ok(own) => own
         .Err(failure) => fail failure
@@ -272,7 +272,7 @@ priv fn marks_or_why(basis: map.world.Basis, layers: content.layers.Layers) -> R
 }
 
 priv fn occupation_rules(basis: map.world.Basis, layers: content.layers.Layers) -> OccupationRules needs { map.world.Loading } fails { content.Failure } {
-    let read = layers.graphics_define("occupation map icons", shown_rules(basis), basis.rules, { rules => try mark_numbers(rules) })
+    let read = layers.graphics_define("occupation map icons", shown_rules(basis), basis.drawing_rules(), { rules => try mark_numbers(rules) })
     let own = match move read {
         .Ok(numbers) => numbers
         .Err(failure) => fail failure

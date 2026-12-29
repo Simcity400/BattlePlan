@@ -43,6 +43,24 @@ def signature_file(path, private, key_id, data, trusted):
     return path
 
 
+class Compiler(unittest.TestCase):
+    def test_only_the_pinned_release_archive_can_reach_the_build(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "blood"))
+        self.addCleanup(sys.path.pop, 0)
+        import github_kit
+
+        pin = {"archive": "compiler.tgz", "sha256": hashlib.sha256(b"compiler").hexdigest()}
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder) / pin["archive"]
+            archive.write_bytes(b"compiler")
+            with mock.patch("subprocess.run") as download:
+                self.assertEqual(github_kit.fetch(pin, "blood-test", archive.parent), archive)
+                download.assert_not_called()
+                archive.write_bytes(b"something else")
+                with self.assertRaisesRegex(SystemExit, "SHA-256"):
+                    github_kit.fetch(pin, "blood-test", archive.parent)
+
+
 class Versions(unittest.TestCase):
     def test_stable_is_the_next_patch_or_the_version_named_and_nightlies_preview_it(self):
         day = datetime.datetime(2026, 11, 21, 23, 59, tzinfo=datetime.UTC)
@@ -304,6 +322,7 @@ class Resolve(unittest.TestCase):
         with self.assertRaisesRegex(release.Refused, "ended failure"):
             self.resolve(scheduled=False, whole_run_state=broken)
         self.assertEqual(self.resolve(scheduled=False, draft=True, whole_run_state=broken)["due"], "true")
+        self.assertEqual(self.resolve(whole_run_state=broken)["due"], "false")
         going = mock.Mock(return_value="main's whole-workspace CI run of bbbbbbbbbbbb is still going")
         self.assertEqual(self.resolve(sha="b" * 40, whole_run_state=going)["due"], "true",
                          "the daily run starts its nightly as its last job, so it is still going")

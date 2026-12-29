@@ -29,7 +29,7 @@ def told(word):
 def read(path):
     cases, held = {}, None
     for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if line.startswith("quad "):
+        if line.startswith("quad "):  # nobody sees the sign of a zero, which a window has whose drawn part begins left of or above its corner
             line = " ".join("00000000" if word == "80000000" else word for word in line.split(" "))
         if line.startswith("case "):
             held = cases.setdefault(line.split(" ")[1], (line, []))[1]
@@ -59,7 +59,7 @@ for name, (line, theirs) in rust.items():
         total["missing"] += 1
         continue
     mine, theirs = kinds(ours[name][1]), kinds(theirs)
-    if "hit" in mine and "hit" not in theirs:
+    if "hit" in mine and "hit" not in theirs:  # a Rust program from before 26 December, 10:00 does not say what the pointer meets while a menu is open
         unsaid += 1
         del mine["hit"]
     found = []
@@ -74,6 +74,7 @@ for name, (line, theirs) in rust.items():
         if not lost and not more:
             found.append((kind, "the same ones in another order", next(((p, q) for p, q in zip(a, b) if p != q), None)))
             continue
+        # The same element on both sides stands together.
         at = {row.split(" ")[0]: row for row in reversed(more)}
         for row in lost:
             path = row.split(" ")[0]

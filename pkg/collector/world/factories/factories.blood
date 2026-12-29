@@ -13,7 +13,7 @@ priv const AVAILABILITY: record.tables.Table = .EquipmentAvailability
 pub struct Tables {
     /// At every hour: the factories of each country by kind, and what uses them. Nobody vouches for the counts. Which national projects and building sites use civilian factories is only looked up for a country in which some do.
     pub factories: collector.projection.Told<record.tables.domains.economy.CountryFactoriesRow>
-    /// Once a day, at 14, whole.
+    /// Once a day, with the base resources of the states.
     pub building_inputs: collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow>
     /// Both once a day, at midnight, whole. `available_raw` is what K2's hooks have caught (`collector.workers.balance`).
     pub logistics: collector.projection.Told<record.tables.domains.economy.LogisticsEquipmentRow>
@@ -84,7 +84,7 @@ pub fn Factories.each_picture(mut factories: Factories, visit: (mut collector.ra
 /// Behind the closed gate.
 ///
 /// **Cost, counted and not measured:** at every hour each country that differs from the kept picture: its counts, and for one with projects or building sites its tree of modifiers and its lines. At midnight every kind of equipment of every
-/// country, twice; at 14 nine modifiers for each state. A list that is needed once a day gives its room back afterwards.
+/// country, twice. With base resources the collector reads each state's building, resource and population modifiers. A daily list gives its room back afterwards.
 pub fn Factories.read(mut factories: Factories, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.balance.Balances } {
     factories.hour = at.hour
     times.timed(FACTORIES) { mut _inner => factories.read_counts(at.game) }
@@ -308,6 +308,25 @@ priv fn inputs_of(row: engine.world.StateBuildingInputsRow) -> record.tables.dom
         local_factory_energy_consumption_per_infrastructure: if row.controller_state is .Some(values) { .Some(values[2]) } else { .None }
         factory_energy_consumption: row.controller_country
         factory_energy_factor: row.energy_factor
+        energy_sources: .Value(row.energy_sources.clone())
+        slot_sources: .Value(row.slot_sources.clone())
+        slot_category: .Value(row.slot_category.clone())
+        population_sources: .Value(if row.population_sources is .Some(trees) {
+            .Some(record.tables.domains.economy.PopulationTrees {
+                local: trees.local.clone(), has_factor: trees.has_factor, national_state: trees.national_state
+                national: if trees.national is .Some(own) {
+                    .Some(record.tables.domains.economy.NationalPopulation { trees: own.trees.clone(), has_factor: own.has_factor, faction_share: own.faction_share })
+                } else { .None }
+            })
+        } else { .None })
+        resource_sources: .Value(if row.resource_sources is .Some(trees) {
+            .Some(record.tables.domains.economy.StateResourceTrees {
+                global_factor: trees.global_factor.clone()
+                resources: [record.tables.domains.economy.ResourceTrees {
+                    token: one.token, keys: one.keys, addition: one.addition.clone(), factor: one.factor.clone(), cost: one.cost.clone()
+                } for one in trees.resources]
+            })
+        } else { .None })
     }
 }
 priv fn logistics_of(row: engine.land.LogisticsStatusRow) -> record.tables.domains.economy.LogisticsEquipmentRow {

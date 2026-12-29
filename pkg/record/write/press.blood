@@ -4,6 +4,8 @@ namespace record.write
 /// How hard a section is packed.
 @derive(Copy, Eq)
 pub enum Press {
+    /// Named by a revision that the next one follows at once, in the same call: a directory while its image has not moved down yet.
+    Passing
     /// While the game runs: quick.
     Live
     /// A piece that stays where it is: sections up to 16 KiB in LZ4, longer ones harder.
@@ -28,17 +30,19 @@ const QUICK_BYTES: u64 = 16_384
 
 /// The packers of one thread. Each is made when it is first used.
 pub struct Presses {
+    priv passing: Option<codec.zstd.Packer>
     priv live: Option<codec.zstd.Packer>
     priv settled: Option<codec.zstd.Packer>
     priv shard: Option<codec.zstd.Packer>
     priv tight: Option<codec.zstd.Packer>
 }
 
-pub fn Presses.new() -> Presses { Presses { live: .None, settled: .None, shard: .None, tight: .None } }
+pub fn Presses.new() -> Presses { Presses { passing: .None, live: .None, settled: .None, shard: .None, tight: .None } }
 
 /// Appends the frame of what stands in `joined` behind `start`. Asks `go_on` before every block; `out` is as it was when that ends it.
 priv fn Presses.pack(mut presses: Presses, press: Press, joined: [u8], start: u64, mut out: Vec<u8>, go_on: () -> bool) -> bool fails { codec.zstd.Refused } {
     match press {
+        .Passing => packed_by(mut presses.passing, .Light, joined, start, mut out, go_on)?
         .Live => packed_by(mut presses.live, .Live, joined, start, mut out, go_on)?
         .Settled => packed_by(mut presses.settled, .Settled, joined, start, mut out, go_on)?
         .Final => packed_by(mut presses.shard, .Shard, joined, start, mut out, go_on)?
@@ -63,15 +67,16 @@ pub fn Presses.press(mut presses: Presses, press: Press, move raw: Vec<u8>) -> P
     presses.shorter(press, move raw, length, { => true })?
 }
 
-/// Appends the frame of `raw`, which continues from `whole`, to `out`. Nothing when it could not be packed.
-fn Presses.press_on(mut presses: Presses, whole: [u8], raw: [u8], move out: Vec<u8>, stop: Stop) -> Option<Vec<u8>> fails { NotWritten } {
+/// Appends the frame of `raw`, which continues from `whole`, to `out`, as small as it gets. Nothing when it could not be packed.
+fn Presses.press_on(mut presses: Presses, whole: [u8], raw: [u8], move out: Vec<u8>, stop: Stop) -> Option<Vec<u8>> fails { NotWritten } { presses.press_behind(.Tight, whole, raw, out, stop)? }
+fn Presses.press_behind(mut presses: Presses, press: Press, whole: [u8], raw: [u8], move out: Vec<u8>, stop: Stop) -> Option<Vec<u8>> fails { NotWritten } {
     let joined: Vec<u8> = []
     if !whole.is_empty() {
         joined.reserve(whole.len() + raw.len())
         joined.push_bytes(whole)
         joined.push_bytes(raw)
     }
-    let ended = presses.pack(.Tight, if whole.is_empty() { raw } else { joined.view_of() }, whole.len(), mut out, { => !stop.is_asked() }) catch { codec.zstd.Refused { .. } => return .None }
+    let ended = presses.pack(press, if whole.is_empty() { raw } else { joined.view_of() }, whole.len(), mut out, { => !stop.is_asked() }) catch { codec.zstd.Refused { .. } => return .None }
     if !ended { fail .Stopped }
     .Some(out)
 }

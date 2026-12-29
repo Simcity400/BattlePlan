@@ -7,7 +7,7 @@ const FACTION_NAMES: str = "wars.faction-names"
 const FACTION_STRENGTH: str = "wars.faction-strength"
 
 /// A dataset as a request asks for it. `instance`: what replies call it, `land.templates?count=host`. `lists`: what it is to count, one for each parameter that takes numbers instead of a
-/// word, in rising order. `refused`: why one of those is no list of numbers; then every hour says so instead of rows.
+/// word, in rising order. `refused`: a dataset that cannot be read from the open recording.
 struct Chosen { dataset: facts.all.Dataset, descriptor: facts.all.Descriptor, instance: str, lists: Vec<Vec<u32>>, refused: Option<str> }
 
 const UNKNOWN_DATASET: str = "No dataset is named"
@@ -39,15 +39,14 @@ fn chosen(name: str, given: [(str, str)]) -> Chosen fails { agent.Failure } {
     if place == own.len() { fail agent.Failure.internal("$name is not made for $known") }
     let descriptor = own[place].descriptor()
     let lists: Vec<Vec<u32>> = []
-    let refused: Option<str> = .None
     for choice in choices.of {
         if !choice.is_list { continue }
         match (try numbers_of(choice)) {
             .Ok(numbers) => lists.push(numbers.clone())
-            .Err(wrong) => { if refused is .None { refused = .Some(wrong.why.clone()) } }
+            .Err(wrong) => fail agent.Failure.usage("param.choice", wrong.why.clone())
         }
     }
-    Chosen { dataset: own[place], descriptor, instance: if spelled.is_empty() { name.clone() } else { "$name?$spelled" }, lists, refused }
+    Chosen { dataset: own[place], descriptor, instance: if spelled.is_empty() { name.clone() } else { "$name?$spelled" }, lists, refused: .None }
 }
 
 /// The parameters of a dataset and what each of them is. `of` stands in the order in which the dataset has them.
@@ -144,7 +143,7 @@ fn descriptor_json(descriptor: facts.all.Descriptor) -> std.json.Value {
     let columns: Vec<std.json.Value> = [whole_column_json(column) for column in descriptor.columns]
     game.json.object([
         ("cadence", game.json.of_text(cadence(descriptor))), ("columns", game.json.list(move columns)), ("content", game.json.of_bool(descriptor.needs_content || descriptor.names_need_content)), ("key", game.json.of_text(descriptor.key))
-        ("kind", game.json.of_text(kind_name(descriptor.shape))), ("missing", game.json.of_text(descriptor.missing)), ("name", game.json.of_text(descriptor.name)), ("parameters", game.json.list(move parameters))
+        ("kind", game.json.of_text(kind_name(descriptor.shape))), ("name", game.json.of_text(descriptor.name)), ("parameters", game.json.list(move parameters))
         ("title", game.json.of_text(descriptor.title)), ("version", game.json.of_u64(descriptor.version.to_u64())),
     ])
 }

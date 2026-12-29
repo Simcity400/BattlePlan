@@ -1,0 +1,217 @@
+/// `parity_recorder_waits FOLDER`: the collector's own writer plays a game that somebody stops recording and records again at once.
+///
+/// waits    the old way: the second session begins once every hour of the first is in the recording
+/// at-once  the second begins while all but the first hours of the first still wait in its journal, and is ended before them: its hours are refused until those are in
+/// unknown  the same without what the first handed over. It has to differ, or the comparison sees nothing
+///
+/// The game stands still between the two, so its hour is read twice; then it goes on, and a save is loaded that was made in the hours that wait.
+namespace parity_recorder_waits
+
+struct Failed { why: str }
+fn failed(why: str) -> Failed { Failed { why: why.clone() } }
+fn line(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
+bundle Outside = { publish.Outside, collector.slots.Native }
+
+priv const CAMPAIGN: str = publish.made.CAMPAIGN
+priv const FIRST: i32 = publish.made.FIRST
+
+@derive(Copy, Eq)
+priv enum Way { Waits, AtOnce, Unknown }
+
+/// Hours of one world of the game that follow each other.
+@derive(Copy)
+priv struct Played { from: i32, count: i32, load: i64, world: u64 }
+
+priv fn hour_of(played: Played, at: i32, stretch: u64, mut market: u64) -> collector.spool.Hour fails { record.Invalid } {
+    let hour = FIRST + played.from + at
+    let head = collector.spool.Head { campaign: std.bytes.of_str(CAMPAIGN), hour, load_signal: played.load, world: played.world, lost_before: 0, qpc: 1_000_000 * played.world + hour.to_u64(), stretch }
+    let made = collector.spool.Hour.new(head, .Full)
+    let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
+    clock.hour = hour
+    clock.play_session_started_at = played.load
+    clock.unit = .Some((hour - FIRST) * 10)
+    made.tell(.Clock, collector.projection.Told<record.tables.domains.world.ClockRow>.Whole([clock]), { move rows => .Clock(rows) })
+    if at > 0 {
+        made.tell(.Campaign, collector.projection.Told<record.tables.domains.world.CampaignRow>.Same { on: hour - 1 }, { move rows => .Campaign(rows) })
+        made.tell(.Players, collector.projection.Told<record.tables.domains.world.PlayerRow>.Same { on: hour - 1 }, { move rows => .Players(rows) })
+    } else {
+        let campaign: record.tables.domains.world.CampaignRow = record.rows.blank_row(uint.U128.ZERO)?
+        campaign.id = std.bytes.of_str(CAMPAIGN)
+        made.tell(.Campaign, collector.projection.Told<record.tables.domains.world.CampaignRow>.Whole([campaign]), { move rows => .Campaign(rows) })
+        let player: record.tables.domains.world.PlayerRow = record.rows.blank_row(uint.U128.ZERO)?
+        player.name = std.bytes.of_str("player 0")
+        made.tell(.Players, collector.projection.Told<record.tables.domains.world.PlayerRow>.Whole([player]), { move rows => .Players(rows) })
+    }
+    let provinces: Vec<record.tables.domains.world.ProvinceRow> = []
+    for id in 1..40u32 {
+        let province: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u32(id))?
+        province.owner = id + (hour - FIRST).to_u32() / 3 % 7
+        province.controller_area = .Value(.None)
+        provinces.push(province)
+    }
+    made.tell(.Provinces, collector.projection.Told<record.tables.domains.world.ProvinceRow>.Whole(provinces), { move rows => .Provinces(rows) })
+    // A log: one row every seventh hour, under a number that nobody may give twice.
+    let sales: Vec<record.tables.domains.economy.MarketEventRow> = []
+    if (hour - FIRST) % 7 == 0 {
+        market += 1
+        let sale: record.tables.domains.economy.MarketEventRow = record.rows.blank_row(uint.U128.from_u64(market))?
+        sale.hour = hour
+        sales.push(sale)
+    }
+    made.tell(.MarketEvents, collector.projection.Told<record.tables.domains.economy.MarketEventRow>.Whole(sales), { move rows => .MarketEvents(rows) })
+    made
+}
+
+/// A session of the collector. What it knew before its first hour, and how many hours it wrote.
+priv fn play(places: publish.session.Places, handed: [record.session.HandedOver], worlds: [Played]) -> (str, u64) needs { Outside } fails { Failed } {
+    let last = collector.spool.open_alone_behind(places.session, places.recordings, publish.made.a_session(11), handed) catch { collector.core.Failure { why } => fail failed(why) }
+    let knew = "market ${last.market ?? 0}, world ${last.first_world}"
+    let (market, written, stretch) = (last.market ?? 0, 0u64, 0u64)
+    for played in worlds {
+        stretch += 1
+        for at in 0..played.count {
+            let hour = hour_of(played, at, stretch, mut market) catch { record.Invalid { why } => fail failed(why) }
+            if collector.spool.write_alone(move hour) { written += 1 }
+            for table in collector.spool.refused_alone() { line("refused ${table.name()} at ${played.from + at}") }
+        }
+    }
+    last.market = .Some(market)
+    if !collector.spool.close_alone(.Some(last)) { fail failed("the end was not written") }
+    (knew, written)
+}
+
+/// The files that the recorder lays into a session. `before`: the session that handed over.
+priv fn lay(places: publish.session.Places, before: Option<str>) needs { publish.Outside } fails { Failed } {
+    std.sys.Fs.make_dir_all(sys.files.join(places.session, "bin")) catch { error => fail failed(std.text.show(error)) }
+    std.sys.Fs.make_dir_all(places.recordings) catch { error => fail failed(std.text.show(error)) }
+    let start = std.bytes.Bytes.new()
+    publish.made.a_session(11).put(mut start) catch { record.Invalid { why } => fail failed(why) }
+    let members: Vec<(str, std.json.Value)> = [("session_id", game.json.of_u64(11)), ("session_start", game.json.list([game.json.of_u64(byte.to_u64()) for byte in start.view_of()])), ("replay_dir", game.json.of_text(places.recordings))]
+    if before is .Some(name) { members.push((publish.session.HANDED_OVER, game.json.list([game.json.object([("session", game.json.of_text(name)), ("campaigns", game.json.of_texts([CAMPAIGN.clone()]))])]))) }
+    publish.session.write_json(sys.files.join(places.session, "bin/collector.json"), game.json.object(move members)) catch { why => fail failed(why.why) }
+    let witness: Vec<u8> = Vec.zeroed_u8(record.witness.BYTES)
+    record.witness.prepare_into(11, publish.made.a_session(11).process_start_time, mut witness)
+    std.sys.Fs.write(sys.files.join(places.session, record.witness.FILE_NAME), witness) catch { error => fail failed(std.text.show(error)) }
+}
+
+priv fn end_whole(places: publish.session.Places, move live: publish.session.Live, naming: publish.session.Naming, lent: publish.live.Lent) -> str needs { publish.Outside } fails { Failed } {
+    let ended = publish.session.finalize_session(places, move live, naming, lent, { _ => .Recording }, { => true }) catch { why => fail failed(why.why) }
+    if !ended.errors.is_empty() || !ended.concerns.is_empty() || ended.recordings.len() != 1 { fail failed("${std.text.join(ended.errors, "; ")} ${std.text.join(ended.concerns, "; ")} ${ended.recordings.len()} recordings") }
+    ended.recordings[0].clone()
+}
+/// Stop: what is there within a moment. `most`: so many records are taken over.
+priv fn stop(places: publish.session.Places, mut live: publish.session.Live, naming: publish.session.Naming, lent: publish.live.Lent, most: u64) -> u64 needs { publish.Outside } fails { Failed } {
+    let asked = std.sync.Atomic<u64>.new(0u64)
+    let ended = publish.session.finalize_soon(places, mut live, naming, lent, { _ => .Recording }, { => true }, { => asked.fetch_add(1, .Relaxed) >= most }, { _ => .Ok(()) }) catch { why => fail failed(why.why) }
+    if !ended.errors.is_empty() || ended.recordings.len() != 1 || ended.later.len() != 1 { fail failed("Stop: ${std.text.join(ended.errors, "; ")}, ${ended.recordings.len()} recordings, ${ended.later.len()} to come") }
+    publish.made.count_right_hours(ended.recordings[0]) catch { _ => fail failed("${ended.recordings[0]} can't be read") }
+}
+
+/// The first is stopped, the second begins, plays and is stopped as well while the first is still at it.
+priv fn stop_both(one: publish.session.Places, two: publish.session.Places, way: Way, handed: record.session.HandedOver, again: [Played], mut live: publish.session.Live, mut own: publish.session.Live, naming: publish.session.Naming, lent: publish.live.Lent) -> (str, u64) needs { Outside } fails { Failed } {
+    let there = stop(one, mut live, naming, lent, 20)?
+    lay(two, if way == .AtOnce { .Some("1") } else { .None })?
+    let given: Vec<record.session.HandedOver> = if way == .AtOnce { [record.session.HandedOver { numbers: handed.numbers.clone(), campaigns: handed.campaigns.clone() }] } else { [] }
+    let played = play(two, given, again)?
+    if way == .AtOnce {
+        let began = std.sys.Clock.now()
+        let grew = own.advance(two, { _ => true }, naming, lent, { => false }) catch { why => fail failed(why.why) }
+        let saved = stop(two, mut own, naming, lent, 20)?
+        line("at-once: $there hours were there at the first Stop, $saved at the second, ${if grew { "WRITTEN BEFORE THE FIRST" } else { "none of the second" }}; ${(std.sys.Clock.now() - began) / 1_000_000} ms")
+    }
+    played
+}
+
+priv fn go(root: str, way: Way, naming: publish.session.Naming, lent: publish.live.Lent) -> str needs { Outside } fails { Failed } {
+    let name = match way { .Waits => "waits", .AtOnce => "at-once", .Unknown => "unknown" }
+    let home = sys.files.join(root, name)
+    let (one, two) = (publish.session.Places { session: sys.files.join(home, "sessions/1"), recordings: sys.files.join(home, "recordings") }, publish.session.Places { session: sys.files.join(home, "sessions/2"), recordings: sys.files.join(home, "recordings") })
+    lay(one, .None)?
+    let (_, first) = play(one, [], [Played { from: 0, count: 400, load: 5, world: 1 }, Played { from: 100, count: 60, load: 77, world: 2 }])?
+    let left = std.sys.Fs.read(sys.files.join(one.session, record.session.HANDED_OVER_FILE)) catch { error => fail failed(std.text.show(error)) }
+    let handed = record.session.HandedOver.read(left) catch { record.Invalid { why } => fail failed(why) }
+    let again = [Played { from: 159, count: 42, load: 77, world: 2 }, Played { from: 150, count: 20, load: 99, world: 3 }]
+    let (path, knew, second) = if way == .Waits {
+        let _ = end_whole(one, publish.session.Live.new(), naming, lent)?
+        lay(two, .None)?
+        let (knew, second) = play(two, [], again)?
+        (end_whole(two, publish.session.Live.new(), naming, lent)?, knew, second)
+    } else {
+        let (live, own) = (publish.session.Live.new(), publish.session.Live.new())
+        let done = try stop_both(one, two, way, handed, again, mut live, mut own, naming, lent)
+        let first_end = try end_whole(one, move live, naming, lent)
+        let second_end = try end_whole(two, move own, naming, lent)
+        let (knew, second) = done?
+        let _ = first_end?
+        (second_end?, knew, second)
+    }
+    let right = publish.made.count_right_hours(path) catch { _ => fail failed("$path can't be read") }
+    line("$name: $first and $second hours were written, $right are right; the second session knew $knew")
+    tell(path)?
+    path
+}
+
+priv fn tell(path: str) needs { publish.Outside } fails { Failed } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail failed(why.text()) }
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (records, runs) = record.session.read_records(container, mut unpacker) catch { why => fail failed(why.text()) }
+    for run in runs {
+        for held in container.runs {
+            if held.run != run.run { continue }
+            for start in records.branches { if start.id == run.branch { line("  run ${run.run}: branch ${start.id}, hours ${held.first - FIRST} to ${held.through - FIRST}, parent ${if start.parent is .Probable { branch, hour } { "$branch at ${hour - FIRST}" } else { "unknown" }}") } }
+        }
+    }
+    for control in records.controls { if control is .EventLoss { branch, after_hour, hour, .. } { line("  nobody watched branch $branch between ${after_hour - FIRST} and ${hour - FIRST}") } }
+}
+
+/// The records but for the places in the journals, which are of two sessions either way.
+priv fn noted_in(container: record.file.Container) -> Vec<u8> needs { publish.Outside } fails { Failed } {
+    let unpacker = container.unpacker()
+    let read = try record.session.read_records(container, mut unpacker)
+    unpacker.close()
+    let .Ok((records, runs)) = move read else { fail failed("the recorder's records can't be read") }
+    records.cursors = []
+    record.session.encode_records(records, runs) catch { record.Invalid { why } => fail failed(why) }
+}
+priv fn difference(one: str, other: str) -> Option<str> needs { publish.Outside } fails { Failed } {
+    let first = record.file.Container.open(one, .Today) catch { why => fail failed(why.text()) }
+    defer first.close()
+    let second = record.file.Container.open(other, .Today) catch { why => fail failed(why.text()) }
+    defer second.close()
+    if (try record.write.tells_the_same_hours(first, second, record.write.Stop.new())) is .Err(why) { return .Some(why.text()) }
+    if noted_in(first)? != noted_in(second)? { .Some("the recorder's records") } else { .None }
+}
+
+priv fn compare(root: str) -> bool needs { Outside } fails { Failed } {
+    let (pace, exit) = (record.session.Pace.new(), record.settings.Exit.new())
+    defer pace.close()
+    defer exit.close()
+    let installed = content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }
+    let lent = publish.live.Lent { pace, beside: .None, installed }
+    let naming = publish.session.Naming { texts: .None, settings: sys.files.join(root, "settings.json"), exit }
+    let waited = go(root, .Waits, naming, lent)?
+    let at_once = go(root, .AtOnce, naming, lent)?
+    let found = difference(waited, at_once)?
+    line("waits and at-once: ${found ?? "every cell, row and record the same"}")
+    let blind = try go(root, .Unknown, naming, lent)
+    let seen: Option<str> = match blind { .Ok(path) => difference(waited, path)?, .Err(why) => .Some(why.why) }
+    line("waits and unknown: ${seen ?? "THE SAME, SO THIS COMPARISON SEES NOTHING"}")
+    found.is_none() && seen.is_some()
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        line("parity_recorder_waits FOLDER")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, collector.slots.Native } {
+        match (try compare(args[0])) {
+            .Ok(is_right) => if is_right { return 0 }
+            .Err(Failed { why }) => line(why)
+        }
+    }
+    1
+}

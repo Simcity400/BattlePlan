@@ -49,7 +49,7 @@ priv fn RaidSheet.title_text(sheet: RaidSheet) -> str fails { content.Refused } 
     if phase < 0 || phase.to_u64() >= TITLES_BY_PHASE.len() { fail refused("unsupported raid phase ($phase)") }
     sheet.own.plain(TITLES_BY_PHASE[phase.to_u64()])?
 }
-priv fn RaidSheet.auto_text(sheet: RaidSheet) -> str fails { content.Refused } { "${sheet.own.plain("raid_inst_auto_complete")?}\n$NOT_RECORDED" }
+priv fn RaidSheet.auto_text(sheet: RaidSheet) -> str fails { content.Refused } { sheet.own.plain("raid_inst_auto_complete")? }
 
 // How far it is
 
@@ -119,12 +119,11 @@ priv fn RaidSheet.way_text(sheet: RaidSheet, mut pen: RaidPen) -> str fails { co
     let (source, target) = (own.source_text(mut pen, raid)?, own.target_name(mut pen, sheet.scope, .Some(sheet.kind))?)
     let ways = RaidWays.new()
     let (whole, covered) = (own.hour.distance_of(mut pen.e, raid, sheet.scope, mut ways)?, map.cards.present(raid.travelled, map.view.ribbons.PLANE_UNRECORDED)?)
-    let speed = own.hour.speed_of(raid, sheet.kind)?
-    let scale = own.hour.raids.rules.map_scale
-    let .Some(speeds) = own.hour.raids.rules.unit_speeds else { fail refused("NMilitary.LAND_SPEED_MODIFIER cannot be read") }
+    let speed = own.hour.speed_of(raid, sheet.kind, own.hour.raids.rules)?
+    let (scale, by_land) = (ruled(own.hour.raids.rules.map_scale)?, ruled(own.hour.raids.rules.land_speed)?)
     own.say("raid_distance_info", [
         ("SOURCE", .Text(source)), ("TARGET", .Text(target)), ("TOTAL_DISTANCE", .Fixed5(whole * 3 * scale / 100_000)), ("COVERED_DISTANCE", .Fixed5(covered * 3 * scale / 100_000))
-        ("SPEED", .Fixed5(if speeds[0] == 0 { 0xffff_ffff } else { speed * 100_000 / speeds[0] }))
+        ("SPEED", .Fixed5(if by_land == 0 { 0xffff_ffff } else { speed * 100_000 / by_land }))
     ])?
 }
 /// Where the unit is. The game's line about a click goes: nothing answers it here.
@@ -143,7 +142,7 @@ priv fn RaidSheet.whereabouts(sheet: RaidSheet, mut pen: RaidPen) -> str fails {
     let line = own.say(if is_there { "raid_is_waiting_at" } else { "raid_is_on_its_way_to" }, [("UNIT", .Text(unit)), ("SOURCE", .Text(source))])?
     if is_there { return line }
     let .Some(province) = place else { fail refused("the raid unit's province is not recorded") }
-    let km = kilometres_to_start(own.hour.ways.geometry, start.province, province, own.hour.raids.rules.map_scale)?
+    let km = kilometres_to_start(own.hour.ways.geometry, start.province, province, ruled(own.hour.raids.rules.map_scale)?)?
     let distance = own.say("raid_distance_to_starting_point", [("DISTANCE", .Fixed5(km))])?
     "$line\n$distance"
 }

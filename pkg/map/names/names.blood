@@ -32,14 +32,7 @@ pub struct Names {
     priv jobs: Vec<NameJob>
     priv order: Vec<u64>
     priv found: Vec<Option<(u32, u32)>>
-    /// How far this has come, while some of it is left for the next picture. One, or none.
-    priv left: Vec<NamesLeft> = []
 }
-
-/// What names are made for in several pictures: as long as it is the same hour and the same country looks nothing has to be read again. Then what is done: who holds what, whose land lies where from afar and from nearby, and how many names of
-/// `order` are fitted.
-@derive(Copy, Eq)
-priv struct NamesLeft { hour: map.hour.Shown, viewer: u32, world: u64, recording: u64, layers: map.modes.NameLayers, stage: u64, fitted: u64 }
 
 /// An area that needs a name.
 @derive(Copy)
@@ -68,10 +61,7 @@ pub fn Names.warnings(names: Names) -> Vec<str> {
 priv const NO_NAMES: map.modes.NameLayers = map.modes.NameLayers { far: .Nothing, near: .Nothing }
 priv const CONTROLLER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
 
-/// For so many nanoseconds a picture fits names that nobody has seen yet: a quarter of what 95 of 100 pictures may take.
-priv const FIRST_NAMES: u64 = 1_000_000
-
-/// It goes over the provinces once to find the pieces of land, and fits the new ones side by side, the largest first. Where nobody has seen any yet and the hour stands, they are fitted some a picture instead.
+/// Fit all changed country and region names in parallel, starting with the largest areas.
 pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     let viewer = given.viewer()?
     let modes: view map.modes.Modes = given.world.fills()?.modes
@@ -84,61 +74,37 @@ pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map
     let (world, recording) = (given.parts_version(), given.hour.recording())
     let is_other_map = !out.is_whole || out.world != world || out.recording != recording
     let is_new = is_other_map || out.font != sprites.fonts.map || out.layers != layers
-    // Who has begun with another hour does not begin once more: while the time runs that would never end.
-    let now = NamesLeft { hour: given.hour.shown(), viewer: viewer.ours, world, recording, layers, stage: 0, fitted: 0 }
-    let left = std.mem.replace(mut out.left, [])
-    let in_pieces = given.may_come_later() && (left.is_empty() || NamesLeft { stage: 0, fitted: 0, ..left[0] } == now)
-    let from_ = if in_pieces && !left.is_empty() { left[0] } else { now }
-    let until = if in_pieces { std.perf.now_ns() + FIRST_NAMES } else { std.u64.MAX }
     out.is_whole = false
-    if from_.stage < 1 {
-        out.fitted = 0
-        if is_new {
-            out.far.forget()
-            out.near.forget()
-        }
-        if has_countries(layers.far) || has_countries(layers.near) {
-            // Of several tables that are missing the Rust app names this one.
-            let _ = core_table(given.hour, .Provinces)?
-            // The plain map alone does without the country that has no number, as in the Rust app.
-            let is_plain = layers.far == .Countries && layers.near == .Nothing
-            out.countries.read(given.hour, viewer, !is_plain, is_other_map)?
-            out.read_holders(given.hour, viewer, letters)?
-        }
-        out.rest(given, until, NamesLeft { stage: 1, ..now })?
+    out.fitted = 0
+    if is_new {
+        out.far.forget()
+        out.near.forget()
+    }
+    if has_countries(layers.far) || has_countries(layers.near) {
+        // Of several tables that are missing the Rust app names this one.
+        let _ = core_table(given.hour, .Provinces)?
+        // The plain map alone does without the country that has no number, as in the Rust app.
+        let is_plain = layers.far == .Countries && layers.near == .Nothing
+        out.countries.read(given.hour, viewer, !is_plain, is_other_map)?
+        out.read_holders(given.hour, viewer, letters)?
     }
     let source = NameSource { hour: given.hour, viewer, modes, letters, basis }
-    if from_.stage < 2 {
-        out.far.read(layers.far, source, mut out.countries, out.slot_of)?
-        out.rest(given, until, NamesLeft { stage: 2, ..now })?
-    }
-    if from_.stage < 3 {
-        out.near.read(if layers.near == layers.far { .Nothing } else { layers.near }, source, mut out.countries, out.slot_of)?
-        out.list_jobs(letters.kinds, is_other_map)
-        out.rest(given, until, NamesLeft { stage: 3, ..now })?
-    }
+    out.far.read(layers.far, source, mut out.countries, out.slot_of)?
+    out.near.read(if layers.near == layers.far { .Nothing } else { layers.near }, source, mut out.countries, out.slot_of)?
+    out.list_jobs(letters.kinds, is_other_map)
     if sprites.fonts.map is .Some(font) {
         let fit_given = FitGiven { land: map.base.ProvinceMap.of(basis.provinces), heights: basis.heights(), shapes: letters.shapes, font: sprites.art.font(font), colors: sprites.art.text_colors() }
-        let fitted = out.fit_side_by_side(fit_given, from_.fitted, until)
-        if fitted < out.order.len() { out.rest(given, until, NamesLeft { stage: 3, fitted, ..now })? }
+        out.fit_side_by_side(fit_given, given.shares_threads())
         out.place_all()
     }
     out.far.tell()
     out.near.tell()
-    if is_new || from_.stage > 0 || out.far.is_changed || out.near.is_changed { out.version += 1 }
+    if is_new || out.far.is_changed || out.near.is_changed { out.version += 1 }
     out.world = world
     out.recording = recording
     out.font = sprites.fonts.map
     out.layers = layers
     out.is_whole = true
-}
-
-/// Leaves what comes behind this for the next picture when the time is over. Until all of it is there the layer shows nothing.
-priv fn Names.rest(mut out: Names, given: map.layers.run.LayerGiven, until: u64, next: NamesLeft) fails { map.hour.Withheld } {
-    if std.perf.now_ns() < until { return }
-    out.left = [next]
-    given.leaves_rest()
-    fail map.hour.Withheld { why: "The names are still being fitted" }
 }
 
 priv fn has_countries(layer: map.modes.NameLayer) -> bool { layer is .Countries | .Factions | .Players }
@@ -185,24 +151,24 @@ priv fn Names.place_all(mut out: Names) {
     out.rooms = rooms
 }
 
-/// Each thread takes the next name, from `first` on, until there is none left or the time is over. Answers how many are fitted then.
-priv fn Names.fit_side_by_side(mut out: Names, given: FitGiven, first: u64, until: u64) -> u64 needs { std.tasks.Tasks, sys.process.Native } {
+/// Each worker takes the next area until the whole layer is ready.
+priv fn Names.fit_side_by_side(mut out: Names, given: FitGiven, shares: bool) needs { std.tasks.Tasks, sys.process.Native } {
     let rooms = std.mem.replace(mut out.rooms, [])
-    let count = std.num.min(rooms.len(), out.order.len() - first)
-    let fitted = first
+    let count = std.num.min(rooms.len(), out.order.len())
     if count > 0 {
-        let taken = std.sync.Atomic.new(first.to_u32())
+        let taken = std.sync.Atomic.new(0u32)
         let jobs: view Names = out
-        let own = sys.process.standing()
-        std.tasks.par_for_chunks_mut(mut rooms[0..count], 1) { _, mut part => own.lend({ => jobs.fit_until_done(given, taken, until, mut part[0]) }) }
-        fitted = std.num.min(std.sync.Atomic.into_inner(move taken).to_u64(), out.order.len())
+        if shares && count > 1 {
+            let own = sys.process.standing()
+            std.tasks.par_for_chunks_mut(mut rooms[0..count], 1) { _, mut part => own.lend({ => jobs.fit_until_done(given, taken, mut part[0]) }) }
+        } else { jobs.fit_until_done(given, taken, mut rooms[0]) }
+        let _ = std.sync.Atomic.into_inner(move taken)
     }
     out.rooms = rooms
-    fitted
 }
 
-priv fn Names.fit_until_done(out: Names, given: FitGiven, taken: std.sync.Atomic<u32>, until: u64, mut room: FitRoom) {
-    while std.perf.now_ns() < until {
+priv fn Names.fit_until_done(out: Names, given: FitGiven, taken: std.sync.Atomic<u32>, mut room: FitRoom) {
+    while true {
         let at = taken.fetch_add(1, .AcqRel).to_u64()
         if at >= out.order.len() { return }
         out.fit_one(given, at, mut room)

@@ -55,8 +55,7 @@ pub shareable service Updates {
     /// Hands the downloaded version to the host. When this comes back the app is about to leave.
     fn install() fails { Refused }
     fn set_channel(channel: Channel) -> State fails { Refused }
-    /// Checks 15 seconds after the start and then every four minutes, until `stop`; not at all where updates are off. A task of
-    /// its own.
+    /// The recorder's background task. The desktop schedules its own jobs from settings.app.Update.
     fn poll()
     /// The app closes. What runs ends at once, and nothing is told any more.
     fn stop()
@@ -67,7 +66,8 @@ pub bundle Outside = { Host, window.download.Callbacks, update.control.Callbacks
 
 priv const SECOND: u64 = 1_000_000_000
 priv const FIRST_CHECK: u64 = 15 * SECOND
-priv const CHECK_EVERY: u64 = 4 * 60 * SECOND
+priv const CHECK_EVERY: u64 = 60 * 60 * SECOND
+priv const RETRY_CHECK: u64 = 2 * 60 * SECOND
 priv const BLOCKED_EVERY: u64 = 5 * SECOND
 
 priv struct Inner {
@@ -122,6 +122,10 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
     fn set_channel(channel: Channel) -> State fails { Refused } {
         let (done, state) = inner.with { mut inner => let done = choose(setup, mut inner, channel); (done, snapshot(mut inner)) }
         emit(sent, closing, state)
+        if setup.role == .Recorder && done.is_ok() && state.status == .Idle {
+            asked.store(true, std.sync.Ordering.Release)
+            wake.release(1)
+        }
         done?
     }
     fn poll() {
@@ -129,12 +133,21 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
         let next = std.sys.Clock.now() + FIRST_CHECK
         while !sys.threads.is_said(closing) {
             let now = std.sys.Clock.now()
-            if now >= next || asked.swap(false, std.sync.Ordering.AcqRel) {
+            if asked.swap(false, std.sync.Ordering.AcqRel) || now >= next {
                 next = now + CHECK_EVERY
                 if (try enter(gate, closing)).is_err() { return }
                 let done = try check_now(setup, inner, sent, closing)
+                let fetch: Option<Fetch> = .None
+                if done is .Ok(state) && state.status == .Available && state.manual.is_none() {
+                    let begun = tried(sent, closing, inner.with { mut inner => begin_download(setup, mut inner, asked) })
+                    if begun is .Ok(ready) { fetch = .Some(ready.clone()) }
+                }
                 gate.release(1)
-                if done is .Err(Refused { why }) && !sys.threads.is_said(closing) { std.sys.Stdio.eprintln(why) }
+                if fetch is .Some(ready) { let _ = try download_now(setup, inner, sent, closing, ready) }
+                if done is .Err(Refused { why }) && !sys.threads.is_said(closing) {
+                    next = now + RETRY_CHECK
+                    std.sys.Stdio.eprintln(why)
+                }
             }
             let waiting = inner.with { mut inner => inner.package.is_some() }
             if waiting { refresh_blocked(setup, inner, sent, closing) }

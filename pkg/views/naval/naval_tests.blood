@@ -136,7 +136,7 @@ test "the list of battles at sea has those as well that the chosen country came 
     let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
     let _ = chosen.insert(views.shared.COUNTRY.clone(), .Country(.Some("GER#5")))
     let options = views.shared.Options.of(NavalView.NavalBattles.sheet(), chosen) catch { failure => { assert failure.detail == ""; return } }
-    assert battles_ask(options, on).filter == .Some(facts.kit.Filter.of(facts.naval.BATTLES_COUNTRY, [5, facts.kit.joined_later(5)]))
+    assert battles_ask(options, on).filter == .Some(facts.kit.Filter.of_countries(facts.naval.BATTLES_COUNTRY, [5, facts.kit.joined_later(5)]))
 }
 test "point 117: withheld_rows matches Rust wording and ungrouped count" {
     let nobody = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }

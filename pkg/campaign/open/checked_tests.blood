@@ -65,3 +65,81 @@ test "live recording: a check reads the open state, and says when the file has g
         assert twice is .Some(.Damaged(_) | .Unreadable(_))
     }
 }
+
+test "live recording: check_yielding yields mid-scan and resumes with preserved sound" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.PoolTasks } {
+        std.sys.Fs.write("a.battleplan", file.slice(0, 661))?
+        let stop = record.write.Stop.new()
+        let own = Campaign.start(Opening { path: "a.battleplan", joins: std.BTreeMap.new() }, stop)?
+        let known = own.known()
+        own.close()
+        let sound = record.file.Sound.nothing()
+        let (steps, resumes) = (std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64))
+        let whole = check_yielding(
+            known, stop, mut sound,
+            { => resumes.load(.Acquire) < 3 && steps.fetch_add(1, .AcqRel) >= 2 },
+            { =>
+                let _ = resumes.fetch_add(1, .AcqRel)
+                steps.store(0, .Release)
+                true
+            },
+            { _ => true },
+        )
+        assert whole == .Some(.Whole) && resumes.load(.Acquire) == 3 && sound.len() > 0
+        // Stopping from wait_ready ends immediately without opening the file.
+        let halted = check_yielding(known, stop, mut sound, { => false }, { => false }, { _ => true })
+        assert halted is .None
+    }
+}
+
+test "live recording: check_yielding finishes across short slices when damaged sections precede later sections" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.PoolTasks } {
+        std.sys.Fs.write("hurt.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let hurt = file.clone()
+        let offsets: Vec<u64> = []
+        {
+            let base = record.file.Container.open("hurt.battleplan", .Today)?
+            defer base.close()
+            for listed in base.runs {
+                let run = base.run_directory(listed, mut unpacker)?
+                for table in run.tables {
+                    for col in table.columns {
+                        let list = base.epochs_of_year(col, run.first, 0, mut unpacker)?
+                        for entry in list.entries {
+                            for part in list.parts_of(entry) {
+                                if offsets.len() < 2 && !offsets.contains(part.section.extent.offset) { offsets.push(part.section.extent.offset) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert !offsets.is_empty()
+        for off in offsets { hurt[off] ^= 1 }
+        std.sys.Fs.write("hurt.battleplan", hurt)?
+        let stop = record.write.Stop.new()
+        let own = Campaign.start(Opening { path: "hurt.battleplan", joins: std.BTreeMap.new() }, stop)?
+        let known = own.known()
+        own.close()
+        let full_sound = record.file.Sound.nothing()
+        let expected = check(known, stop, mut full_sound, { _ => true })
+        let .Some(.Damaged(expected_parts)) = expected else { assert false; return }
+        assert !expected_parts.is_empty()
+        // Yield after every single check: without a preserved cursor and damage list, every slice restarts at the first damaged section and stalls forever.
+        let (sliced_sound, steps, slices) = (record.file.Sound.nothing(), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64))
+        let sliced = check_yielding(
+            known, stop, mut sliced_sound,
+            { => steps.fetch_add(1, .AcqRel) >= 1 },
+            { =>
+                steps.store(0, .Release)
+                slices.fetch_add(1, .AcqRel) < 500
+            },
+            { _ => true },
+        )
+        assert sliced == .Some(.Damaged(expected_parts)) && slices.load(.Acquire) > 2
+    }
+}

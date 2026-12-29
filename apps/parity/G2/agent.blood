@@ -85,12 +85,8 @@ priv fn case(asks: std.json.Value) -> std.json.Value {
         } else { .Null }
         "cell" => {
             let value = game.json.copy_at(asks, "value")
-            let made: Vec<std.json.Value> = []
-            for state in agent.STATES {
-                made.push(agent.cell(state, .Some(value.clone()), 3))
-                made.push(agent.cell(state, .None, 4))
-            }
-            object([("made", list(move made)), ("rank", whole_number(agent.rank(value).to_u64())), ("state", if agent.state_of(value) is .Some(state) { text(state.name()) } else { .Null })])
+            let waiting = value.get_view("pending").is_some()
+            object([("made", list([agent.pending(3), agent.pending(4)])), ("rank", whole_number(if waiting { 1 } else { 0 })), ("state", if waiting { text("pending") } else { .Null })])
         }
         "reasons" => {
             let reasons = agent.Reasons.new()

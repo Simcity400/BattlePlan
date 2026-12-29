@@ -65,6 +65,7 @@ test "nothing is told before the counting begins" {
     let table = loss_totals(losses_reads(), FEBRUARY + 5, 0, 0, .None)
     let none = losses_at(FEBRUARY + 4, table.clone(), found_counts(FEBRUARY + 5, [(FEBRUARY + 4, 0, 0)], FEBRUARY + 4), LossesEntry.first(), .Running)
     assert none.missing is .Some(why) && why.why == NOT_COUNTING && none.keys.is_empty() && none.held.until == FEBRUARY + 5
+    assert [part.key.clone() for part in none.parts] == ["lost:ships", "lost:convoys", "sunk:ships", "sunk:convoys"]
 }
 
 test "the lines hold at each hour what the table shows" {

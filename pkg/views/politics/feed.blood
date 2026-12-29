@@ -37,12 +37,12 @@ fn ask_feed(options: views.shared.Options, on: views.shared.Known, mut asks: vie
 priv struct FeedRowSeen { named: facts.kit.RowNamed, position: u64, place: u64, count: u64, hour: i32, kind: Option<facts.politics.FeedKind>, actor: Option<u32>, target: Option<u32> }
 /// What the feed shows as one: its rows, whom it was done to, and who has seen it.
 struct Moment { key: str, hour: i32, kind: facts.politics.FeedKind, rows: Vec<FeedRowSeen>, others: Vec<u32>, seen: Vec<u32> }
-/// The page as it is read: its rows with their names, by place in the answer.
-struct FeedPage { rows: Vec<FeedRowSeen>, windows: Vec<FeedRowSeen>, moments: Vec<Moment>, names: facts.kit.Names }
+/// The page as it is read: its rows with their names, by place in the answer. `whose`: as in `facts.politics.EventSource`.
+struct FeedPage { whose: Vec<u32>, rows: Vec<FeedRowSeen>, windows: Vec<FeedRowSeen>, moments: Vec<Moment>, names: facts.kit.Names }
 priv fn slot_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<u32> { if whole_at(answer, column, row) is .Some(own) && own >= 0 { .Some(own.to_u32()) } else { .None } }
 /// The page already has the newest moments first. Group their rows in that order, as the event feed does.
 fn FeedPage.of(page: facts.kit.Page, move names: facts.kit.Names) -> FeedPage {
-    let own = FeedPage { rows: [], windows: [], moments: [], names }
+    let own = FeedPage { whose: whose_page(page), rows: [], windows: [], moments: [], names }
     for row in page.rows {
         let place = row.first.to_u64()
         let word = words_of(text_or(own.names, facts.politics.FEED_KIND, place, NOT_A_READING))
@@ -120,7 +120,7 @@ priv fn FeedPage.awaited(page: FeedPage, moment: Moment, side: Option<u32>) -> O
     let content = recipient_of(moment, side) ?? moment.rows[0]
     let rows: Vec<facts.kit.RowNamed> = [content.named]
     let (own, beside, windows) = (page.waits(content), page.name_beside(content, page.rows, mut rows), page.name_beside(content, page.windows, mut rows))
-    if own || beside || windows { .Some(facts.politics.EventSource { log: .Feed { side }, rows }) } else { .None }
+    if own || beside || windows { .Some(facts.politics.EventSource { log: .Feed { side }, whose: page.whose.clone(), rows }) } else { .None }
 }
 /// Names those of some rows that happened to the same country in the same hour. Whether one of them waits.
 priv fn FeedPage.name_beside(page: FeedPage, content: FeedRowSeen, all: [FeedRowSeen], mut rows: Vec<facts.kit.RowNamed>) -> bool {

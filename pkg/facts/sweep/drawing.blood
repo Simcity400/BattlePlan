@@ -19,12 +19,15 @@ pub trait Drawing {
     fn put_lines(mut drawing: Self, found: facts.all.Found, entry: facts.all.Entry, mut past: Past, mut out: facts.kit.Points)
     /// The next hour in which it is asked although nothing moves, or the largest number there is.
     fn wake(drawing: Self) -> i32 { let _ = drawing; std.i32.MAX }
+    /// Whether its lines follow from what the run recorded and from nothing else: no finding, nothing that the line brought into the run, none of the game's files. Such lines are told in whole steps once and for all
+    /// (`facts.all.step_tables`).
+    fn is_plain(drawing: Self) -> bool { let _ = drawing; false }
 }
 
 /// Draws hours of a run. They begin with everything new, and with the tables of the hour before them where the run has them. In the hours
 /// that something damaged answers for, its table stands as not available, as when one of them is asked alone. Fails only when the recording
-/// was written anew.
-pub fn draw_run<D: Drawing>(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, last: i32, found: facts.all.Found, entry: facts.all.Entry, mut drawing: D, mut out: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+/// was written anew. `halt`: who may ask for the end in the middle, for lines that nobody waits for; what was drawn by then is of no use.
+pub fn draw_run<D: Drawing>(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, last: i32, found: facts.all.Found, entry: facts.all.Entry, mut drawing: D, mut out: facts.kit.Points, halt: Option<view record.write.Stop> = .None) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let .Some(held) = on.run(run) else { return }
     out.run_end = last
     let start = std.num.max(held.directory.first, first.saturating_sub(1))
@@ -39,6 +42,7 @@ pub fn draw_run<D: Drawing>(on: record.file.Recording, kept: record.hour.Kept, r
     let hour = std.num.max(start, first)
     let is_new = true
     while hour <= last {
+        if halt is .Some(stop) && stop.is_asked() { return }
         past.begin(hour, start)
         for table in 0..ways.len() { if ways[table].go_to(table, hour, mut past) { is_new = true } }
         past.whole = is_new

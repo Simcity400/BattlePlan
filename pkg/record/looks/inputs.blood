@@ -40,7 +40,7 @@ fn Keep.parts(keep: Keep) -> u64 { if keep == .Sides { SIDE_PARTS } else { 1 } }
 priv struct Epoch { input: u64, place: record.file.EpochPlace, chunks: record.file.Chunks }
 
 /// A part of an input over one epoch.
-priv struct Read { column: u64, first: i32, last: i32, stretch: Result<Stretch, str> }
+priv struct Read { column: u64, first: i32, last: i32, stretch: Result<Stretch, record.file.Refused> }
 
 /// The epochs of some inputs in a run. Several looks can be read in one pass, each with a group of inputs of its own: tables that they share are unpacked
 /// once then, and what cannot be read refuses only the group that asks for it.
@@ -53,6 +53,8 @@ struct Inputs {
     epochs: Vec<Epoch>
     /// By group the hours that no epoch holds, or all of them where the list of epochs cannot be read.
     unread: Vec<Vec<Unread>>
+    /// A pause must never turn into a permanent note of missing looks.
+    retry: Option<record.file.Refused> = .None
 }
 
 /// Those that hold an hour from `first` to `through`.
@@ -79,7 +81,10 @@ fn Inputs.find(on: record.file.Recording, run: u64, first: i32, through: i32, gr
                 found.name_gaps(group, first, through, wanted[i].column, all)
                 for place in move all { if place.entry.last >= first && place.entry.first <= through { found.epochs.push(Epoch { input: i, place, chunks: record.file.Chunks.for_rows(table.rows()) }) } }
             }
-            .Err(why) => found.refuse(group, first, through, why.text())
+            .Err(why) => {
+                if !why.is_damage() { found.retry = .Some(why.clone()) }
+                found.refuse(group, first, through, why.text())
+            }
         }
     }
     unpacker.close()
@@ -147,6 +152,7 @@ fn spans_of(move ends: Vec<(i32, u32)>, first: i32, through: i32) -> Vec<(i32, i
 
 /// The columns over the hours `from..=to`, the parts of an input that is divided one after the other. What cannot be read is refused.
 fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules, from: i32, to: i32, stop: record.write.Stop) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    if found.retry is .Some(why) { fail .Held(why.clone()) }
     let held: Vec<Held> = []
     for i in 0..found.wanted.len() { for _ in 0..found.wanted[i].keep.parts() { held.push(Held { stretches: [], step: if found.wanted[i].keep is .Crate { .. } { 1 } else { found.wanted[i].step } }) } }
     let due: Vec<u32> = []
@@ -174,9 +180,10 @@ fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules
         match move stretch {
             .Ok(whole) => held[column].stretches.push(whole)
             .Err(why) => {
+                if !why.is_damage() { fail .Held(why) }
                 // The rows are unknown there, and the hours are refused.
                 held[column].stretches.push(Stretch { first, last, rows: [], from: [], bytes: [], texts: Texts.nothing() })
-                found.refuse(group_at[column], first, last, why)
+                found.refuse(group_at[column], first, last, why.text())
             }
         }
     }
@@ -216,7 +223,7 @@ priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules,
                         part += 1
                     }
                 }
-                .Err(why) => for part in 0..wanted.keep.parts() { out.push(Read { column: found.begins[epoch.input] + part, first, last, stretch: .Err(why.text()) }) }
+                .Err(why) => for part in 0..wanted.keep.parts() { out.push(Read { column: found.begins[epoch.input] + part, first, last, stretch: .Err(why.clone()) }) }
             }
         }
     }

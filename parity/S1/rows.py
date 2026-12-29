@@ -22,11 +22,34 @@ CountryResources CountryBuildingResources SliceReads StateBaseResources StateRes
 LocalPlayer ProvinceNames IntelligenceAgencies Factions PowerBalances PowerBalanceMembers PowerBalanceModifierBreakdowns Autonomy Clock
 RaidTooltipOperands""".split()
 
+# Of these tables only the columns that scripts ask for, as in the Rust app: a recording from before a column that no script reads was there still
+# answers. Nobody can read another one, because the row does not have it.
 NARROW = {
     "Provinces": "id state owner controller victory_points controller_area".split(),
     "CountryFactories": "country military_levels naval_levels civilian_levels".split(),
+    "Projects": "owner local_id definition_id completed runtime".split(),
+    "CountryCounterInputs": """country pride_of_the_fleet owned_state_count controlled_state_count owned_states controlled_states core_states army_leaders
+        navy_leaders mio_policies neighbors co_belligerents""".split(),
+    "OrdersGroups": "handle country is_army_group theatre theatre_ordinal".split(),
+    "OrdersGroupPlans": "group primary_orders".split(),
+    "ArmyOrders": "owner_group instance order_type active path".split(),
+    "ArmyOrderPlans": "owner_group instance successors".split(),
+    "DivisionTemplateIcons": "template subunits country model_unreadable".split(),
+    "Characters": "id country name_token_id name token template_present template_tag template_file template_line template_generated gender".split(),
+    "AdvisorRoles": "character ordinal idea slot modifier_cache tooltip_keys".split(),
+    "ResearchModifiers": "country index ordinal kind raw count".split(),
+    "CountryResources": "country resource produced adjustment used".split(),
+    "SliceReads": "table owner sample_hour".split(),
 }
 
+ONLY = {
+    "ResearchModifiers": ("index", "std.u32.MAX"),
+    "SliceReads": ("table", "record.tables.Table.StateResourceInputs.id().to_u32()"),
+}
+
+# Tables of which some columns move every day while the others stand still for months: those that stand still, and those that move and are asked for.
+# Whoever needs one of the latter looks at it as at a table of its own (`World.look_at_moving`); so a text that only names a country holds until its
+# name changes. No script asks for the columns that are in neither list, and they are blank in the rows.
 MOVING = {
     "Countries": ("canonical_slot tag".split(), ["manpower_residual"]),
     "PoliticalParties": ("is_ruling token tag name_default name long_name".split(), ["popularity"]),
@@ -131,6 +154,12 @@ def snake(name):
     return re.sub(r"(?<!^)([A-Z])", r"_\1", name).lower()
 
 
+def qualified(line, home):
+    """A field of another namespace: a type of its own namespace gets that in front."""
+    field, kind = line.rsplit(": ", 1)
+    return f"{field}: " + re.sub(r"(?<![.\w])(?!(?:Option|Vec)\b)([A-Z]\w*)", rf"{home}.\1", kind)
+
+
 def narrow(rows, name):
     """The struct of a table with some of its columns, and their numbers."""
     struct = rows[name].rsplit(".", 1)[1]
@@ -138,8 +167,19 @@ def narrow(rows, name):
     columns = [line for line in fields if "key_shift" not in line]
     named = {re.search(r"pub (\w+):", line)[1]: line for line in fields}
     numbers = [columns.index(named[own]) for own in NARROW[name] if named[own] in columns]
-    text = [f"/// The columns of {name} that scripts ask for.", "@derive(Eq, record.rows.Row)", f"@record.rows.Row({bits})", f"pub struct {struct} {{", *[named[own] for own in NARROW[name]], "}"]
+    text = [f"/// The columns of {name} that scripts ask for.", "@derive(Eq, record.rows.Row)", f"@record.rows.Row({bits})", f"pub struct {struct} {{", *[qualified(named[own], rows[name].rsplit(".", 1)[0]) for own in NARROW[name]], "}"]
     return struct, numbers, text
+
+
+def only(struct, name):
+    """The rows that are wanted of a table, as a pattern of its keys: no script asks for another one of `ONLY`, and there are ten thousands of them."""
+    if name not in ONLY:
+        return ""
+    field, number = ONLY[name]
+    shift = int(next(re.search(r"key_shift: (\d+)\) pub", line)[1] for line in struct if f"pub {field}:" in line))
+    half = lambda word: f"record.file.Key {{ high: 0, low: {word} << {shift} }}"
+    assert shift <= 32
+    return f", only: .Some(record.hour.KeyPattern {{ bits: {half('0xffff_ffffu64')}, same: {half(number + '.to_u64()')} }})"
 
 
 def listed():
@@ -158,11 +198,10 @@ def written():
     end = "    }\n}"
     structs, parts, lent = [], [], {name: f"rows.{snake(name)} = held.rows(hour)?" for name in TABLES}
     for name in NARROW:
-        own = ", ".join(f"{field}: row.{field}" for field in NARROW[name])
-        lent[name] = f"let whole: Vec<{rows[name]}> = held.rows(hour)?; rows.{snake(name)} = [{rows[name].rsplit('.', 1)[1]} {{ {own} }} for row in whole]"
+        lent[name] = f"rows.{snake(name)} = held.rows_of_columns(hour, part_of_table(.{name}).columns)?"
         rows[name], numbers, text = narrow(rows, name)
         structs += ["", *text]
-        parts.append(f"        .{name} => record.hour.Part {{ table, columns: {numbers} }}")
+        parts.append(f"        .{name} => record.hour.Part {{ table, columns: {numbers}{only(text, name)} }}")
     moved, taken = [], []
     for name in MOVING:
         still, moves = moving(rows, name)
@@ -174,9 +213,9 @@ def written():
                   f"            for at in 0..moved.len() {{ {fields} }}", "        }"]
     parts.append("        .ResearchTechnologies => record.hour.Part { table, columns: [0] }")
     lent["ResearchTechnologies"] = f"let whole: Vec<{rows['ResearchTechnologies']}> = held.rows(hour)?; rows.research_technologies = Research.of(whole)"
-    rows["ResearchTechnologies"] = "Research"
-    made = {name: f"typed(cut)?" for name in TABLES} | {"ResearchTechnologies": "Research.of_cut(cut)"}
-    kind = {name: f"Vec<{rows[name]}>" for name in TABLES} | {"ResearchTechnologies": "Research"}
+    lent["LexicalTokens"] = f"let whole: Vec<{rows['LexicalTokens']}> = held.rows(hour)?; rows.lexical_tokens = Tokens.of(whole)"
+    made = {name: f"typed(cut)?" for name in TABLES} | {"ResearchTechnologies": "Research.of_cut(cut)", "LexicalTokens": "Tokens.of_cut(cut)?"}
+    kind = {name: f"Vec<{rows[name]}>" for name in TABLES} | {"ResearchTechnologies": "Research", "LexicalTokens": "Tokens"}
     return "\n".join([
         HEAD, f"pub const TABLES: [record.tables.Table; {len(TABLES)}] = [", *listed(), "]", *structs, FIELDS,
         *[f"    pub {snake(name)}: {kind[name]}" for name in TABLES], "}",

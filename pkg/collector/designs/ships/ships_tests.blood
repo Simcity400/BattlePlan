@@ -65,7 +65,7 @@ priv fn play(mut unit: Ships, hour: i32, count: u64, made: collector.designs.Mad
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let at = collector.projection.At { game: collector.designs.GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }
         let times = collector.timing.TableTimes.new()
-        let task = engine.ship.TaskForceFields { pointer: TASK, vtable: engine.ship.TaskForce.VTABLE_RVA.at, handle: TASK_HANDLE, roster_owner: 1, location: 0, fleet: 0, mine_exposure: 0, modifiers: TASK + engine.ship.TaskForce.MODIFIER.offset + 16, influences_count: .Some(0) }
+        let task = engine.ship.TaskForceFields { pointer: TASK, vtable: engine.ship.TaskForce.VTABLE_RVA.at, handle: TASK_HANDLE, roster_owner: 1, location: 0, fleet: 0, mine_exposure: 0, modifiers: TASK + engine.ship.TaskForce.MODIFIER.offset + 16, influences_count: .Some(std.bytes.load_u32_le(made.bytes, TASK + engine.ship.TaskForce.INFLUENCES.offset + 12 - collector.designs.GAME)) }
         let pointers = [ship(0), ship(1)]
         let rows = [counted(0), counted(1)]
         unit.picture.compare_by_reading()
@@ -90,6 +90,36 @@ priv fn is_first_look(row: record.tables.domains.presentation.ShipModelRow) -> b
     if row.subunit_index != .Value(.Some(2)) || row.has_criticals != .Value(.Some(0)) || row.air_capacity_kind != .Value(.None) { return false }
     let .Value(.Some(hull)) = row.hull_variant else { return false }
     hull.definition_index == .Some(1) && hull.version == .Some(0)
+}
+
+priv const OFFICERS: u64 = collector.designs.FREE + 0x2_0000
+/// An admiral on the staff of the task force, whose first trait adds so much organisation.
+priv fn put_officer(mut made: collector.designs.Made, value: i64) {
+    let (staff, character, leader, registry) = (OFFICERS + 0x100, OFFICERS + 0x200, OFFICERS + 0x1000, OFFICERS + 0x4000)
+    let reference: u64 = (2 << 32) | 73
+    made.put_list(TASK + engine.ship.TaskForce.INFLUENCES.offset, OFFICERS, [staff])
+    made.put_64(staff + 0x40, staff + 0x80)
+    made.put_64(staff + 0x88, reference)
+    made.put_elsewhere(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + 73 * 8, registry)
+    made.put_64(registry + 8, registry + 0x20)
+    made.put_32(registry + 0x10, 1)
+    made.put_32(registry + 0x14, 63)
+    made.put_8(registry + 0x18, 8)
+    made.put_8(registry + 0x20 + 72 * 24 + 4, 255)
+    let hash = ((reference << 32) | (reference >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    let bucket = registry + 0x20 + (((hash >> 32) ^ hash) & 63) * 24
+    made.put_8(bucket + 4, 1)
+    made.put_64(bucket + 8, reference)
+    made.put_64(bucket + 16, character)
+    made.put_table(character, engine.equipment.Character.VTABLE_RVA)
+    made.put_64(character + engine.equipment.Character.UNIT_LEADER.offset, leader)
+    made.put_table(leader, engine.parts.NavyLeader.VTABLE_RVA)
+    made.put_32(leader + engine.army.UnitLeader.CATEGORY.offset, 2)
+    for offset in engine.ship.TaskForceMission.UNIT_LEADER_SOURCES { made.put_64(leader + offset, OFFICERS + 0x3000) }
+    made.put_64(leader + engine.ship.TaskForceMission.UNIT_LEADER_SOURCES[0], OFFICERS + 0x2000)
+    made.put_header(OFFICERS + 0x2000 + engine.ship.TaskForceMission.SOURCE_MODIFIERS.offset, OFFICERS + 0x800, 1)
+    made.put_32(OFFICERS + 0x800, game.values.modifier_keys.NAVY_ORG)
+    made.put_i64(OFFICERS + 0x808, value)
 }
 
 /// Some hours of the game, for the test of `collector.designs`. The watch of modifiers belongs to others and isn't open, so they are looked at in every hour. The touches are there in case another test has opened them.
@@ -130,6 +160,21 @@ fn scenario() needs { collector.slots.Native, collector.timing.Marking, collecto
     assert play(mut unit, 30, 2, made) == .Unavailable("ship model identity differs from census")
     made.put_table(ship(1), engine.ship.Ship.VTABLE_RVA)
     assert play(mut unit, 31, 2, made) is .Whole(rows) && rows.len() == 2 && organisation_of(rows[1]) == 10_100_000
+
+    // An officer comes along, and what he adds stands from hour to hour until it is something else. Nobody tells of it.
+    put_officer(mut made, 100_000)
+    assert changed(play(mut unit, 32, 2, made), 31) == [(handle(0), 71, 10_200_000), (handle(1), 0, 10_200_000)]
+    assert play(mut unit, 33, 2, made) == .Same { on: 32 } && unit.forces[0].support[0] == 100_000
+    made.put_i64(OFFICERS + 0x808, 300_000)
+    assert changed(play(mut unit, 34, 2, made), 33) == [(handle(0), 71, 10_400_000), (handle(1), 0, 10_400_000)]
+    // Somebody touches a ship of a task force that stands: it is worked out with him.
+    made.put_i64(ship(1) + engine.ship.Ship.BASE_ORGANISATION.offset, 20_000_000)
+    SHIP_PARTS.touch_also(ship(1))
+    assert changed(play(mut unit, 35, 2, made), 34) == [(handle(1), 0, 20_400_000)]
+    // He leaves.
+    made.put_32(TASK + engine.ship.TaskForce.INFLUENCES.offset + 12, 0)
+    assert changed(play(mut unit, 36, 2, made), 35) == [(handle(0), 71, 10_100_000), (handle(1), 0, 20_100_000)]
+    assert play(mut unit, 37, 2, made) == .Same { on: 36 }
 
     let look = collector.timing.Marking.look()
     provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {

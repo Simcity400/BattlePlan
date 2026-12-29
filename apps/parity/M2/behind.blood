@@ -6,7 +6,18 @@
 /// The hour of the next picture is worked out on a task of its own, as the app does it (`map.view.NextHour`). With `dealt` behind the seconds nobody does, and the layers are dealt out over the pictures as they were until
 /// 27 December 2026: what the comparison has to refuse. With `click` somebody marks a division when a third of the play is over, whose columns nobody has read, and the ground in view moves on. With `rounds` it plays nothing and measures the begin of a round by itself (`all_begins`). With `unready` the step of a round begins
 /// before those who work out the next hour, as in the app until 28 December: on four threads (`BLOOD_THREADS=4`) the map then stands for whole pieces of the step. It refuses whatever is more than one picture's hours behind in more than one picture of a hundred, and any picture whose layers are of two hours.
+///
+/// With `held-up` one who works out an hour is held up for 300 ms a third of a second into the play, with `held-often` ten times at places that hang on the hour alone: behind each the map has to be with the hand again within a second. In every play what the
+/// passed hours write over the map is told as the pictures come, from a camera that pans with every one of them: up to the hour on which the play ends the same as when each hour is looked at by itself from where the first picture stood that came to it, each
+/// once, in order, the same texts waiting to rise at the end, and none of it takes a picture 10 ms.
 namespace parity_m2
+
+priv const HELD_UP_NS: u64 = 300_000_000
+/// Behind which job somebody is held up.
+priv fn is_held_up(word: str, job: u64) -> bool { if word.contains("held-often") { job % 37 == 20 && job < 390 } else { word.contains("held-up") && job == 20 } }
+
+/// How many hours somebody has worked at, and when the last one who was held up went on.
+priv struct HeldUp { word: str, jobs: std.sync.Atomic<u64>, at: std.sync.Atomic<u64> }
 
 priv const BEAT_NS: u64 = 16_666_667
 priv const PAST_NS: u64 = 250_000_000
@@ -17,9 +28,9 @@ priv struct PlayedOn { from: i32, last: i32, speed: f64, began: u64, until: u64 
 priv fn PlayedOn.hour(own: PlayedOn, now: u64) -> i32 { std.num.min(own.last, own.from + (now.saturating_sub(own.began).to_f64() / 1.0e9 * own.speed).to_i32()) }
 
 /// What the pictures of one play were like. `layers`: by layer the hours behind; `apart`: between the first and the last hour in one picture; `spent`: nanoseconds that the picture took on the clock.
-priv struct Lateness { count: u64 = 0, stood_from: u64 = 0, stood_at: i32 = std.i32.MIN, stands: Vec<i64> = [], layers: Vec<Vec<i64>> = [], apart: Vec<i64> = [], whole: Vec<i64> = [], spent: Vec<i64> = [], raids: Vec<i64> = [], begun: Vec<i64> = [], bare: u64 = 0, ahead: u64 = 0, missing: u64 = 0, was_seen: Vec<bool> = [] }
-priv fn Lateness.new() -> Lateness { Lateness { layers: [[] for _ in 0..map.layers.run.LAYER_COUNT], was_seen: Vec.filled(map.layers.run.LAYER_COUNT, false) } }
-priv fn Lateness.look(mut own: Lateness, slot: map.view.HourSlot, asked: i32, spent: u64) {
+priv struct Lateness { count: u64 = 0, stood_from: u64 = 0, stood_at: i32 = std.i32.MIN, stands: Vec<i64> = [], layers: Vec<Vec<i64>> = [], apart: Vec<i64> = [], whole: Vec<i64> = [], spent: Vec<i64> = [], raids: Vec<i64> = [], reader: map.view.PassedReader, eyes: Vec<(i32, map.base.Camera)> = [], telling: u64 = 0, later: Vec<i64> = [], begun: Vec<i64> = [], bare: u64 = 0, ahead: u64 = 0, missing: u64 = 0, was_seen: Vec<bool> = [] }
+priv fn Lateness.new() -> Lateness { Lateness { reader: map.view.PassedReader.new(), layers: [[] for _ in 0..map.layers.run.LAYER_COUNT], was_seen: Vec.filled(map.layers.run.LAYER_COUNT, false) } }
+priv fn Lateness.look(mut own: Lateness, slot: map.view.HourSlot, asked: i32, spent: u64, held: u64) {
     own.count += 1
     own.spent.push(spent.to_i64())
     // How long the picture stands at an hour that the hand has left.
@@ -29,7 +40,11 @@ priv fn Lateness.look(mut own: Lateness, slot: map.view.HourSlot, asked: i32, sp
         own.stood_from = now
         own.stood_at = if slot.shown is .Some(shown) { shown.hour } else { std.i32.MIN }
     }
-    if slot.shown is .Some(shown) { own.whole.push(asked.to_i64() - shown.hour.to_i64()) }
+    if slot.shown is .Some(shown) {
+        own.whole.push(asked.to_i64() - shown.hour.to_i64())
+        // A second behind the last one who was held up the map is with the hand again.
+        if held != 0 && now > held + 1_000_000_000 { own.later.push(asked.to_i64() - shown.hour.to_i64()) }
+    }
     // The layer is of the shown hour, but the raids that it shows may be those of one before (`map.view.Held.raids_at`).
     if slot.raids_shown() is .Some(at) { own.raids.push(asked.to_i64() - at.hour.to_i64()) } else { own.bare += 1 }
     let (low, high): (i64, i64) = (std.i64.MAX, std.i64.MIN)
@@ -172,12 +187,26 @@ priv fn all_begins() needs { std.tasks.Tasks, std.sys.Stdio } fails { Broken } {
     }
 }
 
+/// Where the camera of the play stands in its Nth picture: it goes to and fro.
+priv fn panned(camera: map.base.Camera, picture: u64) -> map.base.Camera {
+    let (own, step) = (camera, picture % 80)
+    own.center[0] += (if step < 40 { step } else { 80 - step }).to_f32() * 20.0f32
+    own
+}
+priv const PICTURE_SIZE: [u32; 2] = [1920, 1080]
+/// Tells the texts that have come as this picture does, and notes from where it saw which hours.
+priv fn Lateness.tell(mut own: Lateness, mut lane: map.view.NextLane, slot: map.view.HourSlot, world: map.world.World, camera: map.base.Camera) needs { All } {
+    let eye = panned(camera, own.count)
+    if slot.shown is .Some(shown) && (own.eyes.is_empty() || own.eyes[own.eyes.len() - 1].0 < shown.hour) { own.eyes.push((shown.hour, eye)) }
+    lane.tells(slot, world, map.base.Admission.new(eye, PICTURE_SIZE), mut own.reader)
+}
+
 /// The lane of a view, and whether somebody works for it.
 priv struct Ahead { lane: map.view.NextLane, is_dealt: bool, is_ready: bool }
 /// What the view reads for itself from a moment on: a division is marked.
 priv struct Marking { at: u64, own: map.view.OwnReads }
 
-priv fn round_behind(of: WholeHour, countries: [u32], mut held: map.view.Held, hand: PlayedOn, ask: map.view.HourAsk, mut owes: bool, mut slot: map.view.HourSlot, mut ahead: Ahead, mut seen: Lateness, passes: shade.Passes, marking: Marking) needs { All, std.sys.Clock } fails { Broken } {
+priv fn round_behind(of: WholeHour, countries: [u32], mut held: map.view.Held, hand: PlayedOn, ask: map.view.HourAsk, mut owes: bool, mut slot: map.view.HourSlot, mut ahead: Ahead, mut seen: Lateness, passes: shade.Passes, marking: Marking, held_up: HeldUp, camera: map.base.Camera) needs { All, std.sys.Clock } fails { Broken } {
     let past = map.view.PastAsk { world: .Some(of.world), facts: .Some(of.asked.facts), countries, line: .Some(of.line), at: .Some(record.file.RunHour { run: of.moment.at.run, hour: hand.hour(std.perf.now_ns()) }), moves: .Plays, speed: hand.speed }
     let due = held.due(of.on, [past], owes)
     owes = due is .Some(.Past(_))
@@ -198,6 +227,10 @@ priv fn round_behind(of: WholeHour, countries: [u32], mut held: map.view.Held, h
     }, { =>
         while move (try asks.recv()) is .Ok(next) {
             let _ = begun.send(std.perf.now_ns() - from_)
+            if is_held_up(held_up.word, held_up.jobs.fetch_add(1, .AcqRel)) {
+                let _ = try std.tasks.sleep(std.time.Duration { ns: HELD_UP_NS.to_i64() })
+                held_up.at.store(std.perf.now_ns(), .Release)
+            }
             next.work(source, given)
             let _ = answers.send(move next)
         }
@@ -220,7 +253,10 @@ priv fn round_behind(of: WholeHour, countries: [u32], mut held: map.view.Held, h
                 refused = .Some(why.text())
                 break
             }
-            seen.look(slot, hour, std.perf.now_ns() - now)
+            let before = std.perf.now_ns()
+            seen.tell(mut ahead.lane, slot, of.world, camera)
+            seen.telling = std.num.max(seen.telling, std.perf.now_ns() - before)
+            seen.look(slot, hour, std.perf.now_ns() - now, held_up.at.load(.Acquire))
             if !ahead.is_dealt && ahead.lane.asks(slot, source, turned, false, away) is .Some(next) {
                 let _ = asks.send(move next)
                 away += 1
@@ -270,13 +306,13 @@ fn behind(of: WholeHour, mut out: Out) needs { All, std.sys.Clock, std.sys.Stdio
 }
 priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
     let bench = of.bench
-    if bench.args.len() < 11 { fail Broken { why: "`behind` needs places, speeds and seconds" } }
-    if bench.args.len() > 11 && bench.args[11] == "rounds" { return all_begins()? }
-    let seconds = (content.parser.scan_f32(std.bytes.of_str(bench.args[10])) ?? 6.0f32).to_u64()
+    if bench.args.len() < 10 { fail Broken { why: "`behind` needs places, speeds and seconds" } }
+    if bench.args.len() > 10 && bench.args[10] == "rounds" { return all_begins()? }
+    let seconds = (content.parser.scan_f32(std.bytes.of_str(bench.args[9])) ?? 6.0f32).to_u64()
     let stretch = of.line.stretches[0]
     let wrong: Vec<str> = []
     let lines: Vec<str> = ["place\thours a second\tlayer\tmiddle\t95 of 100\tmost\tpictures"]
-    for place in bench.args[8].split(";") {
+    for place in bench.args[7].split(";") {
         let camera = camera_of(place, bench.basis)?
         let (x, z, height) = (camera.center[0], camera.center[1], camera.height)
         let heights = map.layers.run.Heights { height, target: .None }
@@ -290,7 +326,7 @@ priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { A
         while held.next() is .Some(step) { let _ = held.take(held.read(of.on, step)) }
         for _ in 0..200 { slot.turn(map.view.Source { on: of.on, held, line: of.line }, of.moment.at.hour, ask, .Every) catch { refused => fail Broken { why: refused.text() } } }
         // Once, as the app does it at rest.
-        let word_of = if bench.args.len() > 11 { bench.args[11] } else { "" }
+        let word_of = if bench.args.len() > 10 { bench.args[10] } else { "" }
         let ahead = Ahead { lane: map.view.NextLane.new(), is_dealt: word_of.contains("dealt"), is_ready: !word_of.contains("unready") }
         let marked = map.view.OwnReads.of(of.options, map.view.Marked { units: [map.base.Unit.Division(7)], ..of.marked }, 2)
         let source_ = map.view.Source { on: of.on, held, line: of.line }
@@ -303,7 +339,7 @@ priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { A
             std.sys.Stdio.eprintln("the first hour that is worked out ahead: ${(std.perf.now_ns() - begun) / 1000} us, ${(sys.process.memory().private.saturating_sub(before)) / 1024} KB for it")
         }
         let countries: Vec<u32> = if slot.shown is .Some(own_) && own_.viewer is .Some(viewer) { [viewer] } else { [] }
-        for word in bench.args[9].split(",") {
+        for word in bench.args[8].split(",") {
             let speed = (content.parser.scan_f32(std.bytes.of_str(word)) ?? 168.0f32).to_f64()
             let owes = false
             let rests = map.view.PastAsk { world: .Some(of.world), facts: .Some(of.asked.facts), countries, at: .Some(of.moment.at), moves: .Rests, speed }
@@ -316,9 +352,11 @@ priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { A
                 let _ = held.take(news)
             }
             let now = std.perf.now_ns()
+            ahead.lane.starts_anew()
+            let held_up = HeldUp { word: word_of.clone(), jobs: std.sync.Atomic.new(0u64), at: std.sync.Atomic.new(if word_of.contains("held") { 0u64 } else { 1u64 }) }
             let (hand, seen) = (PlayedOn { from: of.moment.at.hour, last: stretch.last, speed, began: now, until: now + seconds * 1_000_000_000 }, Lateness.new())
             let marking = Marking { at: if word_of.contains("click") { now + seconds * 333_333_333 } else { std.u64.MAX }, own: marked.clone() }
-            while std.perf.now_ns() < hand.until { round_behind(of, countries, mut held, hand, ask, mut owes, mut slot, mut ahead, mut seen, passes, marking)? }
+            while std.perf.now_ns() < hand.until { round_behind(of, countries, mut held, hand, ask, mut owes, mut slot, mut ahead, mut seen, passes, marking, held_up, camera)? }
             lines.push("$place\t$word\tNS OF AN HOUR AS A WHOLE\t${whole_hours(of, ask, held, speed)?}\t120")
             for at in 0..seen.layers.len() { if !seen.layers[at].is_empty() { lines.push("$place\t$word\t${map.layers.run.Layer.of(at).name()}\t${spread(seen.layers[at])}\t${seen.layers[at].len()}") } }
             lines.push("$place\t$word\tTHE HOUR SHOWN\t${spread(seen.whole)}\t${seen.whole.len()}")
@@ -333,6 +371,49 @@ priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { A
             lines.push("$place\t$word\tTHE RAIDS THEMSELVES, without any in ${seen.bare}\t${spread(seen.raids)}\t${seen.raids.len()}")
             lines.push("$place\t$word\tNS OF THE TURN\t${spread(seen.spent)}\t${seen.count}")
             let most = (speed / 60.0).ceil().to_i64()
+            let near = map.view.HourAsk { options: of.options, camera: heights, ground, world: of.world }
+            // The play has stopped: what is still owed comes with the next pictures.
+            let stopped = if slot.shown is .Some(own_) { own_.hour } else { of.moment.at.hour }
+            let ends = map.view.Source { on: of.on, held, line: of.line }
+            for _ in 0..4 {
+                if ahead.lane.told_to() == .Some(stopped) { break }
+                slot.turn_on(mut ahead.lane, ends, stopped, ask, .Every) catch { refused => fail Broken { why: refused.text() } }
+                if ahead.lane.asks(slot, ends, ask, false, 0) is .Some(next) {
+                    next.work(ends, given)
+                    ahead.lane.receive(move next)
+                }
+                seen.count += 1
+                seen.tell(mut ahead.lane, slot, of.world, camera)
+                seen.count -= 1
+            }
+            if ahead.lane.told_to() != .Some(stopped) { wrong.push("$place at $word: the texts are told up to ${ahead.lane.told_to() ?? 0} and not to $stopped, where the play ended") }
+            let (alone, one, eye_at, eye) = (map.view.PassedReader.new(), map.view.PassedHours.new(), 0u64, map.base.Admission.new(camera, PICTURE_SIZE))
+            // The hour from which the play began is told with its own picture.
+            for hour in of.moment.at.hour + 1..stopped + 1 {
+                if hour == of.moment.at.hour + 1 || seen.eyes[eye_at].0 < hour {
+                    while eye_at + 1 < seen.eyes.len() && seen.eyes[eye_at].0 < hour { eye_at += 1 }
+                    eye = map.base.Admission.new(seen.eyes[eye_at].1, PICTURE_SIZE)
+                }
+                alone.look_at(mut one, ends, near, hour - 1, hour, eye)
+            }
+            let (at_once, begun) = (map.view.PassedReader.new(), std.perf.now_ns())
+            at_once.look_at(mut one, ends, near, of.moment.at.hour, stopped, eye)
+            lines.push("$place\t$word\tNS FOR A PASSED HOUR on a long way ${(std.perf.now_ns() - begun) / std.num.max((stopped - of.moment.at.hour).to_u64(), 1)}\t-\t-\t-\t${stopped - of.moment.at.hour}")
+            let (waits, waits_alone) = (seen.reader.waiting(), alone.waiting())
+            for (what, own, other) in [("hours that wrote something", seen.reader.lines.clone(), alone.lines.clone()), ("texts that wait or were missed", waits.clone(), waits_alone.clone())] {
+                if own == other { continue }
+                let at: u64 = 0
+                while at < own.len() && at < other.len() && own[at] == other[at] { at += 1 }
+                wrong.push("$place at $word: of ${own.len()} $what and ${other.len()} the one at place $at differs: ${if at < own.len() { own[at] } else { "-" }} / ${if at < other.len() { other[at] } else { "-" }}")
+            }
+            for own in waits_alone { if own.contains("discontinuity") { lines.push("$place\t$word\tMISSED: $own\t-\t-\t-\t1") } }
+            lines.push("$place\t$word\tHOURS THAT WROTE SOMETHING ${alone.lines.len()}, up to $stopped, ${waits_alone.len()} texts in view, from ${seen.eyes.len()} places; the longest that a picture told of them ${seen.telling / 1_000} us\t-\t-\t-\t${seen.reader.lines.len()}")
+            if seen.telling > 10_000_000 { wrong.push("$place at $word: a picture took ${seen.telling / 1_000} us for passed hours") }
+            // Three pictures, 50 ms, are what somebody begins to see of a map behind its hand. Without a slip all pictures count: what the machine makes late by itself stands there beside it.
+            let lost: u64 = 0
+            for own in seen.later { if own > 3 * most { lost += 1 } }
+            lines.push("$place\t$word\tHOURS BEHIND, ${if word_of.contains("held") { "a second behind the last who was held up" } else { "nobody was held up" }}, more than ${3 * most}: $lost\t${spread(seen.later)}\t${seen.later.len()}")
+            if (word_of.contains("held") && seen.later.is_empty()) || lost * 20 > seen.later.len() { wrong.push("$place at $word: ${if word_of.contains("held") { "a second behind the one who was held up" } else { "with nobody held up" }} $lost of ${seen.later.len()} pictures are more than ${3 * most} hours behind") }
             let late: u64 = 0
             for own in seen.whole { if own > most { late += 1 } }
             if seen.count == 0 || seen.apart.len() != seen.count { wrong.push("$place at $word: missing pictures or layer hours") }

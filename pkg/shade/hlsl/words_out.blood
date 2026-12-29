@@ -1,0 +1,335 @@
+/// A finished draft as SPIR-V's words.
+namespace shade.hlsl
+
+priv const POINTER: u32 = 32
+/// The third word of a module says which tool made it, and this is the one that DXC writes. Mesa's drivers do a `discard` in another way for it:
+/// with any other word here the pixels beside those thrown away take other slopes and other colours than the game's.
+priv const MAKER: u32 = 0x000e_0000
+
+priv struct Printer {
+    names: Vec<u32> = []
+    decorations: Vec<u32> = []
+    /// Types, constants and what stands outside of the function, in the order that each needs.
+    declared: Vec<u32> = []
+    code: Vec<u32> = []
+    next: u32 = 1
+    /// By step its number, and by type its number as a value and as something among the constants from outside.
+    steps: Vec<u32>
+    types: Vec<u32>
+    stored: Vec<u32>
+    pointers: Vec<(u32, u32, u32)> = []
+    glsl: u32 = 0
+}
+
+priv fn put_words(mut out: Vec<u32>, op: u32, words: [u32]) {
+    out.push((words.len() + 1).to_u32() << 16 | op)
+    for word in words { out.push(word) }
+}
+
+/// A text in words, ended by a zero.
+priv fn text_words(text: str) -> Vec<u32> {
+    let (out, bytes): (Vec<u32>, Vec<u8>) = ([], std.bytes.of_str(text))
+    for at in 0..=bytes.len() / 4 {
+        let word: u32 = 0
+        for k in 0u64..4 { if at * 4 + k < bytes.len() { word = word | bytes[at * 4 + k].to_u32() << (k * 8).to_u32() } }
+        out.push(word)
+    }
+    out
+}
+
+priv fn Printer.id(mut p: Printer) -> u32 {
+    p.next += 1
+    p.next - 1
+}
+priv fn Printer.name(mut p: Printer, id: u32, text: str) {
+    let words = [id].to_vec()
+    for word in text_words(text) { words.push(word) }
+    put_words(mut p.names, 5, words)
+}
+
+/// The size of a type among constants, and where it may begin. A matrix lies there column by column, each at the start of 16 bytes.
+priv fn Draft.room(m: Draft, ty: u32) -> (u32, u32) {
+    let own = m.type_at(ty)
+    match own.shape {
+        .Vector => (own.count * 4, 4)
+        .Matrix => (16 * (m.width(own.part) - 1) + 4 * own.count, 16)
+        .List => {
+            let (size, _) = m.room(own.part)
+            ((size + 15) / 16 * 16 * (own.count - 1) + size, 16)
+        }
+        _ => (4, 4)
+    }
+}
+
+/// Where a member begins that is to stand behind `from` bytes. Nothing but a list or a matrix crosses the end of 16 bytes.
+priv fn Draft.next_place(m: Draft, ty: u32, from: u32) -> u32 {
+    let (size, step) = m.room(ty)
+    let at = (from + step - 1) / step * step
+    if m.is_vector(ty) && at / 16 != (at + size - 1) / 16 { (at + 15) / 16 * 16 } else { at }
+}
+
+/// The number of a type. `is_stored`: as it lies among constants from outside, where lists and records have places for their parts, and truths
+/// are whole numbers.
+fn Printer.ty(mut p: Printer, m: Draft, ty: u32, is_stored: bool) -> u32 {
+    let own = m.type_at(ty)
+    let place = ty.to_u64()
+    let is_apart = is_stored && (own.shape == .List || own.shape == .Record)
+    let known = if is_apart { p.stored[place] } else { p.types[place] }
+    if known != 0 { return known }
+    let words: Vec<u32> = match own.shape {
+        .Void => [19u32].to_vec()
+        .Truth => [20u32].to_vec()
+        .Signed => [21u32, 32, 1].to_vec()
+        .Unsigned => [21u32, 32, 0].to_vec()
+        .Vector => [23u32, p.ty(m, own.part, false), own.count].to_vec()
+        .Matrix => [24u32, p.ty(m, own.part, false), own.count].to_vec()
+        .List => {
+            let part = p.ty(m, own.part, is_stored)
+            [28u32, part, p.plain_number(m, own.count)].to_vec()
+        }
+        .Record => {
+            let out = [30u32].to_vec()
+            for k in 0..own.count {
+                let part = m.members[(own.first + k).to_u64()].ty
+                out.push(p.ty(m, if is_stored { m.stored_type(part) } else { part }, is_stored))
+            }
+            out
+        }
+        .Picture => [25u32, p.ty(m, REAL, false), if own.part == 0 { 1 } else { 3 }, 2, 0, 0, 1, 0].to_vec()
+        .Sampler => [26u32].to_vec()
+        .Sampled => [27u32, p.ty(m, own.part, false)].to_vec()
+        _ => [22u32, 32].to_vec()
+    }
+    let id = p.id()
+    if is_apart { p.stored[place] = id } else { p.types[place] = id }
+    let out = [id].to_vec()
+    for word in words[1..] { out.push(word) }
+    put_words(mut p.declared, words[0], out)
+    if is_apart { p.decorate_stored(m, ty, id) }
+    id
+}
+
+/// The type that lies among constants for one of the language. The reader makes the one for truths, and no list of them.
+priv fn Draft.stored_type(m: Draft, ty: u32) -> u32 {
+    if m.component(ty) != TRUTH { return ty }
+    for at in 1..m.types.len() { if m.width(at.to_u32()) == m.width(ty) && m.component(at.to_u32()) == UNSIGNED { return at.to_u32() } }
+    ty
+}
+
+priv fn Printer.decorate_stored(mut p: Printer, m: Draft, ty: u32, id: u32) {
+    let own = m.type_at(ty)
+    if own.shape == .List {
+        put_words(mut p.decorations, 71, [id, 6, (m.room(own.part).0 + 15) / 16 * 16])
+        return
+    }
+    let at: u32 = 0
+    for k in 0..own.count {
+        let part = m.members[(own.first + k).to_u64()].ty
+        at = m.next_place(part, at)
+        put_words(mut p.decorations, 72, [id, k, 35, at])
+        let inner = m.type_at(part)
+        if inner.shape == .Matrix || inner.shape == .List && m.type_at(inner.part).shape == .Matrix {
+            put_words(mut p.decorations, 72, [id, k, 7, 16])
+            put_words(mut p.decorations, 72, [id, k, 4])
+        }
+        at += m.room(part).0
+    }
+    put_words(mut p.decorations, 71, [id, 2])
+}
+
+/// The number of a whole number without a sign that a type asks for.
+priv fn Printer.plain_number(mut p: Printer, m: Draft, value: u32) -> u32 {
+    for i in 1..m.steps.len() {
+        let own = m.steps[i]
+        if own.op == CONSTANT && own.ty == UNSIGNED && m.x(i.to_u32(), 0) == value { return p.constant(m, i.to_u32()) }
+    }
+    let ty = p.ty(m, UNSIGNED, false)
+    let id = p.id()
+    put_words(mut p.declared, 43, [ty, id, value])
+    id
+}
+
+priv fn Printer.pointer(mut p: Printer, m: Draft, ty: u32, storage: u32) -> u32 {
+    let is_stored = storage == IN_BLOCK
+    let own = p.ty(m, if is_stored { m.stored_type(ty) } else { ty }, is_stored)
+    for (a, b, id) in p.pointers { if a == own && b == storage { return id } }
+    let id = p.id()
+    put_words(mut p.declared, POINTER, [id, storage, own])
+    p.pointers.push((own, storage, id))
+    id
+}
+
+fn Printer.constant(mut p: Printer, m: Draft, i: u32) -> u32 {
+    if p.steps[i.to_u64()] != 0 { return p.steps[i.to_u64()] }
+    let own = m.step(i)
+    let ty = p.ty(m, own.ty, false)
+    let words = [ty, 0u32].to_vec()
+    let op = if own.op == CONSTANT && own.ty == TRUTH { if m.x(i, 0) != 0 { CONSTANT_TRUE } else { CONSTANT_FALSE } } else { own.op }
+    if op == CONSTANT { words.push(m.x(i, 0)) }
+    for k in 0..own.count { words.push(p.constant(m, m.a(i, k))) }
+    let id = p.id()
+    words[1] = id
+    put_words(mut p.declared, op, words)
+    p.steps[i.to_u64()] = id
+    id
+}
+
+/// The number of a value.
+fn Printer.value(mut p: Printer, m: Draft, i: u32) -> u32 {
+    if p.steps[i.to_u64()] != 0 { return p.steps[i.to_u64()] }
+    if is_constant(m.op(i)) || m.op(i) == UNDEFINED { return p.constant(m, i) }
+    // One that is written further down.
+    let id = p.id()
+    p.steps[i.to_u64()] = id
+    id
+}
+
+/// The storage class of the variable that a place belongs to.
+priv fn Draft.storage_of(m: Draft, i: u32) -> u32 { m.storage(m.root(i)) }
+
+fn Printer.step(mut p: Printer, m: Draft, i: u32, labels: Vec<u32>) {
+    let own = m.step(i)
+    let is_place = own.op == CHAIN || own.op == VARIABLE
+    let words: Vec<u32> = []
+    if own.op != STORE {
+        words.push(if is_place { p.pointer(m, own.ty, m.storage_of(i)) } else { p.ty(m, own.ty, false) })
+        words.push(p.value(m, i))
+    }
+    match own.op {
+        VARIABLE => {
+            words.push(IN_FUNCTION)
+            if own.count > 0 { words.push(p.value(m, m.a(i, 0))) }
+        }
+        PHI => for k in 0..own.count {
+            words.push(p.value(m, m.a(i, k)))
+            words.push(labels[m.x(i, k).to_u64()])
+        }
+        SAMPLE | SAMPLE_EXPLICIT => {
+            words.push(p.value(m, m.a(i, 0)))
+            words.push(p.value(m, m.a(i, 1)))
+            if own.extra > 0 {
+                words.push(m.x(i, 0))
+                if own.count > 2 { words.push(p.value(m, m.a(i, 2))) }
+            }
+        }
+        _ => {
+            if own.op > GLSL {
+                if p.glsl == 0 { p.glsl = p.id() }
+                words.push(p.glsl)
+                words.push(own.op - GLSL)
+            }
+            for k in 0..own.count { words.push(p.value(m, m.a(i, k))) }
+            for k in 0..own.extra { words.push(m.x(i, k)) }
+        }
+    }
+    put_words(mut p.code, if own.op > GLSL { 12 } else { own.op }, words)
+}
+
+/// The words of a stage.
+fn Writer.print(w: Writer) -> Vec<u32> fails { Refused } {
+    let m = w.m
+    if m.is_unsure { fail Refused { why: "a constant that no compiler promises: a real number that a whole one doesn't hold, nothing divided by nothing, a whole number by nothing, or a place behind the end of a list" } }
+    let p = Printer { steps: Vec.filled(m.steps.len(), 0u32), types: Vec.filled(m.types.len(), 0u32), stored: Vec.filled(m.types.len(), 0u32) }
+    let nothing = p.ty(m, VOID, false)
+    let kind = p.id()
+    put_words(mut p.declared, 33, [kind, nothing])
+    let main = p.id()
+    let labels: Vec<u32> = Vec.filled(m.blocks.len(), 0u32)
+    for block in m.order { labels[block.to_u64()] = p.id() }
+    // Which of what stands outside is used at all; what a stage hands on always is.
+    let used: Vec<bool> = Vec.filled(m.steps.len(), false)
+    for own in w.outer { if m.storage(own.id) == IN_OUTPUT { used[own.id.to_u64()] = true } }
+    for block in m.order {
+        let i = m.blocks[block.to_u64()].first
+        while i != NONE {
+            if m.op(i) == LOAD || m.op(i) == STORE || m.op(i) == CHAIN {
+                used[m.root(m.a(i, 0)).to_u64()] = true
+                let shape = m.type_at(m.ty(i)).shape
+                if m.op(i) == LOAD && (shape == .List || shape == .Record) && m.storage_of(m.a(i, 0)) == IN_BLOCK { fail Refused { why: "a whole ${w.type_text(m.ty(i))} read from constants" } }
+            }
+            i = m.step(i).after
+        }
+    }
+    let interface: Vec<u32> = []
+    for own in w.outer {
+        if !used[own.id.to_u64()] { continue }
+        let (storage, ty) = (m.storage(own.id), m.ty(own.id))
+        let pointer = p.pointer(m, ty, storage)
+        let id = p.id()
+        p.steps[own.id.to_u64()] = id
+        put_words(mut p.declared, VARIABLE, [pointer, id, storage])
+        w.outer_words(mut p, m, own, id)
+        if storage == IN_INPUT || storage == IN_OUTPUT { interface.push(id) }
+    }
+    p.name(main, "main")
+    put_words(mut p.code, 54, [nothing, main, 0, kind])
+    for block in m.order {
+        let own = m.blocks[block.to_u64()]
+        put_words(mut p.code, 248, [labels[block.to_u64()]])
+        let i = own.first
+        while i != NONE {
+            p.step(m, i, labels)
+            i = m.step(i).after
+        }
+        match own.frame {
+            .Choice => put_words(mut p.code, 247, [labels[own.merge.to_u64()], 0])
+            .Loop => put_words(mut p.code, 246, [labels[own.merge.to_u64()], labels[own.again.to_u64()], own.loop_control])
+            .None => ()
+        }
+        let end = m.step(own.end)
+        let words: Vec<u32> = []
+        for k in 0..end.count { words.push(p.value(m, m.a(own.end, k))) }
+        for k in 0..end.extra { words.push(if end.op == SWITCH && k % 2 == 1 { m.x(own.end, k) } else { labels[m.x(own.end, k).to_u64()] }) }
+        put_words(mut p.code, end.op, words)
+    }
+    put_words(mut p.code, 56, [])
+    w.assembled(p, main, interface)
+}
+
+/// The names and the decorations of something outside.
+priv fn Writer.outer_words(w: Writer, mut p: Printer, m: Draft, own: Outer, id: u32) {
+    let (storage, name) = (m.storage(own.id), w.tree.source.names.text(own.name))
+    if storage == IN_INPUT || storage == IN_OUTPUT {
+        if own.built_in != UNGIVEN { put_words(mut p.decorations, 71, [id, 11, own.built_in]) } else {
+            p.name(id, "${if storage == IN_INPUT { "in" } else { "out" }}.var.$name")
+            put_words(mut p.decorations, 71, [id, 30, own.location])
+        }
+        return
+    }
+    if storage == IN_BLOCK {
+        let block = p.ty(m, m.ty(own.id), true)
+        p.name(block, "type.$name")
+        let shape = m.type_at(m.ty(own.id))
+        for k in 0..shape.count {
+            let words = [block, k].to_vec()
+            for word in text_words(w.tree.source.names.text(m.members[(shape.first + k).to_u64()].name)) { words.push(word) }
+            put_words(mut p.names, 6, words)
+        }
+    }
+    p.name(id, name)
+    put_words(mut p.decorations, 71, [id, 34, own.group])
+    put_words(mut p.decorations, 71, [id, 33, own.binding])
+}
+
+priv fn Writer.assembled(w: Writer, p: Printer, main: u32, interface: Vec<u32>) -> Vec<u32> {
+    let out = [0x0723_0203u32, 0x0001_0000, MAKER, p.next, 0].to_vec()
+    put_words(mut out, 17, [1])
+    if p.glsl != 0 {
+        let words = [p.glsl].to_vec()
+        for word in text_words("GLSL.std.450") { words.push(word) }
+        put_words(mut out, 11, words)
+    }
+    put_words(mut out, 14, [0, 1])
+    let entry = [if w.is_pixel { 4u32 } else { 0 }, main].to_vec()
+    for word in text_words("main") { entry.push(word) }
+    for id in interface { entry.push(id) }
+    put_words(mut out, 15, entry)
+    if w.is_pixel { put_words(mut out, 16, [main, 7]) }
+    // The language that the text is written in, and its version.
+    put_words(mut out, 3, [5, 600])
+    for word in p.names { out.push(word) }
+    for word in p.decorations { out.push(word) }
+    for word in p.declared { out.push(word) }
+    for word in p.code { out.push(word) }
+    out
+}

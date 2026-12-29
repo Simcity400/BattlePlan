@@ -163,9 +163,13 @@ table = [
 missed = "The hunt and the large battle reach a tenth, twelve ships don't (4.2 to 5.0). Of the large battle 75 percent are the rounds: four attacks worked out anew for every ship and hour, and the numbers of a target for every shot at her. The favourite is looked for among blocks of sixteen now: twelve ships 9 to 15 percent quicker, nothing that can be told apart for the others"
 once = "assemble with nothing kept 1.6 ms for the largest pair against 7.0 to 8.6, coarse; after its first battles a room asks for nothing more"
 
+# 26 December, Boat, Wine 9, vanilla. --final 5df5cffa08c6 and navy-shipped from 5cab099c3a, on the same machine in turn.
+# The earlier 1,024-battle yard-small row above is a pool time. The search below includes opening, serialisation and writing files.
 long_hunt = "yard-hunt, Britain DoNotEngage except raiders at zero efficiency, 670 ships, no contact by the end of 30 days. Three rounds of 16 seeds. Thread ms per hunt, Blood 1.25 throughout, Rust 24.375 to 31.875. Wall 1.104 to 1.131 and 25.690 to 39.944. The two zeroes in fight are battle hours and the hour of contact when there was one"
 fleet_search = "lab --asks and replies, AST:1936 vs HOL:1936, trade, 500 fleets. Three separate processes per program. First wall seconds Blood 19.864, Rust 178.667. Later 13.878 to 20.548 and 90.899 to 94.407. Child CPU seconds over all three 43.72 to 49.29 and 333.15 to 361.08. Different results in all three pairs, 32,000 battles and eight finalists against 30,400 and six. Answered by simtest: with the three lead-approved combat rules (rescued-once, part-before-blow, crew) set back to #2060's way (--slip 11 in bend.py, 839edad022 / ca630d5c6a), both 500-fleet and 150-fleet searches match Rust in every score, change and experience. The time --what search command excludes opening and output"
 
+# Whole processes on the plain game, Windows, both in turn: seconds of all threads / MiB private at the peak, smallest to largest. Later rounds were
+# run with the reported program and the two before it, which differ in when memory is given back.
 [[opening]]
 what = "later, content and catalogue with every starting navy: what the page waits for"
 table = "0.30 to 0.45 / 106 to 109 : 11.3 to 11.7 / 205 to 209 (Rust); four cores 0.20 to 0.28 / 106 : 10.6 / 202 to 203. Before this unit, on the same branch, 6.8 to 7.0 / 255"
@@ -188,6 +192,7 @@ table = "At the end of reading the texts, of which the large mod has 93 MiB: 328
 what = "with a recording that carries its files (long8): made anew each time but for the installed game's part, decision 7"
 table = "1.9 / 201 to 202, two later rounds in turn with the program before the ships were folded: 1.8 to 1.9 / 233. No row of Rust: its program reads the recording's battles as well in that command"
 
+# What each reader takes with nothing kept, one after the other: ms of all threads (steps of 15.6) / MiB held afterwards. `simulator costs` makes the table.
 [[owner]]
 table = [
   "mount and words, later | 31 / 54",

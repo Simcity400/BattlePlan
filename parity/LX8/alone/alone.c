@@ -188,6 +188,7 @@ static int run_nodefer_child(void) {
     pid_t child = fork();
     if (child == 0) {
         alarm(2);
+        // SA_NODEFER with SIGUSR2 in mask: SIGSEGV is unblocked and re-enters once.
         struct sigaction a = {.sa_sigaction = nodefer_handler, .sa_flags = SA_SIGINFO | SA_NODEFER};
         sigemptyset(&a.sa_mask);
         sigaddset(&a.sa_mask, SIGUSR2);
@@ -198,6 +199,7 @@ static int run_nodefer_child(void) {
         faults();
         if (nodefer_depth != 2 || observed_usr2 != 1 || observed_segv != 0) _exit(2);
         sys_catch_end();
+        // SA_NODEFER with SIGSEGV explicitly in sa_mask: SIGSEGV stays blocked.
         struct sigaction c = {.sa_handler = mask_plain, .sa_flags = SA_NODEFER};
         sigemptyset(&c.sa_mask);
         sigaddset(&c.sa_mask, SIGSEGV);
@@ -303,6 +305,7 @@ static int run_onstack_child(int want_onstack) {
     waitpid(child, &st, 0);
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
+// Fail the second installation, after the first disposition has changed.
 static int refuse_bus;
 extern int __real_sigaction(int number, const struct sigaction *action, struct sigaction *previous);
 int __wrap_sigaction(int number, const struct sigaction *action, struct sigaction *previous) {

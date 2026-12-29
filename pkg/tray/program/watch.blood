@@ -30,6 +30,8 @@ priv fn Blocked.is_over(blocked: Blocked, shelves: Shelves) -> bool {
 struct After {
     /// The next try with this game may go better.
     tries_again: bool = false
+    /// And at once, for the game goes on and hours are missing until then.
+    is_at_once: bool = false
     is_held: bool = false
     /// Held until another campaign or another loading of it is there.
     is_until_load: bool = false
@@ -41,7 +43,11 @@ struct After {
     /// Nothing may begin, because an update is being installed or the program ends: it is looked again after a while, not at once and over and over.
     is_put_off: bool = false
 }
-fn After.failed(failed: recorder.session.Failed) -> After { After { tries_again: failed.tries_again(), is_held: true } }
+/// Whoever pressed Stop has it also when saving broke off, and the next load is recorded as behind any other stop.
+fn After.failed(failed: recorder.session.Failed) -> After {
+    let tries_again = failed.begins_anew()
+    After { tries_again, is_at_once: tries_again && failed.broke_off(), is_held: true, is_until_load: failed.was_asked }
+}
 /// `was_stopped`: somebody asked for the end.
 fn After.captured(captured: recorder.session.Captured, was_stopped: bool) -> After {
     let is_rerouted = captured.rerouted && !was_stopped
@@ -150,7 +156,9 @@ priv fn Held.follow_games(held: Held, mut watch: Watch, found: [publish.games.Ga
     let now: Vec<(u32, u64)> = [(own.pid, own.start_time) for own in found]
     let has_left = watch.present.any({ seen => !now.contains(seen) })
     watch.present = now
-    if !watch.has_ended_abandoned || has_left || watch.abandoned.is_due(std.sys.Clock.now()) {
+    let owes_hours = held.owes_hours.load(.Acquire)
+    if owes_hours { held.owes_hours.store(false, .Release) }
+    if owes_hours || !watch.has_ended_abandoned || has_left || watch.abandoned.is_due(std.sys.Clock.now()) {
         let ended = held.end_abandoned(shelves)
         held.has_looked.store(true, .Release)
         if ended is .Some(is_unsettled) {
@@ -181,7 +189,7 @@ priv fn Held.end_abandoned(held: Held, shelves: Shelves) -> Option<bool> needs {
         for words in pass.told { told.push(words.clone()) }
     }
     held.gives_back(move receipt)
-    if !told.is_empty() { held.known.with { mut known => known.course.has_recovered(told); held.settle(mut known) } }
+    held.recovered(told)
     held.tell(.Recordings)
     .Some(is_unsettled)
 }
@@ -189,16 +197,25 @@ priv fn Held.end_abandoned(held: Held, shelves: Shelves) -> Option<bool> needs {
 /// How long after the last game recordings get what they lack. Somebody may start it again at once.
 priv const SETTLES: u64 = 60 * SECOND
 priv fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { Outside } {
+    if on_battery() {
+        held.stop_packing(mut watch)
+        // The tray can leave while unplugged. A return to mains begins a fresh quiet minute.
+        held.has_packed.store(true, .Release)
+        return
+    }
     let now = std.sys.Clock.now()
     let since = watch.closed_at ?? now
     watch.closed_at = .Some(since)
-    if watch.is_treating || now - since < SETTLES { return }
+    if watch.is_treating || now - since < SETTLES || held.adding.load(.Acquire) > 0 { return }
     watch.is_treating = true
-    // The latest first: that is the one somebody opens next.
+    held.treat(newest_first(saved_files(true_path(shelves.root()), true).paths), .WithLooks)
+}
+/// Both the immediate findings and the later packing pass start with the most recently played campaign.
+fn newest_first(paths: [str]) -> Vec<str> needs { std.sys.Fs } {
     let files: Vec<(i64, str)> = []
-    for path in saved_files(true_path(shelves.root()), true).paths { if stamp_of(path) is .Some(stamp) { files.push((stamp.modified, path.clone())) } }
+    for path in paths { if stamp_of(path) is .Some(stamp) { files.push((stamp.modified, path.clone())) } }
     files.sort_by { a, b => b.0.cmp(a.0) }
-    held.treat([own.1.clone() for own in files], .WithLooks)
+    [own.1.clone() for own in files]
 }
 priv fn Held.stop_packing(held: Held, mut watch: Watch) {
     watch.closed_at = .None
@@ -254,7 +271,8 @@ priv fn Held.weigh(held: Held, mut watch: Watch, after: After, start: u64, was_w
     let load: Option<recorder.session.CampaignLoad> = if loaded is .Some(now) { .Some(now.at.clone()) } else { .None }
     if after.tries_again {
         watch.has_ended_abandoned = false
-        let _ = watch.attach.again(std.sys.Clock.now())
+        let now = std.sys.Clock.now()
+        let _ = if after.is_at_once { watch.attach.at_once(now) } else { watch.attach.again(now) }
         watch.pressed = if was_wanted { .Some(if load is .Some(at) { .Some(at.campaign.clone()) } else { .None }) } else { .None }
     } else {
         watch.attach.rest()

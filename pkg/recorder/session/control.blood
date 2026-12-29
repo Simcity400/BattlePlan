@@ -22,12 +22,14 @@ priv struct Asked {
 /// One for the recorder, lent to every thread and used for one recording after the other. It also remembers the games in which a
 /// collector may still turn up after somebody gave up waiting for it, and the native game that it has launched (launch.blood). It has to be
 /// closed, but isn't marked `linear`: the compiler lends no value with that mark to a task.
-pub struct Control { priv asked: Mutex<Asked>, priv loadings: publish.games.Loadings, priv launching: Mutex<Launching> }
+pub struct Control { priv asked: Mutex<Asked>, priv loadings: publish.games.Loadings, priv launching: Mutex<Launching>, priv adding: Mutex<Vec<Adding>> }
 
-pub fn Control.new() -> Control { Control { asked: Mutex.new<Asked>(Asked {}), loadings: publish.games.Loadings.new(), launching: Mutex.new<Launching>(Launching.nothing()) } }
+pub fn Control.new() -> Control { Control { asked: Mutex.new<Asked>(Asked {}), loadings: publish.games.Loadings.new(), launching: Mutex.new<Launching>(Launching.nothing()), adding: Mutex.new<Vec<Adding>>(Vec.new_linear<Adding>()) } }
 /// A game that was launched plays on, and what is recorded in it is recorded until it ends.
-pub fn Control.close(move control: Control) needs { Looking } {
-    let Control { asked, loadings, launching } = move control
+pub fn Control.close(move control: Control) needs { Looking, std.sys.Process } {
+    let Control { asked, loadings, launching, adding } = move control
+    let left = Mutex.into_inner(move adding)
+    left.drain_with({ move own => own.end() })
     let _ = Mutex.into_inner(move asked)
     loadings.close()
     let held = Mutex.into_inner(move launching)
@@ -63,6 +65,16 @@ pub fn Control.set_aside(control: Control, campaign: str, discard: bool) -> bool
         asked.is_accepting
     }
 }
+
+/// The helper of a recording that was saved while hours of it still waited, once `record` has come back with `Captured.is_adding`. Whoever takes it follows it to its end, on a task of its own:
+/// nothing else waits for it. `Owner` is asked about the session's loads as before.
+///
+///     for adding in move control.take_adding() {
+///         while adding.next() is .Left(hours) { .. }                             // once a second
+///         adding.end()
+///     }
+pub fn Control.take_adding(control: Control) -> Vec<Adding> { control.adding.with { mut held => std.mem.replace(mut held, Vec.new_linear<Adding>()) } }
+fn Control.keep_adding(control: Control, move adding: Adding) { control.adding.with { mut held => held.push_linear(move adding) } }
 
 /// Which games a collector may still turn up in.
 fn Control.loadings(control: Control) -> view publish.games.Loadings from { control } { control.loadings }
@@ -105,6 +117,13 @@ pub fn Backoff.again(mut backoff: Backoff, now: u64) -> u64 {
     backoff.wait = std.num.min(std.num.max(backoff.wait * 2, FIRST_WAIT), backoff.longest)
     backoff.at = .Some(now + backoff.wait)
     backoff.wait
+}
+/// The same when the hours count and nothing speaks against it: at once the first time, and from then on as `again`.
+pub fn Backoff.at_once(mut backoff: Backoff, now: u64) -> u64 {
+    if backoff.wait != 0 { return backoff.again(now) }
+    backoff.wait = 1
+    backoff.at = .Some(now)
+    0
 }
 /// Something went well: nothing is planned, and the next wait is the shortest again.
 pub fn Backoff.rest(mut backoff: Backoff) {

@@ -227,14 +227,41 @@ pub fn HourWriter.hour_in_steps(mut writer: HourWriter, mut store: record.column
     if writer.going is .Some(going) && going.tables is .None { fail .Misused { why: "a run taken up writes no hour before the recorder's tables are rebuilt" } }
     let at = writer.file.run_at(open.run)?
     let taken = std.mem.replace(mut writer.going, .None)
-    let .Some(going) = move taken else { return }
-    let Going { tables, .. } = move going
-    let .Some(hours) = move tables else { return }
+    let tables: Result<HourTables, record.write.NotWritten> = match move taken {
+        .Some(Going { tables: .Some(hours), .. }) => .Ok(move hours)
+        .Some(Going { tables: .None, .. }) => .Err(.Misused { why: "run ${open.run} lost its tables before hour $hour" })
+        .None => .Err(.Misused { why: "run ${open.run} disappeared before hour $hour" })
+    }
+    let hours = writer.file.or_shut(move tables)?
     let done = try hours.hour(mut store, mut writer.file, at, hour, step)
     writer.going = .Some(Going { at: HoursOpen { next: if done is .Ok(_) { hour + 1 } else { hour }, ..open }, tables: .Some(move hours), extras: [] })
     // Part of the hour is in the tables then, and nothing takes it out again.
     writer.file.or_shut(move done)?
     writer.file.end_hour_in_steps(at, hour, step)?
+}
+
+/// From now on the run that goes on tells of these tables (`record.write.OpenRun.follow`) and takes the parts of these findings (`put_parts`). Returns the tables as they were declared, or
+/// nothing where it can take none, because other runs have findings of another version.
+pub fn HourWriter.follow(mut writer: HourWriter, followed: [record.write.Followed], names: [record.write.FoundName]) -> Option<record.file.RunDirectory> fails { record.write.NotWritten } {
+    let .Some(open) = writer.open() else { fail .Misused { why: "no run is under way to follow" } }
+    let at = writer.file.run_at(open.run)?
+    let declared = writer.file.runs[at].directory.clone()
+    if !writer.file.declare_parts(at, names)? { return .None }
+    writer.file.runs[at].follow(followed)
+    .Some(declared)
+}
+/// Stores parts of findings of the run that goes on. The next commit names them.
+pub fn HourWriter.put_parts(mut writer: HourWriter, names: [record.write.FoundName], parts: [record.write.FoundPart]) needs { record.write.Writing } fails { record.write.NotWritten } {
+    if parts.is_empty() { return }
+    let .Some(open) = writer.open() else { fail .Misused { why: "no run is under way that parts belong to" } }
+    let at = writer.file.run_at(open.run)?
+    writer.file.put_parts(at, names, parts)?
+}
+/// What the hours since the last time have to tell.
+pub fn HourWriter.take_told(mut writer: HourWriter) -> Option<record.write.Told> {
+    let .Some(open) = writer.open() else { return .None }
+    let .Ok(at) = try writer.file.run_at(open.run) else { return .None }
+    .Some(writer.file.runs[at].take_told())
 }
 
 /// Commits more often or less often from now on: a recorder that falls behind waits longer.

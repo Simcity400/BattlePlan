@@ -1,6 +1,13 @@
 /// How others call this folder. The compiler looks into a body only when something reaches it, so each example is reached from a test.
 namespace map.windows.land_combat.host
 
+test "a state window releases its factory estimate across either month boundary" {
+    let february = state_month(43_800_800)
+    assert !february.holds(43_800_743) && february.holds(43_800_744)
+    assert february.holds(43_801_415) && !february.holds(43_801_416)
+    assert state_month(0) == record.hour.Held.at(0)
+}
+
 /// The examples need a loaded map, so they are compiled and not run: whoever compares the windows runs the same calls.
 priv fn has_map() -> bool { false }
 

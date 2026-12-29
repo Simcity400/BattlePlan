@@ -100,7 +100,7 @@ fn RaidDesk.hours_of(own: RaidDesk, mut pen: RaidPen, raid: record.tables.domain
     }
     if raid.phase == LAUNCHED {
         let travelled = map.cards.present(raid.travelled, map.view.ribbons.PLANE_UNRECORDED)?
-        let speed = own.hour.speed_of(raid, kind)?
+        let speed = own.hour.speed_of(raid, kind, own.hour.raids.rules)?
         let ways = RaidWays.new()
         let distance = own.hour.distance_of(mut pen.e, raid, scope, mut ways)?
         elapsed = map.view.ribbons.elapsed_hours(travelled, speed)

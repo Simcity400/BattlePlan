@@ -1,7 +1,7 @@
 /// `adjacencies.csv`: crossings between provinces, and which of them nobody passes.
 namespace content.map.adjacencies
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Adjacency {
     pub r#from: u32
     pub to: u32

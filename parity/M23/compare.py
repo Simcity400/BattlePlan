@@ -19,6 +19,7 @@ INPUTS = [
     ("box", ["drag", "map:3200,1500", "--by", "128,80", "--button", "primary"]),
     ("pan", ["key", "Right", "--seconds", "0.5"]),
     ("drag", ["drag", "map:3200,1500", "--by", "150,0", "--button", "middle"]),
+    # Switch Camera (app-state/src/keys.rs). The camera buttons can be in the overflow menu.
     ("choose-walk", ["key", "F12"]),
     ("walk", ["click", "at:800,400"]),
     ("walking", ["key", "W", "--seconds", "0.5"]),
@@ -82,6 +83,7 @@ def session(folder, app, recording, profile, deadline):
                 call("app", "wait", "--seconds", "1")
                 answer = call("app", "map", "--report")
         finally:
+            # Preserve the last report too if a transition never settles.
             value = {"camera": answer["camera"], "report": answer["report"]}
             (folder / f"{label}.json").write_text(json.dumps(value, indent=2), encoding="utf-8")
         print(folder.name, label, value["report"]["mode"], flush=True)
@@ -105,6 +107,7 @@ def session(folder, app, recording, profile, deadline):
 
 def play(call, report, picture, bounds, modes):
     first, last = bounds["first"]["hour"], bounds["last"]["hour"]
+    # Opening cameras can be implicit (null in app map). Use those scenes before the first move.
     for name, share, step, extra in sorted(GOLDEN["SCENES"], key=lambda scene: "--camera" in scene[3]):
         options = dict(zip(extra[::2], extra[1::2]))
         start = first + int((last - first - step * GOLDEN["FRAMES"]) * share)

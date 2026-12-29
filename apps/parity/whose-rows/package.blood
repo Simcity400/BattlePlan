@@ -1,0 +1,12 @@
+/// The rows of a country read from its leaves, beside those of the whole finding. Its head says what it prints.
+Package {
+    name: "parity_whose_rows"
+    entry: "parity_whose_rows.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

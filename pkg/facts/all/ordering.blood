@@ -1,4 +1,4 @@
-/// The rows of an answer in another order, and the widest text of a column: both look at all rows, whatever a page shows of them.
+/// The rows of an answer in another order, including rows outside the visible page.
 namespace facts.all
 
 /// Compares two figures of a column. Rows without one come last in both directions; an incomplete figure counts as it stands.
@@ -99,36 +99,3 @@ priv fn words_of(text: Option<value.Value<value.Text>>) -> str {
     let .Some(own) = text else { return "" }
     if own.measured() is .Some(words) { words.text().to_owned() } else { "" }
 }
-
-/// The widest text in one of an answer's columns of texts, over all of its rows. Each text is measured once, on this thread. What
-/// was measured for this version of the answer in this style is not measured again.
-pub fn widest(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, text: u64, style: glyph.TypeStyle) -> facts.kit.Widest needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, draw.text.Measure } fails { record.file.Refused } {
-    let hour = out.of[place].answer.at.hour
-    let version = out.of[place].answer.version
-    for width in out.of[place].widths { if width.version == version && width.text == text && same_style(width.style, style) && width.widest.held.holds(hour) { return width.widest } }
-    let every: Vec<u32> = [row.to_u32() for row in 0..out.of[place].answer.keys.len()]
-    let named = names(on, kept, found, mut out, place, every)?
-    let widest = facts.kit.Widest { width: 0.0, row: .None, lacks: false, held: named.held.and(out.of[place].answer.held) }
-    let seen: Set<str> = Set.new()
-    for row in 0..every.len() {
-        let words = words_of(named.texts[text][row])
-        if words.is_empty() { widest.lacks = true; continue }
-        if !seen.insert(words.clone()) { continue }
-        let width = draw.text.Measure.width(words, style)
-        if widest.row is .None || width > widest.width {
-            widest.width = width
-            widest.row = .Some(every[row])
-        }
-    }
-    note_width(mut out.of[place].widths, Width { version, text, style, widest }, hour)
-    widest
-}
-/// A width that was measured, and of what.
-@derive(Copy)
-struct Width { version: u64, text: u64, style: glyph.TypeStyle, widest: facts.kit.Widest }
-/// Puts it in the place of an older one, and drops those of another version or of other hours.
-priv fn note_width(mut widths: Vec<Width>, width: Width, hour: i32) {
-    widths.retain { held => held.version == width.version && held.widest.held.holds(hour) && !(held.text == width.text && same_style(held.style, width.style)) }
-    widths.push(width)
-}
-priv fn same_style(a: glyph.TypeStyle, b: glyph.TypeStyle) -> bool { a.size == b.size && a.weight == b.weight && a.tracking == b.tracking && a.tabular == b.tabular && a.family == b.family }

@@ -14,6 +14,7 @@ flight fails when ONE picture holds the thread that draws for 8 ms or more (16.7
 name = "flight"
 kind = "limit"
 what = "what each picture of a camera that moves costs the thread that draws, cold, warm and while the time plays"
+# RECORDING HOUR PLACES, with the user folder: each of them has to hold.
 courses = [
     "uk8 60816500 dense;4300,1500 (uk): a country with a navy",
     "long8 60820000 dense;4300,1500 (campaign): the front in winter",

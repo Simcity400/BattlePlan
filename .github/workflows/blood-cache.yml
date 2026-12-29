@@ -16,8 +16,8 @@ env:
 jobs:
   warm:
     if: >-
-      vars.BATTLEPLAN_BLOOD_LINUX_URL != '' && vars.BATTLEPLAN_LINUX_DXC_URL != '' && vars.BATTLEPLAN_BLOOD_WINDOWS_URL != '' && (github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository))
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
     name: store ${{ matrix.store }}
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 300
@@ -45,8 +45,6 @@ jobs:
         with:
           python-version: '3.11'
       - uses: ./.github/actions/blood
-        env:
-          BATTLEPLAN_BLOOD_ARCHIVE: ${{ vars[format('BATTLEPLAN_BLOOD_{0}_URL', matrix.target)] }}
         with:
           target: ${{ matrix.target }}
           packages: ${{ matrix.packages }}

@@ -2,7 +2,6 @@
 #include "ledger.h"
 #include "../../../pkg/collector/native/list.h"
 
-_Atomic(u32) core_gate, core_fences = 1;
 static _Atomic(u32) closings, for_a_stop, waiting, admitted, batches_seen;
 static _Atomic(u32) turns, served, serves, asked, answered;
 static u32 answers;
@@ -14,7 +13,6 @@ static _Atomic(u64) reads[2], refused, late_hours, longest_wait, waited_for, shu
 static _Atomic(u32) telling, kept_waiting;
 static Thread *_Atomic stands_still;
 static _Atomic(u32) reads_behind, looks_at_writers, is_last, reads_past;
-_Atomic(u32) core_lapsed;
 static _Atomic(u32) goes_without, cut_short;
 static _Atomic(u64) times_without, moves;
 static int is_torn;
@@ -26,7 +24,11 @@ u32 core_waiting(void) { return atomic_load(&waiting); }
 HANDLE core_reader(void) { return reader; }
 
 static void raise_reader(void) { SetThreadPriority(reader, THREAD_PRIORITY_HIGHEST); }
-static void rise(void) { if (atomic_exchange(&is_calm, 0)) raise_reader(); }
+static void rise(void) {
+    if (!atomic_exchange(&is_calm, 0)) return;
+    core_side_rises(BY_THE_NEXT_HOUR);
+    raise_reader();
+}
 static void hurry_reader(void) {
     rise();
     if (!atomic_exchange(&crews_hurry, 1)) core_readers_hurry();
@@ -41,7 +43,7 @@ static void crews_rest(void) {
 }
 void core_moves(void) { atomic_fetch_add_explicit(&moves, 1, memory_order_relaxed); }
 static u64 moves_now(void) { return atomic_load_explicit(&moves, memory_order_relaxed) + list_done(); }
-typedef struct Wait { u64 since, looked, moves, ran, silent, idle; } Wait;
+typedef struct Wait { u64 since, looked, moves, ran, silent, idle; int is_halfway; } Wait;
 static Wait begin_to_wait(void) {
     u64 since = now();
     core_moment_waits(since);
@@ -95,6 +97,7 @@ static int reader_stands(Wait *w) {
     if (has_worked) w->ran = ran;
     w->looked = at;
     w->moves = moved;
+    if (!w->is_halfway && w->idle > longest / 2) { w->is_halfway = 1; core_stands_halfway(); }
     return w->idle > longest || w->silent > WHILE_IT_RUNS * longest;
 }
 enum { LAPSE_BEGINS = 1, HAS_LAPSED };
@@ -106,6 +109,7 @@ static void go_without(void) {
     if (closing && !(closing & OF_A_STOP)) {
         if (atomic_compare_exchange_strong(&core_lapsed, &nobody, LAPSE_BEGINS)) {
             atomic_fetch_add(&times_without, 1);
+            core_stood();
             core_world_lapses();
             atomic_store(&core_lapsed, HAS_LAPSED);
         }
@@ -115,6 +119,9 @@ static void go_without(void) {
     wake_reader();
     next_turn();
 }
+#ifdef REHEARSAL
+void core_goes_without(void) { go_without(); }
+#endif
 static void help_or_wait(u32 turn, Wait *w) {
     if (list_help()) return;
     int has_end = w && reader && !is_reader && !(atomic_load(&core_gate) & OF_A_STOP);
@@ -268,23 +275,27 @@ u32 core_reads_past(const Thread *t) { return atomic_load(&reads_past) && t != a
 static int somebody_needs_it(void) { return (atomic_load(&core_gate) || atomic_load(&kept_waiting) || atomic_load(&core_hour_waits) || atomic_load(&core_world_waits)) && core_waiting(); }
 static void slow_down(void) {
     crews_rest();
+    core_may_go_anywhere();
     atomic_store(&is_calm, 1);
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    core_side_gives_way();
     if (somebody_needs_it()) { raise_reader(); hurry_reader(); }
     core_reach(AT_LOWERED);
 }
 
-void core_reading_is_over(void) {
+u32 core_reading_is_over(void) {
     u32 closing = atomic_exchange(&reads_behind, 0);
-    if (!closing) return;
-    core_world_is_read();
+    if (!closing) return !is_torn;
+    int is_one_world = core_world_is_read();
+    core_reach(AT_OVER);
     atomic_store(&telling, 1);
-    is_torn = !open_gate(closing);
+    is_torn = !open_gate(closing) || !is_one_world;
     if (is_reader) slow_down();
+    return !is_torn;
 }
 static void has_told(void) {
     if (!atomic_exchange(&telling, 0)) return;
     core_moment_told();
+    core_heap_hour();
     if (is_reader) crews_rest();
     next_turn();
 }
@@ -295,6 +306,7 @@ static void read_hour(u32 placement, u32 closing) {
     Capture capture;
     core_phase = P_ACQUISITION;
     atomic_store(&shut_since, now());
+    core_side_rises(BY_THE_GATE);
     crews_beside();
     if ((placement == HELD || core_waiting()) && !atomic_exchange(&crews_hurry, 1)) core_readers_hurry();
     core_reach(AT_GATE);
@@ -306,17 +318,20 @@ static void read_hour(u32 placement, u32 closing) {
     if (out == STILL_IN) {
         atomic_fetch_add(&refused, 1);
         if (placement == BESIDE && atomic_load(&kept_waiting)) answers = atomic_load(&answered);
-    } else if (is_torn = 0, core_notes_play() && (core_events_number(), core_passes_look(), core_capture(placement, &capture))) {
+    } else if (is_torn = 0, core_events_cut(), core_notes_play() && (core_events_number(), core_passes_look(), core_capture(placement, &capture))) {
         core_attempted_hour = capture.hour;
         atomic_store(&reads_behind, closing);
-        u32 answer = core_answer(core_read, &capture, "reading an hour");
+        u32 answer = core_try(core_read, &capture, "reading an hour");
+        int is_broken = !answer && !core_is_gone() && core_outlives_reading("reading an hour");
+        if (is_broken) answer = core_frame_is_staged() ? STAGED : UNREADABLE;
         atomic_store(&reads_behind, 0);
         core_attempted_hour = NO_HOUR;
         if (is_torn || (atomic_load(&core_gate) != closing && !atomic_load(&telling))) answer = answer ? UNREADABLE : answer;
         core_frame_settle(answer, &capture);
+        if (is_broken) core_hour_is_broken();
         if (answer == STAGED || answer == NOTHING) atomic_store(&cut_short, 0);
         if (answer != NOTHING) atomic_fetch_add(&reads[placement], 1);
-        if (answer == STAGED && capture.late) atomic_fetch_add(&late_hours, 1);
+        if (answer == STAGED && capture.late) { atomic_fetch_add(&late_hours, 1); core_side_was_late(); }
         if (answer == STAGED && capture.late == HALF_DONE) atomic_fetch_add(&half_done, 1);
         if (answer != NOTHING && placement == BESIDE) core_read_away();
     }
@@ -347,6 +362,7 @@ static void wake_reader(void) {
 static void ask_reader(_Atomic(u32) *wants) {
     atomic_store(&game_runs_on, core_processor());
     atomic_store(wants, 1);
+    rise();
     wake_reader();
 }
 static int has_room_to_read(void) {
@@ -463,14 +479,15 @@ static void comes_back(void) {
     atomic_store(&shut_since, 0);
     atomic_store(&answered, atomic_load(&asked));
     core_step("reading_cut_short: the game went on without it", NULL, (i64)atomic_load(&times_without));
+    core_tell_what_stood();
     core_world_resumes();
 }
 static DWORD WINAPI run_reader(void *unused) {
     (void)unused;
     is_reader = 1;
     for (;;) {
-        u32 nothing = 0;
-        if (!atomic_exchange(&work, 0)) { WaitOnAddress(&work, &nothing, sizeof nothing, INFINITE); continue; }
+        core_side = SIDE_HIGH;
+        if (!atomic_exchange(&work, 0)) { core_waits_idle(&work, 0, INFINITE); continue; }
         if (atomic_load(&is_over)) break;
         core_keep_away(atomic_load(&game_runs_on));
         if (atomic_exchange(&wants_held, 0)) { read_for_them(); has_told(); }
@@ -478,6 +495,7 @@ static DWORD WINAPI run_reader(void *unused) {
         comes_back();
         atomic_store(&is_calm, 0);
         raise_reader();
+        core_keep_away(atomic_load(&game_runs_on));
     }
     return 0;
 }
@@ -494,6 +512,7 @@ static int can_be_raised(void) {
     SetThreadPriority(reader, THREAD_PRIORITY_HIGHEST);
     return GetThreadPriority(reader) != THREAD_PRIORITY_NORMAL;
 }
+static void held_up(void) { core_side_rises(BY_A_LOCK); }
 u32 core_reader_start(void) {
     enum { SHARP = 2 };
     if (flush_is_felt()) atomic_store(&core_fences, 0);
@@ -504,6 +523,8 @@ u32 core_reader_start(void) {
     list_calls(call_helpers);
     void slots_turn_away(void (*how)(void));
     slots_turn_away(core_turn_away);
+    void slots_when_held_up(void (*how)(void));
+    slots_when_held_up(held_up);
     reader = core_thread(run_reader);
     if (!reader) return 0;
     if (can_be_raised()) return 1;
@@ -543,9 +564,9 @@ void core_gate_ends(void) {
     atomic_fetch_add(&served, 1);
 }
 
-typedef struct GateReport { u64 beside, held, refused, longest_wait, waited, admitted, batches_seen, away, away_failures, shut, longest_shut, late, half_done, fences, without; } GateReport;
+typedef struct GateReport { u64 beside, held, refused, longest_wait, waited, admitted, batches_seen, away, away_failures, shut, longest_shut, late, half_done, fences, without, broken; } GateReport;
 extern _Atomic(u64) core_away_captures, core_away_failures;
 void core_gate_report(GateReport *out) {
     *out = (GateReport){atomic_load(&reads[BESIDE]), atomic_load(&reads[HELD]), atomic_load(&refused), atomic_load(&longest_wait), atomic_load(&waited_for),
-        core_admitted(), atomic_load(&batches_seen), atomic_load(&core_away_captures), atomic_load(&core_away_failures), atomic_load(&shut_for), atomic_load(&longest_shut), atomic_load(&late_hours), atomic_load(&half_done), atomic_load(&core_fences), atomic_load(&times_without)};
+        core_admitted(), atomic_load(&batches_seen), atomic_load(&core_away_captures), atomic_load(&core_away_failures), atomic_load(&shut_for), atomic_load(&longest_shut), atomic_load(&late_hours), atomic_load(&half_done), atomic_load(&core_fences), atomic_load(&times_without), core_readings_broken()};
 }

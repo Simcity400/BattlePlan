@@ -152,12 +152,14 @@ priv fn begin_shutdown(mut meta: Vec<ConnMeta>, mut handles: Vec<ConnHandles>, m
 
 priv shareable service Observer {
     fn state(id: u64, state: ConnState)
+    fn first_bytes(id: u64)
 }
 priv layer QuietObserver: Observer {
     fn state(_: u64, _: ConnState) {}
+    fn first_bytes(_: u64) {}
 }
 
-priv fn talk_worker(id: u64, is_overflow: bool, handoff: std.sync.Channel<WorkerStart>, started: std.sync.Channel<bool>, limits: Limits) needs { Handler, System, std.sys.Net, std.sys.Clock } {
+priv fn talk_worker(id: u64, is_overflow: bool, handoff: std.sync.Channel<WorkerStart>, started: std.sync.Channel<bool>, limits: Limits) needs { Handler, Observer, System, std.sys.Net, std.sys.Clock } {
     let got = try handoff.recv()
     let _ = started.send(true)
     let start = match move got {
@@ -177,6 +179,7 @@ priv fn talk_worker(id: u64, is_overflow: bool, handoff: std.sync.Channel<Worker
             break
         } }
         let deadline = std.sys.Clock.now().saturating_add(rest_within)
+        Observer.first_bytes(id)
         if !inbox.tell(.Claim { id }) { break }
         let claimed = match (try claim_reply.recv()) { .Ok(ok) => ok, .Err(_) => false }
         if !claimed { break }
@@ -198,7 +201,7 @@ priv fn talk_worker(id: u64, is_overflow: bool, handoff: std.sync.Channel<Worker
         }
         let _ = inbox.tell(.BeginWork { id })
         let goes_on = Handler.hear(mut stream, frame, !is_overflow)
-        if !goes_on || is_overflow { break }
+        if !goes_on || is_overflow || evict.is_stopped() { break }
         idle_within = .None
         let _ = inbox.tell(.BackToIdle { id, now: std.sys.Clock.now() })
     }
@@ -334,7 +337,9 @@ priv fn run_owner(
                 }
                 .Some(.Claim { id }) => {
                     if index_of(meta, id) is .Some(at) {
-                        let allowed = !shutting_down && meta[at].state == .Idle
+                        // The worker read the start of a frame before it saw the eviction.
+                        // Answer that frame, then give the slot back instead of going idle.
+                        let allowed = !shutting_down && (meta[at].state == .Idle || meta[at].state == .Evicting)
                         if allowed {
                             meta[at].state = .Receiving
                             Observer.state(id, .Receiving)

@@ -30,9 +30,9 @@ pub fn Silence.why(silence: Silence) -> str {
     match silence { .Absent => "it isn\u{2019}t running", .Late => "it said nothing in time", .TakenBack => "the request was taken back", .Broken(why) => why.clone() }
 }
 
-/// A request as the recorder takes it. `profile`: the folder of the settings that it is for. `generation`: only that run of the recorder may do it.
-pub fn request(command: str, profile: str, generation: Option<str>, move args: Vec<(str, std.json.Value)>) -> std.json.Value {
-    let members: Vec<(str, std.json.Value)> = [("args", game.json.object(move args)), ("command", game.json.of_text(command)), ("profile", game.json.of_text(profile))]
+/// A request as the recorder takes it. `profile` and `data`: the settings and data folders that it is for. `generation`: only that run of the recorder may do it.
+pub fn request(command: str, profile: str, data: str, generation: Option<str>, move args: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let members: Vec<(str, std.json.Value)> = [("args", game.json.object(move args)), ("command", game.json.of_text(command)), ("dataFolder", game.json.of_text(data)), ("profile", game.json.of_text(profile))]
     if generation is .Some(own) { members.push(("generation", game.json.of_text(own))) }
     game.json.object(move members)
 }

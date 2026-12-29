@@ -18,7 +18,7 @@ pub struct Content {
     /// The texts that scripts choose.
     scripted: script.triggers.Part<content.texts.scripted_localisation.LazyNames>
     /// How often the brackets that a bracket gave are filled in.
-    recursion: i32
+    recursion: Result<i32, str>
     pub recorded_language: str
     state_names: std.BTreeMap<u32, Result<str, str>>
     templates: script.triggers.Part<content.politics.faction_templates.Catalog>
@@ -52,8 +52,11 @@ pub fn Content.read_texts(mut own: Content, layers: content.layers.Layers, names
 /// Reads the rest. `language` is the one the recording was made in. `numeric` and `rules` come from the tables of the game's program.
 pub fn Content.read(layers: content.layers.Layers, before: ReadBefore, language: str, numeric: Result<exe.numeric.Tables, content.Refused>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading } fails { content.Failure } { Content.read_with(layers, before, language, numeric, rules, false)? }
 priv fn Content.read_with(layers: content.layers.Layers, before: ReadBefore, language: str, numeric: Result<exe.numeric.Tables, content.Refused>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, is_sparing: bool) -> Content needs { content.Reading } fails { content.Failure } {
-    let recursion = before.defines.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION") catch { failure => fail content.Failure.invalid("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: ${failure.why}") }
-    let made = Content.empty(language, recursion)
+    let recursion: Result<i32, str> = match move (try before.defines.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION")) {
+        .Ok(limit) => .Ok(limit)
+        .Err(failure) => .Err("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: ${failure.why}")
+    }
+    let made = Content.empty(language, move recursion)
     if before.states is .Some(states) { states.definitions().for_each { id, state => made.state_names.insert(id, state.name_key.clone()) } }
     let read = std.tasks.par_map_dynamic(PIECES, 1) { piece => read_piece(layers, before, piece, is_sparing) }
     for one in move read {
@@ -97,12 +100,16 @@ priv fn part_of<T>(what: str, move read: Result<T, content.Failure>) -> script.t
     match move read { .Ok(value) => script.triggers.Part.of_value(value), .Err(failure) => script.triggers.Part.refused("$what${failure.why}") }
 }
 /// Content in which nothing is written: what a small made-up game starts from.
-fn Content.empty(language: str, recursion: i32) -> Content {
+fn Content.empty(language: str, move recursion: Result<i32, str>) -> Content {
     Content {
         scripted: script.triggers.Part.refused("scripted localisation is not read"), recursion, recorded_language: language.clone(), state_names: std.BTreeMap.new()
         templates: script.triggers.Part.refused("Faction templates are not read"), statics: script.triggers.Part.refused("static modifiers are not read"), terrains: script.triggers.Part.refused("terrain definitions are not read"), numeric: .Ok(Map.new()), rules: .Err("the rules of the game's program are not read")
         balance_files: script.triggers.Part.refused("the balances of power are not read"), doubts: [content.layers.reach.Catalogue.default(), content.layers.reach.Catalogue.default()]
     }
+}
+/// Content holding only the recorded language and recursion limit, refusing everything else so texts needing no scripts answer before `.Scripts` is read.
+pub fn Content.minimal(language: str, recursion: i32) -> Content {
+    Content { numeric: .Err("numeric properties are not read"), ..Content.empty(language, .Ok(recursion)) }
 }
 
 priv fn handlers_of(tables: exe.numeric.Tables) -> Map<str, Result<Handler, str>> {

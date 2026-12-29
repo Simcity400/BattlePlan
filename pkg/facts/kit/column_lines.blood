@@ -200,6 +200,9 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
             }
             drawn.push(targets)
         }
+        // Before any other goes on: from the first change behind the block no line can be ended in this hour any more.
+        now.sort()
+        end_gone(shown, now, from, mut out)
         let next = from
         loop {
             let through = std.num.min(end, out.block_through(next))
@@ -207,8 +210,6 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
             if through == end { break }
             next = through + 1
         }
-        now.sort()
-        end_gone(shown, now, from, mut out)
         shown = now
     }
     true

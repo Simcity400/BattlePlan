@@ -4,6 +4,10 @@
 /// (`Campaign.start`, `want`, `make`, `take`); whoever asks once has `open`, `prepare` and `show`, which take the same steps in one go.
 namespace campaign.open
 
+/// What becomes of findings that only pages rest on which are not shown. `AsTheyCome`: nobody has said it; they are read for the page that needs them, and go with the next page. `Held`: they are read ahead and stay (`Campaign.hold_unshown`).
+/// `LetGo`: there is no memory for them, so they go at once, also those that were ordered before that was said and come only now.
+@derive(Copy, Eq)
+enum Unshown { AsTheyCome, Held, LetGo }
 pub struct Campaign {
     pub recording: record.file.Recording
     /// Where every other hand on this state of the recording finds what it reads of the epochs, and leaves it.
@@ -18,11 +22,15 @@ pub struct Campaign {
     orders: Vec<OrdersHeld>
     /// Columns that stay in memory for as long as their page is shown, and which they are.
     kept: record.hour.Kept
+    left: Left = Left {}
+    unshown: Unshown = .AsTheyCome
     shelf: Shelf
     /// By the place of the run in the recording.
     found: Vec<facts.all.Found>
     /// Those among them that stand in no file, by run: whoever needs one beside the frames gets a copy.
     swept: Vec<(u32, facts.all.Finding)>
+    /// Swept findings packed in memory while no shown page needs them, so returning unpacks instead of re-sweeping.
+    packed: Vec<PackedFinding> = []
     /// The temperatures of runs that have grown since, up to where they stood: those of the hours that came are put behind them.
     grown: Vec<facts.world.Temperatures>
     entries: Vec<facts.all.Entry>
@@ -52,6 +60,10 @@ pub struct Campaign {
     called: u64 = 0
     /// Goes up with everything that may change an answer in the same hour, so that a board looks only then.
     moves: u64
+    /// The pieces that were taken in, and the last one that brought something for a dataset, or for the lines as a whole (`Campaign.told_with`).
+    landings: u64 = 0
+    landed: Map<facts.all.Dataset, u64> = Map.new()
+    lines_landed: u64 = 0
     /// While it waits to take the place of an open campaign: what that one has already. One or none.
     coming: Vec<Coming>
     /// The state of the campaign whose place it took, and the first hour that it may tell otherwise than that one.
@@ -80,6 +92,8 @@ struct Told {
 /// Whose country the player had in the first hour of a history, by its slot.
 @derive(Copy)
 struct Player { run: u32, first: i32, slot: Option<u32> }
+/// A swept finding held compressed in memory while no shown page needs it.
+struct PackedFinding { run: u32, finding: facts.all.Finding, raw_len: u64, bytes: Vec<u8> }
 /// Which columns are held, in the order of `order_of`, and for which hours of which runs.
 struct Shelf { rows: Vec<record.hour.ColumnHours> }
 /// What the pages want. `before`: the page that was shown before this one. `lacking`: whose names need parts of the game's files that are
@@ -177,7 +191,7 @@ pub fn Campaign.prepare(mut campaign: Campaign, datasets: [facts.all.Dataset]) n
     let missing = campaign.missing_of(fresh, orders)
     let never = record.write.Stop.new()
     loop {
-        let piece = try next_piece(campaign.recording, mut missing, never)
+        let piece = try next_piece(campaign.recording, mut missing, never, { _ => true })
         match move piece {
             .Ok(made) => {
                 let .Some(own) = move made else { return }
@@ -191,9 +205,20 @@ pub fn Campaign.prepare(mut campaign: Campaign, datasets: [facts.all.Dataset]) n
         }
     }
 }
-fn Campaign.is_ready(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.lines.is_empty() || (campaign.is_made(dataset) && !campaign.unsure.contains(dataset)) }
+fn Campaign.is_ready(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.lines.is_empty() || (campaign.is_made(dataset) && campaign.has_findings(dataset) && !campaign.unsure.contains(dataset)) }
 /// Whether it was worked out what the lines bring along for a dataset, for certain or not.
 fn Campaign.is_made(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.places.contains(EntryKey { line: campaign.lines[0].id, stretch: 0, dataset }) }
+/// Whether every finding that `dataset` reads is currently unpacked in memory for every run.
+fn Campaign.has_findings(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
+    let findings = dataset.findings()
+    if findings.is_empty() { return true }
+    campaign.found.len() == campaign.recording.runs.len() && campaign.found.all({ own => findings.all({ f => own.has(f) }) })
+}
+/// With which piece came what an answer about a dataset rests on: another number whenever the same question may be told otherwise. What is not whole may be told by its newest rows or by a part, and more of either may come with any piece.
+fn Campaign.told_with(campaign: Campaign, dataset: facts.all.Dataset) -> u64 {
+    if !campaign.is_made(dataset) || !campaign.has_findings(dataset) { return campaign.landings }
+    std.num.max(campaign.landed.get_cloned(dataset) ?? 0, campaign.lines_landed)
+}
 /// Lets go of what the runs bring along for some datasets. Its places are not given out again: an answer that rests on one of
 /// them would seem to hold still.
 fn Campaign.forget(mut campaign: Campaign, datasets: [facts.all.Dataset]) {
@@ -384,8 +409,11 @@ fn Campaign.keep_only(mut campaign: Campaign, columns: [record.file.Column]) {
     }
     if !is_other { return }
     campaign.shelf.rows = left
-    campaign.kept.keep_hours(campaign.shelf.rows)
+    let gone = campaign.kept.part_with(campaign.shelf.rows)
+    campaign.left.columns.push(gone)
 }
+/// What it has let go of since this was asked last.
+pub fn Campaign.take_left(mut campaign: Campaign) -> Left { std.mem.replace(mut campaign.left, Left {}) }
 fn holds_column(columns: [record.file.Column], column: record.file.Column) -> bool {
     let at = columns.partition_point({ held => order_of(held) < order_of(column) })
     at < columns.len() && columns[at] == column

@@ -90,7 +90,7 @@ priv fn with_the_gate_open(mut kept: Kept, at: collector.projection.At, stretch:
     if wars is .Changed { .. } { changed += 1 }
     if players.players is .Changed { .. } { changed += 1 }
     if combats.land is .Changed { .. } { changed += 1 }
-    if forces.ships is .Changed { .. } { changed += 1 }
+    if forces.ships is .ChangedCells { .. } { changed += 1 }
     if icons is .Changed { .. } { changed += 1 }
     if army_orders is .Changed { .. } { changed += 1 }
     if places.bases is .Changed { .. } { changed += 1 }

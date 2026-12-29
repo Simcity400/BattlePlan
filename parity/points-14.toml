@@ -1,5 +1,7 @@
 folders = ["pkg/app/agent", "pkg/map/layers/run", "pkg/facts", "pkg/content/layers"]
 
+# What the whole sweep of versions 27 and 29 found and nobody had (28 December). Two versions side by side: points-14-pair.py APP [OLD_CLI].
+# The answers on old recordings by cause: notes/units/points-14.md; the rest of their entries stands in datasets.toml and charts.toml.
 
 [[allowed]]
 where = "app map --report, modes: the map mode Operatives in a recording whose game had no La Resistance (e2e map-modes/made-up-world)"
@@ -64,3 +66,27 @@ rust = "the month's amount is not known; the whole month's losses are not known;
 why = "The amounts are those of the same hours of the sound fixture8 (points-14-work/s8, 912 rows, version 31). The stats stand in VariantStats, whose designs are named by the damaged table alone."
 approved = true
 agreed = "the lead, 2026-12-28, 16:46"
+
+[[allowed]]
+where = "Factory rates without the recorded defines in economy.licences, economy.licence-totals, economy.trade-totals and production.civilian-use in damaged-fixture8, and production.civilian-use in fixture6"
+ours = "Where the rate depends on unreadable game defines, the rate, its start and the balances that depend on it say which definitions are missing."
+rust = "A generic factory speed reason, a start or a balance even when the rate is unknown, or a refusal of the complete damaged table."
+why = "The stored agreements can still be listed. For example, at 60759709 the licence 9>17>7237019893830 and the trade 1>30 have no proven rate from which to date a change. The resource headings and reserved slots follow datasets.toml and charts.toml."
+approved = true
+agreed = "the lead, 2026-12-28, 22:55"
+
+[[allowed]]
+where = "Ship speeds from recorded classes, production.designs in fixture6 and damaged-fixture8"
+ours = "A ship with a recorded class uses its recorded naval speed, including 12 for the convoy GER#1/4294967366."
+rust = "Zero when the installation cannot supply the equipment type."
+why = "The recording identifies the class independently of the equipment definition. At 60759371 both recordings have 1,242 such speeds. The missing equipment names still give their own reasons."
+approved = true
+agreed = "the lead, 2026-12-28, 22:55"
+
+[[allowed]]
+where = "Convoy rows without an assignable pool, production.stockpile in fixture6 and damaged-fixture8"
+ours = "The recorded convoy type has a row with a reason for the unavailable stock."
+rust = "The row is absent when the types that share the convoy pool are unknown."
+why = "The type is recorded independently of the country-wide pool. In fixture6 at 60759371 this accounts for 68 more rows, including ENG#2/t#11923. No share of that pool can be inferred for a type without its definitions."
+approved = true
+agreed = "the lead, 2026-12-28, 22:55"

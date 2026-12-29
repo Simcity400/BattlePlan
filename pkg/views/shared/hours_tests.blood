@@ -4,6 +4,12 @@ namespace views.shared
 priv fn dark(first: i32, last: Option<i32>, kind: widget.chart.Darkness, why: str) -> widget.chart.DarkSpan { widget.chart.DarkSpan { first, last, kind, reason: value.Reason.of(why) } }
 priv fn marker(key: str, hour: i32) -> widget.chart.ChartMarker { widget.chart.ChartMarker { key: value.RowKey.of(key), hour, title: value.not_recorded(value.Reason.of("")) } }
 
+test "a region lane breaks for lost hours and not for an unread score" {
+    let bands = [dark(5, .Some(12), .Gap, "Off"), dark(20, .Some(22), .Blind, "Score unknown"), dark(50, .None, .Varies, "Off")]
+    assert lane_gaps(bands, 10, 60) == [widget.lanes.Gap { first: 10, last: 12 }, widget.lanes.Gap { first: 50, last: 60 }]
+    assert lane_gaps(bands, 20, 22).is_empty()
+}
+
 test "each marker is drawn once, and the hours in which others may be missing are one stretch" {
     let first = Markers { markers: [marker("b", 30), marker("a", 20), marker("late", 99)], gaps: [dark(5, .Some(12), .Gap, "Off"), dark(50, .None, .Varies, "Off")] }
     let second = Markers { markers: [marker("a", 20), marker("a", 25)], gaps: [dark(12, .Some(18), .Gap, "Broken"), dark(20, .Some(22), .Blind, "Off")] }

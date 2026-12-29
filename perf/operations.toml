@@ -769,6 +769,8 @@ times = "one frame for each of 16 steps of the slider"
 fault = "timed whatever it shows"
 blood_now = false
 
+# `unit` repairs the row when it does not hold. `call`: what `App.turn` is given (`gate.Take`), and behind the colon who does the work in it.
+# `script`: the step of the old way, and where in its report the figure stands. Cold rows have a `gate.Forget` of the caches before them.
 [answers]
 recording_first_open = { unit = "H1", call = "[.Load(FILE)], then turns until nothing is left to work out three times in a row: Campaign.start, want, make, take until progress() is .Settled; beside it H2's Files.open", script = "measure, three times settle, lap: ms" }
 dashboard_load_cold = { unit = "H3", call = "[.Pages(.Show(A))] until no widget is pending: Page.show, Page.read (H1's Campaign.turn), Page.build, Page.send", script = "until-pictured: picturedMs" }

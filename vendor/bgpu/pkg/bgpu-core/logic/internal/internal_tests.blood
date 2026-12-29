@@ -23,8 +23,8 @@ test "internal shaders fit their layouts" {
     let first = required(IndirectDispatchValidation.for_dispatch(limits).pipeline)
     assert first == "ok"
     assert required(IndirectDispatchValidation.for_trace_rays(limits).pipeline) == "ok"
-    assert required(indirect_draw_validation(bgpu_types.Features.empty(), .Vulkan)) == "ok"
-    assert required(indirect_draw_validation(bgpu_types.Features.all(), .Dx12)) == "ok"
+    assert required(indirect_draw_validation(bgpu_types.Features.empty())) == "ok"
+    assert required(indirect_draw_validation(bgpu_types.Features.all())) == "ok"
     let .Some(t) = timestamp_normalization(0.76) else { return assert false }
     assert required(t) == "ok" && timestamp_normalization(1.0).is_none()
 }

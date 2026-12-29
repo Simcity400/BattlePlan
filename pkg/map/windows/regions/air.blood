@@ -70,6 +70,12 @@ pub fn click_air(mut menu: map.windows.land_combat.host.AirMenu, action: map.win
 
 priv const CHART: str = "details_wnd/linechart"
 
+/// A closing details pane still owns its lines until the last frame of its fade.
+pub fn details_drawn(own: map.windows.land_combat.host.BoundWindow) -> bool {
+    let .Some(spot) = own.window().named_path("details_wnd") else { return false }
+    own.instance().nodes[spot.at.to_u64()].shown.visible
+}
+
 /// Paints the lines of the chart over its element `details_wnd/linechart`, as a section of the batch of its own. `bind_air` has filled the chart: one graph for each chosen channel, and each point of it is
 /// the colour of the channel (red, green, blue) and then the height of its value, as M12's `line_chart` takes them. No point has an x: they stand in the order of time.
 ///
@@ -88,10 +94,11 @@ pub fn draw_chart(
     let .Some(layout) = own.instance().layout() else { fail map.cards.refused("air history chart has no native layout region") }
     // A layout names elements of one path by the first of them.
     let known = window.element(spot).known
-    let place: Option<([f32; 4], Option<[i32; 4]>)> = .None
-    for area in layout.regions { if place is .None && area.path == known { place = .Some((area.rect, area.clip)) } }
-    let .Some((rect, clip)) = place else { fail map.cards.refused("air history chart has no native layout region") }
-    if !is_seen(rect, clip) { return }
+    let place: Option<map.gui.files.Region> = .None
+    for area in layout.regions { if area.path == known { place = .Some(area); break } }
+    let .Some(found) = place else { fail map.cards.refused("air history chart has no native layout region") }
+    let (rect, clip, opacity) = (found.rect, found.clip, found.opacity)
+    if opacity <= 0.0 || !is_seen(rect, clip) { return }
     let .Some(icon) = window.element(spot).icon() else { fail map.cards.refused("air history chart: air history chart is not an icon") }
     let name = std.text.from_utf8_lossy(icon.sprite)
     let line: Option<(map.gui.files.EffectId, f32)> = if art.find(icon.sprite) is .Some(sprite) { art.line_chart(sprite) } else { .None }
@@ -101,7 +108,7 @@ pub fn draw_chart(
     let scissor: Option<[i32; 4]> = if clip is .Some(own_clip) { .Some([own_clip[0].wrapping_add(origin[0]), own_clip[1].wrapping_add(origin[1]), own_clip[2].wrapping_add(origin[0]), own_clip[3].wrapping_add(origin[1])]) } else { .None }
     // Where the chart lies in the window and how large it is drawn counts like another value; where the window stands is `origin`.
     let laid_as = version
-    for part in [rect[0], rect[1], rect[2], rect[3]] { laid_as = mixed(laid_as, part) }
+    for part in [rect[0], rect[1], rect[2], rect[3], opacity] { laid_as = mixed(laid_as, part) }
     if zoom is .Some(own_zoom) { for part in [own_zoom.pivot[0], own_zoom.pivot[1], own_zoom.scale, own_zoom.shift[0], own_zoom.shift[1]] { laid_as = mixed(laid_as, part) } }
     batch.at_layer(layer)
     batch.at_anchor(.None)
@@ -114,6 +121,7 @@ pub fn draw_chart(
             if laid is .Err(refusal) { lacking = .Some(map.gui.sprites.Lacking { path: spot, kind: .MissingResource, detail: refusal.why.clone() }) }
             for index in first..own_batch.now.quads.len() {
                 own_batch.now.quads[index].zoom = zoom
+                own_batch.now.quads[index].color[3] = opacity
                 if own_batch.now.quads[index].exact is .Some(exact) { own_batch.now.quads[index].exact = .Some(map.gui.sprites.Exact { scissor, ..exact }) }
             }
         }

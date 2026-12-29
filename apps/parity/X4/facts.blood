@@ -24,7 +24,7 @@ enum Line {
 fn files_of(work: str) -> Vec<str> needs { std.sys.Fs } fails { Broken } { [line.clone() for line in read_text("$work/files.txt")?.split("\n") if !line.is_empty()] }
 
 /// `kept`: the folder of the store's file, or none for a store that keeps nothing.
-fn facts(layers: content.layers.Layers, work: str, library: str, words: Option<str>, kept: Option<str>, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
+fn facts(layers: content.layers.Layers, work: str, words: Option<str>, kept: Option<str>, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
     let programs: Vec<content.gui.pdxshader.program.Program> = []
     let jobs: Vec<Job> = []
     let lines: Vec<Line> = []
@@ -43,7 +43,7 @@ fn facts(layers: content.layers.Layers, work: str, library: str, words: Option<s
             }
         }
     }
-    let store = shade.Store.open(library, kept)
+    let store = shade.Store.open(kept)
     let texts: Vec<shade.StageText> = []
     for job in jobs {
         for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
@@ -397,7 +397,7 @@ priv fn keep_words(folder: str, name: str, vertex: Vec<u8>, pixel: Vec<u8>, plac
 }
 
 /// What a first load has to compile: the texts nobody holds yet, with how much text each has.
-fn order(layers: content.layers.Layers, work: str, library: str, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
+fn order(layers: content.layers.Layers, work: str, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
     let (texts, names): (Vec<shade.StageText>, Vec<str>) = ([], [])
     for name in files_of(work)? {
         let read = try content.gui.pdxshader.program.read(layers, name)
@@ -412,7 +412,7 @@ fn order(layers: content.layers.Layers, work: str, library: str, mut out: std.by
             }
         }
     }
-    let store = shade.Store.open(library, .Some("$work/shaders"))
+    let store = shade.Store.open(.Some("$work/shaders"))
     let waiting = store.waiting(texts)
     out.push_str("${texts.len()} texts, ${waiting.len()} waiting\n")
     for one in waiting { out.push_str("${one.weight} ${texts[one.at].hlsl.len()} ${names[one.at]}\n") }
@@ -421,12 +421,12 @@ fn order(layers: content.layers.Layers, work: str, library: str, mut out: std.by
     out.push_str("compiled ${told.compiled}, from files ${told.from_files}, waiting now ${store.waiting(texts).len()}, warnings ${told.warnings.len()}\n")
     for why in told.warnings { out.push_str("$why\n") }
     shade.Store.close(move store)
-    asked_at_once(texts, library, mut out)
+    asked_at_once(texts, mut out)
 }
 
 /// One text that many tasks ask for at the same time, with nothing kept anywhere.
-priv fn asked_at_once(texts: Vec<shade.StageText>, library: str, mut out: std.bytes.Bytes) needs { All } {
-    let store = shade.Store.open(library, .None)
+priv fn asked_at_once(texts: Vec<shade.StageText>, mut out: std.bytes.Bytes) needs { All } {
+    let store = shade.Store.open(.None)
     let same = [texts[0].clone() for _ in 0u64..16]
     let answers = std.tasks.par_map(same) { text => (try store.answer(text)).ok() }
     let right = std.slice.all(answers, { answer => answer is .Some(_) && answer == answers[0] })

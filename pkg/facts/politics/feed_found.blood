@@ -121,7 +121,7 @@ priv const STRUCK: u8 = 207
 priv struct NewFeed { order: (i32, u8, u64, u64), row: FeedRow, steps: Vec<FeedStep>, involved: Vec<u32>, pending: Option<(u64, u32)>, ended: Option<game.model.war_transitions.WarEnd> }
 /// An event that somebody may still choose an answer to, and a peace that the game may still tell of itself.
 @derive(Copy)
-priv struct Firing { row: u32, event: FeedWord }
+priv struct Firing { row: u32, event: FeedWord, told: FeedRow }
 @derive(Copy)
 priv struct Inferred { row: u32, end: game.model.war_transitions.WarEnd, is_superseded: bool }
 /// Who was at war at the last look, and what the links said then.
@@ -169,6 +169,9 @@ pub struct FeedSweep {
     first: Option<i32>
     /// Where it takes the run up, if that is not its first hour, and what it knows of the hours before.
     taken_up: Option<TakenUp> = .None
+    /// How many rows and steps were given out already (`shed`).
+    gone_rows: u64
+    gone_steps: u32
 }
 /// A sweep of the last hours of a run. What is there in hour `from` is old, whenever it came. It tells everything that is dated `told_from`, the next hour that
 /// is looked at, or later. What comes to light then and is dated earlier may be told already or not, so nobody may go by it.
@@ -179,7 +182,7 @@ pub fn FeedSweep.new(run: u32) -> FeedSweep {
     FeedSweep {
         run, found: FoundFeed.nothing(), texts: FeedTexts.new(), scopes: ScopeBook.new(), book: facts.sweep.LogBook.new(), holders: facts.sweep.Holders.nothing(), tags: facts.kit.Holding.nothing(), open_spans: Map.new(), looks: Map.new()
         factions: Map.new(), seen: Set.new(), struck: Set.new(), partial_reads: Set.new(), pending: Map.new(), war_starts: Set.new(), capitulated: Set.new(), subjects: Set.new(), completions: Set.new(), native_ends: []
-        inferred: [], wars: .None, deadline: std.i32.MAX, then: .None, project_stands: [], history_stands: [], stamps: Map.new(), were_slices: false, were_wars: false, were_capitulations: false, were_subjects: false, first: .None
+        inferred: [], wars: .None, deadline: std.i32.MAX, then: .None, project_stands: [], history_stands: [], stamps: Map.new(), were_slices: false, were_wars: false, were_capitulations: false, were_subjects: false, first: .None, gone_rows: 0, gone_steps: 0
     }
 }
 /// The kinds of rows that are what somebody did with a decision.
@@ -292,19 +295,27 @@ impl facts.sweep.Sweep for FeedSweep {
         sweep.found.log = move log
         for at in 0..sweep.found.spans.len() { if sweep.found.spans[at].last == std.i32.MAX { sweep.found.spans[at].last = through } }
     }
+    /// The rows with their steps. What they are told by is looked at again, and comes with the last part.
+    fn shed(mut sweep: FeedSweep) -> Option<Vec<u8>> {
+        let weight = sweep.book.weight() + (sweep.found.rows.len() + sweep.found.changes.len()) * std.mem.size_of<FeedRow>() + sweep.found.steps.len() * std.mem.size_of<FeedStep>()
+        if weight < facts.sweep.WORTH_SHEDDING { return .None }
+        sweep.gone_rows += sweep.found.rows.len()
+        sweep.gone_steps += sweep.found.steps.len().to_u32()
+        facts.sweep.part_of(FoundFeed { log: sweep.book.shed(), rows: std.mem.take(mut sweep.found.rows), changes: std.mem.take(mut sweep.found.changes), steps: std.mem.take(mut sweep.found.steps), ..FoundFeed.nothing() })
+    }
 }
 
 priv fn FeedSweep.with_steps(mut sweep: FeedSweep, row: FeedRow, steps: [FeedStep]) -> FeedRow {
-    let first = sweep.found.steps.len().to_u32()
+    let first = sweep.gone_steps + sweep.found.steps.len().to_u32()
     for step in steps { sweep.found.steps.push(step) }
-    FeedRow { first, last: sweep.found.steps.len().to_u32(), ..row }
+    FeedRow { first, last: sweep.gone_steps + sweep.found.steps.len().to_u32(), ..row }
 }
 priv fn FeedSweep.emit(mut sweep: FeedSweep, hour: i32, new: NewFeed) {
-    let row = sweep.book.born(hour, sweep.found.rows.len())
+    let row = sweep.book.born(hour, sweep.gone_rows + sweep.found.rows.len())
     let own = sweep.with_steps(new.row, new.steps)
     sweep.found.rows.push(own)
     for slot in new.involved { sweep.book.choose(row, FEED_COUNTRY, slot.to_u64(), hour) }
-    if new.pending is .Some(key) { sweep.pending.insert(key, Firing { row, event: new.row.event }) }
+    if new.pending is .Some(key) { sweep.pending.insert(key, Firing { row, event: new.row.event, told: own }) }
     if new.ended is .Some(end) { sweep.inferred.push(Inferred { row, end, is_superseded: false }) }
 }
 
@@ -450,8 +461,7 @@ priv fn FeedSweep.take_feed(mut sweep: FeedSweep, past: facts.sweep.Past, first:
                     new.row.event = FeedWord { a: if born[place].row.event.a != NOT_THERE { born[place].row.event.a } else { new.row.event.a }, ..born[place].row.event }
                 } else if instance is .Some(own) && sweep.pending.remove(own) is .Some(firing) {
                     let step = answered(firing.event, new.row.event.a, ordinal, new.row.date)
-                    let row = sweep.found.rows[firing.row.to_u64()]
-                    amended.push((firing.row, row, [step], []))
+                    amended.push((firing.row, firing.told, [step], []))
                     new.steps = [step]
                     new.row.event = FeedWord { a: if firing.event.a != NOT_THERE { firing.event.a } else { new.row.event.a }, ..firing.event }
                 }

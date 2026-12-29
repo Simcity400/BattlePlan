@@ -31,3 +31,45 @@ test "the runs of the provinces are the same however many rows a thread looks th
         }
     }
 }
+/// Nine by six pixels in stripes and patches of the colours of four provinces and one that no definition has.
+priv fn five_colours(shift: u64) -> Vec<u8> {
+    let colours: [u64; 5] = [10 << 16 | 20 << 8 | 30, 40 << 16 | 50 << 8 | 60, 70 << 16 | 80 << 8 | 90, 1 << 16 | 2 << 8 | 3, 200 << 16]
+    let picture: Vec<u8> = ['B', 'M']
+    for number in [54u64 + 28 * 6, 0, 54, 40, 9, 6] { put(mut picture, number, 4) }
+    put(mut picture, 1, 2)
+    put(mut picture, 24, 2)
+    put(mut picture, 0, 24)
+    for y in 0u64..6 {
+        for x in 0u64..9 { put(mut picture, colours[(x / 3 + y / 2 * 2 + shift) % 5], 3) }
+        picture.push(0)
+    }
+    picture
+}
+priv fn read_alone(definitions: [u8], picture: [u8]) -> ProvinceRaster needs { std.tasks.Tasks } fails { content.Failure } { ProvinceRaster.read(content.map.definition_rows(definitions)?, content.map.bitmap.NativeBitmap.decode(picture)?)? }
+test "the picture that was taken apart once says the same as one that is read alone, and another picture is taken apart anew" {
+    provide { std.tasks.PoolTasks } {
+        // Four provinces and one colour that no definition has, in a picture of 9 by 6.
+        let definitions = std.bytes.of_str("0;0;0;0;land;false;unknown;0\n1;10;20;30;land;true;plains;1\n2;40;50;60;sea;true;ocean;0\n3;70;80;90;land;false;plains;1\n4;1;2;3;lake;false;lakes;1\n")
+        let once = WalkedOnce.new()
+        let (one, other) = (five_colours(0), five_colours(1))
+        let is_same = true
+        for shift in [0u64, 1, 0] {
+            let picture = five_colours(shift)
+            let read: Result<ProvinceRaster, content.Failure> = try read_alone(definitions, picture)
+            let .Ok(alone) = read else { is_same = false; continue }
+            let raster = once.raster(definitions, picture)
+            let walked = once.walked(definitions, picture)
+            let .Some(own) = raster else { is_same = false; continue }
+            let .Some((again, ways)) = walked else { is_same = false; continue }
+            is_same = is_same && own.runs == alone.runs && again.runs == alone.runs && own.count == alone.count && own.added == alone.added && ways.touching == alone.neighbours() && ways.anchors == alone.anchors()
+            for source in 0u32..6 { for target in 0u32..6 { is_same = is_same && ways.crossings.at(source, target) == alone.crossings().at(source, target) } }
+        }
+        // What somebody has to refuse is no answer here: half a picture, and a province whose number lies behind the last one.
+        let gap = std.bytes.of_str("0;0;0;0;land;false;unknown;0\n1;10;20;30;land;true;plains;1\n2;40;50;60;sea;true;ocean;0\n3;70;80;90;land;false;plains;1\n9;1;2;3;lake;false;lakes;1\n")
+        let is_refused = once.raster(definitions, one[..40]) is .None && once.raster(gap, one) is .None && once.walked(gap, one) is .None
+        once.forget()
+        let is_there = once.raster(definitions, one) is .Some(_)
+        once.close()
+        assert is_same && is_refused && is_there && one != other
+    }
+}

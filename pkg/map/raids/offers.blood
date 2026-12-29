@@ -112,8 +112,9 @@ pub struct OffersGiven {
 pub struct OfferRoom {
     /// The number of the last answer. It begins at a clock, so another room never has the same.
     priv answers: u64
-    /// Which still map and which run all of it is for.
+    /// Which still map, recording state and run all of it is for.
     priv world: u64
+    priv digest: (u64, u64)
     priv run: Option<u32>
     priv tables: Sources
     priv frame: record.derive.Frame
@@ -139,7 +140,19 @@ priv fn OfferRoom.note(mut room: OfferRoom, what: str, mut began: u64) {
     room.took.push((what.clone(), (now - began) / 1000))
     began = now
 }
-pub fn OfferRoom.new() -> OfferRoom { OfferRoom { answers: 0, world: 0, run: .None, tables: Sources { list: [] }, frame: record.derive.Frame.empty(0), scripts: script.triggers.World.nothing(0), ways: LaunchRoom.new(), kinds: [], states: [] } }
+/// When offers for `hour` are no longer wanted: `round` is to end, or the map is at another hour by now. Those of an hour that was left would be thrown away when they come, and what the shown hour lacks waits for them.
+/// `left`: one for each job, asked as soon as anybody at work for it has seen that. A hand that comes back at once changes nothing any more: some have ended by then, and nobody may take the rest for all of it.
+@derive(Copy)
+pub struct OfferStop { pub round: view content.layers.Stop, pub now: Option<view map.base.HourNow> = .None, pub left: Option<view content.layers.Stop> = .None, pub hour: i32 }
+pub fn OfferStop.requested(stop: OfferStop) -> bool {
+    if stop.round.requested() { return true }
+    let (.Some(now), .Some(left)) = (stop.now, stop.left) else { return false }
+    if left.requested() { return true }
+    if !now.has_left(stop.hour) { return false }
+    left.request()
+    true
+}
+pub fn OfferRoom.new() -> OfferRoom { OfferRoom { answers: 0, world: 0, digest: (0, 0), run: .None, tables: Sources { list: [] }, frame: record.derive.Frame.empty(0), scripts: script.triggers.World.nothing(0), ways: LaunchRoom.new(), kinds: [], states: [] } }
 
 /// Works out every offer for a country at an hour. None when `stop` was asked before it was done: nobody gets half of them.
 /// Which columns it reads it knows by itself. 0 in a frame.
@@ -149,10 +162,19 @@ pub fn OfferRoom.new() -> OfferRoom { OfferRoom { answers: 0, world: 0, run: .No
 /// if room.work(given, ours, stop) is .Some(offers) { hand_over(move offers) }
 /// ```
 pub fn OfferRoom.work(mut room: OfferRoom, given: OffersGiven, country: u32, stop: content.layers.Stop) -> Option<RaidOffers> needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    room.work_until(given, country, OfferStop { round: stop, hour: given.at.hour })
+}
+/// The same for whoever has more reasons to stop.
+pub fn OfferRoom.work_until(mut room: OfferRoom, given: OffersGiven, country: u32, stop: OfferStop) -> Option<RaidOffers> needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     if room.answers == 0 { room.answers = std.perf.now_ns() }
     room.answers += 1
     room.took.clear()
     if (try room.fit(given)) is .Err(refusal) { return .Some(room.withheld(given, country, refusal.why)) }
+    if !room.offered.is_empty() && room.offered[0].out.country == country && room.offered_in.holds(given.at.hour) && !room.offered[0].is_stopped && room.offered[0].targets.is_empty() {
+        room.offered[0].out.version = room.answers
+        room.offered[0].out.at = .Some(given.at)
+        return .Some(room.offered[0].out.clone())
+    }
     // The world leaves the room while it is asked: the rest of the room changes meanwhile.
     let world = std.mem.replace(mut room.scripts, script.triggers.World.nothing(given.at.hour))
     room.bring_with_rows(mut world, given)
@@ -308,16 +330,18 @@ priv fn OfferRoom.fit(mut room: OfferRoom, given: OffersGiven) fails { map.hour.
         room.kinds = kinds_of(raids.catalog, given.around(nobody), mut room.states)
         room.world = given.world.version()
     }
-    if room.run != .Some(given.at.run) {
+    if room.run != .Some(given.at.run) || room.digest != given.on.container.digest {
         room.tables = Sources { list: [] }
         room.frame = record.derive.Frame.empty(given.at.hour)
         room.ways.forget_recorded()
         room.offered = []
+        room.offered_in = record.hour.Held.NEVER
+        room.digest = given.on.container.digest
         room.run = .Some(given.at.run)
     }
 }
 /// Finds out what may be struck.
-priv fn OfferRoom.offer(mut room: OfferRoom, given: OffersGiven, scripts: script.triggers.Given, stop: content.layers.Stop, mut offered: Offered) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
+priv fn OfferRoom.offer(mut room: OfferRoom, given: OffersGiven, scripts: script.triggers.Given, stop: OfferStop, mut offered: Offered) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
     let raids = given.world.raids()?
     let rules = given.world.unit_rules()?
     let ways = rules.moves()?
@@ -344,7 +368,7 @@ priv fn OfferRoom.offer(mut room: OfferRoom, given: OffersGiven, scripts: script
     room.note("judged", mut clock)
 }
 /// True when all of it is done, false when somebody stopped it.
-priv fn OfferRoom.launch(mut room: OfferRoom, given: OffersGiven, scripts: script.triggers.Given, offered: Offered, stop: content.layers.Stop, mut out: RaidOffers) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
+priv fn OfferRoom.launch(mut room: OfferRoom, given: OffersGiven, scripts: script.triggers.Given, offered: Offered, stop: OfferStop, mut out: RaidOffers) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
     let raids = given.world.raids()?
     let rules = given.world.unit_rules()?
     let ways = rules.moves()?
@@ -461,7 +485,7 @@ priv struct Judged {
 }
 
 /// All targets of provinces against which something may be done, by province and then in the order of their rows.
-priv fn judge_all(hour: RaidHour, mut e: script.triggers.Evaluator, kinds: [KindFacts], states: [script.triggers.Question], ground: Option<view content.map.movement.MovementMap>, stop: content.layers.Stop, mut out: RaidOffers) -> Vec<Judged> needs { std.tasks.Tasks } {
+priv fn judge_all(hour: RaidHour, mut e: script.triggers.Evaluator, kinds: [KindFacts], states: [script.triggers.Question], ground: Option<view content.map.movement.MovementMap>, stop: OfferStop, mut out: RaidOffers) -> Vec<Judged> needs { std.tasks.Tasks } {
     let read: Result<Vec<record.tables.domains.projects.RaidTargetStatusRow>, record.Invalid> = try hour.frame.complete()
     let parent: Result<Option<record.tables.domains.projects.RaidCountryRow>, record.Invalid> = try hour.frame.find_by(out.country.to_u64())
     if read is .Err(invalid) { out.withheld.push("$WITHHELD: ${invalid.why}") }
@@ -494,7 +518,7 @@ fn stretches_of(count: u64, threads: u64) -> Vec<(u64, u64)> {
 /// What a thread takes at least, for each learns the answers anew that all targets of a country share.
 priv const LEAST_STRETCH: u64 = 32
 priv fn Sweep.judge_stretch(
-    sweep: Sweep, hour: RaidHour, kinds: [KindFacts], states: [script.triggers.Question], ground: Option<view content.map.movement.MovementMap>, rows: [record.tables.domains.projects.RaidTargetStatusRow], places: [(u32, u64)], stop: content.layers.Stop,
+    sweep: Sweep, hour: RaidHour, kinds: [KindFacts], states: [script.triggers.Question], ground: Option<view content.map.movement.MovementMap>, rows: [record.tables.domains.projects.RaidTargetStatusRow], places: [(u32, u64)], stop: OfferStop,
 ) -> Vec<Judged> {
     let e = script.triggers.Evaluator.new()
     let judged: Vec<Judged> = []
@@ -807,7 +831,7 @@ priv fn is_launchable(given: LaunchGiven, mut e: script.triggers.Evaluator, mut 
 }
 
 /// Gathers the targets of each province into its offer. False when somebody stopped it.
-priv fn put_provinces(given: LaunchGiven, mut e: script.triggers.Evaluator, mut ways: LaunchRoom, kinds: [KindFacts], judged: [Judged], stop: content.layers.Stop, mut out: RaidOffers) -> bool needs { std.tasks.Tasks } {
+priv fn put_provinces(given: LaunchGiven, mut e: script.triggers.Evaluator, mut ways: LaunchRoom, kinds: [KindFacts], judged: [Judged], stop: OfferStop, mut out: RaidOffers) -> bool needs { std.tasks.Tasks } {
     let hour = given.facts.hour
     let launcher = Launcher.new()
     let open: Map<(u32, u32), script.triggers.Eval> = Map.new()

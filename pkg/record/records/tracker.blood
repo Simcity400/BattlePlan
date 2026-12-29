@@ -90,6 +90,11 @@ pub fn BranchTracker.seed(mut tracker: BranchTracker, start: BranchStart, hours:
     tracker.insert(History { start, recorded, pending: [] })
 }
 
+/// Begins behind this number. Sessions that are not in the recording yet have given the ones up to it to their branches.
+pub fn BranchTracker.number_past(mut tracker: BranchTracker, last: u64) {
+    if last < std.u64.MAX && tracker.next_branch is .Some(next) && last >= next { tracker.next_branch = after(last) }
+}
+
 priv fn BranchTracker.insert(mut tracker: BranchTracker, move history: History) {
     let at = tracker.place(history.start.id)
     let behind: Vec<History> = []

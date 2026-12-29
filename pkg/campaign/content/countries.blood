@@ -35,6 +35,8 @@ pub struct Countries {
     edges: Vec<i32>
     /// Always empty: what is lent of a tag that nobody had.
     nobody: Vec<History> = []
+    /// Recorded tags and naming operands by slot and by tag, for resolving country-name brackets without reading hourly tables.
+    pub oracle: script.texts.CountryOracle = script.texts.CountryOracle.empty()
 }
 pub fn Countries.unknown(why: str) -> Countries { Countries { why: .Some(why.clone()), looks: [], tags: Map.new(), known: [], edges: [] } }
 

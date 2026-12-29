@@ -115,9 +115,16 @@ fn Counters.walk_the_game(mut counters: Counters, at: collector.projection.At, g
 /// The gate is open again. A row is made only when something in it differs from the hour before.
 pub fn Counters.tell(mut counters: Counters, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = at.hour
-    let (fleets_went, task_forces_went, motion_went, missions_went) = counters.take_lists()
+    let (fleets_went, task_forces_went, motion_went, missions_went, others) = counters.take_lists()
     // Out of the way, so that what was read can be looked at while what was told changes.
     let held = std.mem.replace(mut counters.held, TellHeld.new())
+    if move others is .Some(known) {
+        let Others { counters: of_counters, motion: of_motion, missions: of_missions } = move known
+        held.task_forces.expects(.Some(move of_counters))
+        held.fleets.expects(.Some(Vec.filled(counters.lists.found.fleets.len(), false)))
+        held.motion.expects(.Some(move of_motion))
+        held.missions.expects(.Some(move of_missions))
+    }
     let tables = Tables {
         task_forces: times.timed(.TaskForceCounterInputs, { mut _times => held.task_forces.tell_noted(stretch.at(.TaskForceCounterInputs, hour), task_forces_went, counters.lists.found.task_forces, { one, mut lists =>
             note_counter(one, counters.lists.found, mut lists)
@@ -140,17 +147,19 @@ pub fn Counters.tell(mut counters: Counters, at: collector.projection.At, stretc
     counters.held = move held
     tables
 }
-/// Brings the lists to the hour, and says how each table went. A copy that can't be read as the game was costs them this hour, and the next one begins with nothing.
-priv fn Counters.take_lists(mut counters: Counters) -> (engine.memory.Outcome, engine.memory.Outcome, engine.memory.Outcome, engine.memory.Outcome) {
+/// Brings the lists to the hour, and says how each table went and which rows may be others than in the hour before. A copy that can't be read as the game was costs them this hour, and the next one begins with nothing.
+priv fn Counters.take_lists(mut counters: Counters) -> (engine.memory.Outcome, engine.memory.Outcome, engine.memory.Outcome, engine.memory.Outcome, Option<Others>) {
     match std.mem.replace(mut counters.went, .None) {
-        .None => (.Unavailable(NOT_READ), .Unavailable(NOT_READ), .Unavailable(NOT_READ), .Unavailable(NOT_READ))
-        .Some(.Walked { fleets, task_forces, motion, missions }) => (fleets.clone(), task_forces.clone(), motion.clone(), missions.clone())
+        .None => (.Unavailable(NOT_READ), .Unavailable(NOT_READ), .Unavailable(NOT_READ), .Unavailable(NOT_READ), .None)
+        .Some(.Walked { fleets, task_forces, motion, missions }) => (fleets.clone(), task_forces.clone(), motion.clone(), missions.clone(), .None)
         .Some(.Kept) => {
-            if (try counters.pieces.lay_out(mut counters.lists)) is .Err(refused) {
-                counters.pieces.forget()
-                return (.Unavailable(refused.why.clone()), .Unavailable(refused.why.clone()), .Unavailable(refused.why.clone()), .Unavailable(refused.why.clone()))
+            match move (try counters.pieces.lay_out(mut counters.lists)) {
+                .Ok(others) => (.Rows(counters.lists.found.fleets.len()), .Rows(counters.lists.found.task_forces.len()), .Rows(counters.lists.motion.rows.len()), .Rows(counters.lists.missions.rows.len()), move others)
+                .Err(refused) => {
+                    counters.pieces.forget()
+                    (.Unavailable(refused.why.clone()), .Unavailable(refused.why.clone()), .Unavailable(refused.why.clone()), .Unavailable(refused.why.clone()), .None)
+                }
             }
-            (.Rows(counters.lists.found.fleets.len()), .Rows(counters.lists.found.task_forces.len()), .Rows(counters.lists.motion.rows.len()), .Rows(counters.lists.missions.rows.len()))
         }
     }
 }

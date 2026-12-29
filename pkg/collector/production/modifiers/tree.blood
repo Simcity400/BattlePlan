@@ -1,0 +1,71 @@
+/// The walk over a tree of modifiers behind the closed gate. It copies what `AttritionModifierBreakdown` asks for and judges nothing: where it can't go on it stops, and the reader finds the same place over the copy and says why.
+///
+/// For each node, in the order of the reader: its head in one piece, its list of modifiers and its name where that lies outside of it, and before the head of a child the pointer that leads there. Only the heads and the pointers are looked at, so another value or another name at the
+/// same place is copied without a walk.
+namespace collector.production.modifiers
+
+/// The bit of the trees in a log.
+const HERE: u32 = 1
+/// From the head of its modifiers to the end of its name.
+priv const HEAD: u64 = 0x68
+priv const POINTER: u64 = 8
+
+/// A node on the way from the root to the one at hand.
+@derive(Copy)
+priv struct Step { address: u64, children: engine.memory.List, next: u32 }
+
+fn copy_tree(root: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } {
+    let way: Vec<Step> = []
+    let address = root
+    loop {
+        if address == 0 || way.any({ step => step.address == address }) { return }
+        let head: [u8; 104] = [0; 104]
+        if !log.read_into(address, mut head, HERE) { return }
+        if values_of(head) is .Some(values) { let _ = log.take_elements(values.data, engine.parts.ModifierEntry.STRIDE, values.count.to_u64(), HERE) }
+        if name_of(head) is .Some(name) { let _ = log.take(name.from, name.length, HERE) }
+        let .Some(children) = children_of(head) else { return }
+        way.push(Step { address, children, next: 0 })
+        while way.len() > 0 && way[way.len() - 1].next == way[way.len() - 1].children.count { way.truncate(way.len() - 1) }
+        if way.is_empty() { return }
+        let last = way.len() - 1
+        let object = log.read<u64>(way[last].children.data.wrapping_add(way[last].next.to_u64() * POINTER), HERE) ?? 0
+        if object == 0 { return }
+        address = object.wrapping_add(engine.production.NODE_IN_OBJECT)
+        way[last].next += 1
+    }
+}
+priv fn values_of(head: [u8]) -> Option<engine.memory.List> { engine.memory.List.from_header(head[..engine.memory.List.HEADER], engine.parts.ModifierEntry.STRIDE) }
+priv fn children_of(head: [u8]) -> Option<engine.memory.List> {
+    let from = engine.production.ModifierNode.CHILDREN.offset
+    engine.memory.List.from_header(head[from..from + engine.memory.List.HEADER], POINTER)
+}
+priv fn name_of(head: [u8]) -> Option<engine.memory.Part> {
+    let text: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut text, head[engine.production.ModifierNode.NAME.offset..HEAD])
+    engine.memory.heap_span(text)
+}
+
+/// Whether two walks that nothing was missing from have found the same tree, wherever its nodes, its lists and its names lie: the same children below each node, the same modifiers and the same names. Nobody reads what else the head of a node has.
+fn is_same_tree(before: [u8], now: [u8]) -> bool {
+    if before.len() != now.len() { return false }
+    let at: u64 = 0
+    while at + HEAD <= now.len() {
+        let (old, new) = (before[at..at + HEAD], now[at..at + HEAD])
+        at += HEAD
+        let values = values_of(new)
+        let name = name_of(new)
+        if count_of(values_of(old)) != count_of(values) || count_of(children_of(old)) != count_of(children_of(new)) { return false }
+        if name_of(old).is_some() != name.is_some() || length_of(old) != length_of(new) { return false }
+        // The reader checks the terminator too. After it the inline storage is unused.
+        let from = engine.production.ModifierNode.NAME.offset
+        let end = from + std.num.min(length_of(new), engine.memory.Text.INLINE_CAPACITY) + 1
+        if name.is_none() && old[from..end] != new[from..end] { return false }
+        let length = (count_of(values) ?? 0).to_u64() * engine.parts.ModifierEntry.STRIDE + (if name is .Some(span) { span.length } else { 0u64 })
+        if at + length > now.len() || before[at..at + length] != now[at..at + length] { return false }
+        at += length + POINTER
+    }
+    // A walk that stopped somewhere has a tree that can't be read, and the reader says why.
+    at == now.len() + POINTER
+}
+priv fn length_of(head: [u8]) -> u64 { std.bytes.load_u64_le(head, engine.production.ModifierNode.NAME.offset + engine.memory.Text.LENGTH.offset) }
+priv fn count_of(list: Option<engine.memory.List>) -> Option<u32> { if list is .Some(one) { .Some(one.count) } else { .None } }

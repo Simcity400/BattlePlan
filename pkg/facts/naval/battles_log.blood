@@ -91,16 +91,20 @@ priv fn ActiveBattle.twin(own: ActiveBattle) -> ActiveBattle { ActiveBattle { co
 pub fn OpenBattles.breaks_off(mut open: OpenBattles) { open = OpenBattles { next: open.next, reasons: open.reasons.clone(), ..OpenBattles.nothing() } }
 
 /// The rows of the log in one run, ready for pages, with what the run did to those of the runs before it. It is made once, when a recording is
-/// opened. `log`: what `Dataset.log_rows` answers. `changes`: one for each of `log.amended`. `begun`: as in `OpenBattles`.
-pub struct BattlesLog { begun: Map<(u64, i32), i32>, pub log: facts.kit.LogRows, rows: Vec<BattleShown>, changes: Vec<BattleShown>, reasons: Vec<str>, start: OpenBattles }
+/// opened. `log`: what `Dataset.log_rows` answers. `changes`: one for each of `log.amended`. `begun`: as in `OpenBattles`. `end`: what was open in its last hour.
+pub struct BattlesLog { begun: Map<(u64, i32), i32>, pub log: facts.kit.LogRows, rows: Vec<BattleShown>, changes: Vec<BattleShown>, reasons: Vec<str>, start: OpenBattles, end: Option<(i32, OpenBattles)> = .None }
 /// When the battle of a row of `naval.battle-links` began, if it was on at a load and the run dates it by its own first hour.
 pub fn BattlesLog.began(log: BattlesLog, links: BattleLinks, row: u32) -> Option<i32> { let link: view LinkShown = links.rows[row.to_u64()]; if link.is_result { .None } else { log.begun.get_cloned((link.combat, link.start)) } }
 /// About the bytes that it takes.
 pub fn BattlesLog.memory(log: BattlesLog) -> u64 {
-    let bytes = facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + facts.sweep.list_bytes(log.start.battles) + facts.sweep.list_bytes(log.start.active)
+    let bytes = facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + log.start.memory() + (if facts.all.lent(log.end) is .Some(end) { end.1.memory() } else { 0 })
     for reason in log.reasons { bytes += reason.len() }
-    for own in log.start.battles { bytes += facts.sweep.list_bytes(own.slots[0]) + facts.sweep.list_bytes(own.slots[1]) + facts.sweep.list_bytes(own.under) + facts.sweep.list_bytes(own.lost) }
-    for own in log.start.active { bytes += facts.sweep.list_bytes(own.ships) }
+    bytes
+}
+priv fn OpenBattles.memory(open: OpenBattles) -> u64 {
+    let bytes = facts.sweep.list_bytes(open.battles) + facts.sweep.list_bytes(open.active)
+    for own in open.battles { bytes += facts.sweep.list_bytes(own.slots[0]) + facts.sweep.list_bytes(own.slots[1]) + facts.sweep.list_bytes(own.under) + facts.sweep.list_bytes(own.lost) }
+    for own in open.active { bytes += facts.sweep.list_bytes(own.ships) }
     bytes
 }
 /// The log of hours that nobody has told yet, for those in front of the newest battles (`facts.all.NewestLog`).
@@ -145,11 +149,12 @@ pub struct BattleSpan { pub run: u32, pub first: i32, pub last: i32 }
 ///     let log = facts.naval.battles_log(found, span, move start)
 pub fn battles_log(found: NavalBattles, span: BattleSpan, move start: OpenBattles) -> BattlesLog {
     let begun = start.twin()
-    let (log, _) = replay_battles(found, span, move start)
-    BattlesLog { start: move begun, ..log }
+    let (log, open) = replay_battles(found, span, move start)
+    BattlesLog { start: move begun, end: .Some((span.last, move open)), ..log }
 }
 /// What was open at the end of the span of a run.
 pub fn battles_open(found: NavalBattles, log: BattlesLog, span: BattleSpan) -> OpenBattles {
+    if facts.all.lent(log.end) is .Some(end) && end.0 == span.last { return end.1.twin() }
     let (_, open) = replay_battles(found, span, log.start.twin())
     open
 }

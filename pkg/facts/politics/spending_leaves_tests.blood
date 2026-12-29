@@ -1,0 +1,58 @@
+/// Leaves of the power spending out of parts, as the recorder cuts them.
+namespace facts.politics
+
+priv fn item(payer: u32, hour: i32, token: u32, look: u32) -> FoundItem {
+    FoundItem {
+        payer, currency: 0, hour, state: 0, kind: 1, cause: 4, component: .None, charged: true, worded: 1, token, item_token: .None, seat: .None, character: .None, object_kind: 0, object: .None, target: .None, look
+    }
+}
+priv fn charge(item: u32, first: i32, days: u32) -> FoundCharge { FoundCharge { item, first, days, amount: 50, flags: KNOWN, lag: 0 } }
+priv fn cover(payer: u32, hour: i32, state: u8, why: u32) -> FoundCover { FoundCover { payer, currency: 0, hour, state, why } }
+priv fn bytes(words: [str]) -> Vec<Vec<u8>> { [std.bytes.of_str(word) for word in words] }
+/// A part tells of what was charged first, whichever power it was: the political one stands first in a finding.
+priv fn command(own: FoundItem) -> FoundItem { FoundItem { currency: 1, ..own } }
+/// Countries in the slots 5 and 6. The second part goes on with a charge of the first and names its item by the number alone; it knows a text that only the first one spells.
+priv fn parts() -> [Spending; 2] {
+    let look = PayerLook { tag: .Some(3), look: .None, ruling: .None }
+    let first = Spending { items: [command(item(5, 90, 2, 0)), item(5, 100, 1, 0), item(6, 101, 2, 0)], charges: [charge(0, 90, 1), charge(1, 100, 3), charge(2, 101, 1)], covers: [cover(5, 100, 1, 0), cover(6, 100, 1, 0)], looks: [look], texts: bytes(["", "law", "advisor", "GER"]), ..Spending.nothing() }
+    let second = Spending { items: [item(6, 180, 1, 0)], charges: [charge(1, 172, 2), charge(3, 180, 1)], covers: [cover(6, 190, 2, 4)], dark: [FoundDark { first: 200, last: 210, coverage: .Some(4), charges: .None, gains: .None }], texts: bytes(["not read"]), ..Spending.nothing() }
+    [first, second]
+}
+priv fn rows_of(all: [Vec<record.write.LeafRow>], slots: [u32]) -> Vec<Vec<u8>> {
+    let wanted: Vec<u64> = [record.write.LEAF_OF_ALL]
+    for slot in slots { wanted.push(record.write.leaf_row(slot)) }
+    let told: Vec<Vec<u8>> = []
+    for part in all { for own in part { if wanted.contains(own.row) { told.push(own.bytes.clone()) } } }
+    told
+}
+priv fn cut() -> Vec<Vec<record.write.LeafRow>> {
+    let cutter = facts.sweep.Cutter.new<Spending>()
+    let all: Vec<Vec<record.write.LeafRow>> = []
+    for part in parts() { all.push(cutter.cut_told(part)) }
+    all
+}
+priv fn word(found: Spending, place: u32) -> str { std.text.from_utf8_lossy(found.texts[place.to_u64()]) }
+
+test "a country's leaves tell what the whole finding tells of it, also of what an earlier part named" {
+    let .Some(five) = facts.sweep.from_leaves<Spending>(rows_of(cut(), [5]), 90, 400) else { std.r#test.fail_msg("no leaves"); return }
+    // The charge that went on is one again, and nothing of the other country came along.
+    assert five.items.len() == 2 && five.items[0].payer == 5 && five.items[1].currency == 1 && word(five, five.items[0].token) == "law"
+    assert five.charges == [charge(0, 100, 5), charge(1, 90, 1)] && five.covers.len() == 1
+    assert five.looks.len() == 1 && word(five, five.looks[0].tag ?? 0) == "GER"
+    // Hours in which nobody could tell are everybody's.
+    assert five.dark.len() == 1 && word(five, five.dark[0].coverage ?? 0) == "not read"
+    let .Some(both) = facts.sweep.from_leaves<Spending>(rows_of(cut(), [5, 6]), 90, 400) else { std.r#test.fail_msg("no leaves"); return }
+    let .Some(whole) = facts.sweep.Lasting.joined<Spending>(mut both_parts()) else { std.r#test.fail_msg("no whole"); return }
+    assert both.charges == whole.charges && both.items.len() == 4 && [word(both, own.token) for own in both.items] == [word(whole, own.token) for own in whole.items]
+    assert [word(both, own.why) for own in both.covers] == ["", "", "not read"]
+}
+priv fn both_parts() -> Vec<Spending> { [part.clone() for part in parts()] }
+
+test "leaves that a part is missing from, or that name what isn't there, are none" {
+    let all = cut()
+    // Nobody can tell from the leaves alone that a part is gone: its rows are counted where they lie (`record.write.leaves_of_rows`). A leaf cut short is refused here.
+    let rows = rows_of(all, [5])
+    rows[1] = rows[1].slice(0, rows[1].len() - 1)
+    assert facts.sweep.from_leaves<Spending>(rows, 90, 400) is .None
+    assert facts.sweep.from_leaves<Spending>(rows_of(all, [5]), 90, 150) is .None
+}

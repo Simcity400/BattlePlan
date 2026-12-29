@@ -572,11 +572,15 @@ priv fn update_event(effect: settings.app.UpdateEffect, reopen: Option<(str, str
             if !now.enabled { return .Some(.Checked(settings.app.CheckedVersion { token, found: found_by(now) })) }
             match (try update.Updates.check()) { .Ok(state) => .Some(.Checked(settings.app.CheckedVersion { token, found: found_by(state) })), .Err(refused) => .Some(not_updated(effect, refused.why)) }
         }
-        .Download { token } => match (try update.Updates.download()) { .Ok(state) => .Some(.Downloaded(settings.app.DownloadedVersion { token, blocked: state.manual.clone() })), .Err(refused) => .Some(not_updated(effect, refused.why)) }
-        .Install { .. } => {
+        .Download { token } => match (try update.Updates.download()) {
+            .Ok(state) => .Some(.Downloaded(settings.app.DownloadedVersion { token, blocked: state.manual.clone() }))
+            .Err(refused) => .Some(if update.Updates.state().status == .Idle { .Dropped(token) } else { not_updated(effect, refused.why) })
+        }
+        .Install { token } => {
             if reopen is .Some(again) && (try app.start.remember_reopening(lasting, again.0, again.1)) is .Err(refused) { return .Some(not_updated(effect, "Couldn\u{2019}t save the replay path for restart. ${refused.why}")) }
             let .Err(refused) = try update.Updates.install() else { return .None }
             if reopen is .Some(_) { app.start.forget_reopening(lasting) }
+            if update.Updates.state().status == .Idle { return .Some(.Dropped(token)) }
             .Some(not_updated(effect, refused.why))
         }
     }
@@ -599,7 +603,7 @@ priv fn note_of(notes: update.feed.ReleaseNotes) -> settings.app.ReleaseNote {
 }
 
 /// What is thrown away beside the frames, because giving memory back or closing a file takes longer than a turn has: `Beside.throw_away`. `Freed`: nothing but the memory that turns and jobs have freed.
-pub linear enum Old { Traveller(Traveller), Freed, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>) }
+pub linear enum Old { Traveller(Traveller), Freed, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>), Left(Box<campaign.open.Left>) }
 /// The same, and what had to be worked out of a recording stays for the session.
 fn Old.close_keeping(move old: Old, findings: campaign.open.SessionFindings) needs { std.sys.Fs, wgpu.Gpu, sys.process.Native } {
     match move old {
@@ -634,6 +638,7 @@ fn Old.close(move old: Old) needs { std.sys.Fs, wgpu.Gpu } {
         .Hours(_) => {}
         // The scripts' of a map that was left.
         .Worlds(_) => {}
+        .Left(_) => {}
         .Hand(own) => own.close()
         // Not thrown away but kept for the next start, by the same task, for the card is asked some ms for it.
         .Ready { card, data, prepared } => {
@@ -651,7 +656,8 @@ fn Old.close(move old: Old) needs { std.sys.Fs, wgpu.Gpu } {
 /// has the clicks and everything that is being read to take in meanwhile.
 pub linear struct OpenedCard { pub card: wgpu.Card, pub surface: Option<wgpu.Surface>, kit: Option<CardKit> }
 /// In the format that the window takes.
-linear struct CardKit { store: draw.card.Store, format: wgpu.TextureFormat }
+/// `first`: what its surface is already set up for, if it is.
+linear struct CardKit { store: draw.card.Store, format: wgpu.TextureFormat, first: Option<Fitted> }
 /// One that no window has a surface of.
 pub fn OpenedCard.alone(move card: wgpu.Card) -> OpenedCard { OpenedCard { card: move card, surface: .None, kit: .None } }
 pub fn OpenedCard.close(move opened: OpenedCard) needs { wgpu.Gpu } {
@@ -717,6 +723,10 @@ pub linear enum Made {
     BattleWindow(app.simulator.host.WindowDone)
     /// For `App.has_played`.
     Played(PlayDone)
+    /// For `App.has_played_in_part`: what is ready of a page while the rest is made.
+    PlayedInPart(dash.page.PlayPart)
+    /// For `App.has_laid`.
+    Laid(LayDone)
 }
 /// Throws it away, with what it holds of the card.
 pub fn Made.discard(move made: Made) needs { std.sys.Fs, wgpu.Gpu } {
@@ -727,6 +737,7 @@ pub fn Made.discard(move made: Made) needs { std.sys.Fs, wgpu.Gpu } {
         .Simulated(news) => news.discard()
         .BattleWindow(done) => done.close()
         .Played(done) => done.close()
+        .Laid(_) | .PlayedInPart(_) => {}
         .Hand { opened, .. } => match move opened { .Ok(hand) => hand.close(), .Err(_) => {} }
         .Film { end, .. } => end.drop()
         .Events(_) | .Found(_) | .Library(_) | .Saved { .. } | .Filed { .. } | .FolderAnswered { .. } | .Shared(_) | .Detected(_) | .IsGame { .. } | .Looked { .. } | .Changed { .. } | .WatchBegan(_) | .Unwatched { .. } | .Ground { .. } => {}
@@ -746,6 +757,7 @@ pub struct Beside {
     priv films: std.sync.Channel<FilmJob>
     priv reads: std.sync.Channel<ControlsRead>
     priv plays: std.sync.Channel<PlayTask>
+    priv lays: std.sync.Channel<LayTask>
     priv saving: Atomic<u64>
     priv running: Atomic<u64>
     priv holds: Mutex<HeldBack>
@@ -763,13 +775,13 @@ pub struct Beside {
 }
 pub fn Beside.new() -> Beside {
     Beside {
-        jobs: std.sync.Channel.unbounded<Option<Work>>(), old: std.sync.Channel.unbounded<Old>(), films: std.sync.Channel.unbounded<FilmJob>(), reads: std.sync.Channel.unbounded<ControlsRead>(), plays: std.sync.Channel.unbounded<PlayTask>(), saving: Atomic.new(0u64), running: Atomic.new(0u64), holds: Mutex.new<HeldBack>(HeldBack {})
+        jobs: std.sync.Channel.unbounded<Option<Work>>(), old: std.sync.Channel.unbounded<Old>(), films: std.sync.Channel.unbounded<FilmJob>(), reads: std.sync.Channel.unbounded<ControlsRead>(), plays: std.sync.Channel.unbounded<PlayTask>(), lays: std.sync.Channel.unbounded<LayTask>(), saving: Atomic.new(0u64), running: Atomic.new(0u64), holds: Mutex.new<HeldBack>(HeldBack {})
         cancelled: Mutex.new<Vec<(str, settings.machine.Token)>>([]), is_shut: Atomic.new(false), campaigns: Mutex.new<Vec<CampaignStop>>(Vec.new_linear()), next_campaign: Atomic.new(0u64), findings: campaign.open.SessionFindings.nothing(), stop: record.write.Stop.new(), shut_stop: record.write.Stop.new()
     }
 }
 /// After `run` has returned.
-pub fn Beside.close(move beside: Beside) needs { std.sys.Fs, wgpu.Gpu } {
-    let Beside { jobs, old, films, reads, plays, holds, cancelled, campaigns, findings, .. } = move beside
+pub fn Beside.close(move beside: Beside) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
+    let Beside { jobs, old, films, reads, plays, lays, holds, cancelled, campaigns, findings, .. } = move beside
     findings.close()
     let _ = Mutex.into_inner(move holds)
     let _ = Mutex.into_inner(move cancelled)
@@ -782,6 +794,7 @@ pub fn Beside.close(move beside: Beside) needs { std.sys.Fs, wgpu.Gpu } {
     films.close_drain { move one => one.drop() }
     reads.close_drain { move one => one.close() }
     plays.close_drain { move one => one.close() }
+    lays.close_drain { move one => one.close() }
 }
 /// Never waits. 0.3 us and the job's own box. After `shut` nothing is begun any more but what is saved.
 pub fn Beside.send(beside: Beside, move work: Work) {
@@ -800,6 +813,8 @@ pub fn Beside.read(beside: Beside, move part: ControlsRead) needs { wgpu.Gpu } {
 }
 /// Never waits. Whoever makes a page's pictures is awake at once: he sleeps on this list alone.
 pub fn Beside.play(beside: Beside, move task: PlayTask) needs { std.sys.Fs } { match move beside.plays.send(move task) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
+/// The same for a widget that is laid out.
+pub fn Beside.lay(beside: Beside, move task: LayTask) needs { glyph.shape.HarfBuzz } { match move beside.lays.send(move task) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
 /// How much it adds to what runs and to what is saved. The look at the shared folders comes every other second for as long as the app is there, and nobody waits for it: as in the Rust app (`run_apart`)
 /// an app at rest has nothing running.
 fn Work.counts(work: Work) -> (u64, u64) { (if work is .Campaign(_) | .DevFollow(_) | .ClearOldFiles | .ReadShared { .. } { 0 } else { 1 }, if work.is_saved() { 1 } else { 0 }) }
@@ -828,7 +843,7 @@ pub fn Beside.run(beside: Beside, inbox: Inbox, given: WorkGiven) needs { Workin
     let free = Mutex.new<Vec<Writing>>(move others)
     scope {
         let clearing = fork { beside.clear() }
-        let playing = fork { play_pages(beside.plays, inbox) }
+        let playing = fork { make_pages(beside.plays, beside.lays, inbox) }
         let writers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0u64..count { writers.push_linear(fork { beside.write_jobs(writes, free, there, inbox, given) }) }
         // Before the first job is handed out, or they would stand in the same line themselves.
@@ -871,6 +886,7 @@ pub fn Beside.run(beside: Beside, inbox: Inbox, given: WorkGiven) needs { Workin
         for one in move writers { std.tasks.Task.join_ok(move one) }
         crew.join()
         beside.plays.close()
+        beside.lays.close()
         std.tasks.Task.join_ok(move playing)
         beside.old.close()
         std.tasks.Task.join_ok(move clearing)

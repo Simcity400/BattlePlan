@@ -1,10 +1,30 @@
 /// The rules of these windows on plain numbers, and how others call this folder. Whole windows are compared with the Rust app's in apps/parity/M21.
 namespace map.windows.regions
 
+test "a resource hover must explain this kind and these amounts, and the state can switch off additions" {
+    let trees = record.tables.domains.economy.StateResourceTrees {
+        global_factor: [], resources: [record.tables.domains.economy.ResourceTrees {
+            token: 81, keys: [4, 5, 6], addition: [game.values.modifier_breakdown.Node { children: 0, name: [], value: 50_000 }]
+            factor: [], cost: [game.values.modifier_breakdown.Node { children: 0, name: [], value: 4 }]
+        }]
+    }
+    let empty = content.tables.state_resources.resource_operands(0, .None, false, 0, .None, [0, 0], 0)
+    let amounts = content.tables.state_resources.ResourceOperands { cost: 4, ..empty }
+    assert resource_trees(trees, 81, amounts)? is .Some(own) && own.keys == [4, 5, 6]
+    assert (try resource_trees(trees, 82, amounts)) is .Err(_)
+    amounts.gate = true
+    assert (try resource_trees(trees, 81, amounts)) is .Err(_)
+    amounts.additive = 50_000
+    assert resource_trees(trees, 81, amounts)?.is_some()
+    amounts.global_factor = 1
+    assert (try resource_trees(trees, 81, amounts)) is .Err(_)
+    assert resource_trees(trees, 82, empty)?.is_none()
+}
+
 priv fn building_input() -> record.tables.domains.economy.StateBuildingInputRow {
     record.tables.domains.economy.StateBuildingInputRow {
         state: 1, owner: 3, controller: 4, extra_shared_slots: 1, local_building_slots: .Some(800_000), local_building_slots_factor: .Some(20_000), global_building_slots: .Some(200_000), global_building_slots_factor: .Some(5_000)
-        local_factories: .Some(0), local_factory_energy_consumption: .Some(0), local_factory_energy_consumption_per_infrastructure: .Some(10_000), factory_energy_consumption: .Some(0), factory_energy_factor: .Some(100_000)
+        local_factories: .Some(0), local_factory_energy_consumption: .Some(0), local_factory_energy_consumption_per_infrastructure: .Some(10_000), factory_energy_consumption: .Some(0), factory_energy_factor: .Some(100_000), energy_sources: .NotRecorded, slot_sources: .NotRecorded, slot_category: .NotRecorded, resource_sources: .NotRecorded, population_sources: .NotRecorded
     }
 }
 
@@ -16,13 +36,208 @@ test "each window names the tables it is read from, and other selections none" {
     assert reads(.Land(1)).is_empty() && reads(.Naval(1)).is_empty() && reads(.NavalResult(1)).is_empty()
 }
 
+test "mobilisation, state recruitment and non-core access truncate after each step and the remainder stays locked" {
+    assert population_limits(100_013, recruitable(250_099, 100, 10_000, -10_000, .None)) == (2_574, 97_439)
+    assert population_limits(100_013, recruitable(250_099, 100, 10_000, -10_000, .Some(33_333))) == (857, 99_156)
+    assert population_limits(500_099, recruitable(100_000, -4_000, 0, 0, .None)) == (0, 500_099)
+    assert population_limits(500_099, recruitable(10_000_000, 1, 0, 0, .None)) == (500_099, 0)
+}
+
+priv fn forecast(frame: record.derive.Frame) -> Option<(i32, i32, i32)> fails { record.Invalid } {
+    if population_sample(frame, 1, 4) != .Forecast { return .None }
+    let found = frame.find_by<record.tables.domains.economy.StateBuildingInputRow>(1)?
+    let .Some(row) = found else { return .None }
+    let .Value(.Some(sources)) = row.population_sources else { return .None }
+    let .Some(country) = sources.national else { return .None }
+    let .Some(share) = country.faction_share else { return .None }
+    let (_, monthly) = monthly_growth(1_209, tree_total(country.trees[3]))
+    .Some(population_growth(1_000_000, 100_000, 900_000, 10_000, monthly, share))
+}
+
+test "a daily population sample cannot give the next hour a faction share or growth tree" {
+    let frame = record.derive.Frame.empty(14)
+    let row = building_input()
+    row.population_sources = .Value(.Some(record.tables.domains.economy.PopulationTrees {
+        local: [[], [], [], []], has_factor: false, national_state: 1
+        national: .Some(record.tables.domains.economy.NationalPopulation { trees: [[], [], [], []], has_factor: false, faction_share: .Some(0) })
+    }))
+    frame.put(record.derive.Held.of_rows([row.clone()], .Complete, .Some(14))?)
+    for table in [record.tables.Table.States, .CountryCounterInputs] {
+        frame.put(record.derive.Held.without(table, .Complete))
+        frame.note_read(table, .Some(14))
+    }
+    let slices: Vec<record.tables.domains.politics.SliceReadRow> = []
+    for (table, owner) in [(record.tables.Table.CountryStabilityInputs, 4u32), (.StateResourceInputs, 1), (.StateCores, 1)] {
+        slices.push(record.tables.domains.politics.SliceReadRow { table: table.id().to_u32(), owner, sample_hour: 14 })
+    }
+    frame.put(record.derive.Held.of_rows(slices, .Complete, .Some(14))?)
+    assert forecast(frame)? == .Some((100, 900, 0))
+    frame.hour = 15
+    for table in [record.tables.Table.States, .CountryCounterInputs] { frame.note_read(table, .Some(15)) }
+    for slice in mut slices { slice.sample_hour = 15 }
+    frame.put(record.derive.Held.of_rows(slices, .Complete, .Some(15))?)
+    assert forecast(frame)?.is_none()
+    row.population_sources = .Value(.Some(record.tables.domains.economy.PopulationTrees {
+        local: [[], [], [], []], has_factor: false, national_state: 1
+        national: .Some(record.tables.domains.economy.NationalPopulation { trees: [[], [], [], []], has_factor: false, faction_share: .Some(25_000) })
+    }))
+    frame.put(record.derive.Held.of_rows([row], .Complete, .Some(15))?)
+    assert forecast(frame)? == .Some((75, 900, 25))
+    for i in 0..slices.len() {
+        slices[i].sample_hour = 14
+        frame.put(record.derive.Held.of_rows(slices, .Complete, .Some(15))?)
+        assert population_sample(frame, 1, 4) == .Stale
+        slices[i].sample_hour = 15
+    }
+    frame.put(record.derive.Held.of_rows(slices, .Complete, .Some(15))?)
+    frame.note_read(.StateBuildingInputs, .None)
+    assert population_sample(frame, 1, 4) == .Limits && forecast(frame)?.is_none()
+}
+
+test "a fixed state and its controller get both breakdowns together every day" {
+    let frame = record.derive.Frame.empty(0)
+    let links = record.derive.Links.of([(4, 4), (7, 4)])
+    let controller = record.tables.domains.world.CountryRow {
+        id: 4, canonical_slot: 4, tag: [], political_power_raw: .None, command_power_raw: 0, stability_raw: 0, war_support_raw: 0
+        convoys_raw: .None, peace_conference_participant: 0, manpower_residual: 0, border_land_doctrine_level: .NotRecorded
+    }
+    frame.put(record.derive.Held.of_rows([controller], .Complete, .Some(0))?)
+    frame.put(record.derive.Held.without(.CountryBuildingResources, .Complete))
+    let tables = [record.tables.Table.States, .CountryCounterInputs, .StateBuildingInputs, .StateBaseResources, .StateBuildings, .ResourceRights]
+    for table in tables {
+        frame.put(record.derive.Held.without(table, .Complete))
+    }
+    for hour in 0..48i32 {
+        frame.hour = hour
+        let forced = hour == 0
+        for table in tables {
+            if table.should_walk(hour, forced) { frame.note_read(table, .Some(hour)) }
+        }
+        let daily = record.tables.Table.StateBuildingInputs.should_walk(hour, forced)
+        let slices: Vec<record.tables.domains.politics.SliceReadRow> = []
+        for (table, owner) in [(record.tables.Table.CountryStabilityInputs, 4u32), (.StateResourceInputs, 1), (.StateResources, 1), (.CountryBuildingResources, 4), (.StateCores, 1)] {
+            if daily || record.tables.slice_active(owner, hour, false) {
+                slices.push(record.tables.domains.politics.SliceReadRow { table: table.id().to_u32(), owner, sample_hour: hour })
+            }
+        }
+        frame.put(record.derive.Held.of_rows(slices, .Complete, .Some(hour))?)
+        assert sampled_now(frame, .StateBuildingInputs) == sampled_now(frame, .StateBaseResources)
+        let sample = population_sample(frame, 1, 4)
+        if forced || hour % 24 == 3 {
+            assert sample == .Forecast && resource_samples_current(frame, 1, [4])
+            // The old number still links to the controller after a civil war.
+            // Only its current number was walked and it has no overrides.
+            assert resource_samples_current(frame, 1, links.raws_of(4))
+            assert !resource_samples_current(frame, 1, [7])
+            let old = record.tables.domains.economy.CountryBuildingResourceRow { country: 7, ordinal: 2, entry: 0, building: 1, count: 1, resource: 2, amount: 5 }
+            frame.put(record.derive.Held.of_rows([old], .Complete, .None)?)
+            assert !resource_samples_current(frame, 1, links.raws_of(4))
+            frame.put(record.derive.Held.without(.CountryBuildingResources, .Complete))
+        } else {
+            assert sample == .Stale && !resource_samples_current(frame, 1, [4])
+        }
+    }
+}
+
+test "the monthly forecast divides before the growth modifier and then distributes both pools before faction sharing" {
+    assert monthly_growth(1_209, 50_000) == (100, 150)
+    assert population_growth(1_000_000, 100_000, 900_000, 10_000, 100, 25_000) == (75, 900, 25)
+    assert population_growth(1_000_000, 100_000, 900_000, 10_000, 100, 0) == (100, 900, 0)
+    assert population_growth(1_000, 200, 700, 10_000, 1_000, 0) == (-99, 109, 0)
+    assert population_growth(1_000, 0, 1_000, 10_000, 1_000, 0) == (101, -91, 0)
+    assert population_growth(4, 1, 3, 25_000, 0, 0) == (1, 1, 0)
+    assert population_growth(1_000, 100, 900, 10_000, -1_000, 0) == (1, 1, 0)
+    assert conscription_percent(0) == "\u{11}Y100%\u{11}!"
+    assert conscription_percent(-5_000) == "\u{11}R95%\u{11}!"
+    assert conscription_percent(2_000) == "\u{11}G102%\u{11}!"
+}
+
 // Buildings
+
+test "state building capacity follows the observer, marks only positive full levels and withholds older files" {
+    let limit = record.tables.domains.world.StateBuildingLimit { building_type: 778, bonus: 2, current: 5, maximum: 3 }
+    let ours = capacity(3, limit.maximum, true) { value, maximum => "$value/$maximum" }
+    let other = capacity(3, limit.maximum, false) { value, maximum => "$value/$maximum" }
+    let empty = capacity(0, 0, true) { value, maximum => "$value/$maximum" }
+    assert ours == "\u{11}G3/3\u{11}!" && other == "3/3" && empty == "0/0"
+    let old: record.rows.Recorded<Option<record.tables.domains.world.StateBuildingLimits>> = .NotRecorded
+    let missing = try limits_of(old)
+    assert missing is .Err(why) && why.why == "the building's current maximum level is not recorded"
+    let present = record.tables.domains.world.StateBuildingLimits { country: 4, entries: [limit] }
+    let seen: record.rows.Recorded<Option<record.tables.domains.world.StateBuildingLimits>> = .Value(.Some(present))
+    assert limits_of(seen)?.entries[0].maximum == 3
+    assert shown_maximum(limit, false, false) == 3
+    assert shown_maximum(limit, true, true) == 3 && shown_maximum(limit, true, false) == 5
+}
+
+test "a province selects its own status and refuses missing or contradictory entries" {
+    let limits = record.tables.domains.world.StateBuildingLimits { country: 4, entries: [] }
+    let group = record.tables.domains.world.ProvinceLimits { provinces: [2, 7], values: limits }
+    let read: record.rows.Recorded<Option<Vec<record.tables.domains.world.ProvinceLimits>>> = .Value(.Some([group.clone()]))
+    assert province_limits_of(read, 7)?.country == 4
+    assert (try province_limits_of(read, 8)).is_err()
+    assert (try province_limits_of(.NotRecorded, 7)).is_err()
+    assert (try province_limits_of(.Value(.None), 7)).is_err()
+    read = .Value(.Some([group.clone(), move group]))
+    assert (try province_limits_of(read, 7)).is_err()
+}
+
+test "a shared queue replaces the standing count only for its own kind and a refused queue stays unknown" {
+    let factory = record.tables.domains.economy.BuildingRow {
+        location: 2, building_type: 7, ordinal: 3, status_flags: 0, country: 4, level: 2, healthy_level: 1, partial_health: 0, active: true
+    }
+    let conversion = record.tables.domains.world.SlotQueue { building_type: 7, occupied: 5, converting: 2 }
+    let recorded: record.rows.Recorded<Option<record.tables.domains.world.SlotQueues>> = .Value(.Some(record.tables.domains.world.SlotQueues { planned: 7, entries: [conversion] }))
+    let .Some(queues) = queue_entries(recorded)? else { fail map.cards.refused("missing slot entries") }
+    assert slot_levels(.Some(factory), queues.entries)? == (5, 2)
+    assert slot_levels(.Some(record.tables.domains.economy.BuildingRow { building_type: 8, ..factory }), queues.entries)? == (2, 0)
+    assert (try slot_levels(.Some(factory), [conversion, conversion])).is_err()
+    assert (try queue_entries(.Value(.None))).is_err()
+    assert queue_entries(.NotRecorded)?.is_none()
+}
+
+test "an unseen shared factory hover uses the planned sum and the seeded monthly lower bound less one" {
+    let limits: [i64; 3] = [20_000, 80_000, 30_000]
+    assert known_factories(0, 0, 33, 8, 43_800_000, limits) == 0
+    assert known_factories(1, 80_000, 33, 8, 43_800_000, limits) == 0
+    assert known_factories(7, 80_000, 33, 8, 43_800_000, limits) == 6
+    let lower = map.base.guessed_count(120, 30_000, 617, 43_800_000, limits)[0]
+    assert known_factories(120, 30_000, 33, 8, 43_800_743, limits) == lower - 1
+    assert known_factories(120, 30_000, 33, 8, 43_800_744, limits) != lower - 1
+}
+
+test "a contested controller shows even if the owner is the controller but a country alias counts for its whole share" {
+    let weights = record.tables.domains.world.ControllerWeights { total: 10, entries: [
+        record.tables.domains.world.ControllerWeight { country: 12, weight: 7 }
+        record.tables.domains.world.ControllerWeight { country: 2, weight: 3 }
+    ] }
+    let split = divided(weights, 7) { raw => raw == 12 }
+    assert split
+    weights.entries[0].weight = 10
+    assert !divided(weights, 7, { raw => raw == 12 })
+    weights.total = 0
+    assert !divided(weights, 12, { _ => false })
+}
 
 test "how much of a building is damaged" {
     assert damage_share(0, 0) == 0 && damage_share(10, 10) == 0 && damage_share(10, 7) == 30 && damage_share(3, 0) == 100 && frame_of(0) == 0xffff_ffff && frame_of(3) == 2
     assert level_health(0, 0, 5, 1) == 0 && level_health(5, 3, 40, 3) == 10_000_000 && level_health(5, 3, 40, 4) == 40 && level_health(5, 3, 40, 5) == 0
     assert level_damage(10_000_000) == 0 && level_damage(0) == 100 && level_damage(4_999_999) == 51 && level_damage(-1) == 101
 }
+test "railway capacity sees indexed levels independently of the supply country and ignores a positive cooldown" {
+    let inputs = record.tables.base.RailwaySelectionInputs { levels: .Some([1, 4, 2]), pair_count: .Some(0), building_level: .Some(.Some(2)) }
+    let row = record.tables.domains.land.RailCooldownRow {
+        province: 5, cooldown_ticks: 0, building: .NotRecorded, building_bound: .NotRecorded
+        selection: .Value(.Some(inputs)), selection_hour: .Value(.Some(8))
+    }
+    assert railway_peak(row, 8)? == 4
+    assert (try railway_peak(row, 9)).is_err()
+    row.selection = .NotRecorded
+    assert (try railway_peak(row, 8)).is_err()
+    row.cooldown_ticks = 1
+    assert railway_peak(row, 9)? == 0
+}
+
 test "how whole a railway is" {
     assert railway_health(0, 0, 0) == 0 && railway_health(3, 3, 0) == 100_000 && railway_health(4, 2, 5_000_000) == 62_500 && railway_health(5, std.i64.MAX, 0) == -1
     assert damaged_levels(3, 50_000) == 2 && damaged_levels(4, 50_000) == 2 && damaged_levels(5, 0) == 0
@@ -42,6 +257,8 @@ test "the worst railway of a state counts" {
 test "slots that buildings share" {
     let own = building_input()
     // 8 and 2, a quarter more, and one that was given.
+    assert slot_lines(["local", "country", "factor\n", ""], "extra") == "localcountry\nfactor\n\nextra"
+    assert slot_lines(["", "", "state", "nation\n"], "") == "statenation\n"
     assert shared_slots(own, 3, 25)? == 13 && shared_slots(own, 3, 10)? == 10 && (try shared_slots(own, 5, 25)) is .Err(_)
     own.extra_shared_slots = -20
     assert shared_slots(own, 3, 25)? == 0
@@ -56,8 +273,25 @@ test "the energy of factories" {
     let military = content.names.buildings.FactoryFlags { military_production: 1, ..content.names.buildings.FactoryFlags.default() }
     let both = content.names.buildings.FactoryFlags { naval_production: 1, ..military }
     // Two levels, a fifth more by infrastructure, and a building of two kinds counts twice.
-    assert energy_usage(building_input(), 4, 2, [(2i16, military)])? == 240_000 && energy_usage(building_input(), 4, 2, [(2i16, both)])? == 480_000
-    assert energy_usage(building_input(), 4, 2, [(2i16, content.names.buildings.FactoryFlags.default())])? == 0 && (try energy_usage(building_input(), 5, 2, [])) is .Err(_)
+    assert energy_usage(building_input(), 4, 2, [(2i16, military)])?.total == 240_000
+    let used = energy_usage(building_input(), 4, 2, [(2i16, both)])?
+    assert used == Energy { efficiency: 120_000, infrastructure: 2, total: 480_000, military: 240_000, dockyards: 240_000, civilian: 0 }
+    let partial = building_input()
+    partial.factory_energy_factor = .Some(1)
+    let rounded = energy_usage(partial, 4, 6, [(1i16, both)])?
+    assert rounded.military == 1 && rounded.dockyards == 1 && rounded.total == 3
+    assert energy_heading("eff", "local\n", "country\n", "infra") == "eff\nlocal\nlocal\ncountry\ninfra"
+    assert energy_heading("eff", "", "", "") == "eff"
+    assert energy_usage(building_input(), 4, 2, [(2i16, content.names.buildings.FactoryFlags.default())])?.total == 0 && (try energy_usage(building_input(), 5, 2, [])) is .Err(_)
+}
+test "the line of a province has its own name or Province, and its land in words" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("STATE_PROVINCE", "Province"), ("STATE_PROVINCE_PLUS_TAG", "$$TAG$$ $$PROVINCE$$: $$TYPE$$"), ("STATE_PROVINCE_NAME_OCCUPIED_COLOR", "<$$PROVINCE$$>"), ("mountain", "Mountain")
+    ])?
+    assert province_line(texts, "", false, "USA", "mountain")? == "USA Province: Mountain"
+    assert province_line(texts, "Richmond", false, "USA", "mountain")? == "USA Richmond: Mountain"
+    assert province_line(texts, "", true, "GER", "mountain")? == "GER <Province>: Mountain"
+    assert province_line(texts, "", false, "USA", "made_land")? == "USA Province: made_land"
 }
 test "an inland province has no empty coastal building sites" {
     let inland = content.map.movement.ProvinceTerrain { flags: 1, index: 1 }
@@ -247,4 +481,29 @@ test "windows of regions and the terrain are asked for like this" {
             let _ = RegionRoom.new()
         }
     }
+}
+
+test "a large building limit cannot replace a missing state modifier" {
+    let inputs = building_input()
+    assert shared_slots(inputs, 3, std.i32.MAX)? == 13
+    inputs.local_building_slots_factor = .None
+    assert (try shared_slots(inputs, 3, std.i32.MAX)) is .Err(reason) && reason.why.contains("building slot modifier")
+}
+
+test "the region loss grid keeps the two sides and the last day's boundary separate" {
+    let hit = record.tables.domains.air.AirCombatRecord {
+        wing_id: 7, date: 76, planes: 10, mission_mask: 1, selection: 0, classification: 0, copied: 0, attributed_country: 2
+        first_damage: [record.tables.domains.air.AirCombatDamage { cause: 5, amount: 40 }]
+        second_damage: [record.tables.domains.air.AirCombatDamage { cause: 4, amount: 70 }]
+        equipment: .Value(.None)
+    }
+    let row = record.tables.domains.air.AirRegionCombatRow { country: 1, area: 2, owner: 1, own: [hit], foreign: [] }
+    let fights = Fights { row: [row], pass: .None, timeout: 24, nothing: [] }
+    let ours = record.derive.air.grids(fights.kept(), 100, false)?
+    let theirs = record.derive.air.grids(fights.kept(), 100, true)?
+    assert ours.air == [record.derive.air.GridItem { cause: 4, amount: 70, flag: 2 }]
+    assert theirs.air == [record.derive.air.GridItem { cause: 5, amount: 40, flag: 3 }]
+    assert ours.ground.is_empty() && theirs.ground.is_empty()
+    let expired = record.derive.air.grids(fights.kept(), 101, false)?
+    assert expired.air.is_empty()
 }

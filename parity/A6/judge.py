@@ -45,6 +45,7 @@ def first(left, right, path="$"):
     if type(left) is not type(right):
         return path, left, right
     if isinstance(left, dict):
+        # Show a different reply before a different build number, even when both changed.
         for key in sorted(left.keys() | right.keys(), key=lambda k: (k in {"_meta", "build", "version"}, k)):
             if key not in left or key not in right:
                 return f"{path}.{key}", left.get(key, "<absent>"), right.get(key, "<absent>")

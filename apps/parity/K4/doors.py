@@ -26,6 +26,7 @@ for path in sorted((packages / "collector").rglob("hooks.def")):
     for line in lines:
         kind, _, rest = line.partition("(")
         words = [word.strip(" )") for word in rest.split(",")]
+        # Its marks are the core's, for the small capture of Z4, and no watch.
         if kind == "MARKS" and is_ours and words[0] not in ("capital_marks", "opinion_rounds"):
             marks.append(words[0])
             families = [words[1], *re.findall(r"USES\((\w+)\)", rest)]

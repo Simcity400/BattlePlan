@@ -128,7 +128,10 @@ core_pass_\name:
     mov eax, dword ptr [rip + _tls_index]
     mov r11, qword ptr gs:[0x58]
     mov r11, [r11 + 8 * rax]
-    mov [r11 + core_target@SECREL32], r10
+    // GNU as reads @SECREL32 as part of the name in Intel syntax.
+    .att_syntax prefix
+    movq %r10, core_target@SECREL32(%r11)
+    .intel_syntax noprefix
     jmp enter_\name
 .endm
 
@@ -139,7 +142,9 @@ core_pass_\name:
     mov eax, dword ptr [rip + _tls_index]
     mov r11, qword ptr gs:[0x58]
     mov r11, [r11 + 8 * rax]
-    lea r11, [r11 + core_seen@SECREL32]
+    .att_syntax prefix
+    leaq core_seen@SECREL32(%r11), %r11
+    .intel_syntax noprefix
     .set slot, 0
     .irp register, r15, r14, r13, r12
     mov [r11 + slot], \register
@@ -185,3 +190,20 @@ BEGIN core_keep_wide
     add rsp, 0x128
     ret
     .seh_endproc
+
+#ifndef __clang__
+BEGIN core_through
+    sub rsp, 0x38
+    .seh_stackalloc 0x38
+    .seh_endprologue
+    .seh_handler core_through_unwind, @unwind
+    mov [rsp + 0x20], rcx
+    mov rax, [rcx + 16]
+    mov rcx, [rcx + 24]
+    call rax
+    mov rcx, [rsp + 0x20]
+    mov dword ptr [rcx + 32], 1
+    add rsp, 0x38
+    ret
+    .seh_endproc
+#endif

@@ -202,7 +202,7 @@ fn groups(mut out: std.bytes.Bytes, layers: content.layers.Layers, database: con
     for line in asked_lines("$work/groups.list")? {
         let name = std.bytes.of_str(line)
         let members: Vec<Vec<u8>> = match (try groups.expand([name.clone()])) { .Ok(own) => own.clone(), .Err(_) => [] }
-        let found = match (try groups.group(name)) { .Ok(one) => if one is .Some(one) { "${t(one.name)} ${t(one.description)} ${t(one.key())} ${ts(one.members)}" } else { "-" }, .Err(why) => refused(why.why) }
+        let found = match (try groups.group(name)) { .Ok(one) => if one is .Some(one) { "${t(one.name)} ${t(one.description)} ${t(if one.description.is_empty() { one.name } else { one.description })} ${ts(one.members)}" } else { "-" }, .Err(why) => refused(why.why) }
         let expanded = match (try groups.expand([name.clone(), std.bytes.of_str("extra")])) { .Ok(own) => ts(own), .Err(why) => refused(why.why) }
         let inclusive = match (try groups.expand_inclusive([name.clone()])) { .Ok(own) => ts(own), .Err(why) => refused(why.why) }
         let admitted: Vec<str> = []

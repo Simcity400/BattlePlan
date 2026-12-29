@@ -48,8 +48,9 @@ priv struct BattlePart { at: u64, start: i32, told: i32 }
 ///
 /// Nothing when the history has no hour up to this one.
 pub fn battle_alone(on: record.file.Recording, key: BattleKey, line: record.hour.Line, hour: i32, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<BattleAlone> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    // Any log that has all runs of the line.
-    let runs = runs_of(.LandBattleDetails, line, hour)
+    // A battle key can name a run before a load that began a new history.
+    let details: Dataset = if key is .Land(_) { .LandBattleDetails } else { .Naval(.BattleDetails) }
+    let runs = runs_of(details, line, hour)
     if runs.is_empty() { return .None }
     let asked = RunsAsked { on, runs, hour }
     let out = BattleAlone { found: [Found.nothing(run.directory.run) for run in on.runs], line: line.clone(), hours: 0, parts: 1 }

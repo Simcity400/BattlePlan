@@ -1,5 +1,11 @@
 folders = ["pkg/facts", "pkg/views", "pkg/campaign", "pkg/dash"]
 
+# Every dataset with every choice, whole and with the names, words, colours and pictures of the game, against the Rust app.
+# Ours: `parity_charts named RECORDING HISTORY HOURS OUT GAME USER CACHE DATASET ..` (apps/parity/charts/named.blood).
+# The app: `reference answers RECORDING --hours HOURS --full on ..` of 2a3cb82c9a; what it makes out of months of losses and of spending with
+# `--every-hour on` (its own fold, fed every hour: notes/bugs-found.md 19 and 25). `parity/charts.py OURS RUST --instead MONTHS` holds each cell of
+# ours against the app's and names the datasets that are empty on both sides, because those show nothing.
+# `parity_charts views` draws every view with those names; there is no reply of the app to hold a view against.
 
 [[allowed]]
 where = "politics.focus, politics.active-ideas, production.civilian-use: the slots that the game keeps free for the tags of civil wars (long8, uk8, fixture8: some 71 in every hour)"

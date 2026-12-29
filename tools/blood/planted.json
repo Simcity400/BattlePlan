@@ -1,0 +1,22 @@
+{
+ "cards-icons/resistance": ["\"title\": *\"Holland\"", "\"title\":\"Hollant\""],
+ "cards-units/land": ["\"title\": *\"Valencia\"", "\"title\":\"Valence\""],
+ "commands/every-dataset": ["\"decimals\": *0", "\"decimals\":1"],
+ "commands/session-refused": ["\"session\\.busy\"", "\"session.unknown\""],
+ "data-states/mod-held": ["\"dataset\": *\"world\\.countries\"", "\"dataset\":\"world.states\""],
+ "export/on-screen": ["\"cut_card_seconds\": *2\\.5", "\"cut_card_seconds\":3.5"],
+ "library/states": ["No Matching Recordings", "No Recordings"],
+ "map-controls/minimap-pings": ["\"Send Defensive Ping\"", "\"Send Ping\""],
+ "map-switches/tooltip": ["\"location\": *\"map\"", "\"location\":\"analytics\""],
+ "naval-simulator/page-edits": ["\"Copied", "\"Lost"],
+ "pages/not-written": ["\"state\": *\"failed\"", "\"state\":\"saved\""],
+ "settings/not-written": ["\"scheme\": *\"Light\"", "\"scheme\":\"Dark\""],
+ "shell/whole-at-once": ["\"name\": *\"Expand ", "\"name\":\"Extend "],
+ "spoken/keyboard": ["\"state\": *\"editing\"", "\"state\":\"viewing\""],
+ "widgets-bars/wars-to-choose": ["\"body\": *\"picture\"", "\"body\":\"loading\""],
+ "widgets-charts/legend": ["\"Zedland\"", "\"Zedlant\""],
+ "widgets-menus/not-loaded": ["\"body\": *\"unavailable\"", "\"body\":\"picture\""],
+ "widgets-shares/three-forms": ["\"expanded\": *false", "\"expanded\":true"],
+ "widgets-tables/manpower-pool": ["\"hour\": *60821256", "\"hour\":60821257"],
+ "windows-battles/naval-map": ["\"place\": *\"Battle\"", "\"place\":\"Map\""]
+}

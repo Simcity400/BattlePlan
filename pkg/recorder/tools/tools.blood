@@ -115,6 +115,7 @@ fn usage(oracle_usage: str) -> str {
         "battleplan-cli dev refresh [--out <directory>]"
         "battleplan-cli dev finalize <session-directory> [--out <directory>]"
         "battleplan-cli dev inspect <campaign.battleplan>"
+        "battleplan-cli dev inspect <columnar.CAPTURE.SEGMENT.h4j.kept>"
         "battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]"
         "battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>"
         CLOCK_USAGE.clone()

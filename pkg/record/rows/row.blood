@@ -28,7 +28,7 @@ pub struct RowAttrs {
 @deriver(record.rows.derive_row, attrs: record.rows.RowAttrs, uses: [
     record.rows.Cell, record.rows.Rounding, record.rows.Step, record.rows.Stepped, record.rows.Value, record.rows.Recorded,
     record.rows.unrecorded_bit, record.rows.unrecorded_nested_bit,
-    record.rows.put_nested, record.rows.take_nested, record.rows.skip_cell,
+    record.rows.put_nested, record.rows.take_nested, record.rows.take_nested_at, record.rows.skip_cell,
     record.rows.plain_column, record.rows.nested_column, record.rows.stepped_column, record.rows.nested_is_held,
     record.rows.empty_key, record.rows.with_key_part, record.rows.key_part, record.rows.check_key_part,
 ])
@@ -56,13 +56,16 @@ pub trait Row {
     fn put_cells(row: Self, mask: u64, mut cells: Cells) fails { record.Invalid }
     /// Sets the columns of `mask` from their cells.
     fn take_cells(mut row: Self, mask: u64, cells: Cells) fails { record.Invalid }
+    /// Sets the columns that were read from their cells at a place. `places`: see `RowColumns`.
+    fn take_from(mut row: Self, places: [u64], columns: [ColumnCells], place: u64) fails { record.Invalid }
 }
 
 /// The derive describes and passes over columns with these four.
 pub fn plain_column<T: Cell>(name: str) -> Column { Column { name: name.clone(), kind: Cell.kind<T>(), step: .None, may_lack: Cell.may_lack<T>() } }
 pub fn stepped_column<T: Cell>(name: str, step: Step) -> Column { Column { name: name.clone(), kind: Cell.kind<T>(), step: .Some(step), may_lack: Cell.may_lack<T>() } }
 pub fn nested_column<T: Value>(name: str) -> Column { Column { name: name.clone(), kind: .Opaque, step: .None, may_lack: (try Value.lacking<T>()).is_ok() } }
-pub fn skip_cell(mut cells: Cells) { cells.push(.Absent, 0) }
+@inline
+pub fn skip_cell(mut cells: Cells) { if !cells.only_asked { cells.push(.Absent, 0) } }
 
 /// A key field, as the part of the key it fills. An enum whose cases count from 0 derives it; a number that names no case
 /// becomes the first one, and the key that then no longer fits its row is refused.
@@ -103,18 +106,29 @@ pub fn with_key_part<T: KeyPart>(key: uint.U128, x: T, shift: u64) -> uint.U128 
     let small = shift < 64 && bits == uint.U128.from_u64(low) && (low >> (63 - shift)) >> 1 == 0
     key.bit_or(if small { uint.U128.from_u64(low << shift) } else { bits.shl(shift) })
 }
+@inline
 pub fn key_part<T: KeyPart>(key: uint.U128, shift: u64, width: u64) -> T {
+    // Most fields lie in one half, and a table has many rows.
+    if width > 0 && width <= 64 && (shift + width <= 64 || (shift >= 64 && shift < 128)) {
+        let half = if shift < 64 { key.low_u64() >> shift } else { key.high_u64() >> (shift - 64) }
+        return KeyPart.from_bits(uint.U128.from_u64(half & (std.u64.MAX >> (64 - width))))
+    }
     let bits = key.shr(shift)
     KeyPart.from_bits(if width >= 128 { bits } else { bits.bit_and(uint.U128.ONE.shl(width).wrapping_sub(uint.U128.ONE)) })
 }
 /// Two rows would share a key if a field ran into its neighbour's bits.
+@inline
 pub fn check_key_part<T: KeyPart>(x: T, width: u64) fails { record.Invalid } {
-    if width < 128 && !KeyPart.bits(x).shr(width).is_zero() { fail record.Invalid { why: "row key field exceeds its place" } }
+    let bits = KeyPart.bits(x)
+    if width < 64 && bits.high_u64() == 0 && bits.low_u64() >> width == 0 { return }
+    if width < 128 && !bits.shr(width).is_zero() { fail record.Invalid { why: "row key field exceeds its place" } }
 }
 
 /// A key of `T` fits its width.
 pub fn check_key<T: Row>(key: uint.U128) fails { record.Invalid } {
     let bits = Row.key_bits<T>()
+    if bits > 0 && bits < 64 && key.high_u64() == 0 && key.low_u64() >> bits == 0 { return }
+    if bits >= 64 && bits < 128 && key.high_u64() >> (bits - 64) == 0 { return }
     if bits == 0 && !key.is_zero() { fail record.Invalid { why: "singleton row key must be zero" } }
     if bits < 128 && !key.shr(bits).is_zero() { fail record.Invalid { why: "row key exceeds native width" } }
 }

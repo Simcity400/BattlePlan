@@ -209,9 +209,12 @@ def matches_scientist_rule(replacements, hour, key, rust_val, blood_val):
     expected_blood_ended = "partly" if b_refs else "said"
     if blood_val[0] != expected_blood_ended:
         return False
+    # A refusal identifies the missing renderer, but supplies no evidence of the
+    # right replacement. Require the reviewed row and both bodies verbatim.
     return r_body != b_body and dict(hour=hour, name=key[0], country=key[1], before=r_body, after=b_body) in replacements
 
 
+# The NUM argument of EFFECT_ADD_DYMAMIC_MODIFIER_WITH_DAYS, with its native punctuation.
 BLANK_DAYS = re.compile(r"(?<=\()(?=(?: days|\xa0д\.)\))|(?<=（)(?=日）)")
 TAGGED = "multiple matching targets need the ordered building roster"
 
@@ -497,6 +500,7 @@ def cmd_check_strict(_args):
         toml_ok = tmp / "ok.toml"
         toml_ok.write_text(approved_toml, encoding="utf8")
 
+        # 0. Clean baseline with only the approved scientist exception must PASS.
         r0, b0 = tmp / "r0", tmp / "b0"
         write_dir(r0, base_rows)
         write_dir(b0, blood_base_rows)
@@ -504,6 +508,7 @@ def cmd_check_strict(_args):
         assert rc0 == 0, f"clean baseline failed with rc={rc0}"
         print("OK [baseline]: clean run with approved scientist exception passed (rc=0)")
 
+        # Equal renderings are a regression too if both now leave the number blank.
         duration = tmp / "duration.toml"
         duration.write_text(approved_toml + '[[allowed]]\nkind = "timed_modifier_days"\napproved = true\n'
                             f'days."{base_rows[0][0]}" = 70\n', encoding="utf8")
@@ -515,6 +520,7 @@ def cmd_check_strict(_args):
         write_dir(r0, base_rows)
         write_dir(b0, blood_base_rows)
 
+        # 1. Extra hour in Blood must FAIL.
         r1, b1 = tmp / "r1", tmp / "b1"
         write_dir(r1, base_rows)
         write_dir(b1, blood_base_rows)
@@ -523,6 +529,7 @@ def cmd_check_strict(_args):
         assert rc1 != 0, "FAILED to catch extra hour!"
         print("OK [1/5 extra hour]: caught (rc=1)")
 
+        # 2. Missing category (drop common/bop/) must FAIL.
         r2, b2 = tmp / "r2", tmp / "b2"
         write_dir(r2, [r for r in base_rows if not r[0].startswith("common/bop/")])
         write_dir(b2, [r for r in blood_base_rows if not r[0].startswith("common/bop/")])
@@ -530,6 +537,7 @@ def cmd_check_strict(_args):
         assert rc2 != 0, "FAILED to catch missing category!"
         print("OK [2/5 missing category]: caught (rc=1)")
 
+        # 3. Duplicate row must FAIL.
         r3, b3 = tmp / "r3", tmp / "b3"
         write_dir(r3, base_rows)
         write_dir(b3, blood_base_rows + [blood_base_rows[0]])
@@ -537,6 +545,7 @@ def cmd_check_strict(_args):
         assert rc3 != 0, "FAILED to catch duplicate row!"
         print("OK [3/5 duplicate row]: caught (rc=1)")
 
+        # 4. Other change beside the one agreed every_active_scientist exception must FAIL.
         r4, b4 = tmp / "r4", tmp / "b4"
         write_dir(r4, base_rows)
         tampered = list(blood_base_rows[:-1]) + [
@@ -565,6 +574,7 @@ def cmd_check_strict(_args):
         assert rc4b != 0, "FAILED to catch extra refusal beside every_active_scientist!"
         print("OK [4/5 extra change beside exception]: caught both text and refusal tampering (rc=1)")
 
+        # 5. Unapproved rule (approved = false) must FAIL.
         r5, b5 = tmp / "r5", tmp / "b5"
         write_dir(r5, base_rows)
         write_dir(b5, blood_base_rows)
@@ -579,6 +589,7 @@ def cmd_check_strict(_args):
             assert run_case(r0, b0, toml_ok) != 0, f"accepted unreviewed scientist replacement {text}"
         print("OK missing, invented and changed scientist rewards rejected")
 
+        # An advisor name is the only change, and every byte of it was reviewed.
         r_name, b_name = tmp / "r-name", tmp / "b-name"
         key = ("common/scripted_effects/PRC_a.txt:1 upgrade.hidden_effect", "1")
         blank = ("said", r'"Add \u{11}Y\u{11}!"')
@@ -605,6 +616,7 @@ def cmd_check_strict(_args):
         assert run_case(r_name, b_name, toml_name, only="events/SEA_") != 0
         print("OK missing, altered or unrelated changes to advisor rows rejected")
 
+        # The three mends of the raid windows: what the app tells and refuses has to stay.
         key = base_rows[0][:2]
         r_mend, b_mend, toml_mend = tmp / "r-mend", tmp / "b-mend", tmp / "mend.toml"
         no = "\\nrefused 1: a block of effects effect"
@@ -654,6 +666,7 @@ def cmd_check_strict(_args):
             assert (run_case(r_mend, b_mend, toml_mend) == 0) == good, (before, after)
         print("OK mended rows: altered durations, inserted lines, missing and extra refusals rejected")
 
+        # Filtered --only compares each selected (key, country) pair against its reviewed digest.
         other_key = ("common/national_focus/other.txt:9 focus.completion_reward", "1")
         other_key_220 = (other_key[0], "220")
         key_220 = (key[0], "220")
@@ -670,6 +683,7 @@ def cmd_check_strict(_args):
             f'name = "{other_key[0]}"\nsha256.english = {{ "1" = "{h_o1}" }}\n',
             encoding="utf8",
         )
+        # Subset matching only `key` passes for both countries and for a single country, and rejects blank or altered output.
         write_dir(r_mend, [(*key, *partial), (*key_220, *partial)])
         write_dir(b_mend, [(*key, *told), (*key_220, *told)])
         assert run_case(r_mend, b_mend, filt_toml, only=key[0]) == 0
@@ -680,6 +694,7 @@ def cmd_check_strict(_args):
         assert run_case(r_mend, b_mend, filt_toml, only=key[0]) == 0
         write_dir(b_mend, [(*key, *partial)])
         assert run_case(r_mend, b_mend, filt_toml, only=key[0]) != 0
+        # Same for building_by_tag under --only.
         filt_tag = tmp / "filt-tag.toml"
         filt_tag.write_text(
             '[[allowed]]\nkind = "building_by_tag"\napproved = true\n'
@@ -765,7 +780,7 @@ def cmd_wrong_tree(args):
         text = path.read_text(encoding="utf8")
         if text.count(right) != 1:
             sys.exit(f"{name}.blood: expected 1 occurrence of {right!r}, found {text.count(right)}")
-        letter = chr(65 + at)
+        letter = chr(65 + at)  # 'A'..'J' so switch-letters.py recognizes every byte
         path.write_text(text.replace(right, re.sub(r"\bON\b", f"script.effects.is_wrong({ord(letter)})", wrong)), encoding="utf8", newline="\n")
     work = folder / "work.blood"
     work.write_text(work.read_text(encoding="utf8") + SWITCHED, encoding="utf8", newline="\n")

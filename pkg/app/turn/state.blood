@@ -5,11 +5,16 @@ namespace app.turn
 
 /// The time of the turns. `now`: seconds since the app began, by the turns' own count, so that a script can hold it. `rested`: what has passed since the last turn that did something, which the
 /// playhead still has to be told. `is_due`: a picture is wanted although no input came. `is_held`: the playhead stands, what glides goes on. `seen`: the system's clock at the last turn. `shown`, `position`: what the last picture was of.
+/// `is_ahead`: the piece that was taken in last is for whoever chooses or types next, and nobody waits for it.
+/// `is_withheld`: a picture is owed that answers nobody: what the last turn has made for a fade alone and didn't hand over, for the picture before it waited for its beat, or the one behind a document that was saved.
 /// `is_undrawn`: something has changed since the last picture, but the turn made none on purpose (`Turn.draws`). `has_drawn`: the last turn made a picture, or tried to. `gave_back`: when freed memory went back to the system last.
 /// `due_at`: when something of the last picture looks different by itself, by `now`. Most owners count that from the picture that they made last, so what they say is right only then: a turn that rests
 /// would hear the same number of seconds again and rest for ever. `pace`: when the next picture has its turn (pacing.blood). `drawn_for`, `motions`: what the last turn made its picture for, by name only while
-/// `is_measured`.
-struct Clock { now: f64 = 0.0, rested: f64 = 0.0, passed: app.base.Passed = app.base.Passed { before: 0.0, after: 0.0 }, dt: f32 = 0.0f32, is_due: bool = true, is_held: bool = false, turns: u64 = 0, seen: Option<u64> = .None, shown: Option<HourStamp> = .None, position: f64 = -1.0, is_undrawn: bool = false, has_drawn: bool = false, gave_back: f64 = 0.0, due_at: Option<f64> = .None, pace: Pace = Pace {}, drawn_for: DrawnFor = .Nothing, is_measured: bool = false, laps: sys.marks.Laps = sys.marks.Laps.none(), motions: Vec<str> = [], settle_until: Option<u64> = .None, measures: MeasureBook = MeasureBook {} }
+/// `is_measured`. `visits`: which place the picture shows and what brought the user there, also only then (visits.blood).
+struct Clock { now: f64 = 0.0, rested: f64 = 0.0, passed: app.base.Passed = app.base.Passed { before: 0.0, after: 0.0 }, dt: f32 = 0.0f32, is_due: bool = true, is_ahead: bool = false, is_withheld: bool = false, is_held: bool = false, turns: u64 = 0, seen: Option<u64> = .None, shown: Option<HourStamp> = .None, position: f64 = -1.0, is_undrawn: bool = false, has_drawn: bool = false, gave_back: f64 = 0.0, due_at: Option<f64> = .None, pace: Pace = Pace {}, drawn_for: DrawnFor = .Nothing, mark_for: DrawnFor = .Nothing, is_measured: bool = false, laps: sys.marks.Laps = sys.marks.Laps.none(), motions: Vec<str> = [], settle_until: Option<u64> = .None, measures: MeasureBook = MeasureBook {}, start: StartTold = StartTold {}, visits: Visits = Visits {} }
+/// What of the start's end was written down already, for whoever measures (`App.tell_start`). `sent`: the first picture with the map in it, and when it was handed on.
+@derive(Copy)
+struct StartTold { has_map: bool = false, sent: Option<(wgpu.Sent, u64)> = .None, is_uncovered: bool = false, is_seen_whole: bool = false, is_whole: bool = false }
 
 /// The app's window as the desktop described it last. `is_reader_new`: a reader has come and wants the whole tree. `cursor`, `caret`: what the desktop was asked for last.
 struct Shell {
@@ -135,23 +140,37 @@ fn Asked.new() -> Asked { Asked { game: app.pages.GameSettings { read: .None, ga
 /// The list of aircraft of the map (`app.pages.AircraftList`). Its catalogue comes with the map.
 struct AircraftHeld { is_open: bool = false, query: str = "", origin: Option<content.aircraft.model.OriginFilter> = .None, has_installed: bool = false, catalogue: Vec<content.aircraft.model.CatalogueIndex> = [], is_loading: bool = false, failed: Option<str> = .None, tags: Vec<str> = [] }
 
+/// Where a country slot stands in `Heading.countries` and `Heading.flags`.
+@derive(Copy, Eq)
+struct SlotIndex { slot: u32, pos: u32, flag: u32 }
+
 /// What the header and the menus say of the campaign that is shown, for the hours in which it stays so.
 struct Heading {
     /// Of which campaign, history and hours `countries` is.
     role: Option<settings.campaigns.Role> = .None
     edition: u64 = 0
     held: record.hour.Held = record.hour.Held { from: 1, until: 0 }
+    /// The hour and history id `countries` was built or incrementally updated for.
+    listed_hour: Option<i32> = .None
+    listed_line: Option<u64> = .None
     country: Vec<app.bars.HeadCountry> = []
     is_pending: bool = false
     flags: Vec<app.bars.Flag> = []
-    /// A digest of them, made when the list is read: the bars ask in every picture whether they are others.
+    /// The slot that owns each entry of `flags`, for O(1) swap-remove on incremental updates.
+    flag_slots: Vec<u32> = []
+    /// Rises whenever `flags` changes: the bars ask in every picture whether they are others.
     flags_version: u64 = 0
     choices: Vec<app.bars.CountryChoice> = []
     entries: Vec<app.menus.Entry> = []
     coloured: Vec<app.pages.ColouredCountry> = []
     countries: Vec<dash.countries.Country> = []
+    /// Lowercased sort keys parallel to `countries`, and sorted `slot -> (pos, flag)` lookup.
+    sort_keys: Vec<str> = []
+    slot_index: Vec<SlotIndex> = []
     failed: Option<str> = .None
     recorded: Vec<app.bars.Recorded> = []
+    /// Which `(role, edition)` `recorded` was last built for.
+    recorded_at: Option<(settings.campaigns.Role, u64)> = .None
     /// The lists for menus are made only when one can be open: some hundred texts.
     has_choices: bool = false
     /// Another number whenever `countries` are others.
@@ -187,6 +206,8 @@ struct Ui {
     layers: Vec<ui.route.Layer> = []
     told: Vec<ui.route.Told> = []
     hearing: Vec<ui.route.Told> = []
+    /// What the user did to widgets that were away (laying_beside.blood).
+    late: Vec<LateInput> = []
     wishes: Vec<app.bars.Wish> = []
     focus_told: settings.app.Surface = .Chrome
     keys_into: Option<(settings.app.Surface, bool)> = .None
@@ -221,7 +242,14 @@ enum Wheeling { Page, Widget(settings.pages.PlacementId) }
 ///
 /// `lists`: the rows for the menu of a widget that is open, one or none. `card`: that of the widget under the pointer. `is_welcome`, `plate`: what stands in the place of the page.
 struct Said {
+    /// When the system was last asked whether memory is short, and what it said.
+    looked_at_room: f64 = -1.0
+    is_short: bool = false
     laid: Laid = Laid {}
+    ready: Readying = Readying {}
+    /// What the user's pages want of a campaign (wanting.blood).
+    wants: WantsKept
+    kit_for: Option<LayKitFor> = .None
     around: widget.family.Around = widget.family.Around {}
     lists: Vec<app.menus.widgets.Lists> = []
     listed_for: Option<ListedFor> = .None
@@ -307,24 +335,20 @@ linear struct Screen {
     picture: draw.card.Picture
     drawing: draw.card.Drawing
     format: wgpu.TextureFormat
-    size: window.Size
+    /// What its surface was set up for last.
+    fitted: Fitted
     health: SurfaceHealth
     next: Option<wgpu.Texture>
     is_set_up: bool
-    is_vsync: bool
     has_drawn: bool
     is_awake: bool
     last_sent: Option<wgpu.Sent> = .None
     /// The last picture's way from here to the card and the window, for whoever measures (`App.tell_hand_over`).
-    handed: Option<HandOver> = .None
+    handed: Option<map.view.HandOver> = .None
     laps: sys.marks.Laps = sys.marks.Laps.none()
     /// The picture of the full screen's controls, one or none.
     apart: Vec<ControlsPicture>
 }
-
-/// From when to when, by the clock of the marks, and the cycles that this thread itself worked meanwhile: the rest of the time it waited for the driver or for another thread that was sending.
-@derive(Copy, Eq)
-struct HandOver { from: u64, to: u64, cycles: u64 }
 
 /// Running peak of process memory across a measurement step.
 @derive(Copy, Eq, Default)

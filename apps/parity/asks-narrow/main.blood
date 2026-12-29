@@ -4,6 +4,8 @@
 ///
 ///     turns RECORDING GAME USER CACHE HOURS EACH [FINDING ..]          see compare.blood
 ///
+///     ahead RECORDING MS some|all          see ahead.blood
+///
 ///     sweep RECORDING FINDING ..
 ///
 /// SWEEP|findings|hours|clock us|processors us|Mcycles of this thread, then FOUND|run|finding|bytes|digest        all of them in one pass over each run. One process, one question.
@@ -15,7 +17,7 @@ namespace parity_asks_narrow
 
 struct Failed { message: str }
 fn failed(why: str) -> Failed { Failed { message: why.clone() } }
-const USAGE: str = "compare|turns RECORDING GAME USER CACHE HOURS EACH [FINDING ..] | sweep RECORDING FINDING .. | part RECORDING FINDING slot|division NUMBER .."
+const USAGE: str = "compare|turns RECORDING GAME USER CACHE HOURS EACH [FINDING ..] | ahead RECORDING MS some|all | sweep RECORDING FINDING .. | part RECORDING FINDING slot|division NUMBER .."
 bundle Reads = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sys.process.Native }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
@@ -25,6 +27,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
         if args[0] == "compare" || args[0] == "turns" {
             if args.len() < 7 { fail failed(USAGE) }
             provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, lua.Native, sys.maths.C, sys.maths.C64 } { compared(args)? }
+            return 0
+        }
+        if args[0] == "ahead" {
+            if args.len() < 4 { fail failed(USAGE) }
+            provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.heap.Native } { ahead(args[1], args[2], args[3])? }
             return 0
         }
         provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native } { asked(args)? }
@@ -70,7 +77,7 @@ priv fn parted(on: record.file.Recording, words: [str], hours: i64, mut unpacker
     let focus: facts.all.Focus = if words[1] == "slot" { .Slots([number.to_u32() for number in numbers]) } else { .Division(numbers[0]) }
     let (clock, cpu, cycles, bytes) = (std.time.Timer.start(), sys.process.process_ns(), sys.process.Native.thread_cycles(), 0u64)
     let runs: Vec<u32> = [run.directory.run for run in on.runs]
-    let made = facts.all.find_part(on, runs, [facts.all.FINDINGS[at]], focus, record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) }
+    let made = facts.all.find_part(on, runs, [], [facts.all.FINDINGS[at]], focus, record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) }
     match move made { .Some(all) => for found in all { bytes += found.memory() }, .None => say("NONE")? }
     say("PART|${words[0]}|${words[1]} ${words[2]}|$hours|${clock.elapsed_ns() / 1000}|${(sys.process.process_ns() - cpu) / 1000}|${(sys.process.Native.thread_cycles() - cycles) / 1_000_000}|$bytes")?
 }

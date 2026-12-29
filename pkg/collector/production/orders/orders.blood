@@ -194,6 +194,9 @@ pub fn Orders.missed(mut orders: Orders, why: str) {
     orders.walked.source = .Unavailable(why.clone())
 }
 
+/// Whether the armies and their handles are those of the hour before, for a part that goes by `groups`. Behind `read_groups`.
+pub fn Orders.names_groups(orders: Orders, mut ground: collector.capture.sampling.Ground) { ground.picture(orders.listed) }
+
 /// All that the walk of this hour has found, as `OrderExecutionPrepared` and `OrderInstanceChildFronts` want it. Costs nothing.
 pub fn Orders.walked(orders: Orders) -> view engine.land.OrderExecutionOrders from { orders } { orders.walked }
 /// The plans of the same walk, army by army and not joined yet. Costs nothing.

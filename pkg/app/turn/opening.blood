@@ -55,6 +55,8 @@ pub struct OpeningAsk {
     pub replacing: Option<app.agent.script.Replacement> = .None
     /// Set by the maker and keeper for each hand they read. Their opening token outlives a save.
     pub reading: Option<record.file.RevisionPlace> = .None
+    /// That of the task that draws, for what a hand has asked for (keeping.blood).
+    pub level: Option<sys.process.Standing> = .None
 }
 /// Both kinds of stop in one: `record.write.Stop` for the recording and `content.layers.Stop` for the game's files. Asked by the two tasks between two pieces.
 pub struct Stops { pub recording: record.write.Stop, pub files: content.layers.Stop }
@@ -125,7 +127,7 @@ pub linear enum PieceOf {
     CouldNot(campaign.open.NotMade)
     CheckedParts { revision: record.file.RevisionPlace, result: campaign.open.Checked }
     /// `is_answer`: with what somebody has asked for in vain (`KeeperWork.Lacked`).
-    Content { own: campaign.content.Content, told: campaign.open.ToldByContent, is_answer: bool }
+    Content { own: campaign.content.Content, telling: Vec<campaign.content.Telling>, told: campaign.open.ToldByContent, is_answer: bool }
     /// All that was missing is made, but something of the game's files was asked for in vain: once that is read it is made again.
     MadeInPart(campaign.content.Lacked)
     Texts(campaign.content.TextsTold)
@@ -168,7 +170,10 @@ fn PieceOf.discard(move what: PieceOf) needs { std.sys.Fs, wgpu.Gpu } {
             let CampaignStarted { campaign: own, .. } = move come
             own.close()
         }
-        .Content { own, .. } => own.close()
+        .Content { own, telling, .. } => {
+            own.close()
+            for one in move telling { one.close() }
+        }
         .Window(done) => done.discard()
         .NotStarted { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
     }
@@ -222,11 +227,11 @@ fn KeeperWork.rank(work: KeeperWork) -> u32 {
 }
 
 /// The task of an open campaign: forks its maker, is its keeper, and returns when it was stopped or the app has let go of it. `Work.Campaign` begins it. Never in a frame.
-pub fn tend_campaign(ask: OpeningAsk, shades: Shades, findings: campaign.open.SessionFindings, simulator_host: app.simulator.host.Host, inbox: Inbox) needs { Outside } {
+pub fn tend_campaign(ask: OpeningAsk, shades: Shades, findings: campaign.open.SessionFindings, simulator_host: app.simulator.host.Host, inbox: Inbox) needs { Outside, window.changes.Callbacks } {
     tend_campaign_with(ask, std.sync.Shared.new(Stops.new()), shades, findings, simulator_host, inbox)
 }
 /// The same with a `Stops` shared with `Beside`, so committing to exit also stops an opening which has not yet answered.
-pub fn tend_campaign_with(ask: OpeningAsk, move stops: std.sync.Shared<Stops>, shades: Shades, findings: campaign.open.SessionFindings, simulator_host: app.simulator.host.Host, inbox: Inbox) needs { Outside } {
+pub fn tend_campaign_with(ask: OpeningAsk, move stops: std.sync.Shared<Stops>, shades: Shades, findings: campaign.open.SessionFindings, simulator_host: app.simulator.host.Host, inbox: Inbox) needs { Outside, window.changes.Callbacks } {
     if stops.with({ own => own.recording.is_asked() }) {
         stops.release()
         return
@@ -276,8 +281,6 @@ priv fn both(some: [facts.all.Dataset], others: [facts.all.Dataset]) -> Vec<fact
     all
 }
 fn needing_content(datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> { [dataset for dataset in datasets if !campaign.content.parts_of([dataset]).is_empty()] }
-/// Those that still wait for a part, for `Campaign.lacks_content` whenever one has come.
-pub fn still_lacking(own: campaign.content.Content, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> { [dataset for dataset in datasets if !own.lacking(campaign.content.parts_to_begin_with([dataset])).is_empty()] }
 /// Whether each question of the page can be answered, or says why not.
 priv fn is_ready(own: campaign.open.Campaign, shown: [facts.all.Dataset]) -> bool { shown.all({ dataset => !(own.readiness(dataset) is .Making) }) }
 
@@ -422,13 +425,45 @@ priv fn go_on_making(ask: OpeningAsk, move opened: Opened, known: campaign.open.
 }
 /// How it is said that charts cannot be drawn because the file could not be opened once more. The turn that asks draws them then, and says what is wrong with the file.
 priv const NO_HAND: str = "The recording could not be opened beside the one that is shown"
-/// Reads even what no page asks for. It ends as soon as the keeper leaves this revision or the campaign stops. `sounds`: one or none, what the scans before have found whole.
+/// How long the app stays idle before unread tables are scanned, how long one piece may run, and how long it rests between pieces.
+priv const CHECK_QUIET_MS: u64 = 30_000
+priv const CHECK_SLICE_NS: u64 = 10_000_000
+priv const CHECK_PAUSE_MS: i64 = 20
+/// Reads even what no page asks for, once the app is quiet, in short slices that give way to active work. It ends as soon as the keeper leaves this revision or the campaign stops. `sounds`: one or none, what the scans before have found whole.
 priv fn check_parts(ask: OpeningAsk, known: campaign.open.Known, sounds: std.sync.Channel<record.file.Sound>, stop: record.write.Stop, parent: record.write.Stop, inbox: Inbox) needs { Outside } {
-    if stop.is_asked() || parent.is_asked() { return }
+    if !wait_for_check_quiet(CHECK_QUIET_MS, stop, parent, inbox.order) { return }
     let sound = sounds.try_recv().ok() ?? record.file.Sound.nothing()
-    let found = campaign.open.check(known, stop, mut sound, { turns => waits_to_check(turns, stop, parent) })
+    let slice_end = std.sync.Atomic.new(0u64)
+    let first_slice = std.sync.Atomic.new(true)
+    let found = campaign.open.check_yielding(
+        known, stop, mut sound,
+        { => parent.is_asked() || inbox.order.gives_way() || std.perf.now_ns() >= slice_end.load(.Acquire) },
+        { =>
+            if !first_slice.swap(false, .AcqRel) {
+                if stop.is_asked() || parent.is_asked() { return false }
+                std.sys.Clock.sleep(std.time.millis(CHECK_PAUSE_MS))
+            }
+            while inbox.order.gives_way() {
+                if stop.is_asked() || parent.is_asked() { return false }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            if stop.is_asked() || parent.is_asked() { return false }
+            slice_end.store(std.perf.now_ns() + CHECK_SLICE_NS, .Release)
+            true
+        },
+        { turns => waits_to_check(turns, stop, parent) },
+    )
     if found is .Some(result) && !stop.is_asked() && !parent.is_asked() { ask.say(.CheckedParts { revision: known.revision, result }, inbox) }
     let _ = sounds.send(move sound)
+}
+priv fn wait_for_check_quiet(quiet_ms: u64, stop: record.write.Stop, parent: record.write.Stop, order: sys.order.Order) -> bool needs { std.sys.Clock } {
+    let quiet: u64 = 0
+    while quiet < quiet_ms {
+        if stop.is_asked() || parent.is_asked() { return false }
+        if order.gives_way() { quiet = 0 } else { quiet += 50 }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    !stop.is_asked() && !parent.is_asked()
 }
 /// A second before the file is read again, twice as long each time after that, up to a minute: a long campaign that is written without a pause isn't read all the time.
 priv fn waits_to_check(turns: u64, stop: record.write.Stop, parent: record.write.Stop) -> bool needs { std.sys.Clock } {
@@ -470,15 +505,21 @@ fn Keeping.hear(mut keeping: Keeping, move order: KeeperWork) {
 }
 fn Keeping.owe(mut keeping: Keeping, than_recorded: bool) { keeping.owes = .Some(than_recorded || keeping.owes == .Some(true)) }
 /// The game's files that the keeper has open, with what was read of them.
-linear struct HeldFiles { files: campaign.content.Files, own: campaign.content.Content }
+linear struct HeldFiles { files: campaign.content.Files, own: campaign.content.Content, telling: campaign.content.Telling }
 fn HeldFiles.close(move held: HeldFiles) {
-    let HeldFiles { files, own } = move held
+    let HeldFiles { files, own, telling } = move held
+    telling.close()
     own.close()
     files.close()
 }
+/// What was read before the comparison is the campaign's, and stays.
+priv fn HeldFiles.vouch(mut held: HeldFiles) {
+    held.files.vouch()
+    held.own.vouch(held.files)
+}
 priv fn let_go(mut held: Vec<HeldFiles>) { for own in move std.mem.replace(mut held, Vec.new_linear<HeldFiles>()) { own.close() } }
 /// Mounts the game's files of the recording, reads what the page and the names need, then everything else, and in between does what the app asks for.
-priv fn keep_campaign(ask: OpeningAsk, stops: Stops, states: std.sync.Channel<Begun>, work: std.sync.Channel<campaign.making.Work>, orders: std.sync.Channel<KeeperWork>, lists: LaneLists, shades: Shades, simulator_host: app.simulator.host.Host, inbox: Inbox) needs { Outside } {
+priv fn keep_campaign(ask: OpeningAsk, stops: Stops, states: std.sync.Channel<Begun>, work: std.sync.Channel<campaign.making.Work>, orders: std.sync.Channel<KeeperWork>, lists: LaneLists, shades: Shades, simulator_host: app.simulator.host.Host, inbox: Inbox) needs { Outside, window.changes.Callbacks } {
     let .Some(first) = (try states.recv()).ok() else { return }
     let (begun, keeping) = (first, Keeping { memory: content.layers.Memory.new(), places: ask.places.clone(), waiting: [], next: [], gives_way: ask.has_map })
     let sounds = std.sync.Channel.unbounded<record.file.Sound>()
@@ -538,7 +579,7 @@ fn Keeping.open(mut keeping: Keeping, ask: OpeningAsk, known: campaign.open.Know
 priv fn is_same_game(one: Begun, other: Begun) -> bool { if facts.all.lent(one.records) is .Some(a) && facts.all.lent(other.records) is .Some(b) { a.identity == b.identity } else { false } }
 priv fn keep_with(
     ask: OpeningAsk, begun: Begun, on: record.file.Recording, mut held: Vec<HeldFiles>, mut keeping: Keeping, stops: Stops, work: std.sync.Channel<campaign.making.Work>, orders: std.sync.Channel<KeeperWork>, lists: LaneLists, shades: Shades, simulator_host: app.simulator.host.Host, inbox: Inbox,
-) needs { Outside } {
+) needs { Outside, window.changes.Callbacks } {
     // It came from another task: a copy of it would be one of the whole, 7 MB for three years.
     let .Some(records) = facts.all.lent(begun.records) else { return ask.say(.NoContent(NO_RECORDS), inbox) }
     let unpacker = on.container.unpacker()
@@ -557,24 +598,27 @@ priv fn keep_with(
                 if keeping.waits_for_drive(orders, stops) { break }
                 continue
             }
-            held.push_linear(HeldFiles { own: campaign.content.Content.nothing(opened), files: move opened })
+            held.push_linear(HeldFiles { own: campaign.content.Content.nothing(opened), telling: campaign.content.Telling.new(), files: move opened })
         }
         let since = keeping.heard
-        let given = LaneGiven { since, ask, on, files: held[0].files, lists, orders, stops, shades, host: simulator_host, inbox }
-        let done = try keep_beside(given, records, mut held[0].own, mut line, mut keeping, work, { => do_lane(.Texts, given) }, { => do_lane(.Pictures, given) }, { => do_lane(.Feeds, given) }, { => do_lane(.Windows, given) })
+        let given = LaneGiven { since, ask, on, files: held[0].files, telling: held[0].telling, lists, orders, stops, shades, host: simulator_host, inbox }
+        let done = try keep_beside(given, records, mut held[0].own, mut line, mut keeping, work, { => compare_beside(given) }, { => do_lane(.Texts, given) }, { => do_lane(.Pictures, given) }, { => do_lane(.Feeds, given) }, { => do_lane(.Windows, given) })
         lists.settle(shades)
         held[0].files.teach(mut keeping.memory)
-        let than_recorded = held[0].files.have_turned_out_other()
+        let than_recorded = held[0].files.have_turned_out_other() || held[0].files.have_changed()
+        if than_recorded { keeping.places.compares_later = false }
+        let is_begun_anew = held[0].files.are_not_as_drawn()
         // The files are the same for the next state, and for the next try when only the recording did not answer.
         let is_left_open = done is .Err(failure) && is_unread(failure)
-        if than_recorded || !(is_left_open || done is .Ok(.Changed)) { let_go(mut held) }
+        let is_vouched = done is .Ok(.Compared) && !is_begun_anew && !than_recorded
+        if than_recorded || !(is_left_open || is_vouched || done is .Ok(.Changed)) { let_go(mut held) }
         match move done {
             .Ok(.Over) => break
             .Ok(.Compared) => {
-                // The page and map can now answer from the verified definitions.
                 // A read-only cache must not put the comparison off a second time.
                 keeping.places.compares_later = false
-                keeping.owe(true)
+                // The files are the campaign's: what was held back until now is told, and nobody begins anew. Of others everybody does, the map too, which has drawn by them all the while.
+                if is_vouched { held[0].vouch() } else { keeping.owe(true) }
             }
             .Ok(.Changed) => {
                 if than_recorded { keeping.owe(true) }
@@ -606,7 +650,7 @@ priv fn Keeping.waits_for_drive(mut keeping: Keeping, orders: std.sync.Channel<K
 }
 /// So long a drive that did not answer is left alone, unless something else is asked meanwhile, such as the state that the recorder has written since. Whoever closes the campaign waits for a part of it.
 priv const DRIVE_PAUSE: i64 = 1_000
-priv const PAUSE_PART: i64 = 50
+const PAUSE_PART: i64 = 50
 /// `rests`: whether nothing else was asked since.
 fn pause(stops: Stops, rests: () -> bool) needs { std.tasks.Tasks } { for _ in 0..DRIVE_PAUSE / PAUSE_PART { if !stops.files.requested() && rests() { let _ = try std.tasks.sleep(std.time.millis(PAUSE_PART)) } } }
 /// Whether that is only because the drive of the recording did not answer. Then the same question is right later, and nobody else has to begin anew for it.
@@ -615,24 +659,57 @@ priv const NO_RECORDS: str = "The recording was opened for questions alone, so n
 /// The keeper of these files and beside him his lanes, which end with him. A task is lent nothing that has to be closed, so each lane is a callback.
 priv fn keep_beside(
     given: LaneGiven, records: record.session.RecordedCampaign, mut own: campaign.content.Content, mut line: Option<record.hour.Line>, mut keeping: Keeping, work: std.sync.Channel<campaign.making.Work>,
-    texts: () -> (), pictures: () -> (), feeds: () -> (), windows: () -> (),
-) -> Round needs { Outside } fails { content.Failure } {
+    compare: () -> (), texts: () -> (), pictures: () -> (), feeds: () -> (), windows: () -> (),
+) -> Round needs { Outside, window.changes.Callbacks } fails { content.Failure } {
     let done: Result<Round, content.Failure> = .Ok(.Over)
+    let compares = !given.files.is_compared()
+    let folders = given.files.folders()
+    let orders = given.orders
+    let over = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
+    let (starting, pending) = (std.sync.Atomic.new(folders.len()), std.sync.Atomic.new(false))
     scope {
         let telling = fork { texts() }
         let showing = fork { pictures() }
         let looking = fork { feeds() }
         let opening = fork { windows() }
-        done = try keep_round(given, records, mut own, mut line, mut keeping, work)
+        let watching = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for at in 0..folders.len() {
+            watching.push_linear(fork { watch_layer(folders[at], over, starting, pending, orders) })
+        }
+        let comparing = fork { if compares { compare() } }
+        done = try keep_round(given, records, mut own, mut line, mut keeping, work, pending, compares)
+        sys.threads.say(over)
         given.lists.end()
+        for task in move watching { task.join_ok() }
         telling.join_ok()
         showing.join_ok()
         looking.join_ok()
         opening.join_ok()
+        comparing.join_ok()
     }
+    let _ = Mutex.into_inner(move over)
     (move done)?
 }
-priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, mut own: campaign.content.Content, mut line: Option<record.hour.Line>, mut keeping: Keeping, work: std.sync.Channel<campaign.making.Work>) -> Round needs { Outside } fails { content.Failure } {
+/// One check closes the gap between mounting and the last watch starting. Real changes wake the keeper even while another drive is still opening.
+fn watch_layer(folder: (str, bool), over: Mutex<sys.threads.Stop>, starting: std.sync.Atomic<u64>, pending: std.sync.Atomic<bool>, orders: std.sync.Channel<KeeperWork>) needs { window.changes.Following, std.tasks.Tasks } {
+    let first = true
+    while !sys.threads.is_said(over) {
+        let watcher = window.changes.Watcher.after_listing(folder.0, folder.1)
+        while watcher.next(.Some(over)) is .Some(heard) {
+            let check = if first { starting.fetch_sub(1, .AcqRel) == 1 } else { heard is .Changed(_) }
+            first = false
+            if check && !pending.swap(true, .AcqRel) { let _ = orders.send(.News) }
+            if !(heard is .Changed(.Listing)) { break }
+        }
+        watcher.close()
+        // A drive or its watch was lost. Its parent cannot hear a write inside it. Recheck on rearming, even if the folder looks unchanged.
+        for _ in 0..DRIVE_PAUSE / PAUSE_PART {
+            if sys.threads.is_said(over) { return }
+            let _ = try std.tasks.sleep(std.time.millis(PAUSE_PART))
+        }
+    }
+}
+priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, mut own: campaign.content.Content, mut line: Option<record.hour.Line>, mut keeping: Keeping, work: std.sync.Channel<campaign.making.Work>, pending: std.sync.Atomic<bool>, compares: bool) -> Round needs { Outside } fails { content.Failure } {
     let LaneGiven { ask, files, orders, stops, inbox, .. } = given
     let book = campaign.content.NameBook.new()
     // The page first, in one go side by side; on the map nothing but the texts, for the plate and the title.
@@ -646,29 +723,40 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
     hand_on(given, records, own, false, work)
     given.lists.begin()
     // The scripts next, for the raids of the map's hour or for the names on the page.
-    let needs_scripts = ask.has_map || campaign.content.parts_of(ask.shown).contains(.Scripts)
+    // For whoever measures: how long the comparison took, with whatever went between its pieces.
+    let compared_from: Option<sys.marks.From> = if compares { .Some(began) } else { .None }
+    // The files are being compared beside this (`compare_beside`), and whether that is done and only has to be told.
+    let (is_weighing, is_weighed) = (compares, false)
+    let needs_scripts = (ask.has_map || campaign.content.parts_of(ask.shown).contains(.Scripts)) && !own.lacking([facts.kit.ContentPart.Scripts]).is_empty()
     loop {
         while orders.try_recv() is .Ok(order) { keeping.hear(order) }
         if keeping.is_left { return .Over }
         // Changes that came before these files were opened are in `given.since`, as those that they were opened for.
         if keeping.heard != given.since { return .Changed }
+        // Clear before looking: another change during the check must wake us again.
+        if pending.swap(false, .AcqRel) { files.check_folders()? }
         while move given.lists.news.try_recv() is .Ok(news) {
             match move news {
                 .Parts { own: more, is_answer } => {
                     own.take(move more)
                     hand_on(given, records, own, is_answer, work)
                 }
+                .Weighed(is_done) => {
+                    is_weighing = false
+                    is_weighed = is_done
+                }
                 .Failed(failure) => fail failure
             }
         }
-        if keeping.waiting.is_empty() && !reads_ahead(keeping.gives_way, needs_scripts) {
+        if keeping.waiting.is_empty() && !(is_weighed && !files.is_compared()) && !reads_ahead(keeping.gives_way, needs_scripts) {
             let .Some(order) = (try orders.recv()).ok() else { return .Over }
             keeping.hear(order)
             continue
         }
         if keeping.waiting.is_empty() {
             // The user may already have left the map or opened a newer save while the names were read.
-            let next: Vec<facts.kit.ContentPart> = if needs_scripts { [facts.kit.ContentPart.Scripts].to_vec() } else { own.next_few() }
+            // Whoever opens a page waits for the comparison, so it goes before what nobody has asked for.
+            let next: Vec<facts.kit.ContentPart> = if needs_scripts { [facts.kit.ContentPart.Scripts].to_vec() } else if files.is_compared() || files.refusal() is .Some(_) { own.next_few() } else { [] }
             needs_scripts = false
             if !next.is_empty() {
                 let from = inbox.marks.begin()
@@ -679,12 +767,20 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
                 given.lists.reads([])
                 continue
             }
-            // Nobody waits for the rest: what was made is kept for the next opening, and the installed files are compared, a piece at a time.
+            if is_weighing {
+                let .Some(order) = (try orders.recv()).ok() else { return .Over }
+                keeping.hear(order)
+                continue
+            }
+            // The installed files are compared, a piece at a time where no thread did it beside this: whoever opens a page waits for that. Behind it, for nobody, what was made is kept for the next opening.
             let was_compared = files.is_compared()
+            if !was_compared && compared_from is .None { compared_from = .Some(inbox.marks.begin()) }
+            let piece = inbox.marks.begin()
             let is_more = files.settle(stops.files)?
+            if !was_compared { inbox.marks.end(piece, { => "keep a piece of the comparison" }) }
+            if !was_compared && files.is_compared() && compared_from is .Some(from) { inbox.marks.end(from, { => "keep the installed files compared" }) }
             is_found = is_found || tell_finding(given)
-            // Both the grounds and the readers built before comparison hold provisional
-            // refusals. Reopen them together, including when every file matched.
+            // The lanes keep what they were refused before, so they begin once more.
             if !was_compared && files.is_compared() { return .Compared }
             if is_more { continue }
             // What was asked for behind that is kept as well.
@@ -748,7 +844,9 @@ fn reads_ahead(gives_way: bool, needs_scripts: bool) -> bool { !gives_way || nee
 priv fn hand_on(given: LaneGiven, records: record.session.RecordedCampaign, own: campaign.content.Content, is_answer: bool, work: std.sync.Channel<campaign.making.Work>) needs { Outside } {
     given.lists.tell_parts(own)
     campaign.making.send(work, campaign.making.Work.parts(own.share()))
-    given.ask.say(.Content { own: own.share(), told: campaign.content.told_by(given.files, own, records), is_answer }, given.inbox)
+    let telling = Vec.new_linear<campaign.content.Telling>()
+    telling.push_linear(given.telling.share(true))
+    given.ask.say(.Content { own: own.share(), telling: move telling, told: campaign.content.told_by(given.files, own, records), is_answer }, given.inbox)
 }
 /// The countries of a history for the header and the pickers, and their groups.
 fn tell_groups(given: LaneGiven, mut own: campaign.content.Content, mut book: campaign.content.NameBook, of: record.hour.Line, tenures: facts.shared.Tenures, film: Option<u64>) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } fails { content.Failure } {
@@ -771,15 +869,25 @@ fn window_work(
     ask: OpeningAsk, move job: app.details.Job, shows_hidden: bool, mut bench: app.details.work.Bench, on: record.file.Recording, files: campaign.content.Files, mut own: campaign.content.Content,
     countries: campaign.content.Countries, line: record.hour.Line, stops: Stops, shades: Shades, inbox: Inbox,
 ) -> Option<app.details.Job> needs { Outside } {
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    window_work_with(ask, move job, shows_hidden, mut bench, on, files, mut own, countries, telling, line, stops, shades, inbox)
+}
+priv fn window_work_with(
+    ask: OpeningAsk, move job: app.details.Job, shows_hidden: bool, mut bench: app.details.work.Bench, on: record.file.Recording, files: campaign.content.Files, mut own: campaign.content.Content,
+    countries: campaign.content.Countries, telling: campaign.content.Telling, line: record.hour.Line, stops: Stops, shades: Shades, inbox: Inbox,
+) -> Option<app.details.Job> needs { Outside } {
     let kept = record.hour.Kept.nothing()
-    let (seen, telling) = (own.share(), campaign.content.Telling.new())
+    let seen = own.share()
     let (left, is_whole): (Option<app.details.Job>, bool) = (.None, true)
     let given = app.details.work.WorkGiven { recording: on, kept, line, files, stop: stops.files, recording_stop: stops.recording, shaders: shades.store }
     // What has no name here is said in the window itself.
     provide { campaign.content.Recorded(seen, countries, telling, on, line, shows_hidden), value.missing.Met.Nowhere } {
         loop {
             let (before, since) = (job.again(), on.container.asked())
+            let from = inbox.marks.begin()
             let next = app.details.work.run(mut bench, mut job, given, mut own)
+            inbox.marks.end(from, { => "keep a piece of a window" })
             is_whole = (try on.container.answered(since)).is_ok() && (try files.check_reads()).is_ok()
             if !is_whole {
                 if move next is .Some(done) { done.discard() }
@@ -791,8 +899,10 @@ fn window_work(
         }
     }
     // What the bench keeps may rest on a drive that was silent, so the next one reads everything anew.
-    if !is_whole { std.mem.replace(mut bench, app.details.work.Bench.new()).close() }
-    telling.close()
+    if !is_whole {
+        telling.forget_told()
+        std.mem.replace(mut bench, app.details.work.Bench.new()).close()
+    }
     seen.close()
     left
 }
@@ -802,7 +912,7 @@ priv fn name_line(given: LaneGiven, mut own: campaign.content.Content, mut book:
     let kept = record.hour.Kept.nothing()
     let countries = campaign.content.Countries.read(mut own, files, mut book, on, kept, line, stops.files)?
     given.lists.tell_names(line, countries)
-    campaign.making.send(work, campaign.making.Work.names(campaign.making.Named.of(own, countries, line)))
+    campaign.making.send(work, campaign.making.Work.names(campaign.making.Named.with_telling(own, countries, given.telling, line)))
     ask.say(.Names { line: line.id, countries }, inbox)
 }
 
@@ -856,6 +966,8 @@ pub linear struct Held {
     /// whether the maker's list was asked for meanwhile.
     travellers: Vec<Traveller>
     away: Option<u64> = .None
+    /// A turn has wanted it meanwhile, and another one has to come once it is back.
+    is_awaited: bool = false
     asked_hand: Option<u64> = .None
     is_list_due: bool = false
     has_other_files: bool
@@ -887,6 +999,21 @@ fn Held.list_at(held: Held, line: u64, hour: i32) -> Option<dash.countries.Liste
     if !held.listed.is_empty() { return .Some(held.listed[0].listed(hour)) }
     if !held.has_list(line) { return .None }
     .Some(held.listed_before[0].countries.listed_until_told(hour))
+}
+fn Held.country_at(held: Held, line: u64, slot: u32, hour: i32) -> Option<dash.countries.Country> {
+    if !held.listed.is_empty() { return held.listed[0].country_at(slot, hour) }
+    if !held.has_list(line) { return .None }
+    held.listed_before[0].countries.country_until_told(slot, hour)
+}
+fn Held.held_at(held: Held, line: u64, hour: i32) -> Option<record.hour.Held> {
+    if !held.listed.is_empty() { return .Some(held.listed[0].held(hour)) }
+    if !held.has_list(line) { return .None }
+    .Some(held.listed_before[0].countries.held_until_told(hour))
+}
+fn Held.changed_slots(held: Held, line: u64, from_hour: i32, to_hour: i32, limit: u64, mut out: Vec<u32>) -> bool {
+    if !held.listed.is_empty() { return held.listed[0].changed_slots(from_hour, to_hour, limit, mut out) }
+    if !held.has_list(line) { return false }
+    held.listed_before[0].countries.changed_slots_until_told(from_hour, to_hour, limit, mut out)
 }
 fn Held.has_list(held: Held, line: u64) -> bool { !held.listed.is_empty() || !held.listed_before.is_empty() && held.listed_before[0].line == line }
 fn Held.of(role: settings.campaigns.Role, token: settings.machine.Token, move own: campaign.open.Campaign, move reached: Vec<Reached>, era: u64) -> Held {

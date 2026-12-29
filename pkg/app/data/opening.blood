@@ -104,6 +104,7 @@ priv fn OpenRecording.open(all: Prepared, with_: OpenedWith, mut warnings: Vec<a
     let (began, stop) = (std.sys.Clock.now(), record.write.Stop.new())
     let own = campaign.open.Campaign.start(campaign.open.Opening { path: all.path.clone(), joins: all.joins.clone() }, stop) catch { why => fail open_failure(all.path, why) }
     if own.damage() is .Some(what) { warnings.push(agent.Warning { code: "recording.damaged", message: what }) }
+    warn_history(own, mut warnings)
     let place = read_line(own, all) catch { refused => {
         own.close()
         fail refused.clone()
@@ -150,7 +151,8 @@ priv fn OpenRecording.make_ready(mut open: OpenRecording, all: Prepared, asker: 
     }
 }
 priv fn OpenRecording.make_missing(mut open: OpenRecording, all: Prepared, asker: app.agent.Asker) needs { app.agent.Outside } fails { agent.Failure } {
-    let missing = open.own.missing()
+    // Short reads skip whole columns. Their datasets still need their own entries before the answer.
+    let missing = open.own.missing(true)
     // One that is kept may be asked for other hours next.
     if asker.readings is .None { missing.only_between(all.ask.from_, all.ask.to) }
     let never = record.write.Stop.new()
@@ -180,9 +182,8 @@ fn not_up_to_date(all: Prepared, first: i32) -> agent.Failure {
     } else { why.clone() }
     agent.Failure.failed("data.notUpToDate", message)
 }
-/// A side table's failure is a reason beside the values of the main one.
+/// Whether the recording can supply this dataset yet.
 priv fn OpenRecording.judged(open: OpenRecording, own: Chosen) -> Chosen {
-    if own.refused is .Some(_) { return own.clone() }
     let refused: Option<str> = match open.own.readiness_for(open.line.place.index, own.dataset, own.over_time()) {
         .StillRecording => .Some(campaign.open.UPDATES_WHEN_FINISHED.clone())
         .Refused(missing) => .Some(missing.why.clone())
@@ -362,7 +363,10 @@ priv fn read_once(all: Prepared, asker: app.agent.Asker, command: str, mut out: 
     let is_export = !all.out.is_empty()
     let (number, kept): (u64, Option<OpenRecording>) = if asker.readings is .Some(shelf) { shelf.take(with_, is_export, asker)? } else { (0, .None) }
     let open = match move kept {
-        .Some(own) => own
+        .Some(own) => {
+            warn_history(own.own, mut warnings)
+            own
+        }
         .None => match move (try OpenRecording.open(all, with_, mut warnings)) {
             .Ok(fresh) => {
                 if asker.readings is .Some(shelf) { shelf.has_opened(number, if is_export { 0 } else { fresh.took }) }

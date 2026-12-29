@@ -73,11 +73,14 @@ test "an event that still waits for texts says which rows they come from, and on
     for log in [EventLog.Feed { side: .Some(5) }, .Feed { side: .None }, .Choices] {
         let own = EventShown { source: .Some(EventSource { log, rows: rows.to_vec() }), ..event.clone() }
         assert EventShown.of(own.subject()) == .Some(own.clone()) && awaited_log(own.subject()) == .Some(log)
+        // A page of some countries' rows calls them otherwise, so the window has to know whose they were.
+        let theirs = EventShown { source: .Some(EventSource { log, whose: [5, 9], rows: rows.to_vec() }), ..event.clone() }
+        assert theirs != own && theirs.subject() != own.subject() && EventShown.of(theirs.subject()) == .Some(theirs.clone()) && awaited_log(theirs.subject()) == .Some(log)
     }
     let spelled = EventShown { source: .Some(EventSource { log: .Feed { side: .Some(5) }, rows: rows.to_vec() }), ..event.clone() }
     assert spelled.subject().starts_with("event:no?f5:3.700.12,2.-4.4294967295\u{1f}+The Rhine\u{1f}-")
     assert awaited_log(event.subject()) is .None && awaited_log("event:") is .None && awaited_log("x?c:1.2.3") is .None
-    for source in ["", "c", "c:", "c:1.2", "c:1.2.x", "f:1.2.3", "fx:1.2.3", "g:1.2.3", "c:1.2.3:4", "c:1.2.3,", "c:-1.2.3"] { assert EventShown.of("event:c?$source\u{1f}+a\u{1f}+b\u{1f}+c\u{1f}\u{1f}") is .None }
+    for source in ["", "c", "c:", "c:1.2", "c:1.2.x", "f:1.2.3", "fx:1.2.3", "g:1.2.3", "c:1.2.3:4", "c:1.2.3,", "c:-1.2.3", "c@:1.2.3", "c@x:1.2.3", "c@5,:1.2.3", "c@5@6:1.2.3"] { assert EventShown.of("event:c?$source\u{1f}+a\u{1f}+b\u{1f}+c\u{1f}\u{1f}") is .None }
     let over = spelled.given_up("gone")
     assert over.source is .None && over.title == .Ok("The Rhine") && over.description == .Err("gone") && over.picture == .Err("no picture") && over.options[0].text == .Err("gone")
 }

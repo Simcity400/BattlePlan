@@ -345,10 +345,16 @@ pub fn Field.caret_shown(f: Field) -> Option<u64> {
 /// The colours and the thickness of what shows where one writes.
 @derive(Copy)
 pub struct Look { pub ground: draw.marks.Rgba, pub caret: draw.marks.Rgba, pub width: f32, pub active: (f32, draw.marks.Rgba), pub inactive: (f32, draw.marks.Rgba) }
-/// The row of the letters in the middle of a field: as high as they are and not as a line of text, which has room between the rows. `left`: where the first one begins.
+/// A single-line TextEdit centres the taller of the font height and its pixel-rounded row.
+/// Keep the unrounded edges for the clip. The text origin and ascent snap independently.
 pub fn letters_row(room: draw.marks.Rect, left: f32, ascent: f32, descent: f32) -> draw.marks.Rect {
-    let base = (draw.marks.midpoint(room.y0, room.y1) + (ascent - descent) * 0.5).round()
-    draw.marks.Rect { x0: left, y0: base - ascent, x1: room.x1, y1: base + descent }
+    let height = ascent + descent
+    let half = height.max(height.round()) * 0.5
+    let centre = draw.marks.midpoint(room.y0, room.y1)
+    draw.marks.Rect { x0: left, y0: centre - half, x1: room.x1, y1: centre + half }
+}
+pub fn letters_origin(row: draw.marks.Rect, ascent: f32) -> draw.marks.Point {
+    draw.marks.Point { x: row.x0.round(), y: row.y0.round() + ascent.round() }
 }
 /// Draws the ground behind what is selected: before the text. `line` is the box of the row of letters, which begins `shift` points
 /// before the field, and `x_of` says how far each place is from its start.
@@ -364,9 +370,12 @@ pub fn Field.draw_caret(f: Field, mut out: draw.marks.Out, key: draw.marks.Key, 
         out.line(key.child("composed").child(i), draw.marks.Point { x: line.x0 + x_of(lines[i].from), y: line.y1 }, draw.marks.Point { x: line.x0 + x_of(lines[i].to), y: line.y1 }, width, colour)
     }
     if f.caret_shown() is .Some(at) {
+        // egui clips the stroke one point beyond the row on each side. The two-point
+        // stroke therefore ends flat at the clip, even at fractional interface scales.
         let x = line.x0 + x_of(at)
-        out.line(key.child("caret"), draw.marks.Point { x, y: line.y0 - BEYOND }, draw.marks.Point { x, y: line.y1 + BEYOND }, look.width, look.caret)
+        let centre = if look.width <= 1.0 || look.width.round().to_u32() % 2 == 1 { (x - 0.5).round() + 0.5 } else { x.round() }
+        let half = look.width * 0.5
+        let visible = draw.marks.Rect.of(centre - half, (line.y0 - half).round(), centre + half, (line.y1 + half).round())
+        out.rect(key.child("caret"), visible, draw.marks.RectStyle.filled(look.caret))
     }
 }
-/// How far the caret goes beyond the row.
-priv const BEYOND: f32 = 1.5f32

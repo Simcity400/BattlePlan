@@ -35,6 +35,10 @@ pub struct HourSlot {
     /// Whether that is because its eras lie packed, and since when pictures have waited for it: 0 when none does.
     is_held_back: bool = false
     held_since: u64 = 0
+    /// Whether this picture reads its missing near-only columns from the file because it lies outside the near window (`History.is_far`).
+    is_alone: bool = false
+    alone_at: u64 = 0
+    alone_took: u64 = 0
     /// Whether the memory lacks some of `own_beside` for the hour that is shown.
     lacks_own: bool = false
     /// The same of `needed`: more of the recording has come, but not yet the ground of the hour that stands.
@@ -43,14 +47,8 @@ pub struct HourSlot {
     lacks_layers: bool = false
     /// What there is no picture of an hour without: the colours of the ground, who looks at it, and what the view reads for itself in the first half.
     needed: map.hour.Chosen
-    /// Whether this picture brings layers that the camera newly came near, and those that are there wait: it goes in turns. When it found none that could come, `idle` pictures go by first.
-    brings: bool = false
-    idle: u32 = 0
-    /// Whether this picture had to read all of its columns anew, because the memory has got others or another order. That takes as long as a batch of layers, so it builds none that can wait.
-    is_read_anew: bool = false
     /// How the hour of this picture follows the one before, for both halves.
     jumps: bool = false
-    turns_page: bool = false
     /// Whose raids this picture shows (`Held.raids_at`).
     raids_at: Option<record.file.RunHour> = .None
     /// How often `room` has grown. It counts for this set alone: another one that has grown as often has other columns in other places (`NextHour.fits`).
@@ -59,12 +57,18 @@ pub struct HourSlot {
     goal: Option<map.hour.Moment> = .None
     is_at_once: bool = false
     lacks_next: bool = false
-    /// What the hours on the way to this one write over the map, if somebody has worked that out with it. One, or none.
-    passed: Vec<PassedRun> = []
+    /// The ground that its layers are made for (`ground_ahead.blood`).
+    ground: Option<map.layers.run.Ground> = .None
+    /// Whether layers that the camera newly comes near are left to whoever works beside the pictures (`HourSlot.turn_on`).
+    is_helped: bool = false
+    /// Whether the same is true of those that more of the recording makes anew.
+    is_renewed: bool = false
+    /// Goes up whenever other layers or columns are chosen.
+    choices: u64 = 0
+    /// The columns that the layers have named so far, and for which of the view's own there is room (`OwnReads.version`).
+    known: map.layers.run.ReadsKnown = map.layers.run.ReadsKnown {}
+    has_room_for: Option<u64> = .None
 }
-/// So many pictures until layers are looked at again whose columns the memory did not have.
-priv const IDLE: u32 = 6
-
 /// Which layers there are follows from the options and from which limits the camera stands under.
 priv struct SlotAsked {
     options: map.layers.run.MapOptions
@@ -96,6 +100,8 @@ pub fn HourSlot.begin_with(mut slot: HourSlot, move first: FirstHour, history: m
     slot.pair = map.hour.Pair { shown: move columns, spare: map.hour.HourColumns.of(history, wanted) }
     slot.room = wanted
     slot.asked.clear()
+    slot.known = map.layers.run.ReadsKnown {}
+    slot.has_room_for = .None
 }
 
 /// What decides which layers there are and what they see.
@@ -113,17 +119,21 @@ pub struct HourAsk {
     pub campaign: Option<script.triggers.Given> = .None
     /// The raids that could be started. They say themselves for which hour and country they hold.
     pub raid_offers: Option<view map.raids.RaidOffers> = .None
-    /// Whether the picture must not hold the camera up: no file is read for it while the recording is still being read, and layers are built a few in each `turn` until `HourSlot.waits` says no.
-    /// Until then one shows what it has of an hour just before, and what the camera newly comes near, or the options newly switch on, is not there. Not for a picture that has to be whole.
+    /// While the recording is being read, draw all ready layers and let missing columns arrive through Held.
     pub later: bool = false
     /// Whether the hour is a step of a drag: every layer that is there shows it with this picture, and none an hour before.
     pub jumps: bool = false
+    /// Whether the hand still holds the timeline, as distinct from a single seek.
+    pub is_pulled: bool = false
     /// Whether somebody has `Held` read what this view needs, also behind the last step (`View.asks_held`). Then no file is read for columns that nobody has read yet: they come.
     pub is_served: bool = false
     /// The state of the shown hour (`MapGiven.state`): what somebody has just clicked needs no more of it than that hour.
     pub state: Option<view record.hour.StateShelf> = .None
     /// How time plays, for `HourSlot.turn_on` and `HourSlot.asks_next`.
     pub plays: Option<Plays> = .None
+    /// Whether somebody makes hours beside the pictures for this view, also the one that stands for ground that the camera comes to. And what that is.
+    pub is_aided: bool = false
+    pub coming: Option<GroundComing> = .None
     /// These layers and those that they need, in place of all that the options and the camera show: for whoever draws nothing. The slot keeps to what it was asked first.
     pub only: Option<[map.layers.run.Layer]> = .None
 }
@@ -195,7 +205,14 @@ fn HourSlot.hold_back(mut slot: HourSlot, history: map.hour.History, asked: reco
 
 /// Whether the picture has to do with what the memory has of these columns by now, because a step is still to bring some of them. In every other case the file may be asked for what no step ever brings: a log, a
 /// damaged table.
-fn HourSlot.awaits(slot: HourSlot, held: Held, chosen: map.hour.Chosen, ask: HourAsk) -> bool { held.awaits_runs() || !slot.pair.shown.is_filled(held.history, chosen) && (ask.is_served || held.awaits_columns()) }
+fn HourSlot.awaits(slot: HourSlot, held: Held, chosen: map.hour.Chosen, ask: HourAsk, hour: i32) -> bool { held.awaits_runs() || !slot.pair.shown.is_filled_at(held.history, chosen, hour) && (ask.is_served || held.awaits_columns()) }
+
+/// Whether the picture reads its missing near-only columns from the file: behind a jump at once; while dragging through far near hours at most half the time goes to file reads.
+priv fn HourSlot.goes_alone(slot: HourSlot, held: Held, asked: map.hour.Moment) -> bool {
+    if held.awaits_runs() || !held.history.is_far(asked.at.hour) || slot.pair.shown.is_filled_at(held.history, slot.every, asked.at.hour) { return false }
+    if slot.pair.shown.moment() == .Some(asked) { return !slot.pair.shown.has(slot.every) }
+    std.perf.now_ns().saturating_sub(slot.alone_at) >= slot.alone_took
+}
 
 /// Goes to the hour if the memory has all of it that will come there, or stays as a whole with the one before. Answers which one is shown now, or none in a gap that nobody can leave yet. The second half
 /// of a picture is of the hour of the first.
@@ -214,15 +231,23 @@ priv fn HourSlot.go_whole(mut slot: HourSlot, source: Source, asked: map.hour.Mo
 /// `hand`: where the playhead is. While time plays the picture may go to an hour just before (`goal_for`).
 fn HourSlot.go_later(mut slot: HourSlot, source: Source, asked: map.hour.Moment, hand: map.hour.Moment, ask: HourAsk, part: map.layers.run.Part) -> Option<map.hour.Moment> needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.NoHour } {
     let history: view map.hour.History = source.held.history
-    let is_anew = slot.pair.shown.follow(history)
-    if part != .Beside { slot.is_read_anew = is_anew }
-    let awaits = slot.is_held_back || slot.awaits(source.held, slot.every, ask)
+    let _ = slot.pair.shown.follow(history)
+    let awaits = slot.is_held_back || slot.awaits(source.held, slot.every, ask, asked.at.hour)
+    if part != .Beside { slot.is_alone = awaits && slot.goes_alone(source.held, asked) }
+    if slot.is_alone { awaits = false }
     let shown: Option<map.hour.Moment> = .Some(asked)
     if awaits { shown = slot.go_whole(source, asked, part) } else {
         slot.is_behind = asked != hand
         // What is damaged, and a log, no step brings into the memory: when nothing is left to be read, `near` answers for it.
-        let chosen = if part == .Front { slot.front } else if part == .Beside { slot.beside } else { slot.every }
-        if !slot.pair.go_held(source.on, history, asked, chosen) || !slot.pair.shown.has(chosen) { go_to(mut slot.pair, source, asked.at.hour, .Ok(asked), chosen)? }
+        let chosen = if slot.is_alone && part != .Beside { slot.every } else if part == .Front { slot.front } else if part == .Beside { slot.beside } else { slot.every }
+        if !slot.pair.go_held(source.on, history, asked, chosen) || !slot.pair.shown.has(chosen) {
+            let begun = std.perf.now_ns()
+            go_to(mut slot.pair, source, asked.at.hour, .Ok(asked), chosen)?
+            if slot.is_alone {
+                slot.alone_at = std.perf.now_ns()
+                slot.alone_took = slot.alone_at - begun
+            }
+        }
         slot.layers.note_lacks(.None)
     }
     if part != .Beside {
@@ -236,7 +261,7 @@ fn HourSlot.go_later(mut slot: HourSlot, source: Source, asked: map.hour.Moment,
     if slot.awaits_own() {
         let late = slot.late_front.clone()
         late.add(slot.late_beside)
-        if slot.awaits(source.held, late, ask) {
+        if slot.awaits(source.held, late, ask, now.at.hour) {
             let _ = slot.pair.go_held(source.on, history, now, late)
             let is_asked = !ask.is_served || slot.pair.shown.is_held(late)
             // Only behind the step at hand can anybody ask for them.
@@ -286,40 +311,24 @@ fn HourSlot.take_late(mut slot: HourSlot) {
     }
 }
 
-/// The same for a camera that must not be held up, and for a drag.
-fn HourSlot.turn_later(mut slot: HourSlot, source: Source, asked: map.hour.Moment, hand: map.hour.Moment, ask: HourAsk, part: map.layers.run.Part) needs { SlotWork } fails { map.hour.NoHour } {
-    let begun = std.perf.now_ns()
-    let history: view map.hour.History = source.held.history
+/// Update live layers as soon as their hour is available.
+fn HourSlot.turn_later(mut slot: HourSlot, source: Source, asked: map.hour.Moment, hand: map.hour.Moment, seen: HourAsk, part: map.layers.run.Part) needs { SlotWork } fails { map.hour.NoHour } {
+    let ask = HourAsk { ground: slot.ground_for(seen), ..seen }
+    slot.ground = .Some(ask.ground)
     slot.choose(source.held, ask, true)
     let .Some(now) = slot.go_later(source, asked, hand, ask, part)? else { return }
     if part != .Beside {
         // Until the hour of another branch is there, what stands is no other one.
         let is_other = !(slot.shown is .Some(last) && (last.line == source.line.id || slot.is_behind) && last.hour == now.at.hour)
         slot.jumps = is_other && slot.shown is .Some(last) && went(slot.shown, ShownHour { line: source.line.id, hour: now.at.hour, viewer: last.viewer }, ask.jumps, source.line) == .Anew
-        slot.turns_page = is_other && slot.pair.turned_page(history)
         slot.raids_at = source.raids_at(now.at, slot.raids_at, slot.jumps)
     }
-    let deal = map.layers.run.Deal { jumps: slot.jumps || slot.is_at_once, turns_page: slot.turns_page }
-    if slot.is_read_anew { deal.share = 0 }
-    if part != .Front {
-        slot.idle = slot.idle.saturating_sub(1)
-        slot.brings = slot.layers.waits() && !slot.brings && slot.idle == 0 && !slot.is_read_anew
-        if slot.brings {
-            deal.share = 0
-            // The first that can come: whoever needs another one that waits comes behind it.
-            let waiting = slot.layers.waiting()
-            for layer in waiting { if deal.ahead_of is .None && !slot.layers.after_of(layer, ask.camera, ask.world.ships_limit()).any({ needed => needed is .Some(one) && waiting.contains(one) }) { deal.ahead_of = .Some(layer) } }
-        }
-    }
-    slot.layers.build(scene_of(slot.pair, source, ask, true, slot.raids_at), part, deal)
+    let scene = scene_of(slot.pair, source, ask, true, slot.raids_at)
+    slot.layers.build(map.layers.run.Scene { jumps: slot.jumps || slot.is_at_once, is_renewed: slot.is_renewed && !slot.is_at_once, ..scene }, part)
     // The second half must not show what somebody else saw.
     if slot.shown is .Some(last) && slot.viewer() != last.viewer { slot.jumps = true }
     if part != .Front { slot.lacks_layers = false }
-    if part != .Front && slot.layers.waits() {
-        let spent = std.perf.now_ns() - begun
-        let has_come = slot.build_waiting(source, now, ask, if slot.brings { map.layers.run.SHARE } else { (map.layers.run.SHARE / 2).saturating_sub(spent) })?
-        if slot.brings && !has_come { slot.idle = IDLE }
-    }
+    if part != .Front && slot.layers.waits() && !slot.is_helped { slot.build_waiting(source, now, ask)? }
     if part != .Front { slot.layers.count_missing() }
     slot.show_later(source.line, now)
 }
@@ -328,6 +337,9 @@ fn HourSlot.turn_later(mut slot: HourSlot, source: Source, asked: map.hour.Momen
 fn HourSlot.show_later(mut slot: HourSlot, line: record.hour.Line, now: map.hour.Moment) {
     if slot.is_behind && slot.shown is .Some(last) && last.line != line.id && !((try map.hour.Moment.of(line, now.at.hour)) is .Ok(own) && own.at == now.at) { slot.shown = .Some(ShownHour { viewer: slot.viewer(), ..last }) } else { slot.show(line, now.at.hour) }
 }
+/// The ground that the layers of this picture are made for: what they have, as long as that holds what is seen.
+fn HourSlot.ground_for(slot: HourSlot, ask: HourAsk) -> map.layers.run.Ground { if ask.is_aided && slot.ground is .Some(own) && own.holds(ask.ground) { own } else { ask.ground } }
+
 /// Names the hour that the picture is of from now on, with what was recorded late or by halves of it.
 priv fn HourSlot.show(mut slot: HourSlot, line: record.hour.Line, hour: i32) {
     slot.shown = .Some(ShownHour { line: line.id, hour, viewer: slot.viewer(), doubt: record.records.doubt_at(line.doubts, hour).how })
@@ -343,7 +355,7 @@ fn scene_of(pair: map.hour.Pair, source: Source, ask: HourAsk, later: bool, raid
 }
 
 /// Whether something is still to come: an hour, layers, or their next hour. The next pictures bring it, so somebody has to ask for one also when nothing moves.
-pub fn HourSlot.waits(slot: HourSlot) -> bool { slot.is_behind || slot.lacks_late() || slot.lacks_own || slot.lacks_ground || slot.layers.waits() || slot.layers.is_late() || slot.layers.is_unfinished() }
+pub fn HourSlot.waits(slot: HourSlot) -> bool { slot.is_behind || slot.lacks_late() || slot.lacks_own || slot.lacks_ground || slot.layers.waits() || slot.layers.renews() || slot.layers.is_late() }
 
 /// For how many pictures the layer that is farthest behind has shown an earlier hour than `shown`. 0 when all are of it.
 pub fn HourSlot.pictures_behind(slot: HourSlot) -> u32 { slot.layers.pictures_behind(slot.pair.shown.shown) }
@@ -351,18 +363,13 @@ pub fn HourSlot.pictures_behind(slot: HourSlot) -> u32 { slot.layers.pictures_be
 /// For how many pictures a layer that the camera's height asks for has shown nothing, because it is still to come.
 pub fn HourSlot.pictures_missing(slot: HourSlot) -> u32 { slot.layers.pictures_missing() }
 
-/// Reads and builds some of the layers that wait, for so many nanoseconds, in the order in which they need each other. One of which nobody knows how long it takes begins only in the first
-/// half of them, and one that is known to take longer only when nothing was built before it. Whether any was.
-priv fn HourSlot.build_waiting(mut slot: HourSlot, source: Source, now: map.hour.Moment, ask: HourAsk, share: u64) -> bool needs { SlotWork } fails { map.hour.NoHour } {
-    let begun = std.perf.now_ns()
-    let is_first = true
+/// Visit newly visible layers in dependency order. Missing columns can still require a later read.
+priv fn HourSlot.build_waiting(mut slot: HourSlot, source: Source, now: map.hour.Moment, ask: HourAsk) needs { SlotWork } fails { map.hour.NoHour } {
     for layer in slot.layers.waiting() {
-        let spent = std.perf.now_ns() - begun
-        if spent >= share { break }
         if !slot.layers.is_ready(layer, slot.pair.shown.shown) { continue }
-        let (chosen, took) = if slot.layers.slot(layer) is .Some(own) { (own.chosen.clone(), own.took) } else { continue }
-        if !is_first && (if took == 0 { spent * 2 >= share } else { spent + took > share }) { continue }
-        if slot.awaits(source.held, chosen, ask) {
+        let .Some(own) = slot.layers.slot(layer) else { continue }
+        let chosen = own.chosen.clone()
+        if slot.awaits(source.held, chosen, ask, now.at.hour) {
             let _ = slot.pair.go_held(source.on, source.held.history, now, chosen)
             if !slot.pair.shown.has(chosen) {
                 slot.lacks_layers = true
@@ -372,9 +379,7 @@ priv fn HourSlot.build_waiting(mut slot: HourSlot, source: Source, now: map.hour
         if layer.is_front() { slot.front.add(chosen) } else { slot.beside.add(chosen) }
         slot.every.add(chosen)
         slot.layers.build_one(scene_of(slot.pair, source, ask, true, slot.raids_at), layer)
-        is_first = false
     }
-    !is_first
 }
 
 /// The columns that no picture can go without that turns to this set: those of the ground, and of every layer that is there now and stays.
@@ -410,12 +415,22 @@ fn HourSlot.choose_under(mut slot: HourSlot, held: Held, ask: HourAsk, limits: m
         }
     }
     let is_own_new = slot.asked.len() != 1 || slot.asked[0].own != version || slot.awaits_own() || (ask.options.report && !slot.set.report)
+    slot.choices += 1
     slot.asked = [SlotAsked { options: ask.options.to_owned(), camera: ask.camera, limits: limits.clone(), own: version }]
-    slot.set = if ask.only is .Some(layers) { map.layers.run.LayerSet.those(layers, ask.options, ask.camera, limits) } else { map.layers.run.LayerSet.of(ask.options, ask.camera, limits) }
-    let every = slot.set.wanted(.Every)
-    if ask.own is .Some(own) {
+    // What is wanted for the first time.
+    let every = map.hour.Wanted.nothing()
+    if ask.only is .Some(layers) {
+        slot.set = map.layers.run.LayerSet.those(layers, ask.options, ask.camera, limits)
+        every = slot.set.wanted(.Every)
+    } else {
+        let (set, news) = map.layers.run.LayerSet.of_known(ask.options, ask.camera, limits, mut slot.known)
+        slot.set = set
+        every = news
+    }
+    if ask.own is .Some(own) && slot.has_room_for != .Some(version) {
         every.add_all(own.front)
         every.add_all(own.beside)
+        slot.has_room_for = .Some(version)
     }
     let nothing = map.hour.Wanted.nothing()
     let shown = slot.pair.shown.shown
@@ -443,14 +458,9 @@ fn HourSlot.choose_under(mut slot: HourSlot, held: Held, ask: HourAsk, limits: m
     slot.layers.add_ground(mut slot.needed)
     slot.front = slot.own_front.clone()
     slot.beside = slot.own_beside.clone()
-    if slot.layers.waits() {
-        // The columns of those that wait are read when their turn comes.
-        slot.layers.add_chosen(.Front, mut slot.front)
-        slot.layers.add_chosen(.Beside, mut slot.beside)
-    } else {
-        slot.front.add(slot.pair.shown.choose(slot.set.wanted(.Front)))
-        slot.beside.add(slot.pair.shown.choose(slot.set.wanted(.Beside)))
-    }
+    // The columns of those that wait are read when their turn comes.
+    slot.layers.add_chosen(.Front, mut slot.front)
+    slot.layers.add_chosen(.Beside, mut slot.beside)
     slot.every = slot.front.clone()
     slot.every.add(slot.beside)
 }
@@ -470,7 +480,7 @@ fn same_bands(a: map.layers.run.Heights, b: map.layers.run.Heights, limits: map.
     ]
     for limit in plain { if a.below(limit) != b.below(limit) || a.reaches(limit) != b.reaches(limit) { return false } }
     if (a.height < limits.ships) != (b.height < limits.ships) { return false }
-    if a.keeps_rails != b.keeps_rails || a.keeps_names != b.keeps_names { return false }
+    if a.nears(limits.railways) != b.nears(limits.railways) || a.keeps_rails != b.keeps_rails || a.keeps_names != b.keeps_names { return false }
     // The game takes the height of the water from the eye's before it compares these limits.
     for limit in [limits.map_objects + map.base.WATER_HEIGHT, limits.buildings + map.base.WATER_HEIGHT, limits.sprawl + map.base.WATER_HEIGHT] { if a.below(limit) != b.below(limit) { return false } }
     true

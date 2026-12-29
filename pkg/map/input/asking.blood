@@ -2,7 +2,7 @@
 namespace map.input
 
 /// Questions about the picture that the user looks at. Work on the still map lives across clicks and hours.
-fn AskedFor.is_input(asked: AskedFor) -> bool { asked is .Click | .Raid | .Window | .Card | .Pointer | .Names }
+fn AskedFor.is_input(asked: AskedFor) -> bool { asked is .Click | .Raid | .Window(_) | .Card | .Pointer | .Names }
 fn LiveMap.question(own: LiveMap) -> Option<Question> {
     let shown = own.shown?
     .Some(Question { map_number: own.number, shown, click: own.click, through: shown.at.hour })
@@ -47,14 +47,17 @@ fn LiveMap.show_input(mut own: LiveMap, shown: Option<Shown>) {
     }
     if shown is .Some(now) {
         // Keep the last known viewer through a gap. Only that country can resume its list.
-        if own.last_shown is .Some(last) && (!last.is_same_history(now) || now.viewer is .Some(_) && last.viewer != now.viewer) { own.details.clear() }
+        if own.last_shown is .Some(last) && (!last.is_same_history(now) || now.viewer is .Some(_) && last.viewer != now.viewer) {
+            own.details.clear()
+            own.over[0].windows[AIR_WINDOW].close()
+        }
         if now.viewer is .Some(_) { own.last_shown = shown }
     }
     if own.shown is .Some(before) && !(shown is .Some(now) && before.is_same_history(now)) {
         own.card = CardHeld {}
         own.march = PointerHeld {}
         own.figures = FiguresUnder {}
-        own.over[0].window.resized()
+        for window in mut own.over[0].windows { window.resized() }
     }
     own.shown = shown
     if own.clicked is .Some(held) && held.place is .Some(_) && own.question() is .Some(now) { own.clicked = .Some(HeldClick { ask: held.ask.clone(), place: held.place, question: now }) }
@@ -110,7 +113,7 @@ fn LiveMap.wants_ticket(own: LiveMap, ticket: u64) -> bool { std.slice.any(own.u
 fn MapLane.job(lane: MapLane, ticket: u64, move what: JobWhat) -> MapJob { MapJob { lane, ticket, what: move what } }
 fn LiveMap.input_job(mut own: LiveMap, asked: AskedFor, question: Question, move what: JobWhat) -> MapJob {
     let ticket = own.ticket_for(asked, .Some(question))
-    MapJob { lane: if asked is .Card | .Pointer { .Cards } else { .Telling }, ticket, question: .Some(question), stands: own.rests, what: move what }
+    MapJob { lane: if asked is .Card | .Pointer { .Cards } else { .Telling }, ticket, question: .Some(question), stands: own.rests, opens: asked is .Window(slot) && own.over[0].windows[slot].is_awaited(), what: move what }
 }
 
 /// Who looks at the hour on the screen. None while the layers don't say so.
@@ -127,16 +130,20 @@ fn LiveMap.seen(own: LiveMap, source: map.view.Source) -> Option<JobSeen> {
     let moment = slot.pair.shown.moment()?
     let engagements = if made.engagements is .Some(told) { told.to_owned() } else { map.reads.Engagements.nothing() }
     let extent = own.window_size ?? map.gui.sprites.extent_of(own.view_[0].shape.size, own.ui_scale)
-    .Some(JobSeen { extent, line: source.line.to_owned(), moment, viewer: viewer.to_owned(), vision: vision.to_owned(), engagements, style: own.choices.card_style(), pictures: own.pictures.clone() })
+    .Some(JobSeen { extent, line: source.line.to_owned(), moment, viewer: viewer.to_owned(), vision: vision.to_ask(), engagements, style: own.choices.card_style(), pictures: own.pictures.clone() })
 }
 
 /// Whether nobody plays or drags the time, so that somebody may look at this very hour for a while: only then all that he may ask of it is read. A hand that goes slowly stays on an hour for some pictures and only passes it all the
 /// same (`Held.is_passing`); behind a jump the hour stands at once.
-fn LiveMap.hour_stands(own: LiveMap, held: map.view.Held) -> bool { !(own.at is .Film(_)) && !own.over[0].window.playing && !own.view_[0].is_passed_by() && !held.is_passing() }
+fn LiveMap.hour_stands(own: LiveMap, held: map.view.Held) -> bool { !(own.at is .Film(_)) && !own.over[0].windows[MAIN_WINDOW].playing && !own.view_[0].is_passed_by() && !held.is_passing() }
 /// Whether somebody waits for what he has clicked: which thing it was, its window, or the list of a raid. Work for other hours stands still meanwhile, and so does whatever nobody has asked for.
 pub fn LiveMap.awaits_click(own: LiveMap) -> bool {
-    let window: view map.windows.land_combat.host.CombatWindow = own.over[0].window
-    own.clicked is .Some(_) && !own.awaits_offers() || window.is_awaited() && !window.playing && !own.is_refused(.Window)
+    if own.clicked is .Some(_) && !own.awaits_offers() { return true }
+    for slot in [MAIN_WINDOW, AIR_WINDOW] {
+        let window: view map.windows.land_combat.host.CombatWindow = own.over[0].windows[slot]
+        if window.is_awaited() && !window.playing && !own.is_refused(.Window(slot)) { return true }
+    }
+    false
 }
 fn LiveMap.ask_next(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source) -> Option<MapJob> {
     own.rests = own.hour_stands(source.held)
@@ -156,8 +163,6 @@ fn LiveMap.ask_next(mut own: LiveMap, given: map.view.MapGiven, source: map.view
         if own.ask_for_click(source) is .Some(job) { return .Some(move job) }
         if own.ask_for_raid(source, ask) is .Some(job) { return .Some(move job) }
         if own.ask_for_window(given, source, ask) is .Some(job) { return .Some(move job) }
-        // Before anybody asks for a card or a window of this hour, all that they may ask of it lies in the memory.
-        if own.ask_for_state(given, source, ask) is .Some(job) { return .Some(move job) }
         if own.ask_for_card(given, source, ask) is .Some(job) { return .Some(move job) }
         if own.ask_for_pointer(source, ask) is .Some(job) { return .Some(move job) }
     }
@@ -165,6 +170,7 @@ fn LiveMap.ask_next(mut own: LiveMap, given: map.view.MapGiven, source: map.view
     if own.ask_for_view(given, source) is .Some(job) { return .Some(move job) }
     if own.ask_for_pictures(given) is .Some(job) { return .Some(move job) }
     // What may be wanted next.
+    if question is .Some(ask) && own.ask_for_state(given, source, ask) is .Some(job) { return .Some(move job) }
     if question is .Some(ask) && own.ask_ahead(given, source, ask) is .Some(job) { return .Some(move job) }
     if question is .Some(ask) && !own.is_asked(.Names) {
         if ask.shown.viewer is .Some(looker) && own.over[0].controls.wants_names(ask.shown.at, looker) && own.seen(source) is .Some(seen) {
@@ -190,6 +196,7 @@ fn LiveMap.ask_next(mut own: LiveMap, given: map.view.MapGiven, source: map.view
 /// until it is asked again: each picture builds what it has time for.
 fn LiveMap.ask_for_hour(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source) -> Option<MapJob> {
     own.view_[0].is_served_ahead = own.is_served_ahead()
+    own.view_[0].has_lane = !(own.at is .Film(_)) && !own.is_refused(.NextHour)
     if !own.view_[0].is_served_ahead { return .None }
     let .Some(next) = own.view_[0].asks_next(given, source, own.hours_under_way()) else { return .None }
     let ticket = own.ticket(.NextHour)
@@ -205,12 +212,16 @@ priv fn LiveMap.hours_under_way(own: LiveMap) -> u64 {
 /// The hour to which somebody has gone since the last picture, whichever way (`map.view.ViewTurn.seek`). Ask for it before `go`: whoever can wait for it a moment shows it with this very picture (`LiveMap.awaits_sought`).
 pub fn LiveMap.sought_job(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow) -> Option<MapJob> {
     if now.at is .Film(_) || now.is_play_held { return .None }
-    let .Some(next) = own.view_[0].asks_sought(given, source, now.sample.hour(), now.sample.generation, pace_of(now), own.hours_under_way()) else { return .None }
+    let .Some(next) = own.view_[0].asks_sought(given, source, asked_at(now, source.line.id), own.hours_under_way()) else { return .None }
     let ticket = own.ticket(.NextHour)
     .Some(MapLane.Hours.job(ticket, .NextHour([move next])))
 }
 /// Whether an hour to which somebody has gone is being worked out.
 pub fn LiveMap.awaits_sought(own: LiveMap) -> bool { own.view_[0].awaits_sought() && own.hours_under_way() != 0 }
+/// `map.view.View.sought_room`, `goes_on` and `hands_over`: how long the picture may wait for that hour, and what pictures take behind the wait.
+pub fn LiveMap.sought_room(own: LiveMap, left: u64) -> u64 { if own.awaits_sought() { own.view_[0].sought_room(left) } else { 0 } }
+pub fn LiveMap.ends_wait(mut own: LiveMap, is_pulled: bool, is_sought: bool = true) { own.view_[0].goes_on(is_pulled, is_sought) }
+pub fn LiveMap.hands_over(mut own: LiveMap, sent: map.view.HandOver) { own.view_[0].hands_over(sent) }
 /// Answers a click at once where the memory has the hour that it was made at. The list of a raid waits for more than rows, and a click that a task is already at for that one.
 ///
 /// Behind each `go`, before `next_job`: then the window that it opens is asked for in the turn that heard the click. A look without a click, else 0.3 ms.
@@ -247,6 +258,7 @@ pub fn LiveMap.turns_away(own: LiveMap, hour: i32) -> bool { own.awaits_click() 
 priv fn LiveMap.ask_ahead(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
     // The threads belong to what the shown hour lacks itself.
     if given.state is .None || !own.may_go_ahead() { return .None }
+    if own.ask_under_pointer(source, question) is .Some(job) { return .Some(move job) }
     if own.readied != .Some(question.shown.at) {
         let parts: Vec<ReadyPart> = []
         if own.some_province(given) is .Some(province) { parts.append_copy([ReadyPart.State(province), .Place(province)]) }
@@ -262,15 +274,31 @@ priv fn LiveMap.ask_ahead(mut own: LiveMap, given: map.view.MapGiven, source: ma
     let ticket = own.ticket(part.asked())
     .Some(MapJob { lane: part.lane(), ticket, stands: true, what: .Ready { part, seen } })
 }
+/// The window that a click would open where the pointer lies, before all others that are made ready: when the click comes its pictures are there, and so is all that its hour is worked out for. Once for each thing and hour.
+priv fn LiveMap.ask_under_pointer(mut own: LiveMap, source: map.view.Source, question: Question) -> Option<MapJob> {
+    let there = own.pointed_at?
+    if own.pointed_ready == .Some((question.shown.at, there)) || own.is_asked(.Ready) { return .None }
+    let seen = own.seen(source)?
+    own.pointed_ready = .Some((question.shown.at, there))
+    let (part, under): (ReadyPart, Vec<map.input.clicks.ClickAsk>) = match there {
+        .Window(selection) => (.Under(.Some(selection)), [])
+        .Ground(province) => (.Under(.None), [map.input.clicks.ClickAsk { what: .Ground { province: .Some(province), met: map.input.clicks.FiguresMet {} }, by: own.click_by(question.shown.viewer, false, false), selected: map.input.clicks.Selected.nothing() }])
+    }
+    let ticket = own.ticket(part.asked())
+    .Some(MapJob { lane: part.lane(), ticket, stands: true, what: .Ready { part, seen, under } })
+}
 /// Any province of a state: only for what its window and its card read.
 priv fn LiveMap.some_province(own: LiveMap, given: map.view.MapGiven) -> Option<u32> { given.world.basis().states.first_province() }
 /// Whoever writes windows has begun with another bench.
-pub fn LiveMap.is_ready_no_more(mut own: LiveMap) { own.readied = .None }
-/// Once for each hour that stands.
+pub fn LiveMap.is_ready_no_more(mut own: LiveMap) {
+    own.readied = .None
+    own.pointed_ready = .None
+}
+/// Once for each hour that stands, behind what the picture itself lacks (`may_go_ahead`).
 priv fn LiveMap.ask_for_state(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
     let .Some(shelf) = given.state else { return .None }
     let at = question.shown.at
-    if own.stated == .Some(at) && shelf.has(source.on, at) || !own.rests || own.is_asked(.State) { return .None }
+    if own.stated == .Some(at) && shelf.has(source.on, at) || !own.may_go_ahead() || own.is_asked(.State) { return .None }
     own.stated = .Some(at)
     let ticket = own.ticket(.State)
     .Some(MapJob { lane: .Cards, ticket, stands: true, what: .State(at) })
@@ -311,16 +339,20 @@ fn LiveMap.ask_for_raid(mut own: LiveMap, source: map.view.Source, question: Que
 }
 fn LiveMap.ask_for_window(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
     // While somebody has pictures of designs to answer, or their files are read, the window stands.
-    if !own.over[0].window.is_open() || own.is_asked(.Window) || !own.designs.is_empty() || own.lacks_design_files(given) { return .None }
+    if !own.over[0].any_open() || !own.designs.is_empty() || own.lacks_design_files(given) { return .None }
     // Until the ground shows the hour that the window waits for, nobody knows who looks at it.
     let .Some(screen) = own.limits.on_screen else { return .None }
     if screen.at != question.shown.at || screen.seek != question.shown.seek { return .None }
-    let ask = own.over[0].window.ask(own.choices.options.country, own.choices.options.fog, own.choices.counter_settings().nato)
-    // An hour that was read stands, until the still map has more pictures than it had then.
-    let with_tactics = own.over[0].window.wants(screen, given.world, given.facts is .Some(_), !own.lacks_pictures(given))?
-    if move ask is .Some(wanted) && own.seen(source) is .Some(seen) {
-        wanted.tactics = with_tactics
-        return .Some(own.input_job(.Window, question, .Window { ask: move wanted, seek: screen.seek, seen }))
+    let order = own.over[0].window_order()
+    for slot in [order[1], order[0]] {
+        if !own.over[0].windows[slot].is_open() || own.is_asked(.Window(slot)) { continue }
+        let ask = own.over[0].windows[slot].ask(own.choices.options.country, own.choices.options.fog, own.choices.counter_settings().nato)
+        // An hour that was read stands, until the still map has more pictures than it had then.
+        let .Some(with_tactics) = own.over[0].windows[slot].wants(screen, given.world, given.facts is .Some(_), !own.lacks_pictures(given)) else { continue }
+        if move ask is .Some(wanted) && own.seen(source) is .Some(seen) {
+            wanted.tactics = with_tactics
+            return .Some(own.input_job(.Window(slot), question, .Window { ask: move wanted, seek: screen.seek, seen }))
+        }
     }
     .None
 }
@@ -328,9 +360,13 @@ fn LiveMap.ask_for_window(mut own: LiveMap, given: map.view.MapGiven, source: ma
 pub fn LiveMap.window_again(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source) -> Option<MapJob> {
     let question: Option<Question> = if own.shown is .Some(screen) && screen.matches(source) { own.question() } else { .None }
     let .Some(ask) = question else { return .None }
-    if !own.over[0].window.is_awaited() { return .None }
-    // The hour that has just come was not shown to anybody yet.
-    let _ = own.over[0].window.show(own.limits.on_screen)
+    let awaited = false
+    for window in mut own.over[0].windows {
+        if !window.is_awaited() { continue }
+        awaited = true
+        let _ = window.show(own.limits.on_screen)
+    }
+    if !awaited { return .None }
     own.ask_for_window(given, source, ask)
 }
 fn LiveMap.ask_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
@@ -354,10 +390,6 @@ fn LiveMap.ask_for_view(mut own: LiveMap, given: map.view.MapGiven, source: map.
         let ticket = own.ticket(.Shape)
         return .Some(MapLane.Making.job(ticket, JobWhat.Shape(shape)))
     }
-    if !own.is_asked(.Shape) && own.view_[0].wants_small() is .Some(small) {
-        let ticket = own.ticket(.Shape)
-        return .Some(MapLane.Making.job(ticket, JobWhat.Shape(small)))
-    }
     if !own.is_asked(.Passes) {
         let steps = own.view_[0].lacks(given.world, shape)
         if !steps.is_empty() {
@@ -377,7 +409,7 @@ fn LiveMap.ask_for_view(mut own: LiveMap, given: map.view.MapGiven, source: map.
         let asked = own.view_[0].asks_scripts(source, given)
         if move asked is .Some(scripts) {
             let ticket = own.ticket(.Scripts)
-            return .Some(MapJob { lane: .Scripts, ticket, stands: own.rests, what: .Scripts(move scripts) })
+            return .Some(MapJob { lane: .Scripts, ticket, stands: false, what: .Scripts(move scripts) })
         }
     }
     .None
@@ -386,10 +418,11 @@ fn LiveMap.ask_for_view(mut own: LiveMap, given: map.view.MapGiven, source: map.
 fn LiveMap.ask_for_pictures(mut own: LiveMap, given: map.view.MapGiven) -> Option<MapJob> {
     if own.is_asked(.Sprites) { return .None }
     let sprites = given.world.sprites() catch { _ => return .None }
+    if sprites.is_claimed() { return .None }
     let more = map.gui.sprites.Wanted.nothing()
     let has_designs = own.pictures.want_files(sprites.art, mut more)
     let asked = has_designs || sprites.is_asked()
-    let window = own.over[0].window.is_loading_art()
+    let window = own.over[0].loading_art()
     let (may, rests) = (!(own.at is .Film(_)), !window && !asked && own.is_shown_whole && own.parts_loading(given).is_empty())
     let of_campaign = may && rests && !own.has_asked_flags
     if may && !own.has_asked_later && (window || rests) {
@@ -447,7 +480,7 @@ fn LiveMap.take_ticket(mut own: LiveMap, ticket: u64, question: Option<Question>
     let held = own.under_way[index]
     if held.question != question { return .None }
     own.under_way.retain({ other => other.ticket != ticket })
-    own.is_restless = true
+    if !(held.asked is .State | .Ready | .ReadyCard | .Warm) || refused { own.is_restless = true }
     if !held.asked.is_input() { return .Some(held.asked) }
     if question is .Some(ask) && own.goes_on(ask) && own.still_asks(held.asked, ask, refused) && (refused || (rows is .Some(told) && ask.has_hours(told) && own.answers(held.asked, told))) { return .Some(held.asked) }
     if held.asked == .Card { own.card.asked.retain({ other => other.ticket != ticket }) }
@@ -463,7 +496,7 @@ fn LiveMap.answers(own: LiveMap, asked: AskedFor, rows: AnswerRows) -> bool {
     match asked {
         .Click => own.clicked is .Some(held) && rows.what == (if held.place is .Some(place) { RowsOf.Targets(place) } else { RowsOf.Click })
         .Raid => !own.details.is_empty() && rows.what == .Targets(map.raids.OfferPlace { group: own.details[0].group, icon: own.details[0].province })
-        .Window => own.over[0].window.selection is .Some(selection) && rows.what == .Window(selection)
+        .Window(slot) => own.over[0].windows[slot].selection is .Some(selection) && rows.what == .Window(selection)
         .Names => rows.what == .Names
         .Card => rows.what == .Card && !own.card.asked.is_empty()
         .Pointer => rows.what == .Pointer && !own.march.asked.is_empty()
@@ -502,13 +535,17 @@ fn LiveMap.take_done(mut own: LiveMap, given: map.view.MapGiven, move done: MapD
     }
     for one in move told { own.take_told_job(ticket, move one) }
     for one in not_done {
-        own.take_refusal(asked, one.why, still)
+        own.take_refusal(asked, one, still)
         if one.lost { fault = .Some(wgpu.CardFault { why: one.why.clone(), lost: true }) }
     }
     if fault is .Some(why) { fail why.clone() }
 }
 /// What gave way goes on where it left off, before all others, once nobody waits any more.
-fn LiveMap.take_cut(mut own: LiveMap, cut: Option<(record.file.RunHour, ReadyPart)>) { if cut is .Some((at, part)) && own.readied == .Some(at) { let _ = try own.unready.insert(0, part) } }
+fn LiveMap.take_cut(mut own: LiveMap, cut: Option<(record.file.RunHour, ReadyPart)>) {
+    let .Some((at, part)) = cut else { return }
+    // Where the pointer lies by then is asked for anew.
+    if part is .Under(_) { own.pointed_ready = .None } else if own.readied == .Some(at) { let _ = try own.unready.insert(0, part) }
+}
 pub fn LiveMap.note_fault(mut own: LiveMap, why: str) { map.gui.sprites.count_note(mut own.faults, why, 1) }
 /// The file has left a question of this job open. That is no answer: the window, the card, the names and the pointer stay as they are, a click goes on waiting, and all of it is asked once more.
 fn LiveMap.wait_for_file(mut own: LiveMap, asked: AskedFor, why: str, still: map.windows.land_combat.host.StillStamp) {
@@ -522,14 +559,18 @@ fn LiveMap.wait_for_file(mut own: LiveMap, asked: AskedFor, why: str, still: map
     }
     own.rest(asked, why, still, .Some(now + ASKED_AGAIN_NS))
 }
-fn LiveMap.take_refusal(mut own: LiveMap, asked: AskedFor, why: str, still: map.windows.land_combat.host.StillStamp) {
+fn LiveMap.take_refusal(mut own: LiveMap, asked: AskedFor, problem: JobRefusal, still: map.windows.land_combat.host.StillStamp) {
+    // The widget may have grown or the user changed quality while the card was working.
+    let wanted: map.view.ViewShape = own.wanted_shape ?? own.view_[0].shape
+    if problem.shape is .Some(shape) && shape != wanted { return }
+    if problem.quality is .Some(quality) && quality != wanted.quality { return }
     // A click that can't be answered is dropped, and a card may be asked for anew.
     if asked == .Click {
-        own.note_fault("The click at the map: $why")
+        own.note_fault("The click at the map: ${problem.why}")
         own.clicked = .None
         return
     }
-    own.rest(asked, why, still, .None)
+    own.rest(asked, problem.why, still, .None)
 }
 /// Nothing of the kind is asked for while this holds.
 priv fn LiveMap.rest(mut own: LiveMap, asked: AskedFor, why: str, still: map.windows.land_combat.host.StillStamp, again: Option<u64>) {
@@ -540,7 +581,12 @@ priv fn LiveMap.rest(mut own: LiveMap, asked: AskedFor, why: str, still: map.win
     own.refusals.push(JobRefused { asked, why: why.clone(), hour, shape, still, again })
 }
 /// Whether the same job would be refused once more. Passes hang on no hour: else each hour of a campaign that plays would ask for them again, and whoever waits for the ground would wait for good.
-fn JobRefused.holds(held: JobRefused, hour: Option<i32>, shape: map.view.ViewShape, still: map.windows.land_combat.host.StillStamp) -> bool { !held.still.is_behind(still) && if held.asked is .Passes { held.shape.quality == shape.quality } else { held.hour == hour } }
+fn JobRefused.holds(held: JobRefused, hour: Option<i32>, shape: map.view.ViewShape, still: map.windows.land_combat.host.StillStamp) -> bool {
+    if held.still.is_behind(still) { return false }
+    if held.asked is .Passes { return held.shape.quality == shape.quality }
+    if held.asked is .Shape && held.shape != shape { return false }
+    held.hour == hour
+}
 fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
     match move told {
         .Click(answer) => own.take_click(move answer)
@@ -556,7 +602,10 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
         }
         .Card(made) => own.card.take(ticket, move made)
         .Pointer(told_) => own.take_pointer(move told_)
-        .Window(made) => if made.designs.is_empty() { own.over[0].window.offer(move made) } else { own.designs = made.designs.clone() }
+        .Window(made) => if made.designs.is_empty() {
+            let slot = window_of(made.ask.selection)
+            own.over[0].windows[slot].offer(move made)
+        } else { own.designs = made.designs.clone() }
         .Names(index) => own.over[0].controls.offer_names(move index)
         .NextHour(next) => for one in move next { own.view_[0].next.receive(move one) }
         .Scripts(read) => own.view_[0].receive_scripts(move read)

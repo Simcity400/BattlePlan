@@ -36,7 +36,7 @@ struct FocusesFound {
 @derive(Copy)
 struct FocusedCountry { id: u32, has_row: bool, completed: Option<u64> }
 
-/// Behind the closed gate. False when a thread that helps has trapped.
+/// Behind the closed gate. False when there was no memory for the jobs.
 fn Focuses.read(mut own: Focuses, at: collector.projection.At, countries: [engine.memory.Country], mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     own.found.clear()
     own.why = .None

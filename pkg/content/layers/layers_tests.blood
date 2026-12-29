@@ -487,6 +487,38 @@ test "an archive locked once leaves the answer open and its next read succeeds" 
     }
 }
 
+priv fn text_in(layers: Layers, name: str) -> str needs { content.Reading } fails { content.Failure } { std.text.from_utf8_lossy(layers.read(name)?) }
+test "what was made of a file that can't be read once more when its words are looked for is not kept" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-words-retry")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let name = "events/z.txt"
+        std.sys.Fs.write("$root/steamapps/common/Game/tweakergui_assets.zip", make_stored_zip([(name.clone(), "later = 1")]))?
+        let tables = made_words(["name", "later"])?
+        let made: Vec<str> = []
+        for is_locked in [false, true] {
+            for is_first in [true, false] {
+                let (mount, _) = gather(options_of(root))?
+                mount.words = content.script.Vocabulary.of(tables)
+                let kept = "$root/cache/kept-$is_locked"
+                if is_first { mount.keep_later(kept, "1") } else { mount.keep_in(kept, "1") }
+                let read = try mount.layers().kept("grammar", "1", { stack =>
+                    let _ = stack.grammar()
+                    try text_in(stack, name)
+                })
+                let (own, left) = (mount.made(), Shared.new_atomic<i64>(if is_locked && is_first { 0 } else { -1 }))
+                let faults = provide { LockedOnce(left) } { mount.keep_made() }
+                Shared.release_atomic(move left)
+                let _ = mount.close()
+                made.push("${read is .Ok(_)} ${faults.len()} ${std.text.join(own, " ")}")
+            }
+        }
+        assert std.text.join(made, "|") == "true 0 grammar|true 0 |true 0 grammar|true 0 grammar"
+    }
+}
+
 test "a Workshop file opened elsewhere is readable, a locked copy and a partial replacement leave their questions open" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-mod-retry")?
@@ -658,6 +690,13 @@ test "which paths count, and how a request is taken" {
 test "folder_of keeps the separator on Windows drive roots, verbatim drive roots and POSIX root" {
     assert folder_of("C:\\content-hashes-v4.bin") == "C:\\"
     assert folder_of("C:/content-hashes-v4.bin") == "C:/"
+    assert folder_of("z:/") == "z:/"
+    assert folder_of("\\\\?\\a:\\layer") == "\\\\?\\a:\\"
+    assert folder_of("\\\\.\\9:\\layer") == "\\\\.\\9:"
+    assert folder_of("9:/layer") == "9:"
+    assert folder_of("?:/layer") == "?:"
+    assert folder_of("A-/layer") == "A-"
+    assert folder_of("é:/layer") == "é:"
     assert folder_of("\\\\?\\C:\\content-hashes-v4.bin") == "\\\\?\\C:\\"
     assert folder_of("\\\\.\\C:\\content-hashes-v4.bin") == "\\\\.\\C:\\"
     assert folder_of("/content-hashes-v4.bin") == "/"
@@ -927,6 +966,30 @@ test "pack check stays separate from layer probing across mismatch, fallback, be
         let own_beside = with_beside?
         assert own_beside.packs.len() == 1 && !own_beside.packs[0].install_backed && own_beside.layers[0].facts == .Installed
         let _ = own_beside.close()
+
+        let nowhere = ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/offline" }
+        let carried = Pack.open(.Held(c_bytes.clone()), c_bytes.len())?
+        let stop = Stop.new()
+        stop.request()
+        let cancelled = try mount_recorded_with(c_id, .Some(move carried), "", nowhere, .Some(stop), mut memory)
+        match move cancelled {
+            .Ok(unexpected) => {
+                let _ = unexpected.close()
+                assert false
+            }
+            .Err(failure) => assert failure.cause == .Stopped
+        }
+        // Retry the same bytes with the same cache after cancellation.
+        let reopened = Pack.open(.Held(c_bytes.clone()), c_bytes.len())?
+        let offline = mount_recorded_with(c_id, .Some(move reopened), "unused fallback", nowhere, .None, mut memory)?
+        assert offline.packs.len() == 1 && offline.layers[0].facts == .Carried
+        assert offline.layers[0].art_unmounted.is_some()
+        assert offline.lines.any({ line => line.contains("placeholders are shown") })
+        let _ = offline.close()
+
+        let retry = mount_recorded_with(identity, .None, "recording carries no pack", nowhere, .None, mut memory)?
+        assert retry.packs.is_empty() && retry.lines.any({ line => line.contains("recording carries no pack") })
+        let _ = retry.close()
     }
 }
 
@@ -979,4 +1042,35 @@ test "a mod file replaced mid-load fails admission and remounting compares both 
         assert admit_v3 is .Ok(_) && read_v3? == std.bytes.of_str("ideas = { b = 1 }")
         assert changed_v3 == 0 && recorded_v3 is .Ok(_)
     }
+}
+
+test "archive parents can be named once and files cannot have children" {
+    let tree: Map<Vec<u8>, EntryKind> = Map.new()
+    tree.insert([], .Parent)
+    assert grow(mut tree, "", true)?
+    assert !grow(mut tree, "gfx/icons/unit", false)?
+    assert grow(mut tree, "gfx", true)?
+    assert grow(mut tree, "gfx/icons", false)?
+    assert !grow(mut tree, "gfx/icons/ship", false)?
+    assert (try grow(mut tree, "gfx/icons", true)) is .Err(duplicate) && duplicate.why.contains("two records name gfx/icons")
+    assert (try grow(mut tree, "gfx/icons/unit/tag", false)) is .Err(child) && child.why.contains("lies below gfx/icons/unit, a file")
+    assert (try grow(mut tree, "gfx/icons/unit", false)) is .Err(file) && file.why.contains("two records name gfx/icons/unit")
+}
+
+test "a dependency matches every shared display name before sorting by descriptor" {
+    let mods: Vec<Enabled> = []
+    for (path, text) in [
+        ("a.mod", "name=Child dependencies={ Base Unknown Base }")
+        ("z.mod", "name=Base")
+        ("m.mod", "name=Base")
+        ("b.mod", "name=Peer")
+    ] {
+        let document = content.parser.parse(text)?
+        mods.push(Enabled { descriptor: path.clone(), described: .None, document: .Some(document), withheld: .None })
+    }
+    let shared: Vec<SharedName> = []
+    mount_order(mut mods, mut shared)
+    assert shared.len() == 1 && shared[0].descriptors == ["z.mod", "m.mod"]
+    assert [one.descriptor.clone() for one in mods] == ["m.mod", "z.mod", "a.mod", "b.mod"]
+    assert mods.all({ one => one.withheld.is_none() })
 }

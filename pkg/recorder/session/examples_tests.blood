@@ -6,6 +6,7 @@ layer Owner.Example(control: view Control, told: view Mutex<Vec<str>>): Owner {
     fn admit(campaign: str, recorded: bool) -> Option<publish.session.Refusal> { if recorded || campaign.is_empty() { .Some(.Elsewhere) } else { .None } }
     fn saves_by_itself() -> bool { true }
     fn wants_names() -> bool { !control.is_stopping() }
+    fn recovered(concerns: [str]) { told.with { mut told => for line in concerns { told.push(line.clone()) } } }
     fn connecting() { told.with { mut told => told.push("connecting") } }
     fn recording(now: Progress) { told.with { mut told => told.push(now.places.session.clone()) } }
     fn set_aside(waiting: Option<Vec<Waiting>>, done: [SetAside]) {
@@ -13,7 +14,7 @@ layer Owner.Example(control: view Control, told: view Mutex<Vec<str>>): Owner {
         for one in done { if one is .Failed { campaign, failed } { line = "$campaign: ${failed.why}" } }
         told.with { mut told => told.push(line.clone()) }
     }
-    fn saving() { told.with { mut told => told.push("saving") } }
+    fn saving(left: Option<u64>) { told.with { mut told => told.push(if left is .Some(hours) { "$hours left" } else { "saving" }) } }
 }
 
 priv fn recorded_whole(found: publish.games.GameProcess, folders: sys.process.Folders, control: Control) -> str needs { System, Owner } fails { publish.Failed } {

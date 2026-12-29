@@ -29,6 +29,7 @@ for path in sorted(collector.rglob("hooks.def")):
         words = [word.strip(" )") for word in rest.split(",")]
         if kind == "FAMILY":
             families[words[0]] = (folder, words[1].strip('"'))
+        # Of the daily round over the opinions no watch is made: the looks ask for it.
         if kind == "MARKS" and words[0] != "opinion_rounds":
             marks.append(words[0])
         if kind in ("FAMILY", "MARKS", "NOTE", "OWN", "PASS") or not line.strip():

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -34,6 +35,7 @@ class Marks(unittest.TestCase):
 
     def test_pictures_behind_the_asked_hour(self):
         self.assertEqual(journey.behind([(0, 0, 100, 100, ""), (0, 0, 101, 100, ""), (0, 0, 102, 100, ""), (0, 0, 103, 103, "")]), [0, 1, 2, 0])
+        # Playing skips hours: the map's hour lies between two that were asked for.
         self.assertEqual(journey.behind([(0, 0, 100, 100, ""), (0, 0, 124, 124, ""), (0, 0, 148, 130, ""), (0, 0, 172, 130, "")]), [0, 0, 1, 2])
         self.assertEqual(journey.behind([(0, 0, 100, 100, ""), (0, 0, 124, 50, "")]), [0, 2])
 
@@ -42,18 +44,109 @@ class Marks(unittest.TestCase):
         self.assertEqual((told["count"], told["missing"], told["behind"][2]), (3, 1, 1))
         self.assertAlmostEqual(told["own"][2], 4.0, places=3)
 
+    @staticmethod
+    def picture(at, lacks="-", why="content", place=None, visit=0, by="click", number=0, heard=0.0, took=.001):
+        """A turn that made a picture at so many ms behind 1 s, and what it says of its page."""
+        begin, end = 1_000_000_000 + round(at * 1e6), 1_000_000_000 + round((at + took * 1000) * 1e6)
+        own = [f"mark {begin} {end} 9 7 turn drew 100 0 {lacks} {why}"]
+        return own + ([f"mark {begin} {end + 900} 0 7 shows visit {visit} by {by} {number} heard {1_000_000_000 + round(heard * 1e6)} {place}"] if place else [])
+
+    def answer(self, *pictures, page="Economy", by="click", until=1.5):
+        return journey.answer_of(journey.marks_of("\n".join(line for one in pictures for line in one)), 1.0, until, page, by)
+
+    def test_an_outstanding_picture_of_the_page_before_is_not_the_answer(self):
+        left = [self.picture(at, place="page Country", visit=4, number=8, heard=-900) for at in (1, 4)]
+        told = self.answer(*left, self.picture(15, place="page Economy", visit=5, number=10, heard=12), self.picture(19, place="page Economy", visit=5, number=10, heard=12))
+        self.assertAlmostEqual(told["whole"], .016, places=6)
+        self.assertAlmostEqual(told["content"], .020, places=6)
+        self.assertEqual(told["rule"], "named")
+        for pictures in (left, [], [self.picture(15, place="map", visit=5, number=10, heard=12)], [self.picture(15, place="page Army", visit=5, number=10, heard=12)]):
+            told = self.answer(*(pictures or [self.picture(-300, place="page Country", visit=4)]))
+            self.assertIn("no", told)
+            self.assertNotIn("whole", told)
+
+    def test_a_page_that_lacks_something_is_whole_with_the_first_picture_behind_the_last_that_does(self):
+        own = {"place": "page Economy", "visit": 5, "number": 10, "heard": 2}
+        told = self.answer(self.picture(3, **own), self.picture(10, "widget2,art", **own), self.picture(20, "widget2", "motion:menus", **own), self.picture(35, **own), self.picture(60, why="motion:bars.plate", **own))
+        self.assertAlmostEqual(told["whole"], .036, places=6)
+        self.assertAlmostEqual(told["first"], .004, places=6)
+        stood = [self.picture(3, "widget2", **own), self.picture(10, **own)]
+        for again, whole in ((("same", "same"), .011), (("motion:bars.plate", "same"), .011), (("same", "content"), .031), (("content", "same"), .031)):
+            told = self.answer(*stood, self.picture(20, "widget5", again[0], **own), self.picture(30, "-", again[1], **own))
+            self.assertAlmostEqual(told["whole"], whole, places=6)
+        for first, then in (("same", "same"), ("same", "motion:widgets"), ("motion:menus", "same"), ("content", "same"), ("same", "content")):
+            self.assertAlmostEqual(self.answer(self.picture(3, "widget2", first, **own), self.picture(350, "-", then, **own))["whole"], .351, places=6)
+        self.assertIn("lacked widget5", self.answer(*stood, self.picture(20, "widget5", "same", **own))["no"])
+        told = self.answer(self.picture(3, **own), self.picture(10, "widget2", **own))
+        self.assertIsNone(told["whole"])
+        self.assertIn("lacked widget2", told["no"])
+
+    def test_a_second_quick_click_has_no_answer_in_the_picture_of_the_first(self):
+        first, second = {"place": "page Economy", "visit": 5, "number": 10, "heard": -30}, {"place": "page Economy", "visit": 7, "number": 14, "heard": 8}
+        army = {"place": "page Army", "visit": 6, "number": 12, "heard": -10}
+        told = self.answer(self.picture(1, **first), self.picture(5, **army), self.picture(9, "widget1", **second), self.picture(30, **second))
+        self.assertAlmostEqual(told["whole"], .031, places=6)
+        self.assertIn("no", self.answer(self.picture(1, **first), self.picture(5, **army)))
+        self.assertIn("2 visits", self.answer(self.picture(1, **{**first, "heard": .5}), self.picture(30, **second))["no"])
+        self.assertIn("no", self.answer(self.picture(30, **second), until=1.005))
+
+    def test_a_refused_switch_and_one_that_somebody_else_made_are_no_measurement(self):
+        self.assertIn("no visit", self.answer(self.picture(4, place="page Economy", visit=4, number=8, heard=-900))["no"])
+        own = {"place": "page Economy", "visit": 5, "number": 9, "heard": 2}
+        self.assertIn("by command 9", self.answer(self.picture(4, by="command", **own))["no"])
+        self.assertAlmostEqual(self.answer(self.picture(4, by="command", **own), by="command")["whole"], .005, places=6)
+        self.assertIn("no", self.answer(self.picture(4, by="itself", **{**own, "number": 0, "heard": -1000})))
+
+    def test_the_map_and_back_is_another_visit_of_the_same_page(self):
+        before, back = {"place": "page Economy", "visit": 5, "number": 9, "heard": -800}, {"place": "page Economy", "visit": 7, "number": 13, "heard": 3}
+        told = self.answer(self.picture(1, place="map", visit=6, number=11, heard=-400), self.picture(6, **back))
+        self.assertAlmostEqual(told["whole"], .007, places=6)
+        self.assertIn("no", self.answer(self.picture(1, **before)))
+
+    def test_a_program_without_names_is_told_by_its_command_or_at_the_earliest(self):
+        loop = lambda at: [f"mark {1_000_000_000 + round(at * 1e6)} {1_000_000_001 + round(at * 1e6)} 0 7 {name}" for name in ("room", "take")]
+        course = [loop(-50), self.picture(-49.9), loop(.9), self.picture(1, took=.0005), self.picture(4, "widget1"), loop(9), self.picture(9.1)]
+        told = self.answer(*course, by="command")
+        self.assertEqual(told["rule"], "command")
+        self.assertAlmostEqual(told["first"], .005, places=6)
+        self.assertAlmostEqual(told["whole"], .0101, places=6)
+        self.assertIn("no", self.answer(*course[:4], by="command"))
+        told = self.answer(*course)
+        self.assertEqual(told["rule"], "earliest")
+        self.assertAlmostEqual(told["whole"], .0015, places=6)
+        self.assertIn("no", self.answer(loop(1), self.picture(2, why="same"), loop(3), self.picture(4, why="motion:menus")))
+
+    def test_a_row_that_asks_for_a_page_has_the_time_of_that_page_or_none(self):
+        rows = [{"step": f"first look: {page}", "of": "first look", "do": "pages", "since": since, "word": .4, "picture": .2, "first": .1, "asked": {"page": page, "by": "click"}} for page, since in (("Economy", 1.0), ("Army", 2.0))]
+        text = "\n".join(self.picture(4, place="page Economy", visit=5, number=9, heard=2) + self.picture(1002, place="page Economy", visit=5, number=9, heard=2))
+        first, second = journey.with_marks(rows, journey.marks_of(text))
+        self.assertAlmostEqual(journey.whole(first), .005, places=6)
+        self.assertIsNone(journey.whole(second))
+        self.assertIn("no measurement", journey.cell(second))
+        self.assertTrue(any("no measurement" in line for line in journey.misses({"steps": [{"name": "first look", "goal": .1}], "moves": {}}, [first, second])))
+        self.assertIsNone(journey.whole(journey.with_marks([{**rows[0]}], [])[0]))
+
     def test_a_plate_that_glides_behind_the_page_is_told_apart_from_it(self):
         text = "\n".join((
             "mark 1001000000 1009000000 9 7 turn drew 100 0 widget4 content", "mark 1010000000 1012000000 9 7 turn drew 100 0 - content", "mark 1020000000 1021000000 9 7 turn drew 100 0 - motion:bars.plate,menus",
-            "mark 1160000000 1161000000 9 7 turn drew 100 0 - motion:bars.plate", "mark 1170000000 1170000100 9 7 turn rests 100 0 - -"))
+            "mark 1160000000 1161000000 9 7 turn drew 100 0 - motion:bars.plate", "mark 1165000000 1166000000 9 7 turn drew 100 0 - same", "mark 1170000000 1170000100 9 7 turn rests 100 0 - -"))
         content, motion, names = journey.ends_of(journey.marks_of(text), 1.0, 1.2)
         self.assertAlmostEqual(content, 0.012, places=6)
         self.assertAlmostEqual(motion, 0.161, places=6)
         self.assertEqual(names, ["bars.plate", "menus"])
-        self.assertEqual([turn[4] for turn in journey.turns_of(journey.marks_of(text), 1.0, 1.2)], ["widget4", "", "", ""])
+        self.assertEqual([turn[4] for turn in journey.turns_of(journey.marks_of(text), 1.0, 1.2)], ["widget4", "", "", "", ""])
         self.assertEqual(journey.whole({"word": 0.03, "picture": 0.2, "first": 0.014, "content": content}), 0.014)
         self.assertEqual(journey.whole({"word": 0.03, "picture": 0.2, "content": content, "moves": True}), 0.2)
+        # A program that doesn't say it is measured as before.
         self.assertEqual(journey.ends_of(journey.marks_of(self.TEXT), 1.0, 1.03)[0], None)
+
+    def test_a_page_that_fills_up_is_told_from_one_that_is_there(self):
+        seen = lambda *all_: [types.SimpleNamespace(at=at, changed=changed, aside=aside) for at, changed, aside in all_]
+        there = journey.behind_click(seen((0.99, 500, 0), (1.01, 40, 40), (1.02, 9000, 60), (1.03, 50, 50), (1.2, 30, 30)), 1.0)
+        self.assertEqual({key: round(value, 6) for key, value in there.items()}, {"page": 0.02, "stood": 0.02, "patched": 0})
+        late = journey.behind_click(seen((1.02, 9000, 60), (1.05, 700, 0), (1.21, 5, 2)), 1.0)
+        self.assertEqual({key: round(value, 6) for key, value in late.items()}, {"page": 0.02, "stood": 0.21, "patched": 703})
+        self.assertEqual(journey.behind_click(seen((1.01, 40, 40)), 1.0), {})
 
     def test_the_waterfall_adds_up_what_lies_in_the_time(self):
         falls = journey.waterfall(journey.marks_of(self.TEXT), 1.0, 1.1)
@@ -68,6 +161,7 @@ class Whole(unittest.TestCase):
             seen = film(3, 0.2)
             for at, blocks in seen:
                 fraction = min(1, max(0, (at - start) / 0.3))
+                # The previous layer finishes first, in these same blocks.
                 blocks[18:24, 32:42] = 20 if at < 0.2 else 90 + round(40 * fraction)
             when, came = journey.settled(seen, 0, 3)
             self.assertAlmostEqual(when, start + 0.3, delta=0.02, msg=start)
@@ -100,8 +194,29 @@ class Whole(unittest.TestCase):
 
     def test_a_cloud_that_jumps_because_the_program_stood_still_has_not_come(self):
         for speed in (0.3, 0.6, 1.5):
-            clouds = [one for one in film(8, 0.5, speed=speed) if not any(gone < one[0] < gone + 0.5 for gone in (3.0, 5.0))]
+            clouds = [one for one in film(8, 0.5, speed=speed) if not any(gone < one[0] < gone + 0.5 for gone in (3.0, 5.0))]   # pictures without a change aren't in a film
             self.assertAlmostEqual(journey.settled(clouds, 0.0, 8)[0], 0.5, delta=0.02, msg=speed)
+
+    def test_figures_that_walk_until_the_end_do_not_decide(self):
+        """Each goes a square farther each half of a second: of six four at the same time, two at times of their own."""
+        def walked(figures, icon=99, layer=99):
+            seen = []
+            for at in range(6 * 95):
+                now, blocks = at / 95, numpy.full((36, 64, 3), 90, dtype=numpy.uint8)
+                if now >= 1.5:
+                    blocks[10:13, 20:24] = 200
+                if now >= icon:
+                    blocks[5, 60] = 230
+                if now >= layer:
+                    blocks[0:3, 40:44] = 220
+                for one, later in enumerate(figures):
+                    blocks[18 + 3 * one, 2 + int(now * 2 + later)] = 160
+                seen.append((now, blocks))
+            return journey.settled(seen, 1.0, 6)[0]
+        for figures in ((0,), (0, 0, 0, 0, 0.4, 0.8)):
+            self.assertAlmostEqual(walked(figures), 0.5, delta=0.02, msg=figures)
+            self.assertAlmostEqual(walked(figures, icon=3.2), 2.2, delta=0.02, msg=figures)
+            self.assertAlmostEqual(walked(figures, layer=5.4), 4.4, delta=0.02, msg=figures)
 
     def test_what_comes_last_stands_there_without_another_picture(self):
         still = numpy.full((36, 64, 3), 90, dtype=numpy.uint8)
@@ -196,9 +311,12 @@ class Dropped(unittest.TestCase):
     def test_a_picture_that_this_tool_took_too_late_was_shown(self):
         self.assertEqual(journey.dropped([0, 0.01, 0.05], 0.01, [1, 1, 4]), 0)
         self.assertEqual(journey.dropped([0, 0.01, 0.05], 0.01, [1, 1, 3]), 1)
+        # What was laid together before the first picture belongs to no gap.
         self.assertEqual(journey.dropped([0, 0.02], 0.01, [9, 1]), 1)
 
     def test_several_pictures_in_one_beat_cannot_fill_the_pause_beside_it(self):
+        # Ends of twelve consecutive 'turn drew' marks in microseconds around the longest pause in each play.
+        # The first two ran in front. In the third, the driver held the program to the screen's beat.
         front29 = [0, 7496.8, 10847.4, 12795.7, 15030.3, 17286, 46172.9, 51196.7, 55165.6, 57952.3, 62145.3, 66303.8]
         front30 = [0, 3126.8, 6687.7, 8936, 12143, 15319.8, 44313.5, 50444.2, 54083.5, 56469, 60191.9, 62670.3]
         held31 = [0, 10517.1, 21011.2, 31638.3, 42077.7, 52721.7, 89833, 103366, 108427, 112023, 115993, 126333.3]
@@ -206,11 +324,13 @@ class Dropped(unittest.TestCase):
             with self.subTest(ends=ends):
                 beat = 0.010527423939362039
                 marks = [(at / 1e6, at / 1e6, 0, 7, "turn drew 1 1 -") for at in ends]
+                # Model a capture so late that the desktop count alone would cover the pause.
                 lost = journey.dropped([0, 3 * beat], beat, [1, 3])
                 row = dict(do="play", since=1, began=0, ended=marks[-1][1], turn=beat * 1000, dropped=lost, together=2)
                 self.assertEqual(journey.with_marks([row], marks)[0]["dropped"], expected)
 
     def test_kept_fast_play_counts_whole_beats_after_adding_the_parts(self):
+        # Two gaps of 1.4 beats each. Each alone rounds down. The desktop has laid pictures together.
         row = dict(step="play", do="play", began=0, ended=0.04, since=0.04, turn=10, dropped=0, together=7, of_turns=4, a_second=150, gap=14)
         lines = [f"mark {ms * 1000000} {ms * 1000000} 0 7 turn drew 1 1 -" for ms in (0, 2, 16, 18, 32, 34, 36, 38)]
         with tempfile.TemporaryDirectory() as folder:
@@ -222,6 +342,7 @@ class Dropped(unittest.TestCase):
             self.assertIn("dropped about 1 of 4", journey.cell(again))
             (path / "rows.json").write_text(json.dumps([again]))
             self.assertEqual(journey.again(path), [again])
+            # Whatever the program made, the screen can show less.
             (path / "rows.json").write_text(json.dumps([{**row, "dropped": 2}]))
             self.assertEqual(journey.again(path)[0]["dropped"], 2)
 
@@ -246,6 +367,7 @@ class Clicked(unittest.TestCase):
         state, marked = (slice(9, 36), slice(11, 30)), (slice(20, 23), slice(37, 40))
         self.assertIsNone(journey.unanswered(self.WINDOW, set(), self.after(state), (0.6, 0.6)))
         self.assertIsNone(journey.unanswered(self.MARK, set(), self.after(marked), (0.6, 0.6)))
+        # Rust's click on a division opened the window of the state that it stood in.
         self.assertIsNotNone(journey.unanswered(self.MARK, set(), self.after(state), (0.6, 0.6)))
         self.assertIsNotNone(journey.unanswered(self.WINDOW, set(), self.after(marked), (0.6, 0.6)))
 
@@ -255,13 +377,13 @@ class Clicked(unittest.TestCase):
             seen, before = film(3, 9), film(1, 9)[0][1]
             for at, blocks in seen:
                 if at >= come:
-                    blocks[marked] = before[marked] + 45
+                    blocks[marked] = before[marked] + 45   # a pale frame, no more than that
             self.assertIsNone(journey.unanswered(self.MARK, set(), journey.with_before(before, seen, 0.0), (0.6, 0.6)), come)
         self.assertIsNotNone(journey.unanswered(self.MARK, set(), journey.with_before(film(1, 9)[0][1], film(3, 9), 0.0), (0.6, 0.6)))
 
     def test_a_pale_mark_counts_when_the_pictures_come_slowly(self):
         marked = (slice(20, 23), slice(37, 40))
-        slow = [one for at, one in enumerate(film(3, 9)) if at % 12 == 1]
+        slow = [one for at, one in enumerate(film(3, 9)) if at % 12 == 1]   # some eight pictures a second, as beside a game
         before = film(1, 9)[0][1]
         self.assertIsNotNone(journey.unanswered(self.MARK, set(), journey.with_before(before, slow, 0.0), (0.6, 0.6)))
         for at, blocks in slow:
@@ -270,8 +392,8 @@ class Clicked(unittest.TestCase):
         self.assertIsNone(journey.unanswered(self.MARK, set(), journey.with_before(before, slow, 0.0), (0.6, 0.6)))
 
     def test_a_cloud_does_not_stay(self):
-        for speed in (0.5, 1, 1.5):
-            clouds = [one for one in film(5, 9, speed=speed) if not 2.0 < one[0] < 2.3]
+        for speed in (0.5, 1, 1.5):   # blocks a second; much faster ones can pass for it, but none of the kept films has such
+            clouds = [one for one in film(5, 9, speed=speed) if not 2.0 < one[0] < 2.3]   # it jumps behind a hitch, and goes on
             self.assertEqual(int(journey.stayed(clouds).sum()), 0, speed)
 
     def test_a_window_of_the_page_has_a_name(self):
@@ -317,6 +439,7 @@ class Asked(unittest.TestCase):
         return one, asked
 
     def test_no_question_stays_open(self):
+        # A question that waits holds up the round of the map that it waits for.
         one, asked = self.flight(["flags"] * 5)
         self.assertLess(one.ready(time.perf_counter(), False, heard=False)["word"], 1)
         self.assertEqual({given["timeout"] for name, given in asked if name == "app_wait"}, {0})
@@ -337,6 +460,7 @@ class Asked(unittest.TestCase):
         self.assertLessEqual(sum(name == "app_state" for name, _ in asked), 4)
 
     def test_the_report_confirms_the_word_and_does_not_move_it(self):
+        # In our app it is the question for the report that makes the layers late once more, behind the first yes.
         one, _ = self.flight(["flags"], reports=["loaded False"] + ["the layers are late"] * 20)
         row = one.ready(time.perf_counter(), False, heard=False)
         self.assertLess(row["word"], 0.2)
@@ -365,6 +489,7 @@ class Background(unittest.TestCase):
         row = one.ready(time.perf_counter(), True, heard=False)
         self.assertEqual([why for _, why in row["waited"]], ["Map: the map is still loading [None]"])
         self.assertLess(row["word"] - row["waited"][0][0], 10 * journey.PAUSE)
+        # The work goes on, and its own row says until when, from the start of the program on.
         one.background({"name": "work"})
         self.assertTrue(one.rows[0]["named"])
         self.assertGreater(one.rows[0]["word"], row["word"] + journey.STEADY)
@@ -384,6 +509,7 @@ class Background(unittest.TestCase):
         self.assertIn("ended at 26.3 s: make a sweep", journey.cell({**row, "under_way": (26.3, "make a sweep")}))
 
     def test_what_a_widget_waits_for_is_no_work_behind_the_start(self):
+        # Ours names the analytics beside the widget that waits for them, and alone only while a page turns: 0.02 to 0.09 s in the flights of the eighth and the ninth.
         one, _ = Asked.flight([[{"title": "Stability"}, self.WORKS]] * 5 + [[self.WORKS]] * 3, bodies=[journey.UPDATING] * 5)
         self.assertGreater(one.ready(time.perf_counter(), False, heard=False)["word"], 4 * journey.PAUSE)
         one.background({"name": "work"})
@@ -406,7 +532,7 @@ class Background(unittest.TestCase):
             return types.SimpleNamespace(at=now + at, changed=much, aside=much if part[1].stop <= 10 else 0, blocks=blocks)
         flag, counter = (slice(5, 8), slice(30, 33)), (slice(33, 34), slice(1, 9))
         seen = [picture(0.01, flag, 90), picture(0.1, flag, 200)]
-        for at in range(1, 30):
+        for at in range(1, 30):   # the flag stays, the counter goes on
             seen.append(picture(0.1 + 0.05 * at, counter, 100 + 5 * at))
             seen[-1].blocks[flag] = 200
         for on_map in (True, False):
@@ -419,7 +545,7 @@ class Background(unittest.TestCase):
     def test_what_ran_when_the_map_stood_comes_from_the_marks(self):
         marks = [(10.0, 60.0, 1.0, 7, "job campaign"), (12.0, 36.0, 1.0, 7, "make a sweep"), (12.0, 15.0, 1.0, 7, "flags"), (17.0, 50.0, 1.0, 7, "make another"), (15.9, 40.0, 1.0, 7, "turn drew 1 1 -")]
         self.assertEqual(journey.under_way(marks, 16.0, 16.5, 10.0), (26.0, "make a sweep"))
-        self.assertEqual(journey.under_way(marks, 16.0, 18.0, 10.0), (40.0, "make another"))
+        self.assertEqual(journey.under_way(marks, 16.0, 18.0, 10.0), (40.0, "make another"))   # begun behind the map, and nobody had clicked
         self.assertIsNone(journey.under_way(marks[:1] + marks[2:3], 16.0, 18.0, 10.0))
         rows = [{"step": "s", "of": "s", "do": "start", "since": 10.0, "word": 6.0, "picture": 5.0}, {"step": "w", "of": "w", "do": "background", "since": 10.0, "word": None, "named": False}, {"step": "p", "of": "p", "do": "pages", "since": 16.5, "word": 1.0}]
         self.assertEqual(journey.with_marks(rows, marks)[1]["under_way"], (26.0, "make a sweep"))
@@ -427,7 +553,7 @@ class Background(unittest.TestCase):
 
     def test_start_and_first_looks_are_one_sum(self):
         start, work, look = {"do": "start", "of": "s", "word": 2.0, "picture": 1.0}, {"do": "background", "of": "w", "word": 44.0, "named": True}, {"do": "pages", "of": "first look", "word": 3.0, "picture": 3.5}
-        self.assertEqual(journey.in_all([start, work, look, look]), 51.0)
+        self.assertEqual(journey.in_all([start, work, look, look]), 51.0)   # the first click waited for the work
         self.assertEqual(journey.in_all([start, {**work, "named": False, "word": None}, look, look]), 9.0)
         self.assertEqual(journey.in_all([start, look, look, work]), 9.0)
         self.assertIsNone(journey.in_all([start, {**look, "word": None}]))
@@ -522,6 +648,7 @@ class Ends(unittest.TestCase):
             self.kept(folder, "late", late, 6)
             self.kept(folder, "short", film(2, 0.5), 2)
             self.assertEqual([(name, holds) for name, _, holds, _ in journey.ends(Path(folder))], [("late", False), ("still", True)])
+            # What comes before the program's word is still awaited, so it is no end that moves.
             (Path(folder) / "rows.json").write_text(json.dumps([{"step": "late", "word": 2.5}]))
             self.assertEqual([(name, holds) for name, _, holds, _ in journey.ends(Path(folder))], [("late", True), ("still", True)])
 
@@ -549,7 +676,7 @@ class Beside(unittest.TestCase):
 
     def test_every_icon_that_never_comes_is_told_with_its_place(self):
         ours = film(1, 9)[0][1]
-        for many in (1, 2, 3, 9):
+        for many in (1, 2, 3, 9):   # one sea icon over the world is a block or two, all of them are nine
             rust = ours.copy()
             for at in range(many):
                 rust[3 * at + 1, 6 * at + 2] = 240
@@ -561,7 +688,7 @@ class Beside(unittest.TestCase):
 
     def test_an_icon_is_found_wherever_it_lies(self):
         ours = numpy.full((432, 768, 4), (60, 80, 130, 255), dtype=numpy.uint8)
-        for aside in range(journey.CELL):
+        for aside in range(journey.CELL):   # a round sea icon is some 12 of the looked-at pixels wide, on no grid
             rust = ours.copy()
             down, right = numpy.ogrid[:12, :12]
             rust[200 + aside:212 + aside, 300 + aside:312 + aside][(down - 5.5) ** 2 + (right - 5.5) ** 2 < 36] = (200, 60, 50, 255)
@@ -592,6 +719,13 @@ class Judge(unittest.TestCase):
 
     def test_everything_kept(self):
         self.assertEqual(journey.misses(self.SCRIPT, self.rows()), [])
+
+    def test_a_page_that_is_patched_behind_its_first_picture_is_not_kept(self):
+        rows = self.rows()
+        rows[0].update(page=0.011, stood=0.011, patched=0)
+        self.assertEqual(journey.misses(self.SCRIPT, rows), [])
+        rows[0].update(stood=0.04, patched=703)
+        self.assertIn("703 pixels became others until 40 ms", journey.misses(self.SCRIPT, rows)[0])
 
     def test_what_was_never_looked_at_is_not_kept(self):
         self.assertIn("no picture marks", journey.misses(self.SCRIPT, self.rows(turns=None))[0])
@@ -642,7 +776,22 @@ class Judge(unittest.TestCase):
         self.assertIn("48 ms", journey.misses(self.SCRIPT, self.rows(handed=[1, 48.0]))[0])
         self.assertEqual(journey.misses(self.SCRIPT, self.rows(handed=[0, 10.0])), [])
 
+    def test_a_picture_is_judged_by_the_clock_without_the_wait_for_the_screen(self):
+        lines = []
+        for at in range(1, 41):
+            lines += [f"mark {at * 11_000_000 - 800_000} {at * 11_000_000 - 300_000} 2350000 7 behind it", f"mark {at * 11_000_000} {at * 11_000_000 + 10_000_000} {3 * 4_700_000} 7 turn drew 5 5 - clock", f"mark {at * 11_000_000 + 5_000_000} {at * 11_000_000 + 10_000_000} 4700000 7 hand-over"]
+        marks = journey.marks_of("\n".join(lines))
+        made = journey.made_by_clock(marks, 0, 1)
+        self.assertEqual((len(made), round(min(made), 3), round(max(made), 3)), (40, 6.0, 6.0))
+        told = journey.pictures_told(journey.turns_of(marks, 0, 1), made)
+        self.assertEqual((round(told["made"][1], 3), round(told["own"][1], 3)), (6.0, 3.0))
+        said = [one for one in journey.misses(self.SCRIPT, self.rows(turns=told)) if "by the clock" in one]
+        self.assertEqual(len(said), 1)
+        self.assertIn("6.0 ms", said[0])
+        self.assertIsNone(journey.made_by_clock(journey.marks_of(lines[1]), 0, 1))
+
     def test_a_picture_is_told_by_part(self):
+        # 4,700 cycles are a microsecond here: a turn that runs for all of its time says so.
         lines = [f"mark {at * 10_000_000} {at * 10_000_000 + 2_000_000} {9_400_000} 7 turn drew 5 5 - clock" for at in range(100)]
         lines += [f"mark {at * 10_000_000} {at * 10_000_000} 0 7 parts hour {4_700_000 if at != 7 else 47_000_000} lines 2350000" for at in range(100)]
         marks = journey.marks_of("\n".join(lines))
@@ -670,10 +819,16 @@ class Judge(unittest.TestCase):
                 out += [(now, now, 0.0, 7, "room"), (now, now + took / 1000, took, 7, "turn drew 5 5 - content")]
                 now += took / 1000
             return out
+        # As version 30 flew with its window in front: three quick ones in a beat, then a whole beat asleep, and the next one is ready only behind the beat after.
         late = flown((0, 3), (0, 3.4), (11.3, 5), (0, 6))
         self.assertEqual([round(one, 1) for one in journey.slept_away(late, 0, 1, 0.0105)], [1, 11.3])
+        # A sleep that leaves its beat enough costs nothing, a picture that is late by its own work is no sleep's, and neither is a round of the map that begins there.
         self.assertEqual(journey.slept_away(flown((0, 3), (7, 3), (3, 16), (0, 3)), 0, 1, 0.0105), [0, 0])
         self.assertEqual(journey.slept_away([*late, (0.007, 0.05, 1.0, 9, "round")], 0, 1, 0.0105), [0, 0])
+        busy = [*late, (0.0064, 0.0177, 11.3, 7, "behind it")]
+        self.assertEqual(journey.slept_away(busy, 0, 1, 0.0105), [0, 0])
+        partial = [*late, (0.0064, 0.0094, 3.0, 7, "behind it")]
+        self.assertEqual([round(one, 1) for one in journey.slept_away(partial, 0, 1, 0.0105)], [1, 8.3])
         self.assertIsNone(journey.slept_away([(0, 1, 1, 7, "turn drew 1 1 -")], 0, 1, 0.0105))
         row = {"step": "play", "do": "play", "since": 0.9, "began": 0.0, "ended": 0.9, "turn": 10.5}
         self.assertEqual(journey.with_marks([row], late)[0]["slept"][0], 1)
@@ -702,8 +857,10 @@ class Judge(unittest.TestCase):
         drew = lambda *ends: [(end - 0.002, end, 1.0, 1, "turn drew 5 5 - motion:bars.plate") for end in ends]
         whole_ = [at * beat for at in range(1, 18)]
         self.assertEqual(journey.filled(drew(*whole_), 0, beat), 1)
+        # Two of the eleven beats between 60 and 170 ms had none, and one that comes three ms late within its beat is none less.
         self.assertAlmostEqual(journey.filled(drew(*(at for at in whole_ if at not in (0.09, 0.12))), 0, beat), 1 - 2 / 11, places=1)
         self.assertEqual(journey.filled(drew(*(at + (0.003 if at == 0.1 else 0) for at in whole_)), 0, beat), 1)
+        # Nothing moved, or it was over at once.
         self.assertIsNone(journey.filled(drew(0.02), 0, beat))
         missed = journey.misses(self.SCRIPT, [{**self.rows()[0], "filled": 0.7}])
         self.assertEqual(len(missed), 1)
@@ -716,6 +873,7 @@ class Judge(unittest.TestCase):
         self.assertTrue(all(step["goal"] > 0 for step in script["steps"] if step["do"] != "background"))
         kinds = {step["do"] for step in script["steps"]}
         self.assertTrue(all(kinds >= set(one.get("only", ())) and one["stack"] for one in script["recordings"].values()))
+        # Whoever clicks on something says what has to come of it.
         self.assertEqual([step["name"] for step in script["steps"] if step["do"] in ("ground", "division", "row") and "expects" not in step], [])
 
     def test_the_table_has_a_column_for_each_flight(self):
@@ -725,6 +883,26 @@ class Judge(unittest.TestCase):
         self.assertTrue(lines[4].endswith("| - |"))
         self.assertEqual(len(lines), 5)
         self.assertIn("Rust", journey.table([("ours", self.rows()), ("Rust", self.rows()[1:])]).splitlines()[-1])
+
+    def test_the_table_tells_the_memory_behind_each_step(self):
+        rows = self.rows()
+        rows[0]["private"] = 2_256_400_000
+        lines = journey.table([("ours", rows), ("Rust", self.rows()[:1])]).splitlines()
+        self.assertIn("| private bytes behind the step, MB | ours | Rust |", lines)
+        self.assertEqual([line for line in lines if "2,256" in line], ["| look: Navy | 2,256 | - |"])
+
+    @unittest.skipUnless(os.name == "nt", "flights are flown on Windows")
+    def test_the_memory_is_that_of_the_program_alone(self):
+        import started
+        held = []
+        with started.Programs() as programs:
+            for much in (0, 200_000_000):
+                program = programs.start([sys.executable, "-c", f"import sys; kept = bytearray({much}); print(flush=True); sys.stdin.read()"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                program.stdout.readline()
+                held.append(journey.private_bytes(program))
+                program.communicate()
+                self.assertIsNone(journey.private_bytes(program))
+        self.assertAlmostEqual(held[1] - held[0], 200_000_000, delta=10_000_000)
 
     def test_flights_with_other_numbers_of_threads_are_not_held_against_each_other(self):
         of = lambda count: [{**row, "threads": count} for row in self.rows()]
@@ -751,10 +929,12 @@ class Judge(unittest.TestCase):
 
     def test_drag_previous_hour_and_lagging_layer_are_identified_by_frame_and_layer(self):
         script = {"moves": {"longest": 8, "most": 4, "dropped": 0, "behind": 0, "missing": 0}, "steps": [{"name": "drag", "goal": 10.0}]}
+        # Clean 188-frame continuous drag with explicit matching layer hours passes.
         clean = [f"mark {(1000 + i * 10) * 1000000} {(1000 + i * 10 + 2) * 1000000} 2000000 1 turn drew {100 + i} {100 + i} borders={100 + i},counters={100 + i}" for i in range(188)]
         row_ok = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of("\n".join(clean)), 0.0, 10.0))}
         self.assertEqual(journey.misses(script, [row_ok]), [])
 
+        # Plant frame 32 drawn for previous hour 131 on layer counters.
         stale = list(clean)
         stale[32] = f"mark {(1000 + 32 * 10) * 1000000} {(1000 + 32 * 10 + 2) * 1000000} 2000000 1 turn drew 132 131 borders=132,counters=131"
         row_stale = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of("\n".join(stale)), 0.0, 10.0))}
@@ -766,6 +946,7 @@ class Judge(unittest.TestCase):
             self.assertIn("shown 131", line)
             self.assertIn("counters=131", line)
 
+        # Even if shown equals asked, a single lagging layer fails and names frame and layer.
         layer_lag = list(clean)
         layer_lag[40] = f"mark {(1000 + 40 * 10) * 1000000} {(1000 + 40 * 10 + 2) * 1000000} 2000000 1 turn drew 140 140 borders=140,counters=139"
         row_layer = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of("\n".join(layer_lag)), 0.0, 10.0))}
@@ -773,6 +954,7 @@ class Judge(unittest.TestCase):
         self.assertEqual(len(missed_layer), 2, missed_layer)
         self.assertTrue(all("frame 40" in line and "counters=139" in line for line in missed_layer), missed_layer)
 
+        # A frame showing hour 0 while an hour was asked is never excused as 0 behind.
         blank = list(clean)
         blank[32] = f"mark {(1000 + 32 * 10) * 1000000} {(1000 + 32 * 10 + 2) * 1000000} 2000000 1 turn drew 132 0 -"
         row_blank = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of("\n".join(blank)), 0.0, 10.0))}
@@ -780,6 +962,7 @@ class Judge(unittest.TestCase):
         self.assertGreaterEqual(len(missed_blank), 1, missed_blank)
         self.assertTrue(any("frame 32" in line and "shown 0" in line for line in missed_blank), missed_blank)
 
+        # An absent layer on one frame fails naming that frame and missing layer.
         absent = list(clean)
         absent[15] = f"mark {(1000 + 15 * 10) * 1000000} {(1000 + 15 * 10 + 2) * 1000000} 2000000 1 turn drew 115 115 borders=115"
         row_absent = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of("\n".join(absent)), 0.0, 10.0))}
@@ -788,10 +971,204 @@ class Judge(unittest.TestCase):
         self.assertIn("frame 15", missed_absent[0])
         self.assertIn("counters=missing", missed_absent[0])
 
+        # Zero recorded marks on a drag fails rather than passing with goals met.
         row_empty = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of(""), 0.0, 10.0))}
         missed_empty = journey.misses(script, [row_empty])
         self.assertEqual(len(missed_empty), 1, missed_empty)
         self.assertIn("no picture marks recorded", missed_empty[0])
+
+    def test_clicking_a_ships_design_picks_a_leaf_row_refinds_before_press_and_requires_the_designer_dialog(self):
+        script = json.loads(journey.SCRIPT.read_text(encoding="utf-8"))
+        step = next(one for one in script["steps"] if one["name"] == "click a ship's design")
+        self.assertEqual(step["expects"], {"names": "dialog Equipment Designer"})
+        self.assertFalse(step.get("stays", False))
+        self.assertIsNotNone(journey.unanswered(step["expects"], {"row Improved Submarine"}, [], (0.5, 0.5)))
+        self.assertIsNone(journey.unanswered(step["expects"], {"dialog Equipment Designer"}, [], (0.5, 0.5)))
+        region = {"role": "region", "name": "Ship Designs", "box": [700, 600, 960, 1000], "at": [830, 800]}
+        expanded_group = {"role": "row", "name": "Capital Ships", "value": "expanded", "box": [710, 650, 950, 690], "at": [830, 670]}
+        leaf_before = {"role": "row", "name": "King George V Class", "value": "", "box": [710, 695, 950, 735], "at": [830, 715]}
+        leaf_moved = {"role": "row", "name": "King George V Class", "value": "", "box": [710, 745, 950, 785], "at": [830, 765]}
+        self.assertEqual(journey.pick_row([region, expanded_group, leaf_before], step)["name"], "King George V Class")
+        collapsed_group = {"role": "row", "name": "Capital Ships", "value": "collapsed", "box": [710, 650, 950, 690], "at": [830, 670]}
+        self.assertIsNone(journey.pick_row([region, collapsed_group], step))
+        self.assertEqual(journey.collapsed_row([region, collapsed_group], step)["name"], "Capital Ships")
+        flight = object.__new__(journey.Flight)
+        snaps = iter([[region, expanded_group, leaf_before], [region, expanded_group, leaf_moved]])
+        pressed = []
+        flight.hand = types.SimpleNamespace(click=lambda at: None)
+        flight.place = lambda name, role="button": (50, 50)
+        flight.ready = lambda since, on_map, heard=True: {}
+        flight.nodes = lambda **kw: next(snaps)
+        flight.press_at = lambda s, at, on_map: pressed.append(at)
+        with mock.patch.object(journey.time, "sleep"):
+            flight.row(step)
+        self.assertEqual(pressed, [(770, 765)])
+
+    def test_all_there_and_still_moving_split_bounded_animations_from_late_layers(self):
+        script = {"moves": {"longest": 8, "most": 4, "dropped": 0, "behind": 0, "missing": 0}, "steps": [{"name": "zoom", "goal": 0.016}]}
+        turns = {"count": 10, "own": [1, 2, 3], "passed": [1, 2, 3], "behind": [0, 0, 0], "missing": 0}
+        base = {"step": "zoom", "of": "zoom", "do": "wheel", "since": 10.0, "began": 9.0, "ended": 9.99, "word": 0.007, "first": 0.009, "picture": 0.703, "moves": True, "waited": [], "dropped": 0, "a_second": 95, "gap": 11, "of_turns": 10, "beside": {"blocks": 0}, "turns": turns}
+
+        before_stop = "mark 9500000000 9502000000 1000000 7 turn drew 100 100 - content"
+        camera_marks = [
+            before_stop,
+            "mark 10000000000 10007000000 1000000 7 turn drew 100 100 - content",
+            "mark 10007000000 10007000000 0 7 counts draws of models 4, of trees 0, squares 4, bodies 4, bytes 1000, layers built 0",
+            "mark 10010000000 10020000000 1000000 7 turn drew 100 100 - motion:map.camera",
+            "mark 10702000000 10712000000 1000000 7 turn drew 100 100 - motion:map.camera",
+        ]
+        [row] = journey.with_marks([dict(base)], journey.marks_of("\n".join(camera_marks)))
+        self.assertAlmostEqual(journey.all_there(row), 0.009, places=6)
+        self.assertAlmostEqual(journey.still_moving(row), 0.712, places=6)
+        self.assertEqual(journey.whole(row), journey.all_there(row))
+        self.assertEqual(journey.misses(script, [row]), [])
+        self.assertIn("all there 9 ms", journey.cell(row))
+        self.assertIn("still moving until 712 ms", journey.cell(row))
+
+        ambient_only = [
+            before_stop,
+            "mark 10000000000 10007000000 1000000 7 turn drew 100 100 - content",
+            "mark 10010000000 10020000000 1000000 7 turn drew 100 100 - motion:map",
+            "mark 10500000000 10510000000 1000000 7 turn drew 100 100 - motion:map",
+        ]
+        [late_silent] = journey.with_marks([{**base, "picture": 0.5}], journey.marks_of("\n".join(ambient_only)))
+        self.assertAlmostEqual(journey.all_there(late_silent), 0.5, places=6)
+        self.assertIsNone(journey.still_moving(late_silent))
+        self.assertEqual(len(journey.misses(script, [late_silent])), 1)
+        self.assertIn("goal", journey.misses(script, [late_silent])[0])
+
+        lacking_during_motion = [
+            before_stop,
+            "mark 10000000000 10007000000 1000000 7 turn drew 100 100 layers content",
+            "mark 10010000000 10060000000 1000000 7 turn drew 100 100 layers motion:map.camera",
+            "mark 10061000000 10070000000 1000000 7 turn drew 100 100 - motion:map.camera",
+            "mark 10200000000 10210000000 1000000 7 turn drew 100 100 - motion:map.camera",
+        ]
+        [late_layers] = journey.with_marks([{**base, "word": 0.092, "waited": [[0.007, "Map: layers"]], "picture": 0.2}], journey.marks_of("\n".join(lacking_during_motion)))
+        self.assertAlmostEqual(journey.all_there(late_layers), 0.092, places=6)
+        self.assertAlmostEqual(journey.still_moving(late_layers), 0.21, places=6)
+        self.assertEqual(len(journey.misses(script, [late_layers])), 1)
+        self.assertIn("goal", journey.misses(script, [late_layers])[0])
+
+        built_during_motion = [
+            before_stop,
+            "mark 10000000000 10007000000 1000000 7 turn drew 100 100 - content",
+            "mark 10398000000 10408000000 1000000 7 turn drew 100 100 - motion:map.camera",
+            "mark 10408000000 10408000000 0 7 counts draws of models 4, of trees 0, squares 8, bodies 4, bytes 1000, layers built 1",
+            "mark 10702000000 10712000000 1000000 7 turn drew 100 100 - motion:map.camera",
+        ]
+        [late_built] = journey.with_marks([dict(base)], journey.marks_of("\n".join(built_during_motion)))
+        self.assertAlmostEqual(journey.all_there(late_built), 0.408, places=6)
+        self.assertAlmostEqual(journey.still_moving(late_built), 0.712, places=6)
+
+        after_tooltip = [
+            before_stop,
+            "mark 10000000000 10007000000 1000000 7 turn drew 100 100 - content",
+            "mark 10085000000 10095000000 1000000 7 turn drew 100 100 - motion:map.tooltip",
+            "mark 10169000000 10179000000 1000000 7 turn drew 100 100 - motion:map",
+        ]
+        [late_after_anim] = journey.with_marks([{**base, "picture": 0.179}], journey.marks_of("\n".join(after_tooltip)))
+        self.assertAlmostEqual(journey.all_there(late_after_anim), 0.179, places=6)
+
+        reopened_seek = [
+            before_stop,
+            "mark 10000000000 10007000000 1000000 7 turn drew 100 100 - content",
+            "mark 10085000000 10095000000 1000000 7 turn drew 100 100 - motion:map.camera",
+            "mark 10190000000 10200000000 1000000 7 turn drew 100 100 layers motion:map",
+            "mark 10398000000 10408000000 1000000 7 turn drew 100 100 - motion:map",
+        ]
+        [seek_reopened] = journey.with_marks([{**base, "do": "seek", "moves": False, "watched": 3.001, "picture": 0.095}], journey.marks_of("\n".join(reopened_seek)))
+        self.assertAlmostEqual(journey.all_there(seek_reopened), 0.408, places=6)
+
+        unclosed = [
+            before_stop,
+            "mark 10000000000 10010000000 1000000 7 turn drew 100 100 layers content",
+        ]
+        [still_open] = journey.with_marks([{**base, "word": 0.01, "picture": 0.01}], journey.marks_of("\n".join(unclosed)))
+        self.assertIsNone(journey.all_there(still_open))
+        self.assertIsNone(journey.still_moving(still_open))
+
+        [nonmove_late] = journey.with_marks([{**base, "do": "row", "moves": False, "word": 0.007, "picture": 0.179, "watched": 3.001}], journey.marks_of("\n".join(after_tooltip)))
+        self.assertAlmostEqual(journey.all_there(nonmove_late), 0.179, places=6)
+
+        ambient_116 = [
+            before_stop,
+            "mark 10000000000 10007000000 1000000 7 turn drew 100 100 - content",
+            "mark 10085000000 10095000000 1000000 7 turn drew 100 100 - motion:map.camera",
+            "mark 10106000000 10116000000 1000000 7 turn drew 100 100 - motion:map",
+        ]
+        [wheel_116] = journey.with_marks([{**base, "picture": 0.116, "turn": 10.5}], journey.marks_of("\n".join(ambient_116)))
+        self.assertAlmostEqual(journey.all_there(wheel_116), 0.116, places=6)
+
+        for bogus_clear in (
+            "mark 10090000000 10095000000 1000000 7 turn drew 90 90 - content",
+            "mark 10090000000 10095000000 1000000 7 turn drew 100 0 - content",
+            "mark 10090000000 10095000000 1000000 7 turn drew 100 100 - same",
+        ):
+            bad = [
+                before_stop,
+                "mark 10000000000 10010000000 1000000 7 turn drew 100 100 layers content",
+                bogus_clear,
+            ]
+            [still_bad] = journey.with_marks([{**base, "word": 0.095, "picture": 0.095}], journey.marks_of("\n".join(bad)))
+            self.assertIsNone(journey.all_there(still_bad), bogus_clear)
+
+        final_rests_lacking = [
+            before_stop,
+            "mark 10000000000 10007000000 1000000 7 turn drew 100 100 - content",
+            "mark 10090000000 10091000000 1000000 7 turn rests 100 100 layers -",
+        ]
+        [rests_lacking] = journey.with_marks([{**base, "word": 0.007, "picture": 0.007, "watched": 3.001}], journey.marks_of("\n".join(final_rests_lacking)))
+        self.assertIsNone(journey.all_there(rests_lacking))
+
+        window_gap = [
+            before_stop,
+            "mark 10000000000 10010000000 1000000 7 turn drew 100 100 window content",
+            "mark 10080000000 10090000000 1000000 7 turn drew 100 100 - content",
+        ]
+        [win_closed] = journey.with_marks([{**base, "do": "row", "moves": False, "word": 0.01, "picture": 0.09}], journey.marks_of("\n".join(window_gap)))
+        self.assertAlmostEqual(journey.all_there(win_closed), 0.09, places=6)
+
+        leave_map_battle = [
+            before_stop,
+            "mark 10000000000 10002000000 1000000 7 turn drew 60800060 -1 - content",
+            "mark 10002100000 10005500000 1000000 7 turn drew 60800060 60800060 window,layers content",
+            "mark 10006800000 10010800000 1000000 7 turn drew 60800060 -1 window content",
+            "mark 10030400000 10038700000 1000000 7 turn drew 60800060 -1 art content",
+            "mark 10039100000 10049400000 1000000 7 turn drew 60800060 -1 - content",
+            "mark 10050000000 10060000000 1000000 7 turn drew 60800060 -1 - motion:windows",
+        ]
+        [battle_closed] = journey.with_marks([{**base, "do": "row", "moves": False, "word": 0.087, "picture": 0.094, "watched": 6.3}], journey.marks_of("\n".join(leave_map_battle)))
+        self.assertFalse(battle_closed.get("unclosed_gap", False))
+        self.assertAlmostEqual(journey.all_there(battle_closed), 0.094, places=6)
+
+        hijacked_target = [
+            before_stop,
+            "mark 10000000000 10010000000 1000000 7 turn drew 100 100 layers content",
+            "mark 10020000000 10030000000 1000000 7 turn drew 90 90 layers content",
+            "mark 10040000000 10050000000 1000000 7 turn drew 90 90 - content",
+        ]
+        [hijacked_none] = journey.with_marks([{**base, "do": "seek", "word": 0.05, "picture": 0.05, "target": 100}], journey.marks_of("\n".join(hijacked_target)))
+        self.assertIsNone(journey.all_there(hijacked_none))
+        [hijacked_unpinned] = journey.with_marks([{**base, "do": "seek", "word": 0.05, "picture": 0.05}], journey.marks_of("\n".join(hijacked_target)))
+        self.assertIsNone(journey.all_there(hijacked_unpinned))
+        for unproved_seek in (
+            [before_stop, "mark 10000000000 10040000000 1000000 7 turn drew 90 90 - content"],
+            [before_stop, "mark 10000000000 10040000000 1000000 7 turn drew 100 0 - content"],
+            [before_stop, "mark 10000000000 10010000000 1000000 7 turn drew 100 100 layers content", "mark 10020000000 10040000000 1000000 7 turn drew 100 -1 - content"],
+        ):
+            [missing_seek] = journey.with_marks([{**base, "do": "seek", "word": 0.04, "picture": 0.04, "target": 100}], journey.marks_of("\n".join(unproved_seek)))
+            self.assertIsNone(journey.all_there(missing_seek))
+        [proved_seek] = journey.with_marks(
+            [{**base, "do": "seek", "word": 0.04, "picture": 0.04, "target": 100}],
+            journey.marks_of("\n".join([before_stop, "mark 10000000000 10040000000 1000000 7 turn drew 100 100 - content"])),
+        )
+        self.assertAlmostEqual(journey.all_there(proved_seek), 0.04, places=6)
+        self.assertEqual(journey.behind([(1.0, 1.0, 60800060, -1, "")]), [0])
+
+        no_marks = dict(base)
+        self.assertAlmostEqual(journey.all_there(no_marks), 0.703, places=6)
+        self.assertIsNone(journey.still_moving(no_marks))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ priv const CLICK_SECONDS: f64 = 0.8
 
 /// Who has the pointer somewhere.
 @derive(Copy, Eq)
-pub enum PointerHolder { Question, Controls, Window, Counters }
+pub enum PointerHolder { Question, Controls, Window(u64), Counters }
 /// What lies where a change of the pointer was. `is_on_icon`: something of the map is there, if only a mark. `is_battle`: that is a battle. `counter`: the first unit of the counter there, and whether its plate is hit.
 @derive(Copy, Eq)
 pub struct UnderChange { pub holder: Option<PointerHolder> = .None, pub is_on_icon: bool = false, pub is_battle: bool = false, pub counter: Option<(map.base.Unit, bool)> = .None }

@@ -48,12 +48,13 @@ pub struct Battles {
     sets: Vec<engine.army.CountrySetsRow>
     set_tags: Vec<u32>
     trees: ReserveTrees
+    lasting: Lasting
     held: TellHeld
     counts: SpeedCounts
     pub withheld: collector.memory.Withheld
 }
 pub fn Battles.new() -> Battles {
-    Battles { failures: [.None, .None, .None, .None, .None], fought: [], arenas: engine.land.DetailArenas.new(), fighters: [], names: [], exile_tags: [], widths: [], sides: [], modified: [], modifiers: [], sets: [], set_tags: [], trees: ReserveTrees.new(), held: TellHeld.new(), counts: SpeedCounts { known: 0, refused: 0, first_refusal: .None }, withheld: collector.memory.Withheld.nothing() }
+    Battles { failures: [.None, .None, .None, .None, .None], fought: [], arenas: engine.land.DetailArenas.new(), fighters: [], names: [], exile_tags: [], widths: [], sides: [], modified: [], modifiers: [], sets: [], set_tags: [], trees: ReserveTrees.new(), lasting: Lasting.new(), held: TellHeld.new(), counts: SpeedCounts { known: 0, refused: 0, first_refusal: .None }, withheld: collector.memory.Withheld.nothing() }
 }
 /// For `status.json`: for how many divisions in reserve the speed was worked out, and why the first of the others has none.
 @derive(Eq, std.Json)
@@ -62,9 +63,14 @@ pub fn Battles.speeds(battles: Battles) -> SpeedCounts { battles.counts.clone() 
 /// Another world, or an hour that was lost: nothing that was kept may stand. What this build withholds stays so.
 pub fn Battles.forget(mut battles: Battles) {
     let withheld = std.mem.replace(mut battles.withheld, collector.memory.Withheld.nothing())
+    let lasting = std.mem.replace(mut battles.lasting, Lasting.new())
+    lasting.forget()
     battles = Battles.new()
+    battles.lasting = move lasting
     battles.withheld = move withheld
 }
+/// Shows its picture to the pass (`collector.divisions.each_picture`).
+pub fn Battles.each_picture(mut battles: Battles, visit: (mut collector.raw.Picture) -> ()) { visit(mut battles.lasting.picture) }
 priv fn Battles.start(mut battles: Battles) {
     for i in 0u64..5 { battles.failures[i] = .None }
     battles.fought.clear()
@@ -80,18 +86,12 @@ priv fn Battles.start(mut battles: Battles) {
     battles.set_tags.clear()
 }
 
-/// What the battles of one hour share. Everything in it is read anew in the next.
-priv struct Shared {
-    game_state: u64
-    countries: Result<engine.country.CountryReader, engine.memory.Refused>
-    sources: engine.land.CombatSources
-    leaders: engine.land.LandCombatDetailsDetailsLeaders
-    groups: engine.army.GroupKeys
-}
+/// What the battles of one hour share, and what of it stands from hour to hour (`lasting`).
+priv struct Shared { game_state: u64, countries: Result<engine.country.CountryReader, engine.memory.Refused>, lasting: Lasting }
 
 /// Behind the closed gate. `is_untouched` says of a country or a leader, by its address, that nobody has touched its list of modifiers since the last `read`, whatever came of that one:
 /// `Watch.is_same` of whoever watches those lists, with the look of that `read`. Then its tree isn't read again. `{ _ => false }` is always right.
-pub fn Battles.read(mut battles: Battles, game_state: u64, is_untouched: u64 -> bool) needs { engine.memory.Game, engine.equipment.PreImages } {
+pub fn Battles.read(mut battles: Battles, game_state: u64, is_untouched: u64 -> bool) needs { engine.memory.Game, collector.slots.Native, engine.equipment.PreImages } {
     // As in Rust: what nobody else accounts for within the pass belongs to the battles themselves.
     let withheld = std.mem.replace(mut battles.withheld, collector.memory.Withheld.nothing())
     let within = collector.memory.Withheld.nothing()
@@ -100,14 +100,20 @@ pub fn Battles.read(mut battles: Battles, game_state: u64, is_untouched: u64 -> 
     withheld.reading(.ReserveModifierTrees, { => battles.renew_trees(is_untouched) })
     battles.withheld = move withheld
 }
-priv fn Battles.read_all(mut battles: Battles, game_state: u64, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, engine.equipment.PreImages } {
+priv fn Battles.read_all(mut battles: Battles, game_state: u64, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.slots.Native, engine.equipment.PreImages } {
     battles.start()
-    let shared = Shared { game_state, countries: try engine.country.CountryReader.new(game_state), sources: engine.land.CombatSources.new(), leaders: engine.land.LandCombatDetailsDetailsLeaders.new(), groups: engine.army.GroupKeys.new() }
+    let shared = Shared { game_state, countries: try engine.country.CountryReader.new(game_state), lasting: std.mem.replace(mut battles.lasting, Lasting.new()) }
+    // What this build withholds was said when each was read first, for the table that asked.
+    let said = collector.memory.Withheld.nothing()
+    said.reading(.LandCombatDivisions, { => shared.lasting.begins(game_state) })
     let rows: Vec<engine.army.LandCombatRow> = []
     let participants: Vec<u64> = []
     let pointers: Vec<u64> = []
     let walked = try engine.army.LandCombat.walk_members(game_state, mut rows, mut participants, mut pointers) { source, members => battles.visit(source, members, mut shared, mut withheld) }
     if walked is .Err(refused) { for i in 0u64..4 { if battles.failures[i] is .None { battles.failures[i] = .Some(refused.why.clone()) } } }
+    said.reading(.LandCombatDivisions, { => shared.lasting.ends(game_state) })
+    let Shared { lasting, .. } = move shared
+    battles.lasting = move lasting
 }
 priv fn Battles.renew_trees(mut battles: Battles, is_untouched: u64 -> bool) needs { engine.memory.Game } {
     battles.failures[TREES] = battles.failures[DIVISIONS].clone()
@@ -117,7 +123,9 @@ priv fn Battles.renew_trees(mut battles: Battles, is_untouched: u64 -> bool) nee
     } else { ReserveTrees.forget(mut battles.trees) }
 }
 
-priv fn Battles.visit(mut battles: Battles, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut shared: Shared, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, engine.equipment.PreImages } {
+priv fn Battles.visit(mut battles: Battles, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut shared: Shared, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.slots.Native, engine.equipment.PreImages } {
+    // Whom each follows stands in the census, which every hour has when it comes here.
+    let _ = collector.divisions.CENSUS.look { census => shared.lasting.follows(census, members) }
     if battles.failures[DETAILS] is .None { if (try battles.read_battle(source, members, mut shared)) is .Err(refused) { battles.failures[DETAILS] = .Some(refused.why) } }
     match withheld.reading(.LandCombatModifiers, { => try engine.army.LandCombat.read_modifiers_context(source) }) {
         .Ok(context) => { for side in 0u64..2 { battles.sides.push(record.tables.domains.land.LandCombatModifierRow { combat: source.id, side: side.to_u8(), border_values: context.border_values[side], divisions: record.rows.Nothing {} }) } }
@@ -142,8 +150,8 @@ priv fn Battles.visit(mut battles: Battles, source: engine.army.LandCombatSource
 }
 priv fn Battles.read_battle(mut battles: Battles, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut shared: Shared) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
     let commanders = engine.land.LandCombatDetailsDetailsCommanders.new()
-    let row = engine.land.LandCombatDetailsDetails.read_details_sharing(source, .Some(members), mut commanders, mut shared.leaders, mut battles.arenas)?
-    let tactics = engine.land.LandTacticInputs.capture_context_sharing(shared.game_state, source, .Some(members), mut commanders, mut shared.leaders)?
+    let row = engine.land.LandCombatDetailsDetails.read_details_sharing(source, .Some(members), mut commanders, mut shared.lasting.leaders, mut battles.arenas)?
+    let tactics = engine.land.LandTacticInputs.capture_context_sharing(shared.game_state, source, .Some(members), mut commanders, mut shared.lasting.leaders)?
     battles.fought.push(Fought { row: move row, tactics })
 }
 priv fn Battles.read_countries(mut battles: Battles, source: engine.army.LandCombatSource, countries: Result<engine.country.CountryReader, engine.memory.Refused>) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -152,19 +160,19 @@ priv fn Battles.read_countries(mut battles: Battles, source: engine.army.LandCom
         .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
     }
 }
-priv fn Battles.read_fighter(mut battles: Battles, combat: u64, side: u8, ordinal: u32, pointer: u64, handle: u64, province: u32, role: u8, mut shared: Shared) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let stats = engine.land.DivisionCombatInputs.capture_stats(pointer, handle, mut shared.groups, mut battles.names)?
+priv fn Battles.read_fighter(mut battles: Battles, combat: u64, side: u8, ordinal: u32, pointer: u64, handle: u64, province: u32, role: u8, mut shared: Shared) needs { engine.memory.Game, collector.slots.Native } fails { engine.memory.Refused } {
+    let stats = engine.land.DivisionCombatInputs.capture_stats(pointer, handle, mut shared.lasting.sources, mut battles.names)?
     let countries = match shared.countries {
         .Ok(reader) => reader.clone()
         .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
     }
-    let exile = if role == 1 { engine.land.DivisionCombatInputs.capture_exile(countries, pointer, mut battles.exile_tags)? } else { Option<engine.land.ExileRow>.None }
+    let exile = if role == 1 { engine.land.DivisionCombatInputs.capture_exile(countries, mut shared.lasting.sources, pointer, mut battles.exile_tags)? } else { Option<engine.land.ExileRow>.None }
     let first_width = battles.widths.len()
-    let context = engine.land.DivisionCombatInputs.capture_context(countries, mut shared.sources, pointer, handle, mut battles.widths)?
+    let context = engine.land.DivisionCombatInputs.capture_context(countries, mut shared.lasting.sources, pointer, handle, mut battles.widths)?
     // A speed that can't be worked out is missing in its row, and the row stays.
     let speed: Option<i64> = .None
     if role == 2 {
-        match (try engine.land.LandReinforcementInputsSpeed.capture_share(shared.game_state, mut shared.sources, pointer, handle, context.base_speed)) {
+        match (try engine.land.LandReinforcementInputsSpeed.capture_share(shared.game_state, mut shared.lasting.sources, pointer, handle, context.base_speed)) {
             .Ok(share) => {
                 speed = .Some(share)
                 battles.counts.known += 1

@@ -1,6 +1,6 @@
 """Unit X4's comparison: what pkg/shade makes of every shader file against what the Rust app's own code makes of it.
 
-    python compare.py --rust ORACLE --blood PROGRAM --dxc LIBRARY --game GAME --user FOLDER --work FOLDER [--shaders FOLDER] [--wrong] [facts words read source effects order rule]
+    python compare.py --rust ORACLE --blood PROGRAM --reference-library LIBRARY --game GAME --user FOLDER --work FOLDER [--shaders FOLDER] [--wrong] [facts words read source effects order rule]
 
 ORACLE is the example `x4` of crates/shader-pipeline on the branch blood/X4-reference. --user names the stack of mods. --shaders
 lays the shader files of the mods in a folder over the stack (they stand below a gfx/FX) and works in a folder of its own below WORK.
@@ -11,11 +11,11 @@ facts   every technique of every shader file with every set of defines the app h
         the words with Direct3D's numbers, blocks and the bytes read of them, pictures, samplers, inputs, clocks, states, forms of passes
         With --texts it keeps the words of every form, and valid.py holds each module to the rules of SPIR-V
 words   walk.py over the words of every form of every program, those `facts` kept for --texts, and valid.py once more
-read    `facts` twice with a store that keeps its answers in a file: the second start takes them all from there, compiles nothing but what DXC
+read    `facts` twice with a store that keeps its answers in a file: the second start takes them all from there, compiles nothing but what the reader
         refuses, and says the same as the Rust app. With the shaders of `made` too, where whole texts have answers of their own
 source  60,000 made-up texts that try to get an include past the guard
 effects the same files with a visual mod over them that spoils some: what is shown then, what it falls back to, and what is noted
-order   the store: nothing is compiled twice, a second start compiles nothing but what DXC refuses, a damaged answer and one that was cut off
+order   the store: nothing is compiled twice, a second start compiles nothing but what the reader refuses, a damaged answer and one that was cut off
         are made again. A shader file that changed under its old name is compiled and never answered with the old shader
 rule    whether the rule for UNSTEADY excuses what it should and no pixel more, on pictures made here: no card, no program
 made    a shader file of constructs that the game doesn't use and a mod could (made.py): facts and words. LOOSER names the few
@@ -334,6 +334,7 @@ def looser(theirs, ours):
                 kept.append(line)
         copies.append(path.with_name(path.name + ".both"))
         copies[-1].write_text("\n".join(kept), encoding="utf-8", errors="surrogateescape", newline="\n")
+    # `read` keeps no words.
     for folder in filter(Path.exists, (Path(f"{theirs}.wgsl"), Path(f"{ours}.spv"))):
         for left in os.listdir(folder):
             if left.split(".")[0] in gone: (folder / left).unlink()
@@ -480,7 +481,7 @@ def changed_stages(args, user, held):
     file.write_bytes(text.replace(b"0.5f", b"0.625f"))
     stack = with_shaders(user, work / "border", work, False)
     shutil.copytree(held, work / "shaders")
-    subprocess.run([args.blood, "order", *(str(place).replace("\\", "/") for place in (args.game, stack, work, args.dxc)), work / "told"], check=True, timeout=3600)
+    subprocess.run([args.blood, "order", *(str(place).replace("\\", "/") for place in (args.game, stack, work)), work / "told"], check=True, timeout=3600)
     return stages_waiting((work / "told").read_text(encoding="utf-8").split("\n"))
 
 
@@ -489,7 +490,7 @@ def read_again(args, places, stack, theirs, ours, rust):
     shutil.rmtree(args.work / "read", ignore_errors=True)
     did = []
     for _ in range(2):
-        run = subprocess.run([args.blood, "read", *places, ours], check=True, timeout=3600, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+        run = subprocess.run([args.blood, "read", *places[:3], ours], check=True, timeout=3600, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
         told = next(line for line in run.stderr.splitlines() if " compiled, " in line)
         did.append((int(told.split(" compiled, ")[0].split()[-1]), int(told.split(" from files, ")[0].split()[-1])))
     right = did[0][0] > 0 and did[0][1] == 0 and did[1] == (0, did[0][0])
@@ -509,7 +510,7 @@ def stages_waiting(lines):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("rust", "blood", "dxc", "game", "user", "work"):
+    for name in ("rust", "blood", "reference-library", "game", "user", "work"):
         parser.add_argument("--" + name, type=Path, required=name != "blood")
     parser.add_argument("--shaders", type=Path)
     parser.add_argument("--wrong", action="store_true")
@@ -533,7 +534,7 @@ def main():
     user = with_shaders(args.user, args.shaders, args.work, args.shaders.name == "made-shaders") if args.shaders else args.user
     rust = {"check": True, "env": quiet(args.work)}
     failed, kinds, stack = 0, collections.Counter(), user.name
-    places = [str(p).replace("\\", "/") for p in (args.game, user, args.work, args.dxc)]
+    places = [str(p).replace("\\", "/") for p in (args.game, user, args.work, args.reference_library)]
     for kind in args.kinds or ["facts", "words", "read", "source", "effects", "order", "rule"]:
         theirs, ours = args.work / f"{stack}-{kind}.rust", args.work / f"{stack}-{kind}.blood"
         if kind == "facts":
@@ -543,7 +544,7 @@ def main():
                 subprocess.run([args.rust, what, *places, theirs], **rust)
             ours.write_bytes(b"")
             shutil.rmtree(f"{ours}.spv", ignore_errors=True)
-            subprocess.run([args.blood, what, *places, ours], check=True, timeout=3600)
+            subprocess.run([args.blood, what, *places[:3], ours], check=True, timeout=3600)
             rules = valid.told(f"{stack} {kind}", f"{ours}.spv") if args.texts else 0
             if args.made: with_the_step(theirs)
             theirs, ours, others = looser(theirs, ours) if args.made else (theirs, ours, 0)
@@ -567,7 +568,7 @@ def main():
             run = subprocess.run([args.rust, "effects", *look, theirs], **rust, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
             logged = sorted({line for line in run.stderr.splitlines() if re.match(r"map shader .*runs as written|shader .*its edited form", line)})
             theirs.write_text(theirs.read_text(encoding="utf-8") + "".join(f"log {line}\n" for line in logged), encoding="utf-8", newline="\n")
-            subprocess.run([args.blood, "effects", *look, ours], check=True, timeout=3600)
+            subprocess.run([args.blood, "effects", *look[:3], ours], check=True, timeout=3600)
             count, found = differences(f"{stack} {kind}", ours, theirs)
         elif kind == "vertices":
             cases = args.work / "vertices.txt"
@@ -584,7 +585,7 @@ def main():
             if not (args.kept and theirs.exists()):
                 subprocess.run([args.rust, "draws", *places, theirs], **rust)
             shutil.rmtree(f"{ours}.px", ignore_errors=True)
-            subprocess.run([args.blood, "draws", *places, ours, f"{theirs}.px"], check=True, timeout=7200)
+            subprocess.run([args.blood, "draws", *places[:3], ours, f"{theirs}.px"], check=True, timeout=7200)
             if not args.wrong:
                 ours = without_unsteady(ours, theirs, args.rust, places, rust)
             if args.shaders and args.shaders.name == "made-shaders":
@@ -611,7 +612,7 @@ def main():
             told_lines = []
             shelf, counts, ties, sizes = held / "stages.bin", [], [], []
             for turn in range(5):
-                subprocess.run([args.blood, "order", *places, ours], check=True, timeout=3600)
+                subprocess.run([args.blood, "order", *places[:3], ours], check=True, timeout=3600)
                 lines = ours.read_text(encoding="utf-8").split("\n")
                 told_lines.append((lines[0], next(line for line in lines if line.startswith("compiled "))))
                 data, (found_at, links) = bytearray(shelf.read_bytes()), answers_in(shelf)
@@ -629,7 +630,7 @@ def main():
             right = right and told_lines[2][1].startswith(once_more) and told_lines[3][1].startswith(once_more) and told_lines[4][1].startswith(f"compiled 0, from files {files},") and counts == [files, files, files + 1, files + 1, files + 1]
             for line in told_lines:
                 print("  " + "; ".join(line))
-            print(f"{'PASS' if right else 'FAIL'} {stack} {kind}: {texts} texts, {waiting} different ones, {files} kept in one file, {waiting - files} that DXC refuses; answers in the file after each start {counts}, links to them {ties}")
+            print(f"{'PASS' if right else 'FAIL'} {stack} {kind}: {texts} texts, {waiting} different ones, {files} kept in one file, {waiting - files} that the reader refuses; answers in the file after each start {counts}, links to them {ties}")
             count, found = 0 if right else 1, collections.Counter()
             if not told_lines[2][1].startswith("compiled 1,"):
                 found["order damaged"] = 1

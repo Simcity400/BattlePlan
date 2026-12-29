@@ -47,7 +47,7 @@ fn LandCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> LandCounter
     layouts.tell(basis.interface.registry, mut notes)
     // Neither needs the other, and each takes a quarter of a second at a first opening.
     let pieces: Vec<CountersPiece> = std.tasks.par_map_dynamic([false, true], 1) { is_authored =>
-        if is_authored { return .Authored(try AuthoredPictures.read(basis, layers)) }
+        if is_authored { return .Authored(try AuthoredPictures.held(basis)) }
         let sprites = content.graphics.gfx.of_registry(layers, basis.interface.registry)
         let types = map.base.TypeAtlas.read(layers, sprites, basis.decode)
         .Types(sprites, types)
@@ -112,9 +112,9 @@ pub fn want_sprites(interface: map.gui.files.Interface, mut wanted: map.gui.spri
         ground = button.sprite.clone()
         ground.push_str("_")
     }
-    interface.registry.names().for_each { name =>
+    interface.registry.for_each_name { name =>
         let is_ability = std.bytes.starts_with(name, b"GFX_ability_") && std.bytes.ends_with(name, b"_animated")
-        if is_ability || !ground.is_empty() && std.bytes.starts_with(name, ground) { let _ = wanted.sprites.insert(name.clone()) }
+        if is_ability || !ground.is_empty() && std.bytes.starts_with(name, ground) { let _ = wanted.sprites.insert(name.to_vec()) }
     }
 }
 

@@ -1,9 +1,9 @@
 """flight.py ANSWER [--quiet] [--limit MS] [--worst N]
-flight.py --run PROGRAM GAME USER RECORDING HOUR "X,Z;X,Z" FOLDER DXC WGPU [--cores N] [--quiet] [--late] [--near] [--over] ..
+flight.py --run PROGRAM GAME USER RECORDING HOUR "X,Z;X,Z" FOLDER WGPU [--cores N] [--quiet] [--late] [--near] [--over] ..
 
 Judges a flight of `parity_m2 flight` (flight.blood) and fails when a single picture holds up the thread that draws for too long, or when a picture at rest is
 not the one that a view draws by itself. With --run it flies first: in a new process, with empty folders for everything that is kept, in FOLDER, which must not
-exist. DXC is the folder with dxcompiler.dll and dxil.dll, WGPU the graphics library.
+exist. WGPU names the graphics library.
 
 Every picture counts but the first two of a view and those of a camera that flies freely, whose limit is 16.7 ms: none may take 8 ms (--limit), and of 100 at most five over 4. What counts is the time in which the thread really
 ran, for on a computer that others use as well nobody knows how long it is held up. --quiet judges the time that passed instead: only for a computer that does
@@ -13,13 +13,15 @@ shown may be BEHIND pictures behind what is asked for at most. all layers of a p
 until 27 December 2026. --opens N is the first of these flights alone, at N hours a
 second, and --drags N drags the time line so fast from the first picture on, and lets it rest. --swings N drags it to and fro over the whole session: once the columns are in the memory
 95 of 100 pictures have to show the hour that was asked for.
+--paced BEATS with --swings: once everything is held pictures follow each other as those of the app do, each waits for the hand's hour as long as it is still in time for a screen of so many beats a second, and none
+may be dropped. --dear N: what a picture does behind the wait takes N times as long. --fixed MS keeps so many ms for it, as until 28 December 2026. --brief leaves out the pictures at rest.
 --flings N pulls it N hours a picture for five pictures and lets go at once, twelve times: the last hour comes behind that, and no picture may take the hours between for time that has played.
 --leaps N sets the clock N hours on and back again, eight times each, as a key, a date or an agent does it: no picture may take the hours between for time that has played.
 --steps N goes N hours on every twentieth picture while the camera comes down from 300 to 50: no step may wait for
 its hour for more than BEHIND pictures. --chooses MODE picks another map mode in the 60th picture of --opens or --steps (--opens 0: the time stands): the ground may never be bare, nor the time stand for more than
 BEHIND pictures, and the new colours have to come. --clicks N (or held) marks a division, a wing and an air base in the Nth picture of --opens, or as soon as everything is held: no layer that was to be seen may
 be gone behind it, no hour may wait for it, no file be read, and what was marked has to come. Beside the thread's own time every flight says the time that passed. --over lays the interface with its counters over the map.
---screen hands no picture over while the card has two of them, as a window does: a card that needs more than 16.7 ms then gets smaller pictures while something moves (ADR 1456), and has to keep up with them.
+--screen hands no picture over while the card has two of them, as a window does: a card that needs more than 16.7 ms holds up whoever draws.
 --even looks where the figure and the counter of each stack are drawn between the hours, in a flight whose cost counts for nothing: when a layer is late they stay with the units that are still there. It needs --over. --cores N gives the program so many processors; its limit is 16.7 ms, the time of a picture on the screen.
 """
 import collections
@@ -39,10 +41,10 @@ DRAGGED = {"dragged": 250, "let go": 250}
 FLUNG = {"flung": 340}
 LEAPT = {"leapt": 600}
 STEPPED = {"stepped": 500}
-BEHIND = 12
-FLIGHTS = {"cold": 1000, "warm": 1000, "playing": 300}
-MOST_BYTES = 4 << 20
-OPENING = 2
+BEHIND = 12   # pictures, a fifth of a second
+FLIGHTS = {"cold": 1000, "warm": 1000, "playing": 300}   # and how many pictures each has at least
+MOST_BYTES = 4 << 20   # above this no buffer for sending is kept (wgpu/ring.blood), and filling one takes a picture's whole time
+OPENING = 2   # the first pictures of a view belong to opening the map
 
 
 def answers(path):
@@ -75,7 +77,7 @@ def farthest(first, second):
 def weigh(running, weights):
     """Writes down the private memory of the program as long as it runs, in MB, twice a second."""
     import ctypes
-    room = (ctypes.c_size_t * 10)()
+    room = (ctypes.c_size_t * 10)()   # PROCESS_MEMORY_COUNTERS_EX, whose last word it is
     while running.poll() is None:
         room[0] = ctypes.sizeof(room)
         if ctypes.windll.kernel32.K32GetProcessMemoryInfo(ctypes.c_void_p(int(running._handle)), ctypes.byref(room), ctypes.sizeof(room)) and room[9]:
@@ -84,15 +86,15 @@ def weigh(running, weights):
 
 
 def fly(words, cores, name, said_too):
-    program, game, user, recording, hour, places, folder, compiler, library = words
+    program, game, user, recording, hour, places, folder, library = words
     folder = pathlib.Path(folder).resolve()
     (folder / "env").mkdir(parents=True)
-    for file in (pathlib.Path(compiler) / "dxcompiler.dll", pathlib.Path(compiler) / "dxil.dll", pathlib.Path(library)):
-        shutil.copy(file, folder / file.name)
+    shutil.copy(library, folder / "wgpu_native.dll")
     shutil.copy(program, folder / "ours.exe")
     kept = str(folder / "env")
     env = dict(os.environ, LOCALAPPDATA=kept, APPDATA=kept, BATTLEPLAN_CACHE=kept)
-    command = [str(folder / "ours.exe"), name, game, user, str(folder / "cache"), str(folder / "answer.bin"), "dxcompiler.dll", recording, hour, places] + said_too
+    command = [str(folder / "ours.exe"), name, game, user, str(folder / "cache"), str(folder / "answer.bin"), recording, hour, places] + said_too
+    # One step above the usual, as a window in front has it.
     running = subprocess.Popen(command, cwd=folder, env=env, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "ABOVE_NORMAL_PRIORITY_CLASS", 0))
     if cores:
         import ctypes
@@ -112,6 +114,7 @@ def judge(path, limit, worst, column, requested=()):
     if "flight" not in told:
         sys.exit(f"no flight in {path}: {told.get('refused', 'and no word why')}")
     lines = [line.split("\t") for line in told["flight"].split("\n") if line]
+    # Match both_flights in flight.blood. A lost group must never shorten the requested course.
     present = {line[0] for line in lines}
     if "opens" in requested:
         flights = {"opened near": NEAR["opened near"]}
@@ -136,9 +139,6 @@ def judge(path, limit, worst, column, requested=()):
     is_late = "late" in flights
     is_quiet = column == "all"
     rows = [dict(zip(NAMES, line)) for line in lines if line[0] in flights]
-    small, whole = ([int(row["card"]) for row in rows if row["card"].isdigit() and ("small" in row["waits"].split(", ")) is is_small] for is_small in (True, False))
-    if small and whole:
-        print(f"{len(small)} pictures were drawn smaller while something moved: the card's middle {sorted(small)[len(small) // 2] / 1000:.1f} ms, whole {sorted(whole)[len(whole) // 2] / 1000:.1f}")
     for row in rows:
         for name in NUMBERS:
             row[name] = int(row[name])
@@ -147,13 +147,14 @@ def judge(path, limit, worst, column, requested=()):
         own = [row for row in rows if row["flight"] == flight]
         free = sorted(row[column] for row in own if row["leg"] == "free")
         own = [row for row in own if row["leg"] != "free"]
-        if flight == "cold" or flight in NEAR or flight in STEPPED or flight == "dragged":
+        if flight == "cold" or flight in NEAR or flight in STEPPED or flight == "dragged":   # these begin with the opening of the map, or go back to its first hour
             own = own[OPENING:]
         if flight in ("playing", "late") or flight in NEAR or flight in DRAGGED or flight in STEPPED or flight in FLUNG or flight in LEAPT:
             pass
         elif not free:
             faults.append(f"the {flight} flight has no free camera")
         else:
+            # Somebody who flies sees the land up to the horizon, thousands of figures at once: what counts is that no picture stands out, the first one least of all.
             print(f"{flight}, a free camera at 60: middle {free[len(free) // 2] / 1000:.1f} ms, longest {free[-1] / 1000:.1f}")
             if free[-1] >= 16700:
                 faults.append(f"{flight}: a picture of a free camera took {free[-1] / 1000:.1f} ms")
@@ -173,6 +174,7 @@ def judge(path, limit, worst, column, requested=()):
                 print(f"    from {low} up: {len(part)}, middle {part[len(part) // 2] / 1000:.1f}, 95 of 100 {part[len(part) * 95 // 100] / 1000:.1f}, longest {part[-1] / 1000:.1f}")
         late, waited, before_it = 0, 0, None
         for row in own:
+            # While time plays a picture shows the hour that was worked out for it, just before the one that the playhead has reached. It waits when it shows the same one again.
             waited = waited + 1 if row["shown"] != row["asked"] and row["shown"] in (before_it, 0) else 0
             before_it = row["shown"]
             row["late"] = max(waited, row["behind"])
@@ -218,6 +220,7 @@ def judge(path, limit, worst, column, requested=()):
             played = [row for landings in landed.values() for row in landings if " played" in row["waits"]]
             if played:
                 faults.append(f"flung: {len(played)} pictures took the hours that were jumped over for time that had played")
+        # While the recording is opened nothing can be shown that nobody has read: then the whole picture waits (the lead, 26 December, 14:55). Behind that it may not.
         chosen = next((at for at, row in enumerate(own) if row["ground"] != "asked"), None)
         bare = sum(row["ground"] == "bare" for row in own)
         if chosen is not None:
@@ -228,6 +231,7 @@ def judge(path, limit, worst, column, requested=()):
                 faults.append(f"{flight}: the colours of the chosen map mode never came")
         if bare:
             faults.append(f"{flight}: the ground had no colours in {bare} pictures")
+        # What is chosen, or comes near, behind the opening holds no hour up.
         behind = max((row["waited"] for row in own if row["leg"] in ("steps down", "steps low")), default=0) if flight in STEPPED else max((row["waited"] for row in own[chosen:]), default=0) if chosen is not None else 0
         if behind > BEHIND:
             faults.append(f"{flight}: the whole picture was {behind} pictures behind the hour that was asked for, and may be {BEHIND}")
@@ -271,10 +275,25 @@ def judge(path, limit, worst, column, requested=()):
             faults.append(f"{flight}: a picture took {longest / 1000:.1f} ms, and none may take {limit}")
         if limit <= 8 and high >= 4000:
             faults.append(f"{flight}: 95 of 100 pictures take up to {high / 1000:.1f} ms and not 4")
+        # Whatever is large goes to the card a piece at a time. This holds on a computer that is busy as well.
         largest = max(own, key=lambda row: row["bytes"])
         print(f"    most bytes in one picture: {largest['bytes']} at {largest['height']}, {largest['leg']}")
         if largest["bytes"] >= MOST_BYTES:
             faults.append(f"{flight}: a picture at {largest['height']} ({largest['leg']}) sent {largest['bytes']} bytes, and none may send {MOST_BYTES}")
+    if "paced" in requested:
+        paced = [dict(zip("ms worked waited dropped age asked shown".split(), map(int, line.split("\t")))) for line in told.get("paced", "").split("\n")[1:] if line]
+        ages, works = sorted(row["age"] / 1000 for row in paced if row["age"]), sorted(row["worked"] / 1000 for row in paced)
+        if len(paced) < 200:
+            faults.append(f"paced: only {len(paced)} pictures, so this proves nothing")
+        lost = sum(row["dropped"] for row in paced)
+        if not ages:
+            faults.append(f"paced: no picture shows an hour that was asked for, and {lost} of {len(paced)} beats went without one")
+        else:
+            print(f"paced: {len(paced)} pictures, {lost} dropped; the shown hour was {ages[len(ages) // 2]:.0f} ms old in the middle, 95 of 100 under {ages[len(ages) * 95 // 100]:.0f}; "
+                  f"behind the wait a picture took {works[len(works) // 2]:.1f} ms, 95 of 100 {works[len(works) * 95 // 100]:.1f}, the dearest {works[-1]:.1f}; "
+                  f"{sum(row['waited'] > 200 for row in paced)} waited, {sum(row['asked'] == row['shown'] for row in paced)} show the very hour of the hand")
+            if lost:
+                faults.append(f"paced: {lost} of {len(paced)} beats went without a picture")
     evens = [line.split("\t") for line in told.get("even", "").split("\n") if line]
     for flight, pictures, apart, looks, moving, stacks, splits, far, most, judged, wrong, unknown, walking, unsure, worst, cases in evens:
         print(f"{flight}: figures and counters were built last for different hours in {apart} of {pictures} pictures; {looks} looks at figures and counters, {moving} under way, {stacks} for more than one unit, "
@@ -300,7 +319,9 @@ def judge(path, limit, worst, column, requested=()):
     if evens and all(own[6] == "0" for own in evens):
         faults.append("no stack was seen whose first unit left while others stayed: this flight says nothing about stacks")
     rests = [line for line in lines if line[0] == "rest"]
-    if not rests or not is_late and not any(line[0] == "hasty" for line in lines):
+    if "brief" in requested:
+        pass
+    elif not rests or not is_late and not any(line[0] == "hasty" for line in lines):
         faults.append("no picture at rest was compared")
     for _, height, differ, first, second, pictures in rests:
         steps = farthest(told[f"{height} at rest"], told[f"{height} alone"]) if differ != "0" and first == second else 0
@@ -334,18 +355,18 @@ def main():
     if name == "late":
         words.remove("--late")
     said_too = []
-    for word in ("over", "near", "even", "films", "dealt", "screen"):
+    for word in ("over", "near", "even", "films", "dealt", "screen", "brief"):
         if "--" + word in words:
             words.remove("--" + word)
             said_too.append(word)
-    for word in ("opens", "drags", "leaps", "flings", "swings", "steps", "chooses", "clicks"):
+    for word in ("opens", "drags", "leaps", "flings", "swings", "steps", "chooses", "clicks", "paced", "dear", "fixed"):
         speed = taken(words, "--" + word, None)
         if speed:
             said_too += [word, speed]
     is_run = "--run" in words
     if is_run:
         words.remove("--run")
-    if len(words) != (9 if is_run else 1):
+    if len(words) != (8 if is_run else 1):
         sys.exit(__doc__)
     path = fly(words, cores, name, said_too) if is_run else words[0]
     sys.exit(0 if judge(path, limit, worst, column, said_too) else 1)

@@ -142,6 +142,7 @@ class Judge(unittest.TestCase):
         code_dup, said_dup = self.judged("replay-dup", "replay-dup")
         self.assertEqual(code_dup, 1, said_dup)
         self.assertIn("carries dataset='air.aces'", said_dup)
+        # Digest-only repeated reply (without full JSON) is also caught by duplicate digest check.
         with tempfile.TemporaryDirectory() as d:
             ad = Path(d)
             (ad / "two.txt").write_text("0 15\n0 20\n", encoding="utf-8")

@@ -34,7 +34,7 @@ pub fn SpecialFacilityFlags.walk(game_state: u64, mut output: Vec<SpecialFacilit
 }
 
 /// The graphics of every province, by its number.
-priv fn province_graphics() -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn province_graphics() -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
     let no_idler = "in-game idler unreadable or null"
     let idler = object<engine.parts.InGameIdler>(target(site(engine.parts.InGameIdler.SINGLETON_A_RVA, no_idler)?, no_idler)?)
     if engine.memory.read<u64>(idler.address) != .Some(site(engine.parts.InGameIdler.VTABLE_RVA, NO_MODULE)?) { return refused("in-game idler vtable mismatch")? }

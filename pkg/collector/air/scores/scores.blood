@@ -190,7 +190,11 @@ struct Countries {
     priv fleets: Vec<engine.air.FleetCount>
     /// Whether the counts were looked at in an hour that nobody has told.
     priv is_read: bool
+    /// The weights as they were read last, and whether that is still to be told.
     priv multipliers: Option<engine.air.GameScoreInputsMultipliers>
+    priv has_multipliers: bool
+    /// The war in the air of each country (`air_wars`).
+    priv wars: Result<Option<Vec<u64>>, engine.memory.Refused>
     /// The air sites of each country by its slot.
     priv sites: Vec<Sites>
     /// What is known of a slot that isn't in `sites`, and why it isn't more.
@@ -211,25 +215,60 @@ priv const NOT_WITNESSED: str = "game score strategic-air country not witnessed"
 priv fn unknown(why: str) -> engine.air.AirRead { engine.air.AirRead { state: .Unknown, error: why.clone() } }
 fn Countries.new() -> Countries {
     Countries {
-        picture: collector.raw.Picture.new("CountryGameScoreInputs"), counted: [], rows: [], fleets: [], is_read: false, multipliers: .None, sites: [], no_sites: unknown(NOT_WITNESSED), since: 0, held: collector.projection.Held.new(), told_multipliers: collector.projection.Rows.new()
+        picture: collector.raw.Picture.new("CountryGameScoreInputs"), counted: [], rows: [], fleets: [], is_read: false, multipliers: .None, has_multipliers: false, wars: .Ok(.None), sites: [], no_sites: unknown(NOT_WITNESSED), since: 0, held: collector.projection.Held.new(), told_multipliers: collector.projection.Rows.new()
         reuse: collector.air.Reuse { kept: 0, read: 0 }
     }
 }
 
 fn Countries.each_picture(mut countries: Countries, visit: (mut collector.raw.Picture) -> ()) { visit(mut countries.picture) }
 
-/// It compares three counts and the fleets of each country, and reads six weights. The air sites are read only when a hook has told of any country's.
+/// The keys of the weights and of the list of the countries' wars in the air. Those of the counts are the first slots of theirs.
+priv const WEIGHTS: u64 = 1 << 40
+priv const WARS: u64 = WEIGHTS + 1
+
+/// What an hour can rest on (`collector.capture.sampling`, resting.blood): the picture, and the watch of the air sites. A war in the air whose sites couldn't be read is asked again in every hour.
+fn Countries.goes_by(countries: Countries, mut ground: collector.capture.sampling.Ground) needs { collector.timing.Marking } {
+    ground.fact(countries.sites.all({ one => one.entry == 0 || one.read.state == engine.air.AirState.Present }))
+    ground.picture(countries.picture)
+    ground.watch(collector.observe.changes.raids.AIR_SITES, countries.since)
+}
+fn Countries.goes_on(mut countries: Countries) {
+    countries.picture.goes_on()
+    countries.is_read = false
+    countries.has_multipliers = false
+    countries.reuse = collector.air.Reuse { kept: countries.sites.len(), read: 0 }
+}
+
+/// It compares three counts and the fleets of each country, six weights, and where each country's war in the air lies. The air sites are read only when a hook has told of any country's.
 fn Countries.read(mut countries: Countries, at: collector.projection.At, is_asked: bool, wants_multipliers: bool, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     countries.is_read = is_asked
-    countries.multipliers = .None
+    countries.has_multipliers = wants_multipliers
     countries.reuse = collector.air.Reuse { kept: 0, read: 0 }
     if is_asked {
         times.timed(.CountryGameScoreInputs, { mut _times => withheld.reading(.CountryGameScoreInputs, { =>
             countries.count(at.game)
+            look_at_wars(mut countries.picture, at.game, mut countries.wars)
             countries.read_sites(at)
         }) })
     }
-    if wants_multipliers { countries.multipliers = .Some(times.timed(.GameScoreMultipliers, { mut _times => withheld.reading(.GameScoreMultipliers, { => engine.air.GameScoreInputs.read_multipliers() }) })) }
+    if wants_multipliers { times.timed(.GameScoreMultipliers, { mut _times => withheld.reading(.GameScoreMultipliers, { => look_at_weights(mut countries.picture, mut countries.multipliers) }) }) }
+}
+priv fn look_at_weights(mut picture: collector.raw.Picture, mut weights: Option<engine.air.GameScoreInputsMultipliers>) needs { engine.memory.Game } {
+    let _ = picture.piece(WEIGHTS) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            weights = .Some(engine.air.GameScoreInputs.read_multipliers())
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+}
+priv fn look_at_wars(mut picture: collector.raw.Picture, game: u64, mut wars: Result<Option<Vec<u64>>, engine.memory.Refused>) needs { engine.memory.Game } {
+    let _ = picture.piece(WARS) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            wars = try air_wars(game)
+            log.add(collector.raw.Noted.taken())
+            if wars is .Err(_) { log.fail_tables(1) }
+        }
+    }
 }
 
 fn Countries.count(mut countries: Countries, game: u64) needs { engine.memory.Game } {
@@ -276,15 +315,14 @@ fn Countries.lay_out(mut countries: Countries) -> engine.memory.Outcome {
 /// **What vouches.** `AIR_SITES` for the sites of all countries together, as in Rust, and the address of each country's war in the air. One touch of anybody's sites makes all of them be read again: who may use a base is told of by the base's owner and not always by the country that gains or loses it.
 fn Countries.read_sites(mut countries: Countries, at: collector.projection.At) needs { collector.core.Reading } {
     let is_vouched = countries.since != 0 && collector.observe.changes.raids.AIR_SITES.is_quiet(countries.since)
-    let listed = try air_wars(at.game)
-    if listed is .Err(refused) {
+    if countries.wars is .Err(refused) {
         countries.sites.clear()
         countries.no_sites = unknown(refused.why)
         countries.since = 0
         return
     }
-    let .Ok(found) = move listed else { return }
-    let .Some(entries) = move found else {
+    let listed: Option<Vec<u64>> = if countries.wars is .Ok(found) { found.clone() } else { .None }
+    let .Some(entries) = move listed else {
         countries.sites.clear()
         countries.no_sites = engine.air.AirRead { state: .Absent, error: "" }
         countries.since = 0
@@ -341,6 +379,8 @@ struct Told {
     countries: collector.projection.Told<record.tables.domains.wars.CountryGameScoreInputRow>
     multipliers: collector.projection.Told<record.tables.domains.wars.GameScoreMultiplierRow>
 }
+/// Of an hour in which they rest.
+fn Told.untold() -> Told { Told { countries: .NotRead, multipliers: .NotRead } }
 /// `is_scored`: whether the recorder wants the score at all. If not, the tables say so.
 fn Countries.tell(mut countries: Countries, at: collector.projection.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool) -> Told {
     let (moment, other) = (stretch.at(.CountryGameScoreInputs, at.hour), stretch.at(.GameScoreMultipliers, at.hour))
@@ -424,8 +464,8 @@ priv fn Countries.row(countries: Countries, row: engine.air.GameScoreInputsCount
     }
 }
 priv fn Countries.tell_multipliers(mut countries: Countries, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.wars.GameScoreMultiplierRow> {
-    let read = std.mem.replace(mut countries.multipliers, .None)
-    let .Some(all) = move read else { return .NotRead }
+    if !std.mem.replace(mut countries.has_multipliers, false) { return .NotRead }
+    let .Some(all) = countries.multipliers else { return .NotRead }
     let row = record.tables.domains.wars.GameScoreMultiplierRow {
         total_raw: collector.air.read_or_none(all.total_raw)
         total_error: collector.air.reason_of(all.total_raw)

@@ -22,12 +22,12 @@ namespace collector.economy
 pub fn open() needs { collector.core.Core, collector.timing.Marking, collector.slots.Native } fails { collector.core.Failure } {
     collector.economy.buildings.open_watches()?
     collector.economy.wars.open_watches()?
-    if !collector.economy.peace.open() || !collector.economy.fuel.open() { fail collector.core.Failure { why: "no memory for the hooks of the economy" } }
+    if !collector.economy.peace.open() { fail collector.core.Failure { why: "no memory for the hooks of the economy" } }
+    collector.economy.fuel.open()
 }
 /// Once, from `collector.capture.close`, when no hook can come any more.
 pub fn close() needs { collector.timing.Marking, collector.slots.Native } {
     collector.economy.buildings.close_watches()
     collector.economy.wars.close_watches()
     collector.economy.peace.close()
-    collector.economy.fuel.close()
 }

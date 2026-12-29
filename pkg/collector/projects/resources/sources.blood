@@ -19,11 +19,13 @@ struct Sources {
     /// Whether the list of the countries or that of the states is another than in the hour before.
     has_new_countries: bool
     has_new_states: bool
+    /// Nothing in any piece is another one than in the hour before.
+    is_same: bool
 }
 priv const NOT_YET: str = "states were not read"
 fn Sources.new() -> Sources {
     Sources {
-        picture: collector.raw.Picture.new("StateResourceInputs"), game: 0, roster: collector.economy.Roster.nobody(), countries: .Err(engine.memory.Refused { why: NOT_YET }), census: .Err(engine.memory.Refused { why: NOT_YET }), rows: [], states: [], gone: [], has_new_countries: true, has_new_states: true
+        picture: collector.raw.Picture.new("StateResourceInputs"), game: 0, roster: collector.economy.Roster.nobody(), countries: .Err(engine.memory.Refused { why: NOT_YET }), census: .Err(engine.memory.Refused { why: NOT_YET }), rows: [], states: [], gone: [], has_new_countries: true, has_new_states: true, is_same: false
     }
 }
 fn Sources.each_picture(mut sources: Sources, visit: (mut collector.raw.Picture) -> ()) { visit(mut sources.picture) }
@@ -34,6 +36,7 @@ fn Sources.forget(mut sources: Sources) {
     sources.rows.clear()
     sources.states.clear()
     sources.gone.clear()
+    sources.is_same = false
 }
 
 /// The keys besides the places of the countries.
@@ -63,6 +66,7 @@ fn Sources.read(mut sources: Sources, game: u64) needs { engine.memory.Game } {
     while sources.rows.len() < count { sources.rows.push(.Ok([])) }
     if sources.countries is .Ok(countries) { for place in 0..count { if look_at_origins(mut sources.picture, game, place, countries[place], mut sources.rows[place]) != .Same { is_moved = true } } }
     if is_moved { sources.list_states() }
+    sources.is_same = !is_moved && !sources.has_new_countries && !sources.has_new_states
 }
 priv fn Sources.list_states(mut sources: Sources) {
     let now: Vec<u32> = []

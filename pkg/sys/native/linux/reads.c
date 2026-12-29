@@ -42,6 +42,8 @@ uint32_t sys_reads_are_caught(uint32_t yes) {
     return before;
 }
 
+// An hour owns both dispositions, or neither. Only begin/end take the lock. A
+// fault may interrupt either of them and a game's handler may siglongjmp away.
 static pthread_mutex_t changing = PTHREAD_MUTEX_INITIALIZER;
 static unsigned readers;
 static _Atomic int guarded;
@@ -50,6 +52,8 @@ static struct sigaction saved[2];
 static int installed, chained;
 typedef void (*Handler)(int);
 static _Atomic(Handler) previous[2];
+// Whom the previous one replaced. A handler that asked for ours during an hour
+// and was set behind it calls us back: the report then goes on to this one.
 static _Atomic(Handler) older[2];
 
 static int ours(const struct sigaction *action);
@@ -58,10 +62,14 @@ static void dispatch(int number, siginfo_t *info, void *context, int with_info) 
     uintptr_t from = (uintptr_t)*at;
     if (info->si_code > 0 && from >= (uintptr_t)sys_loads_begin && from < (uintptr_t)sys_loads_end) {
         *at = (greg_t)(uintptr_t)sys_load_refused;
+        // A handler set above ours within the hour has just heard a fault of
+        // ours, and a crash reporter would tell it. From here on it hears none.
         struct sigaction now;
         if (sigaction(number, NULL, &now) || !ours(&now)) atomic_store(&guarded, 0);
         return;
     }
+    // One fault has one context all the way down the chain. Behind a handler
+    // that jumped out, the next fault begins no deeper than the last one did.
     static _Thread_local void *told, *from_here;
     void *here = __builtin_frame_address(0);
     int is_back = context == told && here < from_here;
@@ -76,6 +84,8 @@ static void dispatch(int number, siginfo_t *info, void *context, int with_info) 
     }
     if (with_info) next.sa_sigaction(number, info, context);
     else next.sa_handler(number);
+    // Not a jump: our frame has to stand while the others run, or a call back
+    // could not be told from the next fault.
     __asm__ volatile("");
 }
 static void on_fault(int number, siginfo_t *info, void *context) { dispatch(number, info, context, 1); }
@@ -90,6 +100,8 @@ static void restore(void) {
         int slot = --installed, number = faults[slot];
         struct sigaction now;
         if (sigaction(number, NULL, &now) || !ours(&now)) {
+            // A later handler can keep and call our address indefinitely. Leave
+            // its predecessor intact and never form a cycle by wrapping it.
             chained = 1;
         } else if (sigaction(number, &saved[slot], &now)) {
             chained = 1;
@@ -108,6 +120,8 @@ static int install(void) {
             restore();
             return 0;
         }
+        // A one-shot action must be consumed by the kernel, even if it jumps
+        // out or reinstalls itself. Use process_vm_readv for this hour.
         if ((before.sa_flags & SA_RESETHAND) || ours(&before)) {
             restore();
             return 1;
@@ -147,6 +161,7 @@ void sys_catch_end(void) {
     pthread_mutex_unlock(&changing);
 }
 void sys_catch_in_child(void) {
+    // The service threads and the holder of changing did not survive fork.
     is_caught = 0;
     readers = 0;
     changing = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;

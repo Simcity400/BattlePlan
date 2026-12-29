@@ -7,6 +7,8 @@ pub struct Desk {
     pub at: record.file.RunHour
     pub world: map.world.World
     pub frame: view record.derive.Frame
+    /// Whether this run has the state source columns, even if the selected state was unreadable.
+    pub state_sources: bool = false
     pub links: view record.derive.Links
     /// Who looks, what he sees, and of which battles he is told.
     pub viewer: view map.reads.Viewer
@@ -107,14 +109,14 @@ fn own_tag(frame: record.derive.Frame, slot: u32) -> Result<str, str> {
 pub fn Desk.has_sprite(desk: Desk, name: str) -> bool { desk.sprite_size(name) is .Some(_) }
 /// Notes that a sprite is still to be read, for a window that opens waits for it.
 priv fn Desk.nothing_yet(desk: Desk, art: map.gui.sprites.Art, id: map.gui.files.SpriteId) -> Option<[f32; 2]> {
-    if art.is_awaited(id) { note_lack(desk.lacks) }
+    if art.is_awaited(id) && !(desk.words.coming is .Some(own) && own.settles(id)) { note_lack(desk.lacks) }
     .None
 }
 priv fn note_lack(cell: std.sync.Atomic<u32>) { let _ = cell.fetch_or(1u32, .Relaxed) }
 pub fn Desk.sprite_size(desk: Desk, name: str) -> Option<[f32; 2]> {
     let .Some(art) = desk.words.art else { return .None }
     let .Some(id) = art.find(name) else { return .None }
-    let .Some(info) = art.sprite(id) else { return desk.nothing_yet(art, id) }
+    let .Some(info) = desk.words.sprite(art, id) else { return desk.nothing_yet(art, id) }
     if info.missing is .Some(_) || !info.refusals.is_empty() || info.frames < 0 { return .None }
     // Some kinds have a size of their own, whatever their picture's is.
     match info.kind {
@@ -125,12 +127,29 @@ pub fn Desk.sprite_size(desk: Desk, name: str) -> Option<[f32; 2]> {
             let .Some(facts) = desk.world.basis().interface.registry.sprite(name) else { return .None }
             if facts.kind is .Resizeable(own) { .Some([own.view().size[0].to_f32(), own.view().size[1].to_f32()]) } else { .None }
         }
-        _ => if art.sheet(id) is .Some(sheet) { .Some(sheet.frame_size()) } else { .None }
+        _ => {
+            let sheet: Option<map.gui.sprites.Sheet> = if desk.words.coming is .Some(own) && own.sheet(id) is .Some(brought) { .Some(brought) } else { art.sheet(id) }
+            if sheet is .Some(own) { .Some(own.frame_size()) } else { .None }
+        }
     }
 }
 
 /// The name of a province as the game calls a battle there: its own, that of its town, of its state, of its region.
 pub fn Desk.province_name(desk: Desk, province: u32) -> str fails { content.Refused } {
+    let own = desk.own_name(province)?
+    if !own.is_empty() { return own }
+    // `own_name` has refused a province without a row.
+    let state = if desk.frame.spot(.Provinces, record.file.Key { high: 0, low: province.to_u64() }) is .Some(row) { row.number(PROVINCE_STATE).to_u32() } else { 0 }
+    if state != 0 {
+        let names = desk.state_names(state) catch { content.Refused { why } => fail content.Refused { why: "province $province's state display name: $why" } }
+        return map.windows.land_combat.texts.state_text(desk.words, names)?
+    }
+    let .Some(id) = desk.region_of(province) else { return "$province" }
+    let .Some(area) = desk.world.basis().regions.get_view(id) else { return "$province" }
+    desk.region_word(area) catch { content.Refused { why } => fail content.Refused { why: "province $province's region name: $why" } }
+}
+/// The name that a province has for itself, its own or that of its town, or nothing (CProvince::GetDisplayName, 0x140ef0c90, asked without the state's).
+pub fn Desk.own_name(desk: Desk, province: u32) -> str fails { content.Refused } {
     if renamed(desk.frame, province)? is .Some(name) {
         return desk.words.token(name, []) catch { content.Refused { why } => fail content.Refused { why: "province $province's recorded rename: $why" } }
     }
@@ -141,18 +160,9 @@ pub fn Desk.province_name(desk: Desk, province: u32) -> str fails { content.Refu
     let shared = "VICTORY_POINTS_$province"
     let key: Option<str> = if desk.words.texts.defines(own) { .Some(own) } else if desk.words.texts.get(shared) is .Some(_) { .Some(shared) } else { .None }
     if key is .Some(town) {
-        let text = desk.words.say(town, [])?
-        if !text.is_empty() { return text }
+        return desk.words.say(town, [])?
     }
-    // `town_tag` has refused a province without a row.
-    let number = state ?? 0
-    if number != 0 {
-        let names = desk.state_names(number) catch { content.Refused { why } => fail content.Refused { why: "province $province's state display name: $why" } }
-        return map.windows.land_combat.texts.state_text(desk.words, names)?
-    }
-    let .Some(id) = desk.region_of(province) else { return "$province" }
-    let .Some(area) = desk.world.basis().regions.get_view(id) else { return "$province" }
-    desk.region_word(area) catch { content.Refused { why } => fail content.Refused { why: "province $province's region name: $why" } }
+    ""
 }
 /// The columns that `province_name` and `naval_title` ask, for whoever calls them.
 pub const PLACE_READS: [record.derive.Reads; 10] = [
@@ -175,8 +185,8 @@ priv fn renamed(frame: record.derive.Frame, province: u32) -> Option<Vec<u8>> fa
         let name = own.bytes(RENAMED).to_vec()
         return if name.is_empty() { .None } else { .Some(name) }
     }
-    let why = if frame.table(.ProvinceNames) is .Some(held) {
-        match held.stand {
+    let why = if frame.stand(.ProvinceNames) is .Some(stand) {
+        match stand {
             .Complete => return .None
             .Truncated { missing } => "the ProvinceNames table is truncated this hour ($missing rows not reached) and holds no row for it"
             .Unavailable { reason } => "the ProvinceNames table is unavailable this hour ($reason)"
@@ -298,7 +308,7 @@ priv enum Standing { Whole, Partly(str), Gone(str) }
 priv fn standing(frame: record.derive.Frame, table: record.tables.Table) -> Standing {
     let checked = try frame.check_complete(table)
     let .Err(refused) = checked else { return .Whole }
-    let has_rows = if frame.table(table) is .Some(held) { held.stand.has_rows() } else { false }
+    let has_rows = if frame.stand(table) is .Some(stand) { stand.has_rows() } else { false }
     if has_rows { .Partly(refused.why.clone()) } else { .Gone(refused.why.clone()) }
 }
 priv fn Standing.why(own: Standing) -> Option<str> { match own { .Whole => .None, .Partly(why) => .Some(why.clone()), .Gone(why) => .Some(why.clone()) } }

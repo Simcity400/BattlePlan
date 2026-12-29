@@ -29,7 +29,7 @@ import release_linux as rl
 
 MANIFEST = rl.PACKAGING / "appimage" / "shipped.json"
 SQUASHFS_MAGIC = b"hsqs"
-UNSHIPPED_LIBRARIES = ("libdxil.so",)
+UNSHIPPED_LIBRARIES = ("libdxcompiler.so", "libdxil.so")
 DESKTOP_DIRS = ("applications", "mime", "icons")
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 MOUNT_GRACE_SECONDS = 10

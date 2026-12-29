@@ -42,19 +42,10 @@ class Fixture(unittest.TestCase):
         self.collector = stand_in_elf(self.root / "libbattleplan_collector.so", filler=b"native-collector")
         self.graphics = stand_in_elf(self.root / "libwgpu_native.so", filler=b"graphics")
         self.prebuilt = create_synthetic_prebuilt(self.root / "prebuilt", "0.2.0", "Nightly")
-        self.dxc = stand_in_elf(self.root / "libdxcompiler.so")
-        digest = rl.sha256_file(self.dxc)
-        self.pin = ("https://example.invalid/dxc.tar.gz", "0" * 64, "dxc/lib/libdxcompiler.so", digest)
-        patcher = mock.patch.object(rl, "dxc_pin", return_value=self.pin)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.addCleanup(self.temp.cleanup)
 
     def manifest(self, source, **changes):
         manifest = rl.load_manifest(source)
-        for entry in manifest["entries"]:
-            if entry.get("from") == "dxc":
-                entry["size"], entry["sha256"] = self.dxc.stat().st_size, rl.sha256_file(self.dxc)
         manifest.update(changes)
         path = self.root / f"{Path(source).parent.name}-manifest.json"
         path.write_text(json.dumps(manifest))
@@ -62,7 +53,7 @@ class Fixture(unittest.TestCase):
 
     def pack_deb(self, out="out", version="0.2.0-nightly.20261202.5", manifest=None):
         args = SimpleNamespace(
-            version=version, app=self.app, prebuilt_dir=self.prebuilt, dxc_archive=None, dxc_library=self.dxc, maintainer=MAINTAINER,
+            version=version, app=self.app, prebuilt_dir=self.prebuilt, maintainer=MAINTAINER,
             homepage=HOMEPAGE, out=self.root / out, depends="libc6 (>= 2.34), libasound2t64 (>= 1.0.16)",
             commit="a" * 40, source_date=1764633600, manifest=manifest or self.manifest(pack_deb.MANIFEST),
         )
@@ -104,23 +95,6 @@ class Inputs(Fixture):
             with self.subTest(name), self.assertRaises(rl.PackError):
                 rl.elf_x86_64(path, "--app")
 
-    def test_dxc_comes_only_from_the_pinned_archive_or_the_pinned_library(self):
-        archive = self.root / "dxc.tar.gz"
-        with tarfile.open(archive, "w:gz") as tar:
-            tar.add(self.dxc, arcname=self.pin[2])
-        pin = (self.pin[0], rl.sha256_file(archive), self.pin[2], self.pin[3])
-        out = rl.dxc_library(self.root / "from-archive.so", archive=archive, pin=pin)
-        self.assertEqual(out.read_bytes(), self.dxc.read_bytes())
-        with self.assertRaisesRegex(rl.PackError, "not the pinned"):
-            rl.dxc_library(self.root / "wrong-archive.so", archive=archive, pin=self.pin)
-        other = stand_in_elf(self.root / "other.so", machine=0x3E)
-        other.write_bytes(other.read_bytes() + b"changed")
-        with self.assertRaisesRegex(rl.PackError, "not the pinned"):
-            rl.dxc_library(self.root / "wrong-library.so", library=other, pin=self.pin)
-        self.assertFalse((self.root / "wrong-library.so").exists())
-        with self.assertRaisesRegex(rl.PackError, "exactly one"):
-            rl.dxc_library(self.root / "neither.so", pin=self.pin)
-
     def test_the_desktop_entry_and_mime_package_register_the_recording_type(self):
         desktop = rl.desktop_entry("/usr/bin/battleplan").decode()
         self.assertIn("Exec=/usr/bin/battleplan %f\n", desktop)
@@ -153,7 +127,7 @@ class Inputs(Fixture):
 
     def test_every_linux_notice_exists_and_a_notice_listed_twice_or_missing_is_named(self):
         text = rl.notices(rl.notice_sections()).decode()
-        self.assertIn("Microsoft DirectX Shader Compiler", text)
+        self.assertNotIn("Microsoft DirectX Shader Compiler", text)
         self.assertNotIn("Tauri", text)
         with self.assertRaisesRegex(rl.PackError, "more than once"):
             rl.notices([{"name": "A", "use": "a", "files": ["LICENSE"]}, {"name": "B", "use": "b", "files": ["LICENSE"]}])
@@ -320,12 +294,12 @@ class AppImage(Fixture):
     def test_the_appdir_manifest_matches_the_debian_bytes_it_shares(self):
         deb = {entry["from"]: entry for entry in rl.load_manifest(pack_deb.MANIFEST)["entries"] if "from" in entry}
         image = rl.load_manifest(pack_appimage.MANIFEST)
-        self.assertEqual(len(image["entries"]), 17)
+        self.assertEqual(len(image["entries"]), 16)
         for role, helper in (("recorder", self.recorder), ("collector", self.collector), ("graphics", self.graphics)):
             self.assertEqual(next(entry["path"] for entry in image["entries"] if entry.get("from") == role),
                              f"usr/lib/battleplan/{helper.name}")
         for entry in image["entries"]:
-            if entry.get("from") in ("dxc", "icon", "app", *rl.NATIVE_HELPERS, *rl.PROTON_FILES):
+            if entry.get("from") in ("icon", "app", *rl.NATIVE_HELPERS, *rl.PROTON_FILES):
                 self.assertEqual({key: entry.get(key) for key in ("mode", "size", "sha256")},
                                  {key: deb[entry["from"]].get(key) for key in ("mode", "size", "sha256")})
         run = next(entry for entry in image["entries"] if entry["path"] == "AppRun")

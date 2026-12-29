@@ -127,6 +127,7 @@ test "the whole map: what lies where, who touches whom, and how far raids go" {
 
         assert railways_of(folder.join("rails")?, [("map/railways.txt", "1 2 2 3 ")])? == (1, [3])
         assert railways_of(folder.join("without")?, [("map/railways.txt", NONE), ("map/adjacencies.csv", NONE)])?.0 == 0
+        assert graph_failure(folder.join("gap")?, [("map/definition.csv", MADE_DEFINITIONS.replace("5;5;100;50;", "9;5;100;50;"))])? == "Content: provinces.bmp carries province 9 outside the 6 native records"
         assert graph_failure(folder.join("cut")?, [("map/adjacencies.csv", NONE)])? == "NotFound: map/adjacencies.csv: map/adjacencies.csv"
         assert graph_failure(folder.join("unnamed")?, [("map/default.map", MADE_MAP.replace("adjacencies = \"adjacencies.csv\"\n", ""))])? == "Content: map/default.map names no adjacencies; the game would load none, which is not supported"
     }
@@ -140,5 +141,28 @@ test "states come back from their kept form" {
         let (states, _) = states_of(folder.join("states")?, "resources = { oil = { } }", text)?
         let back: content.map.states.States = content.kept.kept_value(content.kept.kept_bytes(states))?
         assert back == states && states.definitions().len() == 1
+    }
+}
+
+/// The made rules with those of ways: how fast the best railway is, and the last number of a large river.
+priv fn with_ways(rail: i32, large: i32) -> content.defines_values.Defines needs { lua.Native } fails { content.Failure } {
+    content.defines_values.Defines.load([
+        ("made.lua", std.bytes.of_str(DEFINES))
+        ("ways.lua", std.bytes.of_str("for name, value in pairs({ STRATEGIC_SPEED_INFRA_BASE = 1, STRATEGIC_SPEED_INFRA_MAX = 2, STRATEGIC_SPEED_RAIL_BASE = 3, STRATEGIC_SPEED_RAIL_MAX = $rail, RIVER_SMALL_START_INDEX = 3, RIVER_SMALL_STOP_INDEX = 7, RIVER_LARGE_STOP_INDEX = $large }) do NDefines.NMilitary[name] = value end NDefines.NSupply = { MAX_RAILWAY_LEVEL = 8 }"))
+    ])?
+}
+test "a time over a way is told only by numbers of the campaign, one by one, and what is drawn has those of today" {
+    provide { lua.Native } {
+        let before = with_ways(1, 11)?.marks()
+        // Another speed of trains leaves the marches as they were.
+        let trains = with_ways(2, 11)?
+        trains.compare(before, trains.marks())
+        let told = content.map.movement.MovementDefines.read_with_rivers(trains)?
+        assert told.outer_scale == 7000 && told.rail is .Err(why) && why.contains("STRATEGIC_SPEED_RAIL_MAX is withheld")
+        assert trains.as_installed() is .Some(drawn) && content.map.movement.MovementDefines.read(drawn)?.rail is .Ok(rail) && rail.speed[3] == 200000
+        // Which rivers are large decides about every way.
+        let rivers = with_ways(1, 9)?
+        rivers.compare(before, rivers.marks())
+        assert (try content.map.movement.MovementDefines.read_with_rivers(rivers)) is .Err(why) && why.why.contains("RIVER_LARGE_STOP_INDEX is withheld")
     }
 }

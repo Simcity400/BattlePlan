@@ -75,6 +75,7 @@ All programs of a run lie in one job of this tool (started.py): they end with it
 import argparse
 import contextlib
 import datetime
+from functools import cache
 import hashlib
 import itertools
 import json
@@ -116,6 +117,7 @@ BETWEEN_LOOKS = 0.01
 FADES = 20
 A_FRAME = 1 / 30
 PEAKS = {}
+SOWN = None
 BACKLOG = ("inFlight", "arrived", "saving", "opening")
 NEW_VIEW = 10
 NEW_VIEWS = {"move", "open", "show"}
@@ -162,6 +164,11 @@ def called(words, named=False):
     return "click at" if words[1] == "click" and not named and any(word.startswith(("at:", "map:")) for word in words[2:]) else words[1]
 
 
+@cache
+def known_commands():
+    return json.loads((ROOT / "pkg" / "agent" / "schema-v3.json").read_text(encoding="utf-8"))
+
+
 def shader_place(app):
     """A folder for the compiled shaders that no other play uses now, and the lock that says so. A program that begins without them
     needs twenty seconds more. They are kept by the program's bytes."""
@@ -189,6 +196,8 @@ class App:
         self.worked_out = folder / "private" / "agent" / "cache"
         if seed is not None and seed.is_dir():
             shutil.copytree(seed, self.worked_out)
+        elif SOWN:
+            asks.sow(SOWN, self.worked_out)
         self.replies = []
         self.stand_ins = sorted(((str(folder), "(run)"), (folder.as_posix(), "(run)"), (str(inputs.home()), "(reference)"),
                                  (inputs.home().as_posix(), "(reference)")), key=lambda pair: -len(pair[0]))
@@ -206,10 +215,18 @@ class App:
             raise Refused("picture script exceeded its deadline")
         return min(patience, left)
 
-    def ask(self, words, keep=True, more=()):
+    def ask(self, words, keep=True, more=(), refused=False):
         """Runs one command and returns its reply. The reply is kept, with the words of the script and without `more`, unless
-        it is only the harness's own. `battleplan-cli` does nothing but start the app beside it with the mark
+        it is only the harness's own. The server that stays answers it as the command line does; one that has to be `refused` is asked of
+        the command line, whose words for it are others. `battleplan-cli` does nothing but start the app beside it with the mark
         BATTLEPLAN_CLI_SHIM, so starting that one ourselves saves a process for each command."""
+        if self.session and not refused and (tool := asks.as_tool([*words, *more], known_commands())):
+            reply = self.called(*tool, words)
+            if reply.get("ok") and reply.get("result") in (None, {}, [], ""):
+                raise Refused(f"{words} gave an empty result")
+            if keep and reply.get("ok"):
+                self.replies.append(kept_reply(words, 0, reply))
+            return reply
         try:
             done = self.programs.run([str(self.app), *words, *more, "--data", str(self.data)],
                                      self.remaining(MINUTES * 60), env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"})
@@ -235,22 +252,16 @@ class App:
             raise Refused(f"`{' '.join(words)}` was refused: {json.dumps(reply.get('error'), ensure_ascii=False)}")
         return reply["result"]
 
-    def own(self, words):
-        """What the harness itself wants to know. Starting a program can take seconds on a busy computer, so these questions
-        go to one that stays, `battleplan-cli mcp`, and only the script's own commands start one each."""
+    def called(self, name, given, words):
+        """The whole reply of a tool of `battleplan-cli mcp`, one of which stays for the run: starting a program for each command can take
+        seconds on a busy computer."""
         if self.server is None:
             self.server = self.programs.start([str(self.app), "mcp", "--groups", "app", "--data", str(self.data)],
                                               env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             self.lines = queue.Queue()
             threading.Thread(target=self.listen, daemon=True).start()
-        given, at = {"session": "e2e"}, 2
-        while at < len(words):
-            name = re.sub("-(.)", lambda letter: letter[1].upper(), words[at].removeprefix("--"))
-            valued = at + 1 < len(words) and not words[at + 1].startswith("--")
-            given[name] = (json.loads(words[at + 1]) if name in NUMBERS else words[at + 1]) if valued else True
-            at += 2 if valued else 1
         self.asked += 1
-        call = {"jsonrpc": "2.0", "id": self.asked, "method": "tools/call", "params": {"name": "_".join(words[:2]), "arguments": given, "_meta": SPOKEN}}
+        call = {"jsonrpc": "2.0", "id": self.asked, "method": "tools/call", "params": {"name": name, "arguments": given, "_meta": SPOKEN}}
         self.server.stdin.write((json.dumps(call) + "\n").encode())
         self.server.stdin.flush()
         answered = {}
@@ -265,7 +276,17 @@ class App:
             answered = json.loads(line, object_pairs_hook=inputs.unique_object)
         if "result" not in answered:
             raise Refused(f"`{' '.join(words)}` was refused: {json.dumps(answered.get('error'), ensure_ascii=False)}")
-        reply = json.loads(answered["result"]["content"][0]["text"], object_pairs_hook=inputs.unique_object)
+        return json.loads(answered["result"]["content"][0]["text"], object_pairs_hook=inputs.unique_object)
+
+    def own(self, words):
+        """What the harness itself wants to know."""
+        given, at = {"session": "e2e"}, 2
+        while at < len(words):
+            name = re.sub("-(.)", lambda letter: letter[1].upper(), words[at].removeprefix("--"))
+            valued = at + 1 < len(words) and not words[at + 1].startswith("--")
+            given[name] = (json.loads(words[at + 1]) if name in NUMBERS else words[at + 1]) if valued else True
+            at += 2 if valued else 1
+        reply = self.called("_".join(words[:2]), given, words)
         if not reply.get("ok"):
             raise Refused(f"`{' '.join(words)}` was refused: {json.dumps(reply.get('error'), ensure_ascii=False)}")
         if reply.get("result") in (None, {}, [], ""):
@@ -415,7 +436,7 @@ class App:
         if self.on_map:
             self.arrived()
         self.here = False
-        reply = self.ask([*words, "--session", "e2e"], more=() if "--timeout" in words else ("--timeout", str(PATIENCE)))
+        reply = self.ask([*words, "--session", "e2e"], more=() if "--timeout" in words else ("--timeout", str(PATIENCE)), refused=fails is not None)
         self.known &= words[1] in ("click", "hover", "key", "scroll", "type")
         self.since.append(called(words, named))
         if words[:2] == ["app", "show"] and reply.get("ok"):
@@ -482,6 +503,8 @@ class App:
 
     def undisturbed(self, note, out):
         """The map at the clock and from the camera of a kept picture, when nothing has been done to it."""
+        if not note["map"]:
+            return
         if note["camera"] != self.camera:
             self.step(["app", "map", "--move", ",".join(repr(note["camera"][part]) for part in ("x", "z", "height")), "--timeout", str(PATIENCE)])
             self.camera = note["camera"]
@@ -856,7 +879,9 @@ def against(script, program, by, look, target, held, asked, was, *, progress=Non
     if not asked.confirm:
         say(f"     {found}")
         if found.differ:
-            raise Refused(f"{found.differ:,} differ, see {held / 'differs'}")
+            refusal = Refused(f"{found.differ:,} differ, see {held / 'differs'}")
+            refusal.wrong = found.parts
+            raise refusal
         return None
     number = 1 + max((int(name.rpartition(".or")[2] or 0) for name in was["files"] if alike.VERSION.search(name)), default=0)
     wrote = alike.keep_versions(target, held / "first", number, chances(script, look)) if found.differ else []

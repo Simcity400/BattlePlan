@@ -69,6 +69,8 @@ pub struct NuclearStrikeRow {
     @record.rows.Row(nested: true) pub equipment: Vec<NuclearEquipmentLoss>
     @record.rows.Row(nested: true) pub refusals: Vec<NuclearStrikeRefusal>
     @record.rows.Row(nested: true) pub wings: Vec<NuclearWingLoss>
+    /// The common order of the hooks, before the strike and map event ledgers number their own rows.
+    pub impact_order: record.rows.Recorded<u64>
 }
 
 /// What a nuclear strike did, by the kind of damage. The order is the recorded number.

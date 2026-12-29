@@ -1,7 +1,7 @@
 /// What the reader looks at for itself, behind the closed gate, in place of hooks that came round for everybody. A hooked call costs the game's thread up to a quarter of a microsecond, whether anything changed or not.
 /// A look costs it a nanosecond for each line of 64 bytes, which its caches lose, and us some more beside it. So a look touches the same watches as the hooks did, and whoever asks a watch doesn't notice.
 ///
-///     looks.look(game_state, world, has_round, is_half_done)         // after the notes were played, before `collector.timing.begin_look`
+///     looks.look(game_state, world, has_round, is_half_done, closing)        // after the notes were played, before `collector.timing.begin_look`
 ///
 /// **Why it finds what the hooks found.** Each of these watches vouches for values that a reader keeps from one look to the next. A look reads exactly those values, compares them with the ones of the look before,
 /// byte by byte, and touches whom another one belongs to. What changed and changed back within the hour is the same for the reader too, for he only ever sees the end of an hour: none of these watches has events.
@@ -22,6 +22,9 @@
 /// Between two rounds a reader has read again whom the hooks named, and the look hasn't. When the round puts the old value back, it is the same for the look and another one for the reader: in a campaign of the United Kingdom 89 opinions
 /// went to 0 at 23:00, and at midnight they were what they had been. So a round also names everybody who was touched since the round before.
 ///
+/// **What a look has read is kept as a picture** (`collector.raw.Picture`), in five pieces: the list of the countries, who of them lives, their modifiers, their commanders, their goals. In most hours nothing in them is another one. Then nobody
+/// walks, and the bytes are only held against the game's, in the order of their addresses.
+///
 /// **An hour that was read in the middle of a change** (`Capture.late` is 2) may hold a value that never stood at an hour's end. Kept, it would be taken for unchanged when a later round puts exactly that one there. So nothing is kept of such
 /// an hour, and at the next everybody counts as touched.
 namespace collector.observe.changes.looks
@@ -29,9 +32,21 @@ namespace collector.observe.changes.looks
 /// Opinions, modifiers, commanders and war goals, in the order of `refused`.
 priv const WATCHES: [collector.timing.Watch; 4] = [collector.observe.changes.relations.OPINIONS, collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS, collector.observe.changes.countries.COUNTERS, collector.observe.changes.war_goals.WAR_GOALS]
 
+/// The pieces of the picture.
+priv const LISTED: u64 = 1
+priv const LIVING: u64 = 2
+priv const MODIFIERS: u64 = 3
+priv const COMMANDERS: u64 = 4
+priv const GOALS: u64 = 5
+
 pub struct Looks {
     /// The world whose values these are. 0 is none.
     priv world: u64
+    priv picture: collector.raw.Picture
+    priv pass: collector.raw.Pass
+    /// As they were walked last, and whether they could be.
+    priv countries: Vec<engine.memory.Country>
+    priv is_listed: bool
     priv opinions: Opinions
     priv modifiers: Pieces
     priv commanders: Pieces
@@ -39,33 +54,71 @@ pub struct Looks {
     /// How often each of them couldn't be read, for the status.
     pub refused: [u64; 4]
 }
-pub fn Looks.new() -> Looks { Looks { world: 0, opinions: Opinions.new(), modifiers: Pieces.new(), commanders: Pieces.new(), goals: Pieces.new(), refused: [0; 4] } }
+pub fn Looks.new() -> Looks { Looks { world: 0, picture: collector.raw.Picture.new("the reader's own looks"), pass: collector.raw.Pass.new(), countries: [], is_listed: false, opinions: Opinions.new(), modifiers: Pieces.new(), commanders: Pieces.new(), goals: Pieces.new(), refused: [0; 4] } }
 
-/// `world`: the number of the world that is read (`Capture.world`). `has_round`: the game may have gone over all opinions since the last look (the marks of `opinion_rounds`). `is_half_done`: somebody was in the middle of a change.
-pub fn Looks.look(mut looks: Looks, game_state: u64, world: u64, has_round: bool, is_half_done: bool) needs { engine.memory.Game, collector.timing.Marking } {
-    looks.look_for(game_state, world, has_round, is_half_done, WATCHES)
+/// `world`: the number of the world that is read (`Capture.world`). `has_round`: the game may have gone over all opinions since the last look (the marks of `opinion_rounds`). `is_half_done`: somebody was in the middle of a change. `closing`: the number of the shut
+/// gate, or 0 for a memory that is provided and lies nowhere (`Picture.compare_by_reading`).
+pub fn Looks.look(mut looks: Looks, game_state: u64, world: u64, has_round: bool, is_half_done: bool, closing: u32) needs { engine.memory.Game, collector.timing.Marking, collector.raw.Comparing } {
+    looks.look_for(game_state, world, has_round, is_half_done, closing, WATCHES)
 }
+/// The recording is over.
+pub fn Looks.close(mut looks: Looks) needs { collector.raw.Comparing } { looks.pass.close() }
 /// The same for any four watches: a test has its own.
-fn Looks.look_for(mut looks: Looks, game_state: u64, world: u64, has_round: bool, is_half_done: bool, watches: [collector.timing.Watch; 4]) needs { engine.memory.Game, collector.timing.Marking } {
+fn Looks.look_for(mut looks: Looks, game_state: u64, world: u64, has_round: bool, is_half_done: bool, closing: u32, watches: [collector.timing.Watch; 4]) needs { engine.memory.Game, collector.timing.Marking, collector.raw.Comparing } {
     if world != looks.world {
         looks.forget()
         looks.world = world
     }
-    let countries: Vec<engine.memory.Country> = []
-    let is_listed = (try push_countries(game_state, mut countries)).is_ok()
-    if !looks.opinions.look(countries, is_listed, has_round, watches[0]) { looks.refused[0] += 1 }
-    looks.modifiers.begin_look()
-    let is_read = is_listed && (try push_modifiers(countries, mut looks.modifiers)).is_ok()
-    if !looks.modifiers.tell(watches[1], is_read) { looks.refused[1] += 1 }
-    looks.commanders.begin_look()
-    is_read = is_listed && (try push_commanders(countries, mut looks.commanders)).is_ok()
-    if !looks.commanders.tell(watches[2], is_read) { looks.refused[2] += 1 }
-    looks.goals.begin_look()
-    is_read = is_listed && (try push_goals(countries, mut looks.goals)).is_ok()
-    if !looks.goals.tell(watches[3], is_read) { looks.refused[3] += 1 }
+    if closing == 0 { looks.picture.compare_by_reading() } else { looks.pass.over(closing, mut looks.picture) }
+    let listed = list_countries(mut looks.picture, game_state, mut looks.countries, mut looks.is_listed)
+    // The others go by the list and don't read it.
+    if listed != .Same { for piece in [LIVING, MODIFIERS, COMMANDERS, GOALS] { looks.picture.walk_again(piece) } }
+    let is_listed = looks.is_listed
+    look_who_lives(mut looks.picture, mut looks.opinions, looks.countries, is_listed)
+    if !looks.opinions.look(looks.countries, has_round, watches[0]) { looks.refused[0] += 1 }
+    if !look_at_kind(mut looks.picture, MODIFIERS, looks.countries, is_listed, mut looks.modifiers, watches[1]) { looks.refused[1] += 1 }
+    if !look_at_kind(mut looks.picture, COMMANDERS, looks.countries, is_listed, mut looks.commanders, watches[2]) { looks.refused[2] += 1 }
+    if !look_at_kind(mut looks.picture, GOALS, looks.countries, is_listed, mut looks.goals, watches[3]) { looks.refused[3] += 1 }
+    if closing == 0 { looks.picture.settled() } else { looks.pass.settles(mut looks.picture) }
     if is_half_done { looks.forget() }
 }
+priv fn list_countries(mut picture: collector.raw.Picture, game_state: u64, mut countries: Vec<engine.memory.Country>, mut is_listed: bool) -> collector.raw.Seen needs { engine.memory.Game } {
+    picture.piece(LISTED) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            countries.clear()
+            is_listed = (try push_countries(game_state, mut countries)).is_ok()
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+}
+priv fn look_who_lives(mut picture: collector.raw.Picture, mut opinions: Opinions, countries: [engine.memory.Country], is_listed: bool) needs { engine.memory.Game } {
+    let _ = picture.piece(LIVING) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            opinions.find_living(countries, is_listed)
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+}
+/// Walks one of the last three pieces if anything that it read the last time is another one now, and touches whom that belongs to. False when it couldn't be read.
+priv fn look_at_kind(mut picture: collector.raw.Picture, piece: u64, countries: [engine.memory.Country], is_listed: bool, mut kept: Pieces, watch: collector.timing.Watch) -> bool needs { engine.memory.Game, collector.timing.Marking } {
+    let is_read = false
+    let seen = picture.piece(piece) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            kept.begin_look()
+            let went = try push(piece, countries, mut kept)
+            is_read = is_listed && went.is_ok()
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+    // What is the same was told when it was walked, unless it couldn't be read then.
+    if seen == .Same && kept.stands { return true }
+    kept.tell(watch, is_read)
+}
+priv fn push(piece: u64, countries: [engine.memory.Country], mut to: Pieces) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if piece == MODIFIERS { push_modifiers(countries, mut to)? } else if piece == COMMANDERS { push_commanders(countries, mut to)? } else { push_goals(countries, mut to)? }
+}
 priv fn Looks.forget(mut looks: Looks) {
+    looks.picture.forget()
     looks.opinions.pieces.forget()
     looks.modifiers.forget()
     looks.commanders.forget()
@@ -75,17 +128,24 @@ priv fn Looks.forget(mut looks: Looks) {
 struct Opinions {
     /// As they were at the last round.
     priv pieces: Pieces
-    /// The addresses of the countries that lived when it was looked last.
+    /// The addresses of the countries that lived when it was looked last, and an hour before that; and whether they could be read.
     priv living: Vec<u64>
+    priv before: Vec<u64>
+    priv is_found: bool
     /// The newest touch that was there when the pieces were read. Of later ones they know nothing.
     priv told: u32
 }
-fn Opinions.new() -> Opinions { Opinions { pieces: Pieces.new(), living: [], told: 0 } }
+fn Opinions.new() -> Opinions { Opinions { pieces: Pieces.new(), living: [], before: [], is_found: false, told: 0 } }
 
-/// Reads and compares them if there was a round, or if nothing stands that the next one could be held against. False when they couldn't be read.
-fn Opinions.look(mut opinions: Opinions, countries: [engine.memory.Country], is_listed: bool, has_round: bool, watch: collector.timing.Watch) -> bool needs { engine.memory.Game, collector.timing.Marking } {
-    let before = std.mem.take(mut opinions.living)
-    let is_read = is_listed && (try push_living(countries, mut opinions.living)).is_ok()
+/// Who lives, whenever that may be others than an hour ago.
+fn Opinions.find_living(mut opinions: Opinions, countries: [engine.memory.Country], is_listed: bool) needs { engine.memory.Game } {
+    opinions.living.clear()
+    opinions.is_found = is_listed && (try push_living(countries, mut opinions.living)).is_ok()
+}
+/// Behind `find_living`. Reads and compares them if there was a round, or if nothing stands that the next one could be held against. False when they couldn't be read.
+fn Opinions.look(mut opinions: Opinions, countries: [engine.memory.Country], has_round: bool, watch: collector.timing.Watch) -> bool needs { engine.memory.Game, collector.timing.Marking } {
+    let before = std.mem.replace(mut opinions.before, opinions.living.clone())
+    let is_read = opinions.is_found
     if is_read && !has_round && opinions.pieces.stands { return true }
     let touched: Vec<u64> = []
     let is_known = watch.touched(opinions.told, mut touched)

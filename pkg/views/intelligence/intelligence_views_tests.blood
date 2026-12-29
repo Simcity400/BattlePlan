@@ -142,6 +142,8 @@ test "both counts of a country's raids stand in one bar" {
     assert figure_said(other_launched(tallies[0].launched, tallies[0].succeeded)) == "3" && figure_said(other_launched(tallies[2].launched, tallies[2].succeeded)) == "0"
     assert figure_said(other_launched(in_part(5), whole(2))) == "~3" && figure_said(other_launched(whole(5), unknown_figure("gone"))) == "gone"
     assert maybe_said(raid_readout(tallies[0])) == "2 / 5"
+    assert !tallies[0].is_shown(views.shared.World.nobody(), "both")
+    assert !tallies[0].is_shown(views.shared.World.nobody(), "succeeded")
     let (_, both) = raid_look("both")
     let (_, launched) = raid_look("launched")
     assert both == "Raids Launched and Succeeded" && launched == "Raids Launched"

@@ -9,8 +9,6 @@ pub struct ViewShape {
     /// Whether the world is drawn in the picture's own size and not in a smaller one.
     pub full_resolution: bool
     pub quality: map.ground.Quality
-    /// How much of each side of that the world gets while something moves on a slow card, in quarters (`MovingQuality`).
-    pub part: u32 = WHOLE
 }
 
 /// What the settings ask for. `counts` is `sample_counts` of the card: the samples go down to what it can.
@@ -21,10 +19,7 @@ pub fn ViewShape.of(size: [u32; 2], graphics: content.settings.map_display.MapGr
 }
 
 /// The size in which the world is drawn.
-pub fn ViewShape.world_size(shape: ViewShape) -> [u32; 2] {
-    let world: [u32; 2] = if shape.full_resolution { shape.size } else { [shape.size[0] / 2, shape.size[1] / 2] }
-    if shape.part == WHOLE { world } else { [std.num.max(world[0] * shape.part / WHOLE, 2), std.num.max(world[1] * shape.part / WHOLE, 2)] }
-}
+pub fn ViewShape.world_size(shape: ViewShape) -> [u32; 2] { if shape.full_resolution { shape.size } else { [shape.size[0] / 2, shape.size[1] / 2] } }
 
 /// What the targets of this shape take on the card, for a list of what a view costs.
 pub fn ViewShape.bytes(shape: ViewShape) -> u64 {
@@ -95,9 +90,6 @@ enum Canvas {
     NoGlow
 }
 priv const CANVASES: u64 = 20
-
-/// Whether its size is that of the world, so that a smaller one needs another picture. All others serve both.
-priv fn Canvas.follows_world(canvas: Canvas) -> bool { canvas is .Samples | .Depth | .Scene | .Bright | .GlowAcross | .Glow | .Reduced | .ReducedNext }
 
 /// How large the picture of what the light sees is.
 priv const LIGHT_SIDE: u32 = 2048
@@ -218,7 +210,7 @@ pub fn Targets.open(card: wgpu.Card, shape: ViewShape) -> Targets needs { wgpu.G
     let held: Vec<Option<map.base.CardPicture>> = []
     for at in 0..CANVASES {
         let canvas: Canvas = std.arena.Ordinal.of(at)
-        if canvas is .Ground || !canvas.is_there(shape) || shape.part != WHOLE && !canvas.follows_world() {
+        if canvas is .Ground || !canvas.is_there(shape) {
             held.push(.None)
             continue
         }
@@ -241,15 +233,6 @@ priv fn new_canvas(card: wgpu.Card, canvas: Canvas, shape: ViewShape) -> map.bas
     errdefer texture.release()
     let view_ = card.new_view(texture, wgpu.ViewAsk { format })?
     map.base.CardPicture { texture, view_, size, mips: 1, format }
-}
-
-/// Draws the world from here on into the smaller pictures of `other`, or into the own ones again when it is called once more. Nothing but the passes of the finish is tied to them.
-fn Targets.exchange(mut targets: Targets, mut other: Targets) {
-    for at in 0..CANVASES {
-        let canvas: Canvas = std.arena.Ordinal.of(at)
-        if canvas.follows_world() { std.mem.swap(mut targets.held[at], mut other.held[at]) }
-    }
-    std.mem.swap(mut targets.shape.part, mut other.shape.part)
 }
 
 /// Makes what the light sees, once a picture needs it: with a depth where something casts a shadow. Whether anything is new.

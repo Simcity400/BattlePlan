@@ -1,5 +1,30 @@
 namespace record.journal
 
+test "the capture identity selects all the earlier insert widths and refuses an unknown layout" {
+    // The schema field of a journal written before the state, land and event columns were appended.
+    let schema: [u8; 32] = [
+        44, 90, 213, 49, 168, 161, 154, 87, 163, 229, 62, 107, 188, 116, 4, 111
+        132, 39, 77, 213, 149, 25, 82, 182, 69, 65, 101, 152, 77, 148, 82, 40
+    ]
+    let store = record.columnar.store.Store.new(store_shapes([]))
+    let kinds: Vec<Vec<record.rows.Kind>> = [held.shape.kinds.clone() for held in store.tables]
+    let today = record.columnar.section.schema_digest(kinds)
+    let widths = capture_columns(mut store, today)?
+    let earlier: Vec<(record.tables.Table, u64)> = [
+        (.States, 15), (.Divisions, 10), (.RailwayGunCounterInputs, 32)
+        (.StateBuildingInputs, 12), (.NuclearStrikes, 13), (.MapEvents, 7)
+    ]
+    for (table, count) in earlier { assert widths[table.id().to_u64()] > count }
+    let bad = try capture_columns(mut store, [0; 32])
+    assert bad.is_err()
+    let old = capture_columns(mut store, schema)?
+    store.begin_run(1)
+    for (table, count) in earlier {
+        let at = table.id().to_u64()
+        assert old[at] == count && store.tables[at].shape.columns.len() == count && store.rows(at).columns.len() == count
+    }
+}
+
 priv fn a_capture() -> Capture {
     Capture { campaign: b"campaign".to_vec(), content: [], capture_mode: 0, sessions: [b"a session".to_vec()], run_sessions: [0], stop: .None, format: 1, journaled: 2, controls: [b"left out".to_vec()] }
 }
@@ -308,7 +333,7 @@ test "what was never finished is told from what is damaged by the records behind
         // Its length reached the disk and its pages didn't, all of them or some.
         let zeros: Vec<u8> = whole[..to].to_vec()
         for at in from..to { zeros[at] = 0 }
-        assert left_when(zeros)? == .Unfinished { is_hour: true }
+        assert left_when(zeros)? == .Unfinished { is_hour: false }
         let half: Vec<u8> = whole[..to].to_vec()
         for at in from + 1_000..from + 2_000 { half[at] = 0 }
         assert left_when(half)? == .Unfinished { is_hour: true }

@@ -27,6 +27,10 @@ pub fn design_reads() -> Vec<facts.kit.Field> {
     fields
 }
 
+/// The words that names of designs ask, for `Sweep.looks_up`: how the types of equipment are spelled, some hundreds of the 70,000 tokens that the game has. No token has the number 0, and a table of which no row is named is
+/// looked at whole.
+pub fn design_words() -> facts.sweep.LookUp { facts.sweep.LookUp { table: facts.kit.LEXICAL_TOKENS.clone(), by: [TOKEN], also: [0] } }
+
 pub const NOT_NAMED: str = "The recording does not name this design at this hour"
 const TYPE_UNREADABLE: str = "This equipment type's name could not be read from the recording"
 const TYPE_MISSING: str = "This equipment type's name was not recorded"

@@ -751,6 +751,7 @@ pub fn DetailWindows.next_turn(windows: DetailWindows, now: f64) -> Option<f32> 
     let next: Option<f32> = if windows.pulse_at is .Some(at) { .Some((at - now).max(0.0).to_f32()) } else { .None }
     if windows.has_games() && windows.has_wishes() { return .Some(0.0) }
     for held in windows.open {
+        if held.is_game() && held.is_seen && held.games[0].is_fading() { return .Some(0.0) }
         if held.is_game() && held.is_seen && held.games[0].pointing.next_change(nanoseconds(now)) is .Some(own) {
             let left = own.to_f32() / 1_000_000_000.0f32
             next = .Some(left.min(next ?? left))
@@ -904,6 +905,16 @@ fn Held.opening(h: Held) -> Option<BattleOpening> {
     if key.result_only_hour is .Some(_) { return .None }
     .Some(BattleOpening { window: h.id, combat: key.combat, first: key.start_hour })
 }
+/// The windows that the next `show` would go on with, because `show` and the game's window in them have brought them a step further: a battle that is told goes to its place, takes the size that the game's window needs, and is seen only then.
+/// Each of these steps knows what the one before has found, and all of them belong into one picture. `app`: with the wishes of that `show` carried out.
+pub fn DetailWindows.battles_on_their_way(windows: DetailWindows, app: settings.app.App) -> Vec<settings.details.DetailId> {
+    let out: Vec<settings.details.DetailId> = []
+    if !windows.is_shown { return out }
+    for held in windows.open { if app.details().window(held.id) is .Some(window) && held.is_on_its_way(window) { out.push(held.id) } }
+    out
+}
+/// One that is seen has only its size to take.
+fn Held.is_on_its_way(h: Held, window: settings.details.Window) -> bool { !h.battles.is_empty() && !h.battles[0].told.is_empty() && (!window.seen || h.battles[0].sized_for != h.battles[0].extent) }
 priv fn has_ask(held: Held) -> bool { !held.battles.is_empty() && !held.battles[0].asks.is_empty() }
 /// The windows of battles on land that wait for the battle's link. Behind `show`.
 pub fn DetailWindows.battles_opening(windows: DetailWindows) -> Vec<BattleOpening> {
@@ -922,6 +933,15 @@ priv fn DetailWindows.asking(windows: DetailWindows, at: u64) -> u64 {
     }
     assert false
     0
+}
+/// Which of them stand in these windows, for `battle_ask`.
+pub fn DetailWindows.battles_of(windows: DetailWindows, those: [settings.details.DetailId]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for at in 0..windows.battle_count() {
+        let id = windows.battle_ask(at).window
+        if those.any({ own => own == id }) { out.push(at) }
+    }
+    out
 }
 /// What one of them is to show. Lent: it is filled in `show`, so asking costs nothing.
 pub fn DetailWindows.battle_ask(windows: DetailWindows, at: u64) -> view BattleAsk from { windows } {
@@ -1034,7 +1054,10 @@ pub fn DetailWindows.is_playing(windows: DetailWindows) -> bool {
 pub fn DetailWindows.is_moving(windows: DetailWindows) -> bool {
     if !windows.is_shown { return false }
     if windows.is_gliding || !windows.going.is_empty() { return true }
-    for held in windows.open { if !held.battles.is_empty() && held.battles[0].is_moving() { return true } }
+    for held in windows.open {
+        if held.is_game() && held.is_seen && held.games[0].is_fading() { return true }
+        if !held.battles.is_empty() && held.battles[0].is_moving() { return true }
+    }
     false
 }
 /// Whether a window is scrolled by a wheel right now, during which nothing under the pointer is looked up.
@@ -1047,7 +1070,7 @@ pub fn DetailWindows.opening(windows: DetailWindows, given: Given) -> Option<str
 /// Something to be read out once, such as that a career was put on the page and where.
 pub fn DetailWindows.take_announcement(mut windows: DetailWindows) -> Option<str> { std.mem.replace(mut windows.announcement, .None) }
 /// Why a picture of the windows is not whole yet, a sentence each, for `app.agent.seen.Parts.windows` and for films: `a battle's hours are still arriving`. With `runs_on` time
-/// goes on (or stands still during `settle`): data reads of open panes and battles still count, while game-window pictures, art and tooltip delays do not. Empty: all is there. Makes texts, so only while an agent or a script asks.
+/// goes on (or stands still during `settle`): data reads of open panes and battles and windows still showing loading dots count, while art and tooltip delays do not. Empty: all is there. Makes texts, so only while an agent or a script asks.
 pub fn DetailWindows.waiting_for(windows: DetailWindows, runs_on: bool) -> Vec<str> {
     let out: Vec<str> = []
     if !windows.is_shown { return out }
@@ -1056,8 +1079,8 @@ pub fn DetailWindows.waiting_for(windows: DetailWindows, runs_on: bool) -> Vec<s
             held.battles[0].put_waits(held.is_resizing, runs_on, mut out)
             continue
         }
-        if !runs_on && held.is_game() {
-            held.games[0].put_waits(windows.stage_busy(held.shown) || held.ticket != 0, mut out)
+        if held.is_game() {
+            held.games[0].put_waits(windows.stage_busy(held.shown) || held.ticket != 0, runs_on, mut out)
             continue
         }
         if held.waits { out.push(if held.kind is .Dossier { "a commander's dossier is being read" } else { "a detail pane is being read" }) }

@@ -6,19 +6,16 @@ priv fn config(move kinds: Option<Vec<str>>) -> Config {
 
 test "a family that the recorder doesn't want stays out in Rust's words, and every other is wanted" {
     let all = config(.None)
-    for family in ["operation_outcomes", "politics_changes", "map_events.general_captured", "map_events", "hourly", ""] { assert unwanted(family, false, all, .Full) is .None }
-    // A map recording keeps no completions of operations, so nobody needs the hooks. The other two don't hang on the mode.
-    assert unwanted("operation_outcomes", false, all, .Map) == .Some("operation outcomes disabled by attach config")
-    assert unwanted("politics_changes", false, all, .Map) is .None && unwanted("map_events.general_captured", false, all, .Map) is .None
+    for family in ["operation_outcomes", "politics_changes", "map_events.general_captured", "map_events", "hourly", ""] { assert unwanted(family, all) is .None }
     let none = config(.Some([]))
     none.operation_outcomes = false
     none.politics_capture = false
-    assert unwanted("operation_outcomes", false, none, .Full) == .Some("operation outcomes disabled by attach config")
-    assert unwanted("politics_changes", false, none, .Full) == .Some("politics_capture disabled by attach config")
-    assert unwanted("map_events.general_captured", false, none, .Full) == .Some("map event family disabled by attach config")
+    assert unwanted("operation_outcomes", none) == .Some("operation outcomes disabled by attach config")
+    assert unwanted("politics_changes", none) == .Some("politics_capture disabled by attach config")
+    assert unwanted("map_events.general_captured", none) == .Some("map event family disabled by attach config")
     let one = config(.Some(["general_captured"]))
-    assert unwanted("map_events.general_captured", false, one, .Full) is .None
-    assert unwanted("map_events.building_damage", false, one, .Full) == .Some("map event family disabled by attach config")
+    assert unwanted("map_events.general_captured", one) is .None
+    assert unwanted("map_events.building_damage", one) == .Some("map event family disabled by attach config")
 }
 
 test "hooks for the scripted maps of a mod stand only where such a map shows what they see" {
@@ -39,12 +36,6 @@ test "hooks for the scripted maps of a mod stand only where such a map shows wha
     }
     let asked: ScriptedMaps = std.json.decode("{\"victory_point\":true,\"sharing_roster\":false,\"all_controllers\":false,\"controller_states\":[5,9]}") catch { std.json.Bad { .. } => return assert false }
     assert asked.victory_point && asked.controller_states == [5u32, 9]
-}
-
-test "a family whose events the recording doesn't keep stays out, but for politics, whose hooks stand for the watches" {
-    let all = config(.None)
-    for family in ["land_events", "event_feed_observer", ""] { assert unwanted(family, true, all, .Map) == .Some("not recorded in this capture mode") && unwanted(family, false, all, .Map) is .None }
-    assert unwanted("politics_changes", true, all, .Map) is .None
 }
 
 test "a family whose events nobody plays is known to be so, and no other" {

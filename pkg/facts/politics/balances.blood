@@ -17,6 +17,7 @@ pub fn command_power_reads() -> Vec<facts.kit.Field> { with_holders([COMMAND_POI
 pub struct CommandPowerDrawing { placing: Placing }
 pub fn CommandPowerDrawing.new() -> CommandPowerDrawing { CommandPowerDrawing { placing: Placing.nobody() } }
 impl facts.sweep.Drawing for CommandPowerDrawing {
+    fn is_plain(_drawing: CommandPowerDrawing) -> bool { true }
     fn looks_at(_drawing: CommandPowerDrawing) -> Vec<facts.kit.Field> { command_power_reads() }
     fn put_lines(mut drawing: CommandPowerDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
@@ -277,6 +278,7 @@ fn place_in(text: str, wanted: str) -> Option<u64> {
 pub struct PowerBalanceDrawing { pairs: Vec<(u32, u32)> }
 pub fn PowerBalanceDrawing.new() -> PowerBalanceDrawing { PowerBalanceDrawing { pairs: [] } }
 impl facts.sweep.Drawing for PowerBalanceDrawing {
+    fn is_plain(_drawing: PowerBalanceDrawing) -> bool { true }
     fn looks_at(_drawing: PowerBalanceDrawing) -> Vec<facts.kit.Field> { with_holders([BALANCE_VALUE, BALANCE_TOKEN, MEMBER]) }
     fn put_lines(mut drawing: PowerBalanceDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS) || has_moved(past, facts.kit.POWER_BALANCE_MEMBERS)

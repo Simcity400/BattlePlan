@@ -165,20 +165,12 @@ approved = true
 
 [[allowed]]
 case = "charts"
-line = "a chart line whose last reading is unknown"
+line = "plain readings and empty cells"
 lines = 0
-shown = "pkg/widget/chart/chart_tests.blood: a line whose last reading is unknown still says so to a screen reader"
-reason = "The Rust app speaks an empty string for a series whose last reading is missing or not applicable (crates/widget-time-chart/src/layout.rs:902 passes formatted.spoken, which widget_core::format leaves empty for Missing/NotApplicable, and missing::BLANK when said_last is None), so a screen reader hears 'Series: Zedland =  @22'. Ours speaks 'Not Recorded' (when unrecorded or absent from the chart) or 'Not Applicable' (when not applicable); point 92 of open-points.md."
+shown = "pkg/widget/chart/chart_tests.blood: unread chart values have no spoken number"
+reason = "The owner wants all recorded numbers printed and spoken plainly, missing readings left empty and recording gaps marked on time axes. This applies to widget titles, labels, hover cards, summaries, keyboard announcements and exported data."
 approved = true
-agreed = "the lead, 2026-12-26: yes for 92"
-
-[[allowed]]
-case = "charts"
-line = "a chart keyboard announcement or monthly unread point whose reading is unknown"
-lines = 0
-shown = "pkg/widget/chart/chart_tests.blood: a line whose last reading is unknown still says so to a screen reader"
-reason = "The Rust app speaks an empty string after the colon when End or arrow keys announce a missing or not-applicable reading (crates/widget-data/src/format.rs:1019 leaves Formatted::spoken empty for Missing/NotApplicable, and Said::spoken formats it directly), and the blank sign for months that were not read. Ours says 'Not Recorded' or 'Not Applicable' in both places; the rest of point 92."
-approved = false
+agreed = "Owner, 29 December 2026, 14:54"
 
 [[cost]]
 how = "apps/parity/W4/bench.rs and bench.blood: both programs do the same, one after the other, on one Boat machine (Wine 9) that others used too, five rounds in turn. Rust is the app as it is (reference.py --as-it-is). Only for log12 and falls12 it is the repaired one (--edges), in rounds of their own: the app as it is ends there in the panic of the first [[allowed]] entry. The repaired one makes the legend anew in every frame, where the app takes it over, so those two ratios flatter ours a little. One build of a widget of 1600 x 900 pixels, by the clock; making the chart or the timeline of an hour is not in it. The middle build of each step, of the five rounds the middle one, and the ratio Rust : ours with the least and the most that two rounds give. taken: how often ours took memory. marks: how many are in the picture. lines12, log12, falls12: 12 lines with a reading a day over twelve years, of which one is shown; on Log Scale; the same with a quarter of the readings nothing. stack8, share8: 8 layers. lanes20, lanes450: so many lanes with 200 bars each. later, earlier: a drag by 1/200 of the hours shown. drag: the same for lanes, with the pointer nowhere; blank, gap: with the pointer on one. zoom: by 40 hours. pointer: it comes to another place. quiet hour: the next hour, in which no line has anything new. hour: one in the eight after a reading, while the ends of the lines move. far: a jump of years. first: the first build, one a round."

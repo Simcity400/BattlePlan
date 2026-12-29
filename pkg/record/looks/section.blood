@@ -8,7 +8,7 @@ pub const VERSION: u64 = 3
 /// The name of a run's section.
 pub fn section_of(run: u32) -> str { "map-looks.$run" }
 
-priv const WHAT: str = "the looks of a run"
+const WHAT: str = "the looks of a run"
 
 priv fn Rules.numbers(rules: Rules) -> [i64; 6] { [rules.supply_very_low, rules.supply_low, rules.supply_show, rules.avoid_with_defence, rules.avoid_without_defence, rules.organisation_die.to_i64()] }
 
@@ -91,14 +91,14 @@ priv fn decode(raw: [u8], directory: record.file.RunDirectory, rules: Rules) -> 
     for look in LOOKS {
         let rows = if directory.table(.Recorded(look.table().id())) is .Some(table) { table.rows() } else { 0 }
         let own = c.blob()?
-        looks.traces.push(read_trace(own, directory.first, directory.through, rows)?)
+        looks.traces.push(read_trace(own, directory.first, directory.through, rows, false)?)
     }
     c.finish(WHAT)?
     .Some(looks)
 }
 
 @cold
-priv fn wrong(detail: str) -> record.file.Refused { record.file.damaged(WHAT, detail) }
+fn wrong(detail: str) -> record.file.Refused { record.file.damaged(WHAT, detail) }
 
 /// Cells are numbered in the order in which the rows and then their changes name them. Whoever lays a trace out relies on it.
 priv fn next_cell(next: u32, cell: u32) -> u32 fails { record.file.Refused } {
@@ -106,7 +106,8 @@ priv fn next_cell(next: u32, cell: u32) -> u32 fails { record.file.Refused } {
     if cell == next { next + 1 } else { next }
 }
 
-priv fn read_trace(raw: [u8], first: i32, through: i32, rows: u64) -> record.file.Trace fails { record.file.Refused } {
+/// `is_part`: rows may have come since it was made.
+fn read_trace(raw: [u8], first: i32, through: i32, whole: u64, is_part: bool) -> record.file.Trace fails { record.file.Refused } {
     let c = record.file.Cursor.over(raw)
     let trace = record.file.Trace.over(first, through)
     if c.u8()? == 1 { trace.kind = .Bytes }
@@ -116,7 +117,8 @@ priv fn read_trace(raw: [u8], first: i32, through: i32, rows: u64) -> record.fil
         let made = if state == .Value && trace.kind == .Bytes { trace.cells.text(c.blob()?)? } else if state == .Value { trace.cells.value(c.zigzag()?) } else { trace.cells.empty(state, c.zigzag()?) }
         if made.to_u64() != cell { fail wrong("hold a cell twice") }
     }
-    if c.count()? != rows { fail wrong("have another number of rows than their table") }
+    let rows = c.count()?
+    if rows > whole || (rows < whole && !is_part) { fail wrong("have another number of rows than their table") }
     let next: u32 = 1
     for _ in 0..rows {
         let cell = c.count32()?

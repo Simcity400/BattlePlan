@@ -9,8 +9,8 @@
   [["app", "show", "map"]],
   [["app", "click", "Pop Out Map"]],
   [["app", "shot", "--popout", "--region", "0,0,100,100"], "it.size == [90, 90]"],
-  [["app", "ui", "--all", "--limit", "0"], "has(it.nodes, name='In The Pop-Out Window') and has(it.nodes, name='Bring Map Back')"],
-  [["app", "click", "Bring Map Back"]],
+  [["app", "ui", "--all", "--limit", "0"], "has(it.nodes, value='In The Pop-Out Window') and has(it.nodes, name='Bring Map Back')", "back = [node.box for node in it.nodes if node.name == 'Bring Map Back'][-1]"],
+  [["app", "click", "at:$(round((back[0] + back[2]) / 2)),$(round((back[1] + back[3]) / 2))"]],
   [["app", "shot", "--popout"], "fails popout.none"]
  ]
 }

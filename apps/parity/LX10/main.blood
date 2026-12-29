@@ -10,20 +10,17 @@ pub fn main() -> u8 {
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.Unsafe
         sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.heap.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, sys.pipes.Native, sys.maths.C, sys.maths.C64
-        codec.zstd.Library, lua.Native, glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, wgpu.Calls, wgpu.Memory, shade.Loader
+        codec.zstd.Library, lua.Native, glyph.fill.Processor, glyph.shape.HarfBuzz, wgpu.Calls, wgpu.Memory
         window.System
         publish.games.Native, recorder.session.Native, recorder.proton.Callbacks, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks
     } {
         let words = std.os.args()
         if words.len() == 1 && words[0] == "--dev-check-shader" {
-            let folder = game.text.parent_path(std.sys.Process.self_path() ?? "battleplan") ?? "."
-            provide { shade.Com } {
-                if (try shade.check_compiler(folder)) is .Err(fault) {
-                    std.sys.Stdio.eprintln(fault.why)
-                    return 1
-                }
+            if (try shade.check_reader()) is .Err(fault) {
+                std.sys.Stdio.eprintln(fault.why)
+                return 1
             }
-            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("DXC compiled SPIR-V\n"))
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("Compiled SPIR-V\n"))
             return 0
         }
         if tray.linux.recorder_window(words) is .Some(data) { return tray.linux.run(data) }

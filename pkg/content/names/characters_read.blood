@@ -336,8 +336,13 @@ priv fn parse_file(words: content.script.Vocabulary, path: Vec<u8>, input: [u8],
     for one in declared[..known] {
         for template in one.templates { sites.push(result.take_template(one.token, template, mut defaulted, mut scans)) }
         result.add_name(one.token, agreed(one.templates, { template => if template.name is .Some(name) { .Asset(name.clone()) } else { .Missing } }))
-        let portraits = Portraits { held: Vec.with_capacity(PORTRAIT_ROLES.len() * PORTRAIT_SIZES.len()) }
-        for role in 0..PORTRAIT_ROLES.len() { for size in 0..PORTRAIT_SIZES.len() { portraits.held.push((portrait_place(role, size), agreed(one.templates, { template => template.portrait(PORTRAIT_ROLES[role], PORTRAIT_SIZES[size]) }))) } }
+        let portraits = Portraits { held: [] }
+        for role in 0..PORTRAIT_ROLES.len() {
+            for size in 0..PORTRAIT_SIZES.len() {
+                let own = agreed(one.templates, { template => template.portrait(PORTRAIT_ROLES[role], PORTRAIT_SIZES[size]) })
+                if !(own is .Missing) { portraits.held.push((portrait_place(role, size), move own)) }
+            }
+        }
         result.add_portraits(one.token, move portraits)
     }
     if defaulted.len() > 0 {

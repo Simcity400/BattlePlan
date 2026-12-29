@@ -5,12 +5,15 @@
 /// asks it. No list of names decides here.
 namespace facts.all
 
-/// What a widget shows. `Slots`: these countries, in rising order. `Division`: this one. `Opponents`: of every battle who fought it, from when to when.
+/// What a widget shows. `Slots`: these countries, in rising order. `Division`: this one. `Opponents`: of every battle who fought it, from when to when, for whoever counts whom these
+/// countries met.
 @derive(Eq)
-pub enum Focus { Slots(Vec<u32>), Division(u64), Opponents }
+pub enum Focus { Slots(Vec<u32>), Division(u64), Opponents(Vec<u32>) }
 /// Whether a part for one tells all that the other asks.
 pub fn Focus.covers(held: Focus, asked: Focus) -> bool {
     if asked is .Slots(slots) && held is .Slots(own) { return slots.all({ slot => is_in_order(own, slot) }) }
+    // Who fought a battle a pass over everybody notes for all, and a country's own rows say it of that country's.
+    if asked is .Opponents(slots) { return if held is .Slots(own) { slots.all({ slot => is_in_order(own, slot) }) } else { held is .Opponents(_) } }
     held == asked
 }
 /// One for all that both ask, or nothing where no part tells both.
@@ -22,7 +25,7 @@ pub fn Focus.with(own: Focus, other: Focus) -> Option<Focus> {
         all.dedup()
         return .Some(.Slots(all))
     }
-    if own == other { .Some(own.clone()) } else { .None }
+    if own == other || (own is .Opponents(_) && other is .Opponents(_)) { .Some(own.clone()) } else { .None }
 }
 priv fn is_in_order(slots: [u32], slot: u32) -> bool {
     let at = slots.partition_point({ own => own < slot })
@@ -33,7 +36,7 @@ pub fn Finding.has_part(finding: Finding, focus: Focus) -> bool {
     match focus {
         .Slots(slots) => !slots.is_empty() && finding.comes_by_country()
         .Division(_) => finding is .ServiceRecords
-        .Opponents => finding is .LandBattles
+        .Opponents(_) => finding is .LandBattles
     }
 }
 /// Whether it can be made for some countries. No sweep finds the temperatures and the marks of battles.
@@ -46,12 +49,15 @@ pub fn Finding.comes_by_country(finding: Finding) -> bool {
 pub fn Dataset.part_findings(dataset: Dataset, focus: Focus) -> Vec<Finding> { [finding for finding in dataset.findings() if finding.has_part(focus)] }
 /// Whom a part is about, found once for all runs of a line.
 priv enum About { Fighters, Countries(facts.sweep.CountriesAsked), Division(facts.land.DivisionAbout) }
-/// Makes the parts of some findings for some runs, those of a line: one for each. Nothing when only the whole can say it: something is damaged, or a finding has no such part.
+/// Makes the parts of some findings for some runs, those of a line with its joins: one for each. Nothing when only the whole can say it: something is damaged, or a finding has no such part.
 ///
-/// The rows that the part is about are found first, in the few columns that name them; then the runs are gone through side by side for those rows alone, each once for all of the findings.
-pub fn find_part(on: record.file.Recording, runs: [u32], findings: [Finding], focus: Focus, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<Vec<Found>> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    if findings.is_empty() || !findings.all({ finding => finding.has_part(focus) }) { return .None }
+/// Where the recording holds them by country (`Finding.has_leaves`), only those leaves are read. Else the rows that the part is about are found first, in the few columns that name them; then the runs are gone through side by side for those rows alone, each once for all of the findings.
+pub fn find_part(on: record.file.Recording, runs: [u32], joins: [record.hour.Join], findings: [Finding], focus: Focus, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<Vec<Found>> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let held: Vec<u32> = [number for number in runs if on.run(number) is .Some(_)]
+    if focus is .Slots(slots) && part_from_leaves(on, held, findings, slots) is .Some(own) { return .Some(move own) }
+    // Where the file has it by country nobody goes through the runs.
+    if focus is .Slots(slots) && slots.len() == 1 && !findings.is_empty() && goes_as_recorded(on, joins) && leaves_read(on, held, findings, slots[0]) is .Some(read) { return .Some(move read) }
+    if findings.is_empty() || !findings.all({ finding => finding.has_part(focus) }) { return .None }
     let about: About = match focus {
         .Slots(slots) => {
             let reads: Vec<facts.kit.Field> = []
@@ -59,7 +65,7 @@ pub fn find_part(on: record.file.Recording, runs: [u32], findings: [Finding], fo
             let .Some(asked) = facts.sweep.CountriesAsked.in_runs(on, held, slots, reads, mut unpacker) catch { why => fail .Held(why) } else { return .None }
             .Countries(asked)
         }
-        .Opponents => .Fighters
+        .Opponents(_) => .Fighters
         .Division(division) => {
             let .Some(own) = facts.land.DivisionAbout.in_runs(on, held, division, mut unpacker) catch { why => fail .Held(why) } else { return .None }
             .Division(own)
@@ -131,7 +137,7 @@ pub fn PageQuestion.focus(question: PageQuestion) -> Option<Focus> {
     // Figures can be sorted and sifted in a turn. Where words are looked for every row has to be named first, and that is done beside the frames, once for the whole log.
     if !is_plain && facts.kit.wants_words(question.ask.sift, question.dataset.sift_columns()) { return .None }
     match question.dataset {
-        .LandBattlesLog => if is_plain && question.ask.limit == std.u32.MAX && filter.column == facts.land.BATTLES_COUNTRY { .Some(.Opponents) } else { .None }
+        .LandBattlesLog => if is_plain && question.ask.limit == std.u32.MAX && filter.column == facts.land.BATTLES_COUNTRY { .Some(.Opponents(filter.countries() ?? [])) } else if filter.countries() is .Some(slots) { .Some(.Slots(slots)) } else { .None }
         .ServiceRecord => if is_plain && filter.values.len() == 1 { .Some(.Division(filter.values[0])) } else { .None }
         _ => if filter.countries() is .Some(slots) { .Some(.Slots(slots)) } else { .None }
     }

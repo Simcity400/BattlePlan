@@ -30,9 +30,11 @@ fn Defines.compare(mut defines: Defines, before: content.layers.Definitions, tod
 }
 /// The game reads an absent integer as zero. Also withhold lookups of
 /// missing keys when the original stack's final Lua values are unknown.
-fn Defines.without_index(mut defines: Defines, why: str) {
+pub fn Defines.without_index(mut defines: Defines, why: str) {
     defines.missing_index = .Some(why.clone())
     let current = defines.marks()
     for key in move current.keys { let _ = defines.changed.insert(key) }
 }
+/// The numbers of the installed files, for whoever draws those files and says nothing of the campaign by them. None where nothing is withheld: then these are the same.
+pub fn Defines.as_installed(defines: Defines) -> Option<Defines> { if defines.changed.is_empty() && defines.missing_index is .None { .None } else { .Some(Defines { global: defines.global.clone(), notes: defines.notes }) } }
 pub fn Defines.withheld_count(defines: Defines) -> u64 { defines.changed.len() }

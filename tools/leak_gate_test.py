@@ -164,8 +164,8 @@ class Planted(unittest.TestCase):
 class Addresses(unittest.TestCase):
     def test_packed_reader_records_and_adjacent_addresses(self):
         records = (at("_NAME_RVA000X]anY100", "events.NO_OBJECT0@0000Jevents.Natio"),
-                   at("nt.EquipmentVariantX", "800dm1Bship.NO_FUEL_RANGE000Xaold10"))
-        adjacent = (at("ab", "events.no"), at("xy", "800dm1bship.no"))
+                   at("nt.EquipmentVariantX", "800gm1Bship.NO_FUEL_RANGE000Xaold10"))
+        adjacent = (at("ab", "events.no"), at("xy", "800gm1bship.no"))
         matcher = gate.Matcher([TERM], [], [])
         for encode in FORMS.values():
             self.assertEqual(matcher.scan_bytes("recorder.exe", encode(" ".join(records))), [])

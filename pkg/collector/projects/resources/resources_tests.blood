@@ -11,6 +11,18 @@ test "owners are read when they are new or touched, and all when somebody can't 
     assert select(5, false, mut prints, .None, .Some([])).is_whole
 }
 
+test "the daily state window reads every state and country even when no hook fired" {
+    let prints = collector.workers.owners.Prints.new()
+    let all: Vec<u32> = [1, 5, 26, 55]
+    let _ = select(0, true, mut prints, .Some(all.clone()), .Some([]))
+    for hour in 1..49i32 {
+        let selected = select(hour, false, mut prints, .Some(all.clone()), .Some([]))
+        if record.tables.Table.StateBaseResources.is_refresh(hour) {
+            assert selected.is_whole && selected.read_owners() == all
+        } else { assert !selected.reads_any() }
+    }
+}
+
 test "a state's recruits are missing together, and its places come as pairs" {
     let state = engine.raids.InputRow { state: 7, gate: 1, global_factor: -5, origin: 1, infrastructure_level: .Some(3), infrastructure_modifier: 9, supply_route: 0, recruitment: .Some([1, 2, 3, 4]) }
     let told = input_row(state)

@@ -148,7 +148,9 @@ test "the round signs of the arrows' file" {
 }
 
 test "what a person hears of a missing type" {
-    assert drawn_types().len() == 23 && drawn_types()[2] == "ag_child_defence_line" && drawn_types()[22] == "traderoute"
+    let names = drawn_types()
+    assert names.len() == 27 && names[2] == "ag_child_defence_line" && names[26] == "traderoute"
+    assert names[17] == "deployed_general_front_line_on_front" && names[20] == "deployed_general_front_line_far"
     assert told_missing("blitz") == "gfx/maparrows/maparrows.txt declares no arrowType blitz; battle-plan orders that would use it are not drawn."
     assert told_missing("active_raid_air") == "gfx/maparrows/maparrows.txt declares no arrowType active_raid_air; raid arrows that would use it are not drawn."
     assert told_missing("traderoute") == "gfx/maparrows/maparrows.txt declares no arrowType traderoute; trade-route lines are not drawn."

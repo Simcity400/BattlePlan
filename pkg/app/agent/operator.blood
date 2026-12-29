@@ -139,7 +139,7 @@ fn Operator.turn(mut own: Operator, asker: Asker, move turn: Turn) needs { Frame
 fn Operator.take_turn(mut own: Operator, move turn: Turn) needs { Frames } fails { agent.Failure } {
     turn.acts = std.mem.take(mut own.acts)
     turn.is_clock_held = own.is_clock_held
-    turn.draws = !own.is_undrawn
+    turn.draws = !own.is_undrawn && !own.place.draws_only_asked
     if own.only_looks && turn.acts.is_empty() && turn.events.is_empty() && turn.input.is_empty() && turn.reader.is_empty() { turn.is_only_look = true }
     own.seen = Frames.turn(move turn)?
     if own.seen.refused is .Some(why) && why.code != REFUSED { fail why.clone() }
@@ -253,6 +253,8 @@ fn Operator.settle_until(mut own: Operator, asker: Asker, end: u64, lets_fade: b
         if is_ready && (was_ready || !own.seen.has_window) { return Settled { is_settled: true, is_pictured: true } }
         was_ready = is_ready
         if !is_pictured && !is_moving && own.seen.map_closed() is .Some(why) { return Settled { is_settled: true, is_pictured: false, waiting: [waits("Map", why)] } }
+        // A page without a widget never gets a picture. Until 28 December every command on one took its whole limit, ten seconds.
+        if own.seen.is_bare && own.seen.awaited.is_empty() && !is_moving { return Settled { is_settled: true, is_pictured: false } }
         if !is_ready && is_past(end) { return Settled { is_settled: true, is_pictured: false, waiting: own.seen.unsettled() } }
         own.turn(asker, Turn { seconds: FRAME_SECONDS, look: Look { since } })?
         if !is_moving { own.breathe()? }
@@ -374,6 +376,12 @@ priv fn saved_joins(own: campaign.open.Campaign, notes: settings.campaigns.Campa
     let (joins, _) = saved.joins_for(about)
     joins
 }
+/// Validates that `path` is a readable recording header without unpacking every run directory or history.
+fn check_header(path: str) needs { record.file.Reading } fails { agent.Failure } {
+    if !record.settings.is_recording(path) { fail app.data.open_failure(path, .OtherFile) }
+    if !(std.sys.Fs.exists(path) ?? true) { fail app.data.open_failure(path, .Gone { path: path.clone() }) }
+    let _ = campaign.open.campaign_of(path) catch { why => fail app.data.open_failure(path, why) }
+}
 /// The same on a task of its own, while the app goes on.
 fn Operator.checked_to_open(mut own: Operator, asker: Asker, path: str, joins: std.BTreeMap<str, str>, branch: Option<i64>, hour: Option<i32>) -> Option<u64> needs { Outside, Frames } fails { agent.Failure } {
     let now = own.app()?
@@ -436,9 +444,18 @@ priv fn Operator.open(mut own: Operator, request: agent.request.Request, asker: 
     let joins = app.data.joins(request.list("join"))?
     let end = until(std.num.max(request.number("timeout") ?? OPEN_SECONDS, 1.0))
     let asked = request.whole("branch")
-    let branch = own.checked_to_open(asker, path, joins, asked, hour)?
+    if asked is .Some(wanted) && wanted < 0 { fail unknown_branch(wanted) }
+    let before = own.app()?
+    let had_shown = before.campaigns().shown().is_some()
+    let branch: Option<u64> = if joins.is_empty() && !had_shown {
+        check_header(path)?
+        if asked is .Some(wanted) { .Some(wanted.to_u64()) } else { .None }
+    } else {
+        own.checked_to_open(asker, path, joins, asked, hour)?
+    }
+    let main_branch = joins.is_empty() && !had_shown && asked.is_none() && hour.is_some()
     own.acts.push(.GuardOpen { path: path.clone() })
-    own.turn(asker, Turn { events: [.Launch(settings.app.Launch { recording: settings.paths.Path.of(path), joins, branch, hour, camera })] })?
+    own.turn(asker, Turn { events: [.Launch(settings.app.Launch { recording: settings.paths.Path.of(path), joins, branch, hour, camera, main_branch })] })?
     own.is_undrawn = true
     let opened = try own.wait_open(asker, path, end)
     own.is_undrawn = false
@@ -446,8 +463,13 @@ priv fn Operator.open(mut own: Operator, request: agent.request.Request, asker: 
     let now = own.app()?
     let .Some(shown) = now.campaigns().shown() else { fail agent.Failure.internal("The opened campaign has no history.") }
     let (id, extent) = (shown.branch.id, shown.branch.extent)
-    if asked is .Some(wanted) && (wanted < 0 || wanted.to_u64() != id) { fail unknown_branch(wanted) }
-    if hour is .Some(wanted) && (wanted < extent.first || wanted > extent.last) { fail app.data.outside(wanted, id, extent) }
+    let bad_branch = asked is .Some(wanted) && (wanted < 0 || wanted.to_u64() != id)
+    let bad_hour = hour is .Some(wanted) && (wanted < extent.first || wanted > extent.last)
+    if bad_branch || bad_hour {
+        if !had_shown && now.campaigns().shown_role() is .Some(role) { let _ = try own.turn(asker, Turn { events: [.Campaign(role, .Close)] }) }
+        if asked is .Some(wanted) && bad_branch { fail unknown_branch(wanted) }
+        if hour is .Some(wanted) && bad_hour { fail app.data.outside(wanted, id, extent) }
+    }
     let (name, file): (str, str) = (now.notes().value().name_of(shown.recording).to_owned(), shown.recording.path.text.clone())
     let recording = game.json.object([
         ("branch", game.json.of_u64(id)), ("first", app.data.time(extent.first)), ("last", app.data.time(extent.last)), ("name", game.json.of_text(name)), ("path", game.json.of_text(file)),

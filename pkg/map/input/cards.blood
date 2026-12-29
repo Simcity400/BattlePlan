@@ -198,15 +198,15 @@ fn card_of_mark(own: map.names.OccupationHit, seen: CardSeen, layer: Option<(map
         let .Some(rules) = icons.occupation_rules() else { return .None }
         return icon(.Of(.Occupation { state: own.state, token: "${rules.token(badge)}" }), seen, layer, rect)
     }
-    let .Some(province) = first_province(seen.world, own.state) else {
+    let .Some(province) = first_province(seen.world.basis(), own.state) else {
         let tip = map.base.Tooltip.default()
         tip.refused.insert("occupation marker state ${own.state}: no member province supplies the resistance hover", 1)
         return .Some(CardUnder { now: .Told(tip), rect: seen.hits.shown(layer, rect) })
     }
     icon(.Of(.Province { province, card: .OccupationMarker, routes: [], units: seen.chosen.units.units().to_vec(), wings: [] }), seen, layer, rect)
 }
-fn first_province(world: map.world.World, state: u32) -> Option<u32> {
-    let .Some(own) = world.basis().states.definitions().get_view(state) else { return .None }
+fn first_province(basis: map.world.Basis, state: u32) -> Option<u32> {
+    let .Some(own) = basis.states.definitions().get_view(state) else { return .None }
     if own.provinces.is_empty() { .None } else { .Some(own.provinces[0]) }
 }
 fn no_sea_area_tip() -> map.base.Tooltip {

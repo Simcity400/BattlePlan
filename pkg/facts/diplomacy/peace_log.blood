@@ -28,7 +28,7 @@ priv fn Term.counted(term: Term, count: u64) -> str {
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundParty { pub standing: u8, pub slot: u32, pub word: u32 }
 priv const TAGGED: u8 = 0
-priv const SHARED: u8 = 1
+const SHARED: u8 = 1
 priv const UNHELD: u8 = 2
 priv const NOT_NAMED: u8 = 3
 priv const NOBODY: FoundParty = FoundParty { standing: NOT_NAMED, slot: 0, word: 0 }
@@ -55,7 +55,7 @@ pub struct FoundPeace {
     pub terms: Vec<FoundTerm>
 }
 priv const TOLD: u8 = 0
-priv const TERMS_LOST: u8 = 1
+const TERMS_LOST: u8 = 1
 priv const UNREAD: u8 = 2
 @derive(Eq, record.rows.Value)
 pub struct PeaceDeals { pub log: facts.kit.LogRows, pub peaces: Vec<FoundPeace>, pub texts: Vec<Vec<u8>> }

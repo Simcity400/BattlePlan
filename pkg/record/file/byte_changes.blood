@@ -68,6 +68,8 @@ priv fn Plane.replay_hour_edits<W: Watcher>(mut plane: Plane, run: HourRun, rewr
                 let edit = next_edit()?
                 if !run.wanted.wants(row / CHUNK) { continue }
                 row -= run.wanted.first_row()
+                // Its cell may be an old one, on which no edit stands.
+                if watcher.passes(row) { continue }
                 edit.apply(plane.bytes(row), CHANGE_RUN, mut value)?
                 plane.put_bytes(row, value)?
                 if rewrite is .Structured { rule } && watcher.hears() {
@@ -230,14 +232,18 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
     let next: Vec<u8> = []
     let at: u64 = 0
     let reason: u64 = 0
+    let lasts = watcher.lasts_until()
     for run in runs {
+        // What nobody wants to hear of is read past, and its cell stays as it was.
+        let last_due = if watcher.passes(run.row) { 0 } else { run.due }
         let entry: i64 = 0
         value.clear()
         value.push_bytes(plane.bytes(run.row))
         for i in 0..run.changes {
             let state = marks.state(at)
             at += 1
-            let due = i < run.due
+            let due = i < last_due
+            let is_told = watcher.hears() && due && (i + 1 == last_due || hours[at] > lasts)
             if state != .Value {
                 if state == .Missing { reason += 1 }
                 if due {
@@ -257,7 +263,8 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
                     entry = entry.wrapping_add(c.zigzag()?)
                     if entry < 0 || entry.to_u64() >= entries { fail damaged(CHANGE_RUN, "names a dictionary entry out of range") }
                     if !due { continue }
-                    if i + 1 == run.due { texts.last.push((entry.to_u32(), run.row)) }
+                    if i + 1 == last_due { texts.last.push((entry.to_u32(), run.row)) }
+                    if !is_told { continue }
                     if texts.all {
                         let span = texts.spans[entry.to_u64()]
                         watcher.bytes(run.row, hours[at - 1], texts.words.view_of()[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()])
@@ -273,10 +280,10 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
             }
             if due {
                 std.mem.swap(mut value, mut next)
-                watcher.bytes(run.row, hours[at - 1], value)
+                if is_told { watcher.bytes(run.row, hours[at - 1], value) }
             }
         }
-        let ends_with_value = run.due > 0 && marks.state(at - run.changes + run.due - 1) == .Value
+        let ends_with_value = last_due > 0 && marks.state(at - run.changes + last_due - 1) == .Value
         if ends_with_value && codec != .Dictionary { plane.put_bytes(run.row, value)? }
     }
     c.finish("a key-major bytes chunk")?

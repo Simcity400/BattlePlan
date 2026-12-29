@@ -118,6 +118,7 @@ pub fn ruling_row(answer: facts.kit.Answer, key: u64) -> Option<u64> { balance_r
 pub struct PartiesDrawing { placing: Placing, shown: Map<u32, Vec<u32>> }
 pub fn PartiesDrawing.new() -> PartiesDrawing { PartiesDrawing { placing: Placing.nobody(), shown: Map.new() } }
 impl facts.sweep.Drawing for PartiesDrawing {
+    fn is_plain(_drawing: PartiesDrawing) -> bool { true }
     fn looks_at(_drawing: PartiesDrawing) -> Vec<facts.kit.Field> { parties_reads() }
     fn put_lines(mut drawing: PartiesDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS)

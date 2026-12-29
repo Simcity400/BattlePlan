@@ -21,7 +21,7 @@ pub struct LoadAsk {
 /// The picture that the map opens with. It decides what is read first.
 pub struct Opening {
     pub options: map.layers.run.MapOptions
-    /// None for the game's own: the whole map from south to north.
+    /// A saved place, or none until the viewing country is read from the recording.
     pub placement: Option<map.base.Placement>
     pub viewport: [u32; 2]
     /// Whether the interface is drawn over the map. A free camera has none.
@@ -36,6 +36,8 @@ pub struct BasisGiven {
     pub decode: content.image.Decode
     /// What is made beside the readers, for whoever has the parts read behind them.
     ahead: Option<view Ahead> = .None
+    /// How the player has the camera lean, where the settings say it.
+    tilt: Option<f32> = .None
 }
 
 /// The pictures of the map that say what lies where, one byte a province pixel.
@@ -57,6 +59,8 @@ pub struct Bitmaps {
 pub struct Movement {
     pub map: content.map.movement.MovementMap
     pub defines: content.map.movement.MovementDefines
+    /// Those by which a time is told: the campaign's, each with why it is withheld. `defines` are of the installed files, for what is drawn.
+    pub told: Result<content.map.movement.MovementDefines, str>
 }
 
 /// What the game's files say of its models and entities.
@@ -73,7 +77,10 @@ pub linear struct Basis {
     pub game_version: str
     pub texture_quality: u8
     pub decode: content.image.Decode
+    /// Those of the campaign: what of them the installed files can't vouch for is withheld. For everything that is told in words and numbers.
     pub rules: content.defines_values.Defines
+    /// Those of the installed files, one or none where nothing of `rules` is withheld (`Basis.drawing_rules`).
+    pub installed_rules: Vec<content.defines_values.Defines>
     /// The rules with those for graphics from the visual mods. One, or none when no mod changes any.
     pub art_rules: Vec<content.defines_values.Defines>
     pub names: content.names.key_name_products.KeyNameProducts
@@ -216,7 +223,9 @@ pub fn Basis.picked_land(basis: Basis) -> map.base.PickedLand from { basis } { m
 pub fn Basis.heights(basis: Basis) -> map.base.HeightField from { basis } { map.base.HeightField { width: basis.bitmaps.heights.width, height: basis.bitmaps.heights.height, values: basis.bitmaps.heights.indices } }
 
 /// The rules that say how things look: the visual mods' if the layers show them.
-pub fn Basis.rules_for(basis: Basis, layers: content.layers.Layers) -> view content.defines_values.Defines from { basis } { if layers.shows_visual_mods() && !basis.art_rules.is_empty() { basis.art_rules[0] } else { basis.rules } }
+pub fn Basis.rules_for(basis: Basis, layers: content.layers.Layers) -> view content.defines_values.Defines from { basis } { if layers.shows_visual_mods() && !basis.art_rules.is_empty() { basis.art_rules[0] } else { basis.drawing_rules() } }
+/// The rules of the files that are drawn, without the visual mods'. Models, icons and ways are of the installed game also where the campaign had another one, and so are the numbers that place them. What is told goes by `Basis.rules`.
+pub fn Basis.drawing_rules(basis: Basis) -> view content.defines_values.Defines from { basis } { if basis.installed_rules.is_empty() { basis.rules } else { basis.installed_rules[0] } }
 
 /// Combat counters and windows use the same province assignments, widths and checks.
 pub fn Basis.combat_terrain(basis: Basis) -> map.base.TerrainContent needs { content.Reading } fails { content.Failure } {

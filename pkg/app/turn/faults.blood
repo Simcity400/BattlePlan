@@ -63,8 +63,8 @@ pub fn SurfaceHealth.is_well(mut health: SurfaceHealth) { health.refused_since =
 /// Opens a card, for the start as well as after a lost one: a task of its own, because the driver takes 0.34 s, and `Made.Card` when it is there or can't be had. Without a card the app
 /// takes its turns all the same and answers `Drew.NoCard`; when none can be had any more it ends with that sentence. `window`: none in a hidden session.
 ///
-/// `recalled`: what `app.start.recalled_pipelines` has read. `artwork` gets a hand of its own on the card, because the tasks that load pictures draw with it.
-pub fn open_card(ask: wgpu.CardAsk, window: Option<wgpu.Window>, recalled: Vec<u8>, artwork: shade.Artwork, inbox: Inbox) needs { wgpu.Gpu, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, sys.process.Native } {
+/// `size`: that of the window, for its first picture (`OpenedCard.equipped`). `recalled`: what `app.start.recalled_pipelines` has read. `artwork` gets a hand of its own on the card, because the tasks that load pictures draw with it.
+pub fn open_card(ask: wgpu.CardAsk, window: Option<wgpu.Window>, size: Option<window.Size>, recalled: Vec<u8>, artwork: shade.Artwork, inbox: Inbox) needs { wgpu.Gpu, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, sys.process.Native } {
     app.base.reached("card asked")
     let from = inbox.marks.begin()
     let opened = opened_card(ask, window, recalled)
@@ -78,7 +78,7 @@ pub fn open_card(ask: wgpu.CardAsk, window: Option<wgpu.Window>, recalled: Vec<u
         inbox.put_now(.CardSoon(both.card.again()))
     }
     from = inbox.marks.begin()
-    let ready: Result<OpenedCard, str> = match move opened { .Ok(both) => both.equipped(), .Err(why) => .Err(why) }
+    let ready: Result<OpenedCard, str> = match move opened { .Ok(both) => both.equipped(size), .Err(why) => .Err(why) }
     inbox.marks.end(from, { => "card: programs of the window" })
     inbox.put_now(.Card(move ready))
 }
@@ -115,9 +115,9 @@ pub fn hidden_card(ask: wgpu.CardAsk, recalled: [u8]) -> Result<wgpu.Card, str> 
 }
 /// What it can't use only makes the first pictures slower. A card that is lost over it says so at the first picture.
 priv fn recall(mut card: wgpu.Card, recalled: [u8]) needs { wgpu.Gpu } { let _ = try card.recall(app.start.pipelines_of(recalled, card.about)) }
-/// What the card's own task is asked. `Open`: a card for this window, or for a picture of the app's own.
+/// What the card's own task is asked. `First`: the card of a start, for a window of this size. `Open`: another one for this window, or one for a picture of the app's own.
 @derive(Copy, Eq)
-pub enum CardOrder { Open(Option<wgpu.Window>), Over }
+pub enum CardOrder { First(wgpu.Window, window.Size), Open(Option<wgpu.Window>), Over }
 /// The card's own task, from the start of the program to its end: opens one for each order. The first comes as soon as the window is there, which is long before the app is (`first_window`).
 ///
 ///     fork { keep_cards(ask, recalled, artwork, cards, inbox) }
@@ -126,8 +126,8 @@ pub fn keep_cards(ask: wgpu.CardAsk, recalled: Vec<u8>, artwork: shade.Artwork, 
         let order = (try orders.recv()).ok() ?? .Over
         // The lost card, or the last one, goes before another is opened.
         artwork.take_card(.None)
-        let .Open(window) = order else { return }
-        open_card(ask, window, recalled, artwork, inbox)
+        let (window, size): (Option<wgpu.Window>, Option<window.Size>) = match order { .First(own, size) => (.Some(own), .Some(size)), .Open(own) => (own, .None), .Over => return }
+        open_card(ask, window, size, recalled, artwork, inbox)
     }
 }
 /// As if the driver had said it, for scripts (`Act.LoseCard`).

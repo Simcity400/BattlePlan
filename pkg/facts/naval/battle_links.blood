@@ -103,6 +103,33 @@ fn LinkWatch.end(mut watch: LinkWatch, through: i32, mut links: BattleLinks) {
     links.changes = [links.changes[at.to_u64()].clone() for at in order]
 }
 
+/// The memory that a part would give back, about.
+fn LinkWatch.weight(watch: LinkWatch, links: BattleLinks) -> u64 { watch.book.weight() + (links.rows.len() + links.changes.len()) * std.mem.size_of<LinkShown>() }
+/// Takes out what nothing changes any more. The texts are few and looked for again, so they stay for the last part.
+fn LinkWatch.shed(mut watch: LinkWatch, mut links: BattleLinks) -> BattleLinks {
+    let part = std.mem.replace(mut links, BattleLinks.nothing())
+    part.log = watch.book.shed()
+    links.texts = std.mem.take(mut part.texts)
+    part
+}
+/// The rows of a run out of its parts.
+fn BattleLinks.joined(move parts: Vec<BattleLinks>) -> BattleLinks {
+    let all = BattleLinks.nothing()
+    let logs: Vec<facts.kit.LogRows> = []
+    let changes: Vec<LinkShown> = []
+    for part in move parts {
+        let BattleLinks { log, rows, changes: told, texts } = part
+        logs.push(log)
+        changes.append_move(told)
+        all.rows.append_move(rows)
+        all.texts = texts
+    }
+    let (log, order) = facts.sweep.joined_log(logs)
+    all.log = log
+    all.changes = [changes[at.to_u64()].clone() for at in order if at.to_u64() < changes.len()]
+    all
+}
+
 fn LinkWatch.hour(mut watch: LinkWatch, past: facts.sweep.Past, at: BattleHour, mut links: BattleLinks) {
     let is_placed_anew = at.is_anew || [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS].any({ table => stirred(past, table) })
     // In hours in which nobody can tell the battles the holders move unseen, and the run may begin with such hours.
@@ -423,21 +450,4 @@ pub fn battle_links_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Na
         }
     }
     names
-}
-/// The rows of a run out of its parts.
-fn BattleLinks.joined(move parts: Vec<BattleLinks>) -> BattleLinks {
-    let all = BattleLinks.nothing()
-    let logs: Vec<facts.kit.LogRows> = []
-    let changes: Vec<LinkShown> = []
-    for part in move parts {
-        let BattleLinks { log, rows, changes: told, texts } = part
-        logs.push(log)
-        changes.append_move(told)
-        all.rows.append_move(rows)
-        all.texts = texts
-    }
-    let (log, order) = facts.sweep.joined_log(logs)
-    all.log = log
-    all.changes = [changes[at.to_u64()].clone() for at in order if at.to_u64() < changes.len()]
-    all
 }

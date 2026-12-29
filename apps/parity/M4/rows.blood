@@ -115,8 +115,8 @@ priv fn play(mut stage: Stage, basis: map.world.Basis, on: record.file.Recording
             made.asked.push(std.perf.now_ns() - now)
             if has_moved { made.moved += 1 }
         }
-        let scene = map.layers.run.Scene { hour: stage.columns.look(stage.history), world: stage.parts.world(basis), options: stage.options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }, ground, marks: .Some(stage.marks), later: true }
-        stage.layers.build(scene, .Every, map.layers.run.Deal { jumps: shown is .None })
+        let scene = map.layers.run.Scene { hour: stage.columns.look(stage.history), world: stage.parts.world(basis), options: stage.options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }, ground, marks: .Some(stage.marks), later: true, jumps: shown is .None }
+        stage.layers.build(scene, .Every)
         made.steps += 1
         let .Some(slot) = stage.layers.slot(.Counters) else { continue }
         let is_built = slot.out.counters[0].hour() == .Some(at.hour)

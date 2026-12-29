@@ -108,6 +108,7 @@ def private_setup(pack, sources, stage, version, profile, key, compiler, name, s
             text = re.sub(r"(?m)^[ \t]*(?:SendMessage .*HWND_BROADCAST|System::Call 'shell32::SHChangeNotify).*", "", text)
             need("HWND_BROADCAST" not in text and "SHChangeNotify" not in text, f"{filename} still notifies the user's shell")
             if filename == "setup_recovery.nsh":
+                # Nobody starts a program from a fixture or touches the live profile.
                 launch = r"""nsExec::Exec /TIMEOUT=120000 '"$BpStage\${BP_CLI_EXE}" --help'"""
                 if not starts:
                     text = once(text, launch, "Push 0")
@@ -120,6 +121,8 @@ def private_setup(pack, sources, stage, version, profile, key, compiler, name, s
   ${EndIf}
 ''')
             elif filename == "setup_coordination.nsh":
+                # Exercise the real nsExec command, but direct it to a private
+                # witness even when the staged CLI is a real release binary.
                 need(text.count("session stop") == 1, "Unexpected call to the installed CLI")
                 text = once(text, r'"$INSTDIR\${BP_CLI_EXE}" session stop',
                             f'"{sys.executable}" -I -S "{profile / "session.py"}" session stop')
@@ -258,7 +261,10 @@ with (root / "session.txt").open("a", encoding="utf-8") as log:
         prior = profile / "old"
         stage = out / "package/stage"
         fixtures.create_synthetic_prebuilt(prior, previous_version, "Alpha")
-        for name in ("dxil.dll", "dxcompiler.dll", "LICENSE", "THIRD-PARTY-NOTICES.txt"):
+        # The previous installer carries both compiler DLLs. Upgrade must retire them.
+        for name in ("dxil.dll", "dxcompiler.dll"):
+            shutil.copyfile(prior / "SDL3.dll", prior / name)
+        for name in ("LICENSE", "THIRD-PARTY-NOTICES.txt"):
             shutil.copyfile(stage / name, prior / name)
         prior_files = digests(prior)
         expected = {name: digest for name, digest in prior_files.items() if name not in EXTRA}
@@ -287,10 +293,14 @@ with (root / "session.txt").open("a", encoding="utf-8") as log:
 
     def run(exe, *, stop=None):
         log = profile / (exe.parent.name + ".log")
+        # NSIS normally detaches a second process to remove itself. Give the
+        # copy its installation path explicitly and wait for its actual result.
         flags = ["/S", "/P", f"/LOG={log}"]
         command = [exe, *flags]
         if exe == uninstall:
             copy = shutil.copyfile(uninstall, profile / "remove.exe")
+            # NSIS reads everything after _?= literally. Quoting that last
+            # argument makes the uninstaller detach when the path has spaces.
             command = subprocess.list2cmdline([copy, *flags]) + f" _?={install}"
         wanted = receipt.read_text(encoding="utf-8")
         if (install / "battleplan-cli.exe").is_file():
@@ -392,6 +402,8 @@ foreach ($item in ($env:BP_LINKS | ConvertFrom-Json)) {
         script, shot, snapshot = (profile / f"{turn}.{kind}" for kind in ("json", "png", "snapshot.json"))
         script.write_text(json.dumps(["settle"]), encoding="utf-8")
         opened = value(r"Software\Classes\BattlePlan.Recording\shell\open\command", "").replace("%1", str(campaign))
+        # Keep the chosen --data outside the child process's default folders.
+        # An explicit, independent folder disables discovery of the user's game.
         isolated = dict(env, APPDATA=str(profile / "empty-roaming"), LOCALAPPDATA=str(profile / "empty-local"))
         words = subprocess.list2cmdline(["--headless", "--data", profile / "APPDATA", "--script", script,
                                        "--snapshot", snapshot, "--shot", shot, "--size", "1280x720"])
@@ -446,6 +458,8 @@ foreach ($item in ($env:BP_LINKS | ConvertFrom-Json)) {
         print(f"PASS interrupted upgrade and failed retry, staged {during}, kept all {len(before)} originals", flush=True)
         (install / "WebView2Loader.dll").write_bytes(b"old loader")
         run(new, stop="interrupt")
+        # An interrupted backup and an older, unmarked Rust backup can
+        # never be trusted for rollback. Retire them on success.
         for name in ("recovery-44-123", "recovery-44--765"):
             leftover = install / name
             leftover.mkdir()
@@ -482,6 +496,8 @@ foreach ($item in ($env:BP_LINKS | ConvertFrom-Json)) {
         remaining = set(digests(install)) if install.is_dir() else set()
         need(remaining == leftovers, f"Unexpected removal result {remaining}")
         print(f"PASS shortcut choices and targets. Rust removal, extra files: {sorted(remaining)}", flush=True)
+        # The old-version stand-ins also include the new runtime pair. Lay them
+        # with Blood's setup to exercise a second update with both already present.
         previous = private_setup(pack, laid / WINDOWS, prior, previous_version, profile, key, compiler, "previous")
         run(previous)
         verify(prior_files, previous_version)
@@ -534,7 +550,6 @@ def main():
     parser.add_argument("--version")
     parser.add_argument("--makensis", type=Path)
     parser.add_argument("--prebuilt-dir", type=Path)
-    parser.add_argument("--dxc-archive", type=Path)
     parser.add_argument("--feed", default="none")
     parser.add_argument("--fixtures", action="store_true")
     parser.add_argument("--collector", type=Path, help="Include a real release DLL in a fixture build")
@@ -553,9 +568,9 @@ def main():
     need(args.version, "Pass --version")
     need(args.rehearse or not (args.uninstall_first or args.rust_package), "--rust-package and --uninstall-first need --rehearse")
     if args.fixtures:
-        need(not (args.prebuilt_dir or args.dxc_archive) and args.feed == "none", "Keep fixture inputs separate")
+        need(not args.prebuilt_dir and args.feed == "none", "Keep fixture inputs separate")
     else:
-        need(args.prebuilt_dir and args.dxc_archive and not args.collector, "Pass --prebuilt-dir and --dxc-archive or --fixtures")
+        need(args.prebuilt_dir and not args.collector, "Pass --prebuilt-dir or --fixtures")
     out = disposable(args.out.resolve())
     laid = args.laid_root.resolve() if args.laid_root else out / "switched"
     if not args.laid_root:
@@ -576,17 +591,16 @@ def main():
     need(compiler, "Pass --makensis")
     compiler = compiler.resolve()
     _, label, _, _ = pack.parse_version(args.version)
-    binaries, dxc = args.prebuilt_dir, args.dxc_archive
+    binaries = args.prebuilt_dir
     if args.fixtures:
         binaries = fixtures.create_synthetic_prebuilt(out / "standins", args.version, label)
-        dxc = fixtures.create_synthetic_dxc_zip(out / "dxc.zip")
         if args.collector:
             shutil.copyfile(args.collector, binaries / "collector.dll")
     commit, date = subprocess.check_output(["git", "show", "-s", "--format=%H %ct", "HEAD"], cwd=ROOT, text=True).split()
     target = out / "package"
     subprocess.run([sys.executable, laid / "tools/package_release.py", "pack", "--platform", "windows-x86_64",
                     "--commit", commit, "--source-date", date, "--version", args.version, "--profile", "release-lto",
-                    "--feed", args.feed, "--prebuilt-dir", binaries, "--dxc-archive", dxc, "--out", target,
+                    "--feed", args.feed, "--prebuilt-dir", binaries, "--out", target,
                     "--makensis", compiler, *(["--allow-unpinned-fixtures"] if args.fixtures else [])], check=True)
     listing = target / "windows-package-manifest.json"
     manifest = json.loads(listing.read_text())

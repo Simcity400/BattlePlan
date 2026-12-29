@@ -56,6 +56,20 @@ fn Play.is_direct(play: Play) -> bool { play is .Direct(_) }
 fn Play.is_named(play: Play) -> bool { play is .Stage { .. } | .Direct(_) }
 fn Play.is_place(play: Play) -> bool { play is .BuildingIdle | .BuildingDamaged | .AmbientIdle }
 
+/// The clocks of the root at the recorded hour. A random start or a loop
+/// makes the position in the clip different from the time since entry.
+@derive(Copy, Eq)
+pub struct Observed { pub variation: u32, pub age: f32, pub position: f32 }
+
+pub fn Play.observed(play: Play, name: u32, variation: u32, age: u64, position: u64) -> Option<Observed> {
+    let at = play.state().at.to_u64()
+    if at >= FIXED.len() || content.parser.variable_hash(std.bytes.of_str(FIXED[at])) != name { return .None }
+    let elapsed = std.f64.from_bits(age).to_f32()
+    let seconds = std.f64.from_bits(position).to_f32()
+    if !elapsed.is_finite() || elapsed < 0.0f32 || !seconds.is_finite() || seconds < 0.0f32 { return .None }
+    .Some(Observed { variation, age: elapsed, position: seconds })
+}
+
 /// One figure as it stands now.
 @derive(Copy, Eq)
 pub struct Instance {
@@ -75,6 +89,7 @@ pub struct Instance {
     pub phase: f32 = 0.0f32
     /// Whether `phase` is how far at most, and chance says how far.
     pub phase_is_range: bool = false
+    pub observed: Option<Observed> = .None
     /// Whether the model's picture has several looks, and whether they follow one another.
     pub has_looks: bool = false
     pub looks_move: bool = false

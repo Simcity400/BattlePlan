@@ -1,0 +1,29 @@
+/// The game's numbers that the looks of the map depend on (`record.looks.Rules`), from the content that a recording is made with. The map takes them from the same content.
+namespace publish.live
+
+/// The numbers can't be read, for this reason. The recording then gets no looks, and whoever opens it works them out or says why not.
+pub struct NoRules { pub why: str }
+
+/// What to ask `derived.kit.read_definitions` for besides what the writers want. A recorder that reads definitions anyway mounts the
+/// content once and not twice.
+///
+///     let wanted = writers_want
+///     for one in publish.live.look_definitions() { wanted.push(one) }
+///     let known = derived.kit.read_definitions(place, length, identity, options, wanted)
+///     let rules = (try publish.live.rules_in(known)).ok()
+pub fn look_definitions() -> Vec<derived.kit.Definition> { [.Define(define_of(one)) for one in record.looks.RULE_DEFINES] }
+
+priv fn define_of(one: record.looks.RuleDefine) -> derived.kit.Define { derived.kit.Define { section: one.section.clone(), name: one.name.clone(), form: if one.whole { .Int32 } else { .Fixed5 } } }
+
+/// The rules out of definitions that were read with `look_definitions` among them.
+pub fn rules_in(definitions: derived.kit.Definitions) -> record.looks.Rules fails { NoRules } {
+    let numbers: [i64; 6] = [0; 6]
+    for at in 0..record.looks.RULE_DEFINES.len() {
+        let define = define_of(record.looks.RULE_DEFINES[at])
+        match definitions.define(define.section, define.name) {
+            .Ok(number) => numbers[at] = number
+            .Err(why) => fail NoRules { why }
+        }
+    }
+    record.looks.Rules.of(numbers)
+}

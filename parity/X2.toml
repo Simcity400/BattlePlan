@@ -260,11 +260,13 @@ line = "the last word of an input method after the caret has gone elsewhere"
 lines = 0
 shown = "pkg/ui/field/field_tests.blood: the last word of a composition goes where it was composed, wherever the caret is by then"
 reason = "Somebody composes, then marks other letters with the pointer, keys or a screen reader, and only then the input method hands over its word. egui 0.36.2 puts it over what is marked now (text_edit/builder.rs, ImeEvent::Commit) and leaves the unfinished letters standing. Ours puts it in the place of those letters. The Rust side of the comparison never moves the caret within a composition, so no line of it shows this"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"
 
 [[allowed]]
 case = "controls"
 line = "the two arrows of the update button in a picture of the app"
 lines = 0
 reason = "Among the icons of the sidebar this one alone is drawn by egui itself in the Rust app (chrome-controls/src/glyph.rs), whose lines end cut straight. Ours comes from the sheet of all other icons, whose lines end round. In a picture of the whole window 21 pixels at the ends of the two arrows differ by up to 24 steps; place, size and ink are the same"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-28, 15:11 (notes/decisions.md)"

@@ -3,9 +3,9 @@ namespace app.data
 
 /// `columns`: their keys, that of the name among them if the dataset has names. A row has a cell for each.
 struct Sheet {
+    is_gap: bool = false
     missing: Option<value.missing.Missing> = .None
     population: value.missing.Population = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
-    carry: Option<str> = .None
     columns: Vec<str> = []
     families: Vec<Family> = []
     rows: Vec<Row> = []
@@ -80,7 +80,7 @@ priv fn said_cell(saying: facts.kit.Saying) -> Cell {
         .NotRecorded => .Text(value.not_recorded(saying.reason))
         .NotApplicable => .Text(value.not_applicable(saying.reason))
         .Pending => .Text(value.pending(saying.reason))
-        .Partial | .AtLeast => .Word(saying.reason.text().to_owned())
+        .Partial | .AtLeast => .Empty
     }
 }
 priv fn text_cell(names: facts.kit.Names, text: u64, named: u64) -> Cell { if text < names.texts.len() && names.texts[text][named] is .Some(own) { .Text(own.clone()) } else { .Empty } }
@@ -88,7 +88,7 @@ priv fn text_cell(names: facts.kit.Names, text: u64, named: u64) -> Cell { if te
 /// An answer with the names of all of its rows. `keys`: how the rows are called, `labels`: how the parts are.
 fn sheet_of(descriptor: facts.all.Descriptor, answer: facts.kit.Answer, rows: [u32], names: facts.kit.Names, keys: [str], parts: facts.kit.PartNames) -> Sheet {
     let places = places_of(descriptor)
-    let sheet = Sheet { missing: answer.missing.clone(), population: answer.population.clone(), carry: answer.note.clone() }
+    let sheet = Sheet { missing: answer.missing.clone(), population: answer.population.clone() }
     for column in descriptor.columns { if !column.is_family { sheet.columns.push(column.key.clone()) } }
     for at in 0..answer.parts.len() {
         let part: view facts.kit.PartColumn = answer.parts[at]
@@ -110,7 +110,7 @@ const WORLD: u64 = 0
 const NOT_NAMED: str = "This chart reads no country names (world.countries), so its lines are not named."
 /// The lines of a series at an hour, a row for each, called by their numbers: `#5`, or `#5:army` where each has several measures or parts. `who_holds` names them.
 fn series_sheet(descriptor: facts.all.Descriptor, answer: facts.kit.Answer) -> Sheet {
-    let sheet = Sheet { missing: answer.missing.clone(), population: answer.population.clone(), carry: answer.note.clone(), columns: [NAME.clone(), PAINT.clone(), ART.clone()] }
+    let sheet = Sheet { missing: answer.missing.clone(), population: answer.population.clone(), columns: [NAME.clone(), PAINT.clone(), ART.clone()] }
     for column in descriptor.columns { sheet.columns.push(column.key.clone()) }
     for key in [SLOT, PART, KEY] { sheet.columns.push(key.clone()) }
     if sheet.missing is .Some(_) { return sheet }

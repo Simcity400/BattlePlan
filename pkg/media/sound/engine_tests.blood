@@ -318,3 +318,132 @@ test "resampling a 48,000 Hz file to mixer words allocates only once" {
         assert words.len() > 0 && allocs <= 1
     }
 }
+
+test "a muted engine without logging asks for no files, drops loaded samples, and reloads when unmuted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book(two_songs())?
+        let engine = Engine.new(false)
+        engine.set_book(.Some(book))
+        engine.name("plain")
+        engine.set_chances(.Some([.Some(1.0), .Some(1.0)]))
+        let plain = Emitter { maker: .Model(1), effect: 0, position: [0.0, 0.0, 0.0], age: 0.0, group: .Units, restart: false }
+        let quiet = Mix { muted: true, ..full() }
+        engine.picture(Moment { listener: Listener.nowhere(), mix: quiet, jumped: false, since: 0.02, elapsed: 0.02, hour: .Some(5) }, [plain])
+        assert engine.take_wanted().is_empty()
+        assert !engine.holds_samples() && engine.song() is .None && !engine.lacks_song()
+
+        engine.set_mix(full())
+        let wanted = engine.take_wanted()
+        assert wanted == [.Sound(0)]
+        engine.provide(0, .Some(Vec.filled(400000, 1000i16)))
+        assert engine.holds_samples()
+        let block: Vec<i16> = []
+        engine.render(mut block, BLOCK)
+        assert block[2046] == 1000 && block[2047] == 1000
+
+        engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.02, elapsed: 0.02, hour: .Some(5) }, [plain])
+        assert engine.song().is_some()
+        engine.set_mix(quiet)
+        assert !engine.holds_samples() && engine.song() is .None
+        engine.provide(0, .Some(Vec.filled(400000, 1000i16)))
+        assert !engine.holds_samples()
+
+        engine.set_mix(full())
+        assert engine.take_wanted() == [.Sound(0)]
+        engine.provide(0, .Some(Vec.filled(400000, 1000i16)))
+        assert engine.holds_samples()
+        engine.render(mut block, BLOCK)
+        assert block[2046] == 1000 && block[2047] == 1000
+    }
+}
+
+test "a one-shot muted mid-effect runs out in silence and does not reload on unmute, while a loop stays alive" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let engine = Engine.new(false)
+        engine.set_book(.Some(book))
+        engine.name("brief")
+        engine.name("round")
+        let brief = Emitter { maker: .Model(1), effect: 0, position: [0.0, 0.0, 0.0], age: 0.0, group: .Units, restart: false }
+        let quiet = Mix { muted: true, ..full() }
+        // Start a 2048-frame one-shot and render 512 frames before muting.
+        engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.02, elapsed: 0.02, hour: .Some(5) }, [brief])
+        assert engine.take_wanted() == [.Sound(1)]
+        engine.provide(1, .Some(Vec.filled(4096, 1000i16)))
+        let block: Vec<i16> = []
+        engine.render(mut block, 512)
+        assert block[1022] == 1000 && block[1023] == 1000 && engine.census().3 == 1
+        // Mute and let 3 seconds (> 132,300 frames) play: the 2048-frame one-shot must run out.
+        engine.set_mix(quiet)
+        assert !engine.holds_samples()
+        for _ in 0..130 { engine.render(mut block, BLOCK) }
+        assert !engine.sounds() && engine.census().3 == 0
+        // Unmuting must not reload or replay the finished one-shot.
+        engine.set_mix(full())
+        assert engine.take_wanted().is_empty() && !engine.sounds()
+        engine.render(mut block, BLOCK)
+        assert block[2046] == 0 && block[2047] == 0
+
+        // A looping effect muted mid-playback for 3 seconds stays live and reloads on unmute.
+        let round = Emitter { maker: .Model(2), effect: 1, position: [0.0, 0.0, 0.0], age: 0.0, group: .Units, restart: false }
+        engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.02, elapsed: 0.02, hour: .Some(5) }, [round])
+        assert engine.take_wanted() == [.Sound(1)]
+        engine.provide(1, .Some(Vec.filled(4096, 1000i16)))
+        engine.render(mut block, 512)
+        assert block[1022] == 1000
+        engine.set_mix(quiet)
+        for _ in 0..130 { engine.render(mut block, BLOCK) }
+        assert engine.sounds() && engine.census().3 == 1
+        engine.set_mix(full())
+        assert engine.take_wanted() == [.Sound(1)]
+        engine.provide(1, .Some(Vec.filled(4096, 1000i16)))
+        engine.render(mut block, BLOCK)
+        assert block[2046] == 1000 && block[2047] == 1000
+    }
+}
+
+test "a failed sound reply received while muted stops waiting voices and does not reload on unmute" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let engine = Engine.new(false)
+        engine.set_book(.Some(book))
+        engine.name("plain")
+        let plain = Emitter { maker: .Model(1), effect: 0, position: [0.0, 0.0, 0.0], age: 0.0, group: .Units, restart: false }
+        engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.02, elapsed: 0.02, hour: .Some(5) }, [plain])
+        assert engine.take_wanted() == [.Sound(0)] && engine.census().3 == 1
+        engine.set_mix(Mix { muted: true, ..full() })
+        engine.provide(0, .None)
+        assert !engine.sounds() && engine.census().3 == 0
+        engine.set_mix(full())
+        assert engine.take_wanted().is_empty() && !engine.sounds()
+    }
+}
+
+test "a fresh unmuted voice for an evicted sound does not advance while reloading" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let engine = Engine.new(false)
+        engine.set_book(.Some(book))
+        engine.name("brief")
+        let first = Emitter { maker: .Model(1), effect: 0, position: [0.0, 0.0, 0.0], age: 0.0, group: .Units, restart: false }
+        engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.02, elapsed: 0.02, hour: .Some(5) }, [first])
+        assert engine.take_wanted() == [.Sound(1)]
+        engine.provide(1, .Some(Vec.filled(4096, 1000i16)))
+        let block: Vec<i16> = []
+        for _ in 0..3 { engine.render(mut block, BLOCK) }
+        assert !engine.sounds()
+        engine.rest(100)
+        engine.evict(1.0)
+        assert !engine.holds_samples()
+        let second = Emitter { maker: .Model(2), effect: 0, position: [0.0, 0.0, 0.0], age: 0.0, group: .Units, restart: false }
+        engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.02, elapsed: 0.02, hour: .Some(5) }, [second])
+        assert engine.take_wanted() == [.Sound(1)]
+        engine.render(mut block, BLOCK)
+        assert block[2046] == 0 && block[2047] == 0
+        engine.provide(1, .Some(Vec.filled(4096, 1000i16)))
+        engine.render(mut block, BLOCK)
+        assert block[2046] == 1000 && block[2047] == 1000
+        engine.render(mut block, BLOCK)
+        assert block[2046] == 1000 && block[2047] == 1000
+    }
+}

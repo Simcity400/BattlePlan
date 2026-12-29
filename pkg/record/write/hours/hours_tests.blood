@@ -40,11 +40,10 @@ priv fn write_from(mut writer: HourWriter, mut store: record.columnar.store.Stor
         if (hour - FIRST + 1) % way.commits == 0 {
             writer.commit_in_steps(store, CALLER, { => way.in_steps })?
             // Another thread would lay out what the call before returned. Without its image it is done here.
-            let _ = beside.after_commit_in_steps(mut writer, .None, { => way.in_steps })?
+            let _ = beside.after_commit_in_steps(mut writer, .None, { => way.in_steps }, { => true })?
         }
     }
     writer.finish_run(CALLER)?
-    beside.end(mut writer)?
 }
 
 priv fn write_whole(path: str, way: Way) needs { record.write.Writing } fails { record.write.NotWritten } {
@@ -64,10 +63,7 @@ priv fn write_rest(path: str, way: Way) needs { record.write.Writing } fails { r
     let writer = HourWriter.resume(move fd, container, SOON, RECORDING, made_recorded())?
     defer writer.close()
     if writer.found.view_of() != CALLER { fail .Misused { why: "the caller's own state is another" } }
-    let .Some(open) = writer.open() else {
-        let beside = way.beside(path)
-        return beside.end(mut writer)?
-    }
+    let .Some(open) = writer.open() else { return }
     let store = made_store(FIRST)
     let _ = writer.rebuild(container, mut store) { _ => () }?
     write_from(mut writer, mut store, way, path, open.next)?
@@ -105,6 +101,60 @@ test "every hour of the store reads back from the recording, with compactions an
                 std.sys.Fs.remove("b$seed")?
                 std.sys.Fs.remove("a$seed")?
             }
+        }
+    }
+}
+
+/// How many tables a recording has that only the recorder reads.
+priv fn own_tables(path: str) -> u64 needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let directory = container.run_directory(container.runs[0], mut unpacker)?
+    [table.table for table in directory.tables if record.write.is_recovery(container.root.forms, table.table)].len()
+}
+
+/// Writes hours whose compactions somebody breaks off: the one at `nth` is told to stop when it asks for the `asked`th time. How often it asked.
+priv fn write_broken_off(path: str, way: Way, nth: u64, asked: u64) -> u64 needs { record.write.Writing } fails { record.write.NotWritten } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = HourWriter.create(move fd, SOON, RECORDING, made_recorded())?
+    defer writer.close()
+    writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+    let (store, beside) = (made_store(FIRST), way.beside(path))
+    let (commits, asks) = (0u64, 0u64)
+    for hour in FIRST..FIRST + way.hours {
+        made_hour(mut store, way.seed, FIRST, hour) catch { why => fail wrong(why) }
+        writer.hour(mut store, hour)?
+        if (hour - FIRST + 1) % way.commits != 0 { continue }
+        writer.commit(store, CALLER)?
+        commits += 1
+        let counted = std.sync.Atomic<u64>.new(0)
+        let _ = beside.after_commit_in_steps(mut writer, .None, { => false }, { => commits != nth || counted.fetch_add(1, .AcqRel) + 1 < asked })?
+        if commits == nth { asks = counted.load(.Acquire) }
+    }
+    writer.finish_run(CALLER)?
+    asks
+}
+
+test "a compaction that is broken off at any moment, because somebody waits, leaves every hour and is made up for by the next one" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        // One begins at the second commit and is put in at the third. The run ends behind that, or goes on for two more.
+        for hours in [36i32, 60] {
+            let way = Way { seed: 2, hours, commits: 12, compacts: 24, budget: 0 }
+            let most = write_broken_off("whole", way, 3, std.u64.MAX)?
+            assert most > 20 && holds_every_hour("whole", way)?
+            let shorter: u64 = 0
+            for asked in 1..most + 1 {
+                // Each question once at both ends, where the steps are, and one in seven of those between parts.
+                if asked > 12 && asked + 12 < most && asked % 7 != 0 { continue }
+                let _ = write_broken_off("broken", way, 3, asked)?
+                assert holds_every_hour("broken", way)? && own_tables("broken")? == 0
+                if std.sys.Fs.read("broken")?.len() != std.sys.Fs.read("whole")?.len() { shorter += 1 }
+                std.sys.Fs.remove("broken")?
+            }
+            assert shorter > 0
+            std.sys.Fs.remove("whole")?
         }
     }
 }
@@ -256,7 +306,6 @@ priv fn write_noted(way: Way, noted: Shared<Mutex<Noted>>) needs { record.write.
         let _ = beside.after_commit(mut writer, .None)?
     }
     writer.finish_run(CALLER)?
-    beside.end(mut writer)?
     let count: u64 = 0
     for ended in beside.ended { if ended is .Installed { is_settled: true, .. } { count += 1 } }
     Shared.with_mutex(noted) { mut noted => noted.moved = count }
@@ -282,8 +331,8 @@ test "a power cut at any write of a compaction leaves every hour that was commit
         defer Shared.release_mutex(move noted)
         let way = Way { seed: 3, hours: 7, commits: 1, compacts: 2, budget: 0 }
         write_noted(way, noted)?
-        // Two while hours come, and the one at the end.
-        assert Shared.with_mutex(noted) { noted => noted.moved } >= 3 && holds_to(way, FIRST + 6)
+        // While hours come.
+        assert Shared.with_mutex(noted) { noted => noted.moved } >= 2 && holds_to(way, FIRST + 6)
         provide { Losing(way, noted) } {
             let swept = std.sim.sim_fs_cut_sweep()?
             assert swept.baseline() && swept.edges() > 60
@@ -431,7 +480,7 @@ priv fn tries_all(mut writer: HourWriter, way: Way, path: str) -> str needs { re
         ("begin", try writer.begin_run(1, 8, record.file.RunStart { first: FIRST + 900, ..record.file.RunStart.nowhere() }))
         ("facts", try writer.file.put_facts("more", 1, b"facts"))
         ("commit again", try writer.file.commit())
-        ("compactions", try beside.end(mut writer))
+        ("compactions", try { let _ = beside.after_commit(mut writer, .None)? })
     ]
     for (what, result) in told {
         if result is .Err(again) && again.text() == reason { continue }
@@ -469,7 +518,7 @@ test "after a write that failed nothing goes on, and what was committed is taken
         }
     }
     assert std.text.from_utf8_lossy(said.view_of()) == ""
-    assert refused[0] > 60 && refused[1] > 30
+    assert refused[0] > 40 && refused[1] > 20
 }
 
 test "a recorder that falls behind commits less often" {
@@ -572,7 +621,6 @@ test "the revision that a player reads stays as it is while compactions go on, a
             if installed == 0 { said.push_str("seed $seed: no compaction; ") }
             let caller = caller_now(writer, false)
             writer.finish_run(caller)?
-            beside.end(mut writer)?
             if saved is .Some(through) {
                 let told = opens_as_saved(path, seed, through)?
                 if told != "" { said.push_str("seed $seed, at the end: $told; ") }

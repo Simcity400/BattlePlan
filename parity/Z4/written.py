@@ -86,6 +86,7 @@ class Judge:
         self.is_whole = is_whole
         self.folder, self.program, self.env, self.good, self.lines = folder, program, env, True, []
         self.truth = Truth(folder / "truth.txt")
+        # By campaign: what our journals hold, by branch and hour.
         self.journal = {}
 
     def says(self, ok, what):
@@ -115,8 +116,9 @@ class Judge:
             spooled = {key: (signal, rows) for key, signal, rows in hours_of(spool)}
             self.says(spooled == read, f"{name}, campaign {number + 1}: our spool holds the same {len(spooled)} hours")
             self.whole(name, number, read, spool)
-            damage = [line for line in (journal + spool).splitlines() if line.startswith(("damage", "stopped", "unknown"))]
-            self.says(not damage, f"{name}, campaign {number + 1}: nothing in it is damaged, stopped or unplaced{': ' + damage[0] if damage else ''}")
+            for source, text in (("journal", journal), ("spool", spool)):
+                damage = next((line for line in text.splitlines() if line.startswith(("damage", "stopped", "unknown"))), None)
+                self.says(not damage, f"{name}, campaign {number + 1}: intact {source}{': ' + damage if damage else ''}")
             held = self.journal.setdefault(campaign, {})
             again = [key for key in read if key in held]
             missing = [line for line in spool.splitlines() if line.startswith("gap ")]
@@ -129,6 +131,7 @@ class Judge:
         """Between the first and the last hour of a load each hour is there, or the spool says that it is missing."""
         gaps = {(words[2], hour) for words in (line.split(" ") for line in spool.splitlines() if line.startswith("gap ")) for hour in range(int(words[3]), int(words[4]) + 1)}
         silent, branches, loads = [], {}, {branch: signal for (branch, _), (signal, _) in read.items()}
+        # An hour that is missing on one branch and there on another of the same load, and a branch that nothing was recorded on.
         there = {(signal, hour) for (_, hour), (signal, _) in read.items()}
         both, empty = sorted(gap for gap in gaps if (loads.get(gap[0]), gap[1]) in there), sorted({branch for branch, _ in gaps} - set(loads))
         self.says(not both and not empty, f"{name}, campaign {number + 1}: no hour is both missing and there, and no branch has only missing ones{f': {both[:3]}, branches {empty}' if both or empty else ''}")
@@ -139,8 +142,8 @@ class Judge:
                 silent += [hour for hour in range(min(hours), max(hours) + 1) if hour not in hours and (branch, hour) not in gaps]
         self.says(not silent and all(len(found) == 1 for found in branches.values()), f"{name}, campaign {number + 1}: {len(branches)} loads are {len(branches)} branches, and no hour is missing in silence ({len(gaps)} are told as missing){': ' + str(silent[:5]) if silent else ''}")
 
-    def recordings(self):
-        """What today's app has made of all sessions that it was given."""
+    def recordings(self, finished=True):
+        """Every journal hour given to today's app must appear in its recordings."""
         made = {}
         for path in sorted((self.folder / "replays").glob("*.battleplan")):
             text = told(self.program, "recording", path, env=self.env)
@@ -149,18 +152,19 @@ class Judge:
             self.says(len(owners) == 1, f"{path.name}: {len(hours)} hours that today's app read from our journals have the values that we wrote")
             for campaign in owners:
                 made.setdefault(campaign, set()).update(hours)
+        self.says(bool(made), "today's app published a recording with journal hours")
+        for campaign, held in self.journal.items():
+            missing = sorted(held.keys() - made.get(campaign, set()))
+            wanted = missing if finished else [key for key in missing if not self.is_of_the_killed(campaign, key)]
+            count = len(held) - len(missing) + len(wanted)
+            self.says(not wanted, f"campaign {CAMPAIGNS.index(campaign) + 1}: every one of the {count} hours is in the recording{': not ' + str(wanted[:3]) if wanted else ''}")
         return made
 
     def everything(self, finished):
         for name in SESSIONS:
             if self.place(name).is_dir():
                 self.session(name)
-        made = self.recordings()
-        for campaign, held in self.journal.items():
-            missing = sorted(held.keys() - made.get(campaign, set()))
-            behind = [key for key in missing if not self.is_of_the_killed(campaign, key)]
-            wanted = missing if finished else behind
-            self.says(not wanted, f"campaign {CAMPAIGNS.index(campaign) + 1}: every one of the {len(held) - (0 if finished else len(missing) - len(behind))} hours is in the recording{': not ' + str(wanted[:3]) if wanted else ''}")
+        self.recordings(finished)
         return self.good
 
     def is_of_the_killed(self, campaign, key):
@@ -359,7 +363,7 @@ def lossy(run):
 def left_unread(run):
     """With the real reader: an hour of which only the clock was read is missing by its clock, in the campaign whose clock it was, and the hour behind it is whole. Tables that the writer refuses cost that hour of theirs and no more."""
     good = True
-    for what in ("unread", "world", "refused"):
+    for what in ("unread", "world", "refused", "pressure", "allocation", "cut", "trap", "trap-told", "trap-errand", "trap-daily"):
         folder = run.WORK / "runs" / f"whole-{what}"
         own_folders(run)
         lines, code = run.play(run.WORK / "whole" / "collector.dll", folder, f"whole-{what}", 300)
@@ -370,6 +374,9 @@ def left_unread(run):
         lost = [int(line.split()[1]) for line in (folder / "lost.txt").read_text().splitlines()]
         judged = Judge(folder, run.WORK / "parity_z4.exe", run.apart())
         judged.session(SESSIONS[0], unread=(1,) if what == "world" else ())
+        if what in ("pressure", "allocation"):
+            hours = sorted(hour for _, hour in judged.journal.get(CAMPAIGNS[0], {}))
+            judged.says(len(lost) == 1 and hours[-682:] == list(range(lost[0] + 1, lost[0] + 683)), "the next 682 hours are all there")
         missing = {}
         for number, campaign in enumerate(CAMPAIGNS):
             if (place := judged.place(SESSIONS[0]) / campaign).is_dir():
@@ -379,6 +386,12 @@ def left_unread(run):
         judged.says(missing == wanted, f"the {len(lost)} lost hours stand in the campaign whose clock was read, and nowhere else: {missing}")
         print("\n".join(judged.lines), flush=True)
         good &= judged.good
+    # The game itself holds these against the status: they end by a trap, or are many recordings.
+    for what in ("errand-again", "daily-again", "trap-inner"):
+        own_folders(run)
+        lines, code = run.play(run.WORK / "whole" / "collector.dll", run.WORK / "runs" / f"whole-{what}", f"whole-{what}", 300)
+        print("\n".join(line for line in lines if not line.startswith("END")), flush=True)
+        good &= run.says(code == 0 and not any(line.startswith("FAIL") for line in lines), f"a trap costs its hour, and one at every hour ends the recording, {what} ({code})")
     return good
 
 
@@ -407,7 +420,7 @@ def poisoned(run):
 def refused(run):
     """With the finished writer: one request for memory is refused in a paused game, also just when the recorder asks something."""
     good = True
-    for what in ("refused", "refused-asked", "refused-slow", "question-spoils"):
+    for what in ("refused", "refused-asked", "refused-slow", "question-spoils", "look-loans"):
         own_folders(run)
         lines, code = run.play(run.WORK / "written" / "collector.dll", run.WORK / "runs" / f"written-{what}", what, 300)
         print("\n".join(line for line in lines if not line.startswith("END")), flush=True)
@@ -456,18 +469,38 @@ def broken(run):
         for path in (folder / "replays").glob("*.battleplan"):
             path.unlink()
 
+    def one_campaign_missing(folder):
+        next((folder / "replays").glob("*.battleplan")).unlink()
+
+    if not judge(run, whole):
+        return run.says(False, "the unmodified recording failed")
+    if len(list((whole / "replays").glob("*.battleplan"))) < 2:
+        return run.says(False, "the partial publication control needs both campaigns")
+    controls = (
+        (a_value, "country 7 had"),
+        (another_hour, "the game never had the hour"),
+        (a_journal, "session-2, campaign 1: intact journal: damage"),
+        (a_spool, "session, campaign 1: intact spool: damage"),
+        (a_recording, "today's app published a recording with journal hours"),
+        (one_campaign_missing, "hours is in the recording: not"),
+    )
     good = True
-    for spoil in (a_value, another_hour, a_journal, a_spool, a_recording):
+    for spoil, expected in controls:
         shutil.rmtree(work, ignore_errors=True)
         shutil.copytree(whole, work)
         spoil(work)
         judged = Judge(work, run.WORK / "parity_z4.exe", run.apart())
-        try:
-            seen = not judged.everything(False)
-        except SystemExit as refused:
-            seen, judged.lines = True, [f"FAIL {refused}"]
-        first = next((line for line in judged.lines if line.startswith("FAIL")), "nothing")
-        good &= run.says(seen, f"control {spoil.__name__}: {first[5:] if seen else 'NOBODY NOTICED'}")
+        if spoil is one_campaign_missing:
+            # The disk and cut scenarios ask about just the finalized sessions.
+            for name in SESSIONS[:2]:
+                judged.session(name)
+            judged.recordings()
+        else:
+            judged.everything(False)
+        failures = [line[5:] for line in judged.lines if line.startswith("FAIL ")]
+        noticed = next((line for line in failures if expected in line), None)
+        detail = noticed or f"expected {expected!r}, got {failures[:1]}"
+        good &= run.says(noticed is not None, f"control {spoil.__name__}: {detail}")
     shutil.rmtree(work, ignore_errors=True)
     return good
 

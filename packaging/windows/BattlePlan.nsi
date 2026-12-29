@@ -64,13 +64,12 @@ SetCompressor zlib
 !define BP_SAID_NOT_WRITTEN "Setup couldn't write all required files to $INSTDIR. Close programs using these files and run setup again."
 !define BP_SAID_DISK_FULL "Setup couldn't write all required files to $INSTDIR because there is not enough free disk space. Free up disk space and run setup again."
 
+; One list for extraction, publication, cleanup and removal, checked against shipped.json.
 !macro BP_EACH_SHIPPED action
   !insertmacro ${action} "${BP_APP_EXE}"
   !insertmacro ${action} "${BP_RECORDER_EXE}"
   !insertmacro ${action} "${BP_CLI_EXE}"
   !insertmacro ${action} "${BP_COLLECTOR_DLL}"
-  !insertmacro ${action} "${BP_DXC_DLL}"
-  !insertmacro ${action} "${BP_DXIL_DLL}"
   !insertmacro ${action} "${BP_SDL_DLL}"
   !insertmacro ${action} "${BP_GRAPHICS_DLL}"
   !insertmacro ${action} "${BP_LICENSE_FILE}"
@@ -136,11 +135,14 @@ Var BpWriting
   ${EndIf}
 !macroend
 
+; Why a file could not be written: the volume holds less than setup needs, or the file is held by a program. Into $BpWhy; takes $1 to $4.
 !macro BP_FIND_WHY
   StrCpy $BpWhy "${BP_SAID_NOT_WRITTEN}"
   SectionGetSize ${SecMain} $2
   System::Int64Op $2 * 1024
   Pop $2
+  ; A file held open can fail after some of the staged files have consumed
+  ; most of the free space. Check the actual target before estimating disk use.
   StrCpy $1 $BpWriting
   System::Call 'kernel32::CreateFileW(w r1, i 0x40000000, i 0, p 0, i 3, i 0, p 0) p .r3 ?e'
   Pop $4
@@ -567,6 +569,8 @@ Section "BattlePlan" SecMain
   SetRegView 64
   !insertmacro BP_HOOK_PREINSTALL
 
+  ; Keep the archive's $INSTDIR layout for extraction tools. At run time
+  ; the output folder is the private generation created by preinstall.
   StrCmp $BpStage "" bp_payload_failed
   ClearErrors
   StrCpy $1 $INSTDIR
@@ -613,6 +617,7 @@ Section "BattlePlan" SecMain
   !insertmacro BP_HOOK_POSTINSTALL
 SectionEnd
 
+; Behind the section, whose size it asks for.
 Function .onInstFailed
   !insertmacro BP_HOOK_INSTFAILED
 FunctionEnd

@@ -209,20 +209,71 @@ priv fn squared(a: [u16; 2], b: [u16; 2]) -> f32 {
     dx * dx + dz * dz
 }
 
-/// How many pixels lie at most four steps from `at`.
-priv fn crowd(grid: Vec<bool>, width: i64, height: i64, x: i64, z: i64) -> u32 {
+/// The box around the pixels that are left: for each of its places the number of the pixel there in their list, counted from 1.
+priv struct Left { places: Vec<u32>, width: i64, height: i64, west: i64, south: i64 }
+/// None where two pixels lie at one place.
+priv fn Left.of(points: [[u16; 2]], west: u16, south: u16, width: i64, height: i64) -> Option<Left> {
+    let left = Left { places: Vec.filled((width * height).to_u64(), 0u32), width, height, west: west.to_i64(), south: south.to_i64() }
+    for at in 0..points.len() {
+        let place = left.place(points[at])
+        if left.places[place] != 0 { return .None }
+        left.places[place] = at.to_u32() + 1
+    }
+    .Some(left)
+}
+@inline
+priv fn Left.place(left: Left, point: [u16; 2]) -> u64 { ((point[1].to_i64() - left.south) * left.width + point[0].to_i64() - left.west).to_u64() }
+/// The nearest pixel to a point and the square of its distance, of those equally near the first in the list. None when none is nearer than `below`, at most 16: whoever wants more looks through the list.
+priv fn Left.nearest(left: Left, point: [u16; 2], below: i64) -> Option<(u64, i64)> {
+    let (x, z) = (point[0].to_i64() - left.west, point[1].to_i64() - left.south)
+    let (best, least): (u32, i64) = (0, below)
+    let ring: i64 = 1
+    // All pixels of the rings behind this one lie at least so far away.
+    while ring < 4 && (ring * ring < least || ring * ring == least && best != 0) {
+        for dz in std.num.max(-ring, -z)..std.num.min(ring, left.height - 1 - z) + 1 {
+            let row = ((z + dz) * left.width).to_u64()
+            let step = if dz.abs() == ring { 1 } else { 2 * ring }
+            let dx = -ring
+            while dx <= ring {
+                if x + dx >= 0 && x + dx < left.width {
+                    let (own, far) = (left.places[row + (x + dx).to_u64()], dx * dx + dz * dz)
+                    if own != 0 && (far < least || far == least && best != 0 && own < best) {
+                        best = own
+                        least = far
+                    }
+                }
+                dx += step
+            }
+        }
+        ring += 1
+    }
+    if best == 0 { .None } else { .Some((best.to_u64() - 1, least)) }
+}
+/// As `take_out` does it in the list.
+priv fn Left.take_out(mut left: Left, points: [[u16; 2]], at: u64) {
+    let (gone, moved) = (left.place(points[at]), left.place(points[points.len() - 1]))
+    left.places[moved] = at.to_u32() + 1
+    left.places[gone] = 0
+}
+
+/// How many pixels lie at most four steps from `at`; not all of them where there are `enough`.
+priv fn crowd(left: Left, point: [u16; 2], enough: u32) -> u32 {
+    let (width, height, x, z) = (left.width, left.height, point[0].to_i64() - left.west, point[1].to_i64() - left.south)
     let count: u32 = 0
     for dz in std.num.max(-4i64, -z)..std.num.min(4i64, height - 1 - z) + 1 {
         let rest = 4 - dz.abs()
         let row = ((z + dz) * width).to_u64()
-        for dx in std.num.max(-rest, -x)..std.num.min(rest, width - 1 - x) + 1 { if grid[row + (x + dx).to_u64()] { count += 1 } }
+        for dx in std.num.max(-rest, -x)..std.num.min(rest, width - 1 - x) + 1 { if left.places[row + (x + dx).to_u64()] != 0 { count += 1 } }
+        if count >= enough { return count }
     }
     count
 }
 
 /// Orders the pixels of a border along it: begins at a pixel with the fewest others around it, and always takes the next nearest one, at
 /// either end.
-pub fn sort_edge_pixels(points: [[u16; 2]]) -> Vec<[u16; 2]> {
+pub fn sort_edge_pixels(points: [[u16; 2]]) -> Vec<[u16; 2]> { walk_border(points, 131_072) }
+/// The answer is the same with any number of places that the box around a border may have for the quick walk.
+fn walk_border(points: [[u16; 2]], most: i64) -> Vec<[u16; 2]> {
     if points.len() < 2 { return points.to_vec() }
     let (west, east, south, north) = (points[0][0], points[0][0], points[0][1], points[0][1])
     for point in points {
@@ -234,11 +285,10 @@ pub fn sort_edge_pixels(points: [[u16; 2]]) -> Vec<[u16; 2]> {
     let (width, height) = (east.to_i64() - west.to_i64() + 1, north.to_i64() - south.to_i64() + 1)
     let seed: u64 = 0
     let fewest = std.u32.MAX
-    if width * height <= 131072 {
-        let grid = Vec.filled((width * height).to_u64(), false)
-        for point in points { grid[((point[1] - south).to_i64() * width + (point[0] - west).to_i64()).to_u64()] = true }
+    let places = if width * height <= most { Left.of(points, west, south, width, height) } else { Option<Left>.None }
+    if places is .Some(left) {
         for at in 0..points.len() {
-            let count = crowd(grid, width, height, (points[at][0] - west).to_i64(), (points[at][1] - south).to_i64())
+            let count = crowd(left, points[at], fewest)
             if count < fewest {
                 fewest = count
                 seed = at
@@ -259,6 +309,7 @@ pub fn sort_edge_pixels(points: [[u16; 2]]) -> Vec<[u16; 2]> {
             }
         }
     }
+    if move places is .Some(left) { return walk_near(points, seed, move left) }
     let remaining = points.to_vec()
     // What was walked: `front` holds the pixels before the seed, the last one the first of all.
     let (front, back): (Vec<[u16; 2]>, Vec<[u16; 2]>) = ([], [])
@@ -267,32 +318,54 @@ pub fn sort_edge_pixels(points: [[u16; 2]]) -> Vec<[u16; 2]> {
     // The Rust walk turns its list around whenever the other end is nearer; `turned` says which end it would add to.
     let turned = false
     while !remaining.is_empty() {
-        let last = end_of(front, back, !turned)
-        let first = end_of(front, back, turned)
-        let (tail, tail_distance) = (0u64, std.f32.MAX)
-        let (head, head_distance) = (0u64, std.f32.MAX)
-        for at in 0..remaining.len() {
-            let from_last = squared(remaining[at], last)
-            let from_first = squared(remaining[at], first)
-            if from_last < tail_distance {
-                tail = at
-                tail_distance = from_last
-            }
-            if from_first < from_last - 0.001f32 && from_first < head_distance {
-                head = at
-                head_distance = from_first
-            }
-        }
-        let taken = tail
-        if head_distance < tail_distance {
-            turned = !turned
-            taken = head
-        }
+        let (taken, turns) = next_of_all(remaining, end_of(front, back, !turned), end_of(front, back, turned))
+        if turns { turned = !turned }
         if turned { front.push(remaining[taken]) } else { back.push(remaining[taken]) }
         take_out(mut remaining, taken)
     }
-    let out: Vec<[u16; 2]> = Vec.with_capacity(points.len())
-    let (one, other) = if turned { (back, front) } else { (front, back) }
+    joined(front, back, turned)
+}
+/// Of all pixels that are left the one that comes next, and whether it lies at the other end.
+priv fn next_of_all(remaining: [[u16; 2]], last: [u16; 2], first: [u16; 2]) -> (u64, bool) {
+    let (tail, tail_distance) = (0u64, std.f32.MAX)
+    let (head, head_distance) = (0u64, std.f32.MAX)
+    for at in 0..remaining.len() {
+        let from_last = squared(remaining[at], last)
+        let from_first = squared(remaining[at], first)
+        if from_last < tail_distance {
+            tail = at
+            tail_distance = from_last
+        }
+        if from_first < from_last - 0.001f32 && from_first < head_distance {
+            head = at
+            head_distance = from_first
+        }
+    }
+    if head_distance < tail_distance { (head, true) } else { (tail, false) }
+}
+/// The same walk. Nearly every step goes to a pixel beside the last one, so it looks around that one, and through all of them only where none lies near.
+priv fn walk_near(points: [[u16; 2]], seed: u64, move left: Left) -> Vec<[u16; 2]> {
+    let remaining = points.to_vec()
+    let (front, back): (Vec<[u16; 2]>, Vec<[u16; 2]>) = ([], [remaining[seed]])
+    left.take_out(remaining, seed)
+    take_out(mut remaining, seed)
+    let turned = false
+    while !remaining.is_empty() {
+        let (last, first) = (end_of(front, back, !turned), end_of(front, back, turned))
+        let (taken, turns) = if left.nearest(last, 16) is .Some((tail, far)) {
+            // What lies nearer to the other end than this one to its own is nearer to that end than to its own as well.
+            if left.nearest(first, far) is .Some((head, _)) { (head, true) } else { (tail, false) }
+        } else { next_of_all(remaining, last, first) }
+        if turns { turned = !turned }
+        if turned { front.push(remaining[taken]) } else { back.push(remaining[taken]) }
+        left.take_out(remaining, taken)
+        take_out(mut remaining, taken)
+    }
+    joined(front, back, turned)
+}
+priv fn joined(front: Vec<[u16; 2]>, back: Vec<[u16; 2]>, turned: bool) -> Vec<[u16; 2]> {
+    let out: Vec<[u16; 2]> = Vec.with_capacity(front.len() + back.len())
+    let (one, other): ([[u16; 2]], [[u16; 2]]) = if turned { (back, front) } else { (front, back) }
     for at in 0..one.len() { out.push(one[one.len() - 1 - at]) }
     for point in other { out.push(point) }
     out

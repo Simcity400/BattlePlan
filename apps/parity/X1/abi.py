@@ -74,7 +74,7 @@ def lay(fields):
             whole.number(8)
         elif kind in WIDTHS:
             whole.number(WIDTHS[kind], kind in FLOATS)
-        elif kind in enums or kind == "WGPUSamplerBorderColor" or kind == "WGPUDx12SwapchainKind":
+        elif kind in enums or kind == "WGPUSamplerBorderColor":
             whole.number(4)
         elif listed := re.fullmatch(r"\[(\w+); (\d+)\]", kind):
             for _ in range(int(listed[2])):

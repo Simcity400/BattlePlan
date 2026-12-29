@@ -4,7 +4,13 @@ namespace agent.channel
 @derive(Copy, Eq)
 priv enum At { Reading, Writing, Relaying }
 
-priv fn place(what: str) -> str needs { System, std.sys.Env, std.sys.Fs } fails { Broken } { endpoint("test", [part(what), part("${std.os.current_pid()}")])? }
+/// Use the application's private socket directory. A test runner can inherit a
+/// desktop runtime directory that belongs to a different user.
+priv fn place(what: str) -> str needs { System, std.sys.Fs } fails { Broken } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        endpoint("test", [part(what), part("${std.os.current_pid()}")])?
+    }
+}
 
 /// Calls a session, has it stopped when it has begun, and hangs up only when it has ended, or after ten seconds. Whether it ended.
 priv fn holds_on(name: str, stopper: Stopper, begun: std.sync.WaitFlag, over: std.sync.WaitFlag) -> bool needs { System, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {

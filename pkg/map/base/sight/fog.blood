@@ -2,6 +2,7 @@
 namespace map.base.sight
 
 /// Which provinces are land and sea, and what lies beside what.
+@derive(content.kept.Keep)
 pub struct Topology {
     /// By province: 0 for none, `LAND`, `SEA` or another kind.
     kinds: Vec<u8>
@@ -13,6 +14,9 @@ priv const LAND: u8 = 1
 priv const SEA: u8 = 2
 priv const OTHER: u8 = 3
 
+/// What an earlier opening has kept, or made now.
+pub fn Topology.held(layers: content.layers.Layers, land: content.map.MapData) -> Topology needs { content.Reading } fails { content.Failure } { layers.kept_after("neighbours", "1", ["provinces"], { stack => try Topology.read(stack, land) })? }
+pub fn Topology.read(layers: content.layers.Layers, land: content.map.MapData) -> Topology needs { content.Reading } fails { content.Failure } { Topology.of(land, content.map.railways.RailwayAdjacency.read_with_map(layers, land)?)? }
 /// Refuses a map with a province that the game's own list of neighbours does not know.
 pub fn Topology.of(land: content.map.MapData, adjacency: content.map.railways.RailwayAdjacency) -> Topology fails { content.Failure } {
     let count: u64 = 1

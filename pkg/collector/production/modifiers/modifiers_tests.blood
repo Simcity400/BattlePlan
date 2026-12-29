@@ -1,79 +1,290 @@
+/// The countries of a made-up game with their lines and trees, read day after day by a unit that keeps its pictures, and held against one that knows nothing.
 namespace collector.production.modifiers
 
-/// What one job came to: countries with these numbers, lists of modifiers and numbers of lines. Each tree has one node with the value 7 and the name `k`, and a line one efficiency.
-priv fn part(countries: [(u32, u64, u64)]) -> Part {
-    let made = Part { inputs: engine.production.ProductionModifiersBuffers.new(), trees: engine.production.AttritionModifierBreakdownBuffers.new(), refusal: .None, withheld: collector.memory.Withheld.nothing() }
-    made.trees.nodes.push(engine.production.RawNode { children: 0, value: 7, name: [0, 1] })
-    made.trees.text = b"k".to_vec()
-    for (country, accumulator, lines) in countries {
-        made.inputs.countries.push(engine.production.ProductionModifiersCountry { country, accumulator, power_raw: country.to_i64(), slot: country })
-        for i in 0..lines {
-            made.inputs.lines.push(engine.production.ProductionModifiersLine {
-                handle: country.to_u64() << 8 | i, country, variant: 5, organisation: 0, kind: 0, active_factories: 1, resource_penalty: 0, organisation_dirty: false, conversion: true, licensed: false
-                conversion_output: false, refit_output: false, naval_efficiency: false, naval_output: false, bonuses: [0; 7], efficiencies: [made.inputs.efficiencies.len(), 1]
-            })
-            made.inputs.efficiencies.push(-country.to_i64())
-        }
-        for key in game.values.native.production_modifiers.KEYS { made.trees.roots.push(engine.production.AttritionModifierBreakdownRoot { accumulator, key, nodes: [0, 1], failure: .None }) }
+priv const DESIGN: u64 = collector.production.GROUND + 0x6_3000
+priv const KIND: u64 = DESIGN + 0x800
+priv const DEFINITIONS: u64 = 0x3000_0000
+priv const POWER: u64 = 0x3c0
+priv const COUNT: u64 = 40
+/// A child of a node is named by the object that it lies in.
+priv const IN_OBJECT: u64 = 0x10
+priv const CHILDREN: u64 = 0x18
+priv const NAME: u64 = 0x48
+priv const CAP: exe.Rva = exe.Rva { at: 0x33e0e68 }
+priv fn status_of(country: u64) -> u64 { collector.production.GROUND + 0x6_4000 + country * 0x800 }
+priv fn line_of(country: u64) -> u64 { status_of(country) + 0x400 }
+/// What a country adds to the root of its tree: two nodes, of which only the first hangs there at first, and a place at which the game makes one anew.
+priv fn node_of(country: u64, which: u64) -> u64 { collector.production.GROUND + 0x8_0000 + country * 0xc00 + which * 0x400 }
+priv fn root_at(country: u64) -> u64 { collector.production.country_at(country) + engine.parts.Country.MODIFIER_ACCUMULATOR.offset }
+priv fn efficiency_of(country: u64) -> u64 { line_of(country) + 0x320 }
+
+/// The value of a node for the first key.
+priv fn value_of(node: u64) -> u64 { node + 0x108 }
+priv fn put_node(mut ground: collector.production.Ground, node: u64, value: i64, name: [u8]) {
+    ground.list(node, node + 0x100, 1)
+    ground.half(node + 0x100, game.values.native.production_modifiers.KEYS[0])
+    ground.amount(value_of(node), value)
+    for i in 0u64..4 { ground.word(node + NAME + i * 8, 0) }
+    ground.text(node + NAME, node + 0x200, name)
+}
+priv fn hang(mut ground: collector.production.Ground, country: u64, count: u64) {
+    let nodes: Vec<u64> = [node_of(country, i) - IN_OBJECT for i in 0..count]
+    ground.pointers(root_at(country) + CHILDREN, node_of(country, 0) + 0x300, nodes)
+}
+/// A country with one line of two factories, and one part in its tree.
+priv fn settle_country(mut ground: collector.production.Ground, country: u64) {
+    let (object, status, line) = (collector.production.country_at(country), status_of(country), line_of(country))
+    ground.word(object + engine.country.Country.PRODUCTION_STATUS.offset, status)
+    ground.table(status, engine.equipment.ProductionStatus.VTABLE_RVA)
+    ground.word(status + engine.equipment.ProductionStatus.COUNTRY.offset, object)
+    ground.amount(status + POWER, country.to_i64() * 1000)
+    ground.pointers(status + engine.equipment.ProductionStatus.LINES.offset, line + 0x300, [line])
+    ground.table(line, engine.parts.MilitaryProductionLine.VTABLE_RVA)
+    ground.word(line + 8, country << 32 | 56)
+    ground.word(line + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, status)
+    ground.word(line + engine.equipment.ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.offset, DESIGN)
+    ground.pointers(line + engine.equipment.ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset, efficiency_of(country), [country, 7])
+    put_node(mut ground, node_of(country, 0), country.to_i64() * 10, b"a law with a name that is long")
+    put_node(mut ground, node_of(country, 1), 5, b"focus")
+    hang(mut ground, country, 1)
+}
+priv fn made(count: u64) -> collector.production.Ground {
+    let ground = collector.production.Ground.new(count)
+    ground.design(DESIGN, 9 << 32 | 70)
+    ground.word(DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, KIND)
+    ground.table(KIND, engine.equipment.EquipmentType.VTABLE_RVA)
+    ground.word(KIND + engine.equipment.EquipmentType.ARCHETYPE.original, KIND)
+    for country in 1..=count { settle_country(mut ground, country) }
+    let zeros = Vec.zeroed_u8(8)
+    for at in [0x33e0decu64, 0x33e0ef0, 0x33e0f98, 0x33e0bc0, 0x33e0d68, 0x33e0b28, 0x33e0cd8, 0x33e1020, 0x33e109c, 0x33e1130, 0x33e11b4, 0x33e23e8] { ground.global(exe.Rva { at }, zeros) }
+    set_cap(mut ground, 87)
+    ground.global(exe.Rva { at: 0x3438320 }, Vec.zeroed_u8(7 * 0x28))
+    ground.global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, zeros)
+    ground.global(engine.world.ModifierDefinition.TABLE_RVA, word(DEFINITIONS))
+    ground.global(exe.Rva { at: DEFINITIONS }, Vec.zeroed_u8(0x4_0000))
+    ground.global(exe.Rva { at: engine.parts.MilitaryProductionLine.VTABLE_RVA.at + 0xd8 }, word(0x11d530))
+    ground
+}
+priv fn word(value: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(value)
+    bytes
+}
+priv fn set_cap(mut ground: collector.production.Ground, value: u64) { ground.global(CAP, word(value)) }
+
+bundle Playing = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock }
+/// One hour as the pass and its driver play it.
+priv fn play(mut modifiers: Modifiers, image: engine.memory.Image, hour: i32, is_lost: bool) -> ModifierTables needs { Playing } {
+    let at = collector.production.at(hour)
+    provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(image.clone()) } {
+        modifiers.each_picture() { mut picture => picture.compare_by_reading() }
+        modifiers.read(at)
     }
-    made.trees.roots.sort_by { a, b => if a.accumulator == b.accumulator { a.key.cmp(b.key) } else { a.accumulator.cmp(b.accumulator) } }
-    made
+    // The gate is open: whatever it still needs it has.
+    let tables = provide { exe.sites.Sites.Synthetic(collector.production.SITES) } { modifiers.tell(collector.projection.Stretch.from_hour(1, 0), at) }
+    if is_lost { modifiers.forget() } else { modifiers.each_picture() { mut picture => picture.settled() } }
+    tables
 }
-priv fn hour(mut modifiers: Modifiers, move parts: Vec<Part>, hour: i32) -> ModifierTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
-    modifiers.found = .Some(Found { context: .Some(engine.production.ProductionModifiersContext { start: 3, ..NO_CONTEXT }), parts: move parts })
-    provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(engine.memory.Image.new([])) } { modifiers.tell(collector.projection.Stretch.from_hour(1, 0), collector.production.at(hour)) }
-}
-priv fn both(move a: Part, move b: Part) -> Vec<Part> {
-    let parts: Vec<Part> = []
-    parts.push(move a)
-    parts.push(move b)
-    parts
-}
-
-test "however the countries were shared, their tables are the same, and a row is told again only when something in it differs" {
-    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
-        let (one, two) = (Modifiers.new(), Modifiers.new())
-        let whole: Vec<Part> = []
-        whole.push(part([(1, 900, 1), (2, 100, 2), (3, 500, 0), (4, 300, 1)]))
-        let told = hour(mut one, move whole, 8)
-        let shared = hour(mut two, both(part([(1, 900, 1), (2, 100, 2)]), part([(3, 500, 0), (4, 300, 1)])), 8)
-        assert told.countries == shared.countries && told.lines == shared.lines
-        let .Whole(countries) = told.countries else { assert false; return }
-        assert countries.len() == 4 && countries[1].power_raw == 2 && countries[1].base_start == 3 && countries[1].trees.len() == game.values.native.production_modifiers.KEYS.len()
-        assert countries[1].trees[0].nodes == [game.values.modifier_breakdown.Node { children: 0, value: 7, name: b"k".to_vec() }] && countries[1].trees[0].failure.is_empty()
-        let .Whole(lines) = told.lines else { assert false; return }
-        assert lines.len() == 4 && lines[2].line == 0x201 && lines[2].factory_efficiencies == [-2i64] && lines[2].converting == .Value(true)
-        assert two.work == [(1u32, COUNTRY + 1), (2, COUNTRY + 2), (3, COUNTRY), (4, COUNTRY + 1)]
-
-        let (first, second) = (part([(1, 900, 1), (2, 100, 2)]), part([(3, 500, 0), (4, 300, 1)]))
-        first.inputs.efficiencies[1] = 44
-        // One tree of country 4 can't be read this time.
-        for root in mut second.trees.roots {
-            if root.accumulator == 300 && root.key == game.values.native.production_modifiers.KEYS[0] {
-                root.failure = .Some("torn")
-                root.nodes = [0, 0]
-            }
+/// What somebody has who keeps up with what is told.
+priv struct Reader { countries: std.BTreeMap<u32, record.tables.domains.economy.CountryProductionModifiersRow>, lines: std.BTreeMap<u64, record.tables.domains.economy.ProductionLineModifiersRow>, why: str }
+priv fn Reader.new() -> Reader { Reader { countries: std.BTreeMap.new(), lines: std.BTreeMap.new(), why: "" } }
+/// Answers how many rows of the countries were told.
+priv fn Reader.hears(mut reader: Reader, tables: ModifierTables) -> u64 {
+    let told: u64 = 0
+    reader.why = ""
+    match tables.countries {
+        .Whole(rows) => {
+            reader.countries = std.BTreeMap.new()
+            for row in rows { reader.countries.insert(row.country, row.clone()) }
+            told = rows.len()
         }
-        let next = hour(mut two, both(move first, move second), 32)
-        if next.lines is .Changed { on, rows, .. } { assert on == 8 && rows.len() == 1 && rows[0].line == 0x200 && rows[0].factory_efficiencies == [44i64] } else { assert false }
-        if next.countries is .Changed { rows, .. } { assert rows.len() == 1 && rows[0].country == 4 && rows[0].trees[0].failure == b"torn".to_vec() && rows[0].trees[0].nodes.is_empty() && rows[0].trees[1].nodes.len() == 1 } else { assert false }
+        .Changed { rows, gone, .. } => {
+            for key in gone { let _ = reader.countries.remove(key.low_u64().to_u32()) }
+            for row in rows { reader.countries.insert(row.country, row.clone()) }
+            told = rows.len()
+        }
+        .Unavailable(why) => {
+            reader.countries = std.BTreeMap.new()
+            reader.why = why.clone()
+        }
+        _ => {}
+    }
+    match tables.lines {
+        .Whole(rows) => {
+            reader.lines = std.BTreeMap.new()
+            for row in rows { reader.lines.insert(row.line, row.clone()) }
+        }
+        .Changed { rows, gone, .. } => {
+            for key in gone { let _ = reader.lines.remove(key.low_u64()) }
+            for row in rows { reader.lines.insert(row.line, row.clone()) }
+        }
+        .Unavailable(_) => reader.lines = std.BTreeMap.new()
+        _ => {}
+    }
+    told
+}
+priv fn walked_of(mut modifiers: Modifiers) -> u64 {
+    let all: Vec<u64> = [0]
+    modifiers.each_picture() { mut picture => all[0] += picture.cost().walked }
+    all[0]
+}
+
+test "what is told day after day is what a unit tells that has kept nothing, whatever happens to the countries, their lines and their trees" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let ground = made(COUNT)
+        let (kept, reader) = (Modifiers.new(), Reader.new())
+        let seed: u64 = 11
+        let (walked, told, days, refused) = (0u64, 0u64, 0u64, 0u64)
+        for day in 0i32..160 {
+            for _ in 0u64..4 {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                let (kind, country, some) = ((seed >> 33) % 11, 1 + (seed >> 40) % COUNT, (seed >> 50) % 1000)
+                match kind {
+                    0 | 1 => ground.word(efficiency_of(country), some)
+                    2 => ground.amount(value_of(node_of(country, 0)), some.to_i64())
+                    // Named anew without another value: outside of its object.
+                    3 => ground.byte(node_of(country, 0) + 0x200, 65 + (some % 20).to_u8())
+                    4 => hang(mut ground, country, some % 3)
+                    5 => ground.amount(status_of(country) + POWER, some.to_i64())
+                    // Nobody has the slot, or its country is there again.
+                    6 => ground.word(collector.production.LISTED + country * 8, if some % 2 == 0 { 0 } else { collector.production.country_at(country) })
+                    7 => ground.list(status_of(country) + engine.equipment.ProductionStatus.LINES.offset, line_of(country) + 0x300, some % 2)
+                    8 => if some < 100 { set_cap(mut ground, some) }
+                    // The second part has no value for any key, or has one.
+                    9 => ground.amount(value_of(node_of(country, 1)), (some % 3).to_i64())
+                    // The game makes the first part anew, with the same in it as it had or with another value.
+                    10 => {
+                        let to = node_of(country, 2)
+                        put_node(mut ground, to, some.to_i64() % 3 * 100, b"a law with a name that is long")
+                        let nodes: Vec<u64> = [to - IN_OBJECT]
+                        ground.pointers(root_at(country) + CHILDREN, node_of(country, 0) + 0x300, nodes)
+                    }
+                    _ => {}
+                }
+            }
+            // Now and then a country can't be read.
+            let is_torn = day % 23 == 22
+            let image = if is_torn { ground.torn(status_of(7), 0x400) } else { ground.image() }
+            let is_lost = day % 37 == 36
+            for hour in [day * 24 + 7, day * 24 + 8, day * 24 + 9] {
+                let tables = play(mut kept, image, hour, is_lost && hour % 24 == 8)
+                if hour % 24 != 8 {
+                    assert tables.countries is .NotRead && tables.lines is .NotRead
+                    let cost: Vec<u64> = [0]
+                    kept.each_picture() { mut picture => cost[0] += picture.cost().compared }
+                    assert cost[0] == 0
+                    continue
+                }
+                let own = reader.hears(tables)
+                let (fresh, other) = (Modifiers.new(), Reader.new())
+                let _ = other.hears(play(mut fresh, image, hour, false))
+                assert reader.why == other.why && reader.countries == other.countries && reader.lines == other.lines
+                if reader.why != "" { refused += 1 }
+                if day > 0 && !is_torn && day % 23 != 0 && day % 37 != 0 {
+                    days += 1
+                    told += own
+                    walked += walked_of(mut kept)
+                }
+            }
+            if is_lost { reader = Reader.new() }
+        }
+        // Of forty trees a day a few are walked, and the days on which the defines are others count with them.
+        assert days > 120 && refused > 3 && refused < 20 && walked < days * 12 && walked > days && told < days * 12 && told > days
+    }
+}
+
+test "a line that makes headway leaves the tree of its country alone, and a table that was refused has every tree from the picture" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let ground = made(5)
+        let (kept, reader) = (Modifiers.new(), Reader.new())
+        let _ = play(mut kept, ground.image(), 7, false)
+        assert reader.hears(play(mut kept, ground.image(), 8, false)) == 5 && walked_of(mut kept) == 5
+        let .Some(second) = reader.countries.get_cloned(2) else { assert false; return }
+        assert second.power_raw == 2000 && second.base_cap == 87 && second.trees[0].nodes.len() == 2 && second.trees[0].nodes[1].value == 20
+        assert second.trees[0].nodes[1].name == b"a law with a name that is long".to_vec()
+
+        ground.word(efficiency_of(2), 99)
+        let _ = play(mut kept, ground.image(), 31, false)
+        let next = play(mut kept, ground.image(), 32, false)
+        assert next.countries == .Same { on: 8 } && walked_of(mut kept) == 0
+        assert next.lines is .Changed { rows, .. } && rows.len() == 1 && rows[0].factory_efficiencies == [99i64, 7]
+
+        // The writer has refused the day: nothing differs, and all of it is told.
+        let _ = play(mut kept, ground.image(), 55, false)
+        provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
+            kept.each_picture() { mut picture => picture.compare_by_reading() }
+            kept.read(collector.production.at(56))
+        }
+        let stretch = collector.projection.Stretch.from_hour(1, 0)
+        stretch.refuse(.CountryProductionModifiers, 50)
+        let whole = provide { exe.sites.Sites.Synthetic(collector.production.SITES) } { kept.tell(stretch, collector.production.at(56)) }
+        assert walked_of(mut kept) == 0 && reader.countries.len() == 5
+        let again = Reader.new()
+        assert whole.countries is .Whole(_) && again.hears(whole) == 5 && again.countries == reader.countries
     }
 }
 
 test "both tables fail together, with the reason of the first country that couldn't be read" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let modifiers = Modifiers.new()
-        let bad = part([(3, 500, 1)])
-        bad.refusal = .Some("the second")
-        let told = hour(mut modifiers, both(part([(1, 900, 1)]), move bad), 8)
-        assert told.countries == .Unavailable("the second") && told.lines == .Unavailable("the second")
-        let at = collector.production.at(32)
-        provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(collector.production.Ground.new(2).image()) } {
-            modifiers.read(at)
-            let next = modifiers.tell(collector.projection.Stretch.from_hour(1, 0), at)
-            assert next.lines == .Unavailable("production status pointer unreadable or null") && next.countries is .Unavailable(_)
-            modifiers.read(collector.production.at(33))
-            assert modifiers.tell(collector.projection.Stretch.from_hour(1, 0), collector.production.at(33)).lines is .NotRead
+        let ground = made(40)
+        // The tables of 35 and of 4, which are in different shares: the later one comes first there.
+        ground.word(line_of(35) + 8, 0)
+        ground.word(status_of(4), 1)
+        let told = play(mut modifiers, ground.image(), 8, false)
+        let alone = made(5)
+        alone.word(status_of(4), 1)
+        let other = Modifiers.new()
+        let expected = play(mut other, alone.image(), 8, false)
+        assert told.countries is .Unavailable(_) && told.countries == expected.countries && told.lines is .Unavailable(why) && expected.lines == .Unavailable(why.clone())
+        let nobody = play(mut modifiers, collector.production.Ground.new(2).image(), 32, false)
+        assert nobody.countries is .Unavailable(_) && nobody.lines is .Unavailable(_)
+        assert play(mut modifiers, collector.production.Ground.new(2).image(), 33, false).lines is .NotRead
+    }
+}
+
+test "a tree that the game has made anew elsewhere is walked and not told, and one word of it that is another is" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let ground = made(3)
+        let kept = Modifiers.new()
+        let _ = play(mut kept, ground.image(), 8, false)
+        let day: i32 = 1
+        // A name, a value for another key, a node more below the root, the same all over again.
+        for (value, name, told) in [(20i64, "a law with a name that is long", 0u64), (20, "a law with a name that is lone", 1), (21, "a law with a name that is lone", 1), (21, "short", 1), (21, "short", 0), (21, "shirt", 1)] {
+            let to = node_of(2, 1 + (day % 2).to_u64())
+            put_node(mut ground, to, value, std.bytes.of_str(name))
+            // What lies behind a short name is nobody's.
+            if name.len() < 8 { ground.byte(to + NAME + 9, day.to_u8()) }
+            let nodes: Vec<u64> = [to - IN_OBJECT]
+            ground.pointers(root_at(2) + CHILDREN, node_of(2, 0) + 0x300, nodes)
+            let tables = play(mut kept, ground.image(), day * 24 + 8, false)
+            assert walked_of(mut kept) == 1
+            match tables.countries {
+                .Same { .. } => assert told == 0
+                .Changed { rows, .. } => assert told == 1 && rows.len() == 1 && rows[0].trees[0].nodes[1].name == std.bytes.of_str(name) && rows[0].trees[0].nodes[1].value == value
+                _ => assert false
+            }
+            day += 1
         }
+    }
+}
+
+test "changing the terminator of a nonzero inline source and repairing it both wake a country" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let ground = made(1)
+        let node = node_of(1, 0)
+        put_node(mut ground, node, 10, b"short")
+        let kept = Modifiers.new()
+        let first = play(mut kept, ground.image(), 8, false)
+        assert first.countries is .Whole(rows) && rows[0].trees[0].failure.is_empty()
+        ground.byte(node + NAME + 5, 65)
+        let broken = play(mut kept, ground.image(), 32, false)
+        let other = Modifiers.new()
+        let cold = play(mut other, ground.image(), 32, false)
+        assert cold.countries is .Whole(rows) && !rows[0].trees[0].failure.is_empty()
+        assert broken.countries is .Changed { rows, .. } && !rows[0].trees[0].failure.is_empty()
+        ground.byte(node + NAME + 5, 0)
+        let repaired = play(mut kept, ground.image(), 56, false)
+        assert repaired.countries is .Changed { rows, .. } && rows[0].trees[0].failure.is_empty()
     }
 }

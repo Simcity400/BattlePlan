@@ -9,7 +9,7 @@
     "live.popover == 1 and words(live)[words(live).index('Live'):] == ['Live', 'From Campaign Start', 'Last Year', 'Last 3 Months', 'Last Month', 'Fixed', 'Whole Campaign', 'Up To A Date', 'Date Range']",
     "pinned.popover == 1 and on(pinned, 'Pin To Now') and spanned.popover == 1 and all(any(text.startswith(start) for text in words(spanned)) for start in ('From:', 'To:'))",
     "widget(span_set, 1).body == 'picture' and whole.popover is None and back.popover is None",
-    "widget(outside, 1).body == 'not-recorded' and widget(outside, 1).reason == 'The pinned moment is not in this campaign'",
+    "widget(outside, 1).body == 'not-recorded' and widget(outside, 1).reason is None",
     "read_json(config + '/pages.json').document.pages[0].layouts[0].placements[0].time == {'Range': {'from': 4, 'to': 24}} and widget(it, 1).body == 'picture'"]}
  ]
 }

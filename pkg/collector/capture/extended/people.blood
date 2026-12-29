@@ -15,7 +15,7 @@ priv fn tell_people_parts(mut people: collector.capture.sampling.People, hour: C
     PeopleSaid {
         characters: people.characters.tell(hour.stretch, hour.at_of(.Characters), mut times)
         advisors: people.advisors.tell(hour.stretch, hour.at, mut times)
-        abilities: people.abilities.tell(hour.stretch, hour.at, mut times)
+        abilities: if hour.rests.has(.Abilities) { .NotRead } else { people.abilities.tell(hour.stretch, hour.at, mut times) }
         headquarters: people.headquarters.tell(hour.stretch, hour.at, mut times)
     }
 }

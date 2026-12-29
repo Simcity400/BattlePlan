@@ -15,8 +15,8 @@ enum Named {
     /// The one that says that it is still being recorded, for a recording that has none yet. Any other keeps its name.
     Live
     /// The one of a finished recording. `through`: the game saved at this hour, so later ones don't count for the name. `heard`: what
-    /// was heard of its hours, if every one of them was.
-    Ended { through: Option<i32>, heard: Option<publish.live.Heard> }
+    /// was heard of its hours, if every one of them was. `renames`: the name that it has was given a moment ago, when hours of it still waited.
+    Ended { through: Option<i32>, heard: Option<publish.live.Heard>, renames: bool }
     /// This one.
     Saved(str)
 }
@@ -63,7 +63,7 @@ fn place(places: Places, campaign: str, path: str, naming: Naming, named: Named)
         by_tag = name.by_tag.clone()
         stem = if named is .Live { name.temporary_stem() } else { name.stem() }
         // A recording of long ago keeps its name when another session ends, but for one that only said that it was being recorded.
-        if named is .Ended { through: .None, .. } && !is_unsaved && !record.settings.stem_is(stem_of(path), name.temporary_stem()) { return PlacedAt { path: path.clone(), by_tag } }
+        if named is .Ended { through: .None, renames, .. } && !renames && !is_unsaved && !record.settings.stem_is(stem_of(path), name.temporary_stem()) { return PlacedAt { path: path.clone(), by_tag } }
     }
     let folder = sys.files.canonical(places.recordings) catch { error => fail refused(places.recordings, error) }
     let settings = load_settings(naming)?

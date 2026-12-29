@@ -1,0 +1,81 @@
+/// The rows of findings by country (`leaves_table`).
+namespace record.write
+
+priv fn leaves_of(sizes: [(u32, u64)]) -> Vec<Leaf> { [Leaf { whose: own.0, bytes: Vec.filled(own.1, (own.0 % 251).to_u8()) } for own in sizes] }
+priv fn read_all(path: str, slots: [u32]) -> str needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let words: Vec<str> = []
+    for run in container.runs {
+        let directory = container.run_directory(run, mut unpacker)?
+        for table in directory.tables {
+            if !(table.table is .Form(_)) { continue }
+            words.push("${table.log_blocks.len()} sections")
+            let .Some(list) = leaves_listed(container, table, mut unpacker) else { words.push("no list"); continue }
+            for slot in slots { words.push(if leaf_in(container, table, list, slot, mut unpacker) is .Some(bytes) { "$slot has ${bytes.len()} of ${bytes[0]}" } else if list.contains(slot) { "$slot lost" } else { "$slot nobody" }) }
+        }
+    }
+    std.text.join(words, ", ")
+}
+
+test "each country's row is read by itself, whatever the order in which they come, and large ones have a section of their own" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        let table = leaves_table(0, "finding.whose-one", 1_001, 2_000, leaves_of([(40, 70_000), (NOBODY, 3), (7, 10), (12, 20), (90, 5)]))?
+        assert leaf_of(table, 12) is .Some(own) && own.len() == 20 && leaf_of(table, 13) is .None
+        add_leaves("a", table)?
+        assert read_all("a", [7, 12, 40, 90, NOBODY, 8, 0])? == "3 sections, 7 has 10 of 7, 12 has 20 of 12, 40 has 70000 of 40, 90 has 5 of 90, $NOBODY has 3 of ${(NOBODY % 251).to_u8()}, 8 nobody, 0 nobody"
+    }
+}
+test "a row whose bytes are not those that were written, or that stands for somebody else, cannot be read, and the others can" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        let table = leaves_table(0, "finding.whose-one", 1_001, 2_000, leaves_of([(7, 10), (12, 10), (40, 10)]))?
+        table.keys[2].low ^= 1
+        add_leaves("a", table)?
+        assert read_all("a", [7, 12, 40])? == "2 sections, 7 has 10 of 7, 12 lost, 40 has 10 of 40"
+        write_first("b", 5_000, true)?
+        let swapped = leaves_table(0, "finding.whose-one", 1_001, 2_000, leaves_of([(7, 10), (12, 10)]))?
+        let (one, other) = (swapped.keys[1], swapped.keys[2])
+        swapped.keys[1] = other
+        swapped.keys[2] = one
+        add_leaves("b", swapped)?
+        assert read_all("b", [7, 12])? == "2 sections, 7 lost, 12 lost"
+        // Without the list nobody has a row, and nobody is said to have none.
+        write_first("c", 5_000, true)?
+        let headless = leaves_table(0, "finding.whose-one", 1_001, 2_000, leaves_of([(7, 10)]))?
+        headless.keys[0].high ^= 1
+        add_leaves("c", headless)?
+        assert read_all("c", [7, 8])? == "2 sections, no list"
+    }
+}
+test "where there is no room for all leaves those of the largest log go before any of another, and every one before a finding" {
+    let tables: Vec<PressedTable> = []
+    for (run, name, bytes, worth) in [(0u32, "finding.one", 1_000u64, 9u64), (0, "finding.whose-one", 700, 0), (0, "finding.whose-two", 300, 0), (1, "finding.one", 1_000, 9), (1, "finding.whose-one", 100, 0), (1, "finding.whose-two", 400, 0)] {
+        tables.push(PressedTable { run, name: name.clone(), version: 1, directory: table_of(.Form(0), .Log, []), sections: [], bytes, worth, is_kept: false })
+    }
+    let gone = drop_beyond(mut tables, 2_780)
+    assert ["${own.run} ${own.name}" for own in gone] == ["0 finding.whose-one", "1 finding.whose-one"]
+    let more = drop_beyond(mut tables, 1_500)
+    assert ["${own.run} ${own.name}" for own in more] == ["1 finding.whose-two", "0 finding.whose-two", "1 finding.one"]
+}
+test "sections that don't end with the rows are refused" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        for cuts in [[1u64, 1, 3], [1u64, 2, 2], [1u64, 2, 4]] {
+            let table = leaves_table(0, "finding.whose-one", 1_001, 2_000, leaves_of([(7, 10), (9, 10)]))?
+            table.cuts = [cut for cut in cuts]
+            assert (try check_found([table], [record.file.RunRef { run: 0, first: 1_000, through: 5_000, directory: .None, page: .None }])) is .Err(.Misused { .. })
+        }
+    }
+}
+priv fn add_leaves(path: str, table: FoundTable) needs { Writing } fails { NotWritten, std.sys.IoError, record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let writer = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.add_found([table.clone()])?
+    writer.commit()?
+}

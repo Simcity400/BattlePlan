@@ -5,6 +5,10 @@ fn TableWriter.apply(mut writer: TableWriter, batch: Batch, rows: Rows, columns:
     for slot in rows.deleted { let _ = writer.table.delete(slot.to_u64())? }
     if !rows.new_rows.is_empty() { if writer.table.is_blank() && stands_in_order(batch, rows) { writer.start(batch, columns) } else { writer.insert(batch, rows, columns)? } }
     for column in 0..columns.len() {
+        if columns[column].whole && batch.fill is .Some(fill) {
+            writer.table.fill(column, if fill.value is .Some(number) { .Some(number.to_i64()) } else { .None })?
+            continue
+        }
         for change in columns[column].changes {
             let value: record.columnar.table.Value = if change.entry == THE_FILL { batch.fill_value() } else if writer.kinds[column] == .Bytes { .Text(change.by.to_u32()) } else { batch.columns[column].value(change.entry.to_u64()) }
             writer.table.set(change.slot.to_u64(), column, value)?

@@ -42,9 +42,24 @@ pub fn open() needs { collector.slots.Native, exe.sites.Sites } fails { collecto
     let aids = Aids.new()
     aids.learn_places()
     aids.make_room()
+    learn_tables()
     if !AIDS.open(move aids) { fail collector.core.Failure { why: "no memory for the hooks of the event feed" } }
 }
 pub fn close() needs { collector.slots.Native } { AIDS.close() }
+/// Most calls that come to nothing never reach us. `act_alone` says the same of them, for whoever plays the hooks. Before any hook stands.
+pub fn open_short_ways() needs { collector.core.Core } {
+    let headers = engine.events.DecisionRuntime.HEADERS
+    collector.core.idles(.CountryCandidate, 0, 0, .WhileAsLong)
+    collector.core.idles(.StateCandidates, 1, engine.events.DecisionRuntime.EXPLICIT_TARGETS.offset, .WhileNoByte)
+    collector.core.idles(.DelayedPass, 0, engine.country.Country.DELAYED_EVENTS_COUNT.offset, .WhileNoInt)
+    for hook in [collector.timing.Hook.HourlyDecisions, .RefreshedDecisions] { collector.core.idles_without(hook, .EventFeedReenable) }
+    for (hook, list) in [
+        (collector.timing.Hook.TimedPass, record.tables.domains.events.DecisionChange.TIMED), (.TargetedPass, record.tables.domains.events.DecisionChange.TARGETED)
+        (.TargetedTimedPass, record.tables.domains.events.DecisionChange.TARGETED_TIMED), (.RemovalPass, record.tables.domains.events.DecisionChange.REMOVAL)
+    ] { collector.core.idles(hook, 0, headers[list].offset + LENGTH, .WhileNoInt) }
+}
+/// Where the head of a list says how many it has.
+priv const LENGTH: u64 = 12
 
 /// The row of the hour. `events` are all that the core hands out, of any unit. `is_full`: the recording wants all countries looked at.
 pub fn Feed.look(mut feed: Feed, events: [collector.core.Event], world: u64, hour: i32, is_full: bool, hooks: Hooks) -> record.tables.domains.events.EventFeedHistoryRow needs {
@@ -107,6 +122,13 @@ pub fn Feed.settled(mut feed: Feed) needs { collector.memory.Keeping } {
     feed.pages.clear()
     feed.is_open = false
 }
+/// The highest number that an entry has, and the counts, for a feed that begins behind this one. What still waits for its verdict gets none there, so it counts as failed.
+pub fn Feed.last_numbers(feed: Feed) -> (Option<u64>, record.tables.domains.events.EventFeedCounts) {
+    let counts = feed.store.counts
+    counts.failed += counts.acquired - counts.settled
+    counts.settled = counts.acquired
+    (collector.projection.before(feed.store.next_sequence), counts)
+}
 /// How many events are in no frame yet, for the end of the recording.
 pub fn Feed.untold(feed: Feed) -> u64 {
     let count: u64 = 0
@@ -116,7 +138,7 @@ pub fn Feed.untold(feed: Feed) -> u64 {
 
 enum Any { Feed(Heard), Window(collector.observe.events.windows.Piece) }
 /// The first number says what an event is, and whether it is about a window.
-priv fn hear_any(fields: [u64; 6], mut pages: Vec<u64>, mut note: collector.observe.events.notes.Written, mut kept: Kept) -> Any needs { collector.memory.Keeping } {
+priv fn hear_any(fields: [u64; 6], mut pages: Vec<u64>, mut note: collector.observe.events.notes.Written, mut kept: Kept) -> Any needs { collector.memory.Keeping, engine.memory.Memory } {
     if fields[0] & 0xff >= collector.observe.events.windows.FIRST { return .Window(collector.observe.events.windows.hear(fields, mut pages)) }
     .Feed(hear_into(fields, mut pages, mut note, mut kept))
 }

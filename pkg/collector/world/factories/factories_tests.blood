@@ -60,13 +60,43 @@ test "a table of once a day is told whole in its hour and then not looked at" {
         let told = tell(mut factories, 0)
         assert told.building_inputs == .Whole([record.tables.domains.economy.StateBuildingInputRow {
             state: 9, owner: 3, controller: 4, extra_shared_slots: -1, local_building_slots: .Some(200_000), local_building_slots_factor: .Some(-50_000), global_building_slots: .None, global_building_slots_factor: .None
-            local_factories: .Some(-30_000), local_factory_energy_consumption: .Some(10_000), local_factory_energy_consumption_per_infrastructure: .Some(5), factory_energy_consumption: .Some(0), factory_energy_factor: .None
+            local_factories: .Some(-30_000), local_factory_energy_consumption: .Some(10_000), local_factory_energy_consumption_per_infrastructure: .Some(5), factory_energy_consumption: .Some(0), factory_energy_factor: .None, energy_sources: .Value(.None), slot_sources: .Value(.None), slot_category: .Value(.None), resource_sources: .Value(.None), population_sources: .Value(.None)
         }])
         assert told.logistics == .Whole([
             record.tables.domains.economy.LogisticsEquipmentRow { country: 4, archetype: 0, token: 0x5001, balance_raw: std.i64.MIN, stock_raw: 14_507_500_000, available_raw: .Value(.None) }
             record.tables.domains.economy.LogisticsEquipmentRow { country: 4, archetype: 1, token: 0x5002, balance_raw: -11_200_000, stock_raw: 0, available_raw: .Value(.Some(0)) }
         ])
         assert told.availability == .Whole([record.tables.domains.economy.EquipmentAvailabilityRow { country: 7, archetype: 0, token: 0x5001, state: 2 }])
+        let .Whole(rows) = told.building_inputs else { assert false; return }
+        let row = rows[0].clone()
+        row.energy_sources = .Value(.Some([
+            [game.values.modifier_breakdown.Node { children: 1, name: [], value: 10_000 }, game.values.modifier_breakdown.Node { children: 0, name: [65], value: 10_000 }]
+            []
+            [game.values.modifier_breakdown.Node { children: 0, name: [], value: 5 }]
+        ]))
+        row.slot_sources = .Value(.Some([[game.values.modifier_breakdown.Node { children: 0, name: [66], value: 200_000 }], [], [], []]))
+        row.slot_category = .Value(.Some([67, 68]))
+        row.population_sources = .Value(.Some(record.tables.domains.economy.PopulationTrees {
+            local: [[], [], [], []], national_state: 9, has_factor: false
+            national: .Some(record.tables.domains.economy.NationalPopulation { trees: [[], [], [], []], has_factor: true, faction_share: .Some(10_000) })
+        }))
+        row.resource_sources = .Value(.Some(record.tables.domains.economy.StateResourceTrees {
+            global_factor: [], resources: [record.tables.domains.economy.ResourceTrees {
+                token: 5, keys: [7, 9, 13], addition: [], factor: [], cost: [game.values.modifier_breakdown.Node { children: 0, name: [70], value: 8 }]
+            }]
+        }))
+        let out = std.bytes.Bytes.new()
+        record.rows.put_rows([row.clone()], mut out)?
+        let at: u64 = 0
+        let stored: Vec<record.tables.domains.economy.StateBuildingInputRow> = record.rows.take_rows(1, out, mut at)?
+        assert stored[0] == row && at == out.len()
+        let cells = record.rows.Cells.new()
+        record.rows.put_row_cells(row, std.u64.MAX, mut cells)?
+        for i in 1..6u64 { cells.states[cells.len() - i] = .Unrecorded }
+        assert cells.len() == 17
+        let old: record.tables.domains.economy.StateBuildingInputRow = record.rows.row_from_cells(record.rows.Row.key(row), std.u64.MAX, cells)?
+        assert old.slot_category is .NotRecorded && old.slot_sources is .NotRecorded && old.energy_sources is .NotRecorded && old.local_factory_energy_consumption == .Some(10_000)
+        assert old.resource_sources is .NotRecorded && old.population_sources is .NotRecorded
         let next = tell(mut factories, 1)
         assert next.building_inputs is .NotRead && next.logistics is .NotRead && next.availability is .NotRead
     }
@@ -75,7 +105,7 @@ test "a table of once a day is told whole in its hour and then not looked at" {
 test "a game that can't be read refuses each table in the hours in which it is due" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.balance.Balances, std.sys.Clock.Live } {
         let factories = Factories.new()
-        for (hour, is_forced, has_inputs, has_logistics) in [(0i32, false, false, true), (1, false, false, false), (14, false, true, false), (15, true, true, true)] {
+        for (hour, is_forced, has_inputs, has_logistics) in [(0i32, false, false, true), (1, false, false, false), (3, false, true, false), (14, false, false, false), (15, true, true, true)] {
             provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
                 let times = collector.timing.TableTimes.new()
                 factories.each_picture() { mut picture => picture.begins_alone() }

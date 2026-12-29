@@ -55,16 +55,19 @@ u32 core_has_run_since(u64 thread, u64 had) {
     u64 has = 0;
     return !QueryThreadCycleTime((HANDLE)thread, &has) || has != had || WaitForSingleObject((HANDLE)thread, 0) == WAIT_OBJECT_0;
 }
+static void unwind_one(void *arg) {
+    DWORD64 base, frame;
+    void *data;
+    RUNTIME_FUNCTION *entry = RtlLookupFunctionEntry(at.Rip, &base, NULL);
+    if (entry) RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, at.Rip, entry, &at, &data, &frame, NULL);
+    else if (steps || !RtlPcToFileHeader((void *)at.Rip, &data)) return;
+    else { at.Rip = *(u64 *)at.Rsp; at.Rsp += 8; }
+    *(int *)arg = 1;
+}
 u32 core_walk_out(void) {
     if (at.Rsp < from + away || at.Rsp + 8 > to + away) return 0;
-    __try {
-        DWORD64 base, frame;
-        void *data;
-        RUNTIME_FUNCTION *entry = RtlLookupFunctionEntry(at.Rip, &base, NULL);
-        if (entry) RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, at.Rip, entry, &at, &data, &frame, NULL);
-        else if (steps || !RtlPcToFileHeader((void *)at.Rip, &data)) return 0;
-        else { at.Rip = *(u64 *)at.Rsp; at.Rsp += 8; }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    int advanced = 0;
+    if (!sys_guarded(unwind_one, &advanced, stop_reading) || !advanced) return 0;
     steps++;
     into_copy();
     return 1;

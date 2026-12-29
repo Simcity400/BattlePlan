@@ -98,6 +98,7 @@ def prove_gate(check):
         check("an app that calls a picture exact before its card is there: that input has no answer, the others have theirs, and it is named", float(answers == {hover["name"]: ["0", "1", None, "3"]} and "calls a picture exact that is not, at 2" in named.getvalue()), 1, 0)
         check("the quick round comes before the one with all the time, and there is none for pictures", float(asked == [False, True, True] and shot[hover["name"]] == ["0", "1", "2", "3"]), 1, 0)
         storm, every, both = row_named("dashboard_storm_page_p95"), row_named("dashboard_storm_change"), []
+        # What is found in the rounds of a kind counts for the rows that are judged on them, behind the 125 near seeks and the 84 far ones where these come first.
         kept_once = gate.once
         gate.once = lambda options, side, rows, *more: both.append(side) or {one["name"]: [f"{at}{side * (one['name'] == 'dashboard_storm_page_p50' and at in (3, 4, 9))}" for at in range(one["inputs"])] for one in rows}
         with contextlib.redirect_stdout(io.StringIO()):
@@ -116,6 +117,7 @@ def prove_gate(check):
         check("the texts of two answers: the first line that differs, none in the same, none where an app wrote none", float([gate.first_apart(*texts), gate.first_apart(texts[0], texts[0]), gate.first_apart(texts[0], Path(folder) / "none.txt")] == [("b", "nothing more"), None, None]), 1, 0)
         check("two apps that say something else: that the table names the inputs", float("3 of 91 inputs (3 to 4, 9)" in " ".join(gate.lines(options, [storm])[0].reasons)), 1, 0)
 
+        # Settled round giving None reports empty settled answer rather than false-exact.
         class EmptySettled:
             def __init__(self, *_, **__):
                 pass
@@ -131,6 +133,7 @@ def prove_gate(check):
         gate.Fresh = kept_fresh
         check("a settled round with no answer is reported as empty, not false-exact", float(empty_answers == {hover["name"]: [None] * hover["inputs"]} and "gave no answer when settled" in empty_out.getvalue() and "calls a picture exact" not in empty_out.getvalue()), 1, 0)
 
+        # Changing the recording invalidates kept --said results and kept timings.
         rec1, rec2 = Path(folder) / "rec1.battleplan", Path(folder) / "rec2.battleplan"
         rec1.write_bytes(b"first-recording")
         rec2.write_bytes(b"second-recording")
@@ -142,6 +145,8 @@ def prove_gate(check):
         opts_table_other = argparse.Namespace(**{**vars(options), "table": True, "recording": str(rec2)})
         check("kept said is invalidated in --table too when recording changes", float(gate.kept_of(opts_table_other, row, "said") is None), 1, 0)
 
+        # Reader's exact cases:
+        # 1. One 500 MiB peak against Rust's 100 in the fastest run fails AND displays 500 MiB (not 40 MiB from the slowest run).
         with tempfile.TemporaryDirectory() as peak_dir:
             for name in ("rust.exe", "blood.exe"):
                 (Path(peak_dir) / name).write_bytes(name.encode())
@@ -153,6 +158,8 @@ def prove_gate(check):
             rec_a_sha = pace.digest_of(rec_a)
             opts_a = argparse.Namespace(**{**vars(options), "rust": f"{peak_dir}/rust.exe", "blood": f"{peak_dir}/blood.exe", "recording": str(rec_a), "out": peak_dir, "table": True})
             opts_b = argparse.Namespace(**{**vars(opts_a), "recording": str(rec_b)})
+            # Patch row recordings temporarily isn't needed: use spain inside runs and check meta invalidation via write_timing_meta,
+            # plus verify real recording digest mismatch on opts_b.
             for at, (purpose, ratio) in enumerate((("four", 0.05), ("four", 0.08), ("emptied", 0.07))):
                 run_lines = made_up(row=row["name"], operation=row["number"], recording=spain, clock="chain", rust_ms=row["baseline_ms"] * 0.8, ratio=ratio, past=0.9, emptied=purpose == "emptied",
                                     memory=(100.0, 40.0), peak=(100.0, 40.0), began=f"2026-01-01 1{at}:00:00", ended=f"2026-01-01 1{at}:10:00", programs={"blood": "b"})
@@ -161,9 +168,11 @@ def prove_gate(check):
                 raw = gate.raw_of(opts_a, row, purpose, at % 2 if purpose == "four" else 0)
                 raw.parent.mkdir(parents=True, exist_ok=True)
                 raw.write_text("".join(json.dumps(one) + "\n" for one in run_lines), encoding="utf-8")
+            # With recording=None (table-only without --recording), all 3 runs are read: fastest run's single 500 MiB peak must fail AND show 500 MiB.
             opts_plain = argparse.Namespace(**{**vars(opts_a), "recording": None})
             peak_line = gate.lines(opts_plain, [row])[0]
             check("a single 500 MiB peak in the fastest run fails and displays 500 MiB", float(peak_line.verdict == "NOT met" and round(peak_line.figures["MiB Blood"]) == 500), 1, 0)
+            # Clean runs (no 500 MiB spike): pass for matching recording/settings, but fail/reopen on changed recording, settings, differing answer, or missing picture.
             for at, (purpose, ratio) in enumerate((("four", 0.05), ("four", 0.08), ("emptied", 0.07))):
                 run_lines = made_up(row=row["name"], operation=row["number"], recording=spain, clock="chain", rust_ms=row["baseline_ms"] * 0.8, ratio=ratio, past=0.9, emptied=purpose == "emptied",
                                     memory=(100.0, 40.0), peak=(100.0, 40.0), began=f"2026-01-01 1{at}:00:00", ended=f"2026-01-01 1{at}:10:00", programs={"blood": "b"})
@@ -171,24 +180,30 @@ def prove_gate(check):
                 raw.write_text("".join(json.dumps(one) + "\n" for one in run_lines), encoding="utf-8")
                 gate.write_timing_meta(opts_plain, row, purpose, raw)
             check("clean runs pass with matching inputs", float(gate.lines(opts_plain, [row])[0].verdict == "met"), 1, 0)
+            # Changing recording refuses to reuse old timings (both via digest mismatch and via plan).
             check("changing recording refuses old timings in table and replans", float(gate.lines(opts_b, [row])[0].verdict == "open" and len(gate.plan(opts_b, [row])) == 3), 1, 0)
+            # Changing settings (game folder / starts) refuses old timings via meta.
             for at, purpose in enumerate(("four", "four", "emptied")):
                 raw = gate.raw_of(opts_a, row, purpose, at % 2 if purpose == "four" else 0)
+                # Write a run whose recording matches rec_a_sha so recording matches, then flip game/starts.
                 data = [json.loads(l) for l in raw.read_text(encoding="utf-8").splitlines()]
                 data[0]["recordings"] = {"rust": rec_a_sha, "blood": rec_a_sha}
                 raw.write_text("".join(json.dumps(one) + "\n" for one in data), encoding="utf-8")
                 gate.write_timing_meta(opts_a, row, purpose, raw)
             check("changing game folder invalidates kept timings", float(len(gate.plan(argparse.Namespace(**{**vars(opts_a), "game": "other_game"}), [row])) == 3), 1, 0)
             check("changing --starts invalidates kept timings", float(len(gate.plan(argparse.Namespace(**{**vars(opts_a), "starts": 12}), [row])) == 3), 1, 0)
+            # Restore spain runs on opts_plain for answer/picture failure checks.
             for at, (purpose, ratio) in enumerate((("four", 0.05), ("four", 0.08), ("emptied", 0.07))):
                 run_lines = made_up(row=row["name"], operation=row["number"], recording=spain, clock="chain", rust_ms=row["baseline_ms"] * 0.8, ratio=ratio, past=0.9, emptied=purpose == "emptied",
                                     memory=(100.0, 40.0), peak=(100.0, 40.0), began=f"2026-01-01 1{at}:00:00", ended=f"2026-01-01 1{at}:10:00", programs={"blood": "b"})
                 raw = gate.raw_of(opts_plain, row, purpose, at % 2 if purpose == "four" else 0)
                 raw.write_text("".join(json.dumps(one) + "\n" for one in run_lines), encoding="utf-8")
                 raw.with_name(f"{raw.stem}.meta.json").unlink(missing_ok=True)
+            # One differing answer fails verdict even with 3 passing timing runs on disk.
             gate.keep(opts_plain, row, "said", [0])
             check("one differing answer fails verdict even when timings exist", float(gate.lines(opts_plain, [row])[0].verdict == "NOT met"), 1, 0)
             gate.keep(opts_plain, row, "said", [])
+            # Missing picture (either recorded as None or deleted on disk) fails verdict.
             gate.keep(opts_plain, row, "pictures", [(0, None, None)])
             check("a missing picture in pictures.json fails verdict", float(gate.lines(opts_plain, [row])[0].verdict == "NOT met"), 1, 0)
             pics_root = gate.held_at(opts_plain) / "pictures"

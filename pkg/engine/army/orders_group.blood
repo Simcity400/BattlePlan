@@ -266,29 +266,30 @@ pub struct CounterInputsRow {
 pub fn OrdersGroup.walk_counter_inputs(game_state: u64, roots: [OrdersGroupRoot], source: engine.memory.Outcome, mut output: Vec<CounterInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if source is .Unavailable(why) { return refused(why)? }
     if source.count() > roots.len() { return refused("orders group counter census exceeds its buffer")? }
-    let first = output.len()
+    let now = LeaderWay.now(game_state)
+    let registry = engine.equipment.ScopedResolver.new()
     for root in roots[..source.count()] {
-        root.check()?
-        output.push(CounterInputsRow {
-            group: root.handle
-            withdrawing: object<OrdersGroup>(root.pointer).expect(OrdersGroup.WITHDRAWING, PLAN_UNREADABLE)?
-            hq_distance: .None
-            leader_enroute_days: .None
-            border_war_presence: .None
-            invasion_source_distance: .None
-            hq_nearest_front: .None
-        })
+        let (row, way) = OrdersGroup.read_counter_inputs(root, mut registry)?
+        output.push(CounterInputsRow { leader_enroute_days: if way is .Some(known) { known.days(now) } else { .None }, ..row })
     }
-    let registry = engine.equipment.HeaderResolver {}
-    for i in 0..source.count() {
-        let group = object<OrdersGroup>(roots[i].pointer)
-        let war = group.read(OrdersGroup.BORDER_WAR)
-        output[first + i].hq_distance = group.read(OrdersGroup.HQ_DISTANCE)
-        output[first + i].hq_nearest_front = group.read(OrdersGroup.HQ_NEAREST_FRONT)
-        output[first + i].border_war_presence = if war is .Some(pointer) { .Some(flag(pointer != 0)) } else { .None }
-        output[first + i].leader_enroute_days = (try leader_enroute_days(game_state, group, mut registry)).ok()
-        output[first + i].invasion_source_distance = group.read(OrdersGroup.INVASION_SOURCE_DISTANCE)
+}
+/// The row of one group but for `leader_enroute_days`, which `LeaderWay.days` makes of the second. For whoever keeps a group as a piece: nothing of it goes by the clock, nor by how many other groups there are. `registry` may be one for many groups, or a new one when this group's reads
+/// have to stand for themselves.
+pub fn OrdersGroup.read_counter_inputs(root: OrdersGroupRoot, mut registry: engine.equipment.ScopedResolver) -> (CounterInputsRow, Option<LeaderWay>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    root.check()?
+    let group = object<OrdersGroup>(root.pointer)
+    let withdrawing = group.expect(OrdersGroup.WITHDRAWING, PLAN_UNREADABLE)?
+    let war = group.read(OrdersGroup.BORDER_WAR)
+    let row = CounterInputsRow {
+        group: root.handle
+        withdrawing
+        hq_distance: group.read(OrdersGroup.HQ_DISTANCE)
+        leader_enroute_days: .None
+        border_war_presence: if war is .Some(pointer) { .Some(flag(pointer != 0)) } else { .None }
+        invasion_source_distance: group.read(OrdersGroup.INVASION_SOURCE_DISTANCE)
+        hq_nearest_front: group.read(OrdersGroup.HQ_NEAREST_FRONT)
     }
+    (row, (try leader_way(group, mut registry)).ok())
 }
 
 /// Pushes the name of a group.

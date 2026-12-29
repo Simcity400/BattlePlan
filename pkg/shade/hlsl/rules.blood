@@ -1,0 +1,701 @@
+/// The rules that put arithmetic into another order. The pictures we are held against were drawn with DXC's order, and a card's last bit
+/// follows the order. So the rules are its optimiser's (SPIRV-Tools), with the same first match and on whole vectors; a rule that would
+/// be as right but isn't one of them would change pixels.
+namespace shade.hlsl
+
+/// The constant side of a step with two operands, and the other one.
+@derive(Copy)
+priv struct Sides {
+    k: u32
+    other: u32
+    /// Whether the constant stands first.
+    is_first: bool
+}
+
+priv fn Draft.sides(m: Draft, i: u32) -> Sides {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    if m.is_known(a) { return Sides { k: a, other: b, is_first: true } }
+    if m.is_known(b) { return Sides { k: b, other: a, is_first: false } }
+    Sides { k: NONE, other: NONE, is_first: false }
+}
+
+priv fn Draft.becomes_value(mut m: Draft, i: u32, value: u32) -> bool {
+    m.become(i, COPY, [value], [])
+    true
+}
+priv fn Draft.becomes_pair(mut m: Draft, i: u32, op: u32, a: u32, b: u32) -> bool {
+    m.become(i, op, [a, b], [])
+    true
+}
+
+/// Applies rules to a step until none fits. Answers whether one did.
+fn Draft.fold(mut m: Draft, i: u32) -> bool {
+    let changed = false
+    while m.op(i) != COPY {
+        let k = if m.can_fold(i) { m.result(i) } else { NONE }
+        if k != NONE {
+            m.become(i, COPY, [k], [])
+            return true
+        }
+        if !m.apply(i) { return changed }
+        changed = true
+    }
+    changed
+}
+
+/// The first rule that fits.
+priv fn Draft.apply(mut m: Draft, i: u32) -> bool {
+    match m.op(i) {
+        ADD => m.choice_beside_constant(i) || m.add_nothing(i) || m.add_negated(i) || m.add_to_sum(i) || m.add_to_difference(i) || m.add_back(i) || m.join_sums(i) || m.take_out_factor(i)
+        SUBTRACT => m.choice_beside_constant(i) || m.subtract_nothing(i) || m.subtract_negated(i) || m.subtract_from_sum(i) || m.subtract_from_difference(i) || m.join_sums(i) || m.take_out_factor(i)
+        MULTIPLY => m.choice_beside_constant(i) || m.multiply_plainly(i) || m.multiply_product(i) || m.multiply_quotient(i) || m.multiply_negated(i) || m.both_negated(i) || m.join_products(i)
+        DIVIDE => m.choice_beside_constant(i) || m.divide_plainly(i) || m.divide_by_constant(i) || m.divide_quotient(i) || m.divide_product(i) || m.divide_negated(i) || m.both_negated(i) || m.join_products(i)
+        ADD_WHOLE => m.right_zero(i) || m.left_zero(i) || m.choice_beside_constant(i) || m.add_negated(i) || m.add_to_sum(i) || m.add_to_difference(i) || m.add_back(i) || m.join_sums(i) || m.take_out_factor(i)
+        SUBTRACT_WHOLE => m.right_zero(i) || m.choice_beside_constant(i) || m.subtract_negated(i) || m.subtract_from_sum(i) || m.subtract_from_difference(i) || m.join_sums(i) || m.take_out_factor(i)
+        MULTIPLY_WHOLE => m.join_whole_products(i) || m.choice_beside_constant(i) || m.times_one(i) || m.multiply_product(i) || m.multiply_negated(i) || m.both_negated(i)
+        DIVIDE_SIGNED => m.zero_stays(i) || m.choice_beside_constant(i) || m.by_one(i, false) || m.both_negated(i)
+        DIVIDE_UNSIGNED => m.zero_stays(i) || m.choice_beside_constant(i) || m.by_one(i, false)
+        REST_UNSIGNED => m.zero_stays(i) || m.by_one(i, true)
+        SCALE => m.choice_beside_constant(i) || m.both_negated(i)
+        NEGATE => m.negate_twice(i) || m.negate_sum(i) || m.negate_product(i)
+        NEGATE_WHOLE => m.negate_twice(i) || m.negate_product(i) || m.negate_sum(i)
+        CONSTRUCT => m.construct_of_parts(i)
+        EXTRACT => m.part_of_insert(i) || m.part_of_construct(i) || m.part_of_shuffle(i) || m.part_of_mix(i) || m.part_of_load(i)
+        INSERT => m.inserts_make_whole(i)
+        DOT => m.dot_takes_part(i)
+        PHI => m.same_on_all_ways(i)
+        SELECT => m.choice_is_clear(i) || m.choice_of_truths(i)
+        AND => m.choice_beside_constant(i) || m.beside_truth(i, true)
+        OR => m.choice_beside_constant(i) || m.beside_truth(i, false)
+        NOT => m.not_twice(i) || m.not_compared(i)
+        SAME_TRUTH | OTHER_TRUTH => m.choice_beside_constant(i) || m.same_as_truth(i)
+        SHUFFLE => m.shuffle_of_shuffle(i)
+        MIX => m.mix_at_end(i)
+        BITS_AS => m.same_bits(i)
+        OR_BITS | XOR_BITS => m.right_zero(i) || m.left_zero(i) || m.choice_beside_constant(i)
+        SHIFT_LEFT | SHIFT_RIGHT | SHIFT_RIGHT_SIGNED => m.right_zero(i) || m.zero_stays(i) || m.choice_beside_constant(i)
+        AND_BITS => m.choice_beside_constant(i)
+        _ => m.op(i) >= EQUAL_WHOLE && m.op(i) <= AT_LEAST + 1 && m.choice_beside_constant(i)
+    }
+}
+
+/// `(c ? K : L) + M` is `c ? K + M : L + M`.
+priv fn Draft.choice_beside_constant(mut m: Draft, i: u32) -> bool {
+    let own = m.sides(i)
+    if own.k == NONE || m.op(own.other) != SELECT || !m.is_known(m.a(own.other, 1)) || !m.is_known(m.a(own.other, 2)) { return false }
+    let (op, ty, condition) = (m.op(i), m.ty(i), m.a(own.other, 0))
+    let made: [u32; 2] = [0; 2]
+    for k in 0u32..2 {
+        let value = m.a(own.other, k + 1)
+        let one = if own.is_first { m.make_before(i, op, ty, [own.k, value], []) } else { m.make_before(i, op, ty, [value, own.k], []) }
+        if m.fold(one) {
+            m.settle(one)
+            while m.op(one) == COPY { one = m.a(one, 0) }
+        }
+        made[k.to_u64()] = one
+    }
+    // A scalar choice can scale a constant vector. After distributing the
+    // scale, OpSelect needs a condition for every component (SPIR-V 1.0).
+    if m.is_vector(ty) && m.ty(condition) == TRUTH {
+        let width = m.width(ty)
+        let truths = m.vector(TRUTH, width)
+        condition = m.make_before(i, CONSTRUCT, truths, [condition; 4][..width.to_u64()], [])
+    }
+    m.become(i, SELECT, [condition, made[0], made[1]], [])
+    true
+}
+
+priv fn Draft.is_known_all(m: Draft, i: u32, value: f32) -> bool { m.is_known(i) && m.is_all(i, value) }
+
+priv fn Draft.add_nothing(mut m: Draft, i: u32) -> bool {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    if m.is_known_all(a, 0.0f32) { return m.becomes_value(i, b) }
+    m.is_known_all(b, 0.0f32) && m.becomes_value(i, a)
+}
+priv fn Draft.subtract_nothing(mut m: Draft, i: u32) -> bool {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    if m.is_known_all(a, 0.0f32) {
+        m.become(i, NEGATE, [b], [])
+        return true
+    }
+    m.is_known_all(b, 0.0f32) && m.becomes_value(i, a)
+}
+priv fn Draft.multiply_plainly(mut m: Draft, i: u32) -> bool {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    if m.is_known_all(a, 0.0f32) { return m.becomes_value(i, a) }
+    if m.is_known_all(b, 0.0f32) { return m.becomes_value(i, b) }
+    if m.is_known_all(a, 1.0f32) { return m.becomes_value(i, b) }
+    m.is_known_all(b, 1.0f32) && m.becomes_value(i, a)
+}
+priv fn Draft.divide_plainly(mut m: Draft, i: u32) -> bool {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    (m.is_known_all(a, 0.0f32) || m.is_known_all(b, 1.0f32)) && m.becomes_value(i, a)
+}
+
+priv fn Draft.is_negated(m: Draft, i: u32) -> bool { m.op(i) == NEGATE || m.op(i) == NEGATE_WHOLE }
+
+/// `-x + y` and `y + -x` are `y - x`.
+priv fn Draft.add_negated(mut m: Draft, i: u32) -> bool {
+    let (a, b, op) = (m.a(i, 0), m.a(i, 1), if m.op(i) == ADD { SUBTRACT } else { SUBTRACT_WHOLE })
+    if m.is_negated(a) { return m.becomes_pair(i, op, b, m.a(a, 0)) }
+    m.is_negated(b) && m.becomes_pair(i, op, a, m.a(b, 0))
+}
+/// `y - -x` is `y + x`, and `-x - K` is `-K - x`.
+priv fn Draft.subtract_negated(mut m: Draft, i: u32) -> bool {
+    let (a, b, op) = (m.a(i, 0), m.a(i, 1), m.op(i))
+    if m.is_negated(b) { return m.becomes_pair(i, if op == SUBTRACT { ADD } else { ADD_WHOLE }, a, m.a(b, 0)) }
+    if !m.is_known(b) || !m.is_negated(a) { return false }
+    let k = m.turned(b)
+    m.becomes_pair(i, op, k, m.a(a, 0))
+}
+
+/// `(x + K) + L` is `x + (K + L)`.
+priv fn Draft.add_to_sum(mut m: Draft, i: u32) -> bool {
+    let own = m.sides(i)
+    if own.k == NONE || m.op(own.other) != ADD && m.op(own.other) != ADD_WHOLE { return false }
+    let inner = m.sides(own.other)
+    if inner.k == NONE { return false }
+    let k = m.joined(m.op(i), own.k, inner.k)
+    k != NONE && m.becomes_pair(i, m.op(i), inner.other, k)
+}
+/// `(x - K) + L` is `x + (L - K)`, and `(K - x) + L` is `(K + L) - x`.
+priv fn Draft.add_to_difference(mut m: Draft, i: u32) -> bool {
+    let own = m.sides(i)
+    if own.k == NONE || m.op(own.other) != SUBTRACT && m.op(own.other) != SUBTRACT_WHOLE { return false }
+    let inner = m.sides(own.other)
+    if inner.k == NONE { return false }
+    let (plus, minus) = (m.op(i), m.op(own.other))
+    let k = m.joined(if inner.is_first { plus } else { minus }, own.k, inner.k)
+    if k == NONE { return false }
+    if inner.is_first { m.becomes_pair(i, minus, k, inner.other) } else { m.becomes_pair(i, plus, inner.other, k) }
+}
+/// `(x + K) - L` is `x + (K - L)`, and `K - (x + L)` is `(K - L) - x`.
+priv fn Draft.subtract_from_sum(mut m: Draft, i: u32) -> bool {
+    let own = m.sides(i)
+    if own.k == NONE || m.op(own.other) != ADD && m.op(own.other) != ADD_WHOLE { return false }
+    let inner = m.sides(own.other)
+    if inner.k == NONE { return false }
+    let (minus, plus) = (m.op(i), m.op(own.other))
+    let k = if own.is_first { m.joined(minus, own.k, inner.k) } else { m.joined(minus, inner.k, own.k) }
+    if k == NONE { return false }
+    if own.is_first { m.becomes_pair(i, minus, k, inner.other) } else { m.becomes_pair(i, plus, inner.other, k) }
+}
+/// `(x - K) - L`, `(K - x) - L`, `K - (x - L)` and `K - (L - x)` with their constants made one.
+priv fn Draft.subtract_from_difference(mut m: Draft, i: u32) -> bool {
+    let own = m.sides(i)
+    if own.k == NONE || m.op(own.other) != SUBTRACT && m.op(own.other) != SUBTRACT_WHOLE { return false }
+    let inner = m.sides(own.other)
+    if inner.k == NONE { return false }
+    let minus = m.op(i)
+    let plus = if minus == SUBTRACT { ADD } else { ADD_WHOLE }
+    let k = if !inner.is_first { m.joined(plus, own.k, inner.k) } else if !own.is_first { m.joined(minus, inner.k, own.k) } else { m.joined(minus, own.k, inner.k) }
+    if k == NONE { return false }
+    let op = if own.is_first && inner.is_first { plus } else { minus }
+    if own.is_first != inner.is_first { m.becomes_pair(i, op, k, inner.other) } else { m.becomes_pair(i, op, inner.other, k) }
+}
+
+/// `(x - y) + y` is `x`.
+priv fn Draft.add_back(mut m: Draft, i: u32) -> bool {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    for (addend, sum) in [(a, b), (b, a)] {
+        if (m.op(sum) == SUBTRACT || m.op(sum) == SUBTRACT_WHOLE) && m.a(sum, 1) == addend { return m.becomes_value(i, m.a(sum, 0)) }
+    }
+    false
+}
+
+/// Two sums or differences with a constant each: the constants become one, before what is left.
+priv fn Draft.join_sums(mut m: Draft, i: u32) -> bool {
+    let (a, b, ty) = (m.a(i, 0), m.a(i, 1), m.ty(i))
+    if m.is_known(a) || m.is_known(b) { return false }
+    let (plus, minus) = if m.is_real(ty) { (ADD, SUBTRACT) } else { (ADD_WHOLE, SUBTRACT_WHOLE) }
+    if m.op(a) != plus && m.op(a) != minus || m.op(b) != plus && m.op(b) != minus { return false }
+    let (x, y) = (m.sides(a), m.sides(b))
+    if x.k == NONE || y.k == NONE { return false }
+    let turns = m.op(i) == minus
+    let (k, l) = (x.k, y.k)
+    if !x.is_first && m.op(a) == minus { k = m.turned(k) }
+    if (!y.is_first && m.op(b) == minus) != turns { l = m.turned(l) }
+    let sum = m.joined(plus, k, l)
+    if sum == NONE { return false }
+    let (is_x_turned, is_y_turned) = (x.is_first && m.op(a) == minus, (y.is_first && m.op(b) == minus) != turns)
+    let rest = if is_x_turned && !is_y_turned { m.make_before(i, minus, ty, [y.other, x.other], []) } else { m.make_before(i, if is_x_turned == is_y_turned { plus } else { minus }, ty, [x.other, y.other], []) }
+    m.becomes_pair(i, if is_x_turned && is_y_turned { minus } else { plus }, sum, rest)
+}
+
+/// `a * b + a * c` is `a * (b + c)` where nobody else needs the products.
+priv fn Draft.take_out_factor(mut m: Draft, i: u32) -> bool {
+    let (a, b, op, ty) = (m.a(i, 0), m.a(i, 1), m.op(i), m.ty(i))
+    if m.op(a) != MULTIPLY && m.op(a) != MULTIPLY_WHOLE || m.op(b) != MULTIPLY && m.op(b) != MULTIPLY_WHOLE { return false }
+    if m.uses(a) > 1 || m.uses(b) > 1 { return false }
+    for p in 0u32..2 {
+        for q in 0u32..2 {
+            if m.a(a, p) != m.a(b, q) { continue }
+            let (factor, x, y) = (m.a(a, p), m.a(a, 1 - p), m.a(b, 1 - q))
+            let rest = m.make_before(i, op, ty, [x, y], [])
+            return m.becomes_pair(i, if op == ADD || op == SUBTRACT { MULTIPLY } else { MULTIPLY_WHOLE }, factor, rest)
+        }
+    }
+    false
+}
+
+/// `(x * K) * L` is `x * (K * L)`.
+priv fn Draft.multiply_product(mut m: Draft, i: u32) -> bool {
+    let own = m.sides(i)
+    if own.k == NONE || m.op(own.other) != m.op(i) { return false }
+    let inner = m.sides(own.other)
+    if inner.k == NONE { return false }
+    let k = m.joined(m.op(i), own.k, inner.k)
+    k != NONE && m.becomes_pair(i, m.op(i), inner.other, k)
+}
+/// `(y / x) * x` is `y`; `(x / K) * L` is `x * (L / K)`; `(K / x) * L` is `(K * L) / x`.
+priv fn Draft.multiply_quotient(mut m: Draft, i: u32) -> bool {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    if m.op(a) == DIVIDE && m.a(a, 1) == b { return m.becomes_value(i, m.a(a, 0)) }
+    if m.op(b) == DIVIDE && m.a(b, 1) == a { return m.becomes_value(i, m.a(b, 0)) }
+    let own = m.sides(i)
+    if own.k == NONE || m.op(own.other) != DIVIDE { return false }
+    let inner = m.sides(own.other)
+    if inner.k == NONE || m.has_zero(inner.k) { return false }
+    let k = m.joined(if inner.is_first { MULTIPLY } else { DIVIDE }, own.k, inner.k)
+    if k == NONE { return false }
+    if inner.is_first { m.becomes_pair(i, DIVIDE, k, inner.other) } else { m.becomes_pair(i, MULTIPLY, inner.other, k) }
+}
+/// `-x * K` is `x * -K`.
+priv fn Draft.multiply_negated(mut m: Draft, i: u32) -> bool {
+    let own = m.sides(i)
+    if own.k == NONE || !m.is_negated(own.other) { return false }
+    let k = m.turned(own.k)
+    m.becomes_pair(i, m.op(i), m.a(own.other, 0), k)
+}
+/// `-x * -y` is `x * y`, and so for a quotient.
+priv fn Draft.both_negated(mut m: Draft, i: u32) -> bool {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    m.is_negated(a) && m.is_negated(b) && m.becomes_pair(i, m.op(i), m.a(a, 0), m.a(b, 0))
+}
+
+/// `x / K` is `x * (1 / K)`.
+priv fn Draft.divide_by_constant(mut m: Draft, i: u32) -> bool {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    if !m.is_known(b) { return false }
+    let k = m.one_over(b)
+    k != NONE && m.becomes_pair(i, MULTIPLY, a, k)
+}
+/// `K / (x / L)`, `K / (L / x)`, `(K / x) / L` and `(x / K) / L` with their constants made one.
+priv fn Draft.divide_quotient(mut m: Draft, i: u32) -> bool {
+    let own = m.sides(i)
+    if own.k == NONE || m.has_zero(own.k) || m.op(own.other) != DIVIDE { return false }
+    let inner = m.sides(own.other)
+    if inner.k == NONE || m.has_zero(inner.k) { return false }
+    let op = if inner.is_first { DIVIDE } else { MULTIPLY }
+    let k = if own.is_first { m.joined(op, own.k, inner.k) } else { m.joined(op, inner.k, own.k) }
+    if k == NONE { return false }
+    if own.is_first && inner.is_first { return m.becomes_pair(i, MULTIPLY, k, inner.other) }
+    if !own.is_first && !inner.is_first { m.becomes_pair(i, DIVIDE, inner.other, k) } else { m.becomes_pair(i, DIVIDE, k, inner.other) }
+}
+/// `(x * y) / y` is `x`; `K / (x * L)` is `(K / L) / x`; `(x * K) / L` is `x * (K / L)`.
+priv fn Draft.divide_product(mut m: Draft, i: u32) -> bool {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    if m.op(a) == MULTIPLY { for k in 0u32..2 { if m.a(a, k) == b { return m.becomes_value(i, m.a(a, 1 - k)) } } }
+    let own = m.sides(i)
+    if own.k == NONE || m.has_zero(own.k) || m.op(own.other) != MULTIPLY { return false }
+    let inner = m.sides(own.other)
+    if inner.k == NONE { return false }
+    let k = if own.is_first { m.joined(DIVIDE, own.k, inner.k) } else { m.joined(DIVIDE, inner.k, own.k) }
+    if k == NONE { return false }
+    if own.is_first { m.becomes_pair(i, DIVIDE, k, inner.other) } else { m.becomes_pair(i, MULTIPLY, inner.other, k) }
+}
+/// `K / -x` is `-K / x`.
+priv fn Draft.divide_negated(mut m: Draft, i: u32) -> bool {
+    let own = m.sides(i)
+    if own.k == NONE || m.op(own.other) != NEGATE { return false }
+    let (k, x) = (m.turned(own.k), m.a(own.other, 0))
+    if own.is_first { m.becomes_pair(i, DIVIDE, k, x) } else { m.becomes_pair(i, DIVIDE, x, k) }
+}
+
+/// Two products or quotients with a constant each: the constants become one, before what is left.
+priv fn Draft.join_products(mut m: Draft, i: u32) -> bool {
+    let (a, b, ty) = (m.a(i, 0), m.a(i, 1), m.ty(i))
+    if m.is_known(a) || m.is_known(b) { return false }
+    if m.op(a) != MULTIPLY && m.op(a) != DIVIDE || m.op(b) != MULTIPLY && m.op(b) != DIVIDE { return false }
+    let (x, y) = (m.sides(a), m.sides(b))
+    if x.k == NONE || y.k == NONE { return false }
+    let divides = m.op(i) == DIVIDE
+    let (k, l) = (x.k, y.k)
+    if !x.is_first && m.op(a) == DIVIDE { k = m.one_over(k) }
+    if k == NONE { return false }
+    if (!y.is_first && m.op(b) == DIVIDE) != divides { l = m.one_over(l) }
+    if l == NONE { return false }
+    let product = m.joined(MULTIPLY, k, l)
+    if product == NONE { return false }
+    let (is_x_below, is_y_below) = (x.is_first && m.op(a) == DIVIDE, (y.is_first && m.op(b) == DIVIDE) != divides)
+    let rest = if is_x_below && !is_y_below { m.make_before(i, DIVIDE, ty, [y.other, x.other], []) } else { m.make_before(i, if is_x_below == is_y_below { MULTIPLY } else { DIVIDE }, ty, [x.other, y.other], []) }
+    m.becomes_pair(i, if is_x_below && is_y_below { DIVIDE } else { MULTIPLY }, product, rest)
+}
+
+/// `(x * K) * (y * L)` between whole numbers is `(K * L) * (x * y)`.
+priv fn Draft.join_whole_products(mut m: Draft, i: u32) -> bool {
+    let (a, b, ty) = (m.a(i, 0), m.a(i, 1), m.ty(i))
+    if m.is_known(a) || m.is_known(b) || m.op(a) != MULTIPLY_WHOLE || m.op(b) != MULTIPLY_WHOLE { return false }
+    let (x, y) = (m.sides(a), m.sides(b))
+    if x.k == NONE || y.k == NONE { return false }
+    let k = m.joined(MULTIPLY_WHOLE, x.k, y.k)
+    let rest = m.make_before(i, MULTIPLY_WHOLE, ty, [x.other, y.other], [])
+    m.becomes_pair(i, MULTIPLY_WHOLE, k, rest)
+}
+
+priv fn Draft.negate_twice(mut m: Draft, i: u32) -> bool {
+    let a = m.a(i, 0)
+    m.op(a) == m.op(i) && m.becomes_value(i, m.a(a, 0))
+}
+/// `-(x * K)` is `x * -K`, `-(x / K)` is `x / -K` and `-(K / x)` is `-K / x`.
+priv fn Draft.negate_product(mut m: Draft, i: u32) -> bool {
+    let a = m.a(i, 0)
+    let op = m.op(a)
+    if op != MULTIPLY && op != DIVIDE && op != MULTIPLY_WHOLE && op != DIVIDE_SIGNED { return false }
+    let inner = m.sides(a)
+    if inner.k == NONE { return false }
+    let k = m.turned(inner.k)
+    if (op == DIVIDE || op == DIVIDE_SIGNED) && inner.is_first { m.becomes_pair(i, op, k, inner.other) } else { m.becomes_pair(i, op, inner.other, k) }
+}
+/// `-(x + K)` is `-K - x`, `-(x - K)` is `K - x` and `-(K - x)` is `x - K`.
+priv fn Draft.negate_sum(mut m: Draft, i: u32) -> bool {
+    let a = m.a(i, 0)
+    let op = m.op(a)
+    if op != ADD && op != SUBTRACT && op != ADD_WHOLE && op != SUBTRACT_WHOLE { return false }
+    let inner = m.sides(a)
+    if inner.k == NONE { return false }
+    let minus = if m.is_real(m.ty(i)) { SUBTRACT } else { SUBTRACT_WHOLE }
+    if op == ADD || op == ADD_WHOLE {
+        let k = m.turned(inner.k)
+        return m.becomes_pair(i, minus, k, inner.other)
+    }
+    if inner.is_first { m.becomes_pair(i, minus, inner.other, inner.k) } else { m.becomes_pair(i, minus, inner.k, inner.other) }
+}
+
+priv fn Draft.right_zero(mut m: Draft, i: u32) -> bool { m.is_known(m.a(i, 1)) && m.is_zero(m.a(i, 1)) && m.becomes_value(i, m.a(i, 0)) }
+priv fn Draft.left_zero(mut m: Draft, i: u32) -> bool { m.is_known(m.a(i, 0)) && m.is_zero(m.a(i, 0)) && m.becomes_value(i, m.a(i, 1)) }
+priv fn Draft.zero_stays(mut m: Draft, i: u32) -> bool { m.is_known(m.a(i, 0)) && m.is_zero(m.a(i, 0)) && m.becomes_value(i, m.a(i, 0)) }
+
+priv fn Draft.is_whole_one(m: Draft, i: u32) -> bool {
+    if m.op(i) == CONSTANT { return m.bits(i) == 1 }
+    if m.op(i) != CONSTANT_PARTS { return false }
+    for k in 0..m.count(i) { if !m.is_whole_one(m.a(i, k)) { return false } }
+    true
+}
+priv fn Draft.times_one(mut m: Draft, i: u32) -> bool {
+    for k in 0u32..2 { if m.op(m.a(i, k)) == CONSTANT && m.is_whole_one(m.a(i, k)) { return m.becomes_value(i, m.a(i, 1 - k)) } }
+    false
+}
+/// Divided by one: the value itself, or no rest.
+priv fn Draft.by_one(mut m: Draft, i: u32, is_rest: bool) -> bool {
+    if !m.is_whole_one(m.a(i, 1)) { return false }
+    if !is_rest { return m.becomes_value(i, m.a(i, 0)) }
+    let k = m.nothing(m.ty(i))
+    m.becomes_value(i, k)
+}
+
+/// Parts of one value put together again in their order are that value.
+priv fn Draft.construct_of_parts(mut m: Draft, i: u32) -> bool {
+    let own = m.step(i)
+    if own.count == 0 { return false }
+    let first = m.a(i, 0)
+    let depth = m.step(first).extra
+    for k in 0..own.count {
+        let part = m.a(i, k)
+        if m.op(part) != EXTRACT || m.step(part).extra != depth || m.a(part, 0) != m.a(first, 0) || m.x(part, depth - 1) != k { return false }
+        for at in 0..depth - 1 { if m.x(part, at) != m.x(first, at) { return false } }
+    }
+    let ty = m.ty(m.a(first, 0))
+    for at in 0..depth - 1 { ty = m.part_type(ty, m.x(first, at)) }
+    if ty != own.ty { return false }
+    let from = m.a(first, 0)
+    if depth == 1 { return m.becomes_value(i, from) }
+    let way = m.extras_of(first)[..(depth - 1).to_u64()].to_vec()
+    m.become(i, EXTRACT, [from], way)
+    true
+}
+
+priv fn Draft.part_of_insert(mut m: Draft, i: u32) -> bool {
+    let a = m.a(i, 0)
+    if m.op(a) != INSERT { return false }
+    let (own, there) = (m.step(i).extra, m.step(a).extra)
+    let n: u32 = 0
+    while n < own && n < there && m.x(i, n) == m.x(a, n) { n += 1 }
+    if n == own && n == there { return m.becomes_value(i, m.a(a, 0)) }
+    if n == own { return false }
+    let way = m.extras_of(i).to_vec()
+    if n == there { m.become(i, EXTRACT, [m.a(a, 0)], way[n.to_u64()..]) } else { m.become(i, EXTRACT, [m.a(a, 1)], way) }
+    true
+}
+
+/// Which operand of a construct holds one of its parts, and the place of the part in it.
+fn Draft.operand_with(m: Draft, i: u32, part: u32) -> (u32, Option<u32>) {
+    if !m.is_vector(m.ty(i)) { return (m.a(i, part), .None) }
+    let left = part
+    for k in 0..m.count(i) {
+        let value = m.a(i, k)
+        let width = m.width(m.ty(value))
+        if left < width { return (value, if m.is_vector(m.ty(value)) { .Some(left) } else { .None }) }
+        left -= width
+    }
+    (NONE, .None)
+}
+
+priv fn Draft.part_of_construct(mut m: Draft, i: u32) -> bool {
+    let (a, own) = (m.a(i, 0), m.step(i))
+    if m.op(a) != CONSTRUCT || own.extra == 0 { return false }
+    let (value, inside) = m.operand_with(a, m.x(i, 0))
+    let way: Vec<u32> = []
+    if inside is .Some(at) { way.push(at) }
+    for k in 1..own.extra { way.push(m.x(i, k)) }
+    if way.is_empty() { return m.becomes_value(i, value) }
+    m.become(i, EXTRACT, [value], way)
+    true
+}
+
+priv fn Draft.part_of_shuffle(mut m: Draft, i: u32) -> bool {
+    let a = m.a(i, 0)
+    if m.op(a) != SHUFFLE { return false }
+    let (at, width) = (m.x(a, m.x(i, 0)), m.width(m.ty(m.a(a, 0))))
+    if at == UNGIVEN {
+        m.become(i, UNDEFINED, [], [])
+        return true
+    }
+    if at < width { m.become(i, EXTRACT, [m.a(a, 0)], [at]) } else { m.become(i, EXTRACT, [m.a(a, 1)], [at - width]) }
+    true
+}
+
+/// A part of a mix that is wholly at one end there.
+priv fn Draft.part_of_mix(mut m: Draft, i: u32) -> bool {
+    let a = m.a(i, 0)
+    if m.op(a) != MIX { return false }
+    let way = m.extras_of(i).to_vec()
+    // How far it is mixed there, as far as rules can tell.
+    let far = m.make(EXTRACT, m.ty(i), [m.a(a, 2)], way)
+    let _ = m.fold(far)
+    let k = if m.op(far) == COPY { m.a(far, 0) } else { NONE }
+    m.forget(far)
+    if k == NONE || !m.is_known(k) { return false }
+    let value = m.value(k)
+    if value != 0.0f32 && value != 1.0f32 { return false }
+    m.become(i, EXTRACT, [m.a(a, if value == 0.0f32 { 0 } else { 1 })], way)
+    true
+}
+
+/// A part of a list or a record that was read from outside is read alone.
+priv fn Draft.part_of_load(mut m: Draft, i: u32) -> bool {
+    let a = m.a(i, 0)
+    if m.op(a) != LOAD { return false }
+    let shape = m.type_at(m.ty(a)).shape
+    if shape != .Record && shape != .List || m.is_local(m.root(m.a(a, 0))) { return false }
+    let (ty, way) = (m.ty(i), [m.a(a, 0)].to_vec())
+    for k in 0..m.step(i).extra {
+        let at = m.x(i, k)
+        way.push(m.whole(at))
+    }
+    let place = m.make_before(a, CHAIN, ty, way, [])
+    let read = m.make_before(a, LOAD, ty, [place], [])
+    m.becomes_value(i, read)
+}
+
+/// Inserts that give every part of a value are a construct.
+priv fn Draft.inserts_make_whole(mut m: Draft, i: u32) -> bool {
+    let depth = m.step(i).extra
+    if depth == 0 { return false }
+    let ty = m.ty(i)
+    for k in 0..depth - 1 { ty = m.part_type(ty, m.x(i, k)) }
+    let shape = m.type_at(ty)
+    let count = if shape.shape == .List { m.type_at(ty).count } else { shape.count }
+    let given: Vec<u32> = Vec.filled(count.to_u64(), NONE)
+    let (found, own): (u32, u32) = (0, i)
+    while m.op(own) == INSERT {
+        let there = m.step(own).extra
+        if there > depth && given[m.x(own, depth - 1).to_u64()] == NONE { return false }
+        if there == depth {
+            let is_same = true
+            for k in 0..depth - 1 { if m.x(own, k) != m.x(i, k) { is_same = false } }
+            let at = m.x(own, depth - 1).to_u64()
+            if is_same && given[at] == NONE {
+                given[at] = m.a(own, 0)
+                found += 1
+            }
+        }
+        own = m.a(own, 1)
+    }
+    if found != count { return false }
+    let made = m.make_before(i, CONSTRUCT, ty, given, [])
+    if depth == 1 { return m.becomes_value(i, made) }
+    let way = m.extras_of(i)[..(depth - 1).to_u64()].to_vec()
+    m.become(i, INSERT, [made, m.a(i, 1)], way)
+    true
+}
+
+/// A dot product with a vector that holds a single one takes that part of the other.
+priv fn Draft.dot_takes_part(mut m: Draft, i: u32) -> bool {
+    for side in 0u32..2 {
+        let k = m.a(i, side)
+        if !m.is_known(k) { continue }
+        let parts = m.components(k)
+        let (ones, at, is_plain): (u32, u64, bool) = (0, 0, true)
+        for own in 0..parts.count {
+            let value = m.value(parts.own[own])
+            if value == 1.0f32 {
+                ones += 1
+                at = own
+            } else if value != 0.0f32 {
+                is_plain = false
+            }
+        }
+        if ones != 1 || !is_plain { continue }
+        m.become(i, EXTRACT, [m.a(i, 1 - side)], [at.to_u32()])
+        return true
+    }
+    false
+}
+
+priv fn Draft.same_on_all_ways(mut m: Draft, i: u32) -> bool {
+    let value = NONE
+    for k in 0..m.count(i) {
+        let one = m.a(i, k)
+        if one == i || one == value { continue }
+        if value != NONE { return false }
+        value = one
+    }
+    value != NONE && m.becomes_value(i, value)
+}
+
+priv fn Draft.choice_is_clear(mut m: Draft, i: u32) -> bool {
+    let (c, a, b) = (m.a(i, 0), m.a(i, 1), m.a(i, 2))
+    if a == b { return m.becomes_value(i, a) }
+    if !m.is_known(c) { return false }
+    if !m.is_vector(m.ty(c)) { return m.becomes_value(i, if m.bits(c) != 0 { a } else { b }) }
+    if m.op(c) == CONSTANT_NULL { return m.becomes_value(i, b) }
+    let parts = m.components(c)
+    let order: [u32; 4] = [0; 4]
+    for k in 0..parts.count { order[k] = if m.bits(parts.own[k]) != 0 { k.to_u32() } else { (k + parts.count).to_u32() } }
+    m.become(i, SHUFFLE, [a, b], order[..parts.count])
+    true
+}
+
+/// A choice between true and false is the condition, or its opposite.
+priv fn Draft.choice_of_truths(mut m: Draft, i: u32) -> bool {
+    let (c, a, b) = (m.a(i, 0), m.a(i, 1), m.a(i, 2))
+    if !m.is_known(a) || !m.is_known(b) || m.ty(i) != m.ty(c) { return false }
+    let (.Some(x), .Some(y)) = (m.truth_of(a), m.truth_of(b)) else { return false }
+    if x && !y { return m.becomes_value(i, c) }
+    if x || !y { return false }
+    m.become(i, NOT, [c], [])
+    true
+}
+
+/// `x && true` and `x || false` are `x`.
+priv fn Draft.beside_truth(mut m: Draft, i: u32, value: bool) -> bool {
+    let own = m.sides(i)
+    own.k != NONE && m.truth_of(own.k) == .Some(value) && m.becomes_value(i, own.other)
+}
+priv fn Draft.not_twice(mut m: Draft, i: u32) -> bool {
+    let a = m.a(i, 0)
+    m.op(a) == NOT && m.becomes_value(i, m.a(a, 0))
+}
+
+/// A comparison that only its opposite needs is the opposite comparison. Between real numbers it holds as well where one is no number.
+priv fn Draft.not_compared(mut m: Draft, i: u32) -> bool {
+    let a = m.a(i, 0)
+    let op = match m.op(a) {
+        EQUAL_WHOLE => UNEQUAL_WHOLE
+        UNEQUAL_WHOLE => EQUAL_WHOLE
+        SAME_TRUTH => OTHER_TRUTH
+        OTHER_TRUTH => SAME_TRUTH
+        ABOVE_UNSIGNED => MOST_UNSIGNED
+        MOST_UNSIGNED => ABOVE_UNSIGNED
+        ABOVE_SIGNED => MOST_SIGNED
+        MOST_SIGNED => ABOVE_SIGNED
+        LEAST_UNSIGNED => BELOW_UNSIGNED
+        BELOW_UNSIGNED => LEAST_UNSIGNED
+        LEAST_SIGNED => BELOW_SIGNED
+        BELOW_SIGNED => LEAST_SIGNED
+        EQUAL => 183
+        183 => EQUAL
+        UNEQUAL => 181
+        181 => UNEQUAL
+        BELOW => 191
+        191 => BELOW
+        AT_LEAST => 185
+        185 => AT_LEAST
+        ABOVE => 189
+        189 => ABOVE
+        AT_MOST => 187
+        187 => AT_MOST
+        _ => return false
+    }
+    m.uses(a) <= 1 && m.becomes_pair(i, op, m.a(a, 0), m.a(a, 1))
+}
+
+priv fn Draft.same_as_truth(mut m: Draft, i: u32) -> bool {
+    let own = m.sides(i)
+    if own.k == NONE { return false }
+    let .Some(value) = m.truth_of(own.k) else { return false }
+    m.become(i, if value == (m.op(i) == SAME_TRUTH) { COPY } else { NOT }, [own.other], [])
+    true
+}
+
+/// A choice of components out of another choice of components takes them from where that one had them.
+priv fn Draft.shuffle_of_shuffle(mut m: Draft, i: u32) -> bool {
+    let (a, b) = (m.a(i, 0), m.a(i, 1))
+    let is_first = m.op(a) == SHUFFLE
+    let inner = if is_first { a } else { b }
+    if m.op(inner) != SHUFFLE { return false }
+    let (width, inner_width) = (m.width(m.ty(a)), m.width(m.ty(m.a(inner, 0))))
+    let feeder = NONE
+    let (count, order): (u32, [u32; 4]) = (m.step(i).extra, [0; 4])
+    for k in 0..count {
+        let at = m.x(i, k)
+        if at != UNGIVEN && is_first == (at < width) {
+            at = m.x(inner, if at >= width { at - width } else { at })
+            if at != UNGIVEN {
+                let from = if at < inner_width { m.a(inner, 0) } else { m.a(inner, 1) }
+                if feeder != NONE && feeder != from { return false }
+                feeder = from
+                if at >= inner_width { at -= inner_width }
+                if !is_first { at += width }
+            }
+        }
+        order[k.to_u64()] = at
+    }
+    if feeder == NONE { feeder = m.nothing(m.ty(inner)) }
+    if is_first {
+        // The second value's components begin where the first one's now end.
+        let new_width = m.width(m.ty(feeder))
+        for k in 0..count {
+            let was = m.x(i, k)
+            if was >= width && was != UNGIVEN { order[k.to_u64()] = was - width + new_width }
+        }
+        m.become(i, SHUFFLE, [feeder, b], order[..count.to_u64()])
+    } else {
+        m.become(i, SHUFFLE, [a, feeder], order[..count.to_u64()])
+    }
+    true
+}
+
+/// The bits of a constant as another type are a constant, and those of a value's own type are the value.
+priv fn Draft.same_bits(mut m: Draft, i: u32) -> bool {
+    let (a, ty) = (m.a(i, 0), m.ty(i))
+    if m.ty(a) == ty { return m.becomes_value(i, a) }
+    if m.op(a) == BITS_AS {
+        if m.ty(m.a(a, 0)) == ty { return m.becomes_value(i, m.a(a, 0)) }
+        m.become(i, BITS_AS, [m.a(a, 0)], [])
+        return true
+    }
+    if !m.is_known(a) { return false }
+    let (parts, out, part) = (m.components(a), [0u32; 4], m.component(ty))
+    for k in 0..parts.count { out[k] = m.number(part, m.bits(parts.own[k])) }
+    let made = if m.is_vector(ty) { m.parts(ty, out[..parts.count]) } else { out[0] }
+    m.becomes_value(i, made)
+}
+
+/// A mix that is wholly at one end is that end.
+priv fn Draft.mix_at_end(mut m: Draft, i: u32) -> bool {
+    let far = m.a(i, 2)
+    if m.is_known_all(far, 0.0f32) { return m.becomes_value(i, m.a(i, 0)) }
+    m.is_known_all(far, 1.0f32) && m.becomes_value(i, m.a(i, 1))
+}

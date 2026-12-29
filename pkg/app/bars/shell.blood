@@ -694,7 +694,9 @@ fn lay_shell(model: Model, f: Frame, was: Option<PageActions>, look: Look, mut l
     let docked = f.docked()
     if docked >= 1.0 && region_at(b.items, 0, .Side) is .Some(at) {
         // Its ground and its edge stand at once, as the page beside them does; what lies on it glides the last points.
-        laid.side = .Some(draw.marks.Rect.of(0.0, b.items[at].rect.y0, docked, b.items[at].rect.y1))
+        // Flex rounds to whole points. A fractional window can end inside the last point.
+        let side = b.items[at].rect
+        laid.side = .Some(draw.marks.Rect.of(0.0, side.y0, docked, side.y1.min(f.height)))
     }
     if centring(b.items, c.bar_left_gap) is .Some(own) {
         for i in 0..b.items.len() { if i == own.0 || is_within(b.items, i, own.0) { b.items[i].rect = b.items[i].rect.moved(own.1, 0.0) } }

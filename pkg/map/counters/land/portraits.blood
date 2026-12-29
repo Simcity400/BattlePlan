@@ -56,11 +56,17 @@ priv fn read_file(layers: content.layers.Layers, path: Vec<u8>, names: content.s
 }
 
 /// Which picture the files give every character, and what of them could not be read to its end.
-struct AuthoredPictures { characters: std.BTreeMap<str, content.names.characters.Authored>, coverage: content.parser.Coverage }
-/// Hundreds of files, side by side. It needs nothing but the names, so whoever reads the sprites does it beside that.
-fn AuthoredPictures.read(basis: map.world.Basis, layers: content.layers.Layers) -> AuthoredPictures needs { map.world.Loading } fails { content.Failure } {
-    let paths = content.names.characters.paths(layers)?
+@derive(content.kept.Keep)
+pub struct AuthoredPictures { characters: std.BTreeMap<str, content.names.characters.Authored>, coverage: content.parser.Coverage }
+/// What an earlier opening has kept, or made now. It needs nothing but the names, so whoever reads the sprites does it beside that.
+pub fn AuthoredPictures.held(basis: map.world.Basis) -> AuthoredPictures needs { map.world.Loading } fails { content.Failure } {
+    let mounted = basis.layers()
     let names: view content.script.key_names.KeyNames = basis.names.names
+    basis.interface.stack(mounted).kept_after("leaders", "1", ["names"], { stack => try AuthoredPictures.of(stack, names) })?
+}
+/// Hundreds of files, side by side.
+pub fn AuthoredPictures.of(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> AuthoredPictures needs { content.Reading } fails { content.Failure } {
+    let paths = content.names.characters.paths(layers)?
     let characters: std.BTreeMap<str, content.names.characters.Authored> = std.BTreeMap.new()
     let coverage = content.parser.Coverage.default()
     let files = std.tasks.par_map(paths) { path => try read_file(layers, path, names) }

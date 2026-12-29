@@ -18,8 +18,6 @@ pub shareable extern service C {
     fn log2(x: f32) -> f32 = "log2f"
     fn log10(x: f32) -> f32 = "log10f"
     fn pow(x: f32, y: f32) -> f32 = "powf"
-    /// Rust's `x.powi(n)` with an `n` worked out while running. For a number in the source use `powi` below.
-    fn powi(x: f32, n: i32) -> f32 = "sys_powif"
 }
 
 pub shareable extern service C64 {
@@ -36,15 +34,53 @@ pub shareable extern service C64 {
     fn log2(x: f64) -> f64 = "log2"
     fn log10(x: f64) -> f64 = "log10"
     fn pow(x: f64, y: f64) -> f64 = "pow"
-    /// As in `C`.
-    fn powi(x: f64, n: i32) -> f64 = "sys_powi"
-    /// On Linux Rust brings a function of its own, whose answer is always the nearest number.
-    fn cbrt(x: f64) -> f64 = "sys_cbrt"
+    /// For Rust's `x.cbrt()` see `cbrt` below.
+    priv fn near_cbrt(x: f64) -> f64 = "cbrt"
     fn hypot(x: f64, y: f64) -> f64 = "hypot"
 }
 
-/// Rust's `x.powi(3)` with a number in the source: squares and multiplies in LLVM's order. With an exponent worked out
-/// while running Rust calls `pow` on Windows, so then write `C.powi(x, n)`.
+/// Rust's `x.powi(n)` with an `n` worked out while running, which is C's `pow` on Windows. For a number in the source use `powi`.
+pub fn powi_at_run(x: f32, n: i32) -> f32 needs { C } { if std.os.target() is .Windows { C.pow(x, n.to_f32()) } else { powi(x, n) } }
+/// As `powi_at_run`.
+pub fn powi_at_run_f64(x: f64, n: i32) -> f64 needs { C64 } { if std.os.target() is .Windows { C64.pow(x, n.to_f64()) } else { powi_f64(x, n) } }
+
+/// Rust's `x.cbrt()`: C's on Windows, and on Linux a function of Rust's own, whose answer is always the nearest number.
+pub fn cbrt(x: f64) -> f64 needs { C64 } {
+    let root = C64.near_cbrt(x)
+    if std.os.target() is .Windows || !x.is_finite() || x == 0.0 { root } else { nearest_root(x, root) }
+}
+/// The number that is nearest to the third root of `x`, from one that is a few beside it. All of it is reckoned in whole numbers of 53 bits: twice a root and one half of a step more or less, to the third
+/// power, against eight times `x`.
+priv fn nearest_root(x: f64, near: f64) -> f64 {
+    let ((digits, size), (rounded, scale)) = (parts(x), parts(near))
+    let eightfold = shifted(digits, (size - 3 * scale + 109).to_u32())
+    while is_below(cubed(2 * rounded + 1), eightfold) { rounded += 1 }
+    while is_below(eightfold, cubed(2 * rounded - 1)) { rounded -= 1 }
+    let root = rounded.to_f64() * std.f64.from_bits((scale - 53 + 1023).to_u64() << 52)
+    if x < 0.0 { -root } else { root }
+}
+/// A number without its sign as 53 bits that begin with a 1, and the power of two that they are a part of.
+priv fn parts(x: f64) -> (u64, i32) {
+    let bits = x.to_bits() & 0x7fff_ffff_ffff_ffff
+    let power = (bits >> 52).to_i32()
+    if power == 0 {
+        let up = bits.leading_zeros() - 11
+        return (bits << up, -1021 - up.to_i32())
+    }
+    (bits & 0xf_ffff_ffff_ffff | 0x10_0000_0000_0000, power - 1022)
+}
+/// 192 bits, the highest first.
+priv fn cubed(x: u64) -> (u64, u64, u64) {
+    let square = x.mul_wide(x)
+    let (low, high) = (square.lo.mul_wide(x), square.hi.mul_wide(x))
+    let middle = low.hi.wrapping_add(high.lo)
+    (high.hi + (if middle < low.hi { 1 } else { 0 }), middle, low.lo)
+}
+/// By 65 to 127 places: a root and its cube are at most a few steps apart, so it is 106 to 112.
+priv fn shifted(x: u64, up: u32) -> (u64, u64, u64) { (x >> (128 - up).to_u64(), x << (up - 64).to_u64(), 0) }
+priv fn is_below(a: (u64, u64, u64), b: (u64, u64, u64)) -> bool { if a.0 != b.0 { a.0 < b.0 } else if a.1 != b.1 { a.1 < b.1 } else { a.2 < b.2 } }
+
+/// Rust's `x.powi(3)` with a number in the source: squares and multiplies in LLVM's order.
 pub fn powi(x: f32, n: i32) -> f32 {
     let result: f32 = 1.0
     let factor = x

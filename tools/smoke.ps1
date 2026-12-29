@@ -79,7 +79,7 @@ Directory of those binaries; defaults to this checkout's build/release, where py
 All source and copied hashes and the clean current HEAD are verified before launch.
 The other actions read the game clock with the battleplan-cli.exe in this directory (same default):
 battleplan-cli.exe dev clock locates the game's sites on any build and names each field it withholds.
-Smoke reads it with its own receipt-verified copy, beside which tools/ci.py puts the pinned shader compiler.
+Smoke reads it with its own receipt-verified copy.
 The map is drawn with the game and user folders named by GameExe and UserDirectory.
 .PARAMETER Checkpoint
 Check and test the workspace and build the release binaries before the live smoke.
@@ -1205,9 +1205,6 @@ public static class SmokeAtomicLock {
         $sourceBinaries=@(Read-Binaries $binarySource $expectedBinaries)
         foreach ($file in $sourceBinaries) { Copy-Item -LiteralPath (Join-Path $binarySource $file.name) -Destination (Join-Path $bin $file.name) }
         $report.binaries=@(Read-Binaries $bin $sourceBinaries)
-        $null=Run-Tool $python @((Join-Path $repo 'tools/ci.py'),'shader-compiler','--into',$bin) 'shader-compiler' 400
-        $compiler=Join-Path $bin 'dxcompiler.dll'
-        $report.shader_compiler=@{path=$compiler;sha256=(Get-FileHash -LiteralPath $compiler -Algorithm SHA256).Hash}
         if ($null -ne $selection) { [IO.File]::WriteAllBytes((Join-Path $output 'continue-before.json'),$selection) }
         [IO.File]::WriteAllBytes((Join-Path $output 'settings-before.txt'),$settingsBytes)
         Copy-Item -LiteralPath $UiConfig -Destination (Join-Path $output 'ui.json')

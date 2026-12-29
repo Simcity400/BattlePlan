@@ -175,6 +175,11 @@ priv enum Stage {
     Saving { token: Token, still: Option<str> }
     Failed { why: str, automatic: bool }
 }
+/// After a foreign document refused a save, only the separate folders file could have changed.
+/// A different partial failure can leave the document itself ahead of the last whole save.
+@derive(Copy, Eq)
+priv enum PartialSave { None, FoldersOnly, Other }
+
 /// A document whose every change is written, one write at a time, the newest state last.
 @derive(Eq)
 pub struct Persisted<T> {
@@ -187,8 +192,7 @@ pub struct Persisted<T> {
     priv stage: Stage
     priv mint: Mint
     priv failures: u32
-    /// A save was refused after some of its files were written: they hold no state that the app knows until one is written whole.
-    priv is_mixed: bool
+    priv partial: PartialSave
 }
 
 @derive(Eq, game.json.Serde)
@@ -226,7 +230,7 @@ pub fn SaveEvent.reply(event: SaveEvent) -> Option<Token> {
 pub struct Write<T> { pub token: Token, pub document: T }
 
 pub fn Persisted.loaded<T>(move value: T) -> Persisted<T> {
-    Persisted { value: move value, writing: .None, disk: .None, stage: .Saved, mint: Mint {}, failures: 0, is_mixed: false }
+    Persisted { value: move value, writing: .None, disk: .None, stage: .Saved, mint: Mint {}, failures: 0, partial: .None }
 }
 pub fn Persisted.failures<T>(p: Persisted<T>) -> u32 { p.failures }
 pub fn Persisted.is_retrying<T>(p: Persisted<T>) -> bool { p.failures > 0 && p.stage is .Saving { still, .. } && still.is_none() }
@@ -242,9 +246,10 @@ pub fn Persisted.why<T>(p: Persisted<T>) -> Option<view str> from { p } {
 pub fn Persisted.value<T>(p: Persisted<T>) -> view T from { p } { p.value }
 /// What the last whole save has left. While `is_mixed` the files hold parts of a later one.
 pub fn Persisted.disk<T>(p: Persisted<T>) -> view T from { p } { if p.disk is .Some(held) { held } else { p.value } }
-pub fn Persisted.is_mixed<T>(p: Persisted<T>) -> bool { p.is_mixed }
+pub fn Persisted.is_mixed<T>(p: Persisted<T>) -> bool { p.partial != .None }
+pub fn Persisted.wrote_only_folders<T>(p: Persisted<T>) -> bool { p.partial == .FoldersOnly }
 /// Whether nothing has to be written for the files to hold the newest state.
-priv fn Persisted.is_on_disk<T: std.Eq>(p: Persisted<T>) -> bool { !p.is_mixed && p.disk() == p.value }
+priv fn Persisted.is_on_disk<T: std.Eq>(p: Persisted<T>) -> bool { !p.is_mixed() && p.disk() == p.value }
 pub fn Persisted.status<T>(p: Persisted<T>) -> WriteStatus {
     match p.stage {
         .Saved => .Saved
@@ -282,7 +287,7 @@ priv fn Persisted.rest<T>(mut p: Persisted<T>) {
     p.disk = .None
     p.stage = .Saved
     p.failures = 0
-    p.is_mixed = false
+    p.partial = .None
 }
 /// A write has ended, with a reason if it failed. What changed meanwhile is written next.
 priv fn Persisted.settle<T: std.Eq + std.Clone>(mut p: Persisted<T>, failed: Option<str>, automatic: bool) -> Vec<Write<T>> {
@@ -294,7 +299,7 @@ priv fn Persisted.settle<T: std.Eq + std.Clone>(mut p: Persisted<T>, failed: Opt
     // The user counts his own tries.
     if failed.is_none() {
         p.failures = 0
-        p.is_mixed = false
+        p.partial = .None
     } else if !is_unasked { p.failures = p.failures.saturating_add(1) }
     if if failed.is_none() { is_newest } else { p.is_on_disk() } {
         p.rest()
@@ -321,12 +326,12 @@ pub fn Persisted.step<T: std.Eq + std.Clone>(mut p: Persisted<T>, event: SaveEve
         }
         .PartlyWritten(token, why) => {
             check_awaited(token, p.awaited())?
-            p.is_mixed = true
+            p.partial = .Other
             p.settle(.Some(why.clone()), true)
         }
         .Foreign(token, why, partly) => {
             check_awaited(token, p.awaited())?
-            if partly { p.is_mixed = true }
+            if partly && p.partial == .None { p.partial = .FoldersOnly }
             p.settle(.Some(why.clone()), false)
         }
     }

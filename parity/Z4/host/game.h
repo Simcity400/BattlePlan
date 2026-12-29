@@ -49,6 +49,9 @@ void game_enter_muster(Country *countries, uint32_t count, int64_t amount);
 __declspec(dllexport) uint64_t game_settle(Country *country, int64_t amount, uint64_t three, uint64_t four, uint64_t five, uint64_t six);
 __declspec(dllexport) void game_rename(Country *country, const char *name, uint64_t length);
 __declspec(dllexport) double game_strike(uint32_t thread, uint64_t serial, double damage, float accuracy, int32_t shift, uint64_t five, uint64_t six);
+struct Roll { const uint64_t *names; uint32_t room, count; };
+__declspec(dllexport) uint64_t game_enroll(Roll *roll, uint64_t more);
+__declspec(dllexport) uint64_t game_quote(uint64_t what);
 __declspec(dllexport) float game_forecast(Country *country, float factor);
 int64_t game_enter_build(Fort *fort, int64_t amount);
 int64_t game_raze(Fort *fort, const int64_t *level);
@@ -64,6 +67,7 @@ __declspec(dllexport) extern char game_missing[32];
 }
 
 void lay_world();
+/* The lists of DLC and mods that the game was started with: one DLC and one mod, mounted over the game. Without `is_there` the game has none that anybody can read. */
 void lay_content(bool is_there);
 void lay_clock();
 void lay_first(uint32_t place, int64_t value);

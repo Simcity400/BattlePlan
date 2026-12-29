@@ -26,6 +26,8 @@ static int version_matches(const wchar_t *path, const wchar_t *field, const wcha
     return allowed;
 }
 
+/* The signed setup identifies its own file protocol. A version number or
+   channel cannot tell us which older builds still replace files one by one. */
 int update_setup_can_replace(const wchar_t *path) {
     return version_matches(path, L"BattlePlanAtomicSetup", L"1");
 }
@@ -36,6 +38,10 @@ struct listing_field {
     enum { LEADS_HERE, SAYS_PUBLISHER, SAYS_NAME, SAYS_VERSION } kind;
 };
 
+/* Which values are missing, if the entry is this folder's. Every path that is
+   left has to lead here and at least one has to be left. The name, publisher
+   and version fit any copy, so they prove nothing. PATH bookkeeping survives a
+   removal and is no entry. Values that are there are never written over. */
 static LSTATUS find_gaps(HKEY key, const struct listing_field *fields, size_t count, unsigned *gaps) {
     int leads_here = 0, left = 0;
     *gaps = 0;
@@ -48,6 +54,7 @@ static LSTATUS find_gaps(HKEY key, const struct listing_field *fields, size_t co
         int read = result == ERROR_SUCCESS;
         int gap = result == ERROR_FILE_NOT_FOUND || (read && !actual[0]);
         int same = read && !_wcsicmp(actual, wanted);
+        /* The other channel can have been installed here before. */
         int channel = read && fields[i].kind == SAYS_NAME && !wcsncmp(actual, L"BattlePlan", 10);
         HeapFree(GetProcessHeap(), 0, actual);
         if (gap) {
@@ -78,6 +85,8 @@ static LSTATUS restore_listing(const wchar_t *path, const wchar_t *program, cons
     } else if (result != ERROR_FILE_NOT_FOUND) {
         return result;
     }
+    /* A process that began before an update may still be running. Only the
+       installed version may speak for the installation. */
     if (!update_setup_can_replace(uninstaller) || !version_matches(program, L"ProductVersion", version))
         return ERROR_SUCCESS;
 
@@ -98,6 +107,9 @@ static LSTATUS restore_listing(const wchar_t *path, const wchar_t *program, cons
         }
         LSTATUS closed = RegCloseKey(key);
         if (result == ERROR_SUCCESS) result = closed;
+        /* Our writes now keep every other setup from committing the entry, and
+           setup commits it with its files. What is installed here stays until
+           we are done, so ask once more. */
         installed = update_setup_can_replace(uninstaller) && version_matches(program, L"ProductVersion", version);
     }
     if (result == ERROR_SUCCESS && gaps && installed) {

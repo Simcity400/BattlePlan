@@ -99,8 +99,8 @@ priv fn Edit.fit_number(mut edit: Edit, i: u64, words: Vec<u32>) {
     edit.keep(i)
 }
 
-/// Adds `ConstOffset` or `Offset` of an `OpImageFetch` directly into its integer coordinate so translators
-/// (such as Naga for Direct3D 12 or Vulkan without native SPIR-V) cannot drop the texel offset.
+/// Adds `ConstOffset` or `Offset` of an `OpImageFetch` directly into its integer coordinate so the Vulkan
+/// shader translator cannot drop the texel offset.
 priv fn Edit.fetch_offset(mut edit: Edit, i: u64, words: Vec<u32>) fails { ShaderFault } {
     if words.len() <= 5 { return }
     let mask = words[5]

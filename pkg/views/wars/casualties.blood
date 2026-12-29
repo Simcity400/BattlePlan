@@ -82,9 +82,7 @@ priv fn unranked_tolls(population: value.missing.Population, ranks: [value.Value
     if views.shared.withheld(population) is .Some(why) { return .Some(why.clone()) }
     let missing: u64 = 0
     for own in ranks { if own is .Absent { gap, .. } && gap != .NotApplicable { missing += 1 } }
-    if missing > 0 { return .Some(widget.bars.incomplete(missing, "not recorded")) }
-    let open = widget.bars.lower_bounds(ranks)
-    if open == 0 { .None } else { .Some(widget.bars.incomplete(open, widget.bars.LOWER_BOUND)) }
+    if missing > 0 { .Some(widget.bars.incomplete(missing, "not recorded")) } else { .None }
 }
 
 /// In a frame: nothing while the answer stands; else a pass over its rows and the names of those that were never named.

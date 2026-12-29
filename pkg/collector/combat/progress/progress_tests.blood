@@ -72,7 +72,9 @@ test "a battle's losses are told when they change, and one that can't be read is
 
 priv fn army_line(kind: u8, item: u64, words: [u64; 5]) -> record.tables.domains.economy.CombatLogObserverRow fails { game.Refused } { record.tables.domains.economy.CombatLogObserverRow.from_fact(FIGHT, true, kind, item, words)? }
 /// An hour whose lines are given, as if a battle's attackers had them.
-priv fn line_hour(mut progress: Progress, hour: i32, lines: [record.tables.domains.economy.CombatLogObserverRow], stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow> {
+priv fn line_hour(mut progress: Progress, hour: i32, lines: [record.tables.domains.economy.CombatLogObserverRow], stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow> { lines_in(mut progress, hour, lines, stretch, false) }
+/// `makes_all`: a row is made of each line, also of one that goes on.
+priv fn lines_in(mut progress: Progress, hour: i32, lines: [record.tables.domains.economy.CombatLogObserverRow], stretch: collector.projection.Stretch, makes_all: bool) -> collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow> {
     progress.begin(time_at(hour))
     let (next, end): (u64, u64) = (0, 0)
     if progress.before.blocks.lookup(FIGHT) is .Some(old) {
@@ -80,7 +82,10 @@ priv fn line_hour(mut progress: Progress, hour: i32, lines: [record.tables.domai
         end = old.middle
     }
     let keeps_army = false
-    for line in lines { progress.take_line(line, mut next, end, mut keeps_army) }
+    for line in lines {
+        let (kind, item, words) = line.fact()
+        if makes_all { progress.take_line(line, mut next, end, mut keeps_army) } else { assert (try progress.take_fact(FIGHT, true, kind, item, words, mut next, end, mut keeps_army)).is_ok() }
+    }
     let count = progress.lines.rows.len()
     let _ = progress.lines.blocks.insert(FIGHT, Block { first: 0, middle: count, end: count })
     progress.finish(.Rows(0))
@@ -112,6 +117,58 @@ test "a line keeps its number and its amounts as long as it is about the same" {
     let _ = line_hour(mut progress, 31, [state], stretch)
     let anew = line_hour(mut progress, 32, [army, harm], collector.projection.Stretch.from_hour(1, 32))
     assert anew is .Whole(rows) && [row.ordinal for row in rows] == [0u64, 1]
+}
+
+priv fn step(mut state: u64) -> u64 {
+    state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    state >> 33
+}
+test "a line that goes on without a row is told as if its row had been made" {
+    let (quick, slow) = (Progress.new(), Progress.new())
+    let stretch = collector.projection.Stretch.from_hour(1, 40)
+    let kinds: [u8; 13] = [20, 21, 10, 11, 12, 13, 14, 22, 23, 24, 25, 26, 27]
+    let seed: u64 = 7
+    let changed: u64 = 0
+    // Past midnight and past the hour of the amounts, each hour with some lines gone, some new and some about others.
+    for hour in 40i32..140 {
+        let lines: Vec<record.tables.domains.economy.CombatLogObserverRow> = []
+        for kind in kinds { for item in 0u64..2 { for index in 0u64..2 {
+            if step(mut seed) % 5 == 0 { continue }
+            let other = if step(mut seed) % 6 == 0 { 1u64 } else { 0 }
+            let words: [u64; 5] = match kind {
+                20 | 21 | 11 => [step(mut seed) % 3, step(mut seed) % 3, other, 0, other]
+                10 => [0, step(mut seed) % 3, other, 0, 0]
+                13 => [index, step(mut seed) % 3, step(mut seed) % 3, 0, 0]
+                14 | 25 => [index, other, 0, 0, 0]
+                22 => [other, step(mut seed) % 3, 0, 0, 0]
+                // Now and then one of the three countries is another one.
+                23 | 24 => {
+                    let whom = [0u64, 5, 6]
+                    whom[step(mut seed) % 3] += other
+                    [whom[0], whom[1], whom[2], step(mut seed) % 3, 0]
+                }
+                27 => if index == 0 { [std.u64.MAX, step(mut seed) % 3, 1, 0, 0] } else { [index, other, step(mut seed) % 3, 0, 0] }
+                _ => [index, other, step(mut seed) % 3, 0, 0]
+            }
+            let line = army_line(kind, item, words)?
+            // One line for each place.
+            if !lines.any({ one => one.logical_order() == line.logical_order() }) { lines.push(line) }
+        } } }
+        lines.sort_by_key { line => line.logical_order() }
+        let told = lines_in(mut quick, hour, lines, stretch, false)
+        assert told == lines_in(mut slow, hour, lines, stretch, true)
+        if told is .Changed { rows, .. } { changed += rows.len() }
+        quick.settled()
+        slow.settled()
+    }
+    assert changed > 500
+    // A fact with a word that its kind has no use for is refused, however much it is the line of the hour before.
+    let lines = [army_line(24, 0, [1, 5, 6, 2, 0])?]
+    let _ = lines_in(mut quick, 141, lines, stretch, false)
+    quick.settled()
+    quick.begin(time_at(142))
+    let (next, keeps_army) = (0u64, false)
+    assert (try quick.take_fact(FIGHT, true, 24, 0, [1, 5, 6, 2, 9], mut next, 1, mut keeps_army)).is_err()
 }
 
 test "the count of the walk and that of the battles must agree" {

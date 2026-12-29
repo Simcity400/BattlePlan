@@ -105,11 +105,13 @@ fn Container.tally(container: Container, mut unpacker: Unpacker) -> Tally needs 
     container.tally_of(true, { _ => true }, mut unpacker)?
 }
 
+fn Tally.nothing() -> Tally { Tally { claims: [], tables: [], numbers: Map.new() } }
+
 /// The same of some runs, and of what belongs to none if `with_root`.
 fn Container.tally_of(container: Container, with_root: bool, wanted: u32 -> bool, mut unpacker: Unpacker) -> Tally needs { Reading } fails { Refused } {
-    let tally = Tally { claims: [], tables: [], numbers: Map.new() }
+    let tally = Tally.nothing()
     if with_root { tally.claim_root(container.root) }
-    for run in container.runs { if wanted(run.run) { tally.claim_run(container, run, mut unpacker)? } }
+    for run in container.runs { if wanted(run.run) { tally.claim_run(container, run, std.i32.MIN, mut unpacker)? } }
     tally
 }
 
@@ -140,7 +142,8 @@ priv fn Tally.claim_root(mut tally: Tally, root: Root) {
 
 priv fn owner_of(name: str) -> Owner { if name.starts_with(HIDDEN_PREFIX) { .Own } else { .Nobody } }
 
-priv fn Tally.claim_run(mut tally: Tally, container: Container, run: RunRef, mut unpacker: Unpacker) needs { Reading } fails { Refused } {
+/// `since`: only what an hour from that one on needs.
+fn Tally.claim_run(mut tally: Tally, container: Container, run: RunRef, since: i32, mut unpacker: Unpacker) needs { Reading } fails { Refused } {
     if run.directory is .Some(extent) { tally.claim(extent, .Nobody, .RunDirectory) }
     let next = run.page
     let chain = Chain.within(container)
@@ -154,24 +157,26 @@ priv fn Tally.claim_run(mut tally: Tally, container: Container, run: RunRef, mut
     for table in directory.tables {
         let owner: Owner = .Table(tally.table_number(container.root.table_name(table.table)))
         for block in table.key_blocks { tally.claim_section(block.section, owner, .Keys) }
-        for block in table.log_blocks { tally.claim_section(block.section, owner, .LogRows) }
-        for amended in table.amendments { tally.claim(amended.extent, owner, .LogAmendments) }
-        for column in table.columns { tally.claim_column(container, column, owner, mut unpacker)? }
+        for block in table.log_blocks { if block.last >= since { tally.claim_section(block.section, owner, .LogRows) } }
+        for amended in table.amendments { if amended.last >= since { tally.claim(amended.extent, owner, .LogAmendments) } }
+        for column in table.columns { tally.claim_column(container, column, owner, since, mut unpacker)? }
     }
 }
 
-priv fn Tally.claim_column(mut tally: Tally, container: Container, column: ColumnDirectory, owner: Owner, mut unpacker: Unpacker) needs { Reading } fails { Refused } {
-    tally.claim_epochs(column.recent, owner)
+/// `since`: the hour from which on everything is wanted. A page of a year says itself which epochs reach that far.
+priv fn Tally.claim_column(mut tally: Tally, container: Container, column: ColumnDirectory, owner: Owner, since: i32, mut unpacker: Unpacker) needs { Reading } fails { Refused } {
+    tally.claim_epochs(column.recent, owner, since)
     for year in column.years {
         if year is .Some(extent) {
             tally.claim(extent, owner, .YearPages)
-            tally.claim_epochs(decode_year_page(container.section(extent, mut unpacker)?, column.coding)?, owner)
+            tally.claim_epochs(decode_year_page(container.section(extent, mut unpacker)?, column.coding)?, owner, since)
         }
     }
 }
 
-priv fn Tally.claim_epochs(mut tally: Tally, list: EpochList, owner: Owner) {
+priv fn Tally.claim_epochs(mut tally: Tally, list: EpochList, owner: Owner, since: i32) {
     for entry in list.entries {
+        if entry.last < since { continue }
         let parts = list.parts_of(entry)
         tally.claim_section(parts[0].section, owner, .Snapshots)
         for part in parts[1..] { tally.claim_section(part.section, owner, .Changes) }

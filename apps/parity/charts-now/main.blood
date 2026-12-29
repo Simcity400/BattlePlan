@@ -7,7 +7,13 @@
 ///     RECORDING GAME USER CACHE same HOURS [planted] [DATASET ..]
 ///
 /// holds each chart that asks for some lines of its dataset alone (`LinesQuestion.parts`, `which`) against those lines in the chart of all, at so many hours spread over the campaign, over all of it and over its last year:
-/// every step of every line, what is known of each, and each hour behind the last whole step, with the words of every reason. /// `SAME|question|hour|figures|DIFFER`. `planted`: a figure of each narrow chart is moved by one, so each has to differ. It ends with 1 when anything differs.
+/// every step of every line, what is known of each, and each hour behind the last whole step, with the words of every reason. `SAME|question|hour|figures|DIFFER`. And each once more against what the page cuts out of the lines
+/// of the whole dataset for another choice (`Answers.cut_out`), which draws nothing and has no line too many: `CUT|question|hour|figures|DIFFER`. `planted`: a figure of each narrow chart is moved by one, so each has to differ. It ends with 1 when anything differs.
+///
+///     RECORDING GAME USER CACHE switch ROUNDS [DATASET ..]
+///
+/// what somebody waits for who opens a widget and then chooses something else in it, through the board of a page: `SWITCH|widget|question|ms until the first chart|ms of the whole dataset behind it, ended once in the middle|ms of the same first chart, opened at that end|
+/// ms of processor time of the whole dataset|ms of the turn of the next choice`. It ends with 1 when that choice has to be drawn.
 ///
 ///     RECORDING GAME USER CACHE alone HOURS [planted] [DATASET ..]
 ///
@@ -16,7 +22,16 @@
 ///
 ///     RECORDING GAME USER CACHE said HOURS [DATASET ..]
 ///
-/// one number for all that each chart says, for the same program with other threads (`BLOOD_THREADS`), which cuts the charts into other pieces. `SAID|question|hour|figures|number`.
+/// one number for all that each chart says at ten reaches, for the same program with other threads (`BLOOD_THREADS`), which cuts the charts into other pieces, or for the same recording with whole steps in it (`facts.all.step_tables`) and without. `SAID|question|hour|figures|number`.
+///
+///     RECORDING GAME USER CACHE seeded SEED [DATASET ..]
+///
+/// the same number for 400 charts drawn by a seed: the question, one to three countries or all of them, the size, the hours before the hour, a zoom, and the hour, half of them within a year of a load. A third of them show the
+/// hours around a load in steps of 16 to 128 hours, every second one those of all countries. For the same comparisons, with little memory.
+///
+///     RECORDING GAME USER CACHE loads SEED [DATASET ..]
+///
+/// 200 of those around a load alone.
 ///
 ///     RECORDING GAME USER CACHE views HOURS [planted] [DATASET ..]
 ///
@@ -27,12 +42,14 @@ namespace parity_charts_now
 struct Failed { message: str }
 priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
 bundle Reads = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native, sys.heap.Native, sys.maths.C, sys.maths.C64 }
-priv const USAGE: str = "RECORDING GAME USER CACHE time ROUNDS|same HOURS [planted]|alone HOURS [planted]|views HOURS [planted] [DATASET ..]"
+/// What a worker has that draws lines beside another, and no more: not all that a comparison reads may go to a second thread.
+bundle Drawing = { record.file.Reading, std.tasks.Tasks, std.sys.Clock, facts.kit.Content }
+priv const USAGE: str = "RECORDING GAME USER CACHE time ROUNDS|switch ROUNDS|same HOURS [planted]|alone HOURS [planted]|views HOURS [planted]|seeded SEED|loads SEED [DATASET ..]"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
     let done = try {
-        if args.len() < 6 || (args[4] != "time" && args[4] != "same" && args[4] != "alone" && args[4] != "said" && args[4] != "views") { fail failed(USAGE) }
+        if args.len() < 6 || (args[4] != "time" && args[4] != "same" && args[4] != "alone" && args[4] != "said" && args[4] != "views" && args[4] != "switch" && args[4] != "seeded" && args[4] != "loads") { fail failed(USAGE) }
         let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
         let count = std.num.parse_u64(args[5]) catch { _ => fail failed(USAGE) }
         provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, sys.maths.C, sys.maths.C64 } { told(args[0], places, args[4], count, args[6..])? }
@@ -95,7 +112,7 @@ priv fn told(path: str, places: content.layers.ResolveOptions, what: str, count:
         for dataset in datasets { if (try own.prepare([dataset])) is .Err(why) { fail failed(why.text()) } }
         if what == "views" { pictures_held(mut own, line, player, asked, count, is_planted)?; return }
         for one in move types_asked(own, line, hour, asked)? { asked.push(move one) }
-        match what { "time" => timed(own, line, hour, asked, count)?, "same" => held_against(own, line, asked, count, is_planted)?, "said" => said(own, line, asked, count)?, _ => held_alone(own, line, asked, count, is_planted)? }
+        match what { "time" => timed(own, line, hour, asked, count)?, "switch" => switched(own, line, hour, asked, count)?, "same" => held_against(own, line, asked, count, is_planted)?, "said" => said(own, line, asked, count)?, "seeded" => seeded(own, line, asked, count, false)?, "loads" => seeded(own, line, asked, count, true)?, _ => held_alone(own, line, asked, count, is_planted)? }
     }
 }
 /// Every question for lines that any view of the catalogue asks, whether a built-in page has it or not: with the options that the view begins with and with each choice of any two of them, over all of the time.
@@ -213,10 +230,97 @@ priv fn held_against(own: campaign.open.Campaign, line: u64, asked: [Asked], cou
                 for at in 0..std.num.min(mine.len(), others.len()) { if mine[at] != others[at] { differ += 1; if differ < 3 { say("DIFFERS|${mine[at]}|${others[at]}")? } } }
                 all += differ
                 say("SAME|${words(narrow)}|$hour|${mine.len()}|$differ")?
+                let lines: Vec<facts.all.GivenLines> = [cut(own, line, hour, narrow, whole)?, drawn(own, line, hour, narrow)?.charts[0].clone()]
+                let (taken, alone) = (words_of(lines[0].lines, wide, is_planted), words_of(lines[1].lines, wide, false))
+                let others_differ: u64 = if taken.len() == alone.len() { 0 } else { 1 }
+                for at in 0..std.num.min(taken.len(), alone.len()) { if taken[at] != alone[at] { others_differ += 1; if others_differ < 3 { say("DIFFERS|${taken[at]}|${alone[at]}")? } } }
+                all += others_differ
+                say("CUT|${words(narrow)}|$hour|${taken.len()}|$others_differ")?
             }
         }
     }
     if all > 0 { fail failed("$all figures differ") }
+}
+/// The lines of a narrow question out of those of the whole dataset, as a page takes them.
+priv fn cut(own: campaign.open.Campaign, line: u64, hour: i32, narrow: facts.all.LinesQuestion, whole: facts.all.LinesQuestion) -> facts.all.GivenLines needs { Reads, facts.kit.Content } fails { Failed } {
+    let (every, out) = (drawn(own, line, hour, whole)?, facts.all.Answers.nothing())
+    out.drawn.is_beside = true
+    out.cut_out(every, own.lines[line], [narrow.clone()], hour)
+    if out.drawn.drawn.len() != 1 { fail failed("${words(narrow)} is not cut from the whole dataset") }
+    own.answers(line, hour, facts.all.Questions { lines: [narrow.clone()] }, mut out) catch { why => fail failed(why.text()) }
+    if out.charts[0].is_waiting { fail failed("${words(narrow)} has to be drawn although the whole dataset is there") }
+    out.charts[0].clone()
+}
+/// Draws a job as the maker does.
+priv fn drawn_by(on: record.file.Recording, mut job: campaign.open.LinesJob, told: std.sync.Channel<facts.all.DrawnChart>) needs { Drawing } { let _ = try job.draw(on, record.write.Stop.new(), told) }
+/// Draws `job`, which nobody waits for, and after so many milliseconds ends it and draws `wanted` beside what is left of it, as the maker's two lanes do. How long `wanted` took from there, in microseconds.
+priv fn opened_beside(on: record.file.Recording, mut job: campaign.open.LinesJob, wanted: campaign.open.LinesJob, told: std.sync.Channel<facts.all.DrawnChart>, after: u64) -> u64 needs { Drawing } {
+    let (stop, took, shown) = (record.write.Stop.new(), 0u64, std.sync.Channel.unbounded<facts.all.DrawnChart>())
+    scope {
+        let opening = fork {
+            let _ = try std.tasks.sleep(std.time.millis(after.to_i64()))
+            let clock = std.time.Timer.start()
+            stop.ask()
+            let own = wanted.clone()
+            // A task has no part in the files of the game that another reads.
+            provide { campaign.making.NothingRead } { drawn_by(on, mut own, shown) }
+            clock.elapsed_ns() / 1_000
+        }
+        let _ = try job.draw(on, stop, told)
+        took = std.tasks.Task.join_ok(move opening)
+    }
+    shown.release()
+    took
+}
+priv fn widget_of(question: facts.all.LinesQuestion) -> campaign.open.WidgetAsk { campaign.open.WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { lines: [question.clone()] } } }
+priv fn switched(own: campaign.open.Campaign, line: u64, hour: i32, asked: [Asked], rounds: u64) needs { Reads, facts.kit.Content } fails { Failed } {
+    let late: u64 = 0
+    let on: view record.file.Recording = own.recording
+    for at in 0..asked.len() {
+        let question: view facts.all.LinesQuestion = asked[at].question
+        let .Some(whole) = question.whole() else { continue }
+        // The next choice: another question of the same dataset, or this one after the widget was away.
+        let next = asked.find_index({ other => other.question != question && other.question.whole() == .Some(whole.clone()) }) ?? at
+        for _ in 0..std.num.max(rounds, 1) {
+            let (board, told, now) = (campaign.open.Board.nothing(), std.sync.Channel.unbounded<facts.all.DrawnChart>(), campaign.open.PageHour { hour })
+            board.lines_beside()
+            let begun = std.time.Timer.start()
+            board.ask([widget_of(question)])
+            let _ = own.turn(line, now, mut board)
+            if move board.lines_job(own) is .Some(shown) {
+                let job = shown
+                drawn_by(on, mut job, told)
+                while move told.try_recv() is .Ok(chart) { let _ = board.take_lines(own, campaign.open.DrawnLines.of(job.of_state(), move chart)) }
+                let _ = own.turn(line, now, mut board)
+            }
+            let first = begun.elapsed_ns() / 1_000
+            let (beside, behind, cpu): (u64, u64, u64) = (0, 0, 0)
+            // The same page once more, for whoever opens it while the lines behind this one are drawn.
+            let again = campaign.open.Board.nothing()
+            again.lines_beside()
+            again.ask([widget_of(question)])
+            let _ = own.turn(line, now, mut again)
+            if move board.lines_ahead(own) is .Some(more) {
+                let job = more
+                let (clock, before) = (std.time.Timer.start(), sys.process.process_ns())
+                if move again.lines_job(own) is .Some(wanted) { beside = opened_beside(on, mut job, wanted, told, first / 2_000) }
+                drawn_by(on, mut job, told)
+                behind = clock.elapsed_ns() / 1_000
+                cpu = (sys.process.process_ns() - before) / 1_000
+                while move told.try_recv() is .Ok(chart) { let _ = board.take_lines(own, campaign.open.DrawnLines.of(job.of_state(), move chart)) }
+            }
+            told.release()
+            if next == at { board.ask([]); let _ = own.turn(line, now, mut board) }
+            let clock = std.time.Timer.start()
+            board.ask([widget_of(asked[next].question)])
+            let _ = own.turn(line, now, mut board)
+            let took = clock.elapsed_ns() / 1_000
+            let waits = !board.waiting().is_empty()
+            if waits { late += 1 }
+            say("SWITCH|${asked[at].widget}|${words(question)}|${ms(first)}|${ms(behind)}|${ms(beside)}|${ms(cpu)}|${ms(took)}${if waits { " WAITS" } else { "" }}")?
+        }
+    }
+    if late > 0 { fail failed("$late choices had to be drawn") }
 }
 /// What the lines of some parts say, those of a choice of the dataset with them, in the order of their keys.
 priv fn words_of(lines: facts.kit.Lines, question: facts.all.LinesQuestion, is_planted: bool) -> Vec<str> {
@@ -363,13 +467,75 @@ priv fn came(picture: views.shared.Picture) -> str {
     }
 }
 
+/// Over all of the time, over the last year, over the last eight years and over stretches that begin and end anywhere, on few points and on many: the steps get every length so, and end inside of others.
+priv fn reaches(began: i32, hour: i32) -> Vec<facts.kit.Reach> {
+    let all: Vec<facts.kit.Reach> = []
+    let length = std.num.max(hour.to_i64() - began.to_i64(), 1)
+    for across in [97u32, 700] {
+        for trailing in [Option<u32>.None, .Some(8_760), .Some(70_080)] { all.push(facts.kit.Reach { across, trailing }) }
+        for (from, to) in [(3i64, 5i64), (1, 8)] { all.push(facts.kit.Reach { across, zoom: .Some(((began.to_i64() + length * from / 11).to_i32(), (began.to_i64() + length * to / 11 + 77).to_i32())) }) }
+    }
+    all
+}
+@overflow(wrap)
+priv fn next_of(mut state: u64, most: u64) -> u64 {
+    state ^= state << 13
+    state ^= state >> 7
+    state ^= state << 17
+    (state >> 11) % most
+}
+priv fn seeded(own: campaign.open.Campaign, line: u64, asked: [Asked], seed: u64, only_loads: bool) needs { Reads, facts.kit.Content } fails { Failed } {
+    let (began, ended, state): (i32, i32, u64) = (own.lines[line].stretches[0].first, own.lines[line].through(), seed.wrapping_mul(2).wrapping_add(0x9E37_79B9) | 1)
+    let every: Vec<facts.all.LinesQuestion> = []
+    for one in asked { for question in [one.question.clone(), one.whole()] { if !every.any({ held => held == question }) { every.push(question.clone()) } } }
+    if every.is_empty() { fail failed("no question") }
+    if ended - began < 2 { fail failed("the recording has too few hours to draw from") }
+    let loads = own.lines[line].stretches.len() - 1
+    if only_loads && loads == 0 { fail failed("the recording has no load") }
+    for _ in 0..(if only_loads { 200u32 } else { 400 }) {
+        let question = every[next_of(mut state, every.len())].clone()
+        let hours = (ended - began).to_u64()
+        let hour = began + 1 + next_of(mut state, hours).to_i32()
+        if next_of(mut state, 2) == 0 {
+            let stretch = own.lines[line].stretches[next_of(mut state, own.lines[line].stretches.len())]
+            hour = std.num.max(std.num.min(stretch.first + next_of(mut state, 8_760).to_i32(), ended), began + 1)
+        }
+        let is_wide = !question.dataset.draws_countries()
+        if question.dataset.draws_countries() {
+            is_wide = next_of(mut state, 12) == 0
+            question.which = if is_wide { .All } else { .Of([1 + next_of(mut state, 200).to_u32() for _ in 0..1 + next_of(mut state, 3)]) }
+        }
+        question.reach = facts.kit.Reach { across: 40 + next_of(mut state, if is_wide { 160 } else { 1_400 }).to_u32() }
+        match next_of(mut state, 4) {
+            0 => question.reach.trailing = .Some(100 + next_of(mut state, hours).to_u32())
+            1 => { let from = began + next_of(mut state, (hour - began).to_u64()).to_i32(); question.reach.zoom = .Some((from, std.num.min(from + 24 + next_of(mut state, 60_000).to_i32(), hour))) }
+            _ => {}
+        }
+        if loads > 0 && (only_loads || next_of(mut state, 3) == 0) {
+            let load = own.lines[line].stretches[1 + next_of(mut state, loads)].first
+            let from = std.num.max(load - next_of(mut state, 600).to_i32(), began)
+            question.reach = facts.kit.Reach { across: 40 + next_of(mut state, 120).to_u32() }
+            hour = std.num.min(std.num.max(from, load) + (question.reach.across << (4 + next_of(mut state, 4)).to_u32()).to_i32(), ended)
+            question.reach.zoom = .Some((from, hour))
+            if question.dataset.draws_countries() && next_of(mut state, 2) == 0 { question.which = .All }
+        }
+        let what = words_of(drawn(own, line, hour, question)?.charts[0].lines, question, false)
+        say("SAID|${words(question)}|$hour|${what.len()}|${draw.marks.Stamp.of(std.text.join(what, "|")).bits}")?
+    }
+}
 priv fn said(own: campaign.open.Campaign, line: u64, asked: [Asked], count: u64) needs { Reads, facts.kit.Content } fails { Failed } {
     let (began, ended): (i32, i32) = (own.lines[line].stretches[0].first, own.lines[line].through())
-    for one in asked {
+    let every: Vec<facts.all.LinesQuestion> = []
+    for one in asked { for question in [one.question.clone(), one.whole()] { if !every.any({ held => held == question }) { every.push(question.clone()) } } }
+    for one in every {
         for step in 1..=count {
             let hour = (began.to_i64() + (ended.to_i64() - began.to_i64()) * step.to_i64() / count.to_i64()).to_i32()
-            let what = words_of(drawn(own, line, hour, one.question)?.charts[0].lines, one.question, false)
-            say("SAID|${words(one.question)}|$hour|${what.len()}|${draw.marks.Stamp.of(std.text.join(what, "|")).bits}")?
+            for reach in reaches(began, hour) {
+                let question = one.clone()
+                question.reach = reach
+                let what = words_of(drawn(own, line, hour, question)?.charts[0].lines, question, false)
+                say("SAID|${words(question)}|$hour|${what.len()}|${draw.marks.Stamp.of(std.text.join(what, "|")).bits}")?
+            }
         }
     }
 }

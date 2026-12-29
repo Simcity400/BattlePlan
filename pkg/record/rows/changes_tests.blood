@@ -153,3 +153,11 @@ test "a value that older recordings hold no bytes for is written as none" {
     let at: u64 = 0
     assert take_rows<RestoredRow>(1, out, mut at)? == rows
 }
+
+test "a cut byte list says truncated field while other lists refuse their count" {
+    let bytes: [u8] = [5, 0x41]
+    let at: u64 = 0
+    assert (try Value.take<Vec<u8>>(bytes, mut at)) is .Err(record.Invalid { why }) && why == "truncated field"
+    at = 0
+    assert (try Value.take<Vec<u32>>(bytes, mut at)) is .Err(record.Invalid { why }) && why == "nested collection length exceeds remaining payload"
+}

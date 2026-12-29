@@ -38,6 +38,9 @@ fn OpenRun.starting(run: u32, move start: record.file.RunStart) -> OpenRun {
     OpenRun { directory, states: [], logs: [], places: [], words: Words.new(), ended: .None, page: DirectoryPage.at(through), page_at: [], saved: .None, last_page: .None, saved_year: 0 }
 }
 
+/// Its tables as they were declared, and what the file holds of them.
+pub fn OpenRun.declarations(run: OpenRun) -> view record.file.RunDirectory from { run } { run.directory }
+
 pub fn OpenRun.number(run: OpenRun) -> u32 { run.directory.run }
 
 pub fn OpenRun.first(run: OpenRun) -> i32 { run.directory.first }

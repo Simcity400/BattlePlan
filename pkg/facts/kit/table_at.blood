@@ -20,6 +20,11 @@ pub struct TableAt {
     is_led: bool = false
     there: Vec<u32> = []
     moved: Vec<u32> = []
+    /// Live sweeps can reuse the cells of rows that have gone. File row numbers and keys never move.
+    /// Until the first such row, cells are indexed by file row as usual.
+    slot_of: Vec<u32> = []
+    row_at: Vec<u32> = []
+    free_slots: Vec<u32> = []
     /// Holds a value where a row is there.
     alive: record.file.Plane
     /// The columns that were read, and what stands in them. Each plane knows from which hour until which nothing in it changes.
@@ -122,12 +127,17 @@ pub fn TableAt.rows(table: TableAt) -> Vec<u32> {
     let rows: Vec<u32> = []
     // A long table holds few of the rows that it ever has, so those that are gone are passed over many at a time.
     let from: u64 = 0
-    while from < table.keys.len() {
-        let to = std.num.min(from + ROWS_TOGETHER, table.keys.len())
-        if !table.alive.is_empty_in(from, to) { for row in from..to { if table.alive.state(row) == .Value { rows.push(row.to_u32()) } } }
+    let count = std.num.min(table.alive.len(), table.keys.len())
+    while from < count {
+        let to = std.num.min(from + ROWS_TOGETHER, count)
+        if !table.alive.is_empty_in(from, to) {
+            for slot in from..to {
+                if table.alive.state(slot) == .Value { rows.push(if table.row_at.is_empty() { slot.to_u32() } else { table.row_at[slot] }) }
+            }
+        }
         from = to
     }
-    if table.is_in_order { return rows }
+    if table.is_in_order && table.row_at.is_empty() { return rows }
     if rows.len() < table.keys.len() / FEW_OF_MANY { rows.sort_by { a, b => table.key(a).cmp(table.key(b)) }; return rows }
     let ordered: Vec<u32> = Vec.with_capacity(rows.len())
     for row in table.by_key { if table.holds(row) { ordered.push(row) } }
@@ -202,12 +212,18 @@ pub fn TableAt.every_row(table: TableAt) -> [u32] from { table } {
     assert table.came is .None && table.only.is_empty()
     table.by_key.view_of()
 }
+/// Past the end of every plane when a row has given up its cells.
 @inline
-pub fn TableAt.holds(table: TableAt, row: u32) -> bool { if table.came is .Some(hour) { hour.0 <= row && row < hour.1 } else { table.alive.state(row.to_u64()) == .Value } }
+fn TableAt.slot(table: TableAt, row: u64) -> u64 {
+    if table.slot_of.is_empty() { row } else if row < table.slot_of.len() { table.slot_of[row].to_u64() } else { std.u32.MAX.to_u64() }
+}
+@inline
+pub fn TableAt.holds(table: TableAt, row: u32) -> bool { if table.came is .Some(hour) { hour.0 <= row && row < hour.1 } else { table.alive.state(table.slot(row.to_u64())) == .Value } }
 /// Whether the recorder read this row in this hour. Of a table that is there in part it may show rows as they were read before.
 pub fn TableAt.witnessed(table: TableAt, row: u32) -> bool {
     if table.stand != .InPart || table.marks.len() == 0 { return true }
-    table.marks.state(row.to_u64()) == .Value && table.marks.numbers[row.to_u64()] != 0
+    let slot = table.slot(row.to_u64())
+    table.marks.state(slot) == .Value && table.marks.numbers[slot] != 0
 }
 /// The key of a row, also of one that is gone.
 @inline
@@ -276,8 +292,9 @@ pub fn TableAt.has(table: TableAt, field: Field) -> bool { field.column.to_u64()
 pub fn TableAt.number(table: TableAt, field: Field, row: u32) -> Option<i64> {
     if !table.has_rows { return .None }
     let place = table.plane_of(field)
-    match table.planes[place].state(row.to_u64()) {
-        .Value => .Some(table.planes[place].numbers[row.to_u64()])
+    let slot = table.slot(row.to_u64())
+    match table.planes[place].state(slot) {
+        .Value => .Some(table.planes[place].numbers[slot])
         .Absent => if field.letter == 'o' { .None } else { .Some(0) }
         _ => .None
     }
@@ -290,7 +307,7 @@ pub fn TableAt.small_number(table: TableAt, field: Field, row: u32) -> Option<i3
 /// Whether the recorder wrote something about this cell, if only that the game had no value.
 pub fn TableAt.recorded(table: TableAt, field: Field, row: u32) -> bool {
     if !table.has_rows { return false }
-    match table.planes[table.plane_of(field)].state(row.to_u64()) {
+    match table.planes[table.plane_of(field)].state(table.slot(row.to_u64())) {
         .Unrecorded => false
         .Missing => field.letter == 'o'
         _ => true
@@ -300,8 +317,9 @@ pub fn TableAt.recorded(table: TableAt, field: Field, row: u32) -> bool {
 pub fn TableAt.bytes(table: TableAt, field: Field, row: u32) -> Option<[u8]> from { table } {
     if !table.has_rows { return .None }
     let place = table.plane_of(field)
-    match table.planes[place].state(row.to_u64()) {
-        .Value | .Absent => .Some(table.planes[place].bytes(row.to_u64()))
+    let slot = table.slot(row.to_u64())
+    match table.planes[place].state(slot) {
+        .Value | .Absent => .Some(table.planes[place].bytes(slot))
         _ => .None
     }
 }
@@ -356,6 +374,32 @@ fn TableAt.keyed(table: u16, move keys: Vec<record.file.Key>) -> TableAt {
     let (by_key, is_in_order) = order_of(keys)
     TableAt { keys: move keys, by_key: move by_key, is_in_order, has_rows: true, ..TableAt.nothing(table, .Unavailable) }
 }
+/// Rows that come behind the others. None of their keys was there before.
+fn TableAt.add_keys(mut table: TableAt, keys: Vec<record.file.Key>) {
+    let before = table.keys.len()
+    table.keys.append_copy(keys)
+    let more: Vec<u32> = [(before + at).to_u32() for at in 0..keys.len() if table.only.is_empty() || table.only.any({ range => range.holds(keys[at]) })]
+    if more.is_empty() { return }
+    more.sort_by { a, b => table.keys[a.to_u64()].cmp(table.keys[b.to_u64()]) }
+    let (old, new) = (table.by_key.len(), more.len())
+    let is_behind = old == 0 || table.keys[table.by_key[old - 1].to_u64()] < table.keys[more[0].to_u64()]
+    for at in 1..new { if more[at] < more[at - 1] { table.is_in_order = false } }
+    if is_behind { return table.by_key.append_copy(more) }
+    table.is_in_order = false
+    // From the back, so that only what stands behind the first new one moves.
+    table.by_key.append_copy(more)
+    let to = old + new
+    while new > 0 {
+        to -= 1
+        if old > 0 && table.keys[more[new - 1].to_u64()] < table.keys[table.by_key[old - 1].to_u64()] {
+            old -= 1
+            table.by_key[to] = table.by_key[old]
+        } else {
+            new -= 1
+            table.by_key[to] = more[new]
+        }
+    }
+}
 /// The same rows and columns before anything of them is read.
 fn TableAt.emptied(table: TableAt, stand: Stand) -> TableAt {
     TableAt { keys: table.keys.clone(), by_key: table.by_key.clone(), is_in_order: table.is_in_order, fields: table.fields.clone(), places: table.places.clone(), planes: [record.file.Plane.with_capacity(plane.kind, 0) for plane in table.planes], has_rows: true, ..TableAt.nothing(table.table, stand) }
@@ -387,6 +431,12 @@ fn TableAt.with_only(table: TableAt, wanted: Wanted) -> TableAt {
 fn TableAt.take_keys_of(mut table: TableAt, other: TableAt) {
     table.keys = other.keys.clone()
     if table.only.is_empty() { table.by_key = other.by_key.clone() }
+}
+/// Lets go of the room for rows that are not there yet, for a table whose rows share their cells.
+fn TableAt.start_small(mut table: TableAt) {
+    if !table.has_rows || table.came is .Some(_) { return }
+    table.alive = record.file.Plane.with_capacity(.Number, 0)
+    for plane in mut table.planes { if plane.len() == 0 { plane = record.file.Plane.with_capacity(plane.kind, 0) } }
 }
 /// Until it gets them again nobody may ask it for a row.
 fn TableAt.drop_keys(mut table: TableAt) {

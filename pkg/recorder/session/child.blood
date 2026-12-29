@@ -86,7 +86,7 @@ priv fn Helper.how_it_ended(mut helper: Helper) -> str {
 }
 
 /// Lets it end by itself: its input is closed, and it has nothing left to do.
-fn Helper.close(move helper: Helper) needs { System } {
+fn Helper.close(move helper: Helper) needs { std.sys.Process } {
     let Helper { child, .. } = move helper
     child.close_stdin()
     let ended = try child.wait_within(60 * SECOND)

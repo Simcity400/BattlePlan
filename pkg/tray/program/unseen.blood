@@ -26,6 +26,7 @@ priv const LONGEST_CLAIM: u64 = 2 * LONGEST_END
 priv const TRY_AGAIN: i64 = 100
 priv fn run_one(begin: recorder.native.Begin, version: str, folders: sys.process.Folders) -> agent.Reply needs { Unseen } {
     let profile = folders.config() catch { none => return unreachable(none.why) }
+    let data = folders.data() catch { none => return unreachable(none.why) }
     let until = std.sys.Clock.now() + LONGEST_CLAIM
     let identity = Identity.read()
     loop {
@@ -35,7 +36,7 @@ priv fn run_one(begin: recorder.native.Begin, version: str, folders: sys.process
                 claim.release()
                 return reply
             }
-            .Ok(.None) => if passed_on(begin.errand, identity, profile, folders, until) is .Some(reply) { return reply }
+            .Ok(.None) => if passed_on(begin.errand, identity, profile, data, folders, until) is .Some(reply) { return reply }
             .Err(refused) => return unreachable("BattlePlan Recorder could not check for another instance: ${refused.why}")
         }
         if std.sys.Clock.now() >= until { return unreachable("BattlePlan Recorder is already running, but it didn\u{2019}t answer.") }
@@ -46,12 +47,12 @@ priv fn run_one(begin: recorder.native.Begin, version: str, folders: sys.process
 priv const LONGEST_LAUNCH: u64 = 200 * SECOND
 /// What the recorder that runs answers. Nothing when nobody listens there, or it is just ending: then nothing was done, and it is tried again. Silence after the request has gone out is told and
 /// not tried again, for the game may be on its way.
-priv fn passed_on(errand: recorder.native.Errand, identity: Identity, profile: str, folders: sys.process.Folders, until: u64) -> Option<agent.Reply> needs { agent.channel.System, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, publish.games.Native, sys.files.Native } {
+priv fn passed_on(errand: recorder.native.Errand, identity: Identity, profile: str, data: str, folders: sys.process.Folders, until: u64) -> Option<agent.Reply> needs { agent.channel.System, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, publish.games.Native, sys.files.Native } {
     let name: Option<str> = try identity.pipe_name()
     // The game as it is chosen for this program, which the other one may not know.
     let wanted: Option<Option<recorder.native.Chosen>> = if errand is .Launch { .. } { try recorder.native.Chosen.told(.None, folders) } else { .None }
     let limit = if errand is .Launch { .. } { LONGEST_LAUNCH } else { std.num.max(until.saturating_sub(std.sys.Clock.now()), SECOND) }
-    match (try tray.linux.ask_within(name?, request_of(errand, profile, wanted ?? .None), limit) { => false }) {
+    match (try tray.linux.ask_within(name?, request_of(errand, profile, data, wanted ?? .None), limit) { => false }) {
         .Ok(answer) => {
             let reply = agent.Reply.from_envelope(answer) ?? unreachable("BattlePlan Recorder is already running, but it gave no answer that can be read.")
             if reply.result is .Err(failure) { if failure.code == tray.answers.LEAVING { return .None } }
@@ -61,14 +62,14 @@ priv fn passed_on(errand: recorder.native.Errand, identity: Identity, profile: s
         .Err(silence) => .Some(unreachable("BattlePlan Recorder is already running, but it didn\u{2019}t answer: ${silence.why()}"))
     }
 }
-fn request_of(errand: recorder.native.Errand, profile: str, wanted: Option<recorder.native.Chosen>) -> std.json.Value {
-    let .Launch { resumes } = errand else { return tray.linux.request("record status", profile, .None, []) }
+fn request_of(errand: recorder.native.Errand, profile: str, data: str, wanted: Option<recorder.native.Chosen>) -> std.json.Value {
+    let .Launch { resumes } = errand else { return tray.linux.request("record status", profile, data, .None, []) }
     let args: Vec<(str, std.json.Value)> = [("resumes", game.json.of_bool(resumes))]
     if wanted is .Some(own) {
         args.push(("game", game.json.of_text(own.game)))
         args.push(("user", game.json.of_text(own.user)))
     }
-    tray.linux.request("record launch", profile, .None, move args)
+    tray.linux.request("record launch", profile, data, .None, move args)
 }
 
 /// This is the only recorder of this person.
@@ -105,6 +106,7 @@ priv fn run_tasks(errand: recorder.native.Errand, callers: std.sync.Channel<agen
         others.push_linear(fork { Hub.name_recordings() })
         others.push_linear(fork { Hub.find_flags() })
         others.push_linear(fork { Hub.treat_recordings() })
+        others.push_linear(fork { Hub.follow_adding() })
         others.push_linear(fork { Hub.post_news() })
         others.push_linear(fork { Hub.carry_out_launches() })
         others.push_linear(fork { answer_callers(callers, .None, attendance) })
@@ -131,10 +133,8 @@ priv fn look_for_end(attendance: tray.answers.Attendance) needs { Hub, recorder.
     while !Hub.is_over() {
         if recorder.session.is_end_wished() { return Hub.leaves(true) }
         let now = std.sys.Clock.now()
-        // It was started for a launch that came to nothing, and nobody else wants anything of it.
-        if Hub.is_in_vain() && attendance.quiet_for(now) > 0 { return Hub.leaves(false) }
         if Hub.is_needed() { needed = now }
-        if is_quiet(now, needed, attendance.quiet_for(now)) { return Hub.leaves(false) }
+        if Hub.leave_if_idle(attendance, now, needed) { return }
         let _ = try std.tasks.sleep(std.time.millis(LOOK_AT_ALL))
     }
 }

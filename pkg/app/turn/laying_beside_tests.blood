@@ -1,0 +1,32 @@
+/// What the user does to a widget that is being laid out is heard when it is back.
+namespace app.turn
+
+priv fn heard(late: [LateInput]) -> Vec<str> {
+    let out: Vec<str> = []
+    for own in late {
+        let what = match own.what {
+            .Told(inner) => match inner { .Moved(at) => "moved ${at.x.to_i32()}", .Left => "left", .Pressed { .. } => "pressed", .Released { .. } => "released", _ => "other" }
+            .Clicked(_) => "clicked"
+        }
+        out.push("${own.placement.number} $what")
+    }
+    out
+}
+test "of the ways of the pointer over a widget that is away the last one counts, and presses keep their place among them" {
+    let (one, two) = (settings.pages.PlacementId { number: 1 }, settings.pages.PlacementId { number: 2 })
+    let late: Vec<LateInput> = []
+    for x in [1.0f32, 2.0, 3.0] { hold_in(mut late, 1, one, .Moved(draw.marks.Point { x, y: 0.0 })) }
+    hold_in(mut late, 1, two, .Moved(draw.marks.Point { x: 9.0, y: 0.0 }))
+    hold_in(mut late, 1, one, .Moved(draw.marks.Point { x: 4.0, y: 0.0 }))
+    assert heard(late) == ["2 moved 9", "1 moved 4"]
+    hold_in(mut late, 1, one, .Pressed { at: draw.marks.Point { x: 4.0, y: 0.0 }, button: .Primary, mods: window.input.Mods {} })
+    hold_in(mut late, 1, one, .Moved(draw.marks.Point { x: 5.0, y: 0.0 }))
+    hold_in(mut late, 1, one, .Left)
+    assert heard(late) == ["2 moved 9", "1 moved 4", "1 pressed", "1 left"]
+}
+test "what was done to a widget of another page is not taken for the newest way over one with the same number" {
+    let (one, late): (settings.pages.PlacementId, Vec<LateInput>) = (settings.pages.PlacementId { number: 1 }, [])
+    hold_in(mut late, 1, one, .Moved(draw.marks.Point { x: 1.0, y: 0.0 }))
+    hold_in(mut late, 2, one, .Moved(draw.marks.Point { x: 2.0, y: 0.0 }))
+    assert heard(late) == ["1 moved 1", "1 moved 2"] && late[0].visit != late[1].visit
+}

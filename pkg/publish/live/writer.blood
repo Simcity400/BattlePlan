@@ -27,7 +27,7 @@ pub fn Failed.text(failed: Failed) -> str {
 pub fn Failed.is_wrong(failed: Failed) -> bool {
     match failed {
         .Wrong { .. } | .Journal(.Wrong { .. }) => true
-        .Recording(.Held(why)) => !(why is .Unopened { .. } | .Unreadable { .. } | .CutShort)
+        .Recording(.Held(why)) => why.is_damage()
         .Recording(why) => !(why is .File(_) | .Stopped)
         .Journal(_) | .Unopened(_) | .Waits { .. } => false
     }
@@ -68,7 +68,7 @@ pub struct Earlier { pub sessions: str, pub campaign: str }
 pub const WRITING_FILE: str = "writing.json"
 
 /// Whether that session has something of the campaign that is still to be brought into the recording.
-fn Earlier.is_awaited(earlier: Earlier, source: str) -> bool needs { std.sys.Fs } {
+pub fn Earlier.is_awaited(earlier: Earlier, source: str) -> bool needs { std.sys.Fs } {
     let folder = sys.files.join(sys.files.join(earlier.sessions, source), earlier.campaign)
     let .Ok(held) = try record.journal.segments(folder) else { return true }
     if !held.is_empty() { return true }
@@ -100,6 +100,10 @@ pub struct Spent {
     pub derived: u64 = 0
     /// Writing hours, commits and compactions.
     pub recording: u64 = 0
+    /// Of the end: the last parts of the findings.
+    pub findings: u64 = 0
+    /// Reading what the writers of derived tables must know of the game, or waiting until it was read.
+    pub definitions: u64 = 0
 }
 
 /// Writes one capture. A session has one for each campaign that is being written.
@@ -146,6 +150,10 @@ pub linear struct LiveWriter {
     branches: Vec<Branch>
     /// The branch of which the journal told last.
     context: Option<u64>
+    /// A later run gives only a branch number. It cannot resolve two different starts for that number.
+    has_conflicting_start: bool = false
+    /// The branches that have another number in the recording than in the journal, and those that were told after them.
+    numbers: Vec<Numbered> = []
     told_loads: Vec<i64>
     run: Option<RunNow>
     started: Option<record.session.RunStarted>
@@ -173,11 +181,21 @@ pub linear struct LiveWriter {
     refused_facts: bool
     /// Hours that this session put into the recording can't be read there, so nothing of the journal is deleted.
     is_doubted: bool = false
+    /// Opening and the check before retiring the journal can see the same limit.
+    told_scope: bool = false
     /// What was found and not told yet.
     concerns: Vec<Concern> = []
-    /// Branch, first and last hour of what the recording held when it was opened.
+    /// Branch, first and last hour of what the recording held when it was opened, and of the runs that have ended since.
     recorded: Vec<(u64, i32, i32)> = []
     spent: Spent
+    /// The same when the end was told: what comes after that somebody waits for.
+    spent_before: Option<Spent> = .None
+    /// The run that is under way, while somebody makes its findings.
+    following: Option<FollowedRun>
+    /// The game's numbers that the looks of the map depend on, once they were read.
+    look_rules: Option<record.looks.Rules>
+    /// Whether the next compaction is due whatever came since the last one: a run has just begun.
+    compacts_early: bool
 }
 
 /// The run of the journal that is being read.
@@ -219,7 +237,7 @@ priv fn LiveWriter.new(opening: Opening) -> LiveWriter {
         file: .None, cadence: opening.rhythm.cadence, compactions: compactions_of(opening.path, opening.rhythm.compacts, kept), laid: .None
         begun: .None, session_id: .None, known: Known.nothing(), branches: [], context: .None, told_loads: [], run: .None, started: .None, is_own_run: false, ended: .None, continuing: .None
         pending: record.records.CampaignRecords.none(), pending_runs: [], runs: [], hours: 0, columns, store, intake, writers
-        is_defined: false, refused_facts: false, spent: Spent {}
+        is_defined: false, refused_facts: false, spent: Spent {}, following: .None, look_rules: .None, compacts_early: false
     }
 }
 
@@ -363,8 +381,12 @@ const FACTS_FORMAT: u32 = 1
 /// Reads what the writers of derived tables must know of the game out of the recording's facts. What can't be read stops only
 /// those that need it.
 fn LiveWriter.define(mut writer: LiveWriter, move pack: content.layers.PackPlace, length: u64, identity: record.identity.Identity, lent: Lent) needs { publish.Outside } {
-    let wanted = writer.writers.wanted()
+    let wanted = wanted_by(writer.writers, lent.finder.is_some())
+    let began = std.perf.now_ns()
+    if lent.foreseen is .Some(foreseen) { foreseen.wait() }
     let definitions = derived.kit.read_definitions(move pack, length, identity, lent.installed, wanted)
+    writer.spent.definitions += std.perf.now_ns() - began
+    if lent.finder is .Some(_) { writer.look_rules = (try rules_in(definitions)).ok() }
     writer.writers.define(move definitions)
     writer.is_defined = true
 }

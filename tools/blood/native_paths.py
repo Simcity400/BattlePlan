@@ -53,6 +53,8 @@ def projections(readers, Input):
     scalar("Clock.navy_id", ids, 0x20ec5b0, "army.SaveAllocationCounters.NAVY_ID", 0x73c, 0, 0x34a5, "navy_id")
     scalar("Clock.land_combat_id", ids, 0x20ec5b0, "army.SaveAllocationCounters.LAND_COMBAT_ID", 0x738, 0, 0x34a6, "land_combat_id")
 
+    # Country.walk checks the tag and link counts, resolves both the slot
+    # and the object's own ID and requires the identical pointer on return.
     country = saved | word(0x2d49, "countries") | sites("country.Country.VTABLE_RVA")
     country |= methods("country registry", 0x20dc246, 0x20dc264, 0x2134ef0, 0xdaa9e0, 0x20dd3a0)
     country |= methods("country link lookup and insertion", 0xdaa230, 0xdaa3c0, 0x210df60)
@@ -79,6 +81,7 @@ def projections(readers, Input):
     scalar("Countries.political_power_raw", politics, 0xf377a0, "parts.PoliticalStatus.POLITICAL_POWER",
            0xe0, 8, 0x301e, "political_power")
 
+    # State.walk checks the primary table and ID against the registry slot.
     state = saved | word(0x2e3b, "states") | sites("world.State.VTABLE_RVA")
     state |= methods("state registry", 0x20dc219, 0x20dd3a0)
     state |= operand(0x20ec5b0, "world.GameState.STATES", 0x2c8, "list")
@@ -101,6 +104,8 @@ def projections(readers, Input):
         effective = operand(0xdbbaa0, "world.State." + column.upper(), 0x7e8 + offset, 4)
         scalar("States." + column, pool | effective, 0x23e10f0, "world.StateManpower." + member, offset, 4, token, spelling)
 
+    # DivisionSeed gathers the primary and persistent headers. The base
+    # serializes the handle, the derived object serializes the status.
     army = country | country_values | word(0x2faa, "units") | word(11, "id")
     army |= sites("army.Army.VTABLE_RVA", "army.Army.SECONDARY_VTABLE_RVA")
     army |= methods("CArmy and CUnit persistent bases", 0x1b65070, 0x1b64d10, 0x14275c0, 0x1425870)
@@ -121,6 +126,8 @@ def projections(readers, Input):
            0x1b64d20, "army.Army.REMAINING_SUPPLY_GRACE", 0x610, 8, 0x4ced, "army_current_supply_ratio")
     result["DivisionStatus.supply_grace_exact"] = result["DivisionStatus.supply_grace_remaining"]
 
+    # walk_slots checks both backlinks, index bounds and uniqueness. The
+    # idle and occupied constructors both store the slot number.
     research = country | country_values | word(0x285f, "technology") | word(0x2e67, "slots")
     research |= sites("research.TechnologyStatus.VTABLE_RVA", "research.ResearchSlot.VTABLE_RVA")
     research |= methods("technology slot registry", 0x1285900, 0x12849e0, 0x1285c70, 0x12835b0, 0x12836e0)
@@ -139,6 +146,8 @@ def projections(readers, Input):
     result["ResearchSlots.technology_handle"] = word(0x2a4e, "empty") | operand(0x1285900, "research.ResearchSlot.TECHNOLOGY_HANDLE", 8, 4)
     result["ResearchSlots.technology_present"] = operand(0x1285900, "parts.ResearchSlot.TECHNOLOGY", 0x18, 8)
 
+    # read_line accepts exactly these four dynamic types. All four must
+    # reach the same equipment and general-line helpers in both directions.
     line = country | country_values | word(0x2fb4, "production") | word(11, "id")
     line |= sites("equipment.ProductionStatus.VTABLE_RVA")
     line |= methods("CProductionLine persistent base", 0x2ef4ca0, 0x2ef4d10)
@@ -166,6 +175,8 @@ def projections(readers, Input):
     scalar("ProductionLines.requested_factories", line, 0xfa2740, equipment + "REQUESTED_FACTORIES", 0xe8, 4, 0x35c9, "requested_factories")
     scalar("ProductionLines.mio", line, 0xfa2740, equipment + "INDUSTRIAL_ORGANISATION_CID", 0x90, 8, 0x4ad8, "industrial_manufacturer")
 
+    # LandCombatReader.header checks the type and both side backlinks;
+    # row reads the province, day and duration from one 16-byte buffer.
     battle = saved | word(0x2916, "combat") | word(0x2919, "land_combat") | word(11, "id")
     battle |= word(0x39a5, "border_war_combat") | word(0x291a, "naval_combat")
     battle |= methods("combat types", 0x1c060d0, 0x1b94ff0, 0x1ae7330, 0x1c021f0, 0x1b8e540, 0x1bec240)
@@ -187,6 +198,8 @@ def projections(readers, Input):
     scalar("LandCombats.day", ticks | methods("day update", 0x1c06050), 0x1bec790,
            "army.LandCombat.DAY", 0x40, 4, 0x7c, "day")
 
+    # The side vector contains a heterogeneous CUnit*. Each of the three
+    # accepted concrete types goes through the same base handle helpers.
     sides = word(0x28f5, "attacker") | word(0x28f6, "defender") | word(0x28a3, "unit")
     sides |= sites("army.LandCombatant.VTABLE_RVA", "parts.LandBorderWarCombatant.VTABLE_RVA")
     sides |= methods("combat participants", 0x1bf3590, 0x1bf2fc0, 0x1b90a20, 0x1b90020,

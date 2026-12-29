@@ -156,7 +156,6 @@ priv fn first_labels(given: ChartGiven, keys: [u64], spoken: [NamedLine], form: 
     labels
 }
 priv fn known_figure(label: EndLabel) -> Option<value.number.Fixed> { if label.reading is .Some(.At { figure, .. }) { figure.figure() } else { .None } }
-priv fn is_at_least(label: EndLabel) -> bool { if label.reading is .Some(.At { figure, .. }) { figure is .Part { bound: .AtLeast, .. } } else { false } }
 /// Writes all figures in one way: whole while they have room, and otherwise all short.
 priv fn write_figures(mut labels: Vec<EndLabel>, format: value.format.Format, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.time_chart
@@ -179,7 +178,7 @@ priv fn write_figures(mut labels: Vec<EndLabel>, format: value.format.Format, cx
         let widest: f32 = 0.0
         for label in labels {
             let text: Option<str> = .None
-            if known_figure(label) is .Some(x) && !is_at_least(label) { text = (try value.format.format_shared(x, format, forms[i])).ok() }
+            if known_figure(label) is .Some(x) { text = (try value.format.format_shared(x, format, forms[i])).ok() }
             if text is .Some(own) { widest = widest.max(cx.width(own, figure_font(label.is_strong, st))) }
             texts.push(text)
         }

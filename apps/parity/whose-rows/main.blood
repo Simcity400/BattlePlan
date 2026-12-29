@@ -1,0 +1,385 @@
+/// Whether a page of one country's rows says the same when it is made of the country's leaves (`facts.sweep.Whose`) as when it is made of the whole finding, and what each costs. The recording has to have leaves:
+/// `parity_decades_found complete FILE`.
+///
+///     compare RECORDING GAME USER CACHE SEED CASES
+///
+/// For each log CASES pages: a country, a history, an hour, a number of rows and a place to begin drawn from SEED, one in four near a load and one in eight sorted by a figure. Every row with what it is called (`PageRow.nth`), figure, reason and text, the count, the gaps.
+/// Then the whole finding is asked for the rows of the page of leaves by what they are called there, at the same hour and at a later one of the history, as the window of an event does: they have to be the same rows.
+/// SAME|log|cases|rows|differ, with the first that do. NOT BY COUNTRY: the page was not made of leaves, which counts as a fault.
+/// `BATTLEPLAN_WRONG`: `figure` changes one, `hour` asks the leaves for the hour before, `country` for the next country, `row` loses one, `name` asks for rows by what they are called and not whose they are.
+///
+///     time RECORDING GAME USER CACHE ROWS SLOT
+///
+/// TIME|leaves or whole|threads|logs|rows shown|ms until the findings are read|ms until the runs are put together|ms until the pages stand|processor ms        18 pages at once, each asked once in this process, or with `BATTLEPLAN_LOG` the page of that log alone
+///
+///     sizes RECORDING x x
+///
+/// SIZE|finding|runs|leaves|sections|stored bytes|unpacked bytes
+///
+///     flip RECORDING COUNT SEED        changes RECORDING and puts it back
+///
+/// FLIP|bits|no difference|refused|WRONG        one bit after the other in what the leaves take in the file, and each country's leaf read again
+namespace parity_whose_rows
+
+struct Failed { message: str }
+fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+const USAGE: str = "sizes RECORDING x x | compare RECORDING GAME USER CACHE SEED CASES | time RECORDING GAME USER CACHE ROWS SLOT | flip RECORDING COUNT SEED"
+bundle Asks = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 4 { fail failed(USAGE) }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, lua.Native, sys.maths.C, sys.maths.C64 } {
+            if args[0] == "sizes" { sized(args[1])? } else if args[0] == "flip" { flipped(args[1], number(args[2])?, number(args[3])?)? } else if args.len() == 7 && (args[0] == "compare" || args[0] == "time") { with_content(args)? } else { fail failed(USAGE) }
+        }
+    }
+    if done is .Err(Failed { message }) { std.sys.Stdio.eprintln(message); return 1 }
+    0
+}
+fn number(word: str) -> u64 fails { Failed } { std.num.parse_u64(word) catch { _ => fail failed("$word is no number") } }
+fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+fn opened(path: str) -> campaign.open.Campaign needs { Asks } fails { Failed } { campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) } }
+
+/// Every log that is asked for by country, with the column and whether it tells of fighters.
+priv const LOGS: [(facts.all.Dataset, u8, bool); 15] = [
+    (facts.all.Dataset.LandBattlesLog, facts.land.BATTLES_COUNTRY, true), (facts.all.Dataset.DivisionLog, facts.land.DIVISION_LOG_COUNTRY, false), (facts.all.Dataset.EventChoices, 6, false)
+    (facts.all.Dataset.Decisions, 8, false), (facts.all.Dataset.Feed, 7, false), (facts.all.Dataset.FeedMoments, 7, false), (facts.all.Dataset.OperationsLog, facts.intelligence.OPERATION_COUNTRY_COLUMN, false)
+    (facts.all.Dataset.RaidLog, facts.intelligence.RAID_COUNTRY_COLUMN, false), (facts.all.Dataset.MarketLedger, facts.economy.DEAL_COUNTRY, false), (facts.all.Dataset.PeaceLog, facts.diplomacy.PEACE_COUNTRY, false)
+    (facts.all.Dataset.ThreatEvents, facts.world.THREAT_FILTER, false), (facts.all.Dataset.Naval(facts.naval.NavalDataset.BattlesLog), facts.naval.BATTLES_COUNTRY, true)
+    (facts.all.Dataset.Naval(facts.naval.NavalDataset.SinkingsLog), facts.naval.SINKINGS_COUNTRY, false), (facts.all.Dataset.ConstructionLog, facts.production.PROJECT_COUNTRY, false)
+    (facts.all.Dataset.Politics(facts.politics.PoliticsDataset.GovernmentChanges), facts.politics.GOVERNMENT_COUNTRY, false)
+]
+fn logs() -> Vec<facts.all.Dataset> { [own.0 for own in LOGS] }
+fn page_for(log: u64, slot: u64, offset: u64, limit: u32, sorted: bool) -> facts.all.PageQuestion {
+    let (dataset, column, fighters) = LOGS[log]
+    let filter = if fighters { facts.kit.Filter.of_fighters(column, [slot]) } else { facts.kit.Filter.of_countries(column, [slot]) }
+    let sift = facts.kit.Sift {}
+    if sorted {
+        let columns = dataset.sift_columns()
+        if columns.find_index({ own => own is .Figure(_) }) is .Some(at) { sift.order = .Some(facts.kit.LogOrder { column: at.to_u8(), descending: true }) }
+    }
+    let moments: Option<u32> = if dataset is .FeedMoments { .Some(facts.politics.FeedKinds.usual().bits) } else { .None }
+    facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { offset, limit, filter: .Some(filter), sift, moments } }
+}
+
+priv fn with_content(args: [str]) needs { Asks } fails { Failed } {
+    let own = opened(args[1])?
+    defer own.close()
+    let .Some(records) = own.records() else { fail failed("the recording names no session") }
+    let session = records.to_owned()
+    let places = content.layers.ResolveOptions { game_dir: args[2].clone(), user_dir: args[3].clone(), cache_dir: args[4].clone() }
+    let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+    let beside = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer beside.close()
+    let .Some(campaign.open.LineIndex { index: main }) = own.main_line() else { fail failed("no history") }
+    let history = own.lines[main].clone()
+    let unpacker = beside.recording.container.unpacker()
+    defer unpacker.close()
+    let files = campaign.content.Files.open(beside.recording, session, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    known.read(files, campaign.content.parts_of(logs()), stop) catch { failure => fail failed(failure.why) }
+    let (book, kept) = (campaign.content.NameBook.new(), record.hour.Kept.nothing())
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, kept, history, stop) catch { failure => fail failed(failure.why) }
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    provide { campaign.content.Recorded(known, countries, telling, beside.recording, history, false) } {
+        if args[0] == "time" && std.sys.Env.var("PIECES") is .Some(_) { pieces(beside.recording, number(args[6])?.to_u32())? } else if args[0] == "time" { timed(mut own, beside.recording, main, number(args[5])?.to_u32(), number(args[6])?)? } else { compared(args[1], beside.recording, main, number(args[5])?, number(args[6])?)? }
+    }
+}
+
+/// The slots under which a log has rows, in some run.
+priv fn slots_in(whole: campaign.open.Campaign, log: u64) -> Vec<u64> {
+    let slots: Vec<u64> = []
+    for found in whole.held_findings() {
+        let .Some(rows) = LOGS[log].0.log_rows(found) else { continue }
+        for own in rows.chosen { if own.column == LOGS[log].1.to_u32() { slots.push(own.value & 0xffff_ffff) } }
+    }
+    slots.sort_u64()
+    slots.dedup()
+    slots
+}
+priv fn told_by_leaves(mut own: campaign.open.Campaign, on: record.file.Recording, line: u64, asks: facts.all.Questions) -> bool needs { Asks, facts.kit.Content } fails { Failed } {
+    own.want([asks.pages[0].dataset], [])
+    let parts = own.parts_asked(line, asks)
+    if parts.is_empty() { return false }
+    let _ = own.want_newest([])
+    let _ = own.want_parts(parts)
+    let missing = own.missing()
+    while parts.any({ part => !own.is_told_in_part(part) }) {
+        let piece = campaign.open.make(on, mut missing, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+        let .Some(news) = move piece else { break }
+        let _ = own.take(move news)
+        if own.is_made(asks.pages[0].dataset) { return false }
+    }
+    parts.all({ part => own.is_told_in_part(part) })
+}
+priv fn compared(path: str, on: record.file.Recording, main: u64, seed: u64, cases: u64) needs { Asks, facts.kit.Content } fails { Failed } {
+    let whole = opened(path)?
+    defer whole.close()
+    let random = std.rand.seeded(seed)
+    let (wrong, faults) = (std.sys.Env.var("BATTLEPLAN_WRONG") ?? "", 0u64)
+    for log in 0..LOGS.len() {
+        whole.prepare([LOGS[log].0]) catch { why => fail failed(why.text()) }
+        let own = opened(path)?
+        defer own.close()
+        let (slots, rows, differ, told) = (slots_in(whole, log), 0u64, 0u64, "")
+        if slots.is_empty() { slots = [1] }
+        for case in 0..cases {
+            let line = if case % 3 == 1 { random.below(whole.lines.len()) } else { main }
+            let held: view record.hour.Line = whole.lines[line]
+            let (first, last) = (held.stretches[0].first.to_i64(), held.through().to_i64())
+            let hour = first + random.below((last - first + 1).to_u64()).to_i64()
+            if case % 4 == 3 && held.stretches.len() > 1 { let near = held.stretches[1 + random.below(held.stretches.len() - 1)]; hour = std.num.min(std.num.max(near.first.to_i64() - 3 + random.below(30).to_i64(), first), last) }
+            if case == 0 { hour = last }
+            let slot = if case == cases - 1 { 250u64 } else { slots[random.below(slots.len())] }
+            let limit: u32 = [10u32, 50, 500, std.u32.MAX][random.below(4)]
+            let offset: u64 = if case % 5 == 4 { random.below(60) } else { 0 }
+            let ask = page_for(log, slot, offset, limit, case % 8 == 7)
+            own.show_line(line)
+            whole.show_line(line)
+            let of_leaves = if wrong == "country" { page_for(log, slots[(slots.find_index({ held => held == slot }) ?? 0) + 1 - (if slots[slots.len() - 1] == slot { 1u64 } else { 0u64 })], offset, limit, false) } else { ask.clone() }
+            if !told_by_leaves(mut own, on, line, facts.all.Questions { pages: [of_leaves.clone()] })? { differ += 1; if differ < 4 { told.push(" [slot $slot hour $hour: NOT BY COUNTRY]") }; continue }
+            let (left, right) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
+            let mine = lines_of(own, line, hour.to_i32() - (if wrong == "hour" { 1 } else { 0 }), of_leaves, mut left)?
+            let theirs = lines_of(whole, line, hour.to_i32(), ask, mut right)?
+            if wrong == "figure" && mine.len() > 1 { mine[mine.len() - 1] = mine[mine.len() - 1].replace("1", "2") }
+            if wrong == "row" && mine.len() > 1 { let _ = mine.try_pop() }
+            rows += theirs.len()
+            if mine == theirs {
+                let later = hour + random.below((last - hour + 1).to_u64()).to_i64()
+                let .Some(why) = called_otherwise(whole, line, [hour.to_i32(), later.to_i32()], left.pages[0].page, right.pages[0].page, ask)? else { continue }
+                differ += 1
+                if differ < 4 { told.push(" [slot $slot line $line hour $hour: $why]") }
+                continue
+            }
+            differ += 1
+            if differ < 4 { told.push(" [slot $slot line $line hour $hour rows $limit from $offset: ${first_other(mine, theirs)}]") }
+        }
+        faults += differ
+        say("SAME|${LOGS[log].0.descriptor().name}|$cases|$rows|$differ$told")?
+    }
+    if faults > 0 { fail failed("$faults pages differ") }
+}
+/// Which row of a page of leaves is another one when the whole finding is asked for it by what it is called. `same`: the page of the whole.
+priv fn called_otherwise(whole: campaign.open.Campaign, line: u64, hours: [i32], leaves: facts.kit.Page, same: facts.kit.Page, question: facts.all.PageQuestion) -> Option<str> needs { Asks, facts.kit.Content } fails { Failed } {
+    if leaves.rows.is_empty() { return .None }
+    // Each answer says in its position for which of them it is.
+    let named: Vec<facts.kit.RowNamed> = [facts.kit.RowNamed { position: at, ..leaves.rows[at].named() } for at in 0..leaves.rows.len()]
+    let ask = facts.kit.PageAsk { limit: std.u32.MAX - 1, filter: if (std.sys.Env.var("BATTLEPLAN_WRONG") ?? "") == "name" { .None } else { question.ask.filter.clone() }, only: named.clone() }
+    if question.ask.moments is .Some(_) { ask.moments = .Some(0) }
+    for hour in hours {
+        let given = facts.all.Answers.nothing()
+        whole.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset: question.dataset, ask: ask.clone() }] }, mut given) catch { why => if why is .Gap(_) { continue } else { fail failed(why.text()) } }
+        let found: Vec<facts.kit.PageRow> = given.pages[0].page.rows.clone()
+        for place in 0..found.len() {
+            let (own, at) = (found[place], found[place].position)
+            if (own.run, own.row) != (same.rows[at].run, same.rows[at].row) { return .Some("CALLED at $hour: ${named[at].born}-${named[at].nth} is row ${own.row} and not ${same.rows[at].row}") }
+        }
+        if found.len() == named.len() { continue }
+        // Behind a load that is not carried on a log begins anew, so a row may be gone, but only where the whole page of that hour lacks it too.
+        let every = facts.all.Answers.nothing()
+        let all = facts.kit.PageAsk { limit: std.u32.MAX, filter: question.ask.filter.clone(), moments: question.ask.moments }
+        whole.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset: question.dataset, ask: all }] }, mut every) catch { why => fail failed(why.text()) }
+        let there: Set<(u32, u32)> = Set.new()
+        let listed: Vec<facts.kit.PageRow> = every.pages[0].page.rows.clone()
+        for own in listed { let _ = there.insert((own.run, own.row)) }
+        for at in 0..named.len() {
+            if found.any({ own => own.position == at }) || !there.contains((same.rows[at].run, same.rows[at].row)) { continue }
+            return .Some("CALLED at $hour: ${named[at].born}-${named[at].nth} is not found, and is there")
+        }
+    }
+    .None
+}
+priv fn first_other(a: [str], b: [str]) -> str {
+    for at in 0..std.num.min(a.len(), b.len()) { if a[at] != b[at] { return "line $at: ${a[at]} | WHOLE ${b[at]}" } }
+    "${a.len()} lines, whole ${b.len()}"
+}
+/// A page in words: a line for its head and one for each row.
+priv fn lines_of(own: campaign.open.Campaign, line: u64, hour: i32, question: facts.all.PageQuestion, mut given: facts.all.Answers) -> Vec<str> needs { Asks, facts.kit.Content } fails { Failed } {
+    own.answers(line, hour, facts.all.Questions { pages: [question.clone()] }, mut given) catch { why => if why is .Gap(_) { return [] } else { fail failed(why.text()) } }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+    let names = own.page_names(line, mut given, 0, rows) catch { why => fail failed(why.text()) }
+    let page: view facts.kit.Page = given.pages[0].page
+    let lines: Vec<str> = ["page of ${page.total}, bounded ${page.bounded}, ${page.gaps.len()} gaps ${std.text.join(["${gap.first}..${gap.last}" for gap in page.gaps], " ")} ${std.text.join(page.reasons, "/")}"]
+    for row in page.rows {
+        for at in row.first..row.first + row.count { lines.push("${row.position} run ${row.run} called ${row.name()} amended ${row.amended ?? 0} ${cells(page.answer, names, at.to_u64())}") }
+    }
+    lines
+}
+priv fn cells(answer: facts.kit.Answer, names: facts.kit.Names, row: u64) -> str {
+    let out: Vec<str> = []
+    for at in 0..answer.figures.len() {
+        if answer.is_nothing(at, row) { out.push("-"); continue }
+        out.push(match answer.figure(at, row) {
+            .Known(units) => "$units"
+            .Part { value: units, reason, bound } => "${if bound == .Partial { "about" } else { "at least" }} $units: ${reason.text()}"
+            .Absent { gap, reason } => "${if gap == .NotRecorded { "unknown" } else { "none" }}: ${reason.text()}"
+        })
+    }
+    for column in 0..names.texts.len() {
+        out.push(match names.texts[column][row] {
+            .None => "-"
+            .Some(text) => match text {
+                .Known(own) => own.text().to_owned()
+                .Part { value: own, reason, .. } => "${own.text()} (${reason.text()})"
+                .Absent { reason, .. } => "no text: ${reason.text()}"
+            }
+        })
+    }
+    std.text.join(out, " ; ")
+}
+
+/// For a job that asks for none.
+priv layer NoNames: facts.kit.Content {}
+priv fn flown_alone(job: campaign.open.Job, on: record.file.Recording, stop: record.write.Stop) -> campaign.open.Landed needs { record.file.Reading, std.tasks.Tasks } { provide { NoNames } { job.fly(on, stop) } }
+/// Eighteen pages: every log for one country, and three of them for the next one that has rows.
+priv fn timed(mut own: campaign.open.Campaign, on: record.file.Recording, line: u64, rows: u32, slot: u64) needs { Asks, facts.kit.Content } fails { Failed } {
+    own.show_line(line)
+    let pages: Vec<facts.all.PageQuestion> = [page_for(log, slot, 0, rows, false) for log in 0..LOGS.len()]
+    for log in [0u64, 4, 13] { pages.push(page_for(log, slot + 1, 0, rows, false)) }
+    let only = std.sys.Env.var("BATTLEPLAN_LOG") ?? ""
+    if !only.is_empty() { let one = number(only)?; pages = [page_for(one, slot, 0, rows, false)] }
+    let datasets: Vec<facts.all.Dataset> = []
+    for page in pages { if !datasets.contains(page.dataset) { datasets.push(page.dataset) } }
+    let (hour, asks) = (own.lines[line].through(), facts.all.Questions { pages: pages.clone() })
+    let is_whole = std.sys.Env.var("BATTLEPLAN_WHOLE") is .Some(_)
+    let stop = record.write.Stop.new()
+    let (clock, cpu) = (std.time.Timer.start(), sys.process.process_ns())
+    own.want(datasets, [])
+    let parts = if is_whole { [] } else { own.parts_asked(line, asks) }
+    if !is_whole && parts.len() < pages.len() { fail failed("only ${parts.len()} of ${pages.len()} pages lie by country") }
+    let (read, joined) = (0u64, 0u64)
+    if is_whole {
+        own.prepare(datasets) catch { why => fail failed(why.text()) }
+        joined = clock.elapsed_ns()
+    } else {
+        let _ = own.want_newest([])
+        let _ = own.want_parts(parts)
+        let missing = own.missing()
+        let jobs = missing.to_fly(on)
+        let (alone, naming): (Vec<campaign.open.Job>, Vec<campaign.open.Job>) = ([], [])
+        for job in move jobs { if job.asks_names() { naming.push(move job) } else { alone.push(move job) } }
+        let landed = std.tasks.par_map_dynamic(alone, 1) { job => flown_alone(job, on, stop) }
+        for job in naming { landed.push(job.fly(on, stop)) }
+        for one in move landed { missing.land(move one) catch { why => fail failed(why.text()) } }
+        read = clock.elapsed_ns()
+        while parts.any({ part => !own.is_told_in_part(part) }) {
+            let done = missing.here(on, stop) catch { why => fail failed(why.text()) }
+            match move done { .Made(made) => { let _ = own.take(move made) }, .Looked => {}, .Nothing => fail failed("a page is never told") }
+        }
+        joined = clock.elapsed_ns()
+    }
+    let (given, shown) = (facts.all.Answers.nothing(), 0u64)
+    own.answers(line, hour, asks, mut given) catch { why => fail failed(why.text()) }
+    let (stood, spent) = (clock.elapsed_ns(), sys.process.process_ns() - cpu)
+    for page in given.pages { shown += page.page.rows.len() }
+    say("TIME|${if is_whole { "whole" } else { "leaves" }}|${std.tasks.Tasks.width()}|${pages.len()}|$shown|${ms(read)}|${ms(joined)}|${ms(stood)}|${ms(spent)}|${if only.is_empty() { "all" } else { pages[0].dataset.descriptor().name.clone() }}")?
+}
+fn ms(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10}" }
+
+priv fn sized(path: str) needs { Asks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    let whole: u64 = 0
+    for finding in facts.all.BY_COUNTRY {
+        let (runs, rows, sections, stored, raw) = (0u64, 0u64, 0u64, 0u64, 0u64)
+        let (name, _) = facts.all.leaves_called(finding) ?? ("", 0)
+        for run in on.runs { for table in run.directory.tables {
+            let .Form(form) = table.table else { continue }
+            if on.container.root.forms[form.to_u64()].name != name { continue }
+            runs += 1
+            for block in table.log_blocks { rows += block.rows.to_u64(); sections += 1; stored += block.section.extent.stored.to_u64(); raw += block.section.extent.raw.to_u64() }
+        } }
+        whole += stored
+        say("SIZE|${facts.all.name_of(finding)}|$runs|$rows|$sections|$stored|$raw")?
+    }
+    say("SIZE|all||||$whole|")?
+}
+/// The leaves of every finding and run for some countries, as bytes.
+priv fn leaves(on: record.file.Recording, slots: [u32]) -> Vec<Option<Vec<u8>>> needs { Asks } fails { Failed } {
+    let all: Vec<Option<Vec<u8>>> = []
+    for run in on.runs {
+        for finding in facts.all.BY_COUNTRY {
+            for slot in slots {
+                let read = facts.all.leaves_read(on, [run.directory.run], [if finding == .NavalBattles { .NavalBattleLog } else { finding }], slot)
+                let bytes: Option<Vec<u8>> = .None
+                if move read is .Some(found) { bytes = found[0].bytes_of(finding) }
+                all.push(bytes)
+            }
+        }
+    }
+    all
+}
+priv fn flipped(path: str, count: u64, seed: u64) needs { Asks } fails { Failed } {
+    let (extents, before, slots): (Vec<record.file.Extent>, Vec<Option<Vec<u8>>>, [u32; 4]) = ([], [], [1u32, 7, 40, 133])
+    {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+        defer on.close()
+        for run in on.runs { for table in run.directory.tables {
+            let .Form(form) = table.table else { continue }
+            if on.container.root.forms[form.to_u64()].name.starts_with(record.write.WHOSE) { for block in table.log_blocks { extents.push(block.section.extent) } }
+        } }
+        before = leaves(on, slots)?
+    }
+    if extents.is_empty() { fail failed("the recording has no leaves") }
+    let file = std.sys.Fs.open(path, .ReadWrite) catch { error => fail failed("$error") }
+    defer { let _ = try std.sys.Fs.close(file) }
+    let random = std.rand.seeded(seed)
+    let (same, refused, wrong) = (0u64, 0u64, 0u64)
+    for _ in 0..count {
+        let extent = extents[random.below(extents.len())]
+        let at = extent.offset + random.below(extent.stored.to_u64())
+        let read = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(file, at, 1, mut read) catch { error => fail failed("$error") }
+        let held = read.view_of()[0]
+        let _ = std.sys.Fs.write_at(file, at, [held ^ (1u8 << random.below(8).to_u8())]) catch { error => fail failed("$error") }
+        let now = try after_flip(path, slots)
+        let _ = std.sys.Fs.write_at(file, at, [held]) catch { error => fail failed("$error") }
+        let after = now?
+        let (is_refused, is_wrong) = (false, false)
+        for place in 0..before.len() { if after[place] != before[place] { if after[place] is .None { is_refused = true } else { is_wrong = true } } }
+        if is_wrong { wrong += 1 } else if is_refused { refused += 1 } else { same += 1 }
+    }
+    say("FLIP|$count|$same|$refused|$wrong")?
+    if wrong > 0 { fail failed("$wrong bits gave other rows with nothing said") }
+}
+priv fn after_flip(path: str, slots: [u32]) -> Vec<Option<Vec<u8>>> needs { Asks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    leaves(on, slots)?
+}
+
+/// What the parts of a join cost by themselves.
+priv fn pieces(on: record.file.Recording, slot: u32) needs { Asks, facts.kit.Content } fails { Failed } {
+    let runs: Vec<u32> = [run.directory.run for run in on.runs]
+    let clock = std.time.Timer.start()
+    let .Some(all) = facts.all.leaves_read(on, runs, [.LandBattles], slot) else { fail failed("no leaves") }
+    say("PIECE|read|${ms(clock.elapsed_ns())}")?
+    let known: Set<Vec<u8>> = Set.new()
+    for own in all {
+        let .Some(found) = facts.all.lent(own.land_battles) else { continue }
+        let places: Set<u32> = Set.new()
+        for battle in found.battles { let _ = places.insert(battle.said.place) }
+        let texts: Vec<str> = []
+        places.for_each { place => if place > 0 { texts.push(std.text.from_utf8_lossy(found.texts[place.to_u64() - 1])) } }
+        let fresh: u64 = 0
+        for text in texts { if known.insert(std.bytes.of_str(text)) { fresh += 1 } }
+        let named = std.time.Timer.start()
+        let bytes: u64 = 0
+        for text in texts { if facts.shared.PlaceQuery.read(text) is .Some(query) { if facts.shared.province_name(query) is .Known(name) { bytes += name.text().len() } } }
+        say("PIECE|run ${own.run}|battles ${found.battles.len()}|changes ${found.changes.len()}|chosen ${found.log.chosen.len()}|texts ${found.texts.len()}|places ${texts.len()}|fresh $fresh|naming ${ms(named.elapsed_ns())}|$bytes")?
+    }
+    let .Some(raids) = facts.all.leaves_read(on, runs, [.Raids], slot) else { fail failed("no leaves") }
+    for own in raids { if facts.all.lent(own.raids) is .Some(found) { say("PIECE|raids of ${own.run}|${found.raids.len()}|dark ${found.dark.len()}|texts ${found.texts.len()}")? } }
+    let .Some(sea) = facts.all.leaves_read(on, runs, [.NavalBattleLog], slot) else { fail failed("no leaves") }
+    for own in sea { if facts.all.lent(own.naval_battles) is .Some(found) { say("PIECE|sea of ${own.run}|lives ${found.lives.len()}|live ${found.live.len()}|fallen ${found.fallen.len()}|rosters ${found.rosters.len()}|crews ${found.crews.len()}|results ${found.results.len()}|gone ${found.results_gone.len()}|first ${found.first.len()}")? } }
+}

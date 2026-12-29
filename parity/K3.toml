@@ -2,6 +2,8 @@ unit = "K3"
 note = """The Rust collector's own hook callbacks, stores, captures and encoders run beside ours: over the recorded day by what today's collector wrote into its recording, and over
 made-up games that both programs play in real memory (apps/parity/K3, `reference.py` says how Rust's two programs are made). Which hook stands where is read out of our hooks.def."""
 cost = """Both programs in turn on one Boat machine; the smallest round of each in microseconds, and ours : Rust from the best to the worst round. The machines were full, so a single round says little: read the smallest and the middle.
+ONE TARGET MORE IN A LIST (28 December, gate-3-hooks), the commonest call that tells something: on the recorded day all 10,325 calls of `country_candidate` make their list longer, so the mix below, in which they mostly tell nothing, isn't the day's.
+  `plots-cost` times both ways of it over the same call, by turns, five rounds, 12,704 times each: the light one 84 to 91 ns, the long one that it replaces 2,640 to 3,420
 THE HOOKS OF THE FEED, by what is called. Both programs also time an empty hook in the same way (0.18 and 0.16): that much of each number is the clock.
   the recorded day's mix of its three commonest calls (794 `country_candidate`, 173 `hourly_decisions`, 58 `state_candidates` an hour, which mostly tell nothing), 25 rounds
                       a hook 0.22 and 0.23 (0.16 to 1.87, middle 0.90); without the clock 0.05 and 0.05: no faster than Rust. Before `act_alone` it was slower in each of nine rounds: 0.46 and 0.36 (1.10 to 1.97)

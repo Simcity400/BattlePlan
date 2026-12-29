@@ -29,7 +29,8 @@ struct Seen { campaign: [u8; 36], world: u64, load_signal: i64, branch: u64, fir
 @derive(Copy, Eq)
 struct Safe { campaign: [u8; 36], segment: u32, bytes: u64 }
 
-/// What the recorder has asked for, until it has heard the answer.
+/// A question until its answer is collected. A loan stays here until its file is back:
+/// this queue survives a trap in the thread which writes the acknowledgement.
 struct Question {
     token: str
     campaign: str
@@ -165,11 +166,31 @@ fn Queue.settle(mut queue: Queue, is_safe: bool, safe: Option<Safe>) {
 fn Queue.ask(mut queue: Queue, token: str, campaign: str, asked: Asked, capture: u64) -> Answered {
     let place = queue.questions.find_index({ one => one.token == token })
     let .Some(at) = place else {
+        if asked == .TakeBack { return .Done }
+        if (asked is .Lend | .Release) && queue.questions.any({ other => other.campaign == campaign && (other.asked is .Lend | .Release | .TakeBack) }) { return .Waits }
         queue.questions.push(Question { token: token.clone(), campaign: campaign.clone(), asked, capture, hours: .None, answer: .None })
         return .Waits
     }
-    let answer = queue.questions[at].answer.clone() ?? .Waits
-    if answer != .Waits { let _ = queue.questions.try_remove(at) }
+    if queue.questions[at].campaign != campaign { return .Refused("history token names another campaign") }
+    let what = queue.questions[at].asked
+    if (asked is .Close { .. }) != (what is .Close { .. }) { return .Refused("history token names another request") }
+    let .Some(answer) = queue.questions[at].answer.clone() else { return .Waits }
+    if what is .Lend | .Release {
+        if answer == .Done {
+            if asked != .TakeBack { return .Done }
+            // The recorder may have returned it before the answer reached disk.
+            queue.questions[at].asked = .TakeBack
+            queue.questions[at].answer = .None
+            return .Waits
+        }
+        let _ = queue.questions.try_remove(at)
+        return if asked == .TakeBack { .Done } else { answer }
+    }
+    if what == .TakeBack && answer is .Refused(_) {
+        // A failed return leaves the loan in force until the recorder retries.
+        queue.questions[at].asked = .Lend
+        queue.questions[at].answer = .Some(.Done)
+    } else { let _ = queue.questions.try_remove(at) }
     answer
 }
 

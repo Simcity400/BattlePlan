@@ -1,6 +1,5 @@
-/// Options that somebody has chosen and that the picture can't show yet: another map mode, something that was switched on. As long as the memory lacks what the picture cannot go without under them, the ones before
-/// stay, whole and with every new hour, as in the Rust app (`mode_on_screen`). The ground is never bare. What takes long to make for them is made meanwhile, some a picture, so that the picture that turns to them is
-/// no longer than others.
+/// Keep the previous mode while the recording lacks columns for the new one. As soon as they arrive
+/// the new mode and its names take effect together at the hour on screen.
 namespace map.view
 
 struct Coming {
@@ -11,26 +10,12 @@ struct Coming {
     /// Room for every column that the slot will need, and the two hours of the slot from then on.
     room: map.hour.Wanted
     columns: map.hour.HourColumns
-    spare: Vec<map.hour.HourColumns> = []
-    /// The columns that the picture did not need before, and all that it will not go without.
-    news: map.hour.Chosen
+    /// Every column the new mode needs before its first picture.
     all: map.hour.Chosen
     /// The names of the first hour that has come (`Names.build`). They serve the hours behind it. Without any where the mode has none.
     names: map.layers.run.Layers
-    stage: ComingStage = .News
     /// How often the memory had taken something in when it was looked at last, and for which hour.
     looked: Option<(u64, map.hour.Moment)> = .None
-}
-/// In this order, each at least one picture while the hour moves.
-@derive(Copy, Eq)
-priv enum ComingStage {
-    /// The memory lacks new columns for the hour that is asked for.
-    News
-    /// The second hour gets its room.
-    Room
-    /// Names are fitted. The columns stay with the hour that they had when this began.
-    Names
-    Whole
 }
 
 /// Whether the picture has to go on with the options before. Somebody has to bring what is lacking: while the recording is still being read that comes by itself, and behind that only where the owner has `Held`
@@ -52,25 +37,15 @@ fn View.awaits_options(mut view_: View, given: MapGiven, source: Source, asked: 
         view_.coming.push(own)
     }
     let whole = view_.slot.hour_for_options(source.line.id, at, view_.plays(asked).is_some())
-    // Where the hour stands somebody waits for what he has chosen, and nothing else changes: then all of it is made for one picture, as far as its time goes.
-    let from = std.perf.now_ns()
-    let is_there = false
-    loop {
-        let stage = view_.coming[0].stage
-        is_there = view_.coming[0].goes_on(given, source, at, whole, view_.sight[0], asked.camera)
-        if is_there || view_.coming[0].stage == stage || asked.pace != .Stands || std.perf.now_ns() - from > AT_REST_NS { break }
-    }
-    if is_there {
+    if whole is .Some(visible) && view_.coming[0].ready(given, source, visible, view_.sight[0], asked.camera) {
         let gone = std.mem.replace(mut view_.coming, [])
-        for own in move gone { view_.slot.take_coming(own) }
+        for own in move gone { view_.slot.take_coming(source.held.history, move own) }
         return false
     }
     if view_.asks_held { source.held.tell_options(asked.options) }
     true
 }
 
-/// So long a picture of an hour that stands may take for it.
-priv const AT_REST_NS: u64 = 4_000_000
 priv fn Coming.of(given: MapGiven, source: Source, slot: HourSlot, before: map.layers.run.MapOptions, had: OwnReads, asked: ViewTurn, version: u64) -> Option<Coming> {
     let own = OwnFor.of(asked.options, asked.marked)
     let reads = own.reads(version)
@@ -95,7 +70,7 @@ priv fn Coming.of(given: MapGiven, source: Source, slot: HourSlot, before: map.l
     let names = map.layers.run.Layers.nothing()
     names.adopt(first, columns)
     reads.include_visible(had)
-    .Some(Coming { options: asked.options.to_owned(), own, reads, room, news: columns.choose(news), all: columns.choose(all), columns, names })
+    .Some(Coming { options: asked.options.to_owned(), own, reads, room, all: columns.choose(all), columns, names })
 }
 
 /// The hour at which the options change: that on the screen, for a playing map is some hours behind the hand. The first hour with the new ones is worked out behind it.
@@ -104,58 +79,37 @@ fn HourSlot.hour_for_options(slot: HourSlot, line: u64, hand: map.hour.Moment, p
     if slot.is_behind { .None } else { .Some(hand) }
 }
 
-/// Goes on with it for one picture. Whether all of it is there for the hour of the switch.
-priv fn Coming.goes_on(mut coming: Coming, given: MapGiven, source: Source, at: map.hour.Moment, whole: Option<map.hour.Moment>, sight: Sight, camera: map.base.Camera) -> bool needs { SlotWork } {
-    match coming.stage {
-        .News => {
-            // A plan brings something every few pictures. In between only another hour is news.
-            if coming.looked == .Some((source.held.taken, at)) { return false }
-            coming.looked = .Some((source.held.taken, at))
-            if coming.has_come(source, at, false) { coming.stage = .Room }
-            false
-        }
-        .Room => {
-            coming.spare = [map.hour.HourColumns.of(source.held.history, coming.room)]
-            coming.stage = .Names
-            false
-        }
-        .Names => {
-            // The memory may have been put in another order since: then the hour is read once more.
-            let begun = coming.columns.moment() ?? at
-            if !coming.has_come(source, begun, true) { return false }
-            let scene = map.layers.run.Scene { hour: coming.columns.look(source.held.history), world: given.world, options: coming.options, camera: map.layers.run.Heights { height: camera.height, target: .None }, ground: sight.ground, later: true }
-            coming.names.build(scene, .Every)
-            if !coming.names.is_unfinished() { coming.stage = .Whole }
-            false
-        }
-        .Whole => whole is .Some(visible) && coming.has_come(source, visible, true)
-    }
-}
-
-/// Whether the memory has the new columns for the hour, or all of them. What it will never have the file tells once nothing is left to be read, and until then the ground would have no colours.
-priv fn Coming.has_come(mut coming: Coming, source: Source, at: map.hour.Moment, is_all: bool) -> bool needs { SlotWork } {
+/// Use the hour on screen for both the new columns and their names.
+priv fn Coming.ready(mut coming: Coming, given: MapGiven, source: Source, at: map.hour.Moment, sight: Sight, camera: map.base.Camera) -> bool needs { SlotWork } {
+    if source.held.awaits_columns() && coming.looked == .Some((source.held.taken, at)) { return false }
+    coming.looked = .Some((source.held.taken, at))
     let history: view map.hour.History = source.held.history
-    let chosen: view map.hour.Chosen = if is_all { coming.all } else { coming.news }
+    let chosen: view map.hour.Chosen = coming.all
     coming.columns.begin(at)
     if !coming.columns.has_all(history, chosen) {
         history.at(chosen, mut coming.columns)
         coming.columns.take_held_logs(source.on, history, chosen)
     }
-    coming.columns.has(chosen) || !source.held.awaits_columns() && coming.columns.is_held(chosen)
+    if !coming.columns.has(chosen) && (source.held.awaits_columns() || !coming.columns.is_filled_at(history, chosen, at.at.hour)) { return false }
+    let scene = map.layers.run.Scene {
+        hour: coming.columns.look(history), world: given.world, options: coming.options
+        camera: map.layers.run.Heights { height: camera.height, target: .None }, ground: sight.ground, later: true
+    }
+    coming.names.build(scene, .Every)
+    true
 }
 
 /// The slot goes on with what was made for the options: its room, the hour as it was read, and the names.
-priv fn HourSlot.take_coming(mut slot: HourSlot, move coming: Coming) {
-    let Coming { room, columns, spare, names, .. } = move coming
+priv fn HourSlot.take_coming(mut slot: HourSlot, history: map.hour.History, move coming: Coming) {
+    let Coming { room, columns, names, .. } = move coming
     slot.layers.take_made(mut names, .Names)
-    for own in move spare {
-        // Whether rows have other numbers than in the picture before is asked by its hour.
-        if slot.pair.shown.moment() is .Some(before) { own.begin(before) }
-        slot.pair = map.hour.Pair { shown: columns, spare: own }
-        slot.room = room
-        slot.rooms += 1
-        return
-    }
+    let spare = map.hour.HourColumns.of(history, room)
+    if slot.pair.shown.moment() is .Some(before) { spare.begin(before) }
+    slot.pair = map.hour.Pair { shown: columns, spare }
+    slot.room = room
+    slot.rooms += 1
+    slot.known = map.layers.run.ReadsKnown {}
+    slot.has_room_for = .None
 }
 
 /// The options that the picture shows: those that it was asked for as soon as the memory has what they need. None before the first picture.

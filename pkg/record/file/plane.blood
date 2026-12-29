@@ -73,6 +73,8 @@ pub fn Plane.unrecorded(kind: ColumnKind, rows: u64) -> Plane {
 }
 
 pub fn Plane.len(plane: Plane) -> u64 { plane.base + plane.states.len() }
+/// Whether `states` and `numbers` count from the table's first row.
+pub fn Plane.starts_at_the_first_row(plane: Plane) -> bool { plane.base == 0 }
 /// The first row that can be there, or the largest number.
 pub fn Plane.first_held(plane: Plane) -> u64 { if plane.states.is_empty() { std.u64.MAX } else { plane.base } }
 
@@ -98,12 +100,27 @@ pub fn Plane.is_empty_in(plane: Plane, from: u64, to: u64) -> bool {
     found == 0
 }
 
+/// Whether two columns of numbers hold the same in some rows, one behind the other, as far as that is seen at a glance: false says nothing. It takes less time than to ask one row after the other.
+@overflow(wrap)
+pub fn Plane.is_plainly_same(plane: Plane, other: Plane, from: u64, to: u64) -> bool {
+    if plane.kind != .Number || other.kind != .Number || plane.base > 0 || other.base > 0 || to > plane.states.len() || to > other.states.len() { return false }
+    let differs: u64 = 0
+    let (ours, theirs) = (plane.numbers.view_of()[from..to], other.numbers.view_of()[from..to])
+    for at in 0..ours.len() { differs |= (ours[at] ^ theirs[at]).to_u64() }
+    let (states, others) = (plane.states.view_of()[from..to], other.states.view_of()[from..to])
+    for at in 0..states.len() { differs |= if states[at] == others[at] { 0 } else { 1 } }
+    differs == 0
+}
+
 /// The bytes of a value in a column of bytes, or nothing for any other cell.
 pub fn Plane.bytes(plane: Plane, row: u64) -> [u8] {
     let span = Span.of(if plane.kind == .Bytes && plane.state(row) == .Value { plane.held_number(row) } else { 0 })
     let from = span.from.to_u64()
     plane.heap.view_of()[from..from + span.length.to_u64()]
 }
+
+/// How many bytes all of its values have at most.
+pub fn Plane.bytes_held(plane: Plane) -> u64 { plane.heap.len() }
 
 /// The rows whose value has one of these lengths, `lengths[n]` for n bytes. It looks at where the values lie and at none of them.
 pub fn Plane.rows_of_length(plane: Plane, lengths: [bool], mut rows: Vec<u32>) {
@@ -279,18 +296,41 @@ fn Marks.flagged(c: Cursor, count: u64) -> Marks fails { Refused } {
     if rest.flag()? { Marks.ahead(rest, count)? } else { Marks.none() }
 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 fn Marks.state(marks: Marks, at: u64) -> State {
     if !marks.marked { return .Value }
     STATES[((marks.bits[at >> 2] >> ((at & 3) << 1).to_u8()) & 3).to_u64()]
 }
 
+/// The states of the next `count` cells.
+@overflow(wrap)
+fn Marks.states(marks: Marks, count: u64) -> Vec<State> {
+    let states = Vec.filled(count, State.Value)
+    if !marks.marked { return states }
+    let at: u64 = 0
+    while at + 4 <= count {
+        // Four of them stand in a byte.
+        let four = marks.bits[at >> 2]
+        if four != 0 { for i in 0..4u64 { states[at + i] = STATES[(four >> (2 * i).to_u8() & 3).to_u64()] } }
+        at += 4
+    }
+    while at < count { states[at] = marks.state(at); at += 1 }
+    states
+}
+
 /// How many of the cells `from..to` carry a number.
 fn Marks.carried(marks: Marks, from: u64, to: u64) -> u64 {
     if !marks.marked { return to - from }
-    let carried: u64 = 0
-    for at in from..to {
+    let (carried, at): (u64, u64) = (0, from)
+    while at < to {
+        // The higher bit of a cell without a number is set, and eight bytes have 32 cells.
+        if at & 3 == 0 && at + 32 <= to {
+            carried += 32 - (std.bytes.load_u64_le(marks.bits, at >> 2) & 0xaaaa_aaaa_aaaa_aaaa).popcount()
+            at += 32
+            continue
+        }
         if marks.state(at).carries() { carried += 1 }
+        at += 1
     }
     carried
 }

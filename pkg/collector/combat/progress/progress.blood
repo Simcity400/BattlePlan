@@ -140,14 +140,28 @@ priv fn Progress.read_lines(mut progress: Progress, source: engine.army.LandComb
     let fault: Option<str> = .None
     engine.land.CombatLogEvents.observer(source.sides[side], { fact =>
         if fault.is_none() {
-            let made = try record.tables.domains.economy.CombatLogObserverRow.from_fact(source.id, side == 0, fact.kind.to_u8(), fact.item, fact.values)
-            match made {
-                .Ok(row) => progress.take_line(row, mut next, end, mut keeps_army)
-                .Err(refused) => fault = .Some(refused.why.clone())
-            }
+            let taken = try progress.take_fact(source.id, side == 0, fact.kind.to_u8(), fact.item, fact.values, mut next, end, mut keeps_army)
+            if taken is .Err(refused) { fault = .Some(refused.why.clone()) }
         }
     })?
     if fault is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+}
+/// Takes a line as the game has it.
+fn Progress.take_fact(mut progress: Progress, combat: u64, attacker: bool, kind: u8, item: u64, words: [u64; 5], mut next: u64, end: u64, mut keeps_army: bool) fails { game.Refused } {
+    if progress.keeps_line(kind, item, words, mut next, end, mut keeps_army) { return }
+    progress.take_line(record.tables.domains.economy.CombatLogObserverRow.from_fact(combat, attacker, kind, item, words)?, mut next, end, mut keeps_army)
+}
+/// Whether the line that comes next in the hour before is this one, and keeps its amounts: then it goes on as it was, and no row has to be made to see that. That is so for nearly all of them, for in most hours only amounts move.
+priv fn Progress.keeps_line(mut progress: Progress, kind: u8, item: u64, words: [u64; 5], mut next: u64, end: u64, mut keeps_army: bool) -> bool {
+    if progress.is_refresh || next >= end || !progress.before.rows[next].is_line_of(kind, item, words) { return false }
+    let number = kind.to_u64()
+    // The equipment and the damage of an army are those of another one if the army is.
+    if !keeps_army && (number == engine.land.CombatLogEvents.ACTIVITY_EQUIPMENT || number == engine.land.CombatLogEvents.ACTIVITY_DAMAGE) { return false }
+    if number == engine.land.CombatLogEvents.ACTIVITY { keeps_army = true }
+    progress.is_there[next] = true
+    progress.lines.rows.push(progress.before.rows[next])
+    next += 1
+    true
 }
 /// Puts a line behind the others. `next` goes through the lines that this side had an hour ago, up to `end`: both have the order of the game's own record.
 fn Progress.take_line(mut progress: Progress, line: record.tables.domains.economy.CombatLogObserverRow, mut next: u64, end: u64, mut keeps_army: bool) {

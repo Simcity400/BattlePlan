@@ -111,6 +111,7 @@ test "a known region still needs its province definitions before a fleet order c
         let memory = content.layers.Memory.new()
         let files = campaign.content.Files.installed(places, stop, mut memory)?
         defer files.close()
+        files.use_sample_words()
         let own = campaign.content.Content.nothing(files)
         defer own.close()
         let requested = missing(own)

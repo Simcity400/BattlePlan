@@ -1,0 +1,53 @@
+/// How long a picture of a drag may wait for the hour under the hand, which somebody works out beside it (`View.asks_sought`), and still be in time for its beat.
+///
+/// What a picture needs behind the wait is known only from those before it: on this computer, with this map and this page. So the wait leaves room for the dearest of the last `KEPT`, by the clock and not by the thread, for a
+/// full computer draws a picture out as well. Until 28 December it left 8 ms whatever they took: over 22 years that dropped 6 of 189 pictures, and a slower processor would have dropped a quarter of them.
+///
+/// - **Too little is known yet:** no wait. The dear ones are rare, and whoever has seen three pictures has seen none of them. The first picture of a drag is the dearest of all and tells nothing of the others; an hour that is
+///   worked out meanwhile comes with the second.
+/// - **The hour won't be there in time,** going by how long the last ones took: no wait either. It would only take the time that the next picture needs.
+namespace map.view
+
+/// About two thirds of a second. Fewer forget a dear picture before the next one comes.
+priv const KEPT: u64 = 64
+const ENOUGH: u64 = 16
+/// For the way to the card, and for a sleep that ends late.
+priv const SPARE_NS: u64 = 2_000_000
+/// Of so many hours a quarter was there sooner than the time that is reckoned with.
+priv const HOURS: u64 = 8
+
+/// `works`: what the last pictures of a drag took from the end of their wait until they were handed over; `hours`: how long the last sought hours took from the ask. In nanoseconds, the oldest gives way.
+/// `since`: when this picture went on, if it is to be counted. `asked`: when the hour was asked for that is under way.
+struct SoughtWait { works: Vec<u64> = [], works_seen: u64 = 0, hours: Vec<u64> = [], hours_seen: u64 = 0, since: Option<u64> = .None, is_pulled: bool = false, asked: u64 = 0 }
+
+priv fn keep(mut all: Vec<u64>, mut seen: u64, most: u64, own: u64) {
+    if all.len() < most { all.push(own) } else { all[seen % most] = own }
+    seen += 1
+}
+/// The picture goes on from here, with its hour or without. `is_pulled`: a hand holds the time line. `is_sought`: an hour was sought or waited for on this picture, so still pictures under a held hand never overwrite drag timings.
+fn SoughtWait.goes_on(mut wait: SoughtWait, now: u64, is_pulled: bool, is_sought: bool = true) {
+    wait.since = if is_pulled && wait.is_pulled && is_sought { .Some(now) } else { .None }
+    wait.is_pulled = is_pulled
+}
+/// Sending a picture to the card and presenting it, by the clock of the marks and the cycles of the drawing thread.
+@derive(Copy, Eq)
+pub struct HandOver { pub from: u64, pub to: u64, pub cycles: u64 }
+
+/// Only the work before sending needs room in the next picture. Presenting can itself wait for the beat.
+fn SoughtWait.hands_over(mut wait: SoughtWait, sent: HandOver) {
+    if wait.since is .Some(from_) { keep(mut wait.works, mut wait.works_seen, KEPT, sent.from.saturating_sub(from_)) }
+    wait.since = .None
+}
+/// A sought hour is there.
+fn SoughtWait.comes(mut wait: SoughtWait, took: u64) { keep(mut wait.hours, mut wait.hours_seen, HOURS, took) }
+/// How long this picture may still wait. `left`: until its beat.
+fn SoughtWait.room(wait: SoughtWait, now: u64, left: u64) -> u64 {
+    if wait.works.len() < ENOUGH { return 0 }
+    let dearest: u64 = 0
+    for own in wait.works { dearest = std.num.max(dearest, own) }
+    let room = left.saturating_sub(dearest + SPARE_NS)
+    if wait.hours.is_empty() { return room }
+    let hours = wait.hours.clone()
+    hours.sort()
+    if wait.asked + hours[hours.len() / 4] > now + room { 0 } else { room }
+}

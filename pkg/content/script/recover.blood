@@ -297,23 +297,23 @@ priv fn Frontier.follow<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<
 
 /// `declares` says for which blocks a name counts.
 pub fn recover_declared_names<S: std.Copy + std.Eq + std.Hash>(bytes: [u8], mode: content.script.native.Mode, top: S, declares: (S) -> Option<NamePolicy>, dispatch: (S, content.script.native.Field) -> RecoveryShape<S>) -> ExploredNames {
-    let lexed = content.script.native.lex(bytes, mode)
+    let read = content.script.native.lex(bytes, mode).tokens()
     let texts: Vec<Vec<u8>> = [[]]
     let numbers: Map<Vec<u8>, u32> = Map.new()
     numbers.insert([], 0)
     let tokens: Vec<Small> = []
     let ends: Vec<u64> = []
     let last_mention: Map<u32, u64> = Map.new()
-    for at in 0..lexed.tokens.len() {
-        let text = lexed.tokens[at].text.clone()
+    for at in 0..read.len() {
+        let text = read[at].text.clone()
         if text.len() > 0 && text[0] == '@' { last_mention.insert(content.parser.variable_hash(text.view_of()[1..]), at) }
         let number = numbers.get_cloned(text) ?? texts.len().to_u32()
         if number.to_u64() == texts.len() {
             numbers.insert(text.clone(), number)
             texts.push(text)
         }
-        if lexed.tokens[at].kind == .End { ends.push(at) }
-        tokens.push(Small { kind: lexed.tokens[at].kind, quoted: lexed.tokens[at].quoted, text: number })
+        if read[at].kind == .End { ends.push(at) }
+        tokens.push(Small { kind: read[at].kind, quoted: read[at].quoted, text: number })
     }
     let source = Source { tokens, texts, ends, last_mention }
     let frontier: Frontier<S> = Frontier { visited: std.BTreeMap.new(), branched: std.BTreeMap.new(), waiting: std.BTreeMap.new(), states: 0, work: 0, count: 0, exhausted: false }
@@ -336,7 +336,7 @@ pub fn recover_declared_names<S: std.Copy + std.Eq + std.Hash>(bytes: [u8], mode
         }
         frontier.go_on(source, state, mut found, declares, dispatch)
     }
-    if frontier.exhausted { for token in lexed.tokens { if token.text.len() > 0 { let _ = found.insert(token.text.clone()) } } }
+    if frontier.exhausted { for token in read { if token.text.len() > 0 { let _ = found.insert(token.text.clone()) } } }
     ExploredNames { names: found, exhausted: frontier.exhausted }
 }
 

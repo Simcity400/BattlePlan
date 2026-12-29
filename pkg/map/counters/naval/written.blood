@@ -122,13 +122,6 @@ fn Picture.icon_point(now: Picture, at: [f32; 3], ordinal: u32, size: [i32; 2]) 
 /// The middle of the window stands at the icon's place.
 const CENTRED: u8 = 0x12
 
-/// The seconds of the picture's clock and since the last picture. A clock that jumps lets no window run on for longer than the game would.
-fn tick_of(mut last: Option<f32>, time: f32) -> map.gui.files.Tick {
-    let dt = if last is .Some(before) { (time - before).clamp(0.0f32, 0.1f32) } else { 0.0f32 }
-    last = .Some(time)
-    map.gui.files.Tick { time, dt }
-}
-
 /// The flag of a country in one of the three sizes. None for one that has none, or whose picture is still being read.
 fn flag_of(flags: map.gui.sprites.Flags, countries: map.layers.counters.Countries, slot: u32) -> Option<map.gui.files.Texture> {
     if slot.to_u64() >= countries.flags.slots.len() { return .None }

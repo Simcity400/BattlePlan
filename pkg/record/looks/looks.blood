@@ -168,11 +168,22 @@ pub fn of_run_from(on: record.file.Recording, run: u64, first: i32, rules: Rules
 /// The same for whoever needs them up to the hour `through` for now. `kept`: the keys of `keyed_tables`, for whoever comes again for other hours.
 pub fn of_hours(on: record.file.Recording, run: u64, first: i32, through: i32, rules: Rules, stop: record.write.Stop, mut unpacker: record.file.Unpacker, kept: Option<view record.hour.Kept> = .None) -> Looks needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     if held_for(on, run, rules, mut unpacker) is .Some(looks) { return looks }
+    if in_parts(on, run, rules, stop, kept)? is .Some(looks) { return looks }
     over(on, run, first, through, rules, stop, kept)?
 }
 
-/// Raw bytes of a run's saved looks section, or 0 when none is stored.
-pub fn held_bytes(on: record.file.Recording, run: u64) -> u64 { if section_at(on, run) is .Some(ext) { ext.raw.to_u64() } else { 0 } }
+/// The looks of all hours of a run: what was worked out beside the hours, and the rest. Nothing when it has no parts, or none that can be used.
+priv fn in_parts(on: record.file.Recording, run: u64, rules: Rules, stop: record.write.Stop, kept: Option<view record.hour.Kept>) -> Option<Looks> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    let parts = parts_of(on, run, rules, directory.first, directory.through)
+    if parts.is_empty() { return .None }
+    let last = parts[parts.len() - 1].through
+    if last < directory.through { parts.push(over(on, run, last + 1, directory.through, rules, stop, kept)?) }
+    (try joined(parts, rows_of_looks(directory))).ok()
+}
+
+/// Raw bytes of a run's saved looks, in a section or in parts, or 0 when none are stored.
+pub fn held_bytes(on: record.file.Recording, run: u64) -> u64 { if section_at(on, run) is .Some(ext) { ext.raw.to_u64() } else { parts_bytes(on, run) } }
 
 /// Distinct raw bytes of every section read when computing looks over `first..=through`.
 priv fn input_section_bytes(on: record.file.Recording, run: u64, first: i32, through: i32, kept: Option<view record.hour.Kept>) -> u64 needs { record.file.Reading } {
@@ -198,11 +209,18 @@ priv fn input_section_bytes(on: record.file.Recording, run: u64, first: i32, thr
     record.file.raw_bytes_of(extents)
 }
 
-/// As `of_hours`, checking `fits` against the saved looks section or distinct input sections before decoding. Returns none when refused for memory.
+/// As `of_hours`, checking `fits` before anything is unpacked for it: against the saved looks, with what the hours behind the last part are made of, or against that of the asked hours. Returns none when refused for memory.
 pub fn of_hours_if(on: record.file.Recording, run: u64, first: i32, through: i32, rules: Rules, stop: record.write.Stop, mut unpacker: record.file.Unpacker, kept: Option<view record.hour.Kept>, fits: |u64| -> bool) -> Option<Looks> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     if section_at(on, run) is .Some(ext) {
         if ext.raw > 0 && !fits(ext.raw.to_u64() * 4) { return .None }
         if held_for(on, run, rules, mut unpacker) is .Some(looks) { return .Some(looks) }
+    }
+    let saved = parts_bytes(on, run)
+    if saved > 0 && fits(saved * 4) && parts_end(on, run, rules) is .Some(last) {
+        // `in_parts` works out all hours behind the last part, whichever were asked for. Without room for them the asked ones are worked out by themselves, as of a run without parts.
+        let end = on.runs[run].directory.through
+        let tail = if last < end { input_section_bytes(on, run, last + 1, end, kept) } else { 0 }
+        if (tail == 0 || fits((saved + tail) * 4)) && in_parts(on, run, rules, stop, kept)? is .Some(looks) { return .Some(looks) }
     }
     let raw = input_section_bytes(on, run, first, through, kept)
     if raw > 0 && !fits(raw * 4) { return .None }
@@ -270,9 +288,16 @@ pub fn at_hour(on: record.file.Recording, run: u64, hour: i32, looks: [Look], ru
     defer unpacker.close()
     let stop = record.write.Stop.new()
     let held = held_for(on, run, rules, mut unpacker)
+    if held is .None {
+        let rows = rows_of_looks(on.runs[run].directory)
+        for part in move parts_of(on, run, rules, hour, hour) { if part.first <= hour && hour <= part.through { held = (try joined([part], rows)).ok() } }
+    }
     if held is .Some(whole) { return [(try plane_at(whole.trace(look), look, hour)).map_err({ move refused => refused.text() }) for look in looks] }
     let made = try rows_over(on, run, hour, hour, looks, rules, stop, .None)
-    let .Ok(all) = move made else { return [.Err("nobody asks this one to stop") for _ in looks] }
+    let all = match move made {
+        .Ok(all) => all
+        .Err(why) => return [.Err(why.text()) for _ in looks]
+    }
     let out: Vec<Result<record.file.Plane, str>> = []
     for own in all {
         if own.unread.find_index({ hours => hours.first <= hour && hour <= hours.last }) is .Some(at) { out.push(.Err(own.unread[at].why.clone())) } else { out.push((try start_of(own.rows, looks[out.len()].kind())).map_err({ move refused => refused.text() })) }

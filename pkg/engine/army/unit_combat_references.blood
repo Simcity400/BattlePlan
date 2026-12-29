@@ -53,7 +53,7 @@ pub fn CombatIdentities.clear(mut identities: CombatIdentities) {
     identities.known.clear()
     identities.registry.clear()
 }
-priv fn CombatIdentities.of(mut identities: CombatIdentities, combat: u64) -> MapCombatReference needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn CombatIdentities.of(mut identities: CombatIdentities, combat: u64) -> MapCombatReference needs { engine.memory.Game } fails { engine.memory.Refused } {
     if identities.known.lookup(combat) is .Some(known) { return known }
     let found = combat_identity(combat, mut identities.registry)?
     identities.known.insert(combat, found)

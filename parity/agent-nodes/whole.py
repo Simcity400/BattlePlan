@@ -17,7 +17,7 @@ import time
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "A6"))
-from compare import GROUPS, Run, envelope
+from compare import GROUPS, Run, envelope  # noqa: E402
 
 HOUR = 60759371
 LATER = HOUR + 24 * 30
@@ -155,6 +155,7 @@ def limited():
     limited.job = job
 
 
+# Paths, as `walk` writes them, that differ on purpose, and why. Third element: whether the field may be missing on one side.
 MEANT = [
     (r"\.nodes.*\.depth$|accessibility\[\]\.depth$", "how deep a node lies in its own window", True),
     (r"\.(modified|started|waitedSeconds|seconds|pid|bytes|ref)$|sessions\[\]\.started", "a time, a size on the disk or a number of this one run", False),
@@ -163,6 +164,7 @@ MEANT = [
     (r"^file of .* \.(frames|resources|dashboard\.stats)\.", "debug only: what this run drew, read and kept", True),
     (r"^file of .* \.map\.landBattles$", "debug only: battles are read where the map shows them, below a height of 1500; null above it", True),
 ]
+# What stops an answer altogether is told before all else and is never meant, except here: the program's folder needs battleplan-cli.exe for it.
 NEEDS_CLI = {tool for _, tool, _ in developer_tools(Path("fixture8"))}
 
 

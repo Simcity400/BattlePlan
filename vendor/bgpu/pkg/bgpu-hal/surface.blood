@@ -7,35 +7,29 @@ pub linear struct Surface {
     priv backend: Backend
     /// One, or none if the back end is another.
     priv vulkan: Vec<bgpu_hal.vulkan.Surface>
-    priv dx12: Vec<bgpu_hal.dx12.Surface>
-    priv gles: Vec<bgpu_hal.gles.Surface>
-}
 
-fn Surface.from_dx12(move s: bgpu_hal.dx12.Surface) -> Surface {
-    let one: Vec<bgpu_hal.dx12.Surface> = Vec.new_linear()
-    one.push_linear(move s)
-    Surface { backend: .Dx12, vulkan: Vec.new_linear(), dx12: move one, gles: Vec.new_linear() }
+    priv gles: Vec<bgpu_hal.gles.Surface>
 }
 
 fn Surface.from_gles(move s: bgpu_hal.gles.Surface) -> Surface {
     let one: Vec<bgpu_hal.gles.Surface> = Vec.new_linear()
     one.push_linear(move s)
-    Surface { backend: .Gles, vulkan: Vec.new_linear(), dx12: Vec.new_linear(), gles: move one }
+    Surface { backend: .Gles, vulkan: Vec.new_linear(), gles: move one }
 }
 
 fn Surface.from_vulkan(move s: bgpu_hal.vulkan.Surface) -> Surface {
     let one: Vec<bgpu_hal.vulkan.Surface> = Vec.new_linear()
     one.push_linear(move s)
-    Surface { backend: .Vulkan, vulkan: move one, dx12: Vec.new_linear(), gles: Vec.new_linear() }
+    Surface { backend: .Vulkan, vulkan: move one, gles: Vec.new_linear() }
 }
 
 /// The surface of the Vulkan back end, which `s` must be of.
 fn Surface.as_vulkan(s: Surface) -> view bgpu_hal.vulkan.Surface { s.vulkan[0] }
 
 pub fn Surface.close(move s: Surface) needs { Gpu } {
-    let Surface { vulkan: v, dx12: x, gles: g, .. } = move s
+    let Surface { vulkan: v, gles: g, .. } = move s
     v.drain_with(|move x: bgpu_hal.vulkan.Surface| { bgpu_hal.vulkan.Surface.close(move x) })
-    x.drain_with(|move x: bgpu_hal.dx12.Surface| { bgpu_hal.dx12.Surface.close(move x) })
+
     g.drain_with(|move x: bgpu_hal.gles.Surface| { bgpu_hal.gles.Surface.close(move x) })
 }
 
@@ -50,7 +44,7 @@ pub fn Surface.configure(s: Surface, device: Device, config: SurfaceConfiguratio
     match s.backend {
         .Noop => (),
         .Vulkan => s.vulkan[0].configure(device.vulkan[0], config)?,
-        .Dx12 => s.dx12[0].configure(device.dx12[0], config)?,
+
         .Gles => s.gles[0].configure(device.gles[0], config)?,
     }
 }
@@ -60,7 +54,7 @@ pub fn Surface.unconfigure(s: Surface, device: Device) needs { Gpu } {
     match s.backend {
         .Noop => (),
         .Vulkan => s.vulkan[0].unconfigure(device.vulkan[0]),
-        .Dx12 => s.dx12[0].unconfigure(device.dx12[0]),
+
         .Gles => s.gles[0].unconfigure(device.gles[0]),
     }
 }
@@ -77,7 +71,7 @@ pub fn Surface.acquire_texture(s: Surface, timeout: Option<std.time.Duration>, f
     match s.backend {
         .Noop => fail SurfaceError.Timeout,
         .Vulkan => s.vulkan[0].acquire_texture(timeout, fence)?,
-        .Dx12 => s.dx12[0].acquire_texture(timeout)?,
+
         .Gles => s.gles[0].acquire_texture()?,
     }
 }
@@ -87,7 +81,7 @@ pub fn Surface.acquire_texture(s: Surface, timeout: Option<std.time.Duration>, f
 pub fn Surface.keep_awake(s: Surface, device: Device, on: bool) -> bool needs { Gpu } {
     match s.backend {
         .Vulkan => s.vulkan[0].keep_awake(device.vulkan[0], on),
-        .Noop | .Dx12 | .Gles => false,
+        .Noop | .Gles => false,
     }
 }
 
@@ -96,7 +90,7 @@ pub fn Surface.discard_texture(s: Surface, texture: SurfaceTexture) needs { Gpu,
     match s.backend {
         .Noop => (),
         .Vulkan => s.vulkan[0].discard_texture(texture),
-        .Dx12 => s.dx12[0].discard_texture(),
+
         .Gles => (),
     }
 }

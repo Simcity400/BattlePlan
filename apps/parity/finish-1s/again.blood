@@ -1,0 +1,318 @@
+/// Writes a finished recording anew, hour by hour, as a writer beside the game does: the same cells, commits every 168 hours and compactions behind them. So a campaign of any length goes through
+/// the writer in minutes, where a journal of it would take a day to make.
+namespace parity_finish_1s
+
+/// A column of the old file on its way through the hours: one epoch at a time.
+struct Reader { table: u64, field: record.file.Field, kind: record.file.ColumnKind, epochs: record.file.EpochList, year: u32, next: u64, held: record.file.Plane, told: record.write.ToldColumn, at: u64 }
+priv fn bytes_in(plane: record.file.Plane, row: u64) -> [u8] from { plane } { if plane.kind == .Bytes { plane.bytes(row) } else { plane.heap.view_of()[0..0] } }
+priv struct Noting { held: record.file.Plane, told: record.write.ToldColumn }
+priv fn Noting.note(mut noting: Noting, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) { noting.told.add(row, hour, state, number, bytes) }
+impl record.file.Watcher for Noting {
+    fn hears(watcher: Noting) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: Noting, plane: record.file.Plane, hour: i32) {
+        for row in 0..std.num.max(plane.len(), watcher.held.len()) {
+            if plane.same_cell(row, watcher.held, row) { continue }
+            watcher.note(row, hour, plane.state(row), plane.number(row), bytes_in(plane, row))
+        }
+    }
+    fn number(mut watcher: Noting, row: u64, hour: i32, number: i64) { watcher.note(row, hour, .Value, number, []) }
+    fn bytes(mut watcher: Noting, row: u64, hour: i32, value: [u8]) { watcher.note(row, hour, .Value, 0, value) }
+    fn emptied(mut watcher: Noting, row: u64, hour: i32, state: record.file.State, reason: i64) { watcher.note(row, hour, state, reason, []) }
+}
+
+/// Reads epochs until one has a change behind the last hour.
+fn Reader.fill(mut reader: Reader, on: record.file.Recording, run: record.file.Run, mut unpacker: record.file.Unpacker) needs { publish.Outside } fails { record.file.Refused } {
+    while reader.at >= reader.told.list.len() {
+        if reader.next >= reader.epochs.entries.len() {
+            if reader.year > record.file.year_of(run.directory.first, run.directory.through) { return }
+            let .Some(column) = run.directory.tables[reader.table].column(reader.field) else { return }
+            reader.epochs = on.container.epochs_of_year(column, run.directory.first, reader.year, mut unpacker)?
+            reader.year += 1
+            reader.next = 0
+            continue
+        }
+        let entry = reader.epochs.entries[reader.next]
+        let parts = reader.epochs.parts_of(entry).to_vec()
+        reader.next += 1
+        let sections = on.container.sections([part.section.extent for part in parts], mut unpacker)
+        let noting = Noting { held: std.mem.replace(mut reader.held, record.file.Plane.with_capacity(reader.kind, 0)), told: record.write.ToldColumn.none(reader.kind) }
+        reader.held = sections.watch(entry, parts, entry.last, record.file.EVERY_CHUNK, mut noting)?
+        let Noting { told, .. } = move noting
+        let order: Vec<u32> = [at.to_u32() for at in 0..told.list.len()]
+        order.sort_by_key { at => told.list[at.to_u64()].hour }
+        told.list = [told.list[at.to_u64()] for at in order]
+        reader.told = move told
+        reader.at = 0
+    }
+}
+fn cell_of(told: record.write.ToldColumn, change: record.write.ToldCell) -> record.write.Cell from { told } {
+    match change.state {
+        .Value => {
+            if told.kind == .Number { return .Number(change.number) }
+            let place = change.number.to_u64()
+            .Bytes(told.heap.view_of()[if place == 0 { 0 } else { told.ends[place - 1] }..told.ends[place]])
+        }
+        .Missing => .Missing(change.number.to_u32())
+        .Unrecorded => .Unrecorded
+        .Absent => .Absent
+    }
+}
+
+/// What a writer could get wrong, one kind at a time, so that the comparison is seen to see it.
+priv fn spoil(mut told: record.write.Told, fault: u64) {
+    if fault == 0 { return }
+    let through = told.through
+    let tables = std.mem.replace(mut told.tables, [])
+    for table in move tables {
+        let record.write.ToldTable { table: id, keys, alive, columns, standings, rows } = table
+        // A row that went stays.
+        if fault == 2 { alive.list = [change for change in alive.list if change.state != .Absent] }
+        // A row of a log is lost.
+        let is_lost = fault == 3 && (if rows is .Some(own) { own.born.len() > 1 } else { false })
+        if is_lost { rows = .None }
+        // How a table stands is not told.
+        if fault == 4 { standings = [] }
+        // Two new rows have each other's keys.
+        if fault == 6 && keys.len() > 1 { keys.swap(0, 1) }
+        let others: Vec<(u16, record.write.ToldColumn)> = []
+        for column in move columns {
+            let (field, changes) = column
+            others.push((field, spoiled(move changes, fault, through)))
+        }
+        told.tables.push(record.write.ToldTable { table: id, keys, alive, columns: others, standings, rows })
+    }
+}
+priv fn spoiled(move told: record.write.ToldColumn, fault: u64, through: i32) -> record.write.ToldColumn {
+    // A change is lost.
+    if fault == 1 && !told.list.is_empty() { let _ = told.list.try_pop() }
+    // A change comes an hour late.
+    if fault == 5 { told.list = [record.write.ToldCell { hour: if change.hour < through { change.hour + 1 } else { change.hour }, ..change } for change in told.list] }
+    // Another number.
+    if fault == 7 && told.kind == .Number { told.list = [record.write.ToldCell { number: if change.state == .Value { change.number + 1 } else { change.number }, ..change } for change in told.list] }
+    told
+}
+priv fn length_of(bytes: Option<Vec<u8>>) -> u64 { if bytes is .Some(own) { own.len() } else { 0 } }
+fn again(path: str, into: str, most: u64, only: Option<u64>, fault: u64, batch: i32) needs { publish.Outside } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    defer on.close()
+    let fd = sys.opened.write_alone(into, .New) catch { why => fail failed(why.text()) }
+    let writer = record.write.Writer.create(move fd, record.write.LIVE_RULES) catch { why => fail failed(why.text()) }
+    defer writer.close()
+    let differ: u64 = 0
+    for at in 0..on.runs.len() {
+        if only is .Some(one) && one != at { continue }
+        let done = try run_again(on, on.runs[at], mut writer, into, most, fault, batch, mut unpacker)
+        match done { .Ok(count) => differ += count, .Err(why) => fail failed(why.text()) }
+    }
+    say_saved(mut writer) catch { why => fail failed(why.text()) }
+    line("$differ findings differ")
+    if differ > 0 { fail failed("the findings beside the hours are others") }
+}
+
+/// The game was saved with the last hour, so an app opens the file as it opens a played one.
+priv fn say_saved(mut writer: record.write.Writer) needs { publish.Outside } fails { record.write.NotWritten } {
+    let state = record.session.RecorderState.outside([])
+    state.saved = .Now
+    writer.put_named(record.write.RESUME_NAME, record.write.hours.ResumeEntry.closed(state.encode()).encode())?
+    writer.commit()?
+}
+
+priv fn run_again(on: record.file.Recording, run: record.file.Run, mut writer: record.write.Writer, into: str, most: u64, fault: u64, batch: i32, mut unpacker: record.file.Unpacker) -> u64 needs { publish.Outside } fails { record.write.NotWritten } {
+    let own: view record.file.RunDirectory = run.directory
+    let (first, through) = (own.first, if (own.through.to_i64() - own.first.to_i64()).to_u64() >= most { own.first + most.to_i32() - 1 } else { own.through })
+    let at = writer.begin_run(own.run, record.file.RunStart { first, ..own.start.clone() })?
+    let (readers, places, logs): (Vec<Reader>, Vec<record.write.TableAt>, Vec<(u64, u64)>) = ([], [], [])
+    for table in 0..own.tables.len() {
+        let told: view record.file.TableDirectory = own.tables[table]
+        let id = told.table
+        if !(id is .Recorded(_)) { places.push(.Log(std.u32.MAX)); continue }
+        let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = []
+        for column in told.columns { columns.push((column.field, column.kind, column.class)) }
+        let declared = record.write.table_of(id, told.shape, columns)
+        declared.truncatable = told.truncatable
+        places.push(writer.declare(at, declared)?)
+        if told.shape == .Log { logs.push((table, 0)); continue }
+        for column in told.columns { readers.push(Reader { table, field: column.field, kind: column.kind, epochs: record.file.EpochList.new(), year: 0, next: 0, held: record.file.Plane.with_capacity(column.kind, 0), told: record.write.ToldColumn.none(column.kind), at: 0 }) }
+    }
+    let keys: Vec<Vec<record.file.Key>> = []
+    for table in own.tables { keys.push(on.container.sections([block.section.extent for block in table.key_blocks], mut unpacker).keys(table.key_blocks) catch { why => fail .Held(why) }) }
+    let names = facts.all.found_names()
+    names.push(record.write.FoundName { name: record.looks.PARTS_NAME, version: record.looks.VERSION.to_u32() })
+    let (rules, looked, parts_of_looks, looking) = (record.looks.Rules.of(SOME_RULES), first, 0u64, 0u64)
+    let declared = writer.runs[at].declarations().to_owned()
+    if !writer.declare_parts(at, names)? { fail .Misused { why: "the new file has findings of another version" } }
+    writer.runs[at].follow(facts.all.followed())
+    let following = facts.all.Following.begin(declared)
+    following.time(true)
+    let (part_count, part_bytes, leaf_bytes) = (0u64, 0u64, 0u64)
+    let blocks: Vec<record.file.LogRows> = [record.write.new_log_rows(0, []) for _ in logs]
+    let read: Vec<u64> = [0u64 for _ in logs]
+    let (writing, telling, sweeping, first_sweep, committing) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    let compactions = record.write.hours.Compactions.of(into, record.write.COMPACTED_HOURS, record.write.PIECES, 0, .ByReader)
+    let _ = compactions
+    let hour = first
+    let stop = record.write.Stop.new()
+    while hour <= through {
+        for reader in mut readers { reader.fill(on, run, mut unpacker) catch { why => fail .Held(why) } }
+        let began = std.perf.now_ns()
+        for table in 0..own.tables.len() { for standing in own.tables[table].standings { if standing.from == hour {
+            match places[table] { .State(place) => writer.runs[at].states[place.to_u64()].stand(standing.standing), .Log(place) => if place != std.u32.MAX { writer.runs[at].logs[place.to_u64()].stand(standing.standing) } }
+        } } }
+        // Rows come before their cells, in the order of their numbers.
+        for reader in mut readers {
+            if reader.field != .Alive { continue }
+            let .State(place) = places[reader.table] else { continue }
+            let next = reader.at
+            while next < reader.told.list.len() && reader.told.list[next].hour <= hour {
+                let change = reader.told.list[next]
+                next += 1
+                if change.state == .Absent { writer.runs[at].states[place.to_u64()].died(change.row)? }
+            }
+            let rows: Vec<u32> = [change.row for change in reader.told.list.view_of()[reader.at..next] if change.state == .Value]
+            rows.sort()
+            for row in rows { if writer.runs[at].states[place.to_u64()].born(keys[reader.table][row.to_u64()])? != row { fail .Misused { why: "a row got another number" } } }
+            reader.at = next
+        }
+        for reader in mut readers {
+            if reader.field == .Alive { continue }
+            let .State(place) = places[reader.table] else { continue }
+            loop {
+                reader.fill(on, run, mut unpacker) catch { why => fail .Held(why) }
+                if reader.at >= reader.told.list.len() || reader.told.list[reader.at].hour > hour { break }
+                let change = reader.told.list[reader.at]
+                reader.at += 1
+                if !writer.runs[at].states[place.to_u64()].is_alive(change.row) { continue }
+                match reader.field {
+                    .Value(field) => writer.runs[at].states[place.to_u64()].set(change.row, field, cell_of(reader.told, change))?
+                    .Slot => writer.runs[at].states[place.to_u64()].set_slot(change.row, change.number.to_u32())?
+                    .Read => writer.runs[at].states[place.to_u64()].set_read(change.row, change.number != 0)?
+                    _ => ()
+                }
+            }
+        }
+        for log in 0..logs.len() {
+            let (table, next) = logs[log]
+            let directory: view record.file.TableDirectory = own.tables[table]
+            let .Log(place) = places[table] else { continue }
+            loop {
+                if read[log] >= blocks[log].born.len() {
+                    if logs[log].1 >= directory.log_blocks.len() || directory.log_blocks[logs[log].1].first > hour { break }
+                    blocks[log] = on.container.log_rows(directory, directory.log_blocks[logs[log].1], mut unpacker) catch { why => fail .Held(why) }
+                    logs[log].1 += 1
+                    read[log] = 0
+                }
+                if blocks[log].born[read[log]] > hour { break }
+                let row = read[log]
+                read[log] += 1
+                let cells: Vec<record.write.Cell> = [record.write.Cell.in_plane(blocks[log].columns[column], row) for column in 0..blocks[log].columns.len()]
+                let _ = writer.runs[at].logs[place.to_u64()].born(hour, blocks[log].keys[row], cells)?
+            }
+            let _ = next
+        }
+        writer.end_hour(at, hour)?
+        writing += std.perf.now_ns() - began
+        if (hour - first) % batch == 0 || hour == through {
+            began = std.perf.now_ns()
+            let told = writer.runs[at].take_told()
+            if hour > first { spoil(mut told, fault) }
+            telling += std.perf.now_ns() - began
+            began = sys.process.thread_ns()
+            let parts = following.take(move told, stop)?
+            let took = sys.process.thread_ns() - began
+            for part in parts { part_count += 1; part_bytes += part.bytes.len(); for leaf in part.leaves { leaf_bytes += leaf.bytes.len() } }
+            began = std.perf.now_ns()
+            writer.put_parts(at, names, parts)?
+            committing += std.perf.now_ns() - began
+            if hour == first { first_sweep = took } else { sweeping += took }
+        }
+        if (hour - first) % 168 == 167 {
+            began = std.perf.now_ns()
+            writer.commit()?
+            if hour - looked + 1 >= record.looks.PART_HOURS {
+                let since = sys.process.process_ns()
+                let grown = record.file.Recording.open_runs(into, .Today, mut unpacker) catch { why => fail .Misused { why: why.text() } }
+                defer grown.close()
+                let .Some(place) = grown.runs.find_index({ held => held.directory.run == own.run }) else { fail .Misused { why: "the run is not in the new file yet" } }
+                if record.looks.part_from(grown, place, looked, rules, stop)? is .Some(bytes) {
+                    writer.put_parts(at, names, [record.write.FoundPart { finding: names.len().to_u32() - 1, number: parts_of_looks, is_last: false, bytes }])?
+                    parts_of_looks += 1
+                    looked = hour + 1
+                }
+                looking += sys.process.process_ns() - since
+            }
+            if writer.begun()? is .None && writer.is_compaction_due(record.write.COMPACTED_HOURS)? {
+                if writer.begin_compaction(0, false)? is .Some(begun) {
+                    let image = writer.lay_out_here(into, begun, record.write.Manner { ends: false, groups: .ByReader, budget: record.write.PIECES })?
+                    let _ = writer.compact(image, 0)?
+                }
+            }
+            committing += std.perf.now_ns() - began
+        }
+        hour += 1
+    }
+    let hours = (through.to_i64() - first.to_i64() + 1).to_f64()
+    line("run ${own.run}, $hours hours: writing ${ms(writing)} ms, telling ${ms(telling)}, sweeps in the first hour ${ms(first_sweep)}, later ${ms(sweeping)} (${game.text.fixed(sweeping.to_f64() / 1e6 / hours, 3)} an hour), commits ${ms(committing)}")
+    let taken: Vec<(u64, str)> = []
+    let spent = following.spent()
+    for at in 0..spent.len() { taken.push((spent[at], facts.all.name_of(facts.all.FINDINGS[at]))) }
+    taken.sort_by { a, b => b.0.cmp(a.0) }
+    line("  dearest, us an hour: ${std.text.join(["${taken[at].1} ${game.text.fixed(taken[at].0.to_f64() / 1e3 / hours, 1)}" for at in 0..14u64], ", ")}")
+    line("  cutting by country: ${ms(following.cut_for)} ms, ${game.text.fixed(following.cut_for.to_f64() / 1e6 / hours, 4)} an hour")
+    let since = Since.now()
+    let last = following.end(through)
+    since.tell("  the end of the sweeps, with their last parts")
+    let (left, largest): (u64, u64) = (0, 0)
+    for at in 0..last.len() { left += last[at].bytes.len(); if last[at].bytes.len() > last[largest].bytes.len() { largest = at } }
+    line("  $part_count parts of $part_bytes bytes went before, $left bytes in the last ones, most of them ${last[largest].bytes.len()} of ${names[last[largest].finding.to_u64()].name}; $leaf_bytes bytes of leaves before the end")
+    let memory = sys.process.memory()
+    line("  memory: ${memory.private >> 20} MB, at most ${memory.peak_private >> 20}")
+    since = Since.now()
+    writer.put_parts(at, names, last)?
+    since.tell("  putting them in")
+    since = Since.now()
+    writer.finish_run(own.run, [])?
+    since.tell("  the last commit")
+    let made = record.file.Recording.open_runs(into, .Today, mut unpacker) catch { why => fail .Misused { why: why.text() } }
+    defer made.close()
+    let .Some(place) = made.runs.find_index({ held => held.directory.run == own.run }) else { fail .Misused { why: "the run is not in the new file" } }
+    since = Since.now()
+    let held = facts.all.held_in(made, made.runs[place], facts.all.FINDINGS)
+    since.tell("  reading all findings back")
+    let swept = facts.all.find(made, made.runs[place], facts.all.FINDINGS, stop, mut unpacker)?
+    let differ: u64 = 0
+    for finding in facts.all.FINDINGS {
+        if !finding.has_leaves() { continue }
+        let (blocks, stored, name) = (0u64, 0u64, facts.sweep.leaves_name(facts.all.name_of(finding)))
+        for table in made.runs[place].directory.tables {
+            let .Form(number) = table.table else { continue }
+            if made.container.root.forms[number.to_u64()].name != name { continue }
+            for block in table.log_blocks { blocks += 1; stored += block.section.extent.stored.to_u64() }
+        }
+        let is_there = facts.all.is_in_leaves(made, [own.run], [finding], .Slots([1])) && facts.all.part_from_leaves(made, [own.run], [finding], [1, 2, 220]) is .Some(_)
+        line("  leaves of ${facts.all.name_of(finding)}: $blocks blocks, $stored bytes${if is_there { "" } else { ", NOT READ" }}")
+        if !is_there { differ += 1 }
+    }
+    if parts_of_looks > 0 {
+        since = Since.now()
+        let joined = record.looks.of_run(made, place, rules, stop, mut unpacker)?
+        since.tell("  the looks out of $parts_of_looks parts and the rest (made beside the hours in ${ms(looking)} ms of processors, ${game.text.fixed(looking.to_f64() / 1e6 / hours, 3)} an hour)")
+        since = Since.now()
+        let alone = record.looks.work_out(made, place, rules, stop)?
+        since.tell("  the looks of the whole run at once")
+        let is_same = joined.encode(rules) == alone.encode(rules)
+        line("  the looks are ${if is_same { "the same" } else { "OTHERS" }}")
+        if !is_same { differ += 1 }
+    }
+    for one in 0..facts.all.FINDINGS.len() {
+        // The marks of battles are made by the pass after play and not beside the hours (`pass`).
+        if facts.all.FINDINGS[one] == .MapEngaged { continue }
+        let there = swept.found.bytes_of(facts.all.FINDINGS[one])
+        let beside = held.bytes_of(facts.all.FINDINGS[one])
+        if there is .Some(_) && there == beside { continue }
+        differ += 1
+        line("  DIFFERS: ${facts.all.name_of(facts.all.FINDINGS[one])}, ${length_of(there)} bytes by the sweep and ${length_of(beside)} beside the hours")
+    }
+    differ
+}

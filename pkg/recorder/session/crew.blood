@@ -16,6 +16,8 @@ linear struct Crew {
     /// Why the last one ended.
     priv lost: Option<str>
     priv again: Backoff
+    /// What was decided about the session whose last hours the helper adds from here on, and how many hours those are.
+    priv adds: Option<(Admission, Option<u64>)> = .None
 }
 
 /// Starts the helper, which begins to look at the installation.
@@ -36,9 +38,65 @@ fn Crew.has_gathered(crew: Crew, last: Result<Option<GatheredNews>, publish.Fail
     if crew.gather.mounted.is_some() { return false }
     if last is .Ok(.Some(found)) { found.holds_for(now) } else { false }
 }
+/// A positive list and the corresponding mounts are evidence the launcher
+/// cannot replace. The game's own folder alone is also seen during startup.
+fn Crew.has_read_layers(crew: Crew, last: Result<Option<GatheredNews>, publish.Failed>) -> bool needs { std.sys.Fs } {
+    let .Some(game) = crew.gather.mounted else { return false }
+    if game.dlc.is_empty() && game.mods.is_empty() && game.switched_off.is_empty() { return false }
+    let .Ok(.Some(found)) = last else { return false }
+    found.holds_for(crew.gather.mounted)
+}
+
 fn Crew.close(move crew: Crew) needs { System } {
     let Crew { helpers, .. } = move crew
     close_helpers(move helpers)
+}
+/// The same at the end of a recording: a helper that still adds hours goes to `control`.
+fn Crew.leave(move crew: Crew, control: Control) needs { System } {
+    let Crew { helpers, adds, .. } = move crew
+    let .Some((admission, hours)) = adds else { return close_helpers(move helpers) }
+    for helper in move helpers { control.keep_adding(Adding { helper: move helper, admission: admission.clone(), hours }) }
+}
+/// Has the helper add the hours that still waited when the recordings of the session were saved. False when it is gone: then the session is ended once more by whoever looks after those that are owed.
+fn Crew.add_later(mut crew: Crew, admission: Admission, hours: Option<u64>) -> bool {
+    if !crew.is_alive() { return false }
+    crew.tell(.AddLater)
+    crew.adds = .Some((admission.clone(), hours))
+    true
+}
+
+/// A helper that adds hours behind a recording that was saved while they waited. It has to be ended.
+pub linear struct Adding { priv helper: Helper, priv admission: Admission, pub hours: Option<u64> }
+/// What it says.
+pub enum Added {
+    /// It is at it. So many hours are left, if that is known.
+    Left(Option<u64>)
+    /// Every hour is in its recording. `omitted`: but those of loads that weren't let in.
+    All { recordings: Vec<str>, waiting: Vec<str>, concerns: Vec<str>, omitted: Vec<publish.session.Omission> }
+    /// It isn't done. The journal has the hours, and `end_abandoned_sessions` adds them.
+    Failed(str)
+}
+/// Waits up to a second for its next word. A load that only these hours tell of is asked about here (`Owner.admit`), as while the session was recorded.
+pub fn Adding.next(mut adding: Adding) -> Added needs { System, Owner } {
+    match adding.helper.hear_answer(SECOND) {
+        .Said(.Finished(all)) => if all.failed is .Some(why) { .Failed(why.clone()) } else { .All { recordings: all.recordings.clone(), waiting: all.waiting.clone(), concerns: all.concerns.clone(), omitted: omissions_of(all.omitted) } }
+        .Said(.Failed(why)) => .Failed(why.clone())
+        .Said(.HoursLeft(hours)) => {
+            adding.hours = .Some(hours)
+            .Left(adding.hours)
+        }
+        .Said(.Undecided(loads)) => {
+            // One that is gone is heard of with the next word.
+            let _ = adding.helper.tell(adding.admission.answer(loads))
+            .Left(adding.hours)
+        }
+        .Said(_) | .Quiet => .Left(adding.hours)
+        .Gone(why) => .Failed(why.clone())
+    }
+}
+pub fn Adding.end(move adding: Adding) needs { std.sys.Process } {
+    let Adding { helper, .. } = move adding
+    helper.close()
 }
 fn Crew.is_alive(crew: Crew) -> bool { !crew.helpers.is_empty() }
 fn Crew.pid(crew: Crew) -> Option<u32> { if crew.is_alive() { .Some(crew.helpers[0].pid()) } else { .None } }
@@ -101,11 +159,11 @@ fn Crew.write(mut crew: Crew, order: WriteOrder) {
 /// Every two seconds. It is only told what has changed, because a word interrupts it.
 fn Crew.look(mut crew: Crew, now: Looked) {
     let .Some(order) = crew.write.clone() else { return }
-    let is_as_before = now.left.is_empty() && !now.wants_names && order.now.loaded == now.loaded && order.now.saves_by_itself == now.saves_by_itself
+    let is_as_before = now.left.is_empty() && !now.wants_names && order.now.loaded == now.loaded && order.now.saves_by_itself == now.saves_by_itself && order.now.hours_shown == now.hours_shown
     if is_as_before { return }
     let left = order.now.left.clone()
     for own in now.left { left.push(own.clone()) }
-    order.now = Looked { loaded: now.loaded.clone(), saves_by_itself: now.saves_by_itself, wants_names: now.wants_names, left }
+    order.now = Looked { loaded: now.loaded.clone(), saves_by_itself: now.saves_by_itself, wants_names: now.wants_names, hours_shown: now.hours_shown, left }
     crew.write = .Some(order)
     crew.tell(.Look(now.clone()))
 }

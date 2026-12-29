@@ -1,0 +1,124 @@
+/// One target more in a country's list: the commonest thing that a hook of the feed has to tell.
+///
+/// The game works out whom a decision could be taken against by asking for each country, on all its threads at once, and calls a function (`CountryCandidate`) only for one that goes into the list. So nearly every call
+/// makes the list longer by one: 10,325 of 10,325 on the recorded day, some 400 an hour, and none of them "comes to nothing". They were more than half of what the feed costs the game: each looked the world, the country and the target up
+/// from the beginning, some forty reads one after the other, and filled a page of a kilobyte.
+///
+/// Here the hook copies the same words in a few goes and tells them as the six numbers of an event, without a note, a lock or a look at the table of places. Only the decision's name stays where it is: it is a part of the
+/// game's scripts, which last as long as the game does, and the reader copies it behind the gate. **Whatever isn't exactly as it mostly is goes the long way** (`put_candidates`), which knows every reason why not. So both
+/// ways tell the same.
+namespace collector.observe.events.feed
+
+/// Where these lie in the game that runs, or 0 for one that this build withholds. Before any hook stands.
+fn learn_tables() needs { exe.sites.Sites, collector.slots.Native } {
+    collector.slots.Slot.EventFeedStatusTable.store(exe.sites.at(engine.events.DecisionStatus.VTABLE_RVA) ?? 0)
+    collector.slots.Slot.EventFeedCountryTable.store(exe.sites.at(engine.country.Country.VTABLE_RVA) ?? 0)
+    collector.slots.Slot.EventFeedGame.store(exe.sites.at(engine.world.GameState.SINGLETON_RVA) ?? 0)
+}
+
+/// A row of the list, whose it is and when. `life` is that of the country that the decision is aimed at, for the two lists whose rows name one.
+@derive(Copy, Eq)
+struct Grown { kind: u8, hour: i32, definition: u64, target: u32, root: u32, owner: u32, instance: u32, life: Option<u32> }
+
+@inline
+priv fn place(address: u64, start: u32, length: u32) -> engine.memory.Copied { engine.memory.Copied { address, start, length } }
+/// The number of the country whose object lies there, and which of its lives it is in. `.None` for another object and for the one that stands for nobody.
+priv fn numbered(country: u64, table: u64) -> Option<(u32, u32)> needs { engine.memory.Memory } {
+    let raw: [u8; 16] = [0; 16]
+    let wanted = [place(country, 0, 8), place(country.wrapping_add(engine.country.Country.ID.offset), 8, 4), place(country.wrapping_add(engine.country.Country.SURRENDER_TARGET.offset), 12, 4)]
+    if engine.memory.Memory.spans(wanted, mut raw) != wanted.len() || std.bytes.load_u64_le(raw, 0) != table { return .None }
+    let number = std.bytes.load_u32_le(raw, 8)
+    if number == 0 { .None } else { .Some((number, std.bytes.load_u32_le(raw, 12))) }
+}
+/// Whether the links lead from this number to itself, and the list of the countries from there to this object.
+priv fn is_own(number: u32, country: u64, links: engine.memory.List, slots: engine.memory.List) -> bool needs { engine.memory.Memory } {
+    let (.Some(link), .Some(slot)) = (links.element(number, 4), slots.element(number, 8)) else { return false }
+    let raw: [u8; 16] = [0; 16]
+    engine.memory.Memory.spans([place(link, 0, 4), place(slot, 8, 8)], mut raw) == 2 && std.bytes.load_u32_le(raw, 0) == number && std.bytes.load_u64_le(raw, 8) == country
+}
+
+/// Tells it when the list was `before` long (`length_word`) and is one longer now. False when anything is otherwise: then nothing was told.
+fn tell_one_more(header: u64, before: u64) -> bool needs { engine.memory.Memory, collector.slots.Native, collector.observe.events.notes.Telling } {
+    // A pass that has begun and wasn't told yet goes first.
+    if collector.slots.Local.EventFeedPassStatus.load() != 0 { return false }
+    let .Some(grown) = find_one_more(header, before) else { return false }
+    let first = std.arena.Ordinal.index(What.Grown) | grown.kind.to_u64() << 8 | grown.hour.to_u32().to_u64() << 32
+    let life = if grown.life is .Some(known) { known.to_u64() | 1 << 32 } else { 0u64 }
+    collector.observe.events.notes.Telling.tell_as(teller(), [first, 0, grown.definition, grown.target.to_u64() | grown.root.to_u64() << 32, grown.owner.to_u64() | grown.instance.to_u64() << 32, life])
+    true
+}
+fn find_one_more(header: u64, before: u64) -> Option<Grown> needs { engine.memory.Memory, collector.slots.Native } {
+    let (statuses, countries, game_at) = (collector.slots.Slot.EventFeedStatusTable.load(), collector.slots.Slot.EventFeedCountryTable.load(), collector.slots.Slot.EventFeedGame.load())
+    if statuses == 0 || countries == 0 || game_at == 0 || before >> 32 == 0 { return .None }
+    let headers = engine.events.DecisionRuntime.CANDIDATE_HEADERS
+    let stride = engine.events.DecisionRuntime.CANDIDATE_STRIDE
+
+    // The list, the game's state, and whether a status lies where it does if this is the first of its four lists.
+    let raw: [u8; 32] = [0; 32]
+    let status = header.wrapping_sub(headers[0].offset)
+    if engine.memory.Memory.spans([place(header, 0, 16), place(game_at, 16, 8), place(status, 24, 8)], mut raw) != 3 { return .None }
+    let kind = 0u8
+    while std.bytes.load_u64_le(raw, 24) != statuses {
+        kind += 1
+        if kind.to_u64() == headers.len() { return .None }
+        status = header.wrapping_sub(headers[kind].offset)
+        if engine.memory.Memory.spans([place(status, 24, 8)], mut raw) != 1 { return .None }
+    }
+    let list = engine.memory.List.from_header(raw[0..16], stride)?
+    if list.count == 0 || list.count - 1 != before.to_u32() { return .None }
+    let row = list.element(before.to_u32(), stride)?
+    let state = std.bytes.load_u64_le(raw, 16)
+    if state == 0 { return .None }
+
+    // The row, whose status it is, the hour, and where the countries and the links lie.
+    let whole: [u8; 64] = [0; 64]
+    let wanted = [
+        place(row, 0, 4), place(row.wrapping_add(engine.events.DecisionRuntime.CANDIDATE_ROOT.offset), 4, 4), place(row.wrapping_add(engine.events.DecisionRuntime.CANDIDATE_DEFINITION.offset), 8, 8)
+        place(status.wrapping_add(engine.events.DecisionStatus.COUNTRY.offset), 16, 8), place(state.wrapping_add(engine.world.GameState.CURRENT_HOUR.offset), 24, 4)
+        place(state.wrapping_add(engine.world.GameState.COUNTRIES.offset), 32, 16), place(state.wrapping_add(engine.world.GameState.COUNTRY_LINKS.offset), 48, 16)
+    ]
+    if engine.memory.Memory.spans(wanted, mut whole) != wanted.len() { return .None }
+    let (target, country) = (std.bytes.load_u32_le(whole, 0), std.bytes.load_u64_le(whole, 16))
+    let slots = engine.memory.List.from_header(whole[32..48], 8)?
+    let links = engine.memory.List.from_header(whole[48..64], 4)?
+    let names_country = kind == 0 || kind == 2
+    if country == 0 || slots.count < 2 || names_country && target == 0 { return .None }
+
+    // Both countries stand at their own number, as every country does that isn't another one's by now.
+    let owner = numbered(country, countries)?
+    if !is_own(owner.0, country, links, slots) { return .None }
+    let life: Option<u32> = .None
+    if names_country {
+        let at: [u8; 8] = [0; 8]
+        if engine.memory.Memory.spans([place(slots.element(target, 8)?, 0, 8)], mut at) != 1 { return .None }
+        let other = std.bytes.load_u64_le(at, 0)
+        if other == 0 { return .None }
+        let named = numbered(other, countries)?
+        if named.0 != target || !is_own(target, other, links, slots) { return .None }
+        life = .Some(named.1)
+    }
+    .Some(Grown {
+        kind, hour: std.bytes.load_u32_le(whole, 24).to_i32(), definition: std.bytes.load_u64_le(whole, 8), target, root: std.bytes.load_u32_le(whole, 4), owner: owner.0, instance: owner.1, life
+    })
+}
+
+/// The event as the reader takes it apart: what `put_candidates` would have said of that row.
+fn hear_grown(fields: [u64; 6], mut kept: Kept) -> Heard needs { engine.memory.Memory } {
+    let target = fields[3].to_u32()
+    let country: Option<record.tables.domains.events.EventFeedCountry> = if fields[5] >> 32 == 0 { .None } else { .Some(record.tables.domains.events.EventFeedCountry { reference: target, id: target, instance: fields[5].to_u32() }) }
+    let owner = engine.events.CountryIdentity { reference: fields[4].to_u32(), id: fields[4].to_u32(), instance: (fields[4] >> 32).to_u32() }
+    let named = match (try name_of_decision(fields[2])) {
+        // Behind a name that couldn't be found stands nothing, as in a note.
+        .Err(refusal) => Named { token: .Err(refusal), target: .Ok(.None), root: .None }
+        .Ok(text) => Named { token: .Ok(try kept.add_from_game(text)), target: .Ok(country), root: .Some((fields[3] >> 32).to_u32()) }
+    }
+    .Candidates { at: .Ok(Standing { country: 0, owner, hour: (fields[0] >> 32).to_u32().to_i32() }), kind: (fields[0] >> 8 & 0xff).to_u8(), rows: [Candidate { target, named: move named }] }
+}
+priv fn Kept.add_from_game(mut kept: Kept, text: engine.memory.TextAt) -> collector.observe.events.notes.Span needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let start = kept.texts.len()
+    text.push_onto(mut kept.texts) catch { refused => {
+        kept.texts.truncate(start)
+        fail refused
+    } }
+    collector.observe.events.notes.Span { start, length: text.length }
+}

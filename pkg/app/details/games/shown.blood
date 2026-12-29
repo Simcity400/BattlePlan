@@ -82,7 +82,18 @@ priv fn GameHeld.report(mut g: GameHeld) {
 fn GameHeld.find_whole(mut g: GameHeld) {
     if g.is_whole || g.is_waiting || g.composition() is .None { return }
     if g.written is .Some(own) { g.is_whole = own.scale == g.scale }
+    if !g.is_whole || g.refused is .Some(_) || !(g.state.kind is .Designer | .Division) { return }
+    if g.form() is .Some(form) && form.window() is .Some(window) && window.elements[0].container() is .Some(container) {
+        g.opening = map.gui.files.Fade.of(container)
+    }
 }
+fn GameHeld.is_fading(g: GameHeld) -> bool { g.opening is .Some(_) && g.failed is .None && g.unhosted is .None }
+fn GameHeld.fade_in(mut g: GameHeld, now: u64) {
+    let .Some(fade) = g.opening else { return }
+    let tick = map.gui.files.Tick.since(mut g.clock, now.to_f32() / 1_000_000_000.0f32)
+    g.opening = if g.refused is .Some(_) || fade.step(tick.dt, true) { .None } else { .Some(fade) }
+}
+fn GameHeld.opacity(g: GameHeld) -> f32 { if g.opening is .Some(own) { own.opacity } else { 1.0 } }
 
 /// Takes what the pointer does, and finds out where the tooltip stands. A search for the region while nothing changes.
 fn GameHeld.point(mut g: GameHeld, desk: Desk, pointer: map.windows.host.PointerNow) {
@@ -113,7 +124,7 @@ fn GameHeld.put_on_panels(mut g: GameHeld, desk: Desk, mut panels: GamePanels, c
     let given = desk.host.given(own, art)
     // A window that lacks a picture waits for it with the last one still on the screen.
     if !g.is_waiting || !g.is_whole { if g.form() is .Some(form) { panels.window.show(form) } }
-    panels.window.light(g.pointing.light(now))
+    panels.window.light_at(g.pointing.light(now), g.opacity())
     panels.window.follow(card, passes, desk.host.art)
     let lost: Option<str> = .None
     panels.window.fill(card, passes, given, g.scale) catch {

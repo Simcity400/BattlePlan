@@ -88,6 +88,7 @@ priv fn MapEvents.row_of(mut held: MapEvents, is_unbroken: bool, at: collector.p
     let sums = held.sums
     let was_read: [bool; 8] = [true; 8]
     let happened: Vec<record.tables.domains.events.MapEvent> = []
+    let order: Vec<u64> = []
     for event in events {
         let .Some(kind) = kind_of(collector.timing.Hook.of(event.hook).family()) else { continue }
         let of = kind.index()
@@ -100,7 +101,10 @@ priv fn MapEvents.row_of(mut held: MapEvents, is_unbroken: bool, at: collector.p
             }
             .Told { hour, payload } => {
                 // One of a world that is gone takes its number with it.
-                if event.world == at.world { happened.push(record.tables.domains.events.MapEvent { sequence: sums.next, hour, payload }) }
+                if event.world == at.world {
+                    if kind == .CriticalShoreBombardment { order.push(event.number) }
+                    happened.push(record.tables.domains.events.MapEvent { sequence: sums.next, hour, payload })
+                }
                 sums.next += 1
                 sums.told[of] += 1
             }
@@ -115,7 +119,7 @@ priv fn MapEvents.row_of(mut held: MapEvents, is_unbroken: bool, at: collector.p
     held.last = .Some((at.world, at.hour))
     held.after = sums
     held.is_open = true
-    record.tables.domains.events.MapEventsRow { epoch: held.epoch, from_hour, to_hour: at.hour, first_sequence: first, next_sequence: sums.next, health, events: happened }
+    record.tables.domains.events.MapEventsRow { epoch: held.epoch, from_hour, to_hour: at.hour, first_sequence: first, next_sequence: sums.next, health, events: happened, bombardment_order: .Value(order) }
 }
 priv fn MapEvents.is_first_of(held: MapEvents, world: u64) -> bool { if held.last is .Some((of, _)) { of != world } else { true } }
 
@@ -145,6 +149,8 @@ pub fn MapEvents.settled(mut held: MapEvents) needs { collector.memory.Keeping }
     for page in held.pages { collector.memory.let_go(page) }
     held.pages.clear()
 }
+/// The epoch and the highest number that was given, for a watch that begins behind this one.
+pub fn MapEvents.last_numbers(held: MapEvents) -> (u64, u64) { (held.epoch, held.after.next - 1) }
 /// Another world, or a lost frame: a new epoch begins, and the next row says that the watch began anew.
 pub fn MapEvents.forget(mut held: MapEvents) {
     held.begins = true

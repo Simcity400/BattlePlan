@@ -1,0 +1,43 @@
+/// The market ledger by country (`facts.sweep.Whose`).
+namespace facts.economy
+
+/// A contract by the game's number, which a save keeps. What names none belongs to everybody.
+impl facts.sweep.Whose for MarketDeals {
+    fn goes_on() -> bool { true }
+    fn whose(found: MarketDeals) -> Vec<(u64, u32)> {
+        let all: Vec<(u64, u32)> = []
+        for event in found.events {
+            let .Some(deal) = event.agreement else { continue }
+            all.push((deal, record.write.NOBODY))
+            for side in [event.seller, event.buyer] { if side.state == SIDE_STANDS { all.push((deal, side.slot)) } }
+        }
+        all
+    }
+    fn about_these(found: MarketDeals, things: [u64]) -> MarketDeals {
+        let (terms, designs, texts) = (facts.sweep.Moved.of(found.terms.len()), facts.sweep.Moved.of(found.designs.len()), facts.sweep.Moved.of(found.texts.len()))
+        let own = MarketDeals.nothing()
+        for event in found.events {
+            if event.agreement is .Some(deal) && !facts.sweep.is_among(things, deal) { continue }
+            let ordinal = event.ordinal
+            if event.what == TERMS_NAMED {
+                // It names the terms of an earlier event by their place.
+                let place = (event.ordinal ?? -1)
+                if place < 0 || place > std.u32.MAX.to_i64() || !terms.has(place.to_u32()) { continue }
+                ordinal = .Some(terms.place(place.to_u32()).to_i64())
+            }
+            let sides: [DealSide; 2] = [event.seller, event.buyer]
+            for at in 0..2u64 { if sides[at].state == SIDE_UNKNOWN { sides[at] = DealSide { why: texts.place(sides[at].why), ..sides[at] } } }
+            own.events.push(DealEvent { seller: sides[0], buyer: sides[1], design: designs.maybe(event.design), terms: terms.maybe(event.terms), ordinal, ..event })
+        }
+        for at in terms.taken() {
+            let one: view DealTerms = found.terms[at.to_u64()]
+            let items: Vec<DealItem> = []
+            for item in one.items { items.push(DealItem { design: designs.place(item.design), ..item }) }
+            own.terms.push(DealTerms { items, is_unread: one.is_unread })
+        }
+        for hours in found.dark { own.dark.push(facts.kit.DarkHours { why: texts.place(hours.why), ..hours }) }
+        own.designs = designs.texts(found.designs)
+        own.texts = texts.texts(found.texts)
+        own
+    }
+}

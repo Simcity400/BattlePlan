@@ -30,12 +30,12 @@ fn Name.nobody() -> Name { Name { member: 0, naming: .None, custom: [], group: [
 
 /// **Vouched for by** `ARMY_STATS`, which knows a name by the address of its member. A name that nobody touched is as it was, but for the group: that is the template's, and no hook tells when a template
 /// gets another one. So the group of each template is looked up every hour, once for all its divisions.
-fn read_names(mut kept: [Kept], seeds: [engine.army.DivisionSeed], hour: Hour, heard: Heard) needs { collector.core.Reading } {
+fn read_names(mut kept: [Kept], seeds: [engine.army.DivisionSeed], who: [u64], hour: Hour, heard: Heard) needs { collector.core.Reading } {
     let groups = engine.army.GroupKeys.new()
     let bytes: Vec<u8> = []
     // The places of those to read, and whether the name itself stands.
     let torn: Vec<(u64, bool)> = []
-    for i in 0..seeds.len() {
+    for i in who {
         let member = seeds[i].name_member ?? 0
         if member == 0 {
             if kept[i].name.member != 0 { kept[i].name = Name { at: hour.at.look, ..Name.nobody() } }
@@ -62,14 +62,24 @@ fn read_names(mut kept: [Kept], seeds: [engine.army.DivisionSeed], hour: Hour, h
         kept[i].name = move now
     }
 }
+/// The template by whose group of names it goes: only a name that the game made for a template does. `.None`: by none.
+fn Name.template_asked(name: Name) -> Option<u64> {
+    let naming = name.naming?
+    if naming.kind != 0 || (naming.programmatic == 0 && !name.custom.is_empty()) { .None } else { .Some(naming.template) }
+}
+/// Whether nobody can say from the member alone that it is what it was: it couldn't be read whole, or its group may go at any time.
+fn Name.is_restless(name: Name) -> bool {
+    if name.member == 0 { return false }
+    let .Some(naming) = name.naming else { return true }
+    naming.kind == CODE_NAME || name.text.is_none() || (name.template_asked().is_some() && !name.custom.is_empty())
+}
 /// Whether a name whose member nobody touched is still made of the same.
 priv fn Name.stands(name: Name, mut groups: engine.army.GroupKeys, mut bytes: Vec<u8>) -> bool needs { engine.memory.Game } {
     let .Some(naming) = name.naming else { return false }
     if naming.kind == CODE_NAME { return false }
-    // Only a name that the game made for a template goes by the template's group.
-    if naming.kind != 0 || (naming.programmatic == 0 && !name.custom.is_empty()) { return true }
+    let .Some(template) = name.template_asked() else { return true }
     if !name.custom.is_empty() { return false }
-    match (try groups.of_template(naming.template, mut bytes)) {
+    match (try groups.of_template(template, mut bytes)) {
         .Ok(.Some(key)) => name.has_group && key.of(bytes) == name.group.view_of()
         .Ok(.None) => !name.has_group && !name.is_typed
         .Err(_) => false

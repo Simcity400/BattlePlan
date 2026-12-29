@@ -35,19 +35,128 @@ priv fn Plan.place(plan: Plan, extent: record.file.Extent) -> record.file.Extent
 /// How many bytes are copied at once.
 priv const COPIED: u64 = 1_048_576
 
-/// Moves the image that was installed last. False when there is none, when something waits to be committed, or when there is no
-/// room in front of it; then the next compaction does it. The bytes before `floor` never move.
-pub fn Writer.settle(mut writer: Writer, floor: u64) -> bool needs { Writing } fails { NotWritten } { writer.settle_in_steps(floor, { => false })? }
-fn Writer.settle_in_steps(mut writer: Writer, floor: u64, step: () -> bool) -> bool needs { Writing } fails { NotWritten } {
+/// How often the hole in front of an image is filled before the rest waits for the next compaction, how large a hole has to be for that, and which part of what lies behind it.
+priv const MOST_STEPS: u64 = 8
+priv const LEAST_HOLE: u64 = 65_536
+priv const LEAST_PART: u64 = 20
+
+/// Moves the image that was installed last, and everything behind it, to where the sections lay that it replaced. Where all of it has no room there at once it goes in steps, each of them a
+/// commit: whatever ends the program, the file opens with all its hours. False when there is none, when something waits to be committed, or when the hole is not worth it; then the
+/// next compaction does it. The bytes before `floor` never move.
+pub fn Writer.settle(mut writer: Writer, floor: u64) -> bool needs { Writing } fails { NotWritten } { writer.settle_in_steps(floor, { => false }, { => true })? }
+fn Writer.settle_in_steps(mut writer: Writer, floor: u64, step: () -> bool, go_on: () -> bool) -> bool needs { Writing } fails { NotWritten } {
     let .Some(moving) = writer.settled()?.moving else { return false }
     if moving.from < floor || !writer.is_at_rest() || writer.named_extent(BEGUN_NAME) is .Some(_) { return false }
     let unpacker = record.file.Unpacker.open()
-    let done = try writer.move_down(moving, mut unpacker, step)
+    let done = try writer.move_in_steps(moving, mut unpacker, step, go_on)
     unpacker.close()
     writer.or_shut(move done)?
 }
 
-priv fn Writer.move_down(mut writer: Writer, moving: record.file.Moving, mut unpacker: record.file.Unpacker, step: () -> bool) -> bool needs { Writing } fails { NotWritten } {
+priv fn Writer.move_in_steps(mut writer: Writer, first: record.file.Moving, mut unpacker: record.file.Unpacker, step: () -> bool, go_on: () -> bool) -> bool needs { Writing } fails { NotWritten } {
+    let (moving, laid) = (first, Laid { finals: first.from, pieces: first.from })
+    for _ in 0..MOST_STEPS {
+        if !go_on() { return false }
+        if writer.move_down(moving, laid, mut unpacker, step)? { return true }
+        let hole = moving.dead - moving.from
+        if hole < LEAST_HOLE || hole * LEAST_PART < writer.len() - moving.dead { return false }
+        let .Some(next) = writer.step_down(moving, mut laid, mut unpacker, step)? else { return false }
+        moving = next
+    }
+    false
+}
+
+/// Where the lasting sections of the image and its pieces end that lie in their place already.
+priv struct Laid { finals: u64, pieces: u64 }
+
+/// Fills the hole in front of the image with what comes first behind it, and commits. What was written while the image was laid out lies between the two and goes behind everything first, so
+/// that the image can follow. Whatever names a section that moved is written anew at the end. Returns where things stand then.
+priv fn Writer.step_down(mut writer: Writer, moving: record.file.Moving, mut laid: Laid, mut unpacker: record.file.Unpacker, step: () -> bool) -> Option<record.file.Moving> needs { Writing } fails { NotWritten } {
+    let found = writer.behind(moving.dead, mut unpacker)?
+    let sorted: Vec<(u64, u64)> = []
+    for at in 0..found.len() { sorted.push((found[at].extent.offset, at)) }
+    sorted.sort()
+    let is_between = found.any({ held => held.kind == .Data && held.extent.offset < moving.image })
+    let plan = Plan { places: Map.new(), copies: [], written: [], end: moving.from }
+    // From here on lies what has not moved.
+    let left: Option<u64> = if is_between { .Some(moving.image) } else { .None }
+    let naming: Vec<MovedSection> = []
+    writer.file.flush()?
+    let end = writer.len()
+    for i in 0..sorted.len() {
+        if i > 0 && sorted[i - 1].0 == sorted[i].0 { continue }
+        let _ = step()
+        let held = found[sorted[i].1]
+        let extent = held.extent
+        if held.kind != .Data { naming.push(held); continue }
+        let goes_behind = is_between && extent.offset < moving.image
+        let goes_down = left is .None && plan.end + extent.stored.to_u64() <= moving.dead
+        if left is .None && !goes_down { left = .Some(extent.offset) }
+        let stored: Vec<u8> = []
+        let new = extent
+        if extent.codec == .ZstdOn {
+            stored = writer.file.read(extent.offset, extent.stored.to_u64())?
+            let base = record.file.base_of(extent, stored) catch { why => fail .Held(why) }
+            if plan.place(base).offset != base.offset {
+                stored = built_on(stored, plan.place(base))
+                new.check = record.file.check_of(stored)
+                goes_behind = !goes_down
+            }
+        }
+        if goes_behind {
+            if stored.is_empty() { stored = writer.file.read(extent.offset, extent.stored.to_u64())? }
+            new.offset = writer.len()
+            writer.file.append(stored)?
+        } else if goes_down {
+            new.offset = plan.end
+            if stored.is_empty() { plan.copies.push(Copying { from: extent.offset, to: plan.end, count: extent.stored.to_u64() }) } else { writer.file.write_at(plan.end, stored)? }
+            plan.end += extent.stored.to_u64()
+            if extent.offset < moving.finals { laid.finals = plan.end }
+            if extent.offset < moving.pieces { laid.pieces = plan.end }
+        } else { continue }
+        plan.places.insert(extent.offset, new)
+    }
+    // A section larger than the hole can be first. record.file.Moving the start of the
+    // remaining data forward also counts, even if no data had to be copied.
+    if plan.end == moving.from && left == .Some(moving.dead) { return .None }
+    writer.file.flush()?
+    writer.copy_down(plan.copies, step)?
+    for held in naming {
+        let raw = writer.read(held.extent, mut unpacker)?
+        let anew = renamed(raw, held.kind, plan) catch { why => fail .Held(why) }
+        plan.places.insert(held.extent.offset, writer.put(.Live, anew)?)
+    }
+    let from = left ?? end
+    let now = record.file.Moving { from: plan.end, dead: from, image: from, finals: std.num.max(moving.finals, from), pieces: std.num.max(moving.pieces, from) }
+    writer.name_anew(plan, now, laid)?
+    .Some(now)
+}
+
+/// Commits the new places of sections that were moved.
+priv fn Writer.name_anew(mut writer: Writer, plan: Plan, now: record.file.Moving, laid: Laid) needs { Writing } fails { NotWritten } {
+    let hours = writer.settled()?.hours
+    for fact in mut writer.facts { fact.extent = plan.place(fact.extent) }
+    for held in mut writer.named { held.extent = plan.place(held.extent) }
+    for run in mut writer.finished {
+        if run.directory is .Some(extent) { run.directory = .Some(plan.place(extent)) }
+        run.page = .None
+    }
+    writer.is_list_old = true
+    let open: Vec<record.file.RunRef> = []
+    for at in 0..writer.runs.len() {
+        move_directory(mut writer.runs[at].directory, { extent => plan.place(extent) })
+        let raw = encode_run_directory(writer.runs[at].directory)
+        writer.runs[at].saved = .Some(writer.put(.Live, raw)?)
+        writer.runs[at].last_page = .None
+        open.push(writer.runs[at].reference())
+    }
+    writer.put_named(record.file.SETTLED_NAME, record.file.SettledTo { settled: now.from, pieces: laid.pieces, hours, revision: writer.newest.number + 1, moving: .Some(now) }.encode())?
+    writer.check_empty(Placed { extents: [], from: now.from, dead: now.dead })?
+    writer.publish(open)?
+}
+
+/// Moves all of it at once. False, and nothing is done, when it has no room.
+priv fn Writer.move_down(mut writer: Writer, moving: record.file.Moving, laid: Laid, mut unpacker: record.file.Unpacker, step: () -> bool) -> bool needs { Writing } fails { NotWritten } {
     writer.check_empty(Placed { extents: [], from: moving.from, dead: moving.dead })?
     let hours = writer.settled()?.hours
     let found = writer.behind(moving.dead, mut unpacker)?
@@ -76,7 +185,8 @@ priv fn Writer.move_down(mut writer: Writer, moving: record.file.Moving, mut unp
         if part == 0 { finals = plan.end - moving.from }
         if part == 1 { pieces = plan.end - moving.from }
     }
-    let settled = record.file.SettledTo { settled: moving.from + finals, pieces: moving.from + std.num.max(finals, pieces), hours, revision: writer.newest.number + 1, moving: .None }
+    let lasting = if finals > 0 { moving.from + finals } else { laid.finals }
+    let settled = record.file.SettledTo { settled: lasting, pieces: std.num.max(lasting, if pieces > 0 { moving.from + pieces } else { laid.pieces }), hours, revision: writer.newest.number + 1, moving: .None }
     writer.finish_move(plan, settled, moving.dead, step)?
 }
 
@@ -193,9 +303,12 @@ priv fn renamed(raw: [u8], kind: MovedKind, plan: Plan) -> Vec<u8> fails { recor
     }
 }
 
+/// A longer directory is packed as while the game runs: it grows with the campaign (1.4 MB behind 22 years), and whoever stops recording waits for it.
+priv const SOON_PACKED: u64 = 262_144
+
 /// Packs a section for the next place.
 priv fn Writer.plan_write(mut writer: Writer, move raw: Vec<u8>, ends: bool, mut plan: Plan) -> record.file.Extent needs { Writing } fails { NotWritten } {
-    let pressed = writer.presses.press(if ends { .Settled } else { .Live }, raw)?
+    let pressed = writer.presses.press(if ends && raw.len() <= SOON_PACKED { .Settled } else { .Live }, raw)?
     let extent = record.file.Extent { offset: plan.end, stored: pressed.bytes.len().to_u32(), raw: pressed.raw, codec: pressed.codec, check: record.file.check_of(pressed.bytes) }
     plan.written.push((plan.end, pressed.bytes))
     plan.end += extent.stored.to_u64()
@@ -233,13 +346,11 @@ priv fn Writer.finish_move(mut writer: Writer, move plan: Plan, settled: record.
     writer.file.flush()?
     writer.copy_down(plan.copies, step)?
     for (at, bytes) in plan.written { writer.file.write_at(at, bytes)? }
-    writer.file.sync()?
     writer.file.write_at(plan.end, root)?
     writer.file.sync()?
     writer.file.write_at(plan.end + root.len(), encode_footer(plan.end, root))?
     writer.file.sync()?
-    writer.file.cut(end)?
-    writer.file.sync()?
+    writer.file.cut_last(end)?
     let at: u64 = 0
     for directory in move directories {
         writer.runs[at].directory = directory

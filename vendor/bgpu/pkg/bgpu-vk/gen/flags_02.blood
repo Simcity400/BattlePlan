@@ -374,15 +374,11 @@ pub const ExternalMemoryHandleTypeFlags.OPAQUE_WIN32: ExternalMemoryHandleTypeFl
 pub const ExternalMemoryHandleTypeFlags.OPAQUE_WIN32_KMT: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 4 }
 pub const ExternalMemoryHandleTypeFlags.D3D11_TEXTURE: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 8 }
 pub const ExternalMemoryHandleTypeFlags.D3D11_TEXTURE_KMT: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 16 }
-pub const ExternalMemoryHandleTypeFlags.D3D12_HEAP: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 32 }
-pub const ExternalMemoryHandleTypeFlags.D3D12_RESOURCE: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 64 }
 pub const ExternalMemoryHandleTypeFlags.OPAQUE_FD_KHR: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 1 }
 pub const ExternalMemoryHandleTypeFlags.OPAQUE_WIN32_KHR: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 2 }
 pub const ExternalMemoryHandleTypeFlags.OPAQUE_WIN32_KMT_KHR: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 4 }
 pub const ExternalMemoryHandleTypeFlags.D3D11_TEXTURE_KHR: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 8 }
 pub const ExternalMemoryHandleTypeFlags.D3D11_TEXTURE_KMT_KHR: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 16 }
-pub const ExternalMemoryHandleTypeFlags.D3D12_HEAP_KHR: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 32 }
-pub const ExternalMemoryHandleTypeFlags.D3D12_RESOURCE_KHR: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 64 }
 pub const ExternalMemoryHandleTypeFlags.DMA_BUF_EXT: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 512 }
 pub const ExternalMemoryHandleTypeFlags.ANDROID_HARDWARE_BUFFER_ANDROID: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 1024 }
 pub const ExternalMemoryHandleTypeFlags.HOST_ALLOCATION_EXT: ExternalMemoryHandleTypeFlags = ExternalMemoryHandleTypeFlags { bits: 128 }
@@ -417,13 +413,11 @@ pub const ExternalMemoryFeatureFlags.IMPORTABLE_KHR: ExternalMemoryFeatureFlags 
 pub const ExternalSemaphoreHandleTypeFlags.OPAQUE_FD: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 1 }
 pub const ExternalSemaphoreHandleTypeFlags.OPAQUE_WIN32: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 2 }
 pub const ExternalSemaphoreHandleTypeFlags.OPAQUE_WIN32_KMT: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 4 }
-pub const ExternalSemaphoreHandleTypeFlags.D3D12_FENCE: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 8 }
 pub const ExternalSemaphoreHandleTypeFlags.D3D11_FENCE: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 8 }
 pub const ExternalSemaphoreHandleTypeFlags.SYNC_FD: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 16 }
 pub const ExternalSemaphoreHandleTypeFlags.OPAQUE_FD_KHR: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 1 }
 pub const ExternalSemaphoreHandleTypeFlags.OPAQUE_WIN32_KHR: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 2 }
 pub const ExternalSemaphoreHandleTypeFlags.OPAQUE_WIN32_KMT_KHR: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 4 }
-pub const ExternalSemaphoreHandleTypeFlags.D3D12_FENCE_KHR: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 8 }
 pub const ExternalSemaphoreHandleTypeFlags.SYNC_FD_KHR: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 16 }
 pub const ExternalSemaphoreHandleTypeFlags.ZIRCON_EVENT_FUCHSIA: ExternalSemaphoreHandleTypeFlags = ExternalSemaphoreHandleTypeFlags { bits: 128 }
 @inline pub fn ExternalSemaphoreHandleTypeFlags.or(a: ExternalSemaphoreHandleTypeFlags, b: ExternalSemaphoreHandleTypeFlags) -> ExternalSemaphoreHandleTypeFlags { ExternalSemaphoreHandleTypeFlags { bits: a.bits | b.bits } }

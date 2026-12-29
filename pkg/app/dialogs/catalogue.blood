@@ -563,7 +563,9 @@ priv fn AddingHeld.preview(mut a: AddingHeld, mut m: app.menus.Menu, c: draw.sty
     m.keyed(key, ui.flex.Style { align: .Stretch, justify: .Start, ..style }) { mut m =>
         if !is_there { m.marked(filled, .Hatch { radius }, { mut m => m.text(NOT_IN_RECORDING, .LabelStrong, c.warning_ink) }) } else {
             let plate = app.menus.Plate { fill: app.menus.tint(c.row_hover_band), line: app.menus.tint(c.control_line), radius }
-            m.marked(ui.flex.Style { position: .Holder, ..filled }, .Plate(plate)) { mut m =>
+            // The status row gives its remaining width to the words beside the icon.
+            let align = if b.map() is .Some(.Failed(_)) { ui.flex.Align.Stretch } else { filled.align }
+            m.marked(ui.flex.Style { position: .Holder, align, ..filled }, .Plate(plate)) { mut m =>
                 if b.map() is .Some(still) {
                     match still {
                         .Shown { .. } => m.keyed(key.child("map"), ui.flex.Style { position: .Loose, inset: ui.flex.NO_MARGIN }, { mut m => m.add(ALL_OF_IT, .Own(draw.marks.Stamp { bits: 3 })) })

@@ -83,7 +83,7 @@ pub fn look(parts: Parts, ask: app.agent.Look) -> app.agent.Seen {
     let seen = app.agent.Seen {
         sample: parts.app.sample(), size: parts.size, pixels_per_point: parts.pixels_per_point, scale: parts.scale, zoom: parts.zoom
         page: parts.in_points(parts.page_area()).to_list(), longest_edge: parts.longest_edge, is_dark: parts.is_dark, location: parts.app.location(), behind: parts.app.page(), has_window: !parts.app.details().windows().is_empty()
-        is_updating: parts.is_updating, awaited, is_blank, moving: parts.moving.to_owned(), is_still: parts.is_still, is_working: parts.is_working, country: parts.country.clone()
+        is_updating: parts.is_updating, awaited, is_blank, is_bare: is_blank && parts.is_page_bare(), moving: parts.moving.to_owned(), is_still: parts.is_still, is_working: parts.is_working, country: parts.country.clone()
         is_country_late: parts.is_country_late, map: parts.map.to_owned(), file: parts.file.to_owned(), notices: [notice.text.clone() for notice in parts.app.notices().shown()], is_typing: parts.is_typing
         is_user_active: parts.is_user_active, released: parts.released, is_leaving: parts.is_leaving, frames_drawn: parts.frames_drawn,
     }
@@ -119,12 +119,21 @@ priv fn Parts.country_of(parts: Parts, tag: str) -> app.agent.CountrySeen {
 
 // Whether what is on the screen shows what it is to show.
 
+/// Whether the page that is shown is there and has no widget at all.
+priv fn Parts.is_page_bare(parts: Parts) -> bool { parts.app.page() is .Analytics && parts.page is .Some(_) && parts.app.pages().placements().is_empty() }
 /// What is waited for, and whether nothing on the screen could show the campaign at all. `since`: while time plays the map may be behind, but not before this hour.
 priv fn Parts.awaited(parts: Parts, since: Option<i32>) -> (Vec<app.agent.Awaited>, bool) {
     // The simulator needs no campaign, and waits for nothing of one.
     if parts.app.page() is .Simulator { return ([app.agent.Awaited { title: "Simulator", reason: .Some(why.clone()) } for why in app.simulator.host.waits(parts.app.simulator())], false) }
     let out: Vec<app.agent.Awaited> = []
     if parts.app.campaigns().shown().is_none() { return (out, false) }
+    if parts.app.export().configuring() is .Some(open) {
+        match open.preview {
+            .Stale | .Rendering(_) => out.push(app.agent.Awaited { title: "Export Preview", reason: .Some("the export preview is still being prepared") })
+            .Failed(why) => out.push(app.agent.Awaited { title: "Export Preview", reason: .Some(why.clone()) })
+            .Shown => {}
+        }
+    }
     let (is_on_map, is_on_page) = (parts.app.page() is .Map, parts.app.page() is .Analytics)
     if is_on_map {
         if !parts.map.is_open && !parts.map.is_loading { return (out, true) }
@@ -160,6 +169,7 @@ fn Parts.map_standing(parts: Parts, since: Option<i32>) -> app.agent.Standing {
 }
 /// A picture is always that of its turn; only the map's, which its widget shows, may be of another hour.
 fn Parts.standing(parts: Parts, page: dash.page.Page, own: dash.page.WidgetAt, since: Option<i32>) -> app.agent.Standing {
+    if own.waits_for_campaign(parts.app.campaigns()) { return .Pending("opening") }
     let .Some(at) = page.at(own.placement) else { return .Pending("absent") }
     let .Some(body) = page.body(at) else { return .Pending("absent") }
     if body is .Picture && page.waits_for_art(at) { return .Pending("pictures") }
@@ -200,7 +210,7 @@ fn value_of(said: draw.acts.Said) -> Option<str> { if said.value is .Some(value)
 /// What its body is, asks for and gives as the reason.
 priv fn say_body(mut seen: app.agent.WidgetSeen, body: value.body.Body) {
     seen.body = body.kind().name()
-    seen.reason = body.reason()
+    if !(body is .NotRecorded { .. } | .NotApplicable { .. }) { seen.reason = body.reason() }
     match body {
         .Blocked { ask, .. } => {
             seen.says = ask.title.clone()

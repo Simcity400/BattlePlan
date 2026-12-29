@@ -6,7 +6,7 @@ namespace bgpu_hal
 pub enum Instance {
     Noop(bgpu_hal.noop.Instance),
     Vulkan(bgpu_hal.vulkan.Instance),
-    Dx12(bgpu_hal.dx12.Instance),
+
     Gles(bgpu_hal.gles.Instance),
 }
 
@@ -15,18 +15,18 @@ pub enum Instance {
 pub enum Adapter {
     Noop(bgpu_hal.noop.Adapter),
     Vulkan(bgpu_hal.vulkan.Adapter),
-    Dx12(bgpu_hal.dx12.Adapter),
+
     Gles(bgpu_hal.gles.Adapter),
 }
 
 /// The back ends of this package. `Instance.init` fails with those that this system does not have.
-pub fn backends() -> [Backend; 4] { [.Noop, .Vulkan, .Dx12, .Gles] }
+pub fn backends() -> [Backend; 3] { [.Noop, .Vulkan, .Gles] }
 
 pub fn Instance.init(backend: Backend, desc: InstanceDescriptor) -> Instance needs { Gpu, std.Log } fails { InstanceError } {
     match backend {
         .Noop => .Noop(bgpu_hal.noop.Instance.init(desc)?),
         .Vulkan => .Vulkan(bgpu_hal.vulkan.Instance.init(desc, bgpu_hal.vulkan.Additions {})?),
-        .Dx12 => .Dx12(bgpu_hal.dx12.Instance.init(desc)?),
+
         .Gles => .Gles(bgpu_hal.gles.Instance.init(desc)?),
     }
 }
@@ -35,7 +35,7 @@ pub fn Instance.close(move i: Instance) needs { Gpu } {
     match move i {
         .Noop(_) => (),
         .Vulkan(v) => bgpu_hal.vulkan.Instance.close(move v),
-        .Dx12(d) => bgpu_hal.dx12.Instance.close(move d),
+
         .Gles(g) => bgpu_hal.gles.Instance.close(move g),
     }
 }
@@ -44,7 +44,7 @@ pub fn Instance.backend(i: Instance) -> Backend {
     match i {
         .Noop(_) => .Noop,
         .Vulkan(_) => .Vulkan,
-        .Dx12(_) => .Dx12,
+
         .Gles(_) => .Gles,
     }
 }
@@ -52,9 +52,9 @@ pub fn Instance.backend(i: Instance) -> Backend {
 /// The display and the window must live as long as the surface.
 pub fn Instance.create_surface(i: Instance, display: bgpu_types.RawDisplayHandle, window: bgpu_types.RawWindowHandle) -> Surface needs { Gpu, std.Log } fails { InstanceError } {
     match i {
-        .Noop(_) => Surface { backend: .Noop, vulkan: Vec.new_linear(), dx12: Vec.new_linear(), gles: Vec.new_linear() },
+        .Noop(_) => Surface { backend: .Noop, vulkan: Vec.new_linear(), gles: Vec.new_linear() },
         .Vulkan(v) => Surface.from_vulkan(v.create_surface(display, window)?),
-        .Dx12(d) => Surface.from_dx12(d.create_surface(display, window)?),
+
         .Gles(g) => Surface.from_gles(g.create_surface(display, window)?),
     }
 }
@@ -64,7 +64,7 @@ pub fn Instance.enumerate_adapters(i: Instance, _surface_hint: Option<view Surfa
     match i {
         .Noop(n) => n.enumerate_adapters(),
         .Vulkan(v) => v.enumerate_adapters(),
-        .Dx12(d) => d.enumerate_adapters(options.dx12_luid),
+
         .Gles(g) => g.enumerate_adapters(),
     }
 }
@@ -73,7 +73,7 @@ pub fn Adapter.backend(a: Adapter) -> Backend {
     match a {
         .Noop(_) => .Noop,
         .Vulkan(_) => .Vulkan,
-        .Dx12(_) => .Dx12,
+
         .Gles(_) => .Gles,
     }
 }
@@ -85,7 +85,7 @@ pub fn Adapter.open(a: Adapter, features: bgpu_types.Features, limits: bgpu_type
     match a {
         .Noop(n) => n.open(),
         .Vulkan(v) => v.open(features, limits, memory_hints, queue_family, bgpu_hal.vulkan.Additions {})?,
-        .Dx12(d) => d.open(features, limits, memory_hints)?,
+
         .Gles(g) => g.open(features)?,
     }
 }
@@ -95,7 +95,7 @@ pub fn Adapter.texture_format_capabilities(a: Adapter, format: bgpu_types.Textur
     match a {
         .Noop(_) => 0,
         .Vulkan(v) => v.texture_format_capabilities(format),
-        .Dx12(d) => d.texture_format_capabilities(format),
+
         .Gles(g) => g.texture_format_capabilities(format),
     }
 }
@@ -105,7 +105,7 @@ pub fn Adapter.surface_capabilities(a: Adapter, surface: Surface) -> Option<Surf
     match a {
         .Noop(_) => .None,
         .Vulkan(v) => v.surface_capabilities(surface.vulkan[0]),
-        .Dx12(_) => .Some(surface.dx12[0].capabilities()),
+
         .Gles(g) => g.surface_capabilities(surface.gles[0]),
     }
 }
@@ -115,7 +115,7 @@ pub fn Adapter.surface_display_hdr_info(a: Adapter, surface: Surface) -> Option<
     match a {
         .Noop(_) => .None,
         .Vulkan(v) => v.surface_display_hdr_info(surface.vulkan[0]),
-        .Dx12(_) => surface.dx12[0].display_hdr_info(),
+
         .Gles(_) => .None,
     }
 }
@@ -125,7 +125,7 @@ pub fn Adapter.get_presentation_timestamp(a: Adapter) -> bgpu_types.Presentation
     match a {
         .Noop(_) => bgpu_types.PresentationTimestamp.INVALID_TIMESTAMP,
         .Vulkan(v) => v.get_presentation_timestamp(),
-        .Dx12(d) => d.get_presentation_timestamp(),
+
         .Gles(_) => bgpu_types.PresentationTimestamp.INVALID_TIMESTAMP,
     }
 }
@@ -136,7 +136,7 @@ pub fn Adapter.get_ordered_buffer_usages(a: Adapter) -> u16 {
     match a {
         .Noop(_) => bgpu_types.BufferUses.INCLUSIVE | bgpu_types.BufferUses.MAP_WRITE,
         .Vulkan(_) => bgpu_types.BufferUses.INCLUSIVE | bgpu_types.BufferUses.MAP_WRITE,
-        .Dx12(_) => bgpu_types.BufferUses.INCLUSIVE | bgpu_types.BufferUses.MAP_WRITE,
+
         .Gles(_) => bgpu_types.BufferUses.INCLUSIVE | bgpu_types.BufferUses.MAP_WRITE,
     }
 }
@@ -146,7 +146,7 @@ pub fn Adapter.get_ordered_texture_usages(a: Adapter) -> u32 {
     match a {
         .Noop(_) => bgpu_types.TextureUses.INCLUSIVE | bgpu_types.TextureUses.COLOR_TARGET | bgpu_types.TextureUses.DEPTH_WRITE | bgpu_types.TextureUses.STENCIL_WRITE,
         .Vulkan(_) => bgpu_types.TextureUses.INCLUSIVE,
-        .Dx12(_) => bgpu_types.TextureUses.INCLUSIVE | bgpu_types.TextureUses.COLOR_TARGET | bgpu_types.TextureUses.DEPTH_WRITE | bgpu_types.TextureUses.STENCIL_WRITE,
+
         .Gles(_) => bgpu_types.TextureUses.INCLUSIVE | bgpu_types.TextureUses.COLOR_TARGET | bgpu_types.TextureUses.DEPTH_WRITE | bgpu_types.TextureUses.STENCIL_WRITE,
     }
 }

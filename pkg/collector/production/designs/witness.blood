@@ -88,23 +88,23 @@ priv fn Places.note(mut places: Places, address: u64, length: u64) {
 priv fn Places.miss(mut places: Places, address: u64) { if address >= FIRST_ADDRESS { places.is_whole = false } }
 
 layer Seeing(): engine.memory.Memory, Seen needs { engine.memory.Memory } {
-    let noted: Shared<Mutex<Places>> = Shared.new_mutex(Places { spans: [], is_whole: true })
+    let noted: Mutex<Places> = Mutex.new(Places { spans: [], is_whole: true })
 
     fn word(address: u64, width: u64) -> Option<u64> {
         let word = engine.memory.Memory.word(address, width)
         let is_read = word.is_some()
-        Shared.with_mutex(noted) { mut places => if is_read { places.note(address, width) } else { places.miss(address) } }
+        Mutex.with(noted) { mut places => if is_read { places.note(address, width) } else { places.miss(address) } }
         word
     }
     fn copy(address: u64, mut to: [u8]) -> bool {
         let is_read = engine.memory.Memory.copy(address, mut to)
         let length = to.len()
-        Shared.with_mutex(noted) { mut places => if is_read { places.note(address, length) } else { places.miss(address) } }
+        Mutex.with(noted) { mut places => if is_read { places.note(address, length) } else { places.miss(address) } }
         is_read
     }
     fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
         let whole = engine.memory.Memory.rows(objects, parts, stride, mut to)
-        Shared.with_mutex(noted) { mut places =>
+        Mutex.with(noted) { mut places =>
             for row in 0..whole { for part in parts { places.note(objects[row].wrapping_add(part.from), part.length) } }
             if whole < objects.len() { places.miss(objects[whole]) }
         }
@@ -112,10 +112,10 @@ layer Seeing(): engine.memory.Memory, Seen needs { engine.memory.Memory } {
     }
     fn hint(address: u64, length: u64) { engine.memory.Memory.hint(address, length) }
     fn begin() {
-        Shared.with_mutex(noted) { mut places =>
+        Mutex.with(noted) { mut places =>
             places.spans.clear()
             places.is_whole = true
         }
     }
-    fn places() -> Option<Vec<engine.memory.Copied>> { Shared.with_mutex(noted) { mut places => if places.is_whole { .Some(std.mem.take(mut places.spans)) } else { .None } } }
+    fn places() -> Option<Vec<engine.memory.Copied>> { Mutex.with(noted) { mut places => if places.is_whole { .Some(std.mem.take(mut places.spans)) } else { .None } } }
 }

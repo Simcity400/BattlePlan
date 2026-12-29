@@ -101,7 +101,7 @@ pub fn Surfaces.covers(s: Surfaces, at: draw.marks.Point) -> bool {
         if h.sort is .Shield { if h.window.contains(at) { return true } else { continue } }
         if h.sort is .Tip | .Card | .Overlay || h.body.form.len() == 0 { continue }
         if h.sort.is_popup() && !s.popups.is_open(h.key) { continue }
-        if h.sort is .Dialog && h.window.contains(at) { return true }
+        if h.sort is .Dialog | .Menu | .Panel && h.window.contains(at) { return true }
         if h.rect().contains(at) { return true }
     }
     false
@@ -560,10 +560,14 @@ fn Surfaces.is_around(s: Surfaces, key: draw.marks.Key, within: Option<draw.mark
     }
     false
 }
-/// Whether a menu or a dialog is open over the page, but for the one with the key `but`. Notices, tips, cards and pages don't count.
+/// Whether a menu, panel or dialog is open over the page, but for the one with the key `but`. Notices, tips, cards and pages don't count.
 pub fn Surfaces.is_any_open(s: Surfaces, but: Option<draw.marks.Key>) -> bool {
     if s.wanted is .Some(own) { if but != .Some(own.key) { return true } }
-    for h in s.all { if h.sort.is_popup() && but != .Some(h.key) && s.is_open(h.key) { return true } }
+    for h in s.all {
+        if but == .Some(h.key) { continue }
+        if h.sort.is_popup() && s.is_open(h.key) { return true }
+        if h.sort is .Panel && h.is_said && !h.is_resting && h.body.form.len() > 0 { return true }
+    }
     false
 }
 /// Whether something is on its way: a picture for an agent waits for its end.

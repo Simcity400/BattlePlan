@@ -4,8 +4,29 @@ import tempfile
 import unittest
 
 import linux
+import linux_probe
+from tickets import Refused
 
 SEEN = "game.rs:1"
+
+
+class CollectorServices(unittest.TestCase):
+    def test_both_sides_of_a_call_have_to_be_present(self):
+        declarations = """
+            pub shareable extern service Core {
+                priv fn heap_report(mut out: HeapReport) = "core_heap_report"
+                priv fn note_way(mut out: Way) = "core_note_way"
+                priv fn walk(thread: u64) -> u32 = "core_walk"
+            }
+            pub shareable extern service NativeCore { fn lines(count: u32) -> u32 = "core_native_lines" }
+        """
+        calls = 'Core.heap_report(mut out)\nNativeCore.lines(1)\n// Core.gone()\n"NativeCore.text()"'
+        defined = {"core_heap_report", "core_native_lines"}
+        linux_probe.check_core(declarations + calls, defined)
+        with self.assertRaisesRegex(Refused, "core_heap_report"):
+            linux_probe.check_core(declarations + calls, {"core_native_lines"})
+        with self.assertRaisesRegex(Refused, "NativeCore.lines"):
+            linux_probe.check_core(declarations.replace("fn lines", "fn gone") + calls, defined)
 
 
 class Engine(unittest.TestCase):
@@ -90,6 +111,7 @@ class Engine(unittest.TestCase):
         (self.engine.parent / "collector/raw").mkdir(parents=True)
         (self.engine.parent / "collector/raw/wings.blood").write_text("fn all(wing: u64) -> u64 { wing + engine.air.Wing.SIZE }", encoding="utf-8")
         self.assertEqual(len(stays()), 3)
+        # A number that nobody found is no longer the Windows one, and ends the program where it is an index.
         self.table(side, ("air.COMBAT_SIDES", "0xa0", "0x80", SEEN), ("air.Wing.SIZE", "0x40", "0x40", SEEN), ("air.Wing.STRIDE", "0x18", "-", SEEN))
         self.assertEqual((stays(), [line for line in self.left() if line.startswith("ends")]), ([], ["ends\tland/routes.blood:1\tair.Wing.STRIDE"]))
 

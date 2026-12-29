@@ -212,7 +212,6 @@ pub const StructureType.EXTERNAL_SEMAPHORE_PROPERTIES_KHR: StructureType = Struc
 pub const StructureType.EXPORT_SEMAPHORE_CREATE_INFO_KHR: StructureType = StructureType { raw: 1000077000 }
 pub const StructureType.IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR: StructureType = StructureType { raw: 1000078000 }
 pub const StructureType.EXPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR: StructureType = StructureType { raw: 1000078001 }
-pub const StructureType.D3D12_FENCE_SUBMIT_INFO_KHR: StructureType = StructureType { raw: 1000078002 }
 pub const StructureType.SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR: StructureType = StructureType { raw: 1000078003 }
 pub const StructureType.IMPORT_SEMAPHORE_FD_INFO_KHR: StructureType = StructureType { raw: 1000079000 }
 pub const StructureType.SEMAPHORE_GET_FD_INFO_KHR: StructureType = StructureType { raw: 1000079001 }

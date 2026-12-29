@@ -1,0 +1,87 @@
+/// The state window depends on more than a change of owner or construction. A decision can change a bonus
+/// without changing the building level. A technology can change a limit without touching any building.
+/// Keep the reads of each state together so the comparison pass sees both, including changes to the lists.
+namespace collector.world.states
+
+struct Panel {
+    picture: collector.raw.Picture
+    rows: Vec<PanelRow>
+    priv revision: u64
+}
+struct PanelRow {
+    revision: u64
+    priv control: Option<engine.world.Control>
+    priv limits: Option<engine.world.StateBuildingLimits>
+    priv provinces: Option<Vec<engine.world.ProvinceLimits>>
+    priv queues: Option<engine.world.SlotQueues>
+}
+
+fn Panel.new() -> Panel { Panel { picture: collector.raw.Picture.new("State window"), rows: [], revision: 0 } }
+
+fn Panel.read(mut panel: Panel, game: u64, plans: Option<engine.world.StateBuildingPlans>, sources: [engine.world.StateSource], carried: bool) -> bool needs { engine.memory.Game } {
+    if !carried || panel.rows.len() != sources.len() {
+        panel.picture.forget()
+        panel.rows = [PanelRow { revision: 0, control: .None, limits: .None, provinces: .None, queues: .None } for _ in 0..sources.len()]
+    }
+    let rows = std.mem.take(mut panel.rows)
+    let revision = panel.revision + 1
+    let changed = false
+    let others = panel.picture.again { place, mut log =>
+        if read_panel(mut log, game, plans, sources[place], mut rows[place], revision) { changed = true }
+    }
+    if others.is_none() {
+        for place in 0..sources.len() {
+            let _ = panel.picture.piece(place) { mut log =>
+                if read_panel(mut log, game, plans, sources[place], mut rows[place], revision) { changed = true }
+            }
+        }
+    }
+    panel.rows = move rows
+    if changed { panel.revision = revision }
+    changed
+}
+
+priv fn read_panel(mut log: collector.raw.Log, game: u64, plans: Option<engine.world.StateBuildingPlans>, source: engine.world.StateSource, mut row: PanelRow, revision: u64) -> bool needs { engine.memory.Game } {
+    // A controller can keep its number while the country behind it changes. Note the link and slot in this piece too.
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+        let control = engine.world.State.control(source.pointer)
+        let next = PanelRow { revision, control, limits: .None, provinces: .None, queues: .None }
+        if plans is .Some(rules) {
+            next.limits = (try rules.at(game, source.pointer)).ok()
+            next.provinces = (try rules.province_limits(game, source.pointer)).ok()
+            next.queues = (try rules.slot_queues(source.pointer)).ok()
+        }
+        log.add_joined(collector.raw.Noted.taken())
+        if row.revision != 0 && row.control == next.control && row.limits == next.limits && row.provinces == next.provinces && row.queues == next.queues { return false }
+        row = move next
+        true
+    }
+}
+
+fn PanelRow.weights(row: PanelRow) -> Option<record.tables.domains.world.ControllerWeights> {
+    let control = row.control?
+    .Some(record.tables.domains.world.ControllerWeights {
+        total: control.total
+        entries: [record.tables.domains.world.ControllerWeight { country: pair.0, weight: pair.1 } for pair in control.pairs]
+    })
+}
+fn PanelRow.buildings(row: PanelRow) -> Option<record.tables.domains.world.StateBuildingLimits> {
+    .Some(recorded_limits(row.limits?))
+}
+priv fn recorded_limits(limits: engine.world.StateBuildingLimits) -> record.tables.domains.world.StateBuildingLimits {
+    record.tables.domains.world.StateBuildingLimits {
+        country: limits.country
+        entries: [record.tables.domains.world.StateBuildingLimit { building_type: item.kind, bonus: item.bonus, current: item.current, maximum: item.maximum } for item in limits.limits]
+    }
+}
+fn PanelRow.provincial(row: PanelRow) -> Option<Vec<record.tables.domains.world.ProvinceLimits>> {
+    let groups = row.provinces?
+    .Some([record.tables.domains.world.ProvinceLimits { provinces: group.provinces.clone(), values: recorded_limits(group.values) } for group in groups])
+}
+fn PanelRow.slots(row: PanelRow) -> Option<record.tables.domains.world.SlotQueues> {
+    let queues = row.queues?
+    .Some(record.tables.domains.world.SlotQueues {
+        planned: queues.planned
+        entries: [record.tables.domains.world.SlotQueue { building_type: entry.kind, occupied: entry.occupied, converting: entry.converting } for entry in queues.entries]
+    })
+}

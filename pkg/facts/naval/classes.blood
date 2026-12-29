@@ -86,6 +86,8 @@ pub fn classes(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
     if book.refused(desk.holding(), table) is .Some(why) {
         let bare = facts.kit.Answer.refused(at, [0, 0, 0], why)
         bare.held = book.held()
+        // Only ship classes depend on the rows. Convoys always have their own column.
+        let _ = bare.add_part(CLASSES_COLUMN, CONVOY_PART, .Nothing, .Decimal(0))
         return bare
     }
     let answer = facts.kit.Answer.new(at, [0, 0, 0])

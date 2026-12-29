@@ -1,4 +1,4 @@
-/// `parity_instant_scripts GAME USER CACHE OUT DXC RECORDING SEED COUNT COUNTRIES [STEPS [follow]]`
+/// `parity_instant_scripts GAME USER CACHE OUT RECORDING SEED COUNT COUNTRIES [STEPS [follow]]`
 ///
 /// Works out the raids that could be started at COUNT chance hours, for COUNTRIES chance countries each, and at the STEPS hours behind each. OUT gets every offer with its targets, kinds, sign, place and
 /// reasons, one a line, so that the files of two programs can be laid side by side; what each stage took goes to standard error. The first country of an hour is asked with nothing in hand but
@@ -9,17 +9,17 @@ namespace parity_instant_scripts
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() < 9 {
-        std.sys.Stdio.eprintln("usage: GAME USER CACHE OUT DXC RECORDING SEED COUNT COUNTRIES [STEPS]")
+    if args.len() < 8 {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE OUT RECORDING SEED COUNT COUNTRIES [STEPS]")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } { provide { map.world.PartReader.Own } {
         if (try run(args)) is .Err(broken) {
             std.sys.Stdio.eprintln("refused: ${broken.why}")
             return 1
         }
         0
-    } } }
+    } }
 }
 
 struct Broken { why: str }
@@ -55,7 +55,7 @@ priv fn run(args: Vec<str>) needs { All } fails { Broken } {
         mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default(), overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
     }
     let ask = map.world.LoadAsk { user_dir: args[1].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None, opening: map.world.Opening { options, placement: .None, viewport: [1280, 720], interface: true } }
-    let shaders = shade.Store.open(args[4], .Some("${args[2]}/shaders"))
+    let shaders = shade.Store.open(.Some("${args[2]}/shaders"))
     let stop = content.layers.Stop.new()
     let read = try load_basis(move mount, ask, shaders, stop)
     match move read {
@@ -105,9 +105,9 @@ priv fn with_recording(args: Vec<str>, installed: exe.tables.Installed, basis: m
     let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore { defines: .Some(basis.rules), names: .Some(basis.names), states: .Some(basis.states) }, rules) catch { content.Failure { why, .. } => fail Broken { why } }
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let opened = try record.file.Recording.open_runs(args[5], .Today, mut unpacker)
+    let opened = try record.file.Recording.open_runs(args[4], .Today, mut unpacker)
     match move opened {
-        .Err(_) => fail Broken { why: "cannot open ${args[5]}" }
+        .Err(_) => fail Broken { why: "cannot open ${args[4]}" }
         .Ok(on) => {
             on.hold_epochs()
             let told = every_hour(args, on, basis, world, facts)
@@ -118,8 +118,8 @@ priv fn with_recording(args: Vec<str>, installed: exe.tables.Installed, basis: m
 }
 
 priv fn every_hour(args: Vec<str>, on: record.file.Recording, basis: map.world.Basis, still: map.world.World, facts: script.triggers.Facts) -> str needs { All } {
-    let (chance, count, countries) = (Chance { state: number_of(args[6]) }, number_of(args[7]), number_of(args[8]))
-    let steps: u64 = if args.len() > 9 { number_of(args[9]) } else { 0 }
+    let (chance, count, countries) = (Chance { state: number_of(args[5]) }, number_of(args[6]), number_of(args[7]))
+    let steps: u64 = if args.len() > 8 { number_of(args[8]) } else { 0 }
     let (kept, code, room) = (record.hour.Kept.nothing(), script.triggers.Code.new(.Caller), map.raids.OfferRoom.new())
     let stop = content.layers.Stop.new()
     let world = script.triggers.World.nothing(0)
@@ -132,7 +132,7 @@ priv fn every_hour(args: Vec<str>, on: record.file.Recording, basis: map.world.B
         let .Some(own) = on.run(run) else { continue }
         let (first, last) = (own.directory.first, own.directory.through)
         let begin = first + chance.next((last - first).to_u64() + 1).to_i32()
-        if args.len() > 10 {
+        if args.len() > 9 {
             follow(on, basis, still, facts, record.file.RunHour { run, hour: begin }, first, last, steps, mut chance)
             continue
         }

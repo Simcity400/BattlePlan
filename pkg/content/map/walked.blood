@@ -1,0 +1,57 @@
+/// The picture of the provinces taken apart once for all readers of a mount that ask for it: the map's own provinces, the ways of units and the graph for raids each went through its eleven million pixels, and
+/// at the first opening all of them at the same time.
+///
+/// ```
+/// let raster = layers.mount.walked().raster(definitions, picture)      // None: read it yourself, for only you know what to say of it
+/// ```
+namespace content.map.raster
+
+/// Who touches whom, the middles and the crossings: `raster.neighbours()`, `raster.anchors()` and `raster.crossings()`.
+pub struct Walked { pub touching: Vec<Vec<u32>>, pub anchors: Vec<[i32; 2]>, pub crossings: Crossings }
+pub linear struct WalkedOnce { priv held: std.sync.Mutex<Option<OfFiles>> }
+/// `files`: the lengths of both files and a digest of each, for a visual mod may show another picture than the recording has. `walked`: once somebody has asked for it.
+priv struct OfFiles { files: [u64; 4], raster: ProvinceRaster, walked: Option<Walked> }
+
+pub fn WalkedOnce.new() -> WalkedOnce { WalkedOnce { held: std.sync.Mutex.new(Option<OfFiles>.None) } }
+pub fn WalkedOnce.close(move once: WalkedOnce) {
+    let WalkedOnce { held } = move once
+    let _ = held.into_inner()
+}
+/// As `ProvinceRaster.read` gives it. None for files that somebody has to refuse, and for a map with more provinces than the game's numbers name: there not all readers number them alike.
+///
+/// Whoever comes while another one is at it waits for him and works on nothing meanwhile: so the one who does it takes no help either, or he could be given one of those that wait.
+pub fn WalkedOnce.raster(once: WalkedOnce, definitions: [u8], picture: [u8]) -> Option<ProvinceRaster> {
+    let files = named(definitions, picture)
+    once.held.with { mut held => if has(mut held, files, definitions, picture) && held is .Some(own) { .Some(own.raster.clone()) } else { Option<ProvinceRaster>.None } }
+}
+/// The same with what a walk along all borders says.
+pub fn WalkedOnce.walked(once: WalkedOnce, definitions: [u8], picture: [u8]) -> Option<(ProvinceRaster, Walked)> {
+    let files = named(definitions, picture)
+    once.held.with { mut held =>
+        if !has(mut held, files, definitions, picture) { return Option<(ProvinceRaster, Walked)>.None }
+        let .Some(own) = std.mem.replace(mut held, .None) else { return Option<(ProvinceRaster, Walked)>.None }
+        if own.walked is .None { own.walked = .Some(Walked { touching: own.raster.neighbours(), anchors: own.raster.anchors(), crossings: own.raster.crossings() }) }
+        let answer: Option<(ProvinceRaster, Walked)> = if own.walked is .Some(walked) { .Some((own.raster.clone(), walked.clone())) } else { .None }
+        held = .Some(own)
+        answer
+    }
+}
+/// Nobody asks for it any more, or not soon.
+pub fn WalkedOnce.forget(once: WalkedOnce) { once.held.with { mut held => held = .None } }
+
+priv fn named(definitions: [u8], picture: [u8]) -> [u64; 4] { [definitions.len(), std.hash.xxh64(definitions, 0), picture.len(), std.hash.xxh64(picture, 0)] }
+priv fn has(mut held: Option<OfFiles>, files: [u64; 4], definitions: [u8], picture: [u8]) -> bool {
+    if held is .Some(own) && own.files == files { return true }
+    let made: Result<Option<ProvinceRaster>, content.Failure> = provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } { try raster_of(definitions, picture) }
+    let .Ok(.Some(raster)) = move made else { return false }
+    held = .Some(OfFiles { files, raster, walked: .None })
+    true
+}
+priv fn raster_of(definitions: [u8], picture: [u8]) -> Option<ProvinceRaster> needs { std.tasks.Tasks } fails { content.Failure } {
+    let rows = content.map.definition_rows(definitions)?
+    let bitmap = content.map.bitmap.NativeBitmap.decode(picture)?
+    if rows.is_empty() || !native_side(bitmap.width, bitmap.height) { return .None }
+    let raster = ProvinceRaster.read(rows, bitmap)?
+    // A walk along the borders takes a province's number for its place among `count`, and a definition may name any.
+    if raster.count > 65_536 || raster.runs.largest().to_u64() >= raster.count { .None } else { .Some(raster) }
+}

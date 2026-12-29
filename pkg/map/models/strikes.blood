@@ -25,6 +25,8 @@ pub struct Impact {
     pub id: u64
     pub province: u32
     pub effect: Effect
+    /// The game hour and the common hook order, when both ledgers know it.
+    pub reported: Option<(i32, u64)> = .None
     pub position: [f32; 3]
     /// West, south, east and north end of the ground around it.
     pub bounds: [f32; 4]
@@ -49,6 +51,8 @@ pub struct StrikesShown {
     /// By province, one each.
     falling: Vec<Falling> = []
     newest: Option<u64> = .None
+    /// The last report still wins if its model is absent and it cleared the slot.
+    reports: Map<u32, (i32, u64)> = Map.new()
     started: u64 = 0
 }
 
@@ -56,6 +60,7 @@ pub struct StrikesShown {
 pub fn StrikesShown.receive(mut shown: StrikesShown, table: Table, impacts: [Impact], reset: bool, time: f32) {
     if reset {
         shown.falling.clear()
+        shown.reports.clear()
         shown.newest = .None
     }
     for impact in impacts {
@@ -68,6 +73,10 @@ pub fn StrikesShown.receive(mut shown: StrikesShown, table: Table, impacts: [Imp
 pub fn StrikesShown.explode(mut shown: StrikesShown, table: Table, impacts: [Impact], time: f32) { for impact in impacts { shown.begin(table, impact, time) } }
 
 priv fn StrikesShown.begin(mut shown: StrikesShown, table: Table, impact: Impact, time: f32) {
+    if impact.reported is .Some(now) {
+        if shown.reports.lookup(impact.province) is .Some(last) && last.0 == now.0 && last.1 > now.1 { return }
+        shown.reports.insert(impact.province, now)
+    }
     let at = std.slice.partition_point(shown.falling, { own => own.impact.province < impact.province })
     let is_there = at < shown.falling.len() && shown.falling[at].impact.province == impact.province
     let .Some(model) = table.impacts[impact.effect.place()] else {

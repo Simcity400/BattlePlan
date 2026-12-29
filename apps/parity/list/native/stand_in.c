@@ -44,6 +44,7 @@ uint32_t core_refusals(void) { return refusals; }
 uint64_t core_lapses(void) { return 0; }
 void core_family_cause(uint32_t family, uint8_t *text, size_t room, uint64_t *length) { (void)family; (void)text; (void)room; *length = 0; }
 const char *core_family_text(uint32_t family) { (void)family; return ""; }
+uint32_t core_idle(uint32_t hook, uint32_t argument, int64_t offset, uint32_t what) { (void)hook; (void)argument; (void)offset; (void)what; return 1; }
 uint32_t core_marks_open(uint32_t table, uint64_t rows) { (void)table; (void)rows; return 1; }
 uint32_t core_marks_take(uint32_t table, uint64_t *words, size_t given) { (void)table; (void)words; (void)given; return 1; }
 uint32_t core_exceptions(uint64_t *cpp, uint64_t *all) { *cpp = *all = 0; return 1; }
@@ -181,6 +182,7 @@ uint64_t cp_strange(uint64_t *out, size_t room) {
     return all;
 }
 
+// What hooks read before today's app did: by the end of the hour it is known whether the app found it in that same hour.
 enum { AHEAD = 1 << 18, HOOKS = 4096 };
 static struct { uint64_t address; uint32_t length, hook; } ahead[AHEAD];
 static struct { uint64_t reads, soon, late, address; } by_hook[HOOKS];
@@ -192,6 +194,7 @@ void cp_reads_ahead(uint32_t hook, uint64_t address, uint64_t length) {
     ahead[ahead_count].length = (uint32_t)length;
     ahead[ahead_count++].hook = hook;
 }
+// Behind the hour's last read. The next hook with its reads, those that the app has read in this hour, those that it hasn't, and one of these. 0 behind the last.
 uint32_t cp_ahead(uint64_t *out, size_t room) {
     for (uint32_t i = 0; i < ahead_count; i++) {
         uint32_t hook = ahead[i].hook;
@@ -215,11 +218,13 @@ uint32_t cp_ahead(uint64_t *out, size_t room) {
     return 0;
 }
 
+// What is read, by whom: a label is a table's number, or 1000 and a unit's. One place for each line and label, so that a line counts once for each label in an hour.
 enum { LABELS = 1024, ALL = LABELS - 2, NOBODY = LABELS - 1, SEEN = 1 << 24 };
 static struct { uint64_t reads, bytes, lines, alone; } counted[LABELS];
 static struct { uint64_t line; uint32_t hour; uint16_t is_first, has_more; } seen[SEEN];
 static uint32_t label = NOBODY, counting = 1, told_label, places;
 static uint32_t outer[64], depth;
+// `wrong.py` says how a label comes here.
 void cp_label(uint64_t label_or_end) {
     if (label_or_end >> 62 & 1) label = outer[--depth % 64];
     else {

@@ -23,9 +23,6 @@ struct InstanceShared {
     flags: u32
     memory_budget_thresholds: bgpu_types.MemoryBudgetThresholds
     instance_api_version: u32
-    swapchain_kind: bgpu_types.VulkanSwapchainKind
-    /// What surfaces present through, if it is not Vulkan. The instance owns it.
-    dxgi: Option<bgpu_hal.dxgi.Runtime> = .None
 }
 
 const VALIDATION_LAYER: str = "VK_LAYER_KHRONOS_validation"
@@ -203,16 +200,6 @@ fn from_handle(move entry: bgpu_vk.Entry, move raw: bgpu_vk.Instance, desc: bgpu
     let properties2: Option<bgpu_vk.KhrGetPhysicalDeviceProperties2Instance> = .None
     if extensions.contains(bgpu_vk.KHR_GET_PHYSICAL_DEVICE_PROPERTIES2_NAME) { properties2 = .Some(bgpu_vk.KhrGetPhysicalDeviceProperties2Instance.load_partial(raw)) }
 
-    let kind = desc.backend_options.vulkan.swapchain_kind
-    if kind != bgpu_types.VulkanSwapchainKind.Native && !(std.os.target() is std.os.Os.Windows) {
-        std.Log.warn("This kind of VulkanSwapchainKind is only supported on Windows; using the native Vulkan swapchain")
-        kind = .Native
-    }
-    let dxgi: Option<bgpu_hal.dxgi.Runtime> = .None
-    if kind != bgpu_types.VulkanSwapchainKind.Native {
-        dxgi = if desc.backend_options.vulkan.agility_sdk is .Some(sdk) { bgpu_hal.dxgi.Runtime.new(kind, .Some(sdk), desc.flags) } else { bgpu_hal.dxgi.Runtime.new(kind, .None, desc.flags) }
-        if dxgi is .None { kind = .Native }
-    }
     let shared = InstanceShared {
         raw: move raw,
         properties2,
@@ -220,8 +207,6 @@ fn from_handle(move entry: bgpu_vk.Entry, move raw: bgpu_vk.Instance, desc: bgpu
         flags: desc.flags,
         memory_budget_thresholds: desc.memory_budget_thresholds,
         instance_api_version: version,
-        swapchain_kind: kind,
-        dxgi,
     }
     Instance { shared: move shared, entry: move entry, extensions: move extensions, debug_utils, messenger, has_nv_optimus }
 }
@@ -229,7 +214,6 @@ fn from_handle(move entry: bgpu_vk.Entry, move raw: bgpu_vk.Instance, desc: bgpu
 fn Instance.close(move i: Instance) needs { bgpu_hal.Gpu } {
     if i.debug_utils is .Some(d) { d.destroy_debug_utils_messenger(i.messenger) }
     if !i.is_borrowed { i.shared.raw.destroy_instance() }
-    if i.shared.dxgi is .Some(r) { r.close() }
     if !i.is_borrowed { i.entry.unload() }
 }
 
@@ -254,10 +238,6 @@ fn Instance.enumerate_adapters(i: Instance) -> Vec<bgpu_hal.ExposedAdapter> need
             && d.info.vendor == bgpu_hal.VENDOR_INTEL && is_mesa_before_21_2(d.info.driver_info) {
             // See https://gitlab.freedesktop.org/mesa/mesa/-/issues/4688
             std.Log.debug("Disabling presentation on '${d.info.name}' due to NV Optimus and Intel Mesa < v21.2")
-            adapter.private_caps.can_present = false
-        }
-        if i.shared.swapchain_kind != bgpu_types.VulkanSwapchainKind.Native && !adapter.can_interop() {
-            std.Log.warn("Presentation is disabled on adapter '${d.info.name}' because it lacks a DXGI swapchain requirement (LUID, timeline semaphores, VK_KHR_external_memory_win32, VK_KHR_external_semaphore_win32, Vulkan 1.1 or D3D12 fence import); to present, ${bgpu_hal.dxgi.USE_NATIVE_HINT}")
             adapter.private_caps.can_present = false
         }
         let Described { info, features, capabilities } = move d

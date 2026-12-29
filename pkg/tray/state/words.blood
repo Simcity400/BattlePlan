@@ -42,6 +42,8 @@ fn clock_text(hour: Option<i32>) -> Option<str> {
     let at = hour?
     if game.time.game_date(at).is_some() { .Some(value.date.format_date_time(at)) } else { .None }
 }
+/// What stands on a recording that is saved while its last hours are still being added.
+fn adding_text(left: u64) -> str { if left == 0 { "Last Hours Being Added" } else { "${hours_text(left)} Being Added" } }
 /// The months of a campaign, `Jan 1936` or `Jan 1936 – Mar 1939`; without its first hour the day of the last one.
 fn span_text(first: Option<i32>, last: Option<i32>) -> Option<str> {
     let (begun, ended) = (date_of(first), date_of(last))

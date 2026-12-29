@@ -1,9 +1,9 @@
 """targets.py ANSWER
-targets.py --run PROGRAM GAME USER RECORDING HOUR "X,Z,HEIGHT;.." FOLDER DXC WGPU [wrong]
+targets.py --run PROGRAM GAME USER RECORDING HOUR "X,Z,HEIGHT;.." FOLDER WGPU [wrong]
 
 Judges the pictures behind new targets of a map that stands (targets.blood, `parity_map_under_4 targets`): the first one has to be the picture before, texel for texel, and so has one that
-jumps. With --run it draws them first, in FOLDER, which must not exist. With `wrong` the program plants the fault that the case was written for, and
-the judge has to find it. DXC is the folder with dxcompiler.dll and dxil.dll, WGPU the graphics library.
+jumps. With --run it draws them first, in FOLDER, which must not exist. With `wrong` the first picture omits the models, and the judge must detect the missing figures.
+WGPU names the graphics library.
 """
 import os
 import pathlib
@@ -13,14 +13,13 @@ import subprocess
 import sys
 
 
-def draw(program, game, user, recording, hour, places, folder, compiler, library, *wrong):
+def draw(program, game, user, recording, hour, places, folder, library, *wrong):
     folder = pathlib.Path(folder).resolve()
     (folder / "env").mkdir(parents=True)
-    for file in (pathlib.Path(compiler) / "dxcompiler.dll", pathlib.Path(compiler) / "dxil.dll", pathlib.Path(library)):
-        shutil.copy(file, folder / file.name)
+    shutil.copy(library, folder / "wgpu_native.dll")
     shutil.copy(program, folder / "ours.exe")
     kept = str(folder / "env")
-    command = [str(folder / "ours.exe"), "targets", game, user, str(folder / "cache"), str(folder / "answer.bin"), "dxcompiler.dll", recording, hour, places, *wrong]
+    command = [str(folder / "ours.exe"), "targets", game, user, str(folder / "cache"), str(folder / "answer.bin"), recording, hour, places, *wrong]
     done = subprocess.run(command, cwd=folder, env=dict(os.environ, LOCALAPPDATA=kept, APPDATA=kept, BATTLEPLAN_CACHE=kept), stderr=subprocess.PIPE, timeout=600)
     if done.returncode:
         sys.exit(f"the program ended with {done.returncode}: {done.stderr.decode('utf-8', 'replace')[-1500:]}")
@@ -42,7 +41,7 @@ def answers(path):
 def main():
     words = sys.argv[1:]
     is_run = words[:1] == ["--run"]
-    if len(words) not in ((10, 11) if is_run else (1,)):
+    if len(words) not in ((9, 10) if is_run else (1,)):
         sys.exit(__doc__)
     told = answers(draw(*words[1:]) if is_run else words[0])
     if "targets" not in told:

@@ -1,6 +1,6 @@
 /// `window`: a window that the processor paints and shows before any driver is asked, and that the card then draws in, on a red ground; until it is closed. start.py looks at it from outside.
 /// `window busy`: the same, but it listens only every three seconds. Closed, it has to be gone at once all the same (`Ask.GoAtOnce`).
-/// `card [vulkan|warp|paper] [OUT]`: opens the card, makes the interface's programs, draws a window full of marks twice and reads it back. A line of milliseconds for each step.
+/// `card [vulkan|paper] [OUT]`: opens the card, makes the interface's programs, draws a window full of marks twice and reads it back. A line of milliseconds for each step.
 /// `line`: how long a save waits for its turn while every processor reads files, forked anew and by a task that stands ready for it (`app.turn.Beside.run`): milliseconds, the longest of ten.
 namespace parity_app_start
 
@@ -271,7 +271,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if !words.is_empty() && words[0] == "window" { return window_trial(words.len() > 1 && words[1] == "busy") }
         if !words.is_empty() && words[0] == "line" { return wait_in_line() }
         if !words.is_empty() && words[0] == "share" { return share_out() }
-        let ask = if words.len() > 1 && words[1] == "warp" { wgpu.CardAsk { adapter: "Basic Render", backends: .Some(wgpu.Backends.DX12) } } else { wgpu.CardAsk {} }
+        let ask = wgpu.CardAsk {}
         drawn(ask, words.len() > 1 && words[1] == "paper", if words.len() > 2 { .Some(words[2].clone()) } else { .None }) catch {
             wgpu.CardFault { why, .. } => { std.sys.Stdio.eprintln(why); return 1 }
             draw.card.Refused { why } => { std.sys.Stdio.eprintln(why); return 1 }

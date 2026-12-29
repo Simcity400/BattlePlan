@@ -52,6 +52,31 @@ test "a border is walked from its end" {
     for at in 1..5 { assert (walked[at][0].to_i32() - walked[at - 1][0].to_i32()).abs() == 1 }
 }
 
+test "a border is walked the same way by looking around as by looking through all of it" {
+    // Lines with bends, gaps, crossings and lone pixels, each in an order of its own.
+    let state: u64 = 7
+    for round in 0u64..400 {
+        let points: Vec<[u16; 2]> = []
+        let seen: Set<u64> = Set.new()
+        let (x, z): (i64, i64) = (200, 200)
+        for _ in 0u64..3 + round % 90 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            let roll = state >> 33
+            let far: i64 = if roll % 17 == 0 { 6 } else if roll % 5 == 0 { 2 } else { 1 }
+            x += ((roll >> 5) % 3).to_i64() * far - far
+            z += ((roll >> 9) % 3).to_i64() * far - far
+            if seen.insert(x.to_u64() << 32 | z.to_u64()) { points.push([x.to_u16(), z.to_u16()]) }
+        }
+        for at in 0..points.len() {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            points.swap(at, (state >> 33) % points.len())
+        }
+        assert walk_border(points, 131_072) == walk_border(points, 0)
+    }
+    // Two pixels at one place, and none.
+    assert walk_border([[4, 4], [5, 4], [4, 4]], 131_072) == walk_border([[4, 4], [5, 4], [4, 4]], 0) && walk_border([], 131_072).is_empty()
+}
+
 test "one bit for each pixel" {
     let mask = BitMask.of(10)
     mask.set(9, true)
@@ -98,6 +123,19 @@ test "the map's camera looks at its own place, and a pixel leads back to it" {
         assert (seen[3] - seen[1] - 2048.0f32).abs() < 1.0f32 && (seen[3] + seen[1] - 2048.0f32).abs() < 1.0f32
         opening.validate()?
         assert (try Camera { height: 9.5f32, ..opening }.validate()) is .Err(_)
+    }
+}
+
+/// The first hour is read for this height before anybody knows the capital, which only that hour tells (`map.world.EarlySight`).
+test "how high a map opens rests on nothing of where it opens" {
+    provide { sys.maths.C } {
+        for screen in [[1300u32, 760u32], [3440, 1440], [500, 1400]] {
+            for projection in [Projection.FitHeight, .ReferenceHeight(1080.0f32), .ReferenceHeight(1620.0f32)] {
+                let defines = MapDefines { projection, ..DEFINES }
+                let height = Camera.opening(SIZE, defines, screen, .None).height
+                for east in [0.0f32, 1200.5f32, 5631.0f32] { assert Camera.opening(SIZE, defines, screen, .Some(east)).height == height }
+            }
+        }
     }
 }
 
@@ -188,5 +226,39 @@ test "the geometry is the same however many rows a thread looks through at a tim
         let whole = ProvinceGeometry.build_by(map, height.to_u64())?
         for band in [1u64, 7, 64, 169] { assert ProvinceGeometry.build_by(map, band)? == whole }
         assert ProvinceGeometry.build(map)? == whole
+    }
+}
+
+test "the piece of the map below a picture holds what the picture shows, and serves until the camera leaves it" {
+    provide { sys.maths.C } {
+        for height in [60.0f32, 150.0f32, 700.0f32] {
+            let camera = Placement.over([2000.0f32, 900.0f32], height).on(SIZE, DEFINES)
+            let .Some(piece) = Footing.of(camera.view_projection(SCREEN), 5.0f32, 30.0f32) else { return }
+            for x in 0..=8u64 { for y in 0..=8u64 {
+                let (across, down) = (x.to_f32() * 240.0f32, y.to_f32() * 135.0f32)
+                let .Some(ground) = camera.unproject_ground([across, down], SCREEN) else { return }
+                let .Some(span) = piece.span(ground[1] - 0.01f32, ground[1] + 0.01f32) else {
+                    assert false
+                    return
+                }
+                assert span[0] - 0.01f32 <= ground[0] && ground[0] <= span[1] + 0.01f32
+            } }
+            let held = piece.farther()
+            assert piece.serves(piece) && held.serves(piece)
+            let far = piece.ends()[2] - piece.ends()[0]
+            for (moved, serves) in [(0.05f32, true), (0.5f32, false)] {
+                let next = Placement.over([2000.0f32 + far * moved, 900.0f32], height).on(SIZE, DEFINES)
+                assert held.serves(Footing.of(next.view_projection(SCREEN), 5.0f32, 30.0f32) ?? piece) == serves
+            }
+            // One that comes down needs less, and at last so much less that a list of its own pays.
+            let down = Placement.over([2000.0f32, 900.0f32], height * 0.9f32).on(SIZE, DEFINES)
+            assert held.serves(Footing.of(down.view_projection(SCREEN), 5.0f32, 30.0f32) ?? piece)
+            let near = Placement.over([2000.0f32, 900.0f32], height * 0.4f32 + 30.0f32).on(SIZE, DEFINES)
+            assert height < 200.0f32 || !held.serves(Footing.of(near.view_projection(SCREEN), 5.0f32, 30.0f32) ?? held)
+        }
+        // A picture that shows the horizon has no such piece.
+        let camera = Placement.over([2000.0f32, 900.0f32], 300.0f32).on(SIZE, DEFINES)
+        camera.pose = .Free(Free.new(0.6f32, -0.05f32, Lens.MAP))
+        assert Footing.of(camera.view_projection(SCREEN), 5.0f32, 30.0f32) is .None
     }
 }

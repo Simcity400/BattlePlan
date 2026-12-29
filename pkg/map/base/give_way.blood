@@ -12,3 +12,14 @@ pub fn GiveWay.ask(way: GiveWay, is_wanted: bool) { way.is_wanted.store(is_wante
 pub fn GiveWay.is_asked(way: GiveWay) -> bool { way.is_wanted.load(.Acquire) }
 /// None: somebody waits for this work itself, and it goes through to its end.
 pub fn gives_way(way: Option<view GiveWay>) -> bool { if way is .Some(own) { own.is_asked() } else { false } }
+
+/// At which hour the map is, for whoever works beside it for an hour that somebody may leave meanwhile. None while time plays: that is asked for ahead.
+pub struct HourNow { priv hour: std.sync.Atomic<i64> }
+priv const NO_HOUR: i64 = std.i64.MIN
+pub fn HourNow.new() -> HourNow { HourNow { hour: std.sync.Atomic.new(NO_HOUR) } }
+pub fn HourNow.go_to(now: HourNow, hour: Option<i32>) { now.hour.store(if hour is .Some(own) { own.to_i64() } else { NO_HOUR }, .Release) }
+/// Whether it is another one by now.
+pub fn HourNow.has_left(now: HourNow, hour: i32) -> bool {
+    let own = now.hour.load(.Acquire)
+    own != NO_HOUR && own != hour.to_i64()
+}

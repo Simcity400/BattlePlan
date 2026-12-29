@@ -6,6 +6,7 @@ pub shareable extern service Native {
     /// 0 when it was accepted, or the system's number for why not. Linux accepts all of them and stays at 0: lowering a
     /// thread needs no right there, but raising it again would.
     fn set_level(level: i32) -> u32 = "sys_thread_set_level"
+    fn give_way(yes: i32) -> i32 = "sys_process_give_way"
     /// The processors the process may run on, as bits. Where Windows has more than one group of them, as many bits as
     /// there are processors.
     fn process_processors() -> u64 = "sys_process_processors"
@@ -14,7 +15,9 @@ pub shareable extern service Native {
     fn memory(process: u64, mut out: [u64]) -> i32 = "sys_process_memory"
     fn available_memory() -> u64 = "sys_available_memory"
     @target(os = "linux") priv fn kb_field(text: std.ffi.CStr, name: std.ffi.CStr) -> u64 = "sys_process_kb_field"
+    @target(os = "linux") priv fn short_in(meminfo: std.ffi.CStr, zones: std.ffi.CStr, page: u64) -> i32 = "sys_memory_short_in"
     fn memory_fits(bytes: u64) -> i32 = "sys_memory_fits"
+    fn memory_is_short() -> i32 = "sys_memory_is_short"
     fn thread_ns() -> u64 = "sys_thread_ns"
     fn process_ns() -> u64 = "sys_process_ns"
     fn hasten(on: i32) = "sys_process_hasten"
@@ -50,6 +53,8 @@ pub fn available_memory() -> Option<u64> needs { Native } {
     let bytes = Native.available_memory()
     if bytes > 0 { .Some(bytes) } else { .None }
 }
+/// Whether the system says that the whole computer is short of memory. No line of ours: Windows' notification to all programs, and on Linux whether what it calls available has come down to the low watermarks of its zones, where the kernel begins to take pages back.
+pub fn memory_is_short() -> bool needs { Native } { Native.memory_is_short() != 0 }
 /// Whether the system would give the process so many bytes at this moment, about 10 us. An allocation that fails ends the program, so whoever is about to take much and can wait asks first.
 pub fn memory_fits(bytes: u64) -> bool needs { Native } { Native.memory_fits(bytes) != 0 }
 /// The processor time of this thread and of the whole process, in the system's coarse steps.

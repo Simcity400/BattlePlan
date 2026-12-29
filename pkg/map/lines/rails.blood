@@ -24,7 +24,7 @@ pub fn Rails.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut
     let layers = basis.layers()
     let places = content.map.positions.read_buildings(layers)?
     let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
-    let read = layers.graphics_define("railways", shown, basis.rules, { own => try RailRules.read(own) })
+    let read = layers.graphics_define("railways", shown, basis.drawing_rules(), { own => try RailRules.read(own) })
     let rules: RailRules = match move read {
         .Ok(own) => own
         .Err(failure) => fail failure
@@ -223,11 +223,6 @@ pub struct RailStrips {
     wanted: Vec<u32> = []
     pairs: Vec<(u64, u32)> = []
     found: Vec<Bridge> = []
-    /// The network that is being laid while `is_begun`, how many of `wanted` are done, and from which province on its bridges are still to be found: none, if they stay.
-    laying: RailNetwork = RailNetwork {}
-    is_begun: bool = false
-    done: u64 = 0
-    bridges_from: Option<u32> = .None
 }
 
 pub fn RailStrips.nothing() -> RailStrips { RailStrips {} }
@@ -241,56 +236,36 @@ priv const SOURCE: u8 = 4
 /// `Basis.heights`.
 ///
 /// A frame: one comparison for each province with a railway, and the curves of those that differ, shared out when there are many.
-pub fn RailStrips.make(mut strips: RailStrips, rails: Rails, heights: map.base.HeightField, network: RailNetwork) needs { std.tasks.Tasks, sys.maths.C } { let _ = strips.renew(rails.ways, heights, network, .None) }
+pub fn RailStrips.make(mut strips: RailStrips, rails: Rails, heights: map.base.HeightField, network: RailNetwork, shares: bool = true) needs { std.tasks.Tasks, sys.maths.C } { strips.renew(rails.ways, heights, network, shares) }
 
-/// The same for so many nanoseconds, on this thread alone. Whether all of it is there: until then nobody may look at it, and the next call with the same network goes on.
-pub fn RailStrips.make_some(mut strips: RailStrips, rails: Rails, heights: map.base.HeightField, network: RailNetwork, share: u64) -> bool needs { std.tasks.Tasks, sys.maths.C } { strips.renew(rails.ways, heights, network, .Some(share)) }
-
-fn RailStrips.renew(mut strips: RailStrips, ways: RailWays, heights: map.base.HeightField, network: RailNetwork, share: Option<u64>) -> bool needs { std.tasks.Tasks, sys.maths.C } {
-    let until = if share is .Some(most) { std.perf.now_ns() + most } else { std.u64.MAX }
-    if !strips.is_begun && strips.made_for == network { return true }
-    if !strips.is_begun || strips.laying != network { strips.begin(network) }
-    if share is .None && strips.wanted.len() - strips.done >= 64 {
-        let provinces = [strips.runs[at.to_u64()].province for at in strips.wanted.view_of()[strips.done..]]
+fn RailStrips.renew(mut strips: RailStrips, ways: RailWays, heights: map.base.HeightField, network: RailNetwork, shares: bool = true) needs { std.tasks.Tasks, sys.maths.C } {
+    if strips.made_for == network { return }
+    let moves_bridges = strips.compare(network)
+    strips.begin(network)
+    if shares && strips.wanted.len() >= 64 {
+        let provinces = [strips.runs[at.to_u64()].province for at in strips.wanted]
         let made = std.tasks.par_map_dynamic(provinces, 16) { province =>
             let own = HeldRun { province }
             own.fill(ways, heights, network)
             own
         }
+        let next: u64 = 0
         for own in move made {
-            strips.runs[strips.wanted[strips.done].to_u64()] = own
-            strips.done += 1
+            strips.runs[strips.wanted[next].to_u64()] = own
+            next += 1
         }
+    } else {
+        for at in strips.wanted { strips.runs[at.to_u64()].fill(ways, heights, network) }
     }
-    while strips.done < strips.wanted.len() {
-        let place = strips.wanted[strips.done].to_u64()
-        strips.runs[place].fill(ways, heights, network)
-        strips.done += 1
-        if std.perf.now_ns() >= until { return false }
-    }
-    if strips.bridges_from is .Some(first) {
-        strips.bridges_from = strips.find_bridges(ways, heights, network, first, until)
-        if strips.bridges_from is .Some(_) { return false }
+    if moves_bridges {
+        strips.find_bridges(ways, heights, network)
         strips.sort_bridges()
     }
     strips.made_for.copy_from(network)
-    strips.is_begun = false
-    true
 }
 
 /// Finds out what of the network differs from the one before, and puts the runs that stay where they belong.
 priv fn RailStrips.begin(mut strips: RailStrips, network: RailNetwork) {
-    // What was laid of another network and never finished is nothing to go on from.
-    let is_broken = strips.is_begun
-    if is_broken {
-        strips.runs.clear()
-        strips.made_for = RailNetwork.nothing()
-    }
-    strips.is_begun = true
-    strips.done = 0
-    strips.laying.copy_from(network)
-    let moves_bridges = strips.compare(network)
-    strips.bridges_from = if moves_bridges || is_broken { .Some(0) } else { .None }
     strips.pairs.clear()
     strips.found.clear()
     std.mem.swap(mut strips.runs, mut strips.before)
@@ -408,12 +383,11 @@ priv fn stamp_of(vertices: Vec<[f32; 6]>) -> u64 {
     out
 }
 
-/// Finds the bridges of all pairs that a railway joins, whichever way it goes, for the provinces from `from_` on. With which one the next call goes on, if the time is over.
-priv fn RailStrips.find_bridges(mut strips: RailStrips, ways: RailWays, heights: map.base.HeightField, network: RailNetwork, from_: u32, until: u64) -> Option<u32> needs { sys.maths.C } {
-    for province in from_..std.num.max(network.starts.len(), 1).to_u32() - 1 {
+/// Find all bridges touched by the network, whichever way the railway goes.
+priv fn RailStrips.find_bridges(mut strips: RailStrips, ways: RailWays, heights: map.base.HeightField, network: RailNetwork) needs { sys.maths.C } {
+    for province in 0u32..std.num.max(network.starts.len(), 1).to_u32() - 1 {
         let (first, end) = network.span(province)
         if first == end { continue }
-        if province > from_ && std.perf.now_ns() >= until { return .Some(province) }
         for at in first..end {
             let other = network.neighbours[at]
             // Seen from the smaller number, unless the railway only goes the other way.
@@ -428,7 +402,6 @@ priv fn RailStrips.find_bridges(mut strips: RailStrips, ways: RailWays, heights:
             })
         }
     }
-    .None
 }
 /// Puts them into the order of the pairs.
 priv fn RailStrips.sort_bridges(mut strips: RailStrips) {
@@ -479,12 +452,6 @@ fn RailFade.go(mut fade: RailFade, is_above: bool, speed: f32, time: f32, jumps:
     }
     fade.last = .Some(time)
     fade.alpha
-}
-
-/// Stands at 0 while what it fades has not been read yet, so that it comes up from there.
-pub fn RailFade.hold(mut fade: RailFade, time: f32) {
-    fade.alpha = 0.0f32
-    fade.last = .Some(time)
 }
 
 /// Whether anything is seen of it at all.

@@ -152,6 +152,10 @@ impl facts.sweep.Sweep for DivisionEventSweep {
         let (log, _) = sweep.book.finish(through)
         sweep.log = move log
     }
+    fn shed(mut sweep: DivisionEventSweep) -> Option<Vec<u8>> {
+        if sweep.book.weight() + sweep.rows.len() * std.mem.size_of<DivisionEvent>() < facts.sweep.WORTH_SHEDDING { return .None }
+        facts.sweep.part_of(DivisionEvents { log: sweep.book.shed(), rows: std.mem.take(mut sweep.rows), texts: sweep.texts.shed() })
+    }
 }
 /// `id`: the row's place among those of its hour.
 priv fn DivisionEventSweep.take(mut sweep: DivisionEventSweep, past: facts.sweep.Past, row: u32, id: u64) {

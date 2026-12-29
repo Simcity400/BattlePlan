@@ -886,8 +886,8 @@ def choices():
     card = lambda number, kind, backend="Vulkan", **more: {"name": f"Card {number} ({kind[:3]})", "kind": kind, "backend": backend, "compute": True, "textures": True, "presents": True, **more}
     for power in ("none", "low-power", "high-performance"):
         lists = [[], *([card(1, kind)] for kind in kinds), *([card(1, a), card(2, b, "Gl")] for a, b in itertools.product(kinds, repeat=2))]
-        lists += [[card(1, "DiscreteGpu", "Dx12", **{lacks: False}), card(2, kind), card(3, kind)] for lacks in ("compute", "textures", "presents") for kind in kinds]
-        lists += [[card(1, "DiscreteGpu", compute=False), card(2, "Cpu", "Gl", textures=False), card(3, "Other", "Dx12", presents=False)],
+        lists += [[card(1, "DiscreteGpu", "Vulkan", **{lacks: False}), card(2, kind), card(3, kind)] for lacks in ("compute", "textures", "presents") for kind in kinds]
+        lists += [[card(1, "DiscreteGpu", compute=False), card(2, "Cpu", "Gl", textures=False), card(3, "Other", "Vulkan", presents=False)],
                   [card(1, "Cpu"), card(2, "Cpu"), card(3, "VirtualGpu"), card(4, "Other"), card(5, "Other")],
                   [card(1, "Cpu", presents=False), card(2, "Cpu"), card(3, "DiscreteGpu", textures=False, presents=False)]]
         made += [{"power": power, "candidates": cards} for cards in lists]

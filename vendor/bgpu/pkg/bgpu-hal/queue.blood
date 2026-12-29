@@ -6,42 +6,36 @@ pub linear struct Queue {
     priv backend: Backend
     priv noop: Vec<bgpu_hal.noop.Queue>
     priv vulkan: Vec<bgpu_hal.vulkan.Queue>
-    priv dx12: Vec<bgpu_hal.dx12.Queue>
+
     priv gles: Vec<bgpu_hal.gles.Queue>
 }
 
 fn Queue.from_noop(move q: bgpu_hal.noop.Queue) -> Queue {
     let one: Vec<bgpu_hal.noop.Queue> = Vec.new_linear()
     one.push_linear(move q)
-    Queue { backend: .Noop, noop: move one, vulkan: Vec.new_linear(), dx12: Vec.new_linear(), gles: Vec.new_linear() }
+    Queue { backend: .Noop, noop: move one, vulkan: Vec.new_linear(), gles: Vec.new_linear() }
 }
 
 fn Queue.from_vulkan(move q: bgpu_hal.vulkan.Queue) -> Queue {
     let one: Vec<bgpu_hal.vulkan.Queue> = Vec.new_linear()
     one.push_linear(move q)
-    Queue { backend: .Vulkan, noop: Vec.new_linear(), vulkan: move one, dx12: Vec.new_linear(), gles: Vec.new_linear() }
-}
-
-fn Queue.from_dx12(move q: bgpu_hal.dx12.Queue) -> Queue {
-    let one: Vec<bgpu_hal.dx12.Queue> = Vec.new_linear()
-    one.push_linear(move q)
-    Queue { backend: .Dx12, noop: Vec.new_linear(), vulkan: Vec.new_linear(), dx12: move one, gles: Vec.new_linear() }
+    Queue { backend: .Vulkan, noop: Vec.new_linear(), vulkan: move one, gles: Vec.new_linear() }
 }
 
 fn Queue.from_gles(move q: bgpu_hal.gles.Queue) -> Queue {
     let one: Vec<bgpu_hal.gles.Queue> = Vec.new_linear()
     one.push_linear(move q)
-    Queue { backend: .Gles, noop: Vec.new_linear(), vulkan: Vec.new_linear(), dx12: Vec.new_linear(), gles: move one }
+    Queue { backend: .Gles, noop: Vec.new_linear(), vulkan: Vec.new_linear(), gles: move one }
 }
 
 /// The queue of the Vulkan back end, which `q` must be of.
 fn Queue.as_vulkan(q: Queue) -> view bgpu_hal.vulkan.Queue { q.vulkan[0] }
 
 pub fn Queue.close(move q: Queue) needs { Gpu } {
-    let Queue { noop: n, vulkan: v, dx12: x, gles: g, .. } = move q
+    let Queue { noop: n, vulkan: v, gles: g, .. } = move q
     n.drain_with(|move x: bgpu_hal.noop.Queue| { bgpu_hal.noop.Queue.close(move x) })
     v.drain_with(|move x: bgpu_hal.vulkan.Queue| { bgpu_hal.vulkan.Queue.close(move x) })
-    x.drain_with(|move x: bgpu_hal.dx12.Queue| { bgpu_hal.dx12.Queue.close(move x) })
+
     g.drain_with(|move x: bgpu_hal.gles.Queue| { bgpu_hal.gles.Queue.close(move x) })
 }
 
@@ -62,7 +56,7 @@ pub fn Queue.submit(q: Queue, command_buffers: [CommandBuffer], surface_textures
     match q.backend {
         .Noop => q.noop[0].submit(command_buffers, fence, value),
         .Vulkan => q.vulkan[0].submit(command_buffers, surface_textures, fence, value)?,
-        .Dx12 => q.dx12[0].submit(command_buffers, fence, value)?,
+
         .Gles => q.gles[0].submit(command_buffers, fence, value)?,
     }
 }
@@ -79,7 +73,7 @@ pub fn Queue.present(q: Queue, surface: Surface, texture: SurfaceTexture, damage
     match q.backend {
         .Noop => (),
         .Vulkan => q.vulkan[0].present(surface.vulkan[0], texture, damage_rects)?,
-        .Dx12 => surface.dx12[0].present()?,
+
         .Gles => surface.gles[0].present(q.gles[0].common, damage_rects)?,
     }
 }
@@ -89,7 +83,7 @@ pub fn Queue.wait_for_idle(q: Queue) needs { Gpu, std.Log } fails { DeviceError 
     match q.backend {
         .Noop => (),
         .Vulkan => q.vulkan[0].wait_for_idle()?,
-        .Dx12 => q.dx12[0].wait_for_idle()?,
+
         .Gles => q.gles[0].wait_for_idle(),
     }
 }
@@ -99,7 +93,7 @@ pub fn Queue.get_timestamp_period(q: Queue) -> f32 {
     match q.backend {
         .Noop => 1.0,
         .Vulkan => q.vulkan[0].get_timestamp_period(),
-        .Dx12 => q.dx12[0].timestamp_period,
+
         .Gles => 1.0,
     }
 }

@@ -142,7 +142,10 @@ pub fn Shifts.move_to(mut shifts: Shifts, mut batch: Batch, step: CameraMove) ->
         shifts.wanted.push(own.whole)
     }
     for at in 0..shifts.wanted.len() { if shifts.wanted[at] != batch.pushed_by(at.to_u32()) { moved.anchors_moved += 1 } }
-    if moved.anchors_moved > 0 { batch.moves += 1 }
+    if moved.anchors_moved > 0 {
+        batch.moves += 1
+        batch.moved_all = true
+    }
     std.mem.swap(mut batch.pushed, mut shifts.wanted)
     batch.number_icons()
     shifts.largest = largest

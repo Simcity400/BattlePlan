@@ -1,0 +1,84 @@
+/// The logs of naval battles and of sinkings by country (`facts.sweep.Whose`).
+namespace facts.naval
+
+/// A battle by the number of its combat. A result that names none goes to everybody who has one. The links and the hours of battles are looked up by battle and not by country, so a leaf has neither.
+impl facts.sweep.Whose for NavalBattles {
+    fn goes_on() -> bool { true }
+    fn whose(found: NavalBattles) -> Vec<(u64, u32)> {
+        let all: Vec<(u64, u32)> = [(own.combat, record.write.NOBODY) for own in found.lives]
+        for own in found.live { for side in own.sides { for slot in found.sides[side.to_u64()].slots { all.push((found.lives[own.battle.to_u64()].combat, slot)) } } }
+        for own in found.results {
+            all.push((own.combat, record.write.NOBODY))
+            for side in own.sides { for slot in found.sides[side.to_u64()].slots { all.push((own.combat, slot)) } }
+        }
+        all.sort()
+        all.dedup()
+        all
+    }
+    fn about_these(found: NavalBattles, things: [u64]) -> NavalBattles {
+        let (lives, crews, sides, reasons) = (facts.sweep.Moved.of(found.lives.len()), facts.sweep.Moved.of(found.crews.len()), facts.sweep.Moved.of(found.sides.len()), facts.sweep.Moved.of(found.reasons.len()))
+        for at in 0..found.lives.len() { if facts.sweep.is_among(things, found.lives[at].combat) { let _ = lives.place(at.to_u32()) } }
+        let own = NavalBattles.nothing()
+        own.lives = [found.lives[at.to_u64()] for at in lives.taken()]
+        for sight in found.live { if lives.has(sight.battle) { own.live.push(LiveSight { battle: lives.place(sight.battle), sides: [sides.place(sight.sides[0]), sides.place(sight.sides[1])], ..sight }) } }
+        for ship in found.fallen { if lives.has(ship.battle) { own.fallen.push(FallenShip { battle: lives.place(ship.battle), ..ship }) } }
+        for sight in found.rosters { if lives.has(sight.battle) { own.rosters.push(RosterSight { battle: lives.place(sight.battle), roster: crews.place(sight.roster), ..sight }) } }
+        for gone in found.gone { if lives.has(gone.battle) { own.gone.push(LiveGone { battle: lives.place(gone.battle), ..gone }) } }
+        let others: Set<u64> = Set.new()
+        for sight in found.results {
+            if !facts.sweep.is_among(things, sight.combat) { let _ = others.insert(sight.result); continue }
+            own.results.push(ResultSight { sides: [sides.place(sight.sides[0]), sides.place(sight.sides[1])], ..sight })
+        }
+        // One that this run never saw is that of a battle of an earlier run, whoever fought it.
+        for gone in found.results_gone { if !others.contains(gone.result) { own.results_gone.push(gone) } }
+        own.crews = [found.crews[at.to_u64()].clone() for at in crews.taken()]
+        for at in sides.taken() { let side: view FoundCountries = found.sides[at.to_u64()]; own.sides.push(FoundCountries { slots: side.slots.clone(), why: reasons.maybe(side.why) }) }
+        for hours in found.dark { own.dark.push(facts.kit.DarkHours { why: reasons.place(hours.why), ..hours }) }
+        own.reasons = reasons.texts(found.reasons)
+        own
+    }
+    /// Which ships were afloat in the run's first hour: by that a battle is known to have ended without a loss over a load.
+    fn has_shares() -> bool { true }
+    fn nobody(found: NavalBattles, _first: i32, _left: Option<i32>) -> NavalBattles {
+        let own = facts.sweep.Whose.about_these(found, [])
+        own.first = found.first.clone()
+        own
+    }
+    fn shares(mut own: Vec<NavalBattles>, runs: [u32], nobodies: Vec<NavalBattles>) -> bool {
+        if own.len() != runs.len() || nobodies.len() != runs.len() { return false }
+        for at in 0..own.len() { own[at].first = nobodies[at].first.clone() }
+        true
+    }
+}
+
+/// A ship that was sunk is the same entry in the list of every run.
+impl facts.sweep.Whose for NavalSinkings {
+    fn goes_on() -> bool { true }
+    fn whose(found: NavalSinkings) -> Vec<(u64, u32)> {
+        let things: Vec<u64> = [facts.sweep.thing_of(entry_bytes(ship)) for ship in found.ships]
+        let all: Vec<(u64, u32)> = []
+        for copy in found.copies {
+            all.push((things[copy.ship.to_u64()], record.write.NOBODY))
+            for place in [copy.victim, copy.killer] { if place is .Some(own) { all.push((things[copy.ship.to_u64()], found.places[own.to_u64()].slot)) } }
+        }
+        all
+    }
+    fn about_these(found: NavalSinkings, things: [u64]) -> NavalSinkings {
+        let (ships, places, words) = (facts.sweep.Moved.of(found.ships.len()), facts.sweep.Moved.of(found.places.len()), facts.sweep.Moved.of(found.words.len()))
+        if !things.is_empty() { for at in 0..found.ships.len() { if facts.sweep.is_among(things, facts.sweep.thing_of(entry_bytes(found.ships[at]))) { let _ = ships.place(at.to_u32()) } } }
+        let own = NavalSinkings { dark: found.dark.clone(), reasons: found.reasons.clone(), ..NavalSinkings.nothing() }
+        for at in 0..found.readings.len() {
+            let (from, end) = found.span(at)
+            let first = own.copies.len().to_u32()
+            for copy in found.copies.view_of()[from..end] {
+                if !ships.has(copy.ship) { continue }
+                own.copies.push(SunkCopy { ship: ships.place(copy.ship), victim: places.maybe(copy.victim), killer: places.maybe(copy.killer), word: words.place(copy.word), killer_word: words.place(copy.killer_word), ..copy })
+            }
+            if own.copies.len().to_u32() > first { own.readings.push(SunkReading { first, ..found.readings[at] }) }
+        }
+        own.ships = [found.ships[at.to_u64()].clone() for at in ships.taken()]
+        own.places = [found.places[at.to_u64()].clone() for at in places.taken()]
+        own.words = [found.words[at.to_u64()].clone() for at in words.taken()]
+        own
+    }
+}

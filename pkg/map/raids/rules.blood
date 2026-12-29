@@ -463,8 +463,8 @@ fn RaidHour.equipment_category(hour: RaidHour, name: str) -> u64 fails { content
     hour.equipment.category(own)
 }
 
-/// How fast a raid's unit goes, in the game's fixed numbers.
-fn RaidHour.speed_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, kind: content.raids.RaidType) -> i64 fails { content.Refused } {
+/// How fast a raid's unit goes, in the game's fixed numbers. `rules`: `Raids.rules` where it is told, `Raids.drawing` where the unit is drawn.
+fn RaidHour.speed_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, kind: content.raids.RaidType, rules: RaidRules) -> i64 fails { content.Refused } {
     let read: Result<Option<record.tables.domains.projects.RaidSpeedInputRow>, record.Invalid> = try hour.frame.find(record.derive.pair_key(raid.id, raid.reference_type))
     match read {
         .Err(invalid) => fail refused("the raid unit's speed inputs are withheld: ${invalid.why}")
@@ -472,9 +472,7 @@ fn RaidHour.speed_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRo
         .Ok(.Some(row)) => {
             let ace = AceFactors { effectiveness: hour.country_factor(row.ace_owner, false)?, bonuses: hour.country_factor(row.wing_country, true)? }
             let carriage = hour.carriage_of(kind)?
-            let .Some(speeds) = hour.raids.rules.unit_speeds else { fail refused("NMilitary.LAND_SPEED_MODIFIER, NNavy.NAVAL_SPEED_MODIFIER or NNavy.NAVAL_TRANSFER_BASE_SPEED cannot be read") }
-            let .Some(faster) = hour.raids.rules.unit_speed_multiplier else { fail refused("NRaids.RAID_UNIT_SPEED_MULTIPLIER cannot be read") }
-            raid_speed(carriage, row, ace, speeds, hour.raids.rules, faster, kind.speed_multiplier_raw)
+            raid_speed(carriage, row, ace, rules, kind.speed_multiplier_raw)?
         }
     }
 }
@@ -499,32 +497,37 @@ priv fn RaidHour.country_factor(hour: RaidHour, slot: Option<u32>, bonuses: bool
 @overflow(wrap)
 fn times(a: i64, b: i64) -> i64 { a * b / 100_000 }
 
-/// `speeds` are how fast units go on land, ships at sea, and convoys.
 @overflow(wrap)
-fn raid_speed(carriage: Carriage, row: record.tables.domains.projects.RaidSpeedInputRow, ace: AceFactors, speeds: [i64; 3], rules: RaidRules, faster: i64, own: i64) -> i64 {
+fn raid_speed(carriage: Carriage, row: record.tables.domains.projects.RaidSpeedInputRow, ace: AceFactors, rules: RaidRules, own: i64) -> i64 fails { content.Refused } {
+    let faster = ruled(rules.unit_speed_multiplier)?
     let unit: i64 = match carriage {
         .Planes => {
             let best: Option<i64> = .None
             for speed in row.transport_speeds { best = .Some(if best is .Some(before) { std.num.max(before, speed) } else { speed }) }
-            if row.transport_fallback != 0 { 100_000 } else if best is .Some(most) { times(most, speeds[0]) } else { 100_000 }
+            if row.transport_fallback != 0 { 100_000 } else if best is .Some(most) { times(most, ruled(rules.land_speed)?) } else { 100_000 }
         }
-        .Convoys => times(speeds[1], speeds[2])
+        .Convoys => {
+            let speeds = ruled(rules.sea_speeds)?
+            times(speeds[0], speeds[1])
+        }
         .Unit => {
-            if row.wing_max_speed is .Some(wing) { times(times(ace_factor(row, ace, rules), wing), speeds[0]) } else if row.army_max_speed is .Some(army) { times(army, speeds[0]) } else { 0 }
+            if row.wing_max_speed is .Some(wing) { times(times(ace_factor(row, ace, rules)?, wing), ruled(rules.land_speed)?) } else if row.army_max_speed is .Some(army) { times(army, ruled(rules.land_speed)?) } else { 0 }
         }
     }
     times(times(unit, faster), own)
 }
 /// How much faster a wing is for its ace. A small wing gets more of him.
 @overflow(wrap)
-priv fn ace_factor(row: record.tables.domains.projects.RaidSpeedInputRow, ace: AceFactors, rules: RaidRules) -> i64 {
+priv fn ace_factor(row: record.tables.domains.projects.RaidSpeedInputRow, ace: AceFactors, rules: RaidRules) -> i64 fails { content.Refused } {
     if row.ace_present == 0 || row.ace_alive == 0 { return 100_000 }
-    let share = if row.ace_wing_planes is .Some(planes) { ace_wing_scale(planes.to_i64(), rules.ace_wing_size, rules.ace_wing_size_max_bonus) } else { 100_000 }
+    let share = if row.ace_wing_planes is .Some(planes) { ace_wing_scale(planes.to_i64(), ruled(rules.ace_wing)?) } else { 100_000 }
     let more = times(ace.effectiveness + 100_000, times(row.ace_speed, share)) + 100_000
     if row.ace_type_speed != 0 { more + ace.bonuses } else { more }
 }
+/// `rule`: `RaidRules.ace_wing`.
 @overflow(wrap)
-fn ace_wing_scale(planes: i64, wing_size: i64, most: i64) -> i64 {
+fn ace_wing_scale(planes: i64, rule: [i64; 2]) -> i64 {
+    let (wing_size, most) = (rule[0], rule[1])
     // A damaged recording may have so many planes that the product runs over to nothing.
     let divisor = planes * 100_000
     if divisor == 0 { return 100_000 }

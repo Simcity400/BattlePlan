@@ -11,6 +11,6 @@
    "so": [
     "page_of = lambda id: one(defaults.layouts.pages, id=id).layouts[0].placements",
     "it.app.page.id == 'overview' and sorted((each.kind, each.view) for each in it.app.page.widgets) == sorted((each.view.kind, each.view.view) for each in page_of('overview'))",
-    "len(it.dashboard.widgets) == len(page_of('overview')) and all(drawn.hidden is False and (drawn.body in ('picture', 'choose') or drawn.body == 'not-recorded' and drawn.reason.strip()) for drawn in it.dashboard.widgets)"]}
+    "len(it.dashboard.widgets) == len(page_of('overview')) and all(drawn.hidden is False and (drawn.body in ('picture', 'choose') or drawn.body == 'not-recorded' and drawn.reason is None) for drawn in it.dashboard.widgets)"]}
  ]
 }

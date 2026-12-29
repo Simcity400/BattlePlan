@@ -38,6 +38,7 @@ WRONG = {
     "I": ("the first sprite of a name counts", f"{G}/resources.blood", ".then(a.file.cmp(b.file)).then(a.at.cmp(b.at))", ".then(b.file.cmp(a.file)).then(b.at.cmp(a.at))", G),
 }
 if sys.argv[2:3] == ["together"]:
+    # In one build and one run: each has to fail a test of its own.
     right, folders = {}, set()
     try:
         for letter in sys.argv[3:]:

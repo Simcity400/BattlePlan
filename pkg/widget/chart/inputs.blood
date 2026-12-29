@@ -17,7 +17,6 @@ pub fn ChartLayout.place(l: ChartLayout, c: TimeChart, key: draw.marks.Key) -> O
     for held_marker in l.markers { let own = ChartPlace.Marker(c.markers[held_marker.marker].key.text.clone()); if own.key() == key { return .Some(own) } }
     for gap in l.gaps { let own = ChartPlace.Gap(c.gaps[gap.gap].name()); if own.key() == key { return .Some(own) } }
     for gap in l.marker_gaps { let own = ChartPlace.MarkerGap("m${c.marker_gaps[gap.gap].name()}"); if own.key() == key { return .Some(own) } }
-    if l.months is .Some(m) { for bar in m.bars { if bar.dark is .Some(gap) { let own = ChartPlace.Gap(c.gaps[gap].name()); if own.key() == key { return .Some(own) } } } }
     .None
 }
 /// Whether the place is still drawn.
@@ -40,7 +39,6 @@ priv fn is_drawn(l: ChartLayout, c: TimeChart, place: ChartPlace) -> bool {
         .Marker(name) => l.markers.any({ own => c.markers[own.marker].key.text == name })
         .MarkerGap(name) => l.marker_gaps.any({ own => "m${c.marker_gaps[own.gap].name()}" == name })
         .Gap(name) => {
-            if l.months is .Some(m) { for bar in m.bars { if bar.dark is .Some(gap) { if c.gaps[gap].name() == name { return true } } } }
             l.gaps.any({ own => c.gaps[own.gap].name() == name })
         }
     }
@@ -182,7 +180,7 @@ priv fn announced(c: TimeChart, l: ChartLayout, line: Option<u64>, hour: i32) ->
             figure = .None
             for part in bar.parts { if part.line == own { figure = .Some(part.figure.clone()) } }
         }
-        let words = if figure is .Some(own) { c.printed(own).spoken } else if bar.is_outside { NONE_HELD.clone() } else { value.missing.NOT_RECORDED.clone() }
+        let words = if figure is .Some(own) { c.printed(own).spoken } else { return .Some("$name, ${slot_title(m, slot)}") }
         return .Some("$name, ${slot_title(m, slot)}: $words")
     } }
     let .Some(said) = c.said_at(line ?? all[0], hour) else { return .None }

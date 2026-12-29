@@ -75,6 +75,8 @@ priv struct EtaMemo {
     kept: Map<(u64, u64, bool), KeptValues>
     fresh: Map<(u64, u64, bool), KeptValues>
     fuels: Map<u64, i64>
+    /// Where the objects of references lie in this hour.
+    objects: Map<u64, Option<u64>>
     /// What the one that is being read has asked for of all this (fleet_counter_pieces.blood).
     shared: Vec<SharedInput>
 }
@@ -86,7 +88,7 @@ priv struct KeptValues { values: [engine.memory.ModifierValue; 5], certificate: 
 priv fn new_eta() -> EtaMemo {
     EtaMemo {
         state: 0, references: engine.equipment.ScopedResolver.new(), countries: .None, weather: .None, ocean: .None, values: Map.new(), weathers: Map.new(), fleets: Map.new()
-        operands: [.None; 5], eligibility: .None, world: .None, locations: Map.new(), classes: Map.new(), class_values: Map.new(), leaders: Map.new(), kept: Map.new(), fresh: Map.new(), fuels: Map.new(), shared: []
+        operands: [.None; 5], eligibility: .None, world: .None, locations: Map.new(), classes: Map.new(), class_values: Map.new(), leaders: Map.new(), kept: Map.new(), fresh: Map.new(), fuels: Map.new(), objects: Map.new(), shared: []
     }
 }
 priv fn begin_eta(mut memo: EtaMemo, state: u64, world: Option<u64>) {
@@ -101,6 +103,7 @@ priv fn begin_eta(mut memo: EtaMemo, state: u64, world: Option<u64>) {
     memo.eligibility = .None
     memo.fresh.clear()
     memo.fuels.clear()
+    memo.objects.clear()
     memo.shared.clear()
     if world.is_none() || world != memo.world { forget_world(mut memo) }
     memo.world = world
@@ -422,19 +425,28 @@ priv fn find_admiral(fleet: u64, mut memo: EtaMemo, certify: u64 -> Option<(u64,
     leader
 }
 
+/// The object of a reference, `.None` for one that nothing has any more. It is asked for once an hour, whoever has it.
+priv fn followed(reference: u64, mut memo: EtaMemo) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let read: Result<Option<u64>, engine.memory.Refused> = if memo.objects.lookup(reference) is .Some(known) { .Ok(known) } else { try memo.references.resolve(reference) }
+    if read is .Ok(object) {
+        memo.objects.insert(reference, object)
+        memo.shared.push(.Reference { reference, object })
+    } else { memo.shared.push(.Unfollowed) }
+    known(read)?
+}
+
 /// What an officer attached to the task force adds when he is an admiral.
 priv fn add_officer(officer: u64, mut total: Terms, mut memo: EtaMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let commander = eta_field(the<TaskForceMission>(officer), TaskForceMission.HEADQUARTERS_COMMANDER)?
     if commander == 0 { return }
-    memo.shared.push(.Unfollowed)
     let reference = eta_field(the<TaskForceMission>(commander), TaskForceMission.COMMANDER_CHARACTER)?
-    let .Some(character) = memo.references.resolve(reference)? else { return }
+    let .Some(character) = followed(reference, mut memo)? else { return }
     check_eta(character, engine.equipment.Character.VTABLE_RVA)?
     if eta_field(the<engine.equipment.Character>(character), CHARACTER_HANDLE)? != reference { fail engine.memory.Refused { why: "fresh task-force commander character mismatch" } }
     let leader = eta_field(the<TaskForceMission>(character), TaskForceMission.CHARACTER_UNIT_LEADER)?
     if leader == 0 {
         let named = eta_field(the<TaskForceMission>(character), TaskForceMission.CHARACTER_UNIT_LEADER_REFERENCE)?
-        let .Some(found) = memo.references.resolve(named)? else { return }
+        let .Some(found) = followed(named, mut memo)? else { return }
         leader = found
     }
     if eta_field(the<TaskForceMission>(leader), TaskForceMission.UNIT_LEADER_KIND)? != NAVY_LEADER { return }

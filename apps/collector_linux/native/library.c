@@ -108,6 +108,7 @@ static void watch_over(void) {
         hear(requests == ANSWER_WAITS ? WHILE_ONE_WAITS : LOOKS_EVERY);
         if (core_answer(looks, NULL, OWN) == CALLED_OFF) break;
         requests = core_answer(looks_for_requests, NULL, OWN);
+        core_word_looks();
         if (GetTickCount64() - told < TELLS_EVERY) continue;
         told = GetTickCount64();
         core_answer(tells, NULL, OWN);
@@ -118,17 +119,6 @@ static u64 session;
 void core_session_is(u64 id) { session = id; }
 static u32 is_opened;
 void core_recording_opened(void) { is_opened = 1; }
-static void tell_plainly(void) {
-    static char error[600], text[1200];
-    Account account;
-    u64 length = 0;
-    core_account(&account);
-    core_reason((uint8_t *)error, sizeof error - 1, &length);
-    error[length] = 0;
-    for (char *c = error; *c; c++) if (*c < ' ' || *c > '~' || *c == '"' || *c == '\\') *c = '?';
-    int n = snprintf(text, sizeof text, "{\"state\":\"detached\",\"session\":%llu,\"drain_complete\":false,\"error\":\"%s\",\"hours\":%llu,\"dropped_frames\":%llu}", (unsigned long long)session, error, (unsigned long long)account.written, (unsigned long long)account.lost);
-    core_file_write(STATUS_FILE, (const uint8_t *)text, (size_t)n);
-}
 
 static void still_writing(u64 waiting) {
     enum { TELL_AGAIN = 10000 };
@@ -172,7 +162,7 @@ static void finish(void) {
     int is_free = step(releases, NULL);
 
     core_phase = P_STATUS;
-    if (core_has_session() && !step(tells, (void *)1)) tell_plainly();
+    if (core_has_session() && !step(tells, (void *)1)) core_tell_plainly(session, 0);
     is_free &= step(forgets, NULL);
     int reader_ended = core_reader() ? WaitForSingleObject(core_reader(), 0) == WAIT_OBJECT_0 : !atomic_load(&core_gone);
     if (all_end && !atomic_load(&core_gone)) core_reader_close();
@@ -181,7 +171,7 @@ static void finish(void) {
     if (!all_end || !is_free) core_stop(TRAPPED, OWN, "what this recording held in the game can't be given back");
     if (core_reason((uint8_t *)error, sizeof error - 1, &length)) { error[length] = 0; core_write_beside("bin/collector.error.txt", error); }
     core_step("done", NULL, -1);
-    let_go(OUTPUT); core_witness_close(); let_go(PROGRESS);
+    let_go(OUTPUT); core_witness_close(); let_go(PROGRESS); let_go(RESTS);
     core_say_done();
 }
 static void make_ready(void) {
@@ -194,6 +184,7 @@ static void make_ready(void) {
     core_threads_anew();
     core_progress_anew();
     core_moments_anew();
+    core_word_anew();
     atomic_store(&core_was_refused, 0);
     core_files_anew();
     atomic_store(&called_off, 0);
@@ -208,7 +199,7 @@ static void record(void) {
     }
     core_phase = P_BOOTSTRAP;
     if (is_later && !core_calls_end(OLD_CALLS)) core_stop(FAILED, OWN, "a call of the game from the recording before is still under way");
-    else if (!is_spoilt()) { core_notes_anew(); core_ledger_anew(); core_threads_anew(); core_times_anew(); }
+    else if (!is_spoilt()) { core_notes_anew(); core_notes_lie_ready(); core_ledger_anew(); core_threads_anew(); core_times_anew(); }
     is_later = 1;
     if (!atomic_load(&core_stopped) && core_answer(begins, NULL, OWN)) {
         core_phase = P_CALLBACK;

@@ -54,9 +54,9 @@ pub layer Known.Nothing: Known { }
 
 /// Remembers the flags of the definitions that a pass looks up.
 pub layer Known.Flags(): Known needs { Known } {
-    let flags: Shared<Mutex<Map<u32, Option<u32>>>> = Shared.new_mutex<Map<u32, Option<u32>>>(Map.new())
+    let flags: Mutex<Map<u32, Option<u32>>> = Mutex.new<Map<u32, Option<u32>>>(Map.new())
 
-    fn modifier_flags(key: u32) -> Option<Option<u32>> { Shared.with_mutex(flags) { mut kept => kept.lookup(key) } }
-    fn keep_modifier_flags(key: u32, found: Option<u32>) { Shared.with_mutex(flags) { mut kept => kept.insert(key, found) } }
+    fn modifier_flags(key: u32) -> Option<Option<u32>> { Mutex.with(flags) { mut kept => kept.lookup(key) } }
+    fn keep_modifier_flags(key: u32, found: Option<u32>) { Mutex.with(flags) { mut kept => kept.insert(key, found) } }
     ..
 }

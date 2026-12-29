@@ -18,6 +18,9 @@ priv fn classes_in(hour: i32, from: i32, ships: i64, sinkings: NavalSinkings, en
 }
 
 test "classes that add up to the ships are shown, and others are not" {
+    let early = classes_in(FEBRUARY + 3, FEBRUARY + 5, 0, two_destroyers(), ClassesEntry.first(), .Lost)
+    assert early.missing is .Some(why) && why.why == NOT_COUNTING && early.keys.is_empty()
+    assert [part.key.clone() for part in early.parts] == ["part:convoys"]
     let whole = classes_in(FEBRUARY + 3, FEBRUARY, 2, two_destroyers(), ClassesEntry.first(), .Lost)
     assert [part.key.clone() for part in whole.parts] == ["part:ship:destroyer", "part:convoys"]
     assert whole.figures[CLASSES_SHIPS].units == [0, 2] && whole.figures[CLASSES_PARTS].units == [0, 2] && said_at(whole, CLASSES_IDS + 1) is .None

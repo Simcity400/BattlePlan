@@ -134,6 +134,12 @@ impl facts.sweep.Lasting for MenLost {
     fn name() -> str { "men-lost" }
     fn version() -> u32 { 3 }
     fn is_sound(found: MenLost, first: i32, through: i32) -> bool { facts.sweep.Lasting.is_sound(found.log, first, through) }
+    fn joined(mut parts: Vec<MenLost>) -> Option<MenLost> {
+        let logs: Vec<EquipmentLosses> = []
+        for part in move std.mem.take(mut parts) { let MenLost { log } = part; logs.push(log) }
+        let log: Option<EquipmentLosses> = facts.sweep.Lasting.joined(mut logs)
+        .Some(MenLost { log: log? })
+    }
     fn memory(found: MenLost) -> u64 { facts.sweep.Lasting.memory(found.log) }
 }
 /// `sweep`: one that `LossSweep.of_men` began.

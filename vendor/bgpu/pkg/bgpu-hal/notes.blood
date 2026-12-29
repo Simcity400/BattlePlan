@@ -147,7 +147,7 @@ fn note_all<T: std.Copy>(mut list: Vec<T>, more: [T]) {
 
 /// An encoder that can do nothing, to stand in the place of one that is away.
 pub fn CommandEncoder.empty() -> CommandEncoder {
-    CommandEncoder { backend: .Noop, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() }
+    CommandEncoder { backend: .Noop, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() }
 }
 
 /// From now on calls are only written down, until [[CommandEncoder.play_notes]] or [[CommandEncoder.drop_notes]]. The encoder

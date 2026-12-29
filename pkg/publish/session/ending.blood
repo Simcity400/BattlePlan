@@ -34,23 +34,33 @@ pub struct Finalized {
     pub reports: Vec<SavedReport>
     /// What the user has to know of recorded hours, each once.
     pub concerns: Vec<str> = []
+    /// Campaigns of which hours still wait in the journal. Their recordings are among the others already, committed and named, and open with every hour that is in them.
+    pub later: std.BTreeSet<str>
 }
 
-pub fn Finalized.nothing() -> Finalized { Finalized { recordings: [], saved_campaigns: std.BTreeSet.new(), failed_campaigns: std.BTreeSet.new(), unsaved: [], errors: [], omitted: [], unrenamed: [], reports: [] } }
+pub fn Finalized.nothing() -> Finalized { Finalized { recordings: [], saved_campaigns: std.BTreeSet.new(), failed_campaigns: std.BTreeSet.new(), unsaved: [], errors: [], omitted: [], unrenamed: [], reports: [], later: std.BTreeSet.new() } }
 
 /// Ends a session whose collector writes no more. `live` is what the recorder had while the game ran, or a new one. Promote
 /// `lent.pace` before. `go_on` is asked after every record: when it says no, the journals stay and the session can be ended later.
 /// Findings are not made here (`publish.live.add_found`): the recording is whole and saved without them.
 pub fn finalize_session(places: Places, move live: Live, naming: Naming, lent: publish.live.Lent, destination: str -> Destination, go_on: () -> bool) -> Finalized needs { publish.Outside } fails { publish.Failed } {
-    let done = try finalize(places, mut live, naming, lent, destination, go_on, true)
+    let done = try finalize(places, mut live, naming, lent, destination, go_on, { => false }, { _ => .Ok(()) }, true, false)
     live.close()
     (move done)?
 }
 
+/// The same for somebody who waits. Once `enough` says so no more hours are taken over: what is in a recording is committed, and it gets its place and name. The hours that still wait stay in the
+/// journal (`Finalized.later`), and `live` keeps their writers: `finalize_session` goes on with it. When nobody does that, the session is ended when it is next taken up. A recording that
+/// doesn't exist yet gets its first hour in any case. A campaign of which the session before still adds hours waits whole: nothing is written of it, and the recording is the one that is there.
+///
+/// `decide` is called for a load that the journal only names now: behind it the session's file says what became of it (`Admissions`), or its hours are left out. When it fails, the campaign fails
+/// and its journal stays. `finalize_session` has nobody to ask.
+pub fn finalize_soon(places: Places, mut live: Live, naming: Naming, lent: publish.live.Lent, destination: str -> Destination, go_on: () -> bool, enough: () -> bool, decide: Load -> Result<(), publish.Failed>) -> Finalized needs { publish.Outside } fails { publish.Failed } { finalize(places, mut live, naming, lent, destination, go_on, enough, decide, true, true)? }
+
 /// As `finalize_session`, without printing the per-recording size log yet; the caller calls `report_saved` for each entry in
 /// `Finalized.reports` after adding findings so `replay_bytes=` matches the file left on disk.
 pub fn finalize_session_unreported(places: Places, move live: Live, naming: Naming, lent: publish.live.Lent, destination: str -> Destination, go_on: () -> bool) -> Finalized needs { publish.Outside } fails { publish.Failed } {
-    let done = try finalize(places, mut live, naming, lent, destination, go_on, false)
+    let done = try finalize(places, mut live, naming, lent, destination, go_on, { => false }, { _ => .Ok(()) }, false, false)
     live.close()
     (move done)?
 }
@@ -60,7 +70,7 @@ pub fn report_saved(saved: SavedReport, pace: record.session.Pace) needs { publi
 
 priv fn interrupted(path: str) -> publish.Failed { failure(path, "the save was interrupted; journal retained") }
 
-priv fn finalize(places: Places, mut live: Live, naming: Naming, lent: publish.live.Lent, destination: str -> Destination, go_on: () -> bool, reports_immediately: bool) -> Finalized needs { publish.Outside } fails { publish.Failed } {
+priv fn finalize(places: Places, mut live: Live, naming: Naming, lent: publish.live.Lent, destination: str -> Destination, go_on: () -> bool, enough: () -> bool, decide: Load -> Result<(), publish.Failed>, reports_immediately: bool, may_wait: bool) -> Finalized needs { publish.Outside } fails { publish.Failed } {
     if !go_on() { fail interrupted(places.session) }
     std.sys.Fs.make_dir_all(places.recordings) catch { error => fail refused(places.recordings, error) }
     reconcile_session(places)?
@@ -74,18 +84,26 @@ priv fn finalize(places: Places, mut live: Live, naming: Naming, lent: publish.l
         let to = destination(campaign)
         if to == .Neither { continue }
         let began = std.sys.Clock.now()
-        let ended = try end_campaign(mut live, places, campaign, to == .Recording, naming, lent, admissions, witness, go_on)
+        let ended = try end_campaign(mut live, places, campaign, to == .Recording, naming, lent, mut admissions, witness, go_on, enough, decide, may_wait)
         match ended {
             .Ok(one) => {
                 if one.unrenamed is .Some(why) { finalized.unrenamed.push(why.clone()) }
                 for words in one.told { finalized.concerns.push(words.clone()) }
                 if admissions is .Some(decided) { for (load, hours) in one.left_out { finalized.omitted.push(decided.omission(campaign, load, hours)) } }
+                if one.is_later { finalized.later.insert(campaign.clone()) }
                 let .Some(path) = one.recording else { continue }
+                if one.awaits {
+                    say("Campaign $campaign: its hours are added behind those of the session before.")
+                    if to == .Recording && !is_unsaved_recording(path) { finalized.recordings.push(path.clone()) }
+                    continue
+                }
                 if !one.is_saved {
                     finalized.unsaved.push(path.clone())
                     continue
                 }
-                if reports_immediately {
+                if one.is_later {
+                    say("Campaign $campaign: saved in $path; the hours that still wait are added behind it.")
+                } else if reports_immediately {
                     report(path, one.hours, began, lent.pace)
                 } else {
                     finalized.reports.push(SavedReport { path: path.clone(), hours: one.hours, began })
@@ -116,7 +134,7 @@ fn retained(places: Places, campaign: str, why: str) -> str needs { publish.Outs
     "Campaign $campaign: $reason (${record.journal.hours_left(folder, recorded_hours(places, campaign))})"
 }
 
-/// Branch, first and last hour of everything that the campaign's recording has, as far as it can be read.
+/// Branch, first and last hour of everything that the campaign's recording has of this session, by the numbers that its journal has, as far as it can be read.
 priv fn recorded_hours(places: Places, campaign: str) -> Vec<(u64, i32, i32)> needs { publish.Outside } {
     let .Ok(.Some(path)) = try locate(places.recordings, campaign) else { return [] }
     let opened = try record.file.Container.open(path, .Today)
@@ -127,9 +145,19 @@ priv fn recorded_hours(places: Places, campaign: str) -> Vec<(u64, i32, i32)> ne
     defer container.close()
     let unpacker = container.unpacker()
     defer unpacker.close()
-    let .Ok((_, runs)) = try record.session.read_records(container, mut unpacker) else { return [] }
+    let .Ok((records, runs)) = try record.session.read_records(container, mut unpacker) else { return [] }
+    let source = source_of(places.session) catch { publish.Failed { .. } => return [] }
+    // Another session may have the same numbers. Its hours say nothing of this one's.
+    let own: Vec<u64> = [cursor.session for cursor in records.cursors if cursor.source == source]
+    let numbers = publish.live.numbers_left(container, source, mut unpacker)
     let hours: Vec<(u64, i32, i32)> = []
-    for held in container.runs { for run in runs { if run.run == held.run { hours.push((run.branch, held.first, held.through)) } } }
+    for held in container.runs {
+        for run in runs {
+            if run.run != held.run || !records.branches.any({ start => start.id == run.branch && own.contains(start.session) }) { continue }
+            let branch = if numbers.find_index({ known => known.start.id == run.branch }) is .Some(at) { numbers[at].told.id } else { run.branch }
+            hours.push((branch, held.first, held.through))
+        }
+    }
     hours
 }
 
@@ -165,18 +193,39 @@ priv struct Ended {
     /// The hours that were written at the end.
     hours: u64
     told: Vec<str>
+    /// More of them wait in the journal.
+    is_later: bool = false
+    /// All of them do, behind those of the session before.
+    awaits: bool = false
 }
 
-priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool, naming: Naming, lent: publish.live.Lent, admissions: Option<Admissions>, witness: Option<record.witness.TerminalWitness>, go_on: () -> bool) -> Ended needs { publish.Outside } fails { publish.Failed } {
+priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool, naming: Naming, lent: publish.live.Lent, mut admissions: Option<Admissions>, witness: Option<record.witness.TerminalWitness>, go_on: () -> bool, enough: () -> bool, decide: Load -> Result<(), publish.Failed>, may_wait: bool) -> Ended needs { publish.Outside } fails { publish.Failed } {
     if live.loads.is_empty() { live.loads = session_loads(places.session) }
     let held = live.take_out(campaign)
     held.error = .None
     let is_saved = saves || held.is_saving
-    let done = try finish(mut held, places, mut live.loads, is_saved, lent, go_on)
+    let done = try finish(mut held, places, mut live.loads, is_saved, lent, go_on, enough, decide)
+    // Some of its loads may have been decided only now.
+    if !held.asked.is_empty() && (try session_admissions(places.session)) is .Ok(now) { admissions = now.clone() }
+    if done is .Err(_) && held.awaits && may_wait {
+        let there = try locate(places.recordings, campaign)
+        let later = Ended { recording: (move there).ok() ?? .None, is_saved: false, unrenamed: .None, left_out: [], hours: 0, told: [], is_later: true, awaits: true }
+        live.campaigns.push_linear(move held)
+        return later
+    }
     if done is .Err(why) {
         // Whoever comes later finds the journal and what was committed.
         held.close()
-        fail why
+        fail why.clone()
+    }
+    if done is .Ok(false) {
+        let early = try held.end_early(places, is_saved, naming, lent)
+        if early is .Err(why) {
+            held.close()
+            fail why.clone()
+        }
+        live.campaigns.push_linear(move held)
+        return (move early)?
     }
     let hours: u64 = 0
     for one in held.heard.commits { hours += one.hours }
@@ -195,7 +244,7 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
     if placed is .Ok(_) && held.wrote is .Some(wrote) && !(own is .Some(path) && wrote.confirm_at(path)) {
         placed = .Err(failure(wrote.path, "the recording's current name could not be confirmed on disk"))
     }
-    let named: Named = .Ended { through: held.game_saved, heard: held.heard_whole() }
+    let named: Named = .Ended { through: held.game_saved, heard: held.heard_whole(), renames: held.is_early }
     let (deferred, gave_up) = (std.mem.take(mut held.deferred), held.gave_up)
     held.close()
     if placed is .Ok(_) { placed = try end_locked(places, campaign, is_saved, own, naming, named, admissions, witness, mut ended) }
@@ -211,6 +260,10 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
     lent.pace.count(.Write, since)
     placed?
     let folder = places.campaign(campaign)
+    if end_bringing(folder, hours)? is .Some(words) {
+        say("Campaign $campaign: $words")
+        ended.told.push("Campaign $campaign: $words")
+    }
     trim_spool(folder, true)
     for name in [STATE_FILE, WRITING_FILE] { let _ = try std.sys.Fs.remove(sys.files.join(folder, name)) }
     ended
@@ -226,13 +279,42 @@ priv fn retire_after_publication(folder: str, deferred: [(u32, u32, bool)]) need
     }
 }
 
-/// Takes over what is left in the campaign's journal, and lets go of the writer.
-priv fn finish(mut held: Campaign, places: Places, mut loads: Vec<Load>, saves: bool, lent: publish.live.Lent, go_on: () -> bool) needs { publish.Outside } fails { publish.Failed } {
+/// Commits what is in the recording and gives it its place and name, while hours of it still wait in the journal and its writer goes on.
+priv fn Campaign.end_early(mut campaign: Campaign, places: Places, saves: bool, naming: Naming, lent: publish.live.Lent) -> Ended needs { publish.Outside } fails { publish.Failed } {
+    let since = std.sys.Clock.now()
+    campaign.work_ahead(places, Way { saves, is_over: true, has_names: false, is_packing_facts: false, rhythm: publish.live.AT_THE_END }, lent)?
+    if saves && (try campaign.name_early(places, naming)) is .Err(publish.Failed { why }) {
+        // One that lies among the others already is saved also under the name that it had while it was recorded, and the end names it again.
+        if campaign.path() is .Some(path) && is_unsaved_recording(path) { fail publish.Failed { why } }
+        warn("Campaign ${campaign.name} keeps its name until its last hours are in it: $why")
+    }
+    campaign.is_early = true
+    let path = campaign.path()
+    if saves && path is .Some(own) { note_saved(places.campaign(campaign.name), own)? }
+    let hours: u64 = 0
+    for one in campaign.heard.commits { hours += one.hours }
+    lent.pace.count(.Write, since)
+    Ended { recording: path, is_saved: saves, unrenamed: .None, left_out: std.mem.take(mut campaign.heard.left_out), hours, told: std.mem.take(mut campaign.told), is_later: true }
+}
+
+/// Takes over what is left in the campaign's journal, and lets go of the writer. False when there was enough before the journal's end: then the writer stands behind the last hour it took.
+priv fn finish(mut held: Campaign, places: Places, mut loads: Vec<Load>, saves: bool, lent: publish.live.Lent, go_on: () -> bool, enough: () -> bool, decide: Load -> Result<(), publish.Failed>) -> bool needs { publish.Outside } fails { publish.Failed } {
     // Only what is written from now on counts as written at the end.
     held.heard.commits.clear()
     let since = std.sys.Clock.now()
-    let way = Way { saves, is_over: true, has_names: false, is_packing_facts: false, rhythm: publish.live.AT_THE_END }
-    let written = try held.write(places, mut loads, way, lent, { => !go_on() })
+    // Once it is saved, somebody may look at it while the rest comes.
+    let way = Way { saves, is_over: true, has_names: false, is_packing_facts: false, rhythm: if held.is_early { publish.live.CATCHING_UP } else { publish.live.AT_THE_END } }
+    let written = try held.write(places, mut loads, way, lent, { => !go_on() || enough() })
+    while (written is .Ok(.Paused) || written is .Ok(.Undecided)) && go_on() {
+        // Nobody could open a recording that isn't there: its first hour makes it.
+        if held.has_file() && (written is .Ok(.Paused) || enough()) {
+            lent.pace.count(.Pack, since)
+            return false
+        }
+        if written is .Ok(.Undecided) { held.ask(decide)? }
+        written = try held.write(places, mut loads, way, lent, { => !go_on() || enough() })
+    }
+    say("Campaign ${held.name}: what the journal still had was written within ${(std.sys.Clock.now() - since) / 1_000_000} ms, the end with it")
     lent.pace.count(.Pack, since)
     let folder = places.campaign(held.name)
     if !go_on() { fail interrupted(folder) }
@@ -243,6 +325,16 @@ priv fn finish(mut held: Campaign, places: Places, mut loads: Vec<Load>, saves: 
         .Undecided => fail failure(folder, "a load of it was never decided; journal retained")
     }
     held.let_go()
+    true
+}
+
+/// Has somebody decide about the load that holds the campaign up. It is asked about once.
+priv fn Campaign.ask(mut campaign: Campaign, decide: Load -> Result<(), publish.Failed>) fails { publish.Failed } {
+    let .Some(open) = campaign.waiting else { return }
+    let .Some(load) = open.load else { fail publish.Failed { why: "a load of it was never decided; journal retained" } }
+    if campaign.asked.contains(load) { fail publish.Failed { why: "load $load of it was never decided; journal retained" } }
+    campaign.asked.push(load)
+    if open.qpc is .Some(qpc) { decide(Load { qpc, campaign: campaign.name.clone(), load }) catch { refused => fail publish.Failed { why: "load $load of it could not be decided: ${refused.why}; journal retained" } } }
 }
 
 /// Names the hours that were lost, gives the recording the game facts, and saves it. Who calls has the lock on names.

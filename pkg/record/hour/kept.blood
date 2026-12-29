@@ -160,17 +160,28 @@ pub fn Kept.join(mut kept: Kept, move more: Kept) {
 }
 
 /// Lets go of everything but these hours of these columns, which stand in the order of `Column.number`. An epoch that answers for one of the hours stays whole.
-pub fn Kept.keep_hours(mut kept: Kept, wanted: [ColumnHours]) {
-    kept.columns.retain { own => !hours_for(own.column, own.run.run, wanted).is_empty() }
-    for own in mut kept.columns { own.keep_eras(hours_for(own.column, own.run.run, wanted)) }
+pub fn Kept.keep_hours(mut kept: Kept, wanted: [ColumnHours]) { let _ = kept.part_with(wanted) }
+/// What is let go of, for whoever has the time to free it.
+pub struct ColumnsLeft { priv columns: Vec<KeptColumn>, priv eras: Vec<record.held.Era> }
+/// The same, and gives away what it does not keep.
+pub fn Kept.part_with(mut kept: Kept, wanted: [ColumnHours]) -> ColumnsLeft {
+    let left = ColumnsLeft { columns: [], eras: [] }
+    for own in move std.mem.replace(mut kept.columns, []) {
+        let hours = hours_for(own.column, own.run.run, wanted)
+        if hours.is_empty() { left.columns.push(own); continue }
+        let column = own
+        column.keep_eras(hours, mut left.eras)
+        kept.columns.push(column)
+    }
     let keys: Vec<record.file.Extent> = []
     for own in kept.columns { keys.append_copy(own.keys) }
     kept.keys.keep(move keys)
+    left
 }
-priv fn KeptColumn.keep_eras(mut own: KeptColumn, hours: Vec<RunSpan>) {
+priv fn KeptColumn.keep_eras(mut own: KeptColumn, hours: Vec<RunSpan>, mut left: Vec<record.held.Era>) {
     if own.eras.is_empty() || (hours.len() == 1 && hours[0].first <= own.eras[0].first && own.eras[own.eras.len() - 1].last <= hours[0].last) { return }
     let all = std.mem.replace(mut own.eras, [])
-    for era in move all { if hours.any({ span => era.first <= span.last && span.first <= era.last }) { own.eras.push(era) } }
+    for era in move all { if hours.any({ span => era.first <= span.last && span.first <= era.last }) { own.eras.push(era) } else { left.push(era) } }
 }
 /// The hours of a run for which a column is wanted. What says which rows of a table are there, and which were read, is wanted wherever a column of the table is.
 priv fn hours_for(column: record.file.Column, run: u32, wanted: [ColumnHours]) -> Vec<RunSpan> {

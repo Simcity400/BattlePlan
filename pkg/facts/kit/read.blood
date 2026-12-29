@@ -32,6 +32,8 @@ pub fn Tables.bring(mut tables: Tables, on: record.file.Recording, kept: record.
 }
 /// Whether they come to an hour from one near it, by what changed in between.
 pub fn Tables.goes_on_to(tables: Tables, at: record.file.RunHour) -> bool { tables.run == at.run && tables.hour != at.hour && (tables.hour.to_i64() - at.hour.to_i64()).abs() <= NEAR }
+/// Whether they stand at this hour.
+pub fn Tables.is_of(tables: Tables, at: record.file.RunHour) -> bool { tables.run == at.run && tables.hour == at.hour }
 /// Shows the tables to somebody who reads these columns and no others: another table or column stops the program, and a table of
 /// which one of his columns is damaged is not available. What somebody else on the page reads makes no difference to him.
 pub fn Tables.turn_to(mut tables: Tables, wanted: [Wanted]) {
@@ -50,6 +52,7 @@ priv fn Tables.is_lost(tables: Tables, field: Field) -> bool { tables.lost.any({
 /// The same without the start of the campaign. Returns for each wanted table whether anything of it was read.
 priv fn Tables.read_due(mut tables: Tables, on: record.file.Recording, kept: record.hour.Kept, wanted: [Wanted], at: record.file.RunHour) -> Vec<bool> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     if tables.run != at.run { tables = Tables { run: at.run, ..Tables.none() } }
+    tables.unread = .None
     let is_near = (tables.hour.to_i64() - at.hour.to_i64()).abs() <= NEAR
     tables.hour = at.hour
     tables.unread = .None

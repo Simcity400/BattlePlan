@@ -114,7 +114,7 @@ fn Held.list_places(mut h: Held, f: draw.style.FrameStyle) {
     h.layer.clear()
     h.layer.cover = .Some(whole)
     h.layer.holds_tab = h.sort is .Menu
-    h.layer.is_popup = h.sort.is_popup()
+    h.layer.is_popup = h.sort.is_popup() || h.sort is .Panel
     h.layer.is_modal = h.sort is .Dialog
     let at = h.at()
     h.body.form.put_places(at, mut h.layer.places)

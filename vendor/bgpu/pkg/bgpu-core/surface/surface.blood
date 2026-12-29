@@ -15,6 +15,8 @@ pub linear struct SurfaceState {
     pub raws: Vec<bgpu_hal.Surface>
     /// The device it is configured for, or none.
     device: Vec<DeviceLink>
+    /// What its driver calls that device, for a device whose lock is broken.
+    driver: Vec<bgpu_hal.Device>
     config: Option<bgpu_types.SurfaceConfiguration> = .None
     /// The texture it gave that was neither shown nor given back, and what was said of it. It is held.
     acquired: Option<u32> = .None
@@ -51,26 +53,28 @@ pub fn Instance.create_surface(i: Instance, target: WindowHandle) -> Surface nee
         raws.drain_with(|move r: bgpu_hal.Surface| { bgpu_hal.Surface.close(move r) })
         fail .FailedForAnyBackend(move errors)
     }
-    Surface { locked: std.sync.Shared.new_mutex(move SurfaceState { raws: move raws, device: Vec.new_linear() }), instance: i.link.share() }
+    Surface { locked: std.sync.Shared.new_mutex(move SurfaceState { raws: move raws, device: Vec.new_linear(), driver: Vec.new_linear() }), instance: i.link.share() }
 }
 
-/// A surface of one API, which was made by other means: see `bgpu_hal.dx12.create_surface_from_visual`.
+/// A surface of one API, created outside the instance.
 pub fn Instance.create_surface_from_hal(i: Instance, move raw: bgpu_hal.Surface) -> Surface {
     let raws: Vec<bgpu_hal.Surface> = Vec.new_linear()
     raws.push_linear(move raw)
-    Surface { locked: std.sync.Shared.new_mutex(move SurfaceState { raws: move raws, device: Vec.new_linear() }), instance: i.link.share() }
+    Surface { locked: std.sync.Shared.new_mutex(move SurfaceState { raws: move raws, device: Vec.new_linear(), driver: Vec.new_linear() }), instance: i.link.share() }
 }
 
 pub fn Surface.share(s: Surface) -> Surface { Surface { locked: s.locked.share(), instance: s.instance.share() } }
 
-/// With the last handle, the device it is configured for finishes its work and lets go of it.
+/// With the last handle, the device it is configured for finishes its work and lets go of it. The window goes first: a device whose lock is
+/// broken may never be done with.
 pub fn Surface.close(move s: Surface) needs { bgpu_hal.Gpu, std.Log } {
     let Surface { locked, instance } = move s
     std.sync.Shared.release_mutex_with(move locked, |move x: SurfaceState| {
         x.unconfigure()
-        let SurfaceState { raws, device, .. } = move x
-        device.drain_with(|move d: DeviceLink| { DeviceLink.close(move d) })
+        let SurfaceState { raws, device, driver, .. } = move x
         raws.drain_with(|move r: bgpu_hal.Surface| { bgpu_hal.Surface.close(move r) })
+        driver.drain_with(|move d: bgpu_hal.Device| { bgpu_hal.Device.close(move d) })
+        device.drain_with(|move d: DeviceLink| { DeviceLink.close(move d) })
     })
     close_instance(move instance)
 }

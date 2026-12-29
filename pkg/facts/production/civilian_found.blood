@@ -64,6 +64,20 @@ impl facts.sweep.Lasting for CivilianFound {
             && found.buildings.all({ one => one.hour >= first && one.hour <= through && one.why.to_u64() <= found.texts.len() })
             && are_dark_sound(found.dark, found.texts.len(), first, through)
     }
+    fn joined(mut parts: Vec<CivilianFound>) -> Option<CivilianFound> {
+        let all = CivilianFound.nothing()
+        for part in move std.mem.take(mut parts) {
+            let CivilianFound { taken, power, projects, buildings, dark, texts } = part
+            all.taken.append_move(taken)
+            all.power.append_move(power)
+            all.projects.append_move(projects)
+            all.buildings.append_move(buildings)
+            all.dark.append_move(dark)
+            all.texts = texts
+        }
+        all.put_in_order()
+        .Some(all)
+    }
     fn memory(found: CivilianFound) -> u64 {
         let bytes = facts.sweep.list_bytes(found.taken) + facts.sweep.list_bytes(found.power) + facts.sweep.list_bytes(found.projects) + facts.sweep.list_bytes(found.buildings) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts)
         for project in found.projects { bytes += project.name.cap() }
@@ -96,12 +110,15 @@ pub struct CivilianSweep {
 pub fn CivilianSweep.new() -> CivilianSweep { CivilianSweep { found: CivilianFound.nothing(), holders: facts.sweep.Holders.nothing(), standing: [], running: std.BTreeMap.new(), powers: Map.new(), impacts: Map.new(), projects: Set.new(), building_words: Map.new(), is_dark: false } }
 pub fn CivilianSweep.found(mut sweep: CivilianSweep) -> CivilianFound {
     let found = std.mem.replace(mut sweep.found, CivilianFound.nothing())
+    found.put_in_order()
+    found
+}
+fn CivilianFound.put_in_order(mut found: CivilianFound) {
     found.taken.sort_by_key { one => (one.slot, one.used, one.first) }
     found.power.sort_by_key { one => (one.slot, one.first) }
     found.projects.sort_by_key { one => one.used }
     found.buildings.sort_by_key { one => (one.token, one.hour) }
     found.taken = record.held.exactly(found.taken)
-    found
 }
 impl facts.sweep.Sweep for CivilianSweep {
     fn reads(sweep: CivilianSweep) -> Vec<facts.kit.Field> { let _ = sweep.is_dark; with_holders(CIVILIAN_READS) }
@@ -152,6 +169,14 @@ impl facts.sweep.Sweep for CivilianSweep {
     fn end(mut sweep: CivilianSweep, through: i32) {
         let last = sweep.found.dark.len()
         if last > 0 && sweep.found.dark[last - 1].last == std.i32.MAX { sweep.found.dark[last - 1].last = through }
+    }
+    /// The texts are few and looked for again: they stay, and each part has those that there are by then.
+    fn shed(mut sweep: CivilianSweep) -> Option<Vec<u8>> {
+        if sweep.found.taken.len() * std.mem.size_of<FoundTaken>() + sweep.found.power.len() * std.mem.size_of<FoundPower>() < facts.sweep.WORTH_SHEDDING { return .None }
+        let part = std.mem.replace(mut sweep.found, CivilianFound.nothing())
+        sweep.found.texts = part.texts.clone()
+        sweep.found.dark = facts.sweep.open_dark(mut part.dark)
+        facts.sweep.part_of(part)
     }
 }
 /// A country that was asked for may stand in another slot at times.

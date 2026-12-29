@@ -1,7 +1,8 @@
-/// `parity_map_start GAME USER CACHE DXC [costs | early]`: mounts the game's files, reads the basis and every part of the still map on a card, and writes when each stood. CACHE keeps what the app keeps: the second
+/// `parity_map_start GAME USER CACHE [costs | early | kept]`: mounts the game's files, reads the basis and every part of the still map on a card, and writes when each stood. CACHE keeps what the app keeps: the second
 /// run with it is a warm start. A line UNSETTLED names each part that was not lent the layers of a load. `costs`: what files that several parts read cost by themselves, on one thread and without a
 /// card. `early`: holds the pipelines that a load makes beside its basis against those that the parts of the map then ask for; it fails when one was made for nobody, or when a part that has all of its
-/// own made ahead makes another one. How long a start takes with a recording and until its picture is whole: `parity_raw_map`.
+/// own made ahead makes another one. `kept`: behind a run that filled CACHE; holds
+/// what it has of borders, rivers, snow, ways between provinces, neighbours, the ways at sea, leaders' pictures, the signs of raids and operations and the states against the same made anew, byte for byte, and fails where one differs or when a part or the basis had to work something out anew that the cache folder is there for. How long a start takes with a recording and until its picture is whole: `parity_raw_map`.
 namespace parity_map_start
 
 struct Broken { why: str }
@@ -19,16 +20,16 @@ layer Watched: map.world.PartReader needs { map.world.PartReader, map.world.Load
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
-    if args.len() != 4 && args.len() != 5 {
-        std.sys.Stdio.eprintln("usage: GAME USER CACHE DXC [costs | early]")
+    if args.len() != 3 && args.len() != 4 {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE [costs | early | kept]")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } { provide { Watched } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } { provide { map.world.PartReader.Own } { provide { Watched } {
         if (try run(args)) is .Err(broken) {
             std.sys.Stdio.eprintln(broken.why)
             return 1
         }
-    } } } }
+    } } }
     0
 }
 
@@ -45,21 +46,22 @@ priv fn run(args: Vec<str>) needs { All } fails { Broken } {
         user_dir: args[1].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .Some("${args[2]}/pieces")
         opening: map.world.Opening { options, placement: .None, viewport: [1300, 760], interface: true }
     }
-    let shaders = shade.Store.open(args[3], .Some("${args[2]}/shaders"))
+    let shaders = shade.Store.open(.Some("${args[2]}/shaders"))
     defer shaders.close()
     let tables = exe.tables.Tables.from_game(args[0]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
     say("mount ${since(begun)}")
     let stop = content.layers.Stop.new()
-    if args.len() == 5 && args[4] == "early" { return early(move mount, ask, shaders, stop)? }
+    if args.len() == 4 && args[3] == "early" { return early(move mount, ask, shaders, stop)? }
     let basis = map.world.Basis.load(move mount, ask, shaders, stop) catch {
         content.Failure { why, .. } => fail Broken { why }
         map.world.Changed { why } => fail Broken { why: "changed: $why" }
     }
     defer basis.close()
     say("basis ${since(begun)}")
-    if args.len() == 5 {
+    let is_kept = args.len() == 4 && args[3] == "kept"
+    if args.len() == 4 && !is_kept {
         told_program(args[0])?
         told_costs(basis)
         return same_icons(basis)?
@@ -83,10 +85,41 @@ priv fn run(args: Vec<str>) needs { All } fails { Broken } {
     })
     std.sync.Channel.close_drain(move arrivals) { move left => left.discard() }
     say("parts ${since(begun)}")
+    if is_kept { same_ground(basis)? }
+    let made = basis.mount.made()
+    say("worked out anew: ${if made.is_empty() { "nothing" } else { std.text.join(made, ", ") }}")
+    if is_kept && !made.is_empty() { fail Broken { why: "the cache folder did not have ${std.text.join(made, ", ")}" } }
     for fault in basis.keep() { say("not kept: $fault") }
     basis.release_effects(shaders)
 }
 
+/// What a start takes from the cache folder and puts on the card as it lies there, against the same worked out from the files now.
+priv fn same_ground(basis: map.world.Basis) needs { All } fails { Broken } {
+    let (rules, layers) = (map.lines.river_rules(basis), basis.layers())
+    same("borders", try map.lines.BorderGround.held(basis), try map.lines.BorderGround.of(basis))?
+    same("rivers", try map.lines.RiverGround.held(basis, rules), try map.lines.RiverGround.of(basis, rules))?
+    same("snow", try map.ground.SnowCells.held(basis), try map.ground.SnowCells.of(basis.provinces, basis.bitmaps.permanent_snow))?
+    same("leaders", try map.counters.land.AuthoredPictures.held(basis), try map.counters.land.AuthoredPictures.of(basis.interface.stack(layers), basis.names.names))?
+    same("neighbours", try map.base.sight.Topology.held(layers, basis.provinces), try map.base.sight.Topology.read(layers, basis.provinces))?
+    same("sea-chart", try map.counters.naval.SeaChart.held(basis), try map.counters.naval.SeaChart.of_basis(basis))?
+    let shown = basis.interface.stack(layers)
+    same("raids' signs", try map.raids.raid_signs(basis, shown), try map.raids.raid_signs_of(basis, shown))?
+    same("operations' signs", .Ok(map.raids.operation_signs(basis, shown)), .Ok(map.raids.operation_signs_of(basis, shown)))?
+    same("states", .Ok(basis.states.clone()), try states_behind(basis, layers.recorded_only()))?
+    same("ways", try content.map.province_graph.WaysMade.held(layers), try content.map.province_graph.WaysMade.of(layers))?
+}
+/// The states as they were read until now: behind the picture of the provinces, with those that the game makes up.
+priv fn states_behind(basis: map.world.Basis, layers: content.layers.Layers) -> content.map.states.States needs { All } fails { content.Failure } {
+    let (states, _) = content.map.states.read(layers, basis.drawing_rules(), basis.provinces.definitions, basis.names.names)?
+    states.hold_names(layers.unsure(["history/states"]))
+    states
+}
+priv fn same<T: content.kept.Keep>(what: str, move held: Result<T, content.Failure>, move made: Result<T, content.Failure>) needs { std.sys.Stdio } fails { Broken } {
+    let (.Ok(one), .Ok(other)) = (move held, move made) else { fail Broken { why: "$what can't be read" } }
+    let (a, b) = (content.kept.kept_bytes(one), content.kept.kept_bytes(other))
+    if a != b { fail Broken { why: "$what: the kept ones differ from those made anew" } }
+    say("SAME $what, ${a.len()} bytes")
+}
 /// As the app does it: whoever makes the pipelines works on another task while the basis is read here.
 priv fn load_beside(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, ahead: map.world.Ahead, read: std.sync.Channel<map.world.Basis>, make: () -> ()) -> Option<str> needs { map.world.Loading, std.tasks.Tasks } {
     scope {
@@ -152,7 +185,27 @@ priv fn early(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders:
     let (held, asked) = passes.counted()
     if made == 0 || held != asked { fail Broken { why: "${held - asked} of $made pipelines were made ahead for nobody" } }
     say("SAME every pipeline that was made ahead is drawn with")
+    trees_behind(basis, ask, shaders, card, map.world.ViewAhead { passes, quality, format })?
     basis.release_effects(shaders)
+}
+/// As the app reads the parts that its camera doesn't show: in a call of their own behind the relief, whose pipelines are made ahead all the same.
+priv fn trees_behind(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, card: wgpu.Card, ahead: map.world.ViewAhead) needs { All } fails { Broken } {
+    let relief: std.sync.Mutex<Vec<map.world.Relief>> = std.sync.Mutex.new([])
+    let given = map.world.LoadGiven { basis, card, shaders, ask, ahead: .Some(ahead), relief: .Some(relief) }
+    let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.unbounded<map.world.Arrival>()
+    let first = try map.world.read_parts(given, [.Relief], arrivals)
+    let (before, _) = ahead.passes.counted()
+    let then = try map.world.read_parts(given, [.Trees], arrivals)
+    let (after, _) = ahead.passes.counted()
+    let refused: Vec<str> = []
+    arrivals.close_drain { move one =>
+        if one.made is .Err(why) { refused.push("${one.step.name()}: $why") }
+        one.discard()
+    }
+    let _ = relief.into_inner()
+    if first is .Err(_) || then is .Err(_) || !refused.is_empty() { fail Broken { why: "the trees behind the relief: ${std.text.join(refused, "; ")}" } }
+    say("TREES ${after - before} pipelines made ahead in a call behind the relief's")
+    if after == before { fail Broken { why: "no pipeline of the trees was made ahead: the relief did not reach them" } }
 }
 
 /// What each table of the game's program costs by itself.

@@ -73,6 +73,7 @@ pub fn Surface.unconfigure(s: Surface) needs { bgpu_hal.Gpu, std.Log } {
 /// Takes the surface from the device it is configured for, if there is one.
 priv fn SurfaceState.let_go(mut x: SurfaceState) needs { bgpu_hal.Gpu, std.Log } {
     x.unconfigure()
+    std.mem.replace(mut x.driver, Vec.new_linear()).drain_with(|move d: bgpu_hal.Device| { bgpu_hal.Device.close(move d) })
     std.mem.replace(mut x.device, Vec.new_linear()).drain_with(|move d: DeviceLink| { DeviceLink.close(move d) })
 }
 
@@ -154,13 +155,23 @@ fn SurfaceState.configure(mut x: SurfaceState, d: Device, config: bgpu_types.Sur
         x.let_go()
         fail e
     }
-    if !is_same { x.device.push_linear(d.link.share()) }
+    if !is_same {
+        x.device.push_linear(d.link.share())
+        x.driver.push_linear(std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_hal.Device { l.gear[0].hal.share() }))
+    }
     x.config = .Some(config.clone())
 }
 
 /// Waits for the device it is configured for, and takes the surface away from it. The device is still there to be closed.
 fn SurfaceState.unconfigure(mut x: SurfaceState) needs { bgpu_hal.Gpu, std.Log } {
     if x.device.len_linear() == 0 { return }
+    if x.device[0].is_broken() {
+        // Nobody gets at the device any more, and no other can have the window while this one does.
+        x.acquired = .None
+        x.config = .None
+        if x.raw_of(x.driver[0].backend()) is .Some(raw) { x.raws[raw].unconfigure(x.driver[0]) }
+        return
+    }
     if x.acquired is .Some(i) { std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| { let _ = take_surface_texture(mut l.state[0], mut l.gear[0], i) }) }
     x.acquired = .None
     x.config = .None

@@ -135,6 +135,10 @@ pub fn Registry.create(registry: Registry, name: [u8]) -> Lookup from { registry
     if registry.sprite(name) is .Some(own) { return .Defined(own) }
     if registry.sprite(FALLBACK_SPRITE) is .Some(own) { .Fallback(own) } else { .Nothing }
 }
+/// Lends every name that can be found, sorted.
+pub fn Registry.for_each_name(registry: Registry, visit: ([u8]) -> ()) {
+    if registry.below() is .Some(_) { registry.names().for_each { name => visit(name) } } else { for at in 0..registry.sprites.len() { visit(registry.name_at(at)) } }
+}
 /// Every name that can be found, sorted.
 pub fn Registry.names(registry: Registry) -> std.BTreeSet<Vec<u8>> {
     let out: std.BTreeSet<Vec<u8>> = if registry.below() is .Some(base) { base.names() } else { std.BTreeSet.new() }

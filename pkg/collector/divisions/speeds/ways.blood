@@ -254,9 +254,8 @@ fn Ground.there(ground: Ground, at: u32) -> Option<Place> {
 }
 
 /// Which divisions march over land, and which of them against an enemy.
-fn Ground.decide(mut ground: Ground, mut ways: Ways, countries: Option<engine.country.CountryReader>, state: u64, look: u32) needs { engine.memory.Game } {
+fn Ground.decide(mut ground: Ground, mut ways: Ways, countries: Option<engine.country.CountryReader>, state: u64, look: u32, mut redeployments: engine.army.RedeploymentMemo) needs { engine.memory.Game } {
     let wanted: Vec<u32> = []
-    let redeployments = engine.army.RedeploymentMemo.new()
     for i in 0..ways.movers.len() {
         let mover = ways.movers[i].clone()
         let marches = if mover.is_settled { mover.marches } else { ground.marches(mover, ways.steps_of(mover), countries, state, mut redeployments) }

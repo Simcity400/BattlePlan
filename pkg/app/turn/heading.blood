@@ -2,56 +2,242 @@
 /// others, or the hour leaves those in which nothing of it changes; else a turn costs some comparisons.
 namespace app.turn
 
+/// Whether rebuilding the full 440-country list can wait until active scrubbing rests or a menu opens: the header country alone is read directly by slot.
+fn defers_countries_list(is_scrub_moving: bool, same_head: bool, has_countries: bool, is_ui_open: bool) -> bool { is_scrub_moving && same_head && has_countries && !is_ui_open }
+
+/// Sentinel for an absent flag or position entry in `SlotIndex`.
+priv const NO_INDEX: u32 = std.u32.MAX
+
 /// Step 5, first of all: everything that follows from the state and the hour and that more than one owner is told.
 fn App.follow_head(mut a: App) needs { Drawing } {
     let role = a.state.campaigns().shown_role()
     let place: Option<u64> = if role is .Some(own) { a.place_of(own) } else { .None }
     let hour: i32 = if a.state.sample() is .Some(sample) { sample.hour() } else { 0 }
     let edition: u64 = if place is .Some(at) { a.own.held[at].edition } else { 0 }
-    if a.head.role != role || a.head.edition != edition || !a.head.held.holds(hour) {
-        a.head.role = role
-        a.head.edition = edition
-        a.read_countries(place, hour)
-        a.head.at = .None
+    let same_head = a.head.role == role && a.head.edition == edition
+    let is_ui_open = a.ui.surfaces.is_any_open(.None) || a.state.location() is .Settings(_) || a.state.frames().state() is .Open { .. }
+    let defer_list = defers_countries_list(a.is_scrub_moving(), same_head, !a.head.countries.is_empty(), is_ui_open)
+    let head_changed = false
+    if !defer_list && (!same_head || !a.head.held.holds(hour)) {
+        if !(same_head && a.head.listed_hour is .Some(prev_hour) && place is .Some(at) && a.update_countries(at, prev_hour, hour, mut head_changed)) {
+            a.head.role = role
+            a.head.edition = edition
+            a.read_countries(place, hour)
+            head_changed = true
+            a.head.at = .None
+        }
     }
     // Hundreds of texts for menus that are closed nearly always.
     let wants_choices = !a.head.has_choices && (a.ui.surfaces.is_any_open(.None) || a.state.location() is .Settings(_))
     if wants_choices { a.make_choices() }
-    if a.head.at == .Some(a.state.changes()) { return }
+    let state_changed = a.head.at != .Some(a.state.changes())
+    let deferred_stale = defer_list && !a.head.held.holds(hour)
+    if !state_changed && !head_changed && !deferred_stale { return }
     a.head.at = .Some(a.state.changes())
     a.choose_country(place, hour)
-    a.tell_recorded(place)
+    let rec_key: Option<(settings.campaigns.Role, u64)> = if role is .Some(own) { .Some((own, edition)) } else { .None }
+    if a.head.recorded_at != rec_key {
+        a.tell_recorded(place)
+        a.head.recorded_at = rec_key
+    }
 }
 priv fn App.read_countries(mut a: App, place: Option<u64>, hour: i32) {
     // While there are none this is asked in every turn, and nothing is another then.
     if !a.head.countries.is_empty() { a.head.stamp += 1 }
-    a.head.countries = []
+    let had_flags = !a.head.flags.is_empty()
+    a.head.countries.clear()
+    a.head.sort_keys.clear()
+    a.head.slot_index.clear()
     a.head.held = record.hour.Held.NEVER
+    a.head.listed_hour = .None
+    a.head.listed_line = .None
     a.head.has_choices = false
-    a.head.choices = []
-    a.head.entries = []
-    a.head.coloured = []
-    a.head.flags = []
-    a.head.flags_version = 0
-    let .Some(at) = place else { return }
-    let .Some(listed) = a.list_at(at, hour) else { return }
-    // Which of them the user has chosen as the flag of a recording is asked of this list, by the tag.
-    for country in listed.countries { if country.art is .Some(art) { a.head.flags.push(app.bars.Flag { tag: country.tag.clone(), art: art.clone() }) } }
-    a.head.flags_version = version_of(a.head.flags)
+    a.head.choices.clear()
+    a.head.entries.clear()
+    a.head.coloured.clear()
+    a.head.flags.clear()
+    a.head.flag_slots.clear()
+    a.head.recorded_at = .None
+    let .Some(at) = place else {
+        if had_flags { a.head.flags_version += 1 }
+        return
+    }
+    let .Some(listed) = a.list_at(at, hour) else {
+        if had_flags { a.head.flags_version += 1 }
+        return
+    }
     a.head.countries = listed.countries
+    a.head.sort_keys.reserve(a.head.countries.len())
+    a.head.slot_index.reserve(a.head.countries.len())
+    for pos in 0..a.head.countries.len() {
+        let country: view dash.countries.Country = a.head.countries[pos]
+        a.head.sort_keys.push(country.sort_key())
+        let flag = NO_INDEX
+        if country.art is .Some(art) {
+            flag = a.head.flags.len().to_u32()
+            a.head.flags.push(app.bars.Flag { tag: country.tag.clone(), art: art.clone() })
+            a.head.flag_slots.push(country.slot)
+        }
+        a.head.slot_index.push(SlotIndex { slot: country.slot, pos: pos.to_u32(), flag })
+    }
+    a.head.slot_index.sort_by({ x, y => x.slot.cmp(y.slot) })
+    if had_flags || !a.head.flags.is_empty() { a.head.flags_version += 1 }
     a.head.held = listed.held
+    a.head.listed_hour = .Some(hour)
+    a.head.listed_line = a.id_shown(at)
     a.head.stamp += 1
 }
-fn version_of(flags: [app.bars.Flag]) -> u64 {
-    let d = draw.marks.Digest.new()
-    for flag in flags {
-        d.text(flag.tag)
-        d.text(flag.art)
+/// Updates only the slots that changed between `prev_hour` and `hour`, preserving sorted order and flags without copying unchanged countries.
+/// Returns `false` if a full rebuild is needed (e.g. a jump affecting more than half the countries).
+priv fn App.update_countries(mut a: App, at: u64, prev_hour: i32, hour: i32, mut changed: bool) -> bool {
+    let .Some(id) = a.id_shown(at) else { return false }
+    if a.head.listed_line != .Some(id) { return false }
+    let limit = std.num.max(a.head.countries.len() / 2, 32)
+    let touched: Vec<u32> = []
+    if !a.own.held[at].changed_slots(id, prev_hour, hour, limit, mut touched) { return false }
+    let .Some(new_held) = a.own.held[at].held_at(id, hour) else { return false }
+    a.head.held = new_held
+    a.head.listed_hour = .Some(hour)
+    let flags_changed = false
+    for slot in touched {
+        let next = a.own.held[at].country_at(id, slot, hour)
+        let old_pos = a.head.pos_of_slot(slot)
+        match (old_pos, move next) {
+            (.Some(pos), .Some(country)) => {
+                if a.head.countries[pos] == country { continue }
+                changed = true
+                if a.head.sync_flag(slot, country.tag, country.art) { flags_changed = true }
+                let new_key = country.sort_key()
+                let same_order = new_key == a.head.sort_keys[pos] && country.tag == a.head.countries[pos].tag
+                a.head.countries[pos] = move country
+                a.head.sort_keys[pos] = move new_key
+                if !same_order { a.head.settle_country(pos) }
+            }
+            (.Some(pos), .None) => {
+                changed = true
+                if a.head.sync_flag(slot, "", .None) { flags_changed = true }
+                a.head.remove_country_at(pos)
+            }
+            (.None, .Some(country)) => {
+                changed = true
+                let tag = country.tag.clone()
+                let art = country.art.clone()
+                a.head.insert_country(move country)
+                if a.head.sync_flag(slot, tag, art) { flags_changed = true }
+            }
+            (.None, .None) => {}
+        }
     }
-    d.stamp().bits
+    if changed {
+        a.head.stamp += 1
+        if a.head.has_choices {
+            a.head.has_choices = false
+            a.head.choices.clear()
+            a.head.entries.clear()
+            a.head.coloured.clear()
+        }
+    }
+    if flags_changed { a.head.flags_version += 1 }
+    true
+}
+priv fn country_less(key_a: str, tag_a: str, key_b: str, tag_b: str) -> bool {
+    let names = std.Ord.cmp(key_a, key_b)
+    if names is .Equal { std.Ord.cmp(tag_a, tag_b) is .Less } else { names is .Less }
+}
+priv fn Heading.slot_entry(head: Heading, slot: u32) -> Option<u64> {
+    let at = head.slot_index.view_of().partition_point({ own => own.slot < slot })
+    if at < head.slot_index.len() && head.slot_index[at].slot == slot { .Some(at) } else { .None }
+}
+priv fn Heading.pos_of_slot(head: Heading, slot: u32) -> Option<u64> {
+    let at = head.slot_entry(slot)?
+    let pos = head.slot_index[at].pos
+    if pos == NO_INDEX { .None } else { .Some(pos.to_u64()) }
+}
+priv fn Heading.set_pos(mut head: Heading, slot: u32, pos: u32) { if head.slot_entry(slot) is .Some(at) { head.slot_index[at].pos = pos } }
+priv fn Heading.set_flag(mut head: Heading, slot: u32, flag: u32) { if head.slot_entry(slot) is .Some(at) { head.slot_index[at].flag = flag } }
+priv fn Heading.swap_countries(mut head: Heading, a: u64, b: u64) {
+    head.countries.swap(a, b)
+    head.sort_keys.swap(a, b)
+    let (slot_a, slot_b) = (head.countries[a].slot, head.countries[b].slot)
+    head.set_pos(slot_a, a.to_u32())
+    head.set_pos(slot_b, b.to_u32())
+}
+priv fn Heading.settle_country(mut head: Heading, start: u64) {
+    let pos = start
+    while pos > 0 && country_less(head.sort_keys[pos], head.countries[pos].tag, head.sort_keys[pos - 1], head.countries[pos - 1].tag) {
+        head.swap_countries(pos, pos - 1)
+        pos -= 1
+    }
+    while pos + 1 < head.countries.len() && country_less(head.sort_keys[pos + 1], head.countries[pos + 1].tag, head.sort_keys[pos], head.countries[pos].tag) {
+        head.swap_countries(pos, pos + 1)
+        pos += 1
+    }
+}
+priv fn Heading.insert_country(mut head: Heading, move country: dash.countries.Country) {
+    let slot = country.slot
+    let key = country.sort_key()
+    let pos = head.countries.len()
+    head.countries.push(move country)
+    head.sort_keys.push(move key)
+    let at = head.slot_index.len()
+    head.slot_index.push(SlotIndex { slot, pos: pos.to_u32(), flag: NO_INDEX })
+    while at > 0 && head.slot_index[at].slot < head.slot_index[at - 1].slot {
+        head.slot_index.swap(at, at - 1)
+        at -= 1
+    }
+    head.settle_country(pos)
+}
+priv fn Heading.remove_country_at(mut head: Heading, start: u64) {
+    let slot = head.countries[start].slot
+    let pos = start
+    while pos + 1 < head.countries.len() {
+        head.swap_countries(pos, pos + 1)
+        pos += 1
+    }
+    head.countries.truncate(head.countries.len() - 1)
+    head.sort_keys.truncate(head.sort_keys.len() - 1)
+    if head.slot_entry(slot) is .Some(idx) {
+        let cur = idx
+        while cur + 1 < head.slot_index.len() {
+            head.slot_index.swap(cur, cur + 1)
+            cur += 1
+        }
+        head.slot_index.truncate(head.slot_index.len() - 1)
+    }
+}
+priv fn Heading.sync_flag(mut head: Heading, slot: u32, tag: str, art: Option<str>) -> bool {
+    let .Some(entry) = head.slot_entry(slot) else { return false }
+    let existing = head.slot_index[entry].flag
+    if art is .Some(own) {
+        if existing != NO_INDEX {
+            let fi = existing.to_u64()
+            if head.flags[fi].tag == tag && head.flags[fi].art == own { return false }
+            head.flags[fi] = app.bars.Flag { tag: tag.clone(), art: own.clone() }
+            return true
+        }
+        let fi = head.flags.len()
+        head.flags.push(app.bars.Flag { tag: tag.clone(), art: own.clone() })
+        head.flag_slots.push(slot)
+        head.slot_index[entry].flag = fi.to_u32()
+        return true
+    }
+    if existing == NO_INDEX { return false }
+    let fi = existing.to_u64()
+    let last = head.flags.len() - 1
+    if fi != last {
+        head.flags.swap(fi, last)
+        head.flag_slots.swap(fi, last)
+        let moved_slot = head.flag_slots[fi]
+        head.set_flag(moved_slot, fi.to_u32())
+    }
+    head.flags.truncate(head.flags.len() - 1)
+    head.flag_slots.truncate(head.flag_slots.len() - 1)
+    head.set_flag(slot, NO_INDEX)
+    true
 }
 /// Of the history that is shown of a campaign.
 priv fn App.list_at(a: App, at: u64, hour: i32) -> Option<dash.countries.Listed> { a.own.held[at].list_at(a.id_shown(at)?, hour) }
+priv fn App.country_at(a: App, at: u64, slot: u32, hour: i32) -> Option<dash.countries.Country> { a.own.held[at].country_at(a.id_shown(at)?, slot, hour) }
 priv fn App.has_list(a: App, at: u64) -> bool { if a.id_shown(at) is .Some(id) { a.own.held[at].has_list(id) } else { false } }
 priv fn App.id_shown(a: App, at: u64) -> Option<u64> { .Some(a.own.held[at].campaign.lines[a.line_shown(at)?].id) }
 priv fn App.make_choices(mut a: App) {
@@ -79,7 +265,7 @@ priv fn App.choose_country(mut a: App, place: Option<u64>, hour: i32) {
     let is_gone = false
     match followed {
         .Country(pick) => {
-            found = a.at_slot(pick.slot)
+            found = a.at_slot(place, pick.slot, hour)
             if found is .Some(country) && bare(country.tag) != bare(pick.tag) { found = .None }
             if found is .None { found = .Some(dash.countries.Country { tag: pick.tag.clone(), slot: pick.slot }) }
         }
@@ -87,15 +273,18 @@ priv fn App.choose_country(mut a: App, place: Option<u64>, hour: i32) {
             is_gone = true
             found = .Some(dash.countries.Country { tag: pick.tag.clone(), slot: pick.slot })
         }
-        .Player => if shown.branch.player_slot is .Some(slot) { found = a.at_slot(slot) }
+        .Player => if shown.branch.player_slot is .Some(slot) { found = a.at_slot(place, slot, hour) }
     }
-    let _ = hour
     let .Some(country) = found else { return }
     let no_art = if country.art is .Some(_) { "" } else { a.own.art.trouble() ?? value.missing.NOT_RECORDED.clone() }
     a.head.country = [app.bars.HeadCountry { tag: country.tag.clone(), title: country.title(), label: country.label(), art: country.art.clone(), no_art, is_gone, slot: .Some(country.slot) }]
 }
-priv fn App.at_slot(a: App, slot: u32) -> Option<dash.countries.Country> {
-    if place_of_slot(a.head.countries, slot) is .Some(i) { .Some(a.head.countries[i].clone()) } else { .None }
+priv fn App.at_slot(a: App, place: Option<u64>, slot: u32, hour: i32) -> Option<dash.countries.Country> {
+    if a.head.held.holds(hour) {
+        return if a.head.pos_of_slot(slot) is .Some(i) { .Some(a.head.countries[i].clone()) } else { .None }
+    }
+    let .Some(at) = place else { return .None }
+    a.country_at(at, slot, hour)
 }
 /// Apart: the compiler takes a closure in a function with the whole app for one that keeps something.
 priv fn place_of_slot(countries: [dash.countries.Country], slot: u32) -> Option<u64> { countries.find_index({ country => country.slot == slot }) }
@@ -117,7 +306,7 @@ priv fn App.tell_recorded(mut a: App, place: Option<u64>) {
     a.head.recorded = []
     let .Some(at) = place else { return }
     let .Some(own) = a.own.held[at].campaign.recorded_with(a.own.held[at].told) else { return }
-    a.head.recorded = [app.bars.Recorded { game_version: own.game_version.clone(), format: .Some(own.format), recorder: own.recorder.clone(), mods: own.mods.clone(), dlc: own.dlc.clone(), histories: own.histories, unheld: a.own.held[at].unheld.groups().to_vec() }]
+    a.head.recorded = [app.bars.Recorded { game_version: own.game_version.clone(), format: .Some(own.format), recorder: own.recorder.clone(), mods: own.mods.clone(), dlc: own.dlc.clone(), histories: own.histories, unheld: [group.clone() for group in a.own.held[at].unheld.groups() if group.cause is .Some(.Mod { .. } | .Dlc { .. } | .GameBuild { .. } | .Damage)] }]
 }
 
 /// Everything else that only the state decides, worked out when it is another one: which rows are on lists of other widgets, which windows are offered, what the shortcuts are called, which files
@@ -133,12 +322,17 @@ fn App.follow_state(mut a: App) needs { Drawing } {
     a.follow_choosable()
     if a.said.at == .Some(a.state.changes()) { return }
     a.said.at = .Some(a.state.changes())
-    let around = widget.family.Around { withheld: app.details.withheld(place is .Some(_)) }
-    for placement in a.state.pages().placements() { collect_rows(placement, mut around.collected) }
+    let around = around_of(a.state.pages().placements(), place is .Some(_))
     if around != a.said.around { a.said.around = around }
     let keys = dash.page.ExpandKeys { expand: chord_text(settings.keys.expand_key(a.state.keymap(), false)), restore: chord_text(settings.keys.expand_key(a.state.keymap(), true)) }
     a.said.expand_keys = keys
     a.follow_presets(place)
+}
+/// What the widgets of a page know of each other.
+fn around_of(placements: [settings.pages.Placement], has_campaign: bool) -> widget.family.Around {
+    let around = widget.family.Around { withheld: app.details.withheld(has_campaign) }
+    for placement in placements { collect_rows(placement, mut around.collected) }
+    around
 }
 /// The rows that a widget shows because the user has collected them.
 priv fn collect_rows(placement: settings.pages.Placement, mut out: Vec<str>) {

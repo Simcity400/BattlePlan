@@ -1,4 +1,4 @@
-"""run.py --game GAME --user USER --work WORK --dxc DXC [--rounds 3] PROGRAM[@MODE] ..: starts the programs by turns (`@behind`: with the pipelines behind the last part, see main.blood), each first with an empty cache and then ROUNDS times with the one that it has filled.
+"""run.py --game GAME --user USER --work WORK [--rounds 3] PROGRAM[@MODE] ..: starts the programs by turns (`@behind`: with the pipelines behind the last part, see main.blood), each first with an empty cache and then ROUNDS times with the one that it has filled.
 
 Tells for each start when the basis, the first picture's parts, its pipelines and the last part stood, the processor's time, and how often the program asked the disk for something other than bytes (is it there, open, close), which does not
 depend on what else runs. Ends with 1 when a program ends badly, a part is refused that no other program refuses, or a part reads outside a load's layers (UNSETTLED)."""
@@ -9,7 +9,7 @@ class Counters(ctypes.Structure): _fields_ = [(name, ctypes.c_ulonglong) for nam
 def start(program, given, cache):
     began = time.perf_counter()
     file, _, mode = program.partition("@")
-    run = subprocess.Popen([file, given.game, given.user, str(cache), given.dxc] + ([mode] if mode else []), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    run = subprocess.Popen([file, given.game, given.user, str(cache)] + ([mode] if mode else []), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     text = run.stdout.read().decode("utf-8", "replace"); code = run.wait(); took = time.perf_counter() - began
     kernel, there = ctypes.WinDLL("kernel32"), Counters()
     handle = ctypes.c_void_p(int(run._handle)); kernel.GetProcessIoCounters(handle, ctypes.byref(there))
@@ -19,7 +19,7 @@ def start(program, given, cache):
             "unsettled": re.findall(r"^UNSETTLED (.*)$", text, re.M), "refused": sorted(re.findall(r"^part \d+ ms (.*?): .*REFUSED", text, re.M)), "text": text}
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0]); [parser.add_argument(f"--{name}", required=True) for name in ("game", "user", "work", "dxc")]
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0]); [parser.add_argument(f"--{name}", required=True) for name in ("game", "user", "work")]
     parser.add_argument("--rounds", type=int, default=3); parser.add_argument("programs", nargs="+"); given = parser.parse_args()
     work, seen, bad = pathlib.Path(given.work), {program: [] for program in given.programs}, []
     for turn in range(given.rounds + 1):

@@ -24,7 +24,7 @@ def begin(): return subprocess.Popen([*start, "complete", str(path), *content], 
 
 
 fresh()
-ask("complete", path, *content)
+ask("complete", path, *content)  # with a cold cache
 fresh()
 begun = time.monotonic()
 said = ask("complete", path, *content)

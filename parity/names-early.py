@@ -17,7 +17,7 @@ import sys
 
 STILL_READ = "still being read"
 PICTURE = "/missing/1/"
-STATES = {"partial", "atLeast", "notRecorded", "notApplicable", "pending", "reason"}
+STATES = {"partial", "atLeast", "notRecorded", "notApplicable", "pending", "reason"}   # a cell that is not simply known
 ENTRY = re.compile(r'^\s*([^\s#:]+):\d*\s*"(.*)"', re.M)
 GOAL = re.compile(r'^(\w+)\s*=\s*\{(?:(?!^\w).*\n)*?\s+description\s*=\s*"?([^"\n]*)', re.M)
 WAITS_AS_TEXT = re.compile(r"localisation (.*?): [^:]*" + STILL_READ)
@@ -93,7 +93,7 @@ def handed(early, whole):
         else:
             wrong.append(f"{early.name} {place}: {(other['asked'] or other['subject'])[:200]!r} instead of {own['subject'][:200]!r}")
     for place, own in told.items():
-        if not own["window"]:
+        if not own["window"]:   # a row of the newest ones
             same += own["asked"] == own["subject"]
             wrong += [] if own["asked"] == own["subject"] else [f"{early.name} {place}: the whole log says {own['asked'][:200]!r} instead of {own['subject'][:200]!r}"]
     return same, asking, wrong

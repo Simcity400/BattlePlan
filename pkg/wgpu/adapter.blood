@@ -1,13 +1,12 @@
 /// Which graphics card is taken, by the rules and in the words of the Rust app.
 namespace wgpu
 
-@derive(Copy, Eq) pub enum Backend { Vulkan, Dx12, Gl }
+@derive(Copy, Eq) pub enum Backend { Vulkan, Gl }
 
 /// Backends as C counts them; join them with `|`.
 @derive(Copy) pub struct Backends {}
 pub const Backends.VULKAN: u64 = 1
 pub const Backends.GL: u64 = 2
-pub const Backends.DX12: u64 = 8
 
 @derive(Copy, Eq) pub enum CardKind { Other, Integrated, Discrete, Virtual, Cpu }
 
@@ -29,8 +28,7 @@ pub struct About {
 pub struct CardAsk {
     /// Part of the adapter's name, in any case. Empty takes the best one there is.
     pub adapter: str = ""
-    /// The only ones to look at. Without them it is Vulkan on Windows, or DirectX 12 where Vulkan finds no card, and all
-    /// there are on Linux.
+    /// Restrict the backends even further. BattlePlan supplies SPIR-V to Vulkan.
     pub backends: Option<u64> = .None
     pub power: Power = .High
     /// Whether frames will be timed on the card, with `Encoder.time`.
@@ -50,7 +48,6 @@ priv fn backends_named(list: str) -> u64 {
     for name in game.text.lower(list).split(",") {
         found |= match game.text.trim(name) {
             "vulkan" | "vk" => Backends.VULKAN
-            "dx12" | "d3d12" => Backends.DX12
             "opengl" | "gles" | "gl" => Backends.GL
             _ => 0
         }
@@ -125,7 +122,6 @@ pub fn CardKind.word(kind: CardKind) -> str {
 pub fn Backend.word(backend: Backend) -> str {
     match backend {
         .Vulkan => "Vulkan"
-        .Dx12 => "Dx12"
         .Gl => "Gl"
     }
 }
@@ -159,7 +155,7 @@ pub fn choose_adapter(candidates: [Candidate], power: Power) -> u64 fails { Card
     if best is .Some(at) { return at }
     if software is .Some(at) { return at }
     let seen = if candidates.is_empty() { "none" } else { std.text.join([candidate.told() for candidate in candidates], "; ") }
-    fail CardFault { why: "UnsupportedPoliticalCompute: no graphics adapter that can run the map was found, not even the platform's software renderer (adapters: $seen). A DirectX 12 or Vulkan graphics device is required." }
+    fail CardFault { why: "No Vulkan graphics adapter can run the map (adapters: $seen)." }
 }
 
 /// `wgpu_types::Limits::defaults()`, what every device is asked for where the Rust app asks for no more.
@@ -227,7 +223,6 @@ priv fn about(adapter: CAdapter) -> About needs { Gpu } {
             _ => .Other
         }
         backend: match info.backend {
-            4 => .Dx12
             7 | 8 => .Gl
             _ => .Vulkan
         }
@@ -291,10 +286,12 @@ priv fn take_adapter(instance: CInstance, surface: CSurface, ask: CardAsk) -> Fo
     Found { instance, surface, adapter: adapters[at], about: known[at].clone() }
 }
 
-/// Looks among `backends`; none of them finds nothing.
-priv fn find(backends: Option<u64>, ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
-    if backends == .Some(0) { let _ = choose_adapter([], ask.power)? }
-    let instance = open_instance(backends ?? ALL_BACKENDS, ask.named)?
+/// Refuse an explicit choice that excludes Vulkan before opening the instance.
+fn CardAsk.allows_vulkan(ask: CardAsk) -> bool { (ask.backends ?? Backends.VULKAN) & Backends.VULKAN != 0 }
+
+priv fn find(ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
+    if !ask.allows_vulkan() { fail CardFault { why: "WGPU_BACKEND excludes Vulkan. Set it to vulkan or remove it." } }
+    let instance = open_instance(ask.named)?
     let surface = CSurface { at: 0 }
     if window is .Some(shown) {
         let made = try open_surface(instance, shown)
@@ -308,17 +305,4 @@ priv fn find(backends: Option<u64>, ask: CardAsk, window: Option<Window>) -> Fou
     }
     errdefer let_go(instance, surface)
     take_adapter(instance, surface, ask)?
-}
-
-/// Vulkan first, and DirectX 12 where Vulkan has nothing or only the processor to draw with.
-priv fn find_on_windows(ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
-    let first = try find(.Some(Backends.VULKAN), ask, window)
-    if first is .Ok(found) && found.about.kind != .Cpu { return first? }
-    let second = try find(.Some(Backends.DX12), ask, window)
-    if second is .Ok(_) {
-        if first is .Ok(found) { found.drop() }
-        return second?
-    }
-    if first is .Err(vulkan) && second is .Err(dx12) { fail CardFault { why: "Vulkan: ${vulkan.why}; DirectX 12: ${dx12.why}" } }
-    first?
 }

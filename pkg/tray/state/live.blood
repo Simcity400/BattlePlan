@@ -104,15 +104,19 @@ pub fn length_of(path: str) -> Option<u64> needs { std.sys.Fs } {
     if stat is .Ok(found) { .Some(found.len) } else { .None }
 }
 
-/// What was left out, of the loads that had an hour in them.
+/// What was left out, of the loads that had an hour in them. A load whose last hours waited at Stop is told twice, and counts once.
 fn Omitted.of(omissions: [publish.session.Omission]) -> Option<Omitted> {
     let (loads, hours): (u64, u64) = (0, 0)
     let first: Option<publish.session.Refusal> = .None
     let is_one = true
+    let seen: Vec<(str, Option<i64>)> = []
     for own in omissions {
         if own.hours == 0 { continue }
         if loads == 0 { first = own.refusal } else if own.refusal != first { is_one = false }
-        loads += 1
+        if !seen.any({ load => load.0 == own.campaign && load.1 == own.load }) {
+            seen.push((own.campaign.clone(), own.load))
+            loads += 1
+        }
         hours = hours.saturating_add(own.hours)
     }
     if loads == 0 { return .None }

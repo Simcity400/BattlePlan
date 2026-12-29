@@ -44,8 +44,7 @@ struct PresentSemaphores { all: Vec<bgpu_vk.Semaphore> = [], used: u64 = 0 }
 
 /// The semaphores of a swapchain. Nobody knows which image comes next, so those to acquire with take turns instead, and
 /// `acquired_with` has the one each image came with.
-/// One that presents through DXGI has `interop` instead.
-struct SurfaceSync { acquire: Vec<AcquireSemaphore> = [], present: Vec<PresentSemaphores> = [], acquired_with: Vec<u32> = [], interop: Option<InteropSync> = .None }
+struct SurfaceSync { acquire: Vec<AcquireSemaphore> = [], present: Vec<PresentSemaphores> = [], acquired_with: Vec<u32> = [] }
 
 /// Takes the semaphores of a swapchain out of the table to work on them. There are none if it is gone. They must be put
 /// back before the lock is given up.
@@ -70,12 +69,6 @@ fn Context.use_surface_textures(c: Context, r: Refs, textures: [bgpu_hal.Surface
 }
 
 priv fn SurfaceSync.use_image(mut s: SurfaceSync, c: Context, image: u64, value: u64, mut wait: SemaphoreList, mut signal: SemaphoreList) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    if s.interop is .Some(i) {
-        let changed = i.clone()
-        changed.use_image(image, mut wait, mut signal)
-        s.interop = .Some(move changed)
-        return
-    }
     if image >= s.present.len() { return }
     let a = s.acquired_with[image].to_u64()
     s.acquire[a].last_value = value

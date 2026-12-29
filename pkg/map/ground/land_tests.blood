@@ -25,6 +25,18 @@ priv fn over(x: f32, z: f32, height: f32) -> map.base.Camera {
     map.base.Camera { center: [x, z], height, map: map.base.MapSize { width: SMALL[0], height: SMALL[1] }, defines: DEFINES, pose: .Map }
 }
 
+test "odd terrain widths use the game's stride in the distance pyramid" {
+    provide { sys.maths.C } {
+        let camera = over(320.0f32, 94.0f32, 100.0f32)
+        camera.map = map.base.MapSize { width: 320, height: 256 }
+        let cover = Cover {}
+        cover.find(Seen { camera, size: [800, 600], copies: [0.0f32], shadows: .None })
+        // The first group includes the fifth cell, directly under the eye.
+        assert cover.nearest[1].len() == 4 && cover.levels[0] == 0
+        assert cover.levels[4] == cover.levels[10]
+    }
+}
+
 test "every pixel in view lies in one square, and an edge follows its less fine neighbour" {
     provide { sys.maths.C } {
         let cover = Cover {}
@@ -210,4 +222,116 @@ test "an hour that knows the same provinces is no change" {
     assert !shown.copy_from(next) && shown.provinces == next.provinces
     // One that was filled by hand is looked at cell by cell.
     assert !shown.copy_from(SnowHour { unknown: [0u8, 1] }) && shown.copy_from(SnowHour { unknown: [1u8, 1] }) && shown.copy_from(SnowHour {}) && shown.unknown.is_empty()
+}
+
+test "trees: the list in sight holds every tree whose foot is in the picture, in the game's order, and few others" {
+    provide { sys.maths.C } {
+        // A tree on every pixel of a picture, of two kinds that stand among one another.
+        let image = content.image.Indexed { width: 300, height: 300, indices: [if at % 3 == 0 { 7u8 } else { 3u8 } for at in 0..90000u64], palette: [] }
+        let heights: Vec<u8> = [(100 + at / 1024 % 40).to_u8() for at in 0..1024 * 1024u64]
+        let field = plant(image, map.base.HeightField { width: 1024, height: 1024, values: heights })?
+        let rows = TreeRows.of(field, 3.0f32)
+        assert rows.of_bucket.len() == field.buckets.len() + 1 && rows.firsts[rows.firsts.len() - 1] == 90000
+        // The map stands there twice, once a map farther to the east.
+        let copies: [f32; 2] = [0.0, 1024.0]
+        let whole: Vec<Vec<TreeBatch>> = []
+        for copy in 0..2u64 { whole.push([TreeBatch { bucket: at.to_u32(), slot: copy.to_u32(), first: 0, count: 3, first_tree: field.buckets[at].first, trees: field.buckets[at].count } for at in 0..field.buckets.len()]) }
+        let size = map.base.MapSize { width: 1024, height: 1024 }
+        let near = NearTrees {}
+        for (place, height) in [([300.0f32, 500.0f32], 60.0f32), ([1020.0f32, 500.0f32], 150.0f32), ([512.0f32, 30.0f32], 300.0f32)] {
+            for screen in [[1920u32, 1080u32], [3440, 1440], [600, 900]] {
+                let camera = map.base.Placement.over(place, height).on(size, DEFINES)
+                let .Some(piece) = map.base.Footing.of(camera.view_projection(screen), rows.low, rows.high) else { fail content.Failure.invalid("no piece of the map") }
+                near.take(rows, whole, copies, piece)
+                let (seen, listed): (u64, u64) = (0, near.words.len() / TREE_WORDS)
+                for copy in 0..2u64 {
+                    let next: u64 = 0
+                    for batch in whole[copy] {
+                        let own: Option<TreeBatch> = if next < near.batches[copy].len() && near.batches[copy][next].bucket == batch.bucket { .Some(near.batches[copy][next]) } else { .None }
+                        if own is .Some(_) { next += 1 }
+                        let at: u64 = 0
+                        for tree in batch.first_tree.to_u64()..(batch.first_tree + batch.trees).to_u64() {
+                            let words: [u32] = rows.words[tree * TREE_WORDS..(tree + 1) * TREE_WORDS]
+                            let is_listed = false
+                            if own is .Some(few) && at < few.trees.to_u64() {
+                                let place_of = (few.first_tree.to_u64() + at) * TREE_WORDS
+                                is_listed = near.words.view_of()[place_of..place_of + TREE_WORDS] == words
+                            }
+                            if is_listed { at += 1 }
+                            let foot = camera.project([field.trees[tree * TREE_WORDS] + copies[copy], field.trees[tree * TREE_WORDS + 1], field.trees[tree * TREE_WORDS + 2]], screen)
+                            let is_seen = if foot is .Some(own_place) { own_place[0] >= 0.0f32 && own_place[1] >= 0.0f32 && own_place[0] <= screen[0].to_f32() && own_place[1] <= screen[1].to_f32() } else { false }
+                            if is_seen { seen += 1 }
+                            assert is_listed || !is_seen
+                        }
+                        // Nothing stands there that is not one of the batch, in its order.
+                        assert at == (if own is .Some(few) { few.trees.to_u64() } else { 0 })
+                    }
+                    assert next == near.batches[copy].len()
+                }
+                assert seen > 0 && listed < seen * 4
+            }
+        }
+    }
+}
+
+test "the 64 tiles of a square hold its triangles, each once" {
+    let (whole, tiles): (Vec<u16>, Vec<u16>) = ([], [])
+    put_triangles([SIDE, SIDE], mut whole)
+    for tile in 0u32..TILES * TILES { put_triangles_from([tile % TILES * 8, tile / TILES * 8], [8, 8], mut tiles) }
+    assert whole.len() == tiles.len() && sorted_triangles(whole) == sorted_triangles(tiles)
+}
+
+test "the sea hides its floor where all around lies equally deep, and nowhere else" {
+    provide { sys.maths.C } {
+        let (width, height): (u64, u64) = (512, 256)
+        let bytes: Vec<u8> = Vec.filled(width * height, 89u8)
+        // An island, a deeper hole, and a reef that the water shows through.
+        for (x, z, wide, byte) in [(200u64, 100u64, 30u64, 120u8), (400, 40, 1, 70), (60, 200, 2, 92)] { for a in 0..wide { for b in 0..wide { bytes[(height - 1 - z - b) * width + x + a] = byte } } }
+        let floor = SeaFloor.of(bytes, [512, 256], .Some(9.5f32), true)
+        assert (floor.deepest - 2.5f32).abs() < 1e-4f32
+        for step in [1u32, 2, 4] {
+            let extent = SIDE * step
+            for z in 0u32..256 / extent { for x in 0u32..512 / extent {
+                let mask = floor.hidden(Square { origin: [x * extent, z * extent], step, copy: 0, snap: 0 })
+                for tile in 0u32..64 {
+                    let side = (8 * step).to_u64()
+                    let (west, south) = ((x * extent).to_u64() + (tile % 8).to_u64() * side, (z * extent).to_u64() + (tile / 8).to_u64() * side)
+                    let (is_even, is_near_even, is_seen_through) = (true, true, false)
+                    // The tile itself, and all that lies up to two cells around it.
+                    for b in 0..side + 64 { for a in 0..side + 64 {
+                        let (east, north) = ((west + a + width - 32) % width, south + b)
+                        if north < 32 || north - 32 >= height { continue }
+                        let own = bytes[(height - 1 - (north - 32)) * width + east]
+                        if own <= 91 { continue }
+                        is_near_even = false
+                        // A slanting ray goes through the water up to so far beside what it meets on the floor.
+                        if a + 14 >= 32 && b + 14 >= 32 && a < side + 46 && b < side + 46 { is_seen_through = true }
+                        if a >= 32 && b >= 32 && a < side + 32 && b < side + 32 { is_even = false }
+                    } }
+                    let is_hidden = mask >> tile.to_u8() & 1 != 0
+                    assert !is_hidden || is_even && !is_seen_through
+                    if is_near_even { assert is_hidden }
+                }
+            } }
+        }
+        // A mod whose water stands at 8.5 leaves a floor at 8.9 dry, and one at 9 covers it.
+        for (level, hides) in [(8.5f32, false), (8.92f32, false), (9.0f32, true)] { assert (SeaFloor.of(bytes, [512, 256], .Some(level), true).hidden(Square { origin: [0, 0], step: 1, copy: 0, snap: 0 }) != 0) == hides }
+        // Under the water of a mod nothing is hidden.
+        assert SeaFloor.of(bytes, [512, 256], .Some(9.5f32), false).hidden(Square { origin: [0, 0], step: 1, copy: 0, snap: 0 }) == 0
+        // Water is in sight wherever the floor is, and not over the middle of an island.
+        let size = map.base.MapSize { width: 512, height: 256 }
+        let high: Vec<u8> = [if at % width >= 128 && at % width < 480 { 130u8 } else { 89u8 } for at in 0..width * height]
+        let land = SeaFloor.of(high, [512, 256], .Some(9.5f32), false)
+        for (x, shows) in [(300.0f32, false), (150.0f32, true), (10.0f32, true)] {
+            let camera = map.base.Placement.over([x, 128.0f32], 60.0f32).on(size, DEFINES)
+            let sight = camera.view_projection([1920, 1080])
+            let .Some(piece) = map.base.Footing.of(sight, 9.5f32, 9.5f32) else { fail content.Failure.invalid("no piece of the map") }
+            assert land.shows_water(piece, [0.0f32]) == shows && floor.is_below(sight)
+        }
+    }
+}
+priv fn sorted_triangles(corners: [u16]) -> Vec<u64> {
+    let out: Vec<u64> = [corners[at * 3].to_u64() << 32 | corners[at * 3 + 1].to_u64() << 16 | corners[at * 3 + 2].to_u64() for at in 0..corners.len() / 3]
+    out.sort()
+    out
 }

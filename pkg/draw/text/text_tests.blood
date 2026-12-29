@@ -21,6 +21,8 @@ priv layer Plain.Sevens(): Plain {
         for one in words { most = most.max(7.0 * one.len().to_f32()) }
         most
     }
+    fn widths_of(words: [str], _style: glyph.TypeStyle) -> Vec<f32> { [sevens(one).width for one in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 priv const LOOK: PillLook = PillLook { ink: draw.marks.Rgba { bits: 1 }, plate: draw.marks.Rgba { bits: 2 }, pad: 4.0f32, radius: 99.0f32 }
 priv fn figures() -> glyph.TypeStyle { glyph.TypeStyle { size: 13.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: true, family: .Interface } }

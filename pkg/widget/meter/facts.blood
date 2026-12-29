@@ -42,11 +42,8 @@ priv fn place_on(at: value.Value<value.number.Fixed>, max: value.Value<value.num
 }
 priv fn reached_by(figure: value.Value<value.number.Fixed>, at: value.Value<value.number.Fixed>) -> Reached {
     let .Some(x) = figure.figure() else { return .Unknown }
-    let .Known(limit) = at else { return .Unknown }
-    match figure {
-        .Part { bound, .. } => if bound is .AtLeast && x >= limit { .Yes } else { .Unknown }
-        _ => if x >= limit { .Yes } else { .No }
-    }
+    let .Some(limit) = at.figure() else { return .Unknown }
+    if x >= limit { .Yes } else { .No }
 }
 /// `is_expanded`: there is room for all that is known.
 pub fn meter_facts(meters: Meters, i: u64) -> Facts needs { value.missing.Met } {

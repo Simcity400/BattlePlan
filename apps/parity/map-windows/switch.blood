@@ -6,7 +6,7 @@ namespace parity_map_windows
 
 fn every_switch(of: Scene, held: map.view.Held, mut parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
     let (jobs, read): (map.input.MapBench, u64) = (map.input.MapBench.new(), 0)
-    for at in 12..of.bench.args.len() {
+    for at in 11..of.bench.args.len() {
         let hour = (number_of(of.bench.args[at]) ?? 0).to_i32()
         let now = film_at(of, hour, hour)
         let before = opened(of, of.files(held), of.files(held).map(parts), now, [], card)?

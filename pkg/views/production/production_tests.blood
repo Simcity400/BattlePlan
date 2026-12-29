@@ -206,6 +206,26 @@ test "a sum of counts is at least what is known of it, with the first reason" {
     assert whole.value(produced, 0, .Some(value.Reason.of("Missed"))) == bounded(value.number.Fixed.integer(5), value.Reason.of("Missed"), .AtLeast)
 }
 
+test "only a measured combined IC can show that factory totals are missing" {
+    let points = facts.kit.Points.new(0, 2, .None)
+    let why = points.why("IC unknown")
+    let whole = facts.shared.part_line(1, facts.production.EVERY_TYPE)
+    let factories = facts.shared.part_line(1, facts.production.MILITARY_TYPES)
+    points.put(whole, .Missing(why))
+    points.hour = 1
+    points.put(whole, .Value(0))
+    points.put(factories, .Missing(why))
+    points.hour = 2
+    points.put(factories, .AtLeast { units: 0, why })
+    let lines = facts.kit.Lines.nothing(2)
+    lines.take_open(mut points)
+    assert !lacks_totals(lines)
+    lines.frame.last = 1
+    assert lacks_totals(lines)
+    lines.frame.last = 2
+    assert !lacks_totals(lines)
+}
+
 test "units are only counted for one type, and a period only for all of its IC" {
     let at_top = greyed("equipment-produced", COUNTING, .Some(COUNT_UNITS), { _ => .None })
     assert at_top == .Some("One Equipment Type At A Time")

@@ -1,7 +1,7 @@
 """windows.py SCENE ours|rust PROGRAM OUT [CLI]: leads one recorder program through a scene on Windows itself and writes what it answered, showed and cost into OUT.
 
 look      the icon's place, the panel at it, the menu, a click, a second start, a drag, sign-out
-settings  the panel's settings and list, over MADE (a folder with recordings), and the pass after play in the running program
+settings  the panel's settings and list, over MADE (include a fresh recording eligible for packing), and the pass after play in the running program
 rest      start, the panel's opening, memory and processor time
 commands  `battleplan-cli record ..` of the Rust app (CLI) against it
 names     ours alone: two recorders beside each other, start with Windows, and what stands in the registry before and after
@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import winreg
+from concurrent.futures import Future
 
 scene, kind, program, out = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(), pathlib.Path(sys.argv[4]).resolve()
 cli = pathlib.Path(sys.argv[5]).resolve() if len(sys.argv) > 5 else None
@@ -49,10 +50,12 @@ def note(line):
 
 def nobody_else():
     told = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='hoi4.exe' or Name='battleplan-recorder.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.Name) $($_.CommandLine)\" }"], capture_output=True, text=True, check=True).stdout
+    # `dev ..` is a tool that takes no name and shows nothing.
     return [line for line in told.splitlines() if line.strip() and " dev " not in line]
 
 
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+# As tray.program.Identity names it. The second recorder of `names` is never asked to start with Windows.
 OWN_ENTRY = f"BattlePlan Recorder {MARK}"
 
 
@@ -83,6 +86,8 @@ def start(words=(), mark=MARK, name="recorder"):
     return own
 
 
+# The two pipes.
+
 def endpoint(mark=MARK):
     if kind == "ours":
         return rf"\\.\pipe\{mark}"
@@ -90,25 +95,51 @@ def endpoint(mark=MARK):
     return "\\\\.\\pipe\\" + named[0] if named else ""
 
 
-def talk(name, request):
-    with open(name, "r+b", buffering=0) as pipe:
-        body = json.dumps(request).encode()
-        pipe.write(struct.pack("<I", len(body)) + body)
-        length, body = struct.unpack("<I", pipe.read(4))[0], b""
-        while len(body) < length:
-            body += pipe.read(length - len(body))
-        return json.loads(body)
+def receive(pipe, length):
+    body = bytearray()
+    while len(body) < length:
+        part = pipe.read(length - len(body))
+        if not part:
+            raise EOFError("recorder closed during its reply")
+        body.extend(part)
+    return body
+
+
+def talk(mark, request, within=30):
+    """Bound the whole exchange so a silent recorder still goes through led's cleanup.
+    Only the wait for a pipe may be retried. A lost reply can follow a successful change."""
+    until = time.perf_counter() + within
+    answer = Future()
+
+    def exchange():
+        try:
+            while True:
+                try:
+                    pipe = open(endpoint(mark), "r+b", buffering=0)
+                    break
+                except OSError:
+                    if time.perf_counter() >= until:
+                        raise
+                    time.sleep(0.01)
+            with pipe:
+                if time.perf_counter() >= until:
+                    raise TimeoutError("recorder pipe opened too late")
+                body = json.dumps(request).encode()
+                frame = struct.pack("<I", len(body)) + body
+                if pipe.write(frame) != len(frame):
+                    raise EOFError("recorder closed during the request")
+                length, = struct.unpack("<I", receive(pipe, 4))
+                reply = json.loads(receive(pipe, length))
+            answer.set_result(reply)
+        except Exception as error:
+            answer.set_exception(error)
+
+    threading.Thread(target=exchange, daemon=True).start()
+    return answer.result(within)
 
 
 def ask(command, mark=MARK, within=30, **args):
-    until = time.perf_counter() + within
-    while True:
-        try:
-            return talk(endpoint(mark), {"command": f"record {command}", "args": args})
-        except (OSError, struct.error):
-            if time.perf_counter() > until:
-                raise
-            time.sleep(0.01)
+    return talk(mark, {"command": f"record {command}", "args": args}, within)
 
 
 def close(own, mark=MARK):
@@ -130,6 +161,8 @@ def ended(own, name, seconds=20):
         own.kill()
         own.wait()
 
+
+# Windows and the icon.
 
 def windows_of(pid):
     found = []
@@ -156,6 +189,7 @@ def area(at):
 
 
 def panel(own):
+    # The window that hears the end of the session, and the icon's, are never seen.
     return next((at for at, _, title, seen in windows_of(own.pid) if seen and title.startswith("BattlePlan Recorder")), None)
 
 
@@ -257,6 +291,8 @@ def menu(own, name):
         note("the menu needed WM_CANCELMODE to go")
 
 
+# What it costs.
+
 class Counters(ctypes.Structure):
     _fields_ = [("size", wt.DWORD), ("faults", wt.DWORD), *((name, ctypes.c_size_t) for name in ("peak", "working", "a", "b", "c", "d", "pagefile", "peak_pagefile", "private"))]
 
@@ -308,6 +344,7 @@ def look():
     note(f"it opened the panel: {bool(until(lambda: panel(own), 5))}")
     time.sleep(0.8)
     ended(start(["--startup"], name="fourth"), "a second start at sign-in")
+    # The title bar, right of the name.
     held = area(there(own))
     old = wt.POINT()
     user.GetCursorPos(ctypes.byref(old))
@@ -331,6 +368,7 @@ def look():
     time.sleep(0.8)
     note(f"it opens where it was put: {panel(own) is not None and area(panel(own)) == moved}")
     note(f"status: {json.dumps(ask('status'), sort_keys=True)}")
+    # What Windows says when somebody signs out: may it end, and that it ends.
     answers = []
     for at, _, title, _ in windows_of(own.pid):
         result = ctypes.c_size_t()
@@ -362,6 +400,7 @@ def settings():
     scale = user.GetDpiForWindow(ctypes.c_void_p(there(own))) / 96
     picture("main", box)
     for name, right in (("settings", 30), ("list", 65)):
+        # The two buttons in the foot, as in scenes.py.
         press(int(box[2] - right * scale), int(box[3] - 24 * scale))
         time.sleep(1.5)
         now = area(there(own))
@@ -370,7 +409,8 @@ def settings():
         press(int(now[0] + 24 * scale), int(now[1] + 60 * scale))
         time.sleep(1)
         box = area(there(own))
-    changed = until(lambda: any(path.is_file() and path.read_bytes() != before[path.name] for path in saves.glob("*.battleplan")), 90 - (time.perf_counter() - began), 0.5)
+    # A minute after the start without a game the finished recordings are packed.
+    changed = until(lambda: any((saves / name).is_file() and (saves / name).read_bytes() != original for name, original in before.items()), 90 - (time.perf_counter() - began), 0.5)
     time.sleep(8)
     note(f"packed: {bool(changed)}")
     for path in sorted(saves.rglob("*")):
@@ -379,6 +419,8 @@ def settings():
             log.write(f"  {len(before.get(path.name, b''))} to {path.stat().st_size} bytes\n")
     shutil.copytree(saves, out / "recordings")
     close(own)
+    if not changed:
+        raise AssertionError("No recording was packed. MADE needs a fresh, unpacked recording from this build.")
 
 
 def rest():
@@ -398,6 +440,7 @@ def rest():
         time.sleep(0.7)
         click_icon(own)
         closed(own)
+    # A second picture for the hidden window waits up to a second; no other scene sees that.
     note(f"a click shows it within a tenth of a second, three times of five at least: {sorted(took)[2] < 100}")
     time.sleep(8)
     first = cost(own)
@@ -426,7 +469,7 @@ def relay(stop):
             return got
 
         while (head := read(4)) is not None:
-            answer = json.dumps(talk(endpoint(), json.loads(read(struct.unpack("<I", head)[0])))).encode()
+            answer = json.dumps(talk(MARK, json.loads(read(struct.unpack("<I", head)[0])))).encode()
             whole, many = struct.pack("<I", len(answer)) + answer, wt.DWORD()
             kernel.WriteFile(ctypes.c_void_p(line), whole, len(whole), ctypes.byref(many), None)
         kernel.CloseHandle(ctypes.c_void_p(line))
@@ -456,6 +499,7 @@ def names():
     one, other = start(name="one"), start(mark=MARK + "b", name="other")
     note(f"two beside each other: {ask('status')['ok']} {ask('status', MARK + 'b')['ok']}, panels {bool(until(lambda: panel(one)))} {bool(until(lambda: panel(other)))}, icons {tray(one) is not None} {tray(other) is not None}")
     time.sleep(1)
+    # The recorder looks at the file after each change, while the next one puts a new file in its place. Wine refuses that now and then.
     changes = [ask("settings", set={"autoSave": "on" if turn % 2 else "off"}) for turn in range(200)]
     note(f"settings changed 200 times in a row, refused: {sum(not one['ok'] for one in changes)}")
     said = ask("settings", set={"startWithWindows": "on"})
@@ -469,9 +513,10 @@ def names():
     close(other, MARK + "b")
 
 
-def led(scene):
+def led(scene, *, changes_startup=False):
     """A scene, and whatever it leaves behind is taken away."""
-    entries = autostart()
+    if changes_startup:
+        entries = autostart()
     try:
         scene()
     finally:
@@ -482,8 +527,9 @@ def led(scene):
                     own.kill()
                     own.wait()
         finally:
-            forget_own_entry()
-            note(f"the registry is as before: {autostart() == entries}")
+            if changes_startup:
+                forget_own_entry()
+                note(f"the registry is as before: {autostart() == entries}")
 
 
 def broken():
@@ -498,7 +544,7 @@ def broken():
         return {"ok": False}["result"]
 
     try:
-        led(breaks)
+        led(breaks, changes_startup=True)
     except KeyError:
         left = [name for name, _ in autostart()]
     finally:
@@ -512,5 +558,5 @@ if scene == "broken":
 others = nobody_else()
 if others:
     sys.exit(f"somebody else's game or recorder runs: {others}")
-led({"look": look, "settings": settings, "rest": rest, "commands": commands, "names": names}[scene])
+led({"look": look, "settings": settings, "rest": rest, "commands": commands, "names": names}[scene], changes_startup=scene == "names")
 log.close()

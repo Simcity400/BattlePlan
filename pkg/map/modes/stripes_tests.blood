@@ -18,6 +18,30 @@ priv fn air_stripes(relations: Vec<(record.file.Key, Vec<Cell>)>, provinces: [(i
     stripes
 }
 
+test "a hovered radar takes precisely the controlling country's coverage and overrides stripes" {
+    let modes = made_modes()
+    let made = made_countries()
+    made.push(MadeTable { table: .RadarCoverage, fields: ["state", "provinces"], rows: [
+        row(1u64 << 32, [.Number(3), .Bytes([1, 0, 0, 0])])
+        row(2u64 << 32, [.Number(4), .Bytes([2, 0, 0, 0])])
+        row((2u64 << 32) + 1, [.Number(3), .Bytes([3, 0, 0, 0, 5, 0, 0, 0])])
+    ] })
+    let wanted = all_wanted(.Stock(.StrategicAir))
+    Stripes.wants(.Stock(.StrategicAir), false, mut wanted, true)
+    let (columns, history) = made_hour(wanted, made)
+    let hour = columns.look(history)
+    let viewer = made_viewer(hour)?
+    let stripes = Stripes.nothing()
+    stripes.begin(8)
+    stripes.colors[1] = 7
+    stripes.colors[3] = 7
+    stripes.show_radar(hour, viewer, (3, 12), modes)
+    assert stripes.refused.is_empty() && stripes.any && stripes.colors == [0u32, 7, 0, 0x8844_2200, 0, 0x8844_2200, 0, 0]
+    stripes.clear()
+    stripes.show_radar(hour, viewer, (3, 13), modes)
+    assert !stripes.any && stripes.refused.len() == 1
+}
+
 test "in war friends and enemies have stripes, in peace every country its own" {
     let modes = made_modes()
     let land = [(1i64, 1i64, 1i64), (2, 2, 2), (3, 3, 3), (4, 4, 4), (0, 0, 0), (0, 0, 0), (0, 0, 0)]
@@ -33,6 +57,26 @@ test "in war friends and enemies have stripes, in peace every country its own" {
     assert !none.any && none.refused == [("no colours", 1u64)]
     none.clear()
     assert none.refused.is_empty()
+}
+
+test "chosen wings light their mission regions and dim the others only with an assignment" {
+    let rows = MadeTable { table: .AirWings, fields: ["mission_region"], rows: [
+        row(5, [.Number(20)]), row(6, [.Number(10)]), row(7, [.Number(20)]), row(8, [.Missing])
+    ] }
+    let (columns, history) = made_hour(asked(.StrategicAir, true), [rows])
+    let hour = columns.look(history)
+    let stripes = Stripes.nothing()
+    stripes.missions(hour, [5, 6, 7, 8])?
+    assert stripes.air_targets == [11u32, 21u32]
+    let color = Area.plain(21, [0.0, 1.0, 0.0, 1.0], .None)
+    let lit = color.for_wings(stripes.air_targets, 0.25f32)
+    assert lit.pulses && lit.fill == 1.0f32 && lit.alpha == 255
+    let other = Area { key: 31, ..color }
+    let faded = other.for_wings(stripes.air_targets, 0.25f32)
+    assert !faded.pulses && faded.fill == 0.25f32 && faded.alpha == 63 && faded.color == color.color
+    stripes.clear()
+    stripes.missions(hour, [8])?
+    assert other.for_wings(stripes.air_targets, 0.25f32) == other
 }
 
 test "of the wings on a base the first that flies the farthest counts" {
@@ -66,4 +110,11 @@ test "the columns of the stripes" {
     let ships = map.hour.column(.Ships, "task_force")
     assert few.holds(map.hour.column(.AirCountryRelations, "other")) && !few.holds(ships) && many.holds(ships)
     assert asked(.StrategicNavy, true).holds(map.hour.column(.NavalMissionLedgers, "task_forces")) && asked(.Compliance, false).holds(map.hour.column(.CountryCounterInputs, "controlled_states"))
+}
+
+test "the gun range wraps east and west, includes the boundary, and cuts after squaring" {
+    assert gun_distance(100, [98, 4], [1, 8]) == 25
+    assert gun_distance(100, [1, 8], [98, 4]) == gun_limit(500_000)
+    assert gun_distance(100, [98, 4], [1, 9]) > gun_limit(500_000)
+    assert gun_limit(490_000) == 24
 }

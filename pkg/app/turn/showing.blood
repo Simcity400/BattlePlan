@@ -11,6 +11,7 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.tell_map_cut()
     a.show_bars()
     a.show_popped()
+    a.note_place()
     a.lay_page()
     if a.is_page_shown() {
         a.page.set_map_body(a.map_body())
@@ -26,6 +27,7 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.clock.laps.lap(.Told)
     a.draw_preview(still)
     a.timed_read_all()
+    a.throw_unwanted()
     a.tell_spots()
     let wishes: Vec<app.bars.Wish> = []
     a.show_windows(mut wishes)
@@ -34,6 +36,9 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
         a.carry_out(mut wishes)
         a.clock.is_due = true
     }
+    a.finish_battles(still)
+    // What a window lacks is read while this picture is built and sent.
+    a.send_window_jobs()
     a.fill_windows(mut wishes)
     // Apply sizes, handovers and focus before we build this picture.
     if !wishes.is_empty() {
@@ -66,6 +71,26 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.send_window_jobs()
     a.look_at_covers()
 }
+/// So many steps a battle's window takes from what is told of it until it can be seen: its place with the usual size, its size with the game's window in it, and that it is seen.
+priv const STEPS_OF_A_BATTLE: u64 = 3
+/// Takes them in this very turn: each needs what the one before has found, and with one a picture the window came three pictures after everything was known. A battle that plays beside it has had its turn.
+priv fn App.finish_battles(mut a: App, still: MapStill) needs { Drawing } {
+    let dt = a.clock.dt
+    for _ in 0..STEPS_OF_A_BATTLE {
+        let those = a.own.windows.battles_on_their_way(a.state)
+        if those.is_empty() { break }
+        // No time passes between two steps.
+        a.clock.dt = 0.0
+        let wishes: Vec<app.bars.Wish> = []
+        a.show_windows(mut wishes)
+        a.turn_battles_again(those, still)
+        if !wishes.is_empty() {
+            a.carry_out(mut wishes)
+            a.clock.is_due = true
+        }
+    }
+    a.clock.dt = dt
+}
 /// A pointer that rests may lie on something else now: a window opened or closed over the page, the sidebar went and the bar moved below it. Then the next turn comes without an event.
 priv fn App.look_at_covers(mut a: App) {
     let into = draw.marks.Digest.new()
@@ -83,6 +108,14 @@ priv fn App.look_at_covers(mut a: App) {
 }
 
 fn App.show_bars(mut a: App) needs { Drawing } {
+    // Look up late defaults only while their menu is open. A new mount starts its own list.
+    if !a.head.recorded.is_empty() && a.ui.surfaces.is_open(app.bars.BarMenu.Details.key()) {
+        let lines: Vec<str> = []
+        if a.state.campaigns().shown_role() is .Some(role) && a.place_of(role) is .Some(at) && !a.own.held[at].own.is_empty() {
+            lines = a.own.held[at].own[0].define_warnings()
+        }
+        a.head.recorded[0].defaults = lines
+    }
     provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } {
         a.ui.bars.show(bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said), a.dress.look(a.design, a.drawings, .Full), a.ui.router, a.clock.now, a.clock.dt)
     } } }
@@ -202,11 +235,14 @@ priv fn App.show_menus(mut a: App, still: MapStill) needs { Drawing } {
         a.ui.own_pages.show_failure_dialog(mut a.ui.surfaces, look, a.state.settings().value().typography.word_wrap)
         a.ui.bars.show_tips(mut a.ui.surfaces, a.state, look, a.ui.router)
         // The card of the mark under the pointer. While something is scrolled or pulled nobody looks one up.
-        a.said.card = []
+        let is_away = a.page.is_hovered_out()
+        // That of a widget that is being laid out stays as it is until the widget is back, wherever that stands by now.
+        let stays: Option<u64> = if is_away && !a.said.card.is_empty() { a.page.at(a.said.card[0].placement) } else { .None }
+        if stays is .Some(at) { a.said.card[0].at = at } else { a.said.card = [] }
         let is_quiet = a.is_page_shown() && !a.said.is_page_gliding && !(a.state.playback() is .Scrubbing(_)) && !is_arranging(a.state)
         let pointer = a.ui.router.pointer()
         let is_covered = pointer is .Some(at) && (a.own.windows.window_at(at) is .Some(_) || a.ui.surfaces.covers(at))
-        if is_quiet && !is_covered && a.page.hover_card(look.cx) is .Some(card) { a.said.card = [card] }
+        if is_quiet && !is_covered && !is_away && a.page.hover_card(look.cx) is .Some(card) { a.said.card = [card] }
         if !a.said.card.is_empty() {
             let (tip, scale): (view widget.core.Tooltip, f32) = (a.said.card[0].tip, a.dress.scale)
             let within = a.page.widgets()[a.said.card[0].at].rect
@@ -381,10 +417,13 @@ priv fn App.build_page(mut a: App, map_built: u32) needs { Drawing } {
     if !a.is_page_shown() { return }
     let moment = a.moment_of(sample)
     let fades = a.page_fades(moment)
+    // Without a window every turn is one that somebody asked for, and has all the time it needs.
+    a.page.lay_beside(a.lays_beside)
     provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { campaign.art.Shelved(a.own.art) } {
         let did = a.page.build(moment, fades, a.dress.look(a.design, a.drawings, .Full).cx, a.design)
         a.counted.built = did.built.to_u64() + map_built.to_u64()
     } } }
+    a.send_lays()
 }
 /// What the shown recording was found not to hold while this picture was made, for the page about it.
 priv fn App.follow_unheld(mut a: App) needs { value.missing.Gathered } {
@@ -398,7 +437,10 @@ fn App.join_unheld(mut a: App, at: u64, met: game.values.unheld.Unheld) {
     if met.is_empty() { return }
     let before = size_of_unheld(a.own.held[at].unheld)
     a.own.held[at].unheld.join(met)
-    if size_of_unheld(a.own.held[at].unheld) != before { a.head.at = .None }
+    if size_of_unheld(a.own.held[at].unheld) != before {
+        a.head.at = .None
+        a.head.recorded_at = .None
+    }
 }
 priv fn size_of_unheld(own: game.values.unheld.Unheld) -> (u64, i64) {
     let (count, hours): (u64, i64) = (0, 0)

@@ -9,7 +9,8 @@ pub fn each_picture(mut designs: collector.capture.sampling.Designs, visit: (mut
 }
 
 /// The hour was handed over.
-pub fn settle_group(mut designs: collector.capture.sampling.Designs) {
+pub fn settle_group(mut designs: collector.capture.sampling.Designs) needs { collector.memory.Keeping } {
+    designs.losses.settled()
     designs.groups.settled()
     designs.ships.settled()
     designs.subunits.settled()

@@ -27,12 +27,12 @@ priv fn scripted(bench: Bench) -> Scripted needs { All } fails { Broken } {
 
 /// `shots .. RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]` and `cards .. RECORDING HOUR [HOW MANY | ASKS]`.
 fn whole(bench: Bench, mut card: wgpu.Card, mut out: Out, show: |WholeHour, mut map.view.HourSlot, mut wgpu.Card, mut Out| -> Result<(), Broken>) needs { All } fails { Broken } {
-    let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[7])).stored() ?? 0
+    let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[6])).stored() ?? 0
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let opened = try record.file.Recording.open_runs(bench.args[6], .Today, mut unpacker)
+    let opened = try record.file.Recording.open_runs(bench.args[5], .Today, mut unpacker)
     match move opened {
-        .Err(_) => fail Broken { why: "cannot open ${bench.args[6]}" }
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[5]}" }
         .Ok(on) => {
             on.hold_epochs()
             let (parts, fault) = whole_map(bench, mut card, mut out)
@@ -56,7 +56,7 @@ priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts,
     let graphics = asked.graphics
     let options = map.layers.run.MapOptions { graphics, overlay: map.layers.run.Overlay.shown(graphics, .None), ..every_option() }
     let heights = map.layers.run.Heights { height: 1800.0f32, target: .None }
-    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, heights, bench.basis.limits, own, moment)
     while memory.next() is .Some(step) {
@@ -66,6 +66,14 @@ priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts,
     out.lines("held", memory.told())
     let slot = map.view.HourSlot.new(memory.history)
     slot.begin_with(start, memory.history)
+    if bench.args[0].starts_with("battles") {
+        // Of which battles the country is told only the hours before say.
+        let ask = map.view.HourAsk { options, camera: heights, ground: everywhere_in(bench.basis), world }
+        turned(on, memory, line, hour, ask, mut slot)?
+        let countries: Vec<u32> = if slot.shown is .Some(shown) && shown.viewer is .Some(ours) { [ours] } else { [] }
+        let news = memory.read_past(on, map.view.PastAsk { world: .Some(world), facts: .Some(asked.facts), countries, at: .Some(moment.at) }, 0)
+        if memory.take(news) is .None { fail Broken { why: "what the hours before tell was read for another state" } }
+    }
     show(WholeHour { bench, asked, on, memory, line, moment, world, options, marked }, mut slot, mut card, mut out)?
 }
 priv fn everywhere_in(basis: map.world.Basis) -> map.layers.run.Ground { map.layers.run.Ground { west: 0.0f32, east: basis.size().x(), south: 0.0f32, north: basis.size().y() } }
@@ -93,12 +101,12 @@ priv fn camera_of(words: str, basis: map.world.Basis) -> map.base.Camera fails {
 /// `shots .. RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT] [MODE] [past,night]`: `-` for nothing left out; `past` reads what only earlier hours tell, `night` lets
 /// the sun go down as `--day-night on` does. `first` holds nothing of the other hours: the first picture of a map that is opened, and all that `viewer --dump` reads.
 fn shots(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
-    let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[7])).stored() ?? 0
+    let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[6])).stored() ?? 0
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let opened = try record.file.Recording.open_runs(bench.args[6], .Today, mut unpacker)
+    let opened = try record.file.Recording.open_runs(bench.args[5], .Today, mut unpacker)
     match move opened {
-        .Err(_) => fail Broken { why: "cannot open ${bench.args[6]}" }
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[5]}" }
         .Ok(on) => {
             on.hold_epochs()
             let (parts, fault) = whole_map(bench, mut card, mut out)
@@ -124,9 +132,9 @@ priv fn shots_of(bench: Bench, on: record.file.Recording, mut parts: map.world.P
     let asked = scripted(bench)?
     let line = line_with(on, hour)?
     let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
-    let seconds = content.parser.scan_f32(std.bytes.of_str(word_at(bench, 9))) ?? 0.0f32
+    let seconds = content.parser.scan_f32(std.bytes.of_str(word_at(bench, 8))) ?? 0.0f32
     let left_out = map.view.LeaveOut {}
-    let (left, token) = (word_at(bench, 10), word_at(bench, 11))
+    let (left, token) = (word_at(bench, 9), word_at(bench, 10))
     if !left.is_empty() { left_out = map.view.LeaveOut.parse(left) catch { content.Refused { why } => fail Broken { why } } }
     let mode: map.modes.MapMode = .Stock(.Default)
     if !token.is_empty() {
@@ -134,15 +142,15 @@ priv fn shots_of(bench: Bench, on: record.file.Recording, mut parts: map.world.P
         mode = own
     }
     let graphics = asked.graphics
-    if word_at(bench, 12).contains("night") { graphics.day_night = true }
+    if word_at(bench, 11).contains("night") { graphics.day_night = true }
     let options = map.layers.run.MapOptions { mode, graphics, overlay: map.layers.run.Overlay.shown(graphics, .None), ..every_option() }
     options.report = true
-    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, bench.basis.limits, own, moment)
     // What only the hours before tell of battles, straits and raids. `quick` leaves it out.
-    let is_first = word_at(bench, 12).contains("first")
-    let has_past = !is_first && !word_at(bench, 12).contains("quick")
+    let is_first = word_at(bench, 11).contains("first")
+    let has_past = !is_first && !word_at(bench, 11).contains("quick")
     let costs: Vec<str> = []
     while memory.next() is .Some(step) {
         if is_first { break }
@@ -157,7 +165,7 @@ priv fn shots_of(bench: Bench, on: record.file.Recording, mut parts: map.world.P
     let heaviest = memory.history.weights()
     for at in 0..std.num.min(heaviest.len(), 25) { costs.push(heaviest[at].clone()) }
     out.lines("holding", costs)
-    let places = [place.clone() for place in bench.args[8].split(";")]
+    let places = [place.clone() for place in bench.args[7].split(";")]
     let still = Still { bench, asked, on, memory, line, hour, options, left_out, seconds }
     let over = Over.open(still.given(parts, passes), card)?
     let opened = try still_view(still, parts, passes, places[0], card)
@@ -202,7 +210,7 @@ priv fn still_view(of: Still, parts: map.world.Parts, passes: shade.Passes, plac
 
 /// One picture that stands: it is drawn until neither a model, a flag, a portrait nor the scripts' world of the hour is missing.
 priv fn shot(of: Still, place: str, passes: shade.Passes, mut parts: map.world.Parts, mut view_: map.view.View, mut over: Over, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { Broken } {
-    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let turn = map.view.ViewTurn { hour: of.hour, pace: .Jumps, clocks: map.view.Clocks { ambient: of.seconds, gliding: of.seconds }, camera: camera_of(place, of.bench.basis)?, target: .None, options: of.options, marked, interface: true, leave_out: of.left_out }
     let (notes, took): (Vec<str>, Vec<str>) = ([], [])
     for round in 0..10 {
@@ -303,7 +311,7 @@ fn every_mode(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { 
         options.mode = .Stock(stock)
         options.report = true
         options.sound = true
-        let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+        let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
         let own = map.view.OwnReads.of(options, marked, 1)
         turned(of.on, of.memory, of.line, of.moment.at.hour, map.view.HourAsk { options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }, ground: everywhere_in(of.bench.basis), world: of.world, own: .Some(own) }, mut slot)?
         let lines: Vec<str> = []
@@ -335,7 +343,7 @@ fn every_card(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { 
         // A room for each set of columns: in one for all, a card that forgets a column finds it there from a card of another kind and nobody notices.
         let room = map.cards.CardRoom.new()
         // As with somebody who plays on to this hour while his pointer rests: what the room kept of the hours before must not show in a card.
-        let before = if bench.args.len() > 9 { whole_number(bench.args[9]) ?? 0 } else { 0 }
+        let before = if bench.args.len() > 8 { whole_number(bench.args[8]) ?? 0 } else { 0 }
         let walked = std.perf.now_ns()
         for back in 0..before {
             let hour = of.moment.at.hour - (before - back).to_i32()
@@ -365,11 +373,11 @@ priv fn columns_asked(ask: map.cards.Ask) -> str {
 /// The asks of a file, or so many of each family.
 priv fn asked_cards(of: WholeHour) -> Vec<(str, map.cards.Ask)> needs { All } fails { Broken } {
     let args = of.bench.args
-    if args.len() < 9 { return asks_of(of.on, of.moment, of.bench.basis, 20) }
-    if whole_number(args[8]) is .Some(most) { return asks_of(of.on, of.moment, of.bench.basis, most) }
-    if args[8].starts_with("found:") { return found_asks(of, args[8][6..])? }
+    if args.len() < 8 { return asks_of(of.on, of.moment, of.bench.basis, 20) }
+    if whole_number(args[7]) is .Some(most) { return asks_of(of.on, of.moment, of.bench.basis, most) }
+    if args[7].starts_with("found:") { return found_asks(of, args[7][6..])? }
     let out: Vec<(str, map.cards.Ask)> = []
-    for line in std.text.from_utf8_lossy(read_file(args[8])?).split("\n") {
+    for line in std.text.from_utf8_lossy(read_file(args[7])?).split("\n") {
         let cut = try std.text.split_once(line, "\t")
         let .Ok(parts) = cut else { continue }
         let .Some(ask) = ask_of(parts.after) else { fail Broken { why: "`$line` is no ask" } }

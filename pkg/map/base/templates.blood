@@ -131,8 +131,7 @@ struct Wanted {
 pub fn TypeAtlas.read(layers: content.layers.Layers, sprites: content.graphics.gfx.SpriteSet, decode: content.image.Decode) -> TypeAtlasRead needs { content.Reading } {
     let wanted: Vec<Wanted> = []
     let paths: Vec<str> = []
-    for name in sprites.names() {
-        if !is_counter_picture(name) { continue }
+    for name in sprites.names_where({ name => is_counter_picture(name) }) {
         // A name whose sprite is no picture of the interface is not among the sprites that can be drawn.
         let found = try sprites.find(name)
         let .Ok(.Some(sprite)) = found else { continue }
@@ -209,7 +208,7 @@ priv fn lay_out(wanted: Vec<Wanted>, files: Vec<SheetFile>, shown: Vec<(u64, u64
     let warnings: Vec<str> = []
     rejected.for_each { why, names => warnings.push("${names.len()} counter unit-type sprite refusals: $why (${examples(names)}).") }
     let declared: std.BTreeSet<str> = std.BTreeSet.new()
-    for name in sprites.names() { if is_counter_picture(name) { let _ = declared.insert(name.clone()) } }
+    for name in sprites.names_where({ name => is_counter_picture(name) }) { let _ = declared.insert(name.clone()) }
     let hidden = "a counter that selects it draws no type icon, as the name still hides the sub-unit fallback."
     for (spelled, reason) in sprites.refused_names() {
         let name = if spelled.starts_with("gfx_") { "GFX_${spelled[4..]}" } else { spelled.clone() }

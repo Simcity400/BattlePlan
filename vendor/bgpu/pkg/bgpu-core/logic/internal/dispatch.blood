@@ -42,12 +42,11 @@ priv fn dispatch_like(name: str, move wgsl: str, dst_buffer_size: u64) -> Indire
     }
 }
 
-/// It writes the arguments twice: D3D12 wants them once more, for `num_workgroups`.
 pub fn IndirectDispatchValidation.for_dispatch(limits: bgpu_types.Limits) -> IndirectDispatchValidation {
     let max = limits.max_compute_workgroups_per_dimension
     dispatch_like("dispatch", """
 @group(0) @binding(0)
-var<storage, read_write> dst: array<u32, 6>;
+var<storage, read_write> dst: array<u32, 3>;
 @group(1) @binding(0)
 var<storage, read> src: array<u32>;
 struct OffsetPc {
@@ -64,12 +63,12 @@ fn main() {
         src.y > max_compute_workgroups_per_dimension ||
         src.z > max_compute_workgroups_per_dimension
     ) {
-        dst = array(0u, 0u, 0u, 0u, 0u, 0u);
+        dst = array(0u, 0u, 0u);
     } else {
-        dst = array(src.x, src.y, src.z, src.x, src.y, src.z);
+        dst = array(src.x, src.y, src.z);
     }
 }
-""", INDIRECT_DISPATCH_SRC_SIZE * 2)
+""", INDIRECT_DISPATCH_SRC_SIZE)
 }
 
 /// For `Features.EXPERIMENTAL_RAY_TRACING_PIPELINES_INDIRECT`.

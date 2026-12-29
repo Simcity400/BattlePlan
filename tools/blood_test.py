@@ -393,6 +393,7 @@ class Tool(Shared):
                      "    Line { site: 0x40, place: 0x500, way: .Here, jump: 0x500, is_end: false, is_entered: false, is_tap: false, only: .Always, first: 2, givens: 1 }\n"
                      "    Line { site: 0x40, place: 0x540, way: .After, jump: 0x53b, is_end: true, is_entered: false, is_tap: false, only: .Always, first: 3, givens: 1 }\n"
                      "    Line { site: 0x50, place: 0x800, way: .Here, jump: 0x800, is_end: false, is_entered: true, is_tap: false, only: .Always, first: 4, givens: 4 }\n",
+                     # The answer in RAX is argument 1 by its address, and what was second here is third on Windows.
                      "    Given { into: .Argument(2), is_short: true,", "    Term { kind: .Copy, first: 17, times: 1, second: 255, seconds: 0, number: 0 }\n",
                      "    Term { kind: .Load, first: 11, times: 1, second: 255, seconds: 0, number: 8 }\n    Term { kind: .Sum, first: 64, times: 1, second: 255, seconds: 0, number: 16 }\n",
                      "SPOKEN_FOR: [(u32, u32); 1] = [\n    (0x60, 0x30)\n]", "TAKEN: [(u32, u32, i64, u32); 0] = []"):
@@ -631,7 +632,8 @@ class Tool(Shared):
         self.mock_stamp()
         self.write(self.tree / "apps" / "battleplan" / "package.blood", 'Package { name: "battleplan" }')
         with mock.patch.object(blood, "EXE", ".exe"), mock.patch.object(blood, "compiler", return_value=0) as compiler, \
-                mock.patch.object(blood, "lay_libraries"), mock.patch.object(blood, "wide_instructions", return_value=0), \
+                mock.patch.object(blood, "lay_libraries", return_value={"SDL3.dll": None}), mock.patch.object(blood.native_names, "check_beside") as verified, \
+                mock.patch.object(blood, "wide_instructions", return_value=0), \
                 mock.patch.object(blood.glibc, "check_file", return_value=0), mock.patch.object(sys.modules["stamp"], "finish") as finish:
             for args, flags, folder in (([], ["--dev", "--opt", "2"], "release"),
                                         (["--final"], ["--lto", "thin"], "release"),
@@ -642,6 +644,7 @@ class Tool(Shared):
                 compiler.assert_called_with("build", ["battleplan.main", *flags, "-o", str(program)],
                                             BLOOD_CPU="generic", BLOOD_NO_RELR="1", **fresh)
                 finish.assert_called_with(program, "battleplan", "0.2.0", dev=folder == "dev")
+                verified.assert_called_with(program, {"SDL3.dll": None})
 
     def test_linux_programs_select_their_target_and_the_native_recorder_workspace(self):
         self.mock_stamp()
@@ -773,6 +776,8 @@ class Tool(Shared):
 
     @unittest.skipUnless(all(blood.llvm(tool) for tool in ("clang", "lld-link", "llvm-objdump")), "link a Windows DLL")
     def test_the_finished_dll_asks_the_cpu_word_and_exports_only_the_checked_entry(self):
+        # Both words begin at -1. Only one gets the CPU decision. The export
+        # is an RVA in the PE directory, with no call or pointer in the code.
         source = """
 .data
 choice: .long -1

@@ -5,7 +5,7 @@
 ///
 /// ```blood
 /// let ask = windows.battle_ask(at)
-/// let turned = battle.turn(given, source, BattleAsked { combat: ask.combat, hour: ask.hour, jumps: ask.jumps, sequence: ask.sequence, played_from: ask.played_from, side: ask.side, live: ask.live, size: ask.size, scale: ask.scale, seconds, pointer })
+/// let turned = battle.turn(given, source, BattleAsked { combat: ask.combat, hour: ask.hour, jumps: ask.jumps, sequence: ask.sequence, played_from: ask.played_from, side: ask.side, live: ask.live, size: ask.size, scale: ask.scale, seconds, turn, pointer })
 /// if !turned.is_kept { windows.battle_answered(at, answer_of(turned, battle.warnings())) }
 /// while battle.next_job() is .Some(job) { jobs.push(job) }              // with those of the map: jobs.blood
 /// // in the picture, at the step of this pane
@@ -26,7 +26,8 @@ pub struct BattlePointed { pub at: Option<[f32; 2]>, pub presses: [(bool, [f32; 
 /// `combat`: what is open at this hour; from the hour of its result on a battle at sea is that result. `jumps` goes up with each jump in the battle's time, `sequence` with everything that
 /// asks for another picture. From `played_from` on the hours were played one after the other: what runs by itself in the window begins there, and every hour from there is shown in turn.
 /// `side`: whose window it is; without a tag it is refused. `live`: the hours that the recording holds of the battle, or none if nobody knows. `size`: its room in pixels, and `scale`: how
-/// many of them one pixel of the interface has. `is_nato`: divisions as NATO's signs.
+/// many of them one pixel of the interface has. `turn`: the number of the app's turn. Whoever lays the window out more than once for a picture says the same number each time, and it shows one more
+/// hour in it and not several: those in between nobody would see. `is_nato`: divisions as NATO's signs.
 @derive(Copy)
 pub struct BattleAsked {
     pub combat: game.model.battle_link.CombatSelection
@@ -39,6 +40,7 @@ pub struct BattleAsked {
     pub size: [u32; 2]
     pub scale: f32
     pub seconds: f64
+    pub turn: u64
     pub is_nato: bool = false
     pub pointer: Option<BattlePointed> = .None
 }
@@ -120,6 +122,8 @@ pub linear struct BattleWindow {
     again: Option<u64> = .None
     /// Hours that were read and not shown: each is shown in turn. A refusal stands in their place.
     queue: Vec<ReadHour> = []
+    /// The turn that took the last of them.
+    advanced_in: Option<u64> = .None
     at: Option<map.windows.land_combat.host.OnScreen> = .None
     shown: Option<map.windows.land_combat.host.OnScreen> = .None
     refused: Option<(i32, str)> = .None
@@ -158,6 +162,9 @@ pub linear struct BattleWindow {
     /// has been whole; until then a battle that is opened from a page would wait for good.
     parts: Vec<map.gui.sprites.Wanted> = []
     has_asked_parts: bool = false
+    /// The job that reads the battle's first hour while its link is being read (`MapJob.opening`), and what it brought: one hour or none.
+    opening: Option<u64> = .None
+    ahead: Vec<BattleHour> = []
 }
 
 /// `format`: that of the picture which it draws into. It holds nothing but its painter until the first hour is read. Never in a frame where it can be helped: up to 1 ms.
@@ -206,7 +213,7 @@ fn BattleWindow.step(mut own: BattleWindow, given: map.view.MapGiven, source: ma
     if own.opened is .None { own.opened = .Some(asked.seconds) }
     own.restart(source, asked)
     own.want_hours(given, source, asked)
-    own.advance()
+    own.advance(asked.turn)
     let closes = own.point(asked)
     let showing = own.window.show(own.at)
     if showing is .Kept | .Fresh { own.lay(given, asked) }
@@ -285,12 +292,36 @@ fn BattleWindow.want_hours(mut own: BattleWindow, given: map.view.MapGiven, sour
         return
     } }
     let shown = Shown { recording: source.held.history.recording, branch: source.line.id, at: moment.at, seek: own.epoch, viewer: .Some(asked.side.slot) }
+    if through == first {
+        if own.take_read_ahead(moment.at, asked) { return }
+        // It reads this very hour, and most likely for this country: its answer is there before another one could be.
+        if own.opening is .Some(_) { return }
+    }
     let question = Question { map_number: own.number, shown, click: own.click, through }
     let live: Vec<game.model.battle_link.HourSpan> = if selection is .NavalResult(_) { [] } else { asked.live.to_vec() }
     own.wish.push(BattleReads {
         ask: own.family[0].clone(), line: source.line.to_owned(), first: moment, question, live, options: battle_options(asked), style: map.cards.CardStyle { nato: asked.is_nato, diagnostics: false }
     })
 }
+/// Takes the hour that was read while nobody knew yet who looks. True: it is this one, and was read for the country that looks now.
+fn BattleWindow.take_read_ahead(mut own: BattleWindow, at: record.file.RunHour, asked: BattleAsked) -> bool {
+    if own.ahead.is_empty() || own.ahead[0].at != .Some(at) || !asked.live.is_empty() && !asked.live.any({ span => span.contains(at.hour) }) { return false }
+    let wanted: view map.windows.land_combat.host.WindowAsk = own.family[0]
+    let is_this = if own.ahead[0].read is .Ok(made) { !made.ask.is_unseen && !made.is_lacking && made.ask.selection == wanted.selection && made.ask.country == wanted.country && made.ask.fog == wanted.fog && made.ask.playing == wanted.playing && made.ask.nato == wanted.nato && made.ask.strict == wanted.strict && (made.ask.tactics || !wanted.tactics) } else { false }
+    let first = take_first(mut own.ahead)
+    if !is_this { return false }
+    let .Some(hour) = move first else { return false }
+    let BattleHour { hour: number, at: place, read, flags, is_absent } = move hour
+    let .Ok(made) = move read else { return false }
+    made.ask = own.family[0].clone()
+    made.seek = own.epoch
+    own.read_still = made.still
+    own.take_hour(BattleHour { hour: number, at: place, read: .Ok(move made), flags: move flags, is_absent })
+    own.next = .Some(number + 1)
+    true
+}
+/// From here on it takes the answer of that job, a `MapJob.opening` of its battle.
+pub fn BattleWindow.expects(mut own: BattleWindow, ticket: u64) { own.opening = .Some(ticket) }
 /// The hour that was read last, when it has to be read once more, and whether with the list of tactics. One that was refused is, when more is there than then. One that stands there is, when the still map has more
 /// pictures than it had then, or the campaign's scripts have come; also one that nobody has seen yet, because the window waits for pictures that came behind its reading.
 fn BattleWindow.read_again(own: BattleWindow, given: map.view.MapGiven) -> Option<(i32, bool)> {
@@ -298,7 +329,9 @@ fn BattleWindow.read_again(own: BattleWindow, given: map.view.MapGiven) -> Optio
     if own.refused is .Some(refusal) { return if own.is_refusal_old(given) && own.next == .Some(refusal.0 + 1) { .Some((refusal.0, own.family[0].tactics)) } else { .None } }
     let .Some(screen) = own.at else { return .None }
     if own.shown != own.at && !own.window.is_loading_art() || own.next != .Some(screen.at.hour + 1) { return .None }
-    let with_tactics = own.window.wants(screen, given.world, given.facts is .Some(_), own.has_picture && !own.needs_pictures() && own.pictures is .None)?
+    let no_pictures = !own.needs_pictures() && own.pictures is .None
+    if own.window.is_waiting_for_hour() && no_pictures && !((try given.world.sprites()) is .Ok(sprites) && sprites.is_waiting()) { return .Some((screen.at.hour, own.family[0].tactics)) }
+    let with_tactics = own.window.wants(screen, given.world, given.facts is .Some(_), own.has_picture && no_pictures)?
     .Some((screen.at.hour, with_tactics))
 }
 /// Who looks, what he sees and of which battles he is told, and nothing that is only drawn.
@@ -311,15 +344,18 @@ fn battle_options(asked: BattleAsked) -> map.layers.run.MapOptions {
         mode: .Stock(.Default), country: .Slot { slot: asked.side.slot, tag: asked.side.tag.clone() }, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default(), overlay, player_counters: false, selected: .None
     }
 }
-/// The next hour that was read, once the one before it is shown or refused.
-fn BattleWindow.advance(mut own: BattleWindow) {
+/// The next hour that was read, once the one before it is shown or refused, and only one in a turn.
+fn BattleWindow.advance(mut own: BattleWindow, turn: u64) {
+    if own.advanced_in == .Some(turn) { return }
     if own.at is .Some(screen) {
         let is_refused = own.refused is .Some(refusal) && refusal.0 == screen.at.hour
-        if own.shown != own.at && !is_refused { return }
+        let is_same_lacking = own.window.is_loading_art() && !own.queue.is_empty() && own.queue[0].hour == screen.at.hour
+        if own.shown != own.at && !is_refused && !is_same_lacking { return }
     }
     if own.queue.is_empty() { return }
     let first = take_first(mut own.queue)
     let .Some(read) = move first else { return }
+    own.advanced_in = .Some(turn)
     let ReadHour { hour, at, why, flags, still } = move read
     if !flags.is_empty() { own.flags = move flags }
     if at is .Some(place) && why is .None {
@@ -376,13 +412,13 @@ fn BattleWindow.lay(mut own: BattleWindow, given: map.view.MapGiven, asked: Batt
     }
     let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(given.world.interface(), basis.texts, art), extent: [BATTLE_SCREEN[0].to_f32(), BATTLE_SCREEN[1].to_f32()], time, art_stamp: sprites.art.version, flag_stamp: own.flag_stamp() }
     let is_other = own.window.present(map.windows.land_combat.host.WindowPicture { input: .Some(input), ..picture }, mut own.walk)
-    own.lacks_pictures = sprites.is_asked()
+    own.lacks_pictures = sprites.is_asked() && !sprites.is_claimed()
     if own.press_clicks(asked) {
         let _ = own.window.present(picture, mut own.walk)
         is_other = true
     }
     if !own.window.is_open() { own.closed = if own.at is .Some(screen) && screen.seek == own.epoch { .Some(screen.at.hour) } else { .None } }
-    if own.window.is_loading_art() && !own.window.is_waiting_for_hour() && !own.has_asked_parts {
+    if own.window.is_loading_art() && !own.has_asked_parts {
         own.has_asked_parts = true
         let more = map.gui.sprites.Wanted.nothing()
         map.windows.land_combat.host.want_later(basis, mut more)
@@ -396,7 +432,7 @@ fn BattleWindow.lay(mut own: BattleWindow, given: map.view.MapGiven, asked: Batt
     own.shown = own.at
     own.answered = own.at_sequence
     own.refused = .None
-    own.lacks_pictures = sprites.is_asked()
+    own.lacks_pictures = sprites.is_asked() && !sprites.is_claimed()
     let is_tip_other = own.follow_tip(basis, asked)
     if !is_other && !is_tip_other && own.has_picture && own.laid_with == .Some((sprites.art.version, own.epoch)) && own.size == asked.size && own.scale == asked.scale { return own.take_notes(basis) }
     own.laid_with = .Some((sprites.art.version, own.epoch))
@@ -439,7 +475,7 @@ fn BattleWindow.lose_picture(mut own: BattleWindow, why: str) {
     own.answered = own.at_sequence
 }
 fn BattleWindow.follow_tip(mut own: BattleWindow, basis: map.world.Basis, asked: BattleAsked) -> bool {
-    let defines = map.gui.sprites.TooltipDefines.read(basis.rules) catch { _ => return false }
+    let defines = map.gui.sprites.TooltipDefines.read(basis.drawing_rules()) catch { _ => return false }
     let is_shown = own.window.point(defines, own.hovered, .None, (asked.seconds.max(0.0) * 1000000000.0).to_u64())
     let text = if is_shown { own.window.tip_text().to_owned() } else { "" }
     if is_shown == own.is_tip_shown && text == own.tip_text { return false }
@@ -482,7 +518,7 @@ fn BattleWindow.paint_all(mut own: BattleWindow, world: map.world.World, art: ma
     if tip is .Some(room) {
         let given = map.gui.files.Given.of(world.interface(), basis.texts, art)
         let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
-        if (try map.gui.sprites.TooltipDefines.read(basis.rules)) is .Ok(defines) {
+        if (try map.gui.sprites.TooltipDefines.read(basis.drawing_rules())) is .Ok(defines) {
             let window = try map.gui.files.Window.tooltip(given)
             map.gui.sprites.draw_tooltip(given, window, own.tip_text, own.window.tip_place(), room, defines, time, mut own.walk, mut own.painters[0].batch, mut refused)
         }
@@ -501,7 +537,7 @@ fn BattleWindow.next_turn(own: BattleWindow, given: map.view.MapGiven, asked: Ba
         if due is .None || due is .Some(before) && seconds < before { due = .Some(seconds) }
     }
     // The tooltip comes by itself, some time after the pointer has come to rest.
-    let defines = map.gui.sprites.TooltipDefines.read(given.world.basis().rules) catch { _ => return due }
+    let defines = map.gui.sprites.TooltipDefines.read(given.world.basis().drawing_rules()) catch { _ => return due }
     if own.window.next_tip_change(defines, (asked.seconds.max(0.0) * 1000000000.0).to_u64()) is .Some(nanoseconds) {
         let seconds = (nanoseconds.to_f64() / 1000000000.0).to_f32()
         if due is .None || due is .Some(before) && seconds < before { due = .Some(seconds) }
@@ -514,7 +550,7 @@ pub fn BattleWindow.warnings(own: BattleWindow) -> [str] from { own } { if own.r
 /// What it still waits for, for whoever asks why it isn't whole.
 pub fn BattleWindow.waits(own: BattleWindow, given: map.view.MapGiven) -> Vec<str> {
     let out: Vec<str> = []
-    if own.at is .Some(screen) && own.window.lacks_tactics(screen) { out.push(TACTICS_WAIT.clone()) } else if own.asked is .Some(_) || !own.wish.is_empty() { out.push("the rows of an hour") }
+    if own.at is .Some(screen) && own.window.lacks_tactics(screen) { out.push(TACTICS_WAIT.clone()) } else if own.asked is .Some(_) || own.opening is .Some(_) || !own.wish.is_empty() { out.push("the rows of an hour") }
     if own.window.is_loading() { out.push("an hour to show") }
     if own.window.is_loading_art() { out.push("pictures: ${own.window.art_waited_for()}") }
     if (try given.world.sprites()) is .Ok(sprites) && sprites.is_waiting() { out.push("what the still map reads: ${sprites.asked_names()}") }
@@ -539,7 +575,7 @@ pub fn BattleWindow.next_job(mut own: BattleWindow) -> Option<MapJob> {
     own.asked_last = [reads.clone()]
     own.asked = .Some((own.next_ticket, question))
     own.next = .Some(question.through + 1)
-    .Some(MapJob { lane: .Telling, ticket: own.next_ticket, question: .Some(question), what: .Battle(move reads) })
+    .Some(MapJob { lane: .Telling, ticket: own.next_ticket, question: .Some(question), opens: !own.has_picture, what: .Battle(move reads) })
 }
 /// The hour that has just come once more, when the pictures that it lacked have gone into the still map with it: the next round begins with it, and nobody waits for a picture without the window.
 pub fn BattleWindow.again_with_pictures(mut own: BattleWindow) -> Option<MapJob> {
@@ -550,11 +586,12 @@ pub fn BattleWindow.again_with_pictures(mut own: BattleWindow) -> Option<MapJob>
     own.wish = [own.asked_last[0].clone()]
     own.next_job()
 }
-pub fn BattleWindow.wants(own: BattleWindow, ticket: u64) -> bool { own.pictures == .Some(ticket) || own.asked is .Some(asked) && asked.0 == ticket }
+pub fn BattleWindow.wants(own: BattleWindow, ticket: u64) -> bool { own.pictures == .Some(ticket) || own.opening == .Some(ticket) || own.asked is .Some(asked) && asked.0 == ticket }
 /// The recording has gone on, and the map has a hand on its newer state: what the file has left open is asked at once, and what it lacked then once more.
 pub fn BattleWindow.has_grown(mut own: BattleWindow) {
     let before = map.windows.land_combat.host.StillStamp {}
     own.again = .None
+    own.ahead = []
     own.read_still = before
     own.at_still = before
     own.refused_still = before
@@ -569,6 +606,13 @@ pub fn BattleWindow.has_arrived(mut own: BattleWindow, ticket: u64) {
 /// 20 us.
 pub fn BattleWindow.take(mut own: BattleWindow, move done: MapDone) needs { wgpu.Gpu } {
     own.has_arrived(done.ticket)
+    if own.opening == .Some(done.ticket) {
+        own.opening = .None
+        // What the file has left open or nobody could read is asked for as ever.
+        let is_answer = done.unread is .None && done.refused.is_empty()
+        for one in move told_of(move done) { if is_answer && move one is .Battle(hours) { own.ahead = move hours } }
+        return
+    }
     let .Some((ticket, question)) = own.asked else {
         done.discard()
         return
@@ -595,11 +639,8 @@ pub fn BattleWindow.take(mut own: BattleWindow, move done: MapDone) needs { wgpu
         done.discard()
         return
     }
-    let MapDone { told, refused: not_done, models, passes, targets, sprites, .. } = move done
-    models.drain_with { move one => one.discard() }
-    passes.drain_with { move one => one.release() }
-    targets.drain_with { move one => one.release() }
-    sprites.drain_with { move one => discard_sprites(move one) }
+    let not_done = done.refused.clone()
+    let told = told_of(move done)
     // The hours behind the last that came are still to be read: a gap or the end of a round has cut the job short.
     let reached: Option<i32> = .None
     for one in not_done { own.queue.push(ReadHour { hour: first, why: .Some(one.why.clone()), still: own.read_still }) }
@@ -616,6 +657,13 @@ pub fn BattleWindow.take(mut own: BattleWindow, move done: MapDone) needs { wgpu
     }
     if reached is .Some(hour) { own.next = .Some(hour + 1) }
 }
+/// What an answer tells, and nothing of what it may hold for the card.
+priv fn told_of(move done: MapDone) -> Vec<JobTold> needs { wgpu.Gpu } {
+    let own = move done
+    let told = std.mem.replace(mut own.told, [])
+    own.discard()
+    told
+}
 fn BattleWindow.take_hour(mut own: BattleWindow, move made: BattleHour) {
     let BattleHour { hour, at, read, flags, is_absent } = move made
     match move read {
@@ -629,10 +677,10 @@ fn BattleWindow.take_hour(mut own: BattleWindow, move made: BattleHour) {
 
 /// A battle on land at its first hour, which its window opens at. What that hour says of it is read while others go through all of its hours, so that the window finds it in the lane's bench.
 struct OpeningReads { combat: u64, line: record.hour.Line, first: map.hour.Moment, is_nato: bool }
-/// Nobody takes an answer to it: the pictures that it brings go into the still map, and all else stays in the bench. None: the history has no such hour.
+/// The window that opens takes its answer (`BattleWindow.expects`), with the pictures that it brings. None: the history has no such hour.
 pub fn MapJob.opening(combat: u64, hour: i32, source: map.view.Source, is_nato: bool) -> Option<MapJob> {
     let first = map.hour.Moment.of(source.line, hour) catch { _ => return .None }
-    .Some(MapJob { lane: .Telling, ticket: std.perf.now_ns(), what: .Opening(OpeningReads { combat, line: source.line.to_owned(), first, is_nato }) })
+    .Some(MapJob { lane: .Telling, ticket: std.perf.now_ns(), opens: true, what: .Opening(OpeningReads { combat, line: source.line.to_owned(), first, is_nato }) })
 }
 /// As the country that led the attack, which the link of a battle names as well. None: the hour doesn't say.
 fn OpeningReads.of_side(reads: OpeningReads, files: MapFiles) -> Option<BattleReads> needs { record.file.Reading, std.tasks.Tasks } {
@@ -645,10 +693,14 @@ fn OpeningReads.of_side(reads: OpeningReads, files: MapFiles) -> Option<BattleRe
     let slot = links.slot(sides.attacker_primary[0])?
     let .Ok(tag) = map.windows.land_combat.host.own_tag(frame, slot) else { return .None }
     let side = game.model.battle_link.Observer { slot, tag }
-    let asked = BattleAsked { combat: .Land(reads.combat), hour: at.hour, jumps: 0, sequence: 0, played_from: at.hour, side, live: [], size: [1, 1], scale: 1.0f32, seconds: 0.0, is_nato: reads.is_nato }
-    let ask = map.windows.land_combat.host.WindowAsk { country: .Slot { slot, tag: side.tag.clone() }, tactics: false, ..map.windows.land_combat.host.WindowAsk.unseen(.Land(reads.combat), reads.is_nato) }
+    let asked = BattleAsked { combat: .Land(reads.combat), hour: at.hour, jumps: 0, sequence: 0, played_from: at.hour, side, live: [], size: [1, 1], scale: 1.0f32, seconds: 0.0, turn: 0, is_nato: reads.is_nato }
+    let ask = opening_ask(reads.combat, slot, side.tag, reads.is_nato)
     let shown = Shown { recording: files.source.held.history.recording, branch: reads.line.id, at, seek: 0, viewer: .Some(slot) }
     .Some(BattleReads { ask, line: reads.line.clone(), first: reads.first, question: Question { map_number: 0, shown, click: 0, through: at.hour }, live: [], options: battle_options(asked), style: map.cards.CardStyle { nato: reads.is_nato, diagnostics: false } })
+}
+/// The ask for a battle window that opens: visible, so missing sprites are brought with its first hour.
+fn opening_ask(combat: u64, slot: u32, tag: str, is_nato: bool) -> map.windows.land_combat.host.WindowAsk {
+    map.windows.land_combat.host.WindowAsk { country: .Slot { slot, tag: tag.clone() }, tactics: false, strict: true, is_unseen: false, ..map.windows.land_combat.host.WindowAsk.unseen(.Land(combat), is_nato) }
 }
 const LEAD_READS: [record.derive.Reads; 3] = [
     record.derive.Reads { table: .LandCombatSides, columns: "*" }
@@ -695,7 +747,7 @@ fn read_battle(move reads: BattleReads, mut bench: MapBench, given: map.view.Map
         }
         let moment = map.hour.Moment.of(reads.line, hour) catch { _ => break }
         let engagements = if made.engagements is .Some(told) { told.to_owned() } else { map.reads.Engagements.nothing() }
-        let seen = JobSeen { extent: BATTLE_SCREEN, line: reads.line.clone(), moment, viewer: viewer.to_owned(), vision: vision.to_owned(), engagements, style: reads.style, pictures: map.windows.land_combat.host.DesignPictures {} }
+        let seen = JobSeen { extent: BATTLE_SCREEN, line: reads.line.clone(), moment, viewer: viewer.to_owned(), vision: vision.to_ask(), engagements, style: reads.style, pictures: map.windows.land_combat.host.DesignPictures {} }
         if reads.ask.selection is .Land(_) { bench.is_warm = true }
         let window = bench.windows.read(window_given(seen, rosters, sized, files), reads.ask)
         window.seek = reads.question.shown.seek

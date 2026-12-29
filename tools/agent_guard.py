@@ -68,6 +68,7 @@ class Reader:
                 command = self.finish(command)
                 self.at += 1
             elif char in "()":
+                # A string passed to a PowerShell method is an argument, even when it names a program.
                 member = char == "(" and command.words and re.fullmatch(r"\$[\w:]+(?:\.\w+)+", command.words[-1])
                 if not member or self.text[self.at + 1:self.at + 2] not in ("'", '"'):
                     command = self.finish(command)

@@ -218,8 +218,8 @@ fn views_of(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, q
 priv fn name_of(motion: map.base.Motion) -> str { match motion { .Still => "Still", .Shading => "Shading", .Coverage => "Coverage" } }
 
 fn pictures(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
-    let input = Input.open(bench.args[6])?
-    let given = Input.open(bench.args[7])?
+    let input = Input.open(bench.args[5])?
+    let given = Input.open(bench.args[6])?
     let parts = parts_of(bench, mut card, mut input)?
     let passes = shade.Passes.open()
     let done = if bench.args[0] == "times" { try times(bench, mut card, passes, parts, mut input, mut given, mut out) } else { try pictures_on(bench, mut card, passes, parts, mut input, mut given, mut out) }
@@ -238,7 +238,7 @@ priv fn pictures_on(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, par
         for refusal in views.trees.refusals { std.sys.Stdio.eprintln("${refusal.pass}: ${refusal.why}") }
         all.push(views)
     }
-    let shots = Shots { folder: if bench.args.len() > 8 { .Some(bench.args[8].clone()) } else { .None } }
+    let shots = Shots { folder: if bench.args.len() > 7 { .Some(bench.args[7].clone()) } else { .None } }
     let ring = wgpu.Ring.new()
     let done = if bench.args[0] == "rows" { try each_row(bench, mut card, passes, parts, mut all, mut ring, mut shots, mut input, mut given, mut out) } else { try each_picture(bench, mut card, passes, parts, mut all, mut ring, mut shots, mut input, mut given, mut out) }
     ring.close()
@@ -378,7 +378,7 @@ fn prepare(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mu
     if views.ground.prepare(given, card, mut views.constants, mut writes)? { changed = true }
     let nothing = map.ground.Coverage {}
     if views.ground.prepare_hatch(if asked.wanted & HATCH != 0 { parts.coverage } else { nothing }, parts.grid, given, card, mut views.constants, mut writes)? { changed = true }
-    if views.trees.prepare(parts.trees, seen, mut views.constants) { changed = true }
+    if views.trees.prepare(parts.trees, seen, card, mut views.constants, mut writes)? { changed = true }
     if asked.wanted & PARTICLES != 0 { if views.particles.prepare(mut views.weather, card, asked.camera, asked.size, mut views.constants, mut writes)? { changed = true } }
     views.constants.settle(card, mut writes)?
     changed

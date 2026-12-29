@@ -21,13 +21,15 @@ pub struct WindowAsk {
     /// Count the changes of the air window's buttons, and the windows opened so far.
     settings: u64
     opened: u64
+    /// True for speculative pre-warming that nobody sees yet.
+    pub is_unseen: bool = false
 }
 /// One that nobody sees, for what it reads.
 pub fn WindowAsk.unseen(selection: map.reads.combat.Selection, nato: bool) -> WindowAsk {
-    WindowAsk { selection, country: .Recorded, fog: true, playing: false, nato, strict: false, details: false, tactics: true, air: AirMenu.new(), settings: 0, opened: 0 }
+    WindowAsk { selection, country: .Recorded, fog: true, playing: false, nato, strict: false, details: false, tactics: true, air: AirMenu.new(), settings: 0, opened: 0, is_unseen: true }
 }
 impl std.Eq for WindowAsk {
-    fn eq(a: WindowAsk, b: WindowAsk) -> bool { a.selection == b.selection && a.country == b.country && a.fog == b.fog && a.playing == b.playing && a.nato == b.nato && a.settings == b.settings && a.opened == b.opened }
+    fn eq(a: WindowAsk, b: WindowAsk) -> bool { a.selection == b.selection && a.country == b.country && a.fog == b.fog && a.playing == b.playing && a.nato == b.nato && a.settings == b.settings && a.opened == b.opened && a.is_unseen == b.is_unseen }
 }
 
 /// Which hour the map shows. `seek` counts the jumps in time: what was read before one is not shown after it.
@@ -64,6 +66,11 @@ pub struct WindowPicture {
 
 /// Another number whenever a flag can look otherwise: other countries' flags, or one that was read since. A window that compared only their names would never show a flag that came later.
 fn WindowPicture.flags(now: WindowPicture) -> u64 { now.flag_stamp.wrapping_add(map.gui.files.Pictures.flags_version<map.gui.sprites.WindowArt>(now.given.pictures)) }
+
+/// Layout uses GUI units, but only a map smaller than the game's minimum screen may fit its windows.
+pub fn WindowPicture.is_compact(now: WindowPicture) -> bool {
+    !content.settings.fits_game_interface(now.given.pictures.physical_viewport ?? whole(now.extent))
+}
 
 /// What the map itself or one of its buttons says under the pointer, where the window has nothing to say. `shortcut`, `anchor`: as of a `HoverArea`.
 @derive(Copy)
@@ -107,8 +114,17 @@ pub struct CombatWindow {
     /// The window and its list of tactics, one or none each.
     root: Vec<BoundWindow>
     popup: Vec<BoundWindow>
+    /// The window that stood when another of its kind was opened, one or none: it stands until that one has something to say, and then says it.
+    standing: Vec<Former>
+    /// Windows that were closed and still slide or fade away. Nobody can press them.
+    leaving: Vec<Former>
+    /// What windows sounded like that have opened or closed since the last picture.
+    heard: Vec<Vec<u8>>
+    /// Whether the open window has made the sound of its opening. The game makes it only where the window was not to be seen before (0x1423353e0), so not at another size, and not for one that stands or comes back.
+    has_sounded: bool
     /// The size of the screen that both were made for, and what the window covers there, counted from its corner. The picture in which that changes was still pointed at by what it covered before.
     screen: [i32; 2]
+    compact: bool = false
     extent: Option<[i32; 4]>
     /// How the window is scaled. None: as its files have it.
     zoom: Option<map.gui.sprites.Zoom>
@@ -153,18 +169,45 @@ struct Answer {
 /// The contents of an hour.
 struct Filled { ask: WindowAsk, at: record.file.RunHour, viewer: u32, bindings: Bindings }
 struct ScrollStep { target: ScrollTarget, direction: i32, wheel: bool }
+/// A window that is still seen though it isn't the open one, with what it says and how large it is drawn.
+struct Former {
+    window: BoundWindow
+    filled: Filled
+    version: u64
+    offset: [f32; 2]
+    opener: Option<[f32; 2]>
+    extent: Option<[i32; 4]>
+    scale: f32
+    clock: Option<f32>
+    /// Covers the ground while the next selection is read. Its old buttons no longer take presses.
+    cover: Footprint
+}
+/// Which selections fill a single window anew (states 0x1417e5250, sea 0x1417d1af0, air 0x140bbe060, battles 0x141678200 and 0x14187e4f0).
+priv fn is_same_window(a: map.reads.combat.Selection, b: map.reads.combat.Selection) -> bool {
+    match a {
+        .State(_) => b is .State(_)
+        .NavalRegion(_) => b is .NavalRegion(_)
+        .AirRegion(_) => b is .AirRegion(_)
+        .Land(_) => b is .Land(_)
+        .Naval(_) => b is .Naval(_)
+        .NavalResult(_) | .Raid(_) | .RaidReport(_) => false
+    }
+}
 
 pub fn CombatWindow.new() -> CombatWindow {
     CombatWindow {
         selection: .None, offset: [0.0, 0.0], dragging: false, tactics_open: false, playing: false, strict: false, settled: false, text: TextScale {}, details: false, air: AirMenu.new(), air_offset: [0.0, 0.0], opener: .None
-        tactics_position: .None, dragging_tactics: false, settings: 0, opened: 0, asked: [], pending: [], answer: [], filled: [], closed: .None, scrolls: [], is_loading: false, is_loading_art: false, version: first_number(), root: [], popup: []
+        tactics_position: .None, dragging_tactics: false, settings: 0, opened: 0, asked: [], pending: [], answer: [], filled: [], closed: .None, scrolls: [], is_loading: false, is_loading_art: false, version: first_number(), root: [], popup: [], standing: [], leaving: [], heard: [], has_sounded: false
         screen: [0, 0], extent: .None, zoom: .None, laid_as: .None, painted: .None, waited_with: .None, room: map.gui.sprites.Batch.new(), drawn: Drawn.new(), is_drawn: false, hover: map.gui.sprites.HoverState.new(), tip_is_of_map: false, clock: .None
     }
 }
 /// Another window in its place, with what outlives a window: the air menu and its place, and how the map wants windows to behave.
 priv fn CombatWindow.renew(mut own: CombatWindow) {
     if own.selection is .Some(.AirRegion(_)) { own.air_offset = own.offset }
-    let next = CombatWindow { air: own.air.clone(), air_offset: own.air_offset, opened: own.opened, playing: own.playing, text: own.text, settled: own.settled, strict: own.strict, version: own.version + 1, ..CombatWindow.new() }
+    let next = CombatWindow {
+        leaving: std.mem.replace(mut own.leaving, []), heard: std.mem.replace(mut own.heard, []), air: own.air.clone(), air_offset: own.air_offset, opened: own.opened, playing: own.playing, text: own.text, settled: own.settled, strict: own.strict, version: own.version + 1
+        ..CombatWindow.new()
+    }
     let _ = std.mem.replace(mut own, next)
 }
 
@@ -172,17 +215,59 @@ priv fn CombatWindow.renew(mut own: CombatWindow) {
 
 /// Opens a window in the place of the one that is open. `opener` is where he clicked.
 pub fn CombatWindow.open(mut own: CombatWindow, selection: map.reads.combat.Selection, opener: Option<[f32; 2]>) {
+    let former = own.take_former()
     own.renew()
+    if move former is .Some(before) { if is_same_window(before.filled.ask.selection, selection) { own.standing.push(before) } else { own.retire(before) } }
+    // Its window may still be on its way out.
+    if own.standing.is_empty() && own.leaving.find_index({ one => is_same_window(one.filled.ask.selection, selection) }) is .Some(at) {
+        if move (try own.leaving.remove(at)) is .Ok(back) {
+            back.window.come_back()
+            own.standing.push(back)
+        }
+    }
     own.selection = .Some(selection)
-    if selection is .AirRegion(_) { own.offset = own.air_offset }
     own.opener = opener
+    if !own.standing.is_empty() {
+        own.offset = own.standing[0].offset
+        own.opener = own.standing[0].opener
+        own.has_sounded = true
+    } else if selection is .AirRegion(_) { own.offset = own.air_offset }
     own.opened = own.opened.wrapping_add(1)
     own.air.initial_side = true
 }
-pub fn CombatWindow.close(mut own: CombatWindow) { own.renew() }
+pub fn CombatWindow.close(mut own: CombatWindow) {
+    let former = own.take_former()
+    own.renew()
+    if move former is .Some(before) { own.retire(before) }
+}
+/// Takes out the window that is seen, for whoever closes it or opens another. None: none is, or only pictures are made in which nothing moves.
+priv fn CombatWindow.take_former(mut own: CombatWindow) -> Option<Former> {
+    if own.settled { return .None }
+    if !own.is_drawn || own.drawn.is_unfitted || own.root.is_empty() || !own.root[0].is_drawn || own.filled.is_empty() { return (try own.standing.pop()).ok() }
+    let scale = own.fitting() ?? own.text.scale
+    let (window, filled) = (own.root.remove(0) catch { std.NotFound {} => return .None }, own.filled.remove(0) catch { std.NotFound {} => return .None })
+    let cover = Footprint { rects: std.mem.replace(mut own.drawn.areas, []) }
+    cover.rects.push(own.drawn.rect)
+    .Some(Former { window: move window, filled: move filled, version: own.version, offset: own.offset, opener: own.opener, extent: own.extent, scale, clock: own.clock, cover })
+}
+/// Hides it as its file says. Its clock begins with the next picture, however long nothing has moved on it.
+priv fn CombatWindow.retire(mut own: CombatWindow, move former: Former) {
+    own.hear(former.window.own_sound(false))
+    former.clock = .None
+    if former.window.leave() { own.leaving.push(former) }
+}
+priv fn CombatWindow.hear(mut own: CombatWindow, sound: [u8]) { if !sound.is_empty() { own.heard.push(sound.to_vec()) } }
+/// What windows sounded like that have opened or closed, once.
+pub fn CombatWindow.take_heard(mut own: CombatWindow) -> Vec<Vec<u8>> { std.mem.replace(mut own.heard, []) }
 
+/// The interface is not drawn any more: whatever was on its way out is gone when it comes back.
+pub fn CombatWindow.let_go(mut own: CombatWindow) {
+    own.standing.clear()
+    own.leaving.clear()
+}
 /// The selection stays open. Entries made for the old fonts, paths or grid columns must be read again.
 pub fn CombatWindow.resized(mut own: CombatWindow) {
+    own.let_go()
     if !own.is_open() { return }
     own.opened = own.opened.wrapping_add(1)
     own.asked.clear()
@@ -273,7 +358,7 @@ pub fn CombatWindow.set_modifiers(mut own: CombatWindow, shift: bool, control: b
 pub fn CombatWindow.set_playing(mut own: CombatWindow, playing: bool) { own.playing = playing }
 pub fn CombatWindow.set_text(mut own: CombatWindow, text: TextScale) { own.text = text }
 pub fn CombatWindow.set_strict(mut own: CombatWindow, strict: bool) { own.strict = strict }
-/// Whether everything that fades is at its end at once: for a single picture.
+/// Whether everything that slides or fades is at its end at once: for a single picture. A map that somebody looks at never sets it: there windows come as the game's files say.
 pub fn CombatWindow.set_settled(mut own: CombatWindow, settled: bool) { own.settled = settled }
 /// What the options keep of the air window. The next ask is another one only if something differs.
 pub fn CombatWindow.configure_air(mut own: CombatWindow, details: bool, range: u64, channels: u32) {
@@ -313,6 +398,7 @@ pub fn CombatWindow.ask(mut own: CombatWindow, country: map.layers.run.Country, 
 /// The answer: whether with the list of tactics (`WindowAsk.tactics`). It comes behind the window and all of its pictures, once these rest (`has_pictures`).
 pub fn CombatWindow.wants(own: CombatWindow, now: OnScreen, world: map.world.World, has_scripts: bool, has_pictures: bool) -> Option<bool> {
     if own.lacks(now, StillStamp.of(world, has_scripts)) { return .Some(own.tactics_open || own.has_tactics(now)) }
+    if has_pictures && own.is_waiting_for_hour() && own.stands_for(now) && !own.pending.any({ made => own.is_asked(made.ask) && made.seek == now.seek && made.at == now.at }) { return .Some(own.tactics_open || own.has_tactics(now)) }
     if has_pictures && !own.is_loading_art() && own.lacks_tactics(now) { .Some(true) } else { .None }
 }
 fn CombatWindow.lacks(own: CombatWindow, now: OnScreen, still: StillStamp) -> bool {
@@ -428,7 +514,13 @@ priv fn CombatWindow.keep(mut own: CombatWindow, move made: WindowHour) -> bool 
         .Show { is_shown, bindings } => {
             let next = bindings.take()
             if now.ask.selection is .NavalResult(_) && now.ask.details != own.details { map.windows.naval_combat.show_details(mut next.values, own.details) }
-            if !own.filled.is_empty() && own.filled[0].ask.selection == now.ask.selection { for side in 0u64..4 { keep_order(mut next.entries[side], own.filled[0].bindings.entries[side]) } }
+            if !own.filled.is_empty() && own.filled[0].ask.selection == now.ask.selection {
+                for side in 0u64..4 { keep_order(mut next.entries[side], own.filled[0].bindings.entries[side]) }
+                // The answer no longer carries the lines once details are closed. Their container can still be fading out.
+                if now.ask.selection is .AirRegion(_) && !now.ask.air.details && next.air_chart.is_empty() {
+                    std.mem.swap(mut next.air_chart, mut own.filled[0].bindings.air_chart)
+                }
+            }
             now.is_shown = is_shown
             own.version += 1
             own.filled = [Filled { ask: now.ask.clone(), at, viewer, bindings: next }]
@@ -475,20 +567,54 @@ priv fn named(selection: map.reads.combat.Selection) -> str {
 ///
 /// Where nothing changed since the last picture, nothing runs in it and the pointer hits the same buttons, it compares some numbers for the window and for each of its rows.
 pub fn CombatWindow.present(mut own: CombatWindow, now: WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let is_moving = own.present_former(now, mut walk)
+    own.present_open(now, mut walk) || is_moving
+}
+/// Lets the windows that are only seen go on. True: there were some, so the picture is another one.
+priv fn CombatWindow.present_former(mut own: CombatWindow, now: WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    if own.standing.is_empty() && own.leaving.is_empty() { return false }
+    let screen = whole(now.extent)
+    own.standing.retain { one => one.window.viewport == screen }
+    for one in mut own.standing { one.present(now, mut walk) }
+    for one in mut own.leaving { one.present(now, mut walk) }
+    own.leaving.retain { one => one.window.is_drawn && one.window.viewport == screen }
+    true
+}
+priv fn Former.present(mut former: Former, now: WindowPicture, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    let before = former.window.position()
+    let tick = if now.advance { map.gui.files.Tick.since(mut former.clock, now.time) } else { map.gui.files.Tick { time: now.time, dt: 0.0 } }
+    let given = Presented { given: now.given, tick, version: former.version, art_stamp: now.art_stamp, flag_stamp: now.flags(), advance: now.advance, hovers: false }
+    let _ = former.window.present_rows(given, former.filled.bindings.lent(former.filled.ask.selection), mut walk)
+    let at = former.window.position()
+    if at != before {
+        for rect in mut former.cover.rects {
+            rect[0] += at[0].to_f32() - before[0].to_f32()
+            rect[1] += at[1].to_f32() - before[1].to_f32()
+        }
+    }
+}
+priv fn CombatWindow.present_open(mut own: CombatWindow, now: WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
     own.is_loading_art = false
     if !own.is_showing() || own.filled.is_empty() { return own.show_nothing() }
     // A window that opens waits for its contents' pictures; one that is there already goes on without them.
     if !own.is_drawn && own.answer[0].is_lacking { return own.wait_for_art(now.art_stamp) }
     let screen = whole(now.extent)
-    if own.screen != screen {
+    let compact = now.is_compact()
+    if own.screen != screen || own.compact != compact {
+        own.compact = compact
         own.screen = screen
         own.root = []
         own.popup = []
         own.extent = .None
     }
     let selection = own.filled[0].ask.selection
-    let tick = map.gui.files.Tick { time: now.time, dt: if own.clock is .Some(last) { (now.time - last).max(0.0f32) } else { 0.0f32 } }
-    if now.advance { own.clock = .Some(now.time) }
+    if own.root.is_empty() && !own.standing.is_empty() && move (try own.standing.pop()) is .Ok(before) {
+        let Former { window, extent, clock, .. } = move before
+        own.root.push(window)
+        own.extent = extent
+        own.clock = clock
+    }
+    let tick = if now.advance { map.gui.files.Tick.since(mut own.clock, now.time) } else { map.gui.files.Tick { time: now.time, dt: 0.0 } }
     if own.root.is_empty() {
         let name = window_name(selection)
         if own.lacks_pictures(now, name) { return own.wait_for_art(now.art_stamp) }
@@ -513,6 +639,9 @@ pub fn CombatWindow.present(mut own: CombatWindow, now: WindowPicture, mut walk:
     own.send_scrolls()
     let is_changed = own.root[0].present_rows(given, own.filled[0].bindings.lent(selection), mut walk)
     own.laid_as = .Some(laid_as)
+    if !own.filled[0].bindings.air_chart.is_empty() && !own.filled[0].ask.air.details && !map.windows.regions.details_drawn(own.root[0]) {
+        own.filled[0].bindings.air_chart.clear()
+    }
     if own.root[0].is_waiting { return own.wait_for_art(now.art_stamp) }
     let undrawable: Option<str> = .None
     if is_changed && own.root[0].is_drawn {
@@ -534,6 +663,10 @@ pub fn CombatWindow.present(mut own: CombatWindow, now: WindowPicture, mut walk:
     own.laid_as = .Some(LaidAs { tactics_position: own.tactics_position, ..laid_as })
     own.drawn.own_hovers = own.drawn.hovers.len()
     own.is_drawn = true
+    if !own.has_sounded && own.root[0].is_drawn && !is_unfitted {
+        own.has_sounded = true
+        own.hear(own.root[0].own_sound(true))
+    }
     let painted = PaintedAs {
         root: if own.root[0].is_drawn && !is_unfitted { .Some((own.root[0].revision, own.root[0].position())) } else { .None }, zoom: own.zoom
         chart: if own.filled[0].bindings.air_chart.is_empty() { 0 } else { own.version }
@@ -549,6 +682,10 @@ priv fn CombatWindow.show_nothing(mut own: CombatWindow) -> bool {
     own.is_drawn = false
     own.painted = .None
     if !own.is_loading && !own.answer.is_empty() {
+        if move (try own.standing.pop()) is .Ok(before) {
+            own.retire(before)
+            own.has_sounded = false
+        }
         own.clock = .None
         own.drawn.refused = std.BTreeMap.new()
     }
@@ -559,6 +696,8 @@ priv fn CombatWindow.wait_for_art(mut own: CombatWindow, art_stamp: u64) -> bool
     let was_drawn = own.is_drawn
     own.is_loading_art = true
     own.waited_with = .Some(art_stamp)
+    // While nobody sees it no time passes in it: what its file lets slide in begins with the first picture that has it, whichever of its pictures were late.
+    own.clock = .None
     own.is_drawn = false
     own.painted = .None
     was_drawn
@@ -581,8 +720,8 @@ priv fn undrawn(interface: map.gui.files.Interface, lacking: map.gui.sprites.Lac
 }
 
 /// How large the window is drawn, by what it covers. None: it does not fit on the screen.
-priv fn CombatWindow.fitting(own: CombatWindow) -> Option<f32> { if own.extent is .Some(sides) { own.text.fitted([sides[2] - sides[0], sides[3] - sides[1]], own.screen) } else { .Some(own.text.scale) } }
-/// Where the corner of a window belongs that has a place of its own: where the player dragged it, moved onto the screen, and aside from where he clicked unless he has dragged it.
+priv fn CombatWindow.fitting(own: CombatWindow) -> Option<f32> { if own.compact && own.extent is .Some(sides) { own.text.fitted([sides[2] - sides[0], sides[3] - sides[1]], own.screen) } else { .Some(own.text.scale) } }
+/// Use the authored anchor and drag offset. In a compact view keep controls visible and clear of the opening click.
 ///
 /// `at` is where it glides now, `rest` where it comes to rest. `covered` counts from its corner before it is scaled; none: nobody knows yet, and it stays.
 @overflow(wrap)
@@ -600,7 +739,7 @@ fn window_corner(at: [i32; 2], rest: [i32; 2], offset: [i32; 2], covered: Option
 priv fn CombatWindow.corner(own: CombatWindow, scale: f32) -> [i32; 2] {
     let opener: Option<[i32; 2]> = if own.opener is .Some(at) { .Some(whole(at)) } else { .None }
     let instance: view map.gui.files.Instance = own.root[0].root.instance
-    window_corner(instance.position(), instance.resting(), whole(own.offset), own.extent, scale, own.screen, opener)
+    window_corner(instance.position(), instance.resting(), whole(own.offset), if own.compact { own.extent } else { .None }, scale, own.screen, opener)
 }
 /// What of the pointer goes to the window and to its list of tactics, each counted from its corner. Where the button goes down decides who has the pointer until it goes up; the list lies above.
 priv fn CombatWindow.inputs(own: CombatWindow, input: Option<view map.gui.files.PointerInput>, before: Option<f32>) -> (Option<map.gui.files.PointerInput>, Option<map.gui.files.PointerInput>) {
@@ -630,12 +769,12 @@ priv fn CombatWindow.send_scrolls(mut own: CombatWindow) {
 }
 
 /// What a window shows. Only a battle on land has lists of divisions.
-priv fn Bindings.lent(bindings: Bindings, selection: map.reads.combat.Selection) -> Lent from { bindings } { Lent { own: bindings.values, battle: .Some(bindings), has_divisions: selection is .Land(_) } }
+fn Bindings.lent(bindings: Bindings, selection: map.reads.combat.Selection) -> Lent from { bindings } { Lent { own: bindings.values, battle: .Some(bindings), has_divisions: selection is .Land(_) } }
 /// The lists of divisions in the window of a battle on land, in the order of `Bindings.entries`.
 const DIVISION_LISTS: [str; 4] = ["attacker_window/committed_window/list", "defender_window/committed_window/list", "attacker_window/reserves_window/list", "defender_window/reserves_window/list"]
 /// The window of the files that a row of such a list is.
 fn division_row(side: u64) -> view str from {} { if side == 0 { "division_combat_attacker_entry" } else if side == 1 { "division_combat_defender_entry" } else { "reserve_combat_entry" } }
-priv const TACTICS_LIST: str = "tactics_list_view"
+const TACTICS_LIST: str = "tactics_list_view"
 const TACTICS_GRID: str = "tactics_list_container/tactics_list_gridbox"
 
 /// Puts the window where it belongs now that its size is known, and notes what lies where on it. `is_drawable` is false when it could be laid out but not painted.
@@ -705,23 +844,56 @@ priv fn CombatWindow.present_popup(mut own: CombatWindow, now: WindowPicture, gi
     true
 }
 
-/// Paints it into the picture's batch, with the list of tactics above it. `view_` is the number of this view among those of the batch, `first` how many sprites lie below it.
-pub fn CombatWindow.paint(mut own: CombatWindow, view_: u32, first: u64, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
-    if !own.is_drawn || own.drawn.is_unfitted || own.root.is_empty() { return }
-    // What cannot be painted was told by `present`, which had to paint it to measure it.
-    let _ = try own.root[0].paint(map.gui.sprites.WindowKey { view_, id: 0 }, window_layer(first), own.zoom, art, mut batch)
-    let below = first + own.root[0].sprites
-    if own.root[0].is_drawn && own.filled.len() > 0 {
-        for chart in own.filled[0].bindings.air_chart {
-            let drawn = try map.windows.regions.draw_chart(chart, own.root[0], map.gui.sprites.WindowKey { view_, id: 1 }, own.version, window_layer(below), own.zoom, art, mut batch)
-            if drawn is .Err(refused) && !own.drawn.refused.contains(refused.why) { own.drawn.refused.insert(refused.why.clone(), 1) }
-            below += chart.graphs.len()
-        }
+/// Paints it into the picture's batch, with the list of tactics above it.
+pub fn CombatWindow.paint(mut own: CombatWindow, view_: u32, under: u64, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
+    let _ = own.paint_above(view_, under, art, mut batch)
+}
+/// One layer per window, chart and popup, in painting order. Returns the next free layer for the panes above.
+pub fn CombatWindow.paint_above(mut own: CombatWindow, view_: u32, under: u64, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> u64 needs { sys.maths.C } {
+    let first = under
+    for at in 0..own.leaving.len() { own.leaving[at].paint(map.gui.sprites.WindowKey { view_, id: FIRST_FORMER + 2 * at }, mut first, art, mut batch) }
+    if !own.is_drawn { for one in own.standing { one.paint(map.gui.sprites.WindowKey { view_, id: 0 }, mut first, art, mut batch) } }
+    if !own.is_drawn || own.drawn.is_unfitted || own.root.is_empty() || own.filled.is_empty() { return first }
+    let why = own.filled[0].paint(own.root[0], map.gui.sprites.WindowKey { view_, id: 0 }, own.version, own.zoom, mut first, art, mut batch)
+    if why is .Some(line) && !own.drawn.refused.contains(line) { own.drawn.refused.insert(line.clone(), 1) }
+    if !own.popup.is_empty() {
+        let _ = try own.popup[0].paint(map.gui.sprites.WindowKey { view_, id: 2 }, window_layer(first), .None, art, mut batch)
+        first += 1
     }
-    if own.popup.len() > 0 { let _ = try own.popup[0].paint(map.gui.sprites.WindowKey { view_, id: 2 }, window_layer(below), .None, art, mut batch) }
+    first
+}
+/// The chart belongs to the window for as long as it can be seen, including while another region is read.
+priv fn Filled.paint(own: Filled, window: BoundWindow, key: map.gui.sprites.WindowKey, version: u64, zoom: Option<map.gui.sprites.Zoom>, mut first: u64, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> Option<str> needs { sys.maths.C } {
+    if !window.is_drawn { return .None }
+    // The measure in present already reported any missing sprites.
+    let _ = try window.paint(key, window_layer(first), zoom, art, mut batch)
+    first += 1
+    for chart in own.bindings.air_chart {
+        let chart_key = map.gui.sprites.WindowKey { view_: key.view_, id: key.id + 1 }
+        let drawn = try map.windows.regions.draw_chart(chart, window, chart_key, version, window_layer(first), zoom, art, mut batch)
+        first += 1
+        if drawn is .Err(refused) { return .Some(refused.why.clone()) }
+    }
+    .None
+}
+/// The windows of the batch from here on are those that leave. Before it: the open one, its chart and its list.
+priv const FIRST_FORMER: u64 = 3
+priv fn Former.paint(former: Former, key: map.gui.sprites.WindowKey, mut first: u64, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
+    let at = former.window.position()
+    let zoom: Option<map.gui.sprites.Zoom> = if former.scale == 1.0f32 { .None } else { .Some(map.gui.sprites.Zoom { pivot: [at[0].to_f32(), at[1].to_f32()], scale: former.scale, shift: [0.0, 0.0] }) }
+    let _ = former.filled.paint(former.window, key, former.version, zoom, mut first, art, mut batch)
 }
 /// Where everything of the last picture lies. None: nothing is shown.
 pub fn CombatWindow.drawn(own: CombatWindow) -> Option<view Drawn> from { own } { if own.is_drawn { .Some(own.drawn) } else { .None } }
+/// The ground covered by a window includes one that stands while the next selection is read.
+pub fn CombatWindow.contains(own: CombatWindow, at: [f32; 2]) -> bool {
+    if own.is_drawn { return own.drawn.contains(at) }
+    !own.standing.is_empty() && own.standing[0].cover.contains(at)
+}
+pub fn CombatWindow.footprint(own: CombatWindow) -> Option<Footprint> {
+    if own.is_drawn { return .Some(own.drawn.footprint()) }
+    if own.standing.is_empty() { .None } else { .Some(own.standing[0].cover.clone()) }
+}
 
 // The tooltip.
 
@@ -790,7 +962,7 @@ pub fn CombatWindow.art_waited_for(own: CombatWindow) -> str {
     if own.root[0].is_waiting { "those of a row" } else { "those of the list of tactics" }
 }
 /// Whether something in it runs by itself, and whether the pointer holds a part of it.
-pub fn CombatWindow.is_active(own: CombatWindow) -> bool { own.is_showing() && (own.root.any({ window => window.is_active() }) || own.popup.any({ window => window.is_active() })) }
+pub fn CombatWindow.is_active(own: CombatWindow) -> bool { !own.leaving.is_empty() || !own.standing.is_empty() || own.is_showing() && (own.root.any({ window => window.is_active() }) || own.popup.any({ window => window.is_active() })) }
 /// Whether an hour of it is on the screen. While another one is read that is the one from before, as on the ground: the window doesn't go away and come back with each hour.
 fn CombatWindow.is_showing(own: CombatWindow) -> bool { !own.answer.is_empty() && own.answer[0].is_shown && (!own.is_loading || own.stays()) }
 /// Whether what was answered last is of the window that is open now, seen by the same country.

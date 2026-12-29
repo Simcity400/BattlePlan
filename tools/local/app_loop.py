@@ -224,15 +224,6 @@ def say(text):
     print(f"{clock()} {text}", flush=True)
 
 
-def stage_compiler(folder):
-    """The pinned shader compiler beside the app copy, from the build's cache (installed there once if missing)."""
-    spec = importlib.util.spec_from_file_location("ci", ROOT / "tools" / "ci.py")
-    ci = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ci)
-    if ci.stage_shader_compiler(folder, folder / "shader-compiler.log"):
-        raise RuntimeError(f"the shader compiler did not install: {folder / 'shader-compiler.log'}")
-
-
 def sync_file(source, destination):
     """Copy `source` to `destination` only when its mtime or size changed."""
     src_stat = source.stat()
@@ -246,13 +237,11 @@ def sync_file(source, destination):
 
 
 def stage(exe, folder):
-    """A runnable copy of the built app in `folder`: the program, the libraries it is linked with and the shader compiler."""
+    """A runnable copy of the built app in `folder`: the program and the libraries it is linked with."""
     folder.mkdir(parents=True, exist_ok=True)
     shutil.copy2(exe, folder / EXE)
     for library in LIBRARIES:
         sync_file(ROOT / library, folder / Path(library).name)
-    if not any((folder / name).is_file() for name in ("dxcompiler.dll", "libdxcompiler.so")):
-        stage_compiler(folder)
     return folder / EXE
 
 

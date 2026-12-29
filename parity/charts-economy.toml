@@ -1,20 +1,31 @@
 folders = ["pkg/facts/production", "pkg/facts/economy", "pkg/facts/shared", "apps/parity/charts-economy"]
 
+# `parity_charts_economy RECORDING HISTORY GAME USER CACHE ROUNDS TIMES`: how long the sixteen charts of equipment produced take over a whole campaign, 900 points across, and
+# one number for what each draws. It ends with 1 when a chart over a day, a week or a month takes more than TIMES the running total: the state before the repair took 3.6 to
+# 5.1 times that and fails with 2.
+#
+# What the charts draw is held against `reference charts`: `parity_f1 charts RECORDING --hours FILE --only production.produced` writes the same digests (units by day, five
+# reaches). The other fifteen ways to count are held by the rows of single hours (charts.toml), and chart against rule by `periods_tests.blood`.
 
+# Compared at 8fac44a330: `parity_charts named` with every production dataset, long8 history 7 at three hours and uk8 at four: 50 of 50 equal each; the sixteen ways to count
+# equipment produced at 19 hours of long8, history 1, from the load at 60788115 on: 16 of 16. Charts in full, long8, week, zoomed month and campaign at 60788125 and campaign at
+# 60822765: every line of every country equal, 1.8 million entries, but for the first entry below; going along and asked anew draw the same.
 
 [[allowed]]
 where = "production.produced as a chart (`reference charts`): the slots that the game keeps free for the tags of civil wars, 368 to 439 of long8"
 ours = "no line while nobody stands in the slot"
 rust = "a line of 0 for each of them through the whole campaign"
 why = "No country stands there, and the rows of the app's own production.produced at the same hours leave them out (1,105 of 1,105 equal). The same slots as in the first entry of charts.toml."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 where = "production.stockpile, pictures of designs, in a recording whose mods are not installed (uk8 with the plain game)"
 ours = "the picture's reason names the mod: game files of bpnaval.mod are not installed"
 rust = "This content definition is not yet read from this recording format, so values that need it are not recorded"
 why = "Nobody reads that a format is at fault when a mod is missing. The lead said yes on 26 December, 08:14 (merge-list.md); he sets it to true at the join."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[cost]]
 what = "a chart of equipment produced over the whole main history of long8, 900 points across, before (791fb1bc6a) and after in turn on one busy sandbox, two rounds; the mean of the twelve over a period and of the four totals"
@@ -27,6 +38,7 @@ ours = "Mean of the twelve periods in ms, previous fast build 688, 1009, 868 and
 what = "what is left"
 ours = "three quarters of a chart over a period are the running total under it, which this did not change (facts/sweep/drawing.blood goes through every hour)"
 
+# Ends with 1 when a chart over a period takes more than twice the running total. The state before took 4.3 to 5.1 times that.
 [[case]]
 name = "periods"
 kind = "parts"

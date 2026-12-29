@@ -17,9 +17,9 @@ priv fn tell_notes(mut out: std.bytes.Bytes, head: str, move book: content.layer
     notes.fallbacks.for_each { note => out.push_str("  $head ${one_line(note)}\n") }
 }
 
-fn effects(layers: content.layers.Layers, work: str, library: str, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
+fn effects(layers: content.layers.Layers, work: str, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
     let files = files_of(work)?
-    let store = shade.Store.open(library, .None)
+    let store = shade.Store.open(.None)
     for file in files { for marked in [false, true] { tell_effect(store, layers, file, marked, mut out) } }
     for line in store.told().log { out.push_str("log ${one_line(line)}\n") }
     shade.Store.close(move store)
@@ -98,12 +98,12 @@ priv fn start_of(identity: [u8; 32]) -> str {
     out
 }
 
-fn with_card(layers: content.layers.Layers, work: str, library: str) -> bool needs { All, sys.process.Native } fails { Broken } {
+fn with_card(layers: content.layers.Layers, work: str) -> bool needs { All, sys.process.Native } fails { Broken } {
     let ask = wgpu.CardAsk { own_spirv: std.sys.Env.var("OWN_SPIRV") != .Some("0"), ..wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None) }
     let card = wgpu.Card.open(ask) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     defer wgpu.Card.close(move card)
     let files = files_of(work)?
-    let store = shade.Store.open(library, .None)
+    let store = shade.Store.open(.None)
     let done = on_card(card, store, layers, files)
     shade.Store.close(move store)
     done

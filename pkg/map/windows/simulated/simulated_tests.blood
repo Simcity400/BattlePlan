@@ -13,11 +13,11 @@ priv fn look_at(_answer: bool) {}
 
 test "every signature of the battle window can be called as its example says" {
     if std.u64.black_box(0) == 1 {
-        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } { provide { shade.Com } {
+        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } {
             let read: Option<Shown> = try beside_the_pictures(sys.missing(), sys.missing(), sys.missing(), sys.missing(), sys.missing())
             look_at(read is .Some(_))
             whole_life(sys.missing(), sys.missing(), sys.missing())
-        } }
+        }
     }
 }
 

@@ -23,6 +23,7 @@ void hooks_begin(void) {
     core_native_bind(HOOK_short_answer, (u64)game_adds);
     core_native_bind(HOOK_sees, (u64)game_same);
     core_native_bind(HOOK_noted, (u64)game_adds_two);
+    core_native_bind(HOOK_passes, (u64)game_same);
     core_native_bind(HOOK_another, (u64)game_same);
     core_native_bind(HOOK_batch, (u64)game_same);
     core_native_bind(HOOK_hourly, (u64)game_adds_two);
@@ -55,13 +56,32 @@ static void anew(void) {
 static Event events[64];
 static u64 told(void) { core_events_number(); return core_events_take(events, ARRAYSIZE(events)); }
 
+extern u32 core_idle(u32 hook, u32 argument, i64 offset, u32 what);
+static int idle_tests(void) {
+    enum { WHILE_AS_LONG = 1, WHILE_NO_INT = 3, WHILE_NO_LOCAL = 4 };
+    static u32 managed[] = {7, 0};
+    int ok = 1;
+    anew();
+    enter_passes((u64)managed);
+    ok &= says(heard.before == 1 && told() == 1, "a hook that is asked before the call alone is asked");
+    ok &= says(!core_idle(HOOK_passes, 0, 4, WHILE_AS_LONG) && !core_idle(HOOK_passes, 0, 4, WHILE_NO_LOCAL) && !core_idle(HOOK_passes, 1, 4, WHILE_NO_INT) && !core_idle(HOOK_both, 0, 4, WHILE_NO_INT) && !core_idle(HOOK_noted, 0, 4, WHILE_NO_INT), "a rule that needs the way back, an argument that isn't there, a hook with marks or with notes: none of them is taken");
+    ok &= says(core_idle(HOOK_passes, 0, 4, WHILE_NO_INT) == 1, "a count is");
+    anew();
+    ok &= says(enter_passes((u64)managed) == (u64)managed && !heard.before && !told() && core_own->passed[FAMILY_orders].entered == core_own->passed[FAMILY_orders].left && !core_own->inside, "while the count is 0 nobody is asked, and the function goes its way");
+    managed[1] = 2;
+    enter_passes((u64)managed);
+    ok &= says(heard.before == 1 && told() == 1, "with something to count he is");
+    enter_passes(8);
+    ok &= says(heard.before == 2, "and where nothing can be read as well");
+    return ok;
+}
 static int function_tests(void) {
     int ok = 1;
     anew();
     ok &= says(enter_both(1, 2, 3) == 321 && heard.before == 1 && heard.after == 1 && heard.arguments[0] == 1 && heard.arguments[1] == 2 && heard.arguments[2] == 3 && heard.result == 321, "a function that is entered: its arguments, its answer");
     ok &= says(told() == 1 && events[0].hook == HOOK_both && events[0].fields[0] == 1 && events[0].fields[1] == 321, "its event is told once");
     ok &= says(core_marks_take(MARKS_armies, marks, 1) == 1 && marks[0] == 2, "its row is marked, and no other");
-    ok &= says(!core_own->inside && core_own->entered[FAMILY_orders] == core_own->left[FAMILY_orders], "nobody is inside any more");
+    ok &= says(!core_own->inside && core_own->passed[FAMILY_orders].entered == core_own->passed[FAMILY_orders].left, "nobody is inside any more");
     ok &= says(enter_turned(7, 8, 9) == 7 + 80 + 900 && heard.arguments[0] == 8 && heard.arguments[1] == 7 && heard.arguments[2] == 9, "an answer's place comes first in the native game and second on Windows");
     ok &= says(enter_short_answer(4, 5, 0) == 54 && heard.arguments[0] == 4 && heard.arguments[2] == 5 && heard.result == 54, "an answer that comes in a register lies at a place for the callback");
     ok &= says(game_sees(6) == 6 && heard.registers[RDI] == 6 && heard.registers[RBX] == 0x1234, "a callback sees the registers of whoever called");
@@ -99,6 +119,8 @@ static void *thread_that_pauses(void *unused) {
     return NULL;
 }
 
+// Hold a new thread after it acquired a record, before it counted its first call.
+// Let it enter on the first wait for old calls and return on the second.
 static _Thread_local int arriving_here, waiting_here;
 static _Atomic(u32) adopted, may_enter;
 extern int __real_pthread_setspecific(pthread_key_t key, const void *value);
@@ -159,7 +181,7 @@ static int escape_tests(void) {
     core_native_bind(HOOK_both, (u64)game_throws);
     ok &= says(game_catches(enter_both, 1, 2, 3) == 1, "an exception of the game passes through us to whoever catches it");
     ok &= says(heard.escaped == 1 && !heard.after && atomic_load(&core_stopped) == ESCAPED && !atomic_load(&core_watching), "it is told once, and ends the recording");
-    ok &= says(!core_own->inside && core_own->escaped[FAMILY_orders] == 1, "whoever threw isn't inside any more");
+    ok &= says(!core_own->inside && core_own->passed[FAMILY_orders].escaped == 1, "whoever threw isn't inside any more");
     core_native_bind(HOOK_both, (u64)game_adds);
     game_called_at = (u64)game_throws;
     anew();
@@ -429,7 +451,7 @@ static int register_tests(void) {
 }
 
 int shell_tests(void) {
-    int ok = function_tests() & escape_tests() & place_tests() & note_tests() & end_tests() & beside_tests() & register_tests();
+    int ok = function_tests() & idle_tests() & escape_tests() & place_tests() & note_tests() & end_tests() & beside_tests() & register_tests();
     ok &= first_call_at_detach();
     core_close();
     return ok;

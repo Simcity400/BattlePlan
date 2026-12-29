@@ -38,7 +38,7 @@ priv fn tell_projects(mut projects: collector.capture.sampling.Projects, mut sor
         intel: projects.intel.tell(hour.at, hour.stretch)
         launch: projects.launch.tell(hour.at, hour.stretch)
         raids: projects.raids.tell(hour.at, hour.stretch)
-        states: projects.states.tell(hour.at, hour.stretch)
+        states: if hour.rests.has(.States) { collector.projects.resources.StateTables.untold() } else { projects.states.tell(hour.at, hour.stretch) }
         trade: projects.trade.tell(hour.at_of(.Trade), hour.stretch)
         supply: projects.supply.tell(hour.at, hour.stretch)
         combats: sorties.combats.tell(hour.at, hour.stretch)

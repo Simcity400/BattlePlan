@@ -33,6 +33,20 @@ struct Changes {
     next: u64
 }
 fn Changes.none(kind: record.file.ColumnKind) -> Changes { Changes { kind, list: [], heap: [], ends: [], next: 0 } }
+/// What the recorder told, but for the rows that nobody looks at.
+fn Changes.told(move told: record.write.ToldColumn, looks: Looks) -> Changes {
+    let record.write.ToldColumn { kind, list, heap, ends } = move told
+    let own: Vec<Change> = Vec.with_capacity(list.len())
+    for cell in list { if !looks.passes_over(cell.row.to_u64()) { own.push(Change.of(cell.hour, cell.row.to_u64(), cell.state, cell.number)) } }
+    Changes { kind, list: move own, heap, ends, next: 0 }
+}
+/// Puts what comes later behind those that nobody has taken yet.
+fn Changes.go_on_with(mut changes: Changes, move more: Changes) {
+    if changes.next == changes.list.len() { changes = move more; return }
+    let all = changes.left()
+    for change in more.list { all.add(change.row().to_u64(), change.hour, change.state(), change.number, more.bytes(change)) }
+    changes = move all
+}
 
 const NOTHING_LEFT: i32 = std.i32.MAX
 

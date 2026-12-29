@@ -14,8 +14,8 @@ test "only a feed on this computer is one for tests" {
     assert (Source { base: .Some("http://127.0.0.1:1"), key: "", plain_loopback: true }).is_test() && !setup().source.is_test()
 }
 
-test "the updater looks for a version after 15 seconds and then every four minutes" {
-    assert FIRST_CHECK == 15_000_000_000 && CHECK_EVERY == 240_000_000_000 && BLOCKED_EVERY == 5_000_000_000
+test "the updater looks for a version after 15 seconds and then hourly" {
+    assert FIRST_CHECK == 15_000_000_000 && CHECK_EVERY == 3_600_000_000_000 && BLOCKED_EVERY == 5_000_000_000
 }
 
 /// An app that closes: nobody may tell it anything.

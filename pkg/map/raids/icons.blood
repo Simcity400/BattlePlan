@@ -124,6 +124,8 @@ pub fn RaidIcons.wants(mut wanted: map.hour.Wanted) { wanted.add_reads(map.units
 pub fn RaidIcons.build(mut out: RaidIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     out.clear()
     let raids = given.world.raids()?
+    // Without the registry neither recorded raid types nor offers can be resolved.
+    if raids.catalog.withheld is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
     let ours = given.viewer()?.ours
     let .Some(now) = given.hour.unnoted() else { return }
     let at: Option<record.file.RunHour> = if given.raid_memory() is .Some(memory) { memory.shown_at(now, given.raids_at) } else { .None }

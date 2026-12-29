@@ -1,0 +1,75 @@
+/// `ahead RECORDING MS some|all`: how long a page waits that is opened MS milliseconds after the crew has begun what nobody asked for, beside one that an idle crew is asked for. One page has one dataset of columns, the other a small
+/// finding as well: for the second one the crew has always ended what it made ahead. Made ahead are the dearest findings that need nothing of the game's files, or all that need nothing: many passes and many findings in each.
+///
+/// AHEAD|threads|some or all|columns or both|idle or MS ms|columns there after ms|page told after ms|all made after ms        from the question of the page on
+///
+/// FOUND|some or all|columns or both|idle or MS ms|run|finding|bytes|digest        what was made ahead: held in between or not, it has to be the same
+namespace parity_asks_narrow
+
+bundle Makes = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sys.process.Native, sys.heap.Native }
+priv fn made_ahead() -> Vec<facts.all.Finding> { [.Research, .NavalBattles, .OwnWars, .SpendingMonths] }
+
+priv fn made_beside(known: campaign.open.Known, work: std.sync.Channel<campaign.making.Work>, out: std.sync.Channel<campaign.making.Told>, stop: record.write.Stop) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.heap.Native, sys.process.Native } {
+    let hand = campaign.open.Hand.open(known, stop) catch { _ => { out.close(); return } }
+    let (missing, names) = (campaign.open.Missing.nothing(known), Vec.new_linear<campaign.making.Named>())
+    let _ = campaign.making.make_all(hand.recording, mut missing, mut names, work, campaign.making.Setting { watch: .Some(std.time.Timer.start()) }, stop, out)
+    for one in move names { one.close() }
+    hand.close()
+}
+fn ahead(path: str, word: str, much: str) needs { Makes } fails { Failed } {
+    let wait = std.num.parse_u64(word) catch { _ => fail failed(USAGE) }
+    let behind: Vec<facts.all.Dataset> = []
+    for dataset in facts.all.every_dataset() {
+        let findings = dataset.findings()
+        if dataset.descriptor().needs_content || findings.is_empty() { continue }
+        if much == "all" || findings.len() == 1 && made_ahead().contains(findings[0]) { behind.push(dataset) }
+    }
+    if behind.is_empty() { fail failed("nothing to make ahead") }
+    for (name, page) in [("columns", [facts.all.Dataset.Factories].to_vec()), ("both", [facts.all.Dataset.Subjects, .Factories].to_vec())] { for is_idle in [true, false] { opened_behind(path, wait, is_idle, "$much|$name", page, behind)? } }
+}
+priv fn opened_behind(path: str, wait: u64, is_idle: bool, which: str, page: [facts.all.Dataset], behind: [facts.all.Dataset]) needs { Makes } fails { Failed } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let never = record.write.Stop.new()
+    let (work, out) = (std.sync.Channel.unbounded<campaign.making.Work>(), std.sync.Channel.unbounded<campaign.making.Told>())
+    let known = own.known()
+    let (columns, told, whole, asks): (Option<u64>, Option<u64>, Option<u64>, u64) = (.None, .None, .None, 1)
+    let name = if is_idle { "$which|idle" } else { "$which|$wait ms" }
+    scope {
+        let making = fork { made_beside(known, work, out, never) }
+        if !is_idle {
+            own.want([], behind)
+            let _ = own.want_newest([])
+            campaign.making.send(work, campaign.making.Work.make(own.known(), own.missing()))
+            asks += 1
+        }
+        // An idle crew has opened its hand on the file by then as well.
+        std.sys.Clock.sleep(std.time.millis(wait.to_i64()))
+        let clock = std.time.Timer.start()
+        own.want(page, behind)
+        let _ = own.want_newest([])
+        campaign.making.send(work, campaign.making.Work.make(own.known(), own.missing()))
+        while whole is .None {
+            let next = try out.recv()
+            let .Ok(news) = move next else { break }
+            match move news {
+                .Made(made) => {
+                    let _ = own.take(move made)
+                    if told is .None && own.is_made(.Subjects) { told = .Some(clock.elapsed_ms()) }
+                }
+                .Did { what, .. } => if columns is .None && what.ends_with(" columns") { columns = .Some(clock.elapsed_ms()) }
+                .Settled { asked } => if asked == asks { whole = .Some(clock.elapsed_ms()) }
+                _ => {}
+            }
+        }
+        campaign.making.send(work, campaign.making.Work.stop())
+        std.tasks.Task.join_ok(move making)
+    }
+    work.close_drain { move left => left.discard() }
+    out.release()
+    let words: Vec<str> = [if own is .Some(ms) { "$ms" } else { "never" } for own in [columns, told, whole]]
+    say("AHEAD|${std.tasks.Tasks.width()}|$name|${std.text.join(words, "|")}")?
+    let findings: Vec<facts.all.Finding> = []
+    for dataset in behind { for finding in dataset.findings() { if !findings.contains(finding) { findings.push(finding) } } }
+    for found in own.held_findings() { for finding in findings { if found.bytes_of(finding) is .Some(bytes) { say("FOUND|$name|${found.run}|${facts.all.name_of(finding)}|${bytes.len()}|${digest(bytes)}")? } } }
+}

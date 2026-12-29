@@ -13,6 +13,7 @@ $ErrorActionPreference = 'Stop'
 
 $scriptPath = Join-Path $PSScriptRoot 'judge_upgrade_rollback.ps1'
 
+# 1. Inspect AST parameters: bypass switches must not exist.
 $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
@@ -29,6 +30,7 @@ Write-Output "PASS 1: No bypass switches in judge_upgrade_rollback.ps1"
 $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("bp-jur-test-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
 try {
+    # 2a. Unconditional refusal on existing BattlePlan folder.
     $fakeLocal = Join-Path $tmpRoot 'local'
     $fakeRoaming = Join-Path $tmpRoot 'roaming'
     New-Item -ItemType Directory -Force -Path (Join-Path $fakeLocal 'BattlePlan') | Out-Null
@@ -41,6 +43,7 @@ try {
     }
     if (-not $refusedFolder) { throw "FAIL 2a: Assert-DisposableProfile did not refuse existing BattlePlan folder." }
 
+    # 2b. Point 5: Unconditional refusal on legacy HKCU:\Software\BattlePlan\BattlePlan registry key.
     Remove-Item -LiteralPath (Join-Path $fakeLocal 'BattlePlan') -Recurse
     $refusedLegacyReg = $false
     try {
@@ -53,6 +56,7 @@ try {
     if (-not $refusedLegacyReg) { throw "FAIL 2b: Assert-DisposableProfile did not refuse legacy HKCU:\Software\BattlePlan\BattlePlan registry key." }
     Write-Output "PASS 2: Unconditional refusal on folder and legacy Tauri registry key verified."
 
+    # 3. Downgrade leaving SDL3.dll MUST FAIL.
     $instDir = Join-Path $tmpRoot 'inst'
     New-Item -ItemType Directory -Force -Path $instDir | Out-Null
     $exePath = Join-Path $instDir 'battleplan.exe'
@@ -79,6 +83,7 @@ try {
     if (-not $failedLeftover) { throw "FAIL 3: Assert-ManifestFiles allowed leftover SDL3.dll on downgrade." }
     Remove-Item -LiteralPath (Join-Path $instDir 'SDL3.dll')
     Assert-ManifestFiles -InstallDir $instDir -ManifestObj $rustOnlyManifest
+    # 3b. A directory in place of battleplan.exe MUST FAIL (regular file required).
     $dirTrapInst = Join-Path $tmpRoot 'inst-dir-trap'
     New-Item -ItemType Directory -Force -Path (Join-Path $dirTrapInst 'battleplan.exe') | Out-Null
     $failedDirInPlace = $false
@@ -88,6 +93,7 @@ try {
     if (-not $failedDirInPlace) { throw "FAIL 3b: Assert-ManifestFiles accepted a folder in place of battleplan.exe." }
     Write-Output "PASS 3: Downgrade check strictly fails on leftover SDL3.dll and folders in place of programs, passes when clean."
 
+    # 4. Point C.1: Rollback requires bytes BEFORE, DURING (matching Blood, differing from baseline), and AFTER (restored baseline regular files).
     $before = Get-FileDigests -Folder $instDir
     $bloodExeBytes = [System.Text.Encoding]::UTF8.GetBytes('blood-bin-v2')
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -98,6 +104,7 @@ try {
     New-Item -ItemType Directory -Force -Path $recDir | Out-Null
     Copy-Item -LiteralPath $exePath -Destination (Join-Path $recDir 'battleplan.exe')
 
+    # 4a. Rejects copied baseline when nothing was replaced (empty DuringDigests).
     $rejectedCopiedOnly = $false
     try {
         Assert-RollbackEvidence -InstallDir $instDir -BeforeDigests $before -DuringDigests @{} -BloodDigests $bloodDigests -ExitCode 1603 -RecoveryDirs @(Get-Item -LiteralPath $recDir) -ProofFile ''
@@ -106,6 +113,7 @@ try {
     }
     if (-not $rejectedCopiedOnly) { throw "FAIL 4a: Assert-RollbackEvidence accepted a copied baseline where nothing was replaced." }
 
+    # 4b. Rejects timestamp-only change (during bytes equal baseline bytes, never changed to Blood bytes).
     $rejectedTouchOnly = $false
     try {
         Assert-RollbackEvidence -InstallDir $instDir -BeforeDigests $before -DuringDigests @{ 'battleplan.exe' = @($before['battleplan.exe']) } -BloodDigests $bloodDigests -ExitCode 1603 -RecoveryDirs @(Get-Item -LiteralPath $recDir) -ProofFile ''
@@ -114,6 +122,7 @@ try {
     }
     if (-not $rejectedTouchOnly) { throw "FAIL 4b: Assert-RollbackEvidence accepted a timestamp-only touch where bytes never changed." }
 
+    # 4c. Positive case: Blood bytes were observed during replacement AND baseline bytes restored after rollback.
     Assert-RollbackEvidence -InstallDir $instDir -BeforeDigests $before -DuringDigests @{ 'battleplan.exe' = @($bloodExeHash) } -BloodDigests $bloodDigests -ExitCode 1603 -RecoveryDirs @(Get-Item -LiteralPath $recDir) -ProofFile ''
     Remove-Item -LiteralPath $recDir -Recurse
     $saved = Join-Path $tmpRoot 'replaced.bin'
@@ -139,6 +148,7 @@ try {
     Assert-RollbackEvidence @proof
     Write-Output "PASS 4: Rollback check requires bytes before, during (Blood bytes), and after (baseline restored); rejects touch-only and copied-only."
 
+    # 5. Point C.2 & C.3: Full-disk check rejects non-full drives, non-NSIS exits, leftover DLLs/folders, AND 1603 without full-disk message in setup log.
     $smallPayload = [pscustomobject]@{ entries = @([pscustomobject]@{ location = 'install_dir'; path = 'battleplan.exe'; size = 1024 }) }
     $rejectedNotFull = $false
     try { Assert-FullDiskPrecondition -FullDiskInstallDir (Join-Path $tmpRoot 'plenty') -BloodManifestObj $smallPayload } catch {
@@ -153,6 +163,7 @@ try {
     $otherCauseLog = Join-Path $tmpRoot 'setup-other-1603.log'
     Set-Content -LiteralPath $otherCauseLog -Value "Another BattlePlan setup is running. Let it finish, then run this one again."
 
+    # 5b. Leftover SDL3.dll MUST fail.
     Set-Content -LiteralPath (Join-Path $fullDir 'SDL3.dll') -Value 'partial'
     $rejectedLeftoverDll = $false
     try {
@@ -163,6 +174,7 @@ try {
     if (-not $rejectedLeftoverDll) { throw "FAIL 5b: Assert-FullDiskOutcome accepted leftover SDL3.dll." }
     Remove-Item -LiteralPath (Join-Path $fullDir 'SDL3.dll')
 
+    # 5c. Non-NSIS exit code (e.g. exit 1) MUST fail.
     $rejectedEarlyCode = $false
     try {
         Assert-FullDiskOutcome -FullDiskInstallDir $fullDir -BloodManifestObj $manifestObj -ExitCode 1 -SetupLogPath $okDiskLog
@@ -171,6 +183,7 @@ try {
     }
     if (-not $rejectedEarlyCode) { throw "FAIL 5c: Assert-FullDiskOutcome accepted non-NSIS exit code 1." }
 
+    # 5d. Exit 1603 with another cause in setup's log MUST fail!
     $rejectedOtherCause = $false
     try {
         Assert-FullDiskOutcome -FullDiskInstallDir $fullDir -BloodManifestObj $manifestObj -ExitCode 1603 -SetupLogPath $otherCauseLog
@@ -179,6 +192,7 @@ try {
     }
     if (-not $rejectedOtherCause) { throw "FAIL 5d: Assert-FullDiskOutcome accepted exit 1603 whose setup log had another cause." }
 
+    # 5e. Missing setup log MUST fail!
     $rejectedMissingLog = $false
     try {
         Assert-FullDiskOutcome -FullDiskInstallDir $fullDir -BloodManifestObj $manifestObj -ExitCode 1603 -SetupLogPath (Join-Path $tmpRoot 'no-such.log')
@@ -187,6 +201,7 @@ try {
     }
     if (-not $rejectedMissingLog) { throw "FAIL 5e: Assert-FullDiskOutcome accepted missing setup log." }
 
+    # 5f. Folder in place of battleplan.exe left behind MUST fail!
     New-Item -ItemType Directory -Force -Path (Join-Path $fullDir 'battleplan.exe') | Out-Null
     $rejectedFolderLeft = $false
     try {
@@ -200,6 +215,7 @@ try {
     Assert-FullDiskOutcome -FullDiskInstallDir $fullDir -BloodManifestObj $manifestObj -ExitCode 1603 -SetupLogPath $okDiskLog
     Write-Output "PASS 5: Full-disk check rejects non-full drives, non-NSIS exits, other-cause 1603 logs, missing logs, and leftover DLLs/folders."
 
+    # 6. Point 4a: Clean up setup-test leftovers after disposable-install-check.ps1.
     $bpData = Join-Path $fakeLocal 'BattlePlan'
     New-Item -ItemType Directory -Force -Path (Join-Path $bpData 'agent\sessions\setup-test') | Out-Null
     Set-Content -LiteralPath (Join-Path $bpData 'agent\sessions\setup-test\session.json') -Value '{}'
@@ -207,6 +223,7 @@ try {
     Assert-DisposableProfile -LocalAppData $fakeLocal -AppData $fakeRoaming -RegistryExists { param($k) $false }
     Write-Output "PASS 6: Clear-SetupTestLeftovers removes setup-test session so the next check sees a clean profile."
 
+    # 7. Point 4d: Open-app check rejects programs that exited before setup started.
     $rejectedDeadBefore = $false
     try {
         Assert-OpenAppsAliveBeforeSetup -AppAlive $false -RecorderAlive $true

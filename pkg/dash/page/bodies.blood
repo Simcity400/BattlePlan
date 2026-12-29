@@ -56,6 +56,23 @@ struct Bodies {
     apart: Vec<Apart> = []
 }
 fn Bodies.new(forms: [Option<widget.breakdown.Form>]) -> Bodies { Bodies { widget: widget.core.Widget.new(), parts: widget.breakdown.Opened.new(), matrix: widget.matrix.State.new(), lane_state: widget.lanes.State.new(), forms: forms.to_vec() } }
+/// Drops retained widget models, layouts and cached draw sheets while keeping lightweight UI state (scroll, zoom, folds, opened parts, table state).
+fn Bodies.let_go_of_picture(mut bodies: Bodies) {
+    bodies.widget.forget()
+    bodies.spare = []
+    bodies.bars = []
+    bodies.flows = []
+    bodies.upgrades = []
+    bodies.meters = []
+    bodies.cards = []
+    bodies.breakdowns = []
+    bodies.matrices = []
+    bodies.lanes = []
+    bodies.charts = []
+    bodies.timelines = []
+    for table in mut bodies.tables { table.let_go() }
+    bodies.base = draw.marks.Stamp { bits: 0 }
+}
 /// The widget itself, for questions.
 fn Bodies.own(bodies: Bodies) -> view widget.core.Widget from { bodies } { if bodies.tables.is_empty() { bodies.widget } else { bodies.tables[0].widget } }
 
@@ -255,12 +272,12 @@ fn Bodies.forget_exact(mut bodies: Bodies) {
 }
 /// The first row that a log wants from the campaign for where it is scrolled to; 0 for everything else.
 fn Bodies.page_from(bodies: Bodies) -> u64 {
-    for own in bodies.apart { return own.page_from }
+    for own in bodies.apart { if !own.is_here { return own.page_from } }
     for table in bodies.tables { if table.state.seen is .Some(row) { return views.shared.log_offset(row).to_u64() } }
     0
 }
 fn Bodies.wanted_hour(bodies: Bodies) -> Option<i32> {
-    for own in bodies.apart { return own.wanted }
+    for own in bodies.apart { if !own.is_here { return own.wanted } }
     // Asked in every frame: only a chart that somebody points at or walks through can want one.
     if bodies.chart.hover is .None && bodies.chart.cursor is .None { return .None }
     for own in bodies.charts { if lent(own.laid) is .Some(laid) { return own.given.wanted_hour(bodies.chart, laid) } }
@@ -268,14 +285,18 @@ fn Bodies.wanted_hour(bodies: Bodies) -> Option<i32> {
 }
 /// The hours that a chart is zoomed to.
 fn Bodies.zoom(bodies: Bodies) -> Option<(i32, i32)> {
-    for own in bodies.apart { return own.zoom }
+    for own in bodies.apart { if !own.is_here { return own.zoom } }
     if bodies.chart.zoom is .Some(own) && own is .Window(from, until) { .Some((from, until)) } else { .None }
 }
 
 /// What the page knows beside the picture: windows that are not offered, rows collected elsewhere, the view that shows a country over
 /// time. Asked when it changed, before `set_stamp`.
 fn Bodies.set_beside(mut bodies: Bodies, beside: Beside) {
-    for own in mut bodies.apart { own.deeds.push(.Beside(beside.history.clone())); return }
+    for own in mut bodies.apart {
+        if own.is_here && own.around != beside.around { own.around = beside.around.to_owned() }
+        own.deeds.push(.Beside(beside.history.clone()))
+        return
+    }
     let is_other = false
     for own in mut bodies.bars { if own.given.around != beside.around || own.given.history != beside.history { own.given.around = beside.around.to_owned(); own.given.history = beside.history.clone(); is_other = true } }
     for own in mut bodies.meters { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); is_other = true } }
@@ -364,7 +385,7 @@ fn Bodies.tell(mut bodies: Bodies, mut given: widget.core.WidgetGiven, drilling:
 /// Whether the sheet is right as it is.
 fn Bodies.keep(mut bodies: Bodies, given: widget.core.WidgetGiven, hour: i32, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas, value.missing.Met } {
     let previous = bodies.own().kept.sheet.hour()
-    let kept = if bodies.tables.is_empty() { bodies.widget.keep(given, hour, cx) } else { bodies.tables[0].keep(given, hour, cx) }
+    let kept = bodies.is_right(given, hour, cx)
     // A kept sheet moves straight to its new hour, without calling the family's layout.
     // The dashboard also supplies the subject here for a first picture or a change of data.
     if (!kept || previous != .Some(hour)) && given.has_data() && given.body.shows_picture() {
@@ -373,6 +394,13 @@ fn Bodies.keep(mut bodies: Bodies, given: widget.core.WidgetGiven, hour: i32, cx
         for table in bodies.tables { report_warnings(table.source().model.spec.warnings, title, hour) }
     }
     kept
+}
+/// The same for whoever then leaves it to somebody else, who says what is to be said.
+fn Bodies.is_right(mut bodies: Bodies, given: widget.core.WidgetGiven, hour: i32, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas } { if bodies.tables.is_empty() { bodies.widget.keep(given, hour, cx) } else { bodies.tables[0].keep(given, hour, cx) } }
+/// Whether somebody holds something of it: the edge of a column, a rail, a row that is carried, a stretch of a chart.
+fn Bodies.is_pulled(bodies: Bodies) -> bool {
+    if bodies.own().pointing.drag is .Some(_) || bodies.own().pointing.is_pressed || bodies.chart.drag is .Some(_) { return true }
+    bodies.tables.any({ table => table.state.resizing is .Some(_) || table.state.dragging is .Some(_) })
 }
 priv fn report_warnings(warnings: [str], title: str, hour: i32) needs { value.missing.Met } {
     for warning in warnings { value.missing.Met.met(title, warning, .None, .Some(hour)) }

@@ -12,7 +12,7 @@ namespace parity_k2
 struct Failure { text: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, collector.slots.Native } {
         let args = std.os.args()
         try {
             if args.len() == 7 && args[0] == "walk" { write_file(args[6], walk(args[1], args[2], number(args[3])?, number(args[4])?, number(args[5])?)?)? }

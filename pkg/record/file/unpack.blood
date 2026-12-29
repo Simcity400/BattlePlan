@@ -47,7 +47,7 @@ fn Unpacker.read(mut u: Unpacker, fd: std.os.Fd, length: u64, extent: Extent, mu
     done?
 }
 
-priv fn Unpacker.unpack_section(mut u: Unpacker, fd: std.os.Fd, length: u64, extent: Extent, stored: [u8], mut room: Vec<u8>) needs { Reading } fails { Refused } {
+fn Unpacker.unpack_section(mut u: Unpacker, fd: std.os.Fd, length: u64, extent: Extent, stored: [u8], mut room: Vec<u8>) needs { Reading } fails { Refused } {
     if extent.codec != .ZstdOn { return u.unpack_into(extent.codec, stored, extent.raw, mut room)? }
     let base = base_of(extent, stored)?
     if u.base_at != .Some(base) {

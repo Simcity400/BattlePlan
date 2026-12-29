@@ -10,7 +10,7 @@ fn compare_options(of: Scene, move start: Vec<map.view.FirstHour>, held: map.vie
     let files = of.files(held)
     let first = move start
     let wrong: Vec<str> = []
-    for at in 12..of.bench.args.len() {
+    for at in 11..of.bench.args.len() {
         let name = of.bench.args[at]
         let page = opened(plain, files, files.map(parts), of.now, std.mem.replace(mut first, []), card)?
         let done = try one_option(name, plain, files, mut page, mut parts, mut eye, mut card, mut ring)

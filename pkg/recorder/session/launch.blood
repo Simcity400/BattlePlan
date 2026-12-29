@@ -150,9 +150,9 @@ fn is_session_done(session: str) -> bool needs { std.sys.Fs } { is_there("${even
 /// Starts the native game with the collector in it, and remembers it for as long as it runs, so that it can be recorded as often as somebody likes.
 /// `game` is its folder and `user` the player's folder of the game; `resumes`: it goes on with the last save.
 ///
-/// Before the start it checks whether this build can be recorded at all, then waits up to `READY_STALL` for the collector.
-/// A slow collector can still answer later. Until then the game is running and recording waits for that answer.
-/// Both checks read the whole executable. On a task of its own, never in a frame.
+/// Before the start it checks whether this build can be recorded at all, then waits up to `READY_STALL` for the collector to find its places in the
+/// game. Either takes tenths of a second on a known build and around a second on an unknown one. A slow collector can still answer later: until then
+/// the game is running and recording waits for that answer. On a task of its own, never in a frame.
 ///
 ///     fn launch(resumes: bool) fails { Fault } { let _ = control.launch(chosen.game, chosen.user, resumes) catch { why => fail Fault.said(why.text()) } }
 pub fn Control.launch(control: Control, game: str, user: str, resumes: bool) -> publish.games.GameProcess needs { System } fails { Unlaunched } {

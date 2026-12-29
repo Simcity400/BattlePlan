@@ -41,6 +41,36 @@ test "every view of research is declared well and has a name of its own" {
     assert met.contains("research/summary") && met.contains("special-projects/live") && met.contains("doctrine-mastery/default")
 }
 
+test "a country keeps its own research slots and can still name every technology by number" {
+    let rows = facts.shared.TenureRows { spans: [facts.shared.TenureSpan { slot: 7, tag: 0, first: 0, last: 90 }], tags: [std.bytes.of_str("ABC")] }
+    let tenures = facts.shared.Tenures.over([facts.shared.TenureStretch { first: 0, last: 90, rows }])
+    let world = views.shared.World.nobody()
+    let known = views.shared.Known { hour: 50, world, tenures, room: views.shared.Room { across: 400 } }
+    let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+    chosen.insert(views.shared.COUNTRY.clone(), .Country(.Some("ABC")))
+    let found = facts.research.ResearchFound {
+        technologies: [facts.research.FoundTechnology { id: 42, index: .Some(42), hour: 10, token: 0 }]
+        texts: [std.bytes.of_str("tanks")], ..facts.research.ResearchFound.nothing()
+    }
+    let tables = facts.kit.standing(50, facts.research.technology_reads(), [])
+    for view in [ResearchView.History, ResearchView.Technologies, ResearchView.Summary] {
+        let asks = views.shared.Asks.nothing()
+        let options = views.shared.Options.of(view.sheet(), chosen)?
+        view.ask(options, known, mut asks)
+        assert asks.questions.spans[0].which == facts.kit.Which.countries([7])
+        assert asks.questions.rows[SLOTS_ASK].which == facts.kit.Which.countries([7])
+        let question = asks.questions.rows[TECHNOLOGIES_ASK]
+        assert question.dataset == .Technologies
+        let answer = facts.research.technologies(tables, record.file.RunHour { run: 0, hour: 50 }, found, facts.research.TechnologyEntry.first())
+        let visible = question.which.takes(question.dataset.country_of(answer, 0), answer.keys[0])
+        answer.keep_only([visible])
+        let places: Vec<u32> = [row.to_u32() for row in 0..answer.keys.len()]
+        let names = provide { facts.intelligence.Game(60) } { facts.research.technology_names(answer, places) }
+        let catalogue = Numbered { rows: [key.low for key in answer.keys], names, refused: .None, source: TECHNOLOGIES_NAME.clone() }
+        assert words_said(catalogue.name(42)) == "The tanks" && catalogue.art(42) is .Some(_)
+    }
+}
+
 test "a run is cut where its reading changes" {
     let reads: Vec<Stretch<u32>> = [Stretch { first: 90, last: 120, of: 1u32 }, Stretch { first: 130, last: 400, of: 2 }]
     let open = pieces(100, .None, reads, 200)

@@ -4,3 +4,4 @@ CaptureRosterRead whether these were read: 0 nobody, 1 somebody is at it, 2 yes
 CaptureStatusAsked whether somebody has asked for the numbers of the next hour
 CaptureWord what the last captures cost, for whoever writes the status
 CaptureShown what was shown of that last, on the collector's own thread
+CaptureCarried what a new reader needs in place of one that a trap has cost its state

@@ -1,0 +1,107 @@
+/// What a collector leaves to the next one in the same game. The next one learns from the recording where the campaign stands and which numbers its logs have given. Thousands of hours may still
+/// wait in the journal when the first one is stopped, and the game plays on: so the first says itself what the recording will say once they are in it, and nobody has to wait for them.
+namespace record.session
+
+/// The collector writes it into the session's folder with the end of its capture.
+pub const HANDED_OVER_FILE: str = "handed-over.bin"
+priv const HANDED_OVER_FORMAT: u64 = 1
+
+/// A campaign as the session leaves it.
+@derive(Eq)
+pub struct HandedCampaign {
+    pub campaign: str
+    /// The world of the game that was seen last.
+    pub world: Option<u64>
+    pub branches: Vec<record.records.HeldBranch>
+    pub last: Option<record.records.LastSeen>
+}
+
+@derive(Eq)
+pub struct HandedOver {
+    /// The highest numbers that the logs have given, in the order of `collector.spool.LastNumbers`.
+    pub numbers: Vec<Option<u64>>
+    pub campaigns: Vec<HandedCampaign>
+}
+
+priv fn push_optional(mut out: std.bytes.Bytes, number: Option<u64>) {
+    out.push_byte(if number.is_some() { 1 } else { 0 })
+    if number is .Some(own) { record.codec.push_varint_u64(mut out, own) }
+}
+priv fn take_optional(bytes: [u8], mut at: u64) -> Option<u64> fails { record.Invalid } {
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => .None
+        1 => .Some(record.codec.take_varint_u64(bytes, mut at)?)
+        _ => fail invalid("a handed-over number has an unknown mark")
+    }
+}
+
+/// With a sum at its end: a file that a power cut left half written is none.
+pub fn HandedOver.encode(handed: HandedOver) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, HANDED_OVER_FORMAT)
+    record.codec.push_count(mut out, handed.numbers.len())?
+    for number in handed.numbers { push_optional(mut out, number) }
+    record.codec.push_count(mut out, handed.campaigns.len())?
+    for own in handed.campaigns {
+        record.codec.push_counted(mut out, std.bytes.of_str(own.campaign))?
+        push_optional(mut out, own.world)
+        record.codec.push_count(mut out, own.branches.len())?
+        for branch in own.branches {
+            branch.start.put(mut out)?
+            record.codec.push_count(mut out, branch.hours.len())?
+            for (first, last) in branch.hours {
+                record.codec.push_zigzag(mut out, first.to_i64())
+                record.codec.push_zigzag(mut out, last.to_i64())
+            }
+        }
+        out.push_byte(if own.last.is_some() { 1 } else { 0 })
+        if own.last is .Some(seen) {
+            record.codec.push_varint_u64(mut out, seen.branch)
+            record.codec.push_zigzag(mut out, seen.hour.to_i64())
+            out.push_byte(if seen.load_signal.is_some() { 1 } else { 0 })
+            if seen.load_signal is .Some(signal) { record.codec.push_zigzag(mut out, signal) }
+            out.push_byte(match seen.how { .Recorded => 0u8, .Observed => 1, .Commands => 2 })
+        }
+    }
+    let sum = std.hash.crc32(out.view_of())
+    out.push_u32_le(sum)
+    out.into_vec()
+}
+
+pub fn HandedOver.read(bytes: [u8]) -> HandedOver fails { record.Invalid } {
+    if bytes.len() < 4 { fail invalid("what a session handed over is cut short") }
+    let body = bytes[..bytes.len() - 4]
+    if std.bytes.load_u32_le(bytes, body.len()) != std.hash.crc32(body) { fail invalid("what a session handed over is damaged") }
+    let at: u64 = 0
+    if record.codec.take_varint_u64(body, mut at)? != HANDED_OVER_FORMAT { fail invalid("what a session handed over is of another format") }
+    let handed = HandedOver { numbers: [], campaigns: [] }
+    for _ in 0..record.codec.take_count(body, mut at, 1)? { handed.numbers.push(take_optional(body, mut at)?) }
+    for _ in 0..record.codec.take_count(body, mut at, 4)? {
+        let own = HandedCampaign { campaign: std.text.from_utf8_lossy(record.codec.take_counted(body, mut at)?), world: take_optional(body, mut at)?, branches: [], last: .None }
+        for _ in 0..record.codec.take_count(body, mut at, 1)? {
+            let branch = record.records.HeldBranch { start: record.records.BranchStart.take(body, mut at)?, hours: [] }
+            for _ in 0..record.codec.take_count(body, mut at, 2)? {
+                let first = record.codec.take_zigzag_i32(body, mut at)?
+                branch.hours.push((first, record.codec.take_zigzag_i32(body, mut at)?))
+            }
+            own.branches.push(branch)
+        }
+        if record.codec.take_byte(body, mut at)? != 0 {
+            let (branch, hour) = (record.codec.take_varint_u64(body, mut at)?, record.codec.take_zigzag_i32(body, mut at)?)
+            let load_signal: Option<i64> = if record.codec.take_byte(body, mut at)? != 0 { .Some(record.codec.take_zigzag(body, mut at)?) } else { .None }
+            let how: record.records.Resumed = match record.codec.take_byte(body, mut at)? {
+                0 => .Recorded
+                1 => .Observed
+                2 => .Commands
+                _ => fail invalid("a handed-over hour was seen in an unknown way")
+            }
+            own.last = .Some(record.records.LastSeen { branch, hour, load_signal, how })
+        }
+        handed.campaigns.push(own)
+    }
+    record.codec.finish(body, at)?
+    handed
+}
+
+/// The campaign as `session` goes on with it.
+pub fn HandedCampaign.tracker_for(handed: HandedCampaign, session: u64) -> record.records.BranchTracker fails { record.Invalid } { record.records.BranchTracker.behind(handed.branches, handed.last, session)? }

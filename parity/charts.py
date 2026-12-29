@@ -15,10 +15,10 @@ import sys
 
 SEEN = 9
 UNREAD = re.compile(r"game content|^Country identities are read only|no game$|^Line battalions and support companies cannot be told apart|^The recording's names do not hold how")
-DECIDED = {("production.produced-models", "payload")}
-KEPT_FREE = ("politics.focus", "politics.active-ideas", "production.civilian-use")
-NOT_A_NUMBER = {("land.battle-details", "id")}
-MONTH_DOUBTED = "Losses this month before the last load are not counted"
+DECIDED = {("production.produced-models", "payload")}   # made from the figure columns when somebody asks
+KEPT_FREE = ("politics.focus", "politics.active-ideas", "production.civilian-use")   # tables whose rows of slots that nobody holds are a fault of the app (charts.toml)
+NOT_A_NUMBER = {("land.battle-details", "id")}   # the app counts from wherever it began to read, two rows of one reply may have the same (charts.toml)
+MONTH_DOUBTED = "Losses this month before the last load are not counted"   # fault 25 of the app (charts.toml)
 NAMELESS = (("notApplicable", "This dataset holds no name column, so its rows are named by their key only."),)
 
 
@@ -117,6 +117,7 @@ class Found:
             own = ours[name]
             if type(own) is type(other) and own == other:
                 continue
+            # A picture that does not apply is no picture: ours has no words beside pictures, and the app draws none.
             if own is None and name.endswith("art") and isinstance(other, tuple) and other[0][0] == "notApplicable":
                 continue
             if self.dataset in ("naval.losses", "naval.sunk-classes") and isinstance(other, tuple) and other[0] == ("atLeast", own) and set(other[-1].split(MONTH_DOUBTED)) <= {"", " "}:
@@ -149,6 +150,7 @@ def is_faulty_row(dataset, key, side, other, named):
         single_row = single[single_key]
         if not any(data_cells(multi[left]) == data_cells(single_row) for left in multi_keys):
             return False
+        # Every colliding row must match the surviving row's identity (owner, part, name when present) and have its own parent subtotal verified.
         for left in multi_keys:
             row = multi[left]
             for id_col in ("owner", "part", "name"):
@@ -195,6 +197,7 @@ def is_faulty_row(dataset, key, side, other, named):
                 is_child = lambda k, r, cp=child_prefix, c=cat: k.startswith(f"{owner}/") and k.count("/") == 2 and (k.startswith(cp) or r.get("parent") == c)
             if "last" in parent_row:
                 lasts = [row.get("last") for k, row in multi.items() if is_child(k, row)]
+                # Chart numbers, including hours, have been normalised to floats.
                 if not lasts or any(not isinstance(h, float) or not h.is_integer() or h <= 0 for h in lasts):
                     return False
                 if max(lasts) != parent_row["last"]:
@@ -368,6 +371,7 @@ def compare(out, hour, ours, theirs, free, named, naval, request=None):
             if set(positions) == set(expected):
                 out.note("log order", hour, positions, expected)
         (gaps, rows), (gaps2, rows2) = own_log(ours), app_log(theirs)
+        # Both replies hold what began in the asked hour alone; the first hour of a line behind a load has that of the load's hour too.
         gaps = [gap for gap in gaps if gap[0] <= hour <= gap[1]]
         if gaps != gaps2:
             out.note("gaps", "", [gap for gap in gaps if gap not in gaps2][:3], [gap for gap in gaps2 if gap not in gaps][:3])
@@ -389,6 +393,7 @@ def compare(out, hour, ours, theirs, free, named, naval, request=None):
                 out.cells(f"{at}/{place}", left, right)
         return out
     if "runs" in theirs:
+        # The app's reply holds what stood in the asked hour alone.
         runs = [tuple(run) for run in ours["runs"] if run[4] is None or run[4] >= hour]
         runs2 = [tuple(run) for run in theirs["runs"]]
         check_keys(out, "span", runs)
@@ -428,6 +433,7 @@ def compare(out, hour, ours, theirs, free, named, naval, request=None):
                 out.note("invalid slot", key, slot, "number")
         ordered = []
         for key, row in rows.items():
+            # A row that is no country's has no slot: a faction is found by its number.
             address = (int(row["key"]), 0) if row["slot"] is None else (int(row["slot"]), int(row["part"] or 0))
             ordered.append(address)
             mine = by_part.get(address)
@@ -448,6 +454,7 @@ def compare(out, hour, ours, theirs, free, named, naval, request=None):
         check_keys(out, "reference slot", (key[key.index("#"):] for key in rows))
         rows = {key[key.index("#"):]: row for key, row in rows.items()}
     for key in rows.keys() - own.keys():
+        # Three tables of the app list places that are only kept free for a country, as the recorder stored them.
         if not (out.dataset in KEPT_FREE and is_kept_free(key, free) or is_faulty_row(out.dataset, key, rows, own, named)):
             out.note("rows of the app alone", key, None, rows[key])
     for key in own.keys() - rows.keys():

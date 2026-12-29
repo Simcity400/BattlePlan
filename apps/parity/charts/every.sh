@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# every.sh PROGRAM COMMAND ARGUMENTS .. (without FROM): goes on behind whatever stopped the program, and says of each stop why.
 from=0
 while :; do
     "$@" $from > "part-$$.txt" 2>&1; code=$?

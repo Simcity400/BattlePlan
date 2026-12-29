@@ -37,12 +37,10 @@ pub fn DivisionMovement.nothing() -> DivisionMovement { DivisionMovement { rows:
 /// One row for each seed, in their order. One fault refuses all of them, but for what a row can be without.
 pub fn DivisionMovement.capture(
     game_state: u64, seeds: [DivisionSeed], source: engine.memory.Outcome, mut geometry: engine.world.GeometryPacket, wants_combat_references: bool
-) -> DivisionMovement needs { engine.memory.Game } fails { engine.memory.Refused } { DivisionMovement.capture_others(game_state, seeds, source, mut geometry, wants_combat_references, DivisionMovement.nothing(), [])? }
-
-/// The same, for whoever knows of some divisions that they are what they were: their fields but for those that run on (`DivisionSeed.RUNNING`), the provinces of both their ways and the list of their battles. `before` has the rows of the same seeds
-/// from then, and `stand` says of each whether it is known. Their ways aren't read again.
-pub fn DivisionMovement.capture_others(
-    game_state: u64, seeds: [DivisionSeed], source: engine.memory.Outcome, mut geometry: engine.world.GeometryPacket, wants_combat_references: bool, before: DivisionMovement, stand: [bool]
+) -> DivisionMovement needs { engine.memory.Game } fails { engine.memory.Refused } { DivisionMovement.capture_with(game_state, seeds, source, mut geometry, wants_combat_references, mut OrganisationReader.new())? }
+/// The same for whoever asks the railway more often in the hour.
+pub fn DivisionMovement.capture_with(
+    game_state: u64, seeds: [DivisionSeed], source: engine.memory.Outcome, mut geometry: engine.world.GeometryPacket, wants_combat_references: bool, mut reader: OrganisationReader
 ) -> DivisionMovement needs { engine.memory.Game } fails { engine.memory.Refused } {
     if source is .Unavailable(why) { return refused(why)? }
     if source.count() != seeds.len() { return refused("division movement source length invalid")? }
@@ -51,30 +49,22 @@ pub fn DivisionMovement.capture_others(
     if state.list(engine.world.GameState.COUNTRIES, 8).is_none() || state.list(engine.world.GameState.COUNTRY_LINKS, 4).is_none() { return refused(no_root)? }
     geometry.ready() catch { engine.memory.Refused { .. } => fail engine.memory.Refused { why: no_root } }
     let movement = DivisionMovement.nothing()
-    let is_known = stand.len() == seeds.len() && before.rows.len() == seeds.len()
     movement.rows.reserve(seeds.len())
-    movement.paths.reserve(before.paths.len())
     let combats = FirstCombatMemo.new()
     let identities = CombatIdentities.new()
-    let redeployments = RedeploymentMemo.new()
     let first: u64 = 0
     while first < seeds.len() {
         let some = std.num.min(seeds.len() - first, 32)
         let provinces: Vec<u64> = []
         for i in first..first + some {
-            if is_known && stand[i] && before.rows[i].stands_alone() { continue }
             hint_movement(seeds[i])
             provinces.push(seeds[i].movement_target ?? 0)
             provinces.push(seeds[i].movement_source ?? 0)
         }
-        if !provinces.is_empty() { geometry.stage_province_ids(provinces) }
+        geometry.stage_province_ids(provinces)
         for i in first..first + some {
             let seed: view DivisionSeed = seeds[i]
-            if is_known && stand[i] && before.rows[i].stands_alone() {
-                movement.take_over(before, before.rows[i], seed)?
-                continue
-            }
-            let row = movement_row(game_state, seed, mut geometry, mut combats, mut redeployments, mut movement.paths)?
+            let row = movement_row(game_state, seed, mut geometry, mut combats, mut reader.memo.redeployments, mut movement.paths)?
             if wants_combat_references {
                 let start = movement.combat_references.len()
                 let count = try push_unit_combat_references(seed.pointer, seed.combat ?? [0; 16], mut movement.combat_references, mut identities)
@@ -91,17 +81,113 @@ pub fn DivisionMovement.capture_others(
     movement
 }
 
-/// Whether nothing but the division itself says what is in its row: it is in no battle, and nobody was asked whether it may take the railway.
-priv fn MovementRow.stands_alone(row: MovementRow) -> bool { row.combat_count == 0 && row.strategic_action is .Unreached && row.combat_references is .Some(.Ok(_)) }
-/// The row of a division that is what it was, with what runs on as it is now.
-priv fn DivisionMovement.take_over(mut movement: DivisionMovement, before: DivisionMovement, row: MovementRow, seed: DivisionSeed) fails { engine.memory.Refused } {
-    let numerator = known(seed.movement_numerator, PRESENTATION)?
-    let path_start = movement.paths.len()
-    for step in before.paths[row.path_start..row.path_start + row.path_len] { movement.paths.push(step) }
-    let alternate_start = movement.paths.len()
-    for step in before.paths[row.alternate_start..row.alternate_start + row.alternate_len] { movement.paths.push(step) }
-    movement.rows.push(MovementRow { numerator, path_start, alternate_start, base_speed: .None, fuel: seed.fuel, combat_references: .Some(.Ok(engine.memory.Span { start: movement.combat_references.len(), length: 0 })), ..row.clone() })
+/// Brings what runs on in a division (`DivisionSeed.RUNNING`) into its row, for whoever knows that all the rest is what it was. Answers whether the row is another one now, `.None` when it can't be read: then the division has to be read as a new one.
+pub fn MovementRow.runs_on(mut row: MovementRow, seed: DivisionSeed) -> Option<bool> {
+    let numerator = seed.movement_numerator?
+    if row.numerator == numerator && row.fuel == seed.fuel { return .Some(false) }
+    row.numerator = numerator
+    row.fuel = seed.fuel
+    .Some(true)
 }
+
+/// Brings into the row what it says word for word of the division: whether it withdraws, how urgent its way is, whether the map shows it, and its queued actions. For whoever knows that all the rest is what it was. Answers whether the row is another one now, `.None` when more hangs on what has changed or it can't be read: then the way has to be read anew.
+pub fn MovementRow.takes_words(mut row: MovementRow, seed: DivisionSeed) -> Option<bool> {
+    let entity = flag(seed.map_entity? != 0)
+    if seed.retreat != .Some(row.retreat) || seed.strategic_redeployment != .Some(row.strategic_redeployment) { return .None }
+    if row.map_entity == entity && row.withdrawal == seed.withdrawal && row.movement_priority == seed.movement_priority && row.queued_actions == seed.queued_actions { return .Some(false) }
+    row.map_entity = entity
+    row.withdrawal = seed.withdrawal
+    row.movement_priority = seed.movement_priority
+    row.queued_actions = seed.queued_actions
+    .Some(true)
+}
+
+/// For whoever keeps the rows of divisions: what the battles of an hour say, asked once for all who are in them.
+pub struct BattleReader { priv combats: FirstCombatMemo, priv identities: CombatIdentities }
+pub fn BattleReader.new() -> BattleReader { BattleReader { combats: FirstCombatMemo.new(), identities: CombatIdentities.new() } }
+/// Whether the battles of a division still say what its row says of them, for whoever knows that the division is what it was, and so is in the same ones: on which side it fights in the first, where that is, and which battle each is. False as well when that can't be read, or the row doesn't know its battles: then the division has to be read as a new one.
+pub fn DivisionMovement.knows_battles(movement: DivisionMovement, place: u64, game_state: u64, seed: DivisionSeed, mut geometry: engine.world.GeometryPacket, mut reader: BattleReader) -> bool needs { engine.memory.Game } {
+    let row: view MovementRow = movement.rows[place]
+    let .Some(header) = seed.combat else { return false }
+    let .Some(battles) = list_of(.Some(header), 8) else { return false }
+    let .Some(.Ok(said)) = row.combat_references else { return false }
+    if battles.count == 0 || battles.count != row.combat_count || said.length != battles.count.to_u64() { return false }
+    for index in 0..battles.count {
+        let .Some(at) = battles.element(index, 8) else { return false }
+        let pointer = engine.memory.read<u64>(at) ?? 0
+        if pointer == 0 { return false }
+        if index == 0 && (try reader.combats.capture(game_state, pointer, seed.logical_owner) { province => geometry.acquire_province_id(province)? }) != .Ok((row.combat_role, row.combat_province)) { return false }
+        if (try reader.identities.of(pointer)) != .Ok(movement.combat_references[said.start + index.to_u64()]) { return false }
+    }
+    true
+}
+/// Fetches the list of its battles ahead.
+pub fn DivisionSeed.hint_battles(seed: DivisionSeed) needs { engine.memory.Memory } { if list_of(seed.combat, 8) is .Some(battles) { engine.memory.Memory.hint(battles.data, battles.count.to_u64() * 8) } }
+
+/// Brings its speed into the row of a division that is what it was otherwise. One that stands still has none. Answers whether the row is another one now.
+pub fn MovementRow.takes_speed(mut row: MovementRow, speed: i64) -> bool {
+    if row.path_len == 0 || row.base_speed == .Some(speed) { return false }
+    row.base_speed = .Some(speed)
+    true
+}
+
+/// Puts the rows of some divisions, read anew, into the places that they have here, with their ways and their battles.
+pub fn DivisionMovement.take_rows(mut movement: DivisionMovement, places: [u64], others: DivisionMovement) {
+    assert others.rows.len() == places.len()
+    for i in 0..places.len() {
+        let before: view MovementRow = movement.rows[places[i]]
+        let (way, other_way, battles) = (engine.memory.Span { start: before.path_start, length: before.path_len }, engine.memory.Span { start: before.alternate_start, length: before.alternate_len }, span_of(before))
+        let row = others.rows[i].clone()
+        row.path_start = lay(mut movement.paths, way, others.paths[row.path_start..row.path_start + row.path_len])
+        row.alternate_start = lay(mut movement.paths, other_way, others.paths[row.alternate_start..row.alternate_start + row.alternate_len])
+        if row.combat_references is .Some(.Ok(found)) {
+            row.combat_references = .Some(.Ok(engine.memory.Span { start: lay(mut movement.combat_references, battles, others.combat_references[found.start..found.start + found.length]), length: found.length }))
+        }
+        movement.rows[places[i]] = move row
+    }
+    movement.tidy()
+}
+/// Puts a list where the one before it lay, or behind all others when it is longer. Answers where.
+priv fn lay<T: Copy>(mut all: Vec<T>, before: engine.memory.Span, now: [T]) -> u64 {
+    if now.len() > before.length {
+        let start = all.len()
+        for one in now { all.push(one.clone()) }
+        return start
+    }
+    for i in 0..now.len() { all[before.start + i] = now[i].clone() }
+    before.start
+}
+priv fn span_of(row: MovementRow) -> engine.memory.Span { if row.combat_references is .Some(.Ok(found)) { found } else { engine.memory.Span { start: 0, length: 0 } } }
+/// Throws out what no row names any more, once it is more than what they name.
+priv fn DivisionMovement.tidy(mut movement: DivisionMovement) {
+    if movement.paths.len() <= UNUSED && movement.combat_references.len() <= UNUSED { return }
+    let (used, fighting): (u64, u64) = (0, 0)
+    for row in movement.rows {
+        used += row.path_len + row.alternate_len
+        fighting += span_of(row).length
+    }
+    if movement.paths.len() > used * 2 + UNUSED {
+        let paths: Vec<u32> = Vec.with_capacity(used)
+        for row in mut movement.rows {
+            let (first, second) = (paths.len(), paths.len() + row.path_len)
+            for step in movement.paths[row.path_start..row.path_start + row.path_len] { paths.push(step) }
+            for step in movement.paths[row.alternate_start..row.alternate_start + row.alternate_len] { paths.push(step) }
+            row.path_start = first
+            row.alternate_start = second
+        }
+        movement.paths = move paths
+    }
+    if movement.combat_references.len() <= fighting * 2 + UNUSED { return }
+    let battles: Vec<MapCombatReference> = Vec.with_capacity(fighting)
+    for row in mut movement.rows {
+        let .Some(.Ok(found)) = row.combat_references else { continue }
+        let start = battles.len()
+        for one in movement.combat_references[found.start..found.start + found.length] { battles.push(one) }
+        row.combat_references = .Some(.Ok(engine.memory.Span { start, length: found.length }))
+    }
+    movement.combat_references = move battles
+}
+priv const UNUSED: u64 = 4096
 
 priv fn hint_movement(seed: DivisionSeed) needs { engine.memory.Game } {
     if list_of(seed.ordinary_route, 4) is .Some(route) { engine.memory.Memory.hint(route.data, route.count.to_u64() * 4) }
@@ -170,6 +256,15 @@ priv fn movement_row(game_state: u64, seed: DivisionSeed, mut geometry: engine.w
     }
 }
 
+/// What the game says of a division that is to take the railway: that hangs on its country and on the state it stands in, and on nothing else that isn't in its seed. Never `.Unreached`. As long as it says the same, and the seed does but for what runs on, `MovementRow.strategic_action` is what it was, and `StatusRow.movement_organisation` hangs on the organisation alone.
+pub fn DivisionSeed.railway(seed: DivisionSeed, game_state: u64, mut reader: OrganisationReader) -> game.values.strategic_action.StrategicAction needs { engine.memory.Game } { strategic_action(game_state, seed, mut reader.memo.redeployments) }
+/// The province in which it stands is read soon, for its state: provinces lie far apart, and each is met by few divisions.
+pub fn DivisionSeed.hint_railway(seed: DivisionSeed) needs { engine.memory.Memory } {
+    let .Some(place) = seed.location else { return }
+    engine.memory.Memory.hint(place, 8)
+    engine.memory.Memory.hint(place.wrapping_add(engine.world.Province.STATE.offset), 8)
+}
+
 priv fn strategic_action(game_state: u64, seed: DivisionSeed, mut redeployments: RedeploymentMemo) -> game.values.strategic_action.StrategicAction needs { engine.memory.Game } {
     let inputs = try strategic_inputs(game_state, seed, mut redeployments)
     match inputs {
@@ -179,8 +274,13 @@ priv fn strategic_action(game_state: u64, seed: DivisionSeed, mut redeployments:
 }
 priv fn strategic_inputs(game_state: u64, seed: DivisionSeed, mut redeployments: RedeploymentMemo) -> game.values.strategic_action.StrategicRedeploymentInputs needs { engine.memory.Game } fails { game.values.strategic_action.StrategicActionFailure } {
     let .Some(owner_raw) = owner_of(seed) else { fail .Owner }
-    let owner = resolved(game_state, owner_raw) catch { engine.memory.Refused { .. } => fail .Owner }
-    Army.strategic_redeployment_inputs_with(game_state, owner_raw, owner, seed.roster_owner, mut redeployments) { try state_of(seed.location) }?
+    let owner = redeployments.pointer_of(game_state, owner_raw) catch { engine.memory.Refused { .. } => fail .Owner }
+    // The province is asked for its state once in the hour.
+    let place = seed.location ?? 0
+    let stands = redeployments.places.lookup(place)
+    let state = stands ?? (try state_of(seed.location)).ok()
+    if stands.is_none() { redeployments.places.insert(place, state) }
+    Army.strategic_redeployment_inputs_with(game_state, owner_raw, owner, seed.roster_owner, mut redeployments) { if state is .Some(found) { .Ok(found) } else { .Err(engine.memory.Refused { why: "strategic action operand unreadable" }) } }?
 }
 /// The country that pays for a division: the one it was lent to, or its own.
 priv fn owner_of(seed: DivisionSeed) -> Option<u32> {

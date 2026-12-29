@@ -33,11 +33,11 @@ pub layer Telling.Game(hook: u32): Telling needs { collector.core.Words, collect
 /// Keeps what is told, in order.
 pub service Told { fn taken() -> Vec<[u64; 6]> }
 pub layer Telling.Collected(): Telling, Told {
-    let events: Shared<Mutex<Vec<[u64; 6]>>> = Shared.new_mutex<Vec<[u64; 6]>>([])
-    fn tell(fields: [u64; 6]) { Shared.with_mutex(events) { mut events => events.push(fields) } }
-    fn tell_as(_hook: u32, fields: [u64; 6]) { Shared.with_mutex(events) { mut events => events.push(fields) } }
+    let events: Mutex<Vec<[u64; 6]>> = Mutex.new<Vec<[u64; 6]>>([])
+    fn tell(fields: [u64; 6]) { Mutex.with(events) { mut events => events.push(fields) } }
+    fn tell_as(_hook: u32, fields: [u64; 6]) { Mutex.with(events) { mut events => events.push(fields) } }
     fn is_heard(_hook: u32) -> bool { true }
-    fn taken() -> Vec<[u64; 6]> { Shared.with_mutex(events) { mut events => std.mem.take(mut events) } }
+    fn taken() -> Vec<[u64; 6]> { Mutex.with(events) { mut events => std.mem.take(mut events) } }
 }
 
 priv const PAGE: u64 = 1024

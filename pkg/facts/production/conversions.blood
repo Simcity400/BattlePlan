@@ -168,6 +168,7 @@ impl facts.sweep.Sweep for ConversionSweep {
         }
     }
     fn wake(sweep: ConversionSweep) -> i32 { let _ = sweep.is_dark; std.i32.MAX }
+    fn goes_back(_sweep: ConversionSweep) -> bool { true }
     fn remembers(sweep: ConversionSweep) -> i32 { let _ = sweep.is_dark; std.i32.MAX }
     fn end(mut sweep: ConversionSweep, through: i32) {
         let last = sweep.found.dark.len()

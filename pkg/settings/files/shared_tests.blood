@@ -277,3 +277,29 @@ test "a move that is written though the channel was refused is taken back in fol
         assert load<settings.choices.Settings>(desk.path) is .Read(own) && own.channel is .Stable
     }
 }
+
+test "undoing a folder move and edit settles even when the preference file is newer" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        for together in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-folders")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let desk = Desk.open(folder.path())?
+            let before = desk.saved.value().to_owned()
+            let newer = "{\"version\":999,\"document\":{}}"
+            std.sys.Fs.write_atomic(desk.path, newer)?
+            let chosen = folder.join("other")?
+            desk.set({ mut next =>
+                next.show_hidden = !next.show_hidden
+                next.folders.recordings = .Some(settings.paths.Path.of(chosen))
+            })?
+            assert desk.saved.status() is .Failed && desk.saved.is_mixed()
+            assert desk.store.effective_recordings(desk.store.peek()?) == chosen
+            if !together { desk.set({ mut next => next.show_hidden = before.show_hidden })? }
+            desk.set({ mut next => next = before.clone() })?
+            assert desk.saved.value() == before && desk.saved.disk() == before
+            assert desk.store.effective_recordings(desk.store.peek()?) == desk.store.default_recordings
+            assert std.sys.Fs.read_text(desk.path)? == newer
+            assert desk.saved.status() is .Saved
+        }
+    }
+}

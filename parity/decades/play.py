@@ -137,6 +137,7 @@ class PlaysDecades(PlaysOn, whole_game.Whole):
         super().look_at_game(what)
         if self.stop_file.exists() and self.doing == "recording":
             raise Enough("somebody asked for the end")
+        # `finish` waits for the recorder's end itself.
         if self.doing == "recording" and self.recorder and self.recorder.poll() is not None and what == "the next look at its clock":
             self.replace()
 
@@ -144,6 +145,7 @@ class PlaysDecades(PlaysOn, whole_game.Whole):
         """Our recorder is gone and the game plays on: another one comes."""
         self.say(f"TROUBLE our recorder ended with {self.recorder.poll()} at {date_of(self.hour())}: {self.log()[-400:].strip()}")
         self.troubles += 1
+        # Trouble if this one can't record either: then the game begins again from its save.
         self.doing = "a new recorder"
         self.pause(True)
         self.recorders += 1
@@ -194,6 +196,7 @@ class PlaysDecades(PlaysOn, whole_game.Whole):
 
     def holds(self):
         for made in whole_game.recordings_in(self.campaign / "recording"):
+            # The recorder is no command line: only today's has the commands that read a recording.
             code, said, complained = self.ask_program(self.cli("today"), "recording", "info", made, timeout=900)
             if code:
                 self.expect(False, f"{made.name} opens: {(said + complained).strip()[-300:]}")
@@ -287,6 +290,7 @@ def standin(asked):
         itself = played.Itself(profiles)
 
         def beside():
+            # A month takes the stand-in a second and a half and the real game 15 at least, so only the stand-in saves while the last save is looked at.
             with contextlib.suppress(PermissionError):
                 itself()
         made = played.Played(work, profiles, "", other=("play.py", "--save", first, "--until", "1939.11.15", "--limit", "6", "--tell", "2", "--look", "0.2", "--patience", "12", "--room", "1", "--memory", "0", "--wait", "1", "--standin"), beside=beside, at=at, do=do)

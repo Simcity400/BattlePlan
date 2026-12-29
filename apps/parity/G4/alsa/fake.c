@@ -1,3 +1,5 @@
+/* A libasound.so.2 with a made device: a ring that is played in real time. As in the real library it begins by itself only when the ring is full, tells an empty one as -EPIPE until it is made ready
+ * again, and refuses with -EAGAIN what has no room. FAKE_ALSA: hang (opening never ends), busy, s16 (no floats), gone (unplugged after 0.2 s). FAKE_ALSA_OUT gets what was played. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>

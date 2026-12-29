@@ -90,6 +90,7 @@ pub struct IdeaHolding { pub country: u32, pub idea: u32, pub first: i32, pub la
 /// country and first hour.
 @derive(Eq, record.rows.Value)
 pub struct IdeaFound { pub spans: facts.kit.SpanRows, pub holdings: Vec<IdeaHolding> }
+priv fn put_in_order(mut holdings: Vec<IdeaHolding>) { holdings.sort_by_key { own => (own.country, own.first, own.idea) } }
 priv fn IdeaFound.nothing() -> IdeaFound { IdeaFound { spans: facts.kit.SpanRows.nothing(), holdings: [] } }
 impl facts.sweep.Lasting for IdeaFound {
     fn name() -> str { "ideas" }
@@ -112,7 +113,6 @@ impl facts.sweep.Lasting for IdeaFound {
     }
     fn memory(found: IdeaFound) -> u64 { history_bytes(found.spans) + facts.sweep.list_bytes(found.holdings) }
 }
-priv fn put_in_order(mut holdings: Vec<IdeaHolding>) { holdings.sort_by_key { own => (own.country, own.first, own.idea) } }
 
 pub fn ideas_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
     let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
@@ -144,8 +144,8 @@ fn Standing.is_shown(standing: Standing, country: u32) -> bool { standing.placin
 
 /// `placed`: by slot, the spans that hold. `open`: by country, the places of the holdings that go on.
 /// `asked`: only the ideas of these countries are looked at.
-pub struct IdeaSweep { found: IdeaFound, book: facts.sweep.SpanBook, standing: Standing, placed: Map<u32, Vec<(u64, i64)>>, open: Map<u32, Vec<u32>>, asked: Option<facts.sweep.CountriesAsked> = .None }
-pub fn IdeaSweep.new() -> IdeaSweep { IdeaSweep { found: IdeaFound.nothing(), book: facts.sweep.SpanBook.new(), standing: Standing.nobody(), placed: Map.new(), open: Map.new() } }
+pub struct IdeaSweep { found: IdeaFound, book: facts.sweep.SpanBook, standing: Standing, placed: Map<u32, Vec<(u64, i64)>>, open: Map<u32, Vec<u32>>, kept: u64, asked: Option<facts.sweep.CountriesAsked> = .None }
+pub fn IdeaSweep.new() -> IdeaSweep { IdeaSweep { found: IdeaFound.nothing(), book: facts.sweep.SpanBook.new(), standing: Standing.nobody(), placed: Map.new(), open: Map.new(), kept: 0 } }
 pub fn IdeaSweep.found(mut sweep: IdeaSweep) -> IdeaFound { std.mem.replace(mut sweep.found, IdeaFound.nothing()) }
 impl facts.sweep.Sweep for IdeaSweep {
     fn reads(_sweep: IdeaSweep) -> Vec<facts.kit.Field> { with_countries(HELD_IDEAS) }
@@ -174,6 +174,23 @@ impl facts.sweep.Sweep for IdeaSweep {
     fn end(mut sweep: IdeaSweep, through: i32) {
         sweep.found.spans = sweep.book.finish(through)
         put_in_order(mut sweep.found.holdings)
+    }
+    /// Holdings that go on stay.
+    fn shed(mut sweep: IdeaSweep) -> Option<Vec<u8>> {
+        if sweep.book.weight() + (sweep.found.holdings.len() - sweep.kept) * std.mem.size_of<IdeaHolding>() < facts.sweep.WORTH_SHEDDING { return .None }
+        let old = std.mem.replace(mut sweep.found.holdings, [])
+        let countries: Vec<u32> = [country for country in sweep.open.keys_view()]
+        countries.sort()
+        for country in countries {
+            let places: Vec<u32> = []
+            for place in sweep.open.remove(country) ?? [] {
+                places.push(sweep.found.holdings.len().to_u32())
+                sweep.found.holdings.push(old[place.to_u64()])
+            }
+            sweep.open.insert(country, places)
+        }
+        sweep.kept = sweep.found.holdings.len()
+        facts.sweep.part_of(IdeaFound { spans: sweep.book.shed(), holdings: [own for own in old if own.last != facts.kit.STILL] })
     }
 }
 /// `is_new`: what holds now was not seen to begin.

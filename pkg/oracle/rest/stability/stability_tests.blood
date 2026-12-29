@@ -1,0 +1,25 @@
+namespace oracle.rest.stability
+
+test "stability uses the saved ruling party and names a missing popularity" {
+    let report = oracle.Report.new(.None)
+    let row: record.tables.domains.politics.CountryStabilityInputRow = record.rows.Row.blank(uint.U128.from_u64(1))
+    row.ruling_party_popularity_raw = 3_950_000
+    let saved = content.save.StabilityTerms.default()
+    let politics = content.save.governance.Politics {
+        parties: std.BTreeMap.new(), leaders: std.BTreeMap.new(), names: std.BTreeMap.new(), ideas: [], timed_ideas: []
+        ruling_party: .Some(b"second".to_vec()), last_election: .None, election_frequency: .None, elections_allowed: .None
+    }
+    politics.parties.insert(b"first".to_vec(), content.parser.Decimal { raw: 0, fractional_digits: 0, lexeme: b"0".to_vec() })
+    politics.parties.insert(b"second".to_vec(), content.parser.Decimal { raw: 3_950_000, fractional_digits: 1, lexeme: b"39.5".to_vec() })
+    compare_terms(row, saved, .Some(politics), "AAA", mut report)
+    assert report.differences.is_empty() && report.failed_comparisons.is_empty()
+    row.ruling_party_popularity_raw += 1
+    compare_terms(row, saved, .Some(politics), "AAA", mut report)
+    assert report.differences == ["AAA.ruling_party_popularity_raw: replay 3950001, save 3950000"]
+    let _ = politics.parties.remove(b"second".to_vec())
+    row.ruling_party_popularity_raw = 0
+    compare_terms(row, saved, .Some(politics), "BBB", mut report)
+    compare_terms(row, saved, .None, "CCC", mut report)
+    let reason = report.failed_comparisons.get_cloned("CountryStabilityInputs.ruling_party_popularity_raw") ?? ""
+    assert reason.contains("BBB") && reason.contains("CCC") && report.differences.len() == 1
+}

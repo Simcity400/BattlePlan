@@ -27,6 +27,7 @@ home_of = data_read().home_of
 LOGS = ["production.construction-log", "intelligence.raid-log", "politics.feed", "politics.event-choices", "politics.decisions", "politics.government-changes", "land.battles-log",
         "land.battle-links", "land.battle-details", "land.division-log", "land.service-record", "naval.battles-log", "naval.battle-links", "naval.battle-details", "naval.sinkings-log",
         "diplomacy.peace-log", "economy.market-ledger", "intelligence.operations-log", "world.threat-events"]
+# Differences of the datasets themselves that stood there before this unit (apps/parity/data-read/compare.py, KNOWN).
 DIFFERENT_BEFORE = {"land.battle-details"}
 
 

@@ -20,7 +20,17 @@ const OTHER: str = "notIdentified"
 /// A piece of a category and of its kind, if it has one. `part` is what the app works out of all that identifies it; without one the
 /// charges count for the category alone.
 @derive(Eq)
-pub struct Heading { pub category: str, pub kind: Option<str>, pub part: Option<(u64, u64)> }
+pub struct Heading {
+    pub category: str, pub kind: Option<str>, pub part: Option<(u64, u64)>
+    pub withheld: Option<str> = .None
+}
+/// A moved payment affects the subtotals on both sides of the move.
+fn Heading.group(heading: Heading) -> str {
+    let category = heading.category.clone()
+    if category == "laws" || category == "advisors" || category.starts_with("ideas") { return "ideas" }
+    if category == "dailyCosts" { return FOCUS }
+    category
+}
 /// How an item of a finding counts. `note`: what is said beside it, a place among the words of the line. `is_upkeep`: the daily cost from which a running focus takes its price.
 pub struct Counts { pub heading: u32, pub note: u32, pub is_upkeep: bool }
 
@@ -54,7 +64,12 @@ fn heading_of(item: FoundItem, texts: [Vec<u8>], price: Result<i64, str>) -> (He
     let is_upkeep = item.cause == DAILY_GAIN && item.kind == COST && item.component == .Some(COST_MODIFIER)
     let kind: Option<str> = if grouped is .Ok(held) { held.clone() } else { .None }
     let note: Option<str> = if grouped is .Err(why) { .Some(why.clone()) } else if is_upkeep && price is .Err(why) { .Some("How much of this a running focus costs is not known: $why") } else { .None }
-    (Heading { category: category.clone(), kind, part: .Some(part_of(item, category, word)) }, note, is_upkeep)
+    let withheld: Option<str> = .None
+    if word is .Some(token) && item.cause >= IDEA && item.cause <= DECISION_TIMEOUT {
+        if facts.kit.Content.spending_breakdown(token, item.cause >= DECISION) is .Err(why) { withheld = .Some(why.clone()) }
+    }
+    if is_upkeep && price is .Err(why) { withheld = .Some(why.clone()) }
+    (Heading { category: category.clone(), kind, part: .Some(part_of(item, category, word)), withheld }, note, is_upkeep)
 }
 
 /// Laws stand apart from other ideas, and an idea under its own category.

@@ -4,11 +4,11 @@ namespace collector.observe.events.feed
 /// The hooks of this folder, in the order of hooks.def.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum Spot {
-    WarTied, AnnexDone, EventRegistered, TargetedActivated, PendingRemoved, PendingRetired, FiredInserted, CancelEffect, RemoveEffect,
+    TargetedSelection, WarTied, AnnexDone, EventRegistered, TargetedActivated, PendingRemoved, PendingRetired, FiredInserted, CancelEffect, RemoveEffect,
     TargetedCancelEffect, TargetedRemoveEffect, TargetedExecute, DelayedScheduled, DelayedDestroyed, DelayedPass, RemoveDecision, RemoveMission,
     ClearCooldown, DaysShown, TimedPass, TargetedPass, TargetedTimedPass, RemovalPass, TakenPass, TimersErased, StatusReset, StatusRestored,
     NumberDrawn, CountryCandidate, StateCandidates, GlobalStates, OwnedStates, ControlledStates, RelatedStates, CandidatesFiltered, TokenIgnored,
-    TokenShown, HourlyDecisions, RefreshedDecisions, AutoActivation, ScriptedActivation, TimedSelection, TargetedSelection, IgnoreCommand,
+    TokenShown, HourlyDecisions, RefreshedDecisions, AutoActivation, ScriptedActivation, TimedSelection, IgnoreCommand,
     IgnoreAllCommand, RemovalRequest, CandidatesFinal, AppendTaken, AppendRemoval, TransferReenable, AppendReenable, ExpiryTransfer, CleanTargeted,
     CleanTargetedTimed, ReactivateDays, ReactivateState, ConsoleDays, ConsoleAllDays, IgnoreSelected, RequestTimed, RequestTargeted, ExtendMission,
     ExtendRemoval, FiredRetirement, EventAccepted, EventKnown, EventOption, EventImmediateOption, MissionAppended, MissionReactivated,

@@ -418,7 +418,7 @@ pub fn timeline_from(on: Ground, options: Options, move spec: widget.timeline.Ti
 /// Bars by month, stacked by part, out of a table with a row for each country, month and part (`..-months` datasets). Its columns are the
 /// figures `slot`, `month` and `amount` and the texts `part` and `name`.
 ///
-/// `nothing`: what is said without any month, `unread` when that is so because one is not known ("Not Recorded" where it says nothing),
+/// `nothing`: what is said without any month, `unread` when that is so because one is not known (blank by default),
 /// `absent` when nobody has the chosen tag. `fixed`: the parts in this order; else the largest first. `names`: the labels of the columns of a
 /// dataset whose keys the parts have.
 pub struct MonthsLook { pub measure: str, pub unit: str, pub format: value.format.Format, pub nothing: str, pub absent: str, pub unread: Option<str> = .None, pub fixed: Option<Vec<str>> = .None, pub names: Option<facts.all.Dataset> = .None }
@@ -443,7 +443,7 @@ pub fn month_bars(on: Ground, options: Options, look: MonthsLook, tables: [u64],
         if found.parts.is_empty() && found.unread is .None && count > 0 && (found.months[count - 1].to_i64() - found.months[0].to_i64() + 1).to_u64() == count {
             if spec.months is .Some(months) { spec.months = .Some(widget.chart.Months { quiet: .Some((found.months[0], found.months[count - 1])), ..months }) }
         }
-        spec.empty = .Some(value.body.Empty { label: if found.parts.is_empty() && found.unread is .Some(_) { look.unread.clone() ?? value.missing.NOT_RECORDED.clone() } else { look.nothing.clone() } })
+        spec.empty = .Some(value.body.Empty { label: if found.parts.is_empty() && found.unread is .Some(_) { look.unread.clone() ?? value.missing.BLANK.clone() } else { look.nothing.clone() } })
         history.u32(own)
         for part in found.parts {
             history.text(part.key)

@@ -174,7 +174,7 @@ fn Plot.parts_in(plot: Plot, keys: [u64]) -> Vec<u32> {
 /// all parts, where that is not the number that its key has (`Plot.part_id`).
 struct PartLook { name: value.Value<value.Text>, words: Option<str>, paint: Option<widget.core.Paint>, art: Option<value.Art>, order: Option<u64> }
 /// For a mix, where every part has an entry.
-fn PartLook.label(look: PartLook) -> str { look.words.clone() ?? value.missing.NOT_RECORDED.clone() }
+fn PartLook.label(look: PartLook) -> str { look.words.clone() ?? value.missing.BLANK.clone() }
 struct PartLooks { parts: Vec<u32>, looks: Vec<PartLook> }
 fn PartLooks.find(looks: PartLooks, part: u32) -> Option<u64> {
     let at = looks.parts.view_of().partition_point({ own => own < part })

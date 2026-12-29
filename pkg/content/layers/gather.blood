@@ -25,6 +25,7 @@ pub struct Gathered {
     pub dlc: Vec<Dlc>
     pub mods: Vec<Mod>
     pub language: str
+    pub lacks_playset: bool
     pub order_notes: Vec<OrderNote>
     /// The folders and archives the game must have mounted, the topmost first, and what each of them is.
     pub expected_mounts: Vec<str>
@@ -228,6 +229,7 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     let changed: Vec<ChangedLayer> = []
     let lines: Vec<str> = []
     let launcher = LauncherState { enabled_mods: [], disabled_dlcs: [] }
+    let lacks_playset = false
     let language = ""
     let places: Vec<Mounted> = []
     let changes: Vec<str> = []
@@ -238,7 +240,10 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         making.take_shelf(options.cache_dir, stack, memory)
         match GameExecutable.find(game_dir) {
             .Some(.Windows(path)) => check_hash(mut changed, "Game", "hoi4.exe", book_file(mut making.book, path)?, identity.exe_hash)
-            .Some(.Native(_)) => lines.push(NATIVE_UNPROVEN.clone())
+            .Some(.Native(path)) => {
+                let digest = (try book_file(mut making.book, path)).ok()
+                let _ = native_matches(digest, identity, mut lines)
+            }
             .None => {
                 let missing = try stamp_of(joined(game_dir, "hoi4.exe"))
                 fail named("Game", "hoi4.exe", if missing is .Err(failure) { failure.clone() } else { system(.NotFound) })
@@ -252,18 +257,23 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
             changes = game.differs(if read is .Ok((_, state)) { .Some(state.clone()) } else { .None }, places)
             // As long as the settings are the game's own, both ways of asking share what is kept.
             if changes.is_empty() && read is .Ok((bytes, _)) { stored = bytes.clone() } else { stored = std.bytes.of_str(std.text.join(game.mounts, "\n")) }
+        } else if options.is_recording && read is .Err(_) {
+            lacks_playset = true
         } else {
             let (bytes, state) = read?
             stored = bytes
             launcher = state
         }
-        language = required(parsed(joined(user_dir, "settings.txt"), players_file(user_dir, "settings.txt")?)?, "language")?
+        language = player_language(user_dir) catch { failure => if options.is_recording { "" } else { fail failure } }
         push_framed(mut stack, stored)
         making.take_shelf(options.cache_dir, stack, memory)
     }
 
     let layers: Vec<Layer> = []
     let order_notes: Vec<OrderNote> = []
+    if lacks_playset {
+        order_notes.push(OrderNote { text: "Neither the game's content lists nor dlc_load.json could be read. Game facts are unverified and scripted map modes are captured in full.", layers: .None })
+    }
     let vanilla = new_layer(.Vanilla, "vanilla", .Folder(game_dir.clone()))
     vanilla.display_name = .Some("base game")
     let _ = settle(mut vanilla, mut making)?
@@ -303,7 +313,8 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     let found: Vec<(Layer, Dlc)> = []
     let order_at: u64 = 0
     let dependent: Vec<str> = []
-    let installed: Vec<str> = if recorded is .Some(identity) { recorded_descriptors(game_dir, options.dlc_order.clone() ?? [], identity, mut unasked, mut making.shelf, making.stop)? } else { sorted_descriptors(joined(game_dir, "dlc"), mut unasked, mut making.shelf, making.stop)? }
+    // Without either list, installed DLC are no evidence of what is enabled.
+    let installed: Vec<str> = if lacks_playset { [] } else if recorded is .Some(identity) { recorded_descriptors(game_dir, options.dlc_order.clone() ?? [], identity, mut unasked, mut making.shelf, making.stop)? } else { sorted_descriptors(joined(game_dir, "dlc"), mut unasked, mut making.shelf, making.stop)? }
     for (path, link) in link_rows(unasked.links) { making.seen.link(path, link) }
     let enabled: Vec<str> = []
     let order: Option<Vec<str>> = if options.running is .Some(game) { .Some(game.dlc_order(places)) } else { options.dlc_order.clone() }
@@ -482,11 +493,12 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
             let version = try scalar(document, "version")
             match version { .Ok(version) => declared_version = version.clone() ?? "", .Err(failure) => if reason is .None { reason = .Some(failure.why.clone()) } }
         }
+        if game.text.trim(display_name) == "" || display_name.contains("\0") { display_name = file.clone() }
         let hash: Option<[u8; 32]> = .None
         let mounted: Option<(str, Vec<Vec<u8>>)> = if mount_text is .Some(text) { .Some((text.clone(), [])) } else { .None }
         if std.mem.replace(mut layer, .None) is .Some(own) {
             own.id = id.clone()
-            let settled = try settle(mut own, mut making)
+            let settled = try settle_mod(mut own, options.started, mut making)
             match settled {
                 .Ok(digest) => {
                     hash = .Some(digest)
@@ -557,8 +569,28 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     making.shelf.keep(layers, making.stop)
     let untidy = std.mem.replace(mut making.shelf, Shelf {}).close(making.book.asked)
     (Mount { layers, recorded: stacks, shown: [], shown_defines: [], notes: Notebook.new(), words: content.script.Vocabulary.none(), reports_uncovered: false, changed, lines, packs: Vec.new_linear(), base_uncompared: false, pieces: Pieces.new(untidy), standing: Standing.new(seen) },
-        Gathered { vanilla_hash, dlc, mods, language, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes, differs: if changes.is_empty() { .None } else { .Some("the settings on the disk are not what the game runs with, so the recording follows the game: ${std.text.join(changes, "; ")}") } })
+        Gathered { vanilla_hash, dlc, mods, language, lacks_playset, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes, differs: if changes.is_empty() { .None } else { .Some("the settings on the disk are not what the game runs with, so the recording follows the game: ${std.text.join(changes, "; ")}") } })
 }
+priv fn settle_mod(mut layer: Layer, started: Option<u64>, mut making: Making) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+    let digest = settle(mut layer, mut making)?
+    if started is .Some(began) && layer.newer_than(began)? {
+        fail content.Failure.content("files changed after the game started, so the loaded version cannot be verified")
+    }
+    digest
+}
+
+priv fn changed_after(stamp: FileStamp, started: u64) -> bool { stamp.modified > started || stamp.changed > started }
+
+priv fn Layer.newer_than(layer: Layer, started: u64) -> bool needs { std.sys.Fs } fails { content.Failure } {
+    if layer.inventory.stamp is .Some(archive) { return changed_after(archive, started) }
+    for file in layer.inventory.members { if file.covered && file.stamp is .Some(stamp) && changed_after(stamp, started) { return true } }
+    // A removal changes the containing directory even if every remaining file
+    // is older than the game. A whole top-level folder can disappear too.
+    if changed_after(stamp_of(layer.path())?, started) { return true }
+    for folder in layer.inventory.folders { if changed_after(stamp_of(folder.path)?, started) { return true } }
+    false
+}
+
 /// Whether a DLC that nobody finds is recorded all the same, with nothing of it told: the game runs with it, or it was so when the recording was made.
 priv fn is_withheld_dlc(options: GatherOptions, recorded: Option<view Identity>, id: str) -> bool {
     if recorded is .Some(identity) { return identity.dlc.any({ one => one.id == id && one.hash == WITHHELD_HASH }) }
@@ -675,6 +707,13 @@ priv fn recorded_mods(user_dir: str, recorded: Vec<Mod>) -> Vec<Result<str, cont
         out.push(.Ok(normalize_text("mod/${if found.len() == 0 { one.id.clone() } else { found[0].0.clone() }}")?))
     }
     out
+}
+
+priv fn player_language(user_dir: str) -> str needs { std.sys.Fs } fails { content.Failure } {
+    let settings = parsed(joined(user_dir, "settings.txt"), players_file(user_dir, "settings.txt")?)?
+    let language = required(settings, "language")?
+    if game.text.trim(language) == "" || language.contains("\0") { fail content.Failure.content("settings.txt has no usable language") }
+    language
 }
 
 /// A file in the player's folder without which nobody knows what the game loads. A refusal names it.

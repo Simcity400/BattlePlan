@@ -40,7 +40,7 @@ struct Hour {
 }
 
 fn with_hour(bench: Bench, on: record.file.Recording, mut parts: map.world.Parts, mut card: wgpu.Card) needs { All } fails { Broken } {
-    let hour = (number_of(bench.args[6]) ?? 0).to_i32()
+    let hour = (number_of(bench.args[5]) ?? 0).to_i32()
     let asked = scripted(bench)?
     let line = line_with(on, hour)?
     let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
@@ -48,7 +48,7 @@ fn with_hour(bench: Bench, on: record.file.Recording, mut parts: map.world.Parts
     options.country = bench.country.to_owned()
     options.graphics.raid_icons = false
     let heights = map.layers.run.Heights { height: 100.0f32, target: .None }
-    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, heights, bench.basis.limits, own, moment)
     while memory.next() is .Some(step) {
@@ -79,7 +79,7 @@ fn with_hour(bench: Bench, on: record.file.Recording, mut parts: map.world.Parts
 }
 
 priv fn every_case(bench: Bench, hour: Hour, mut parts: map.world.Parts, mut card: wgpu.Card) needs { All } fails { Broken } {
-    let cases = std.sys.Fs.read(bench.args[7]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let cases = std.sys.Fs.read(bench.args[6]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
     let room = map.windows.land_combat.host.WindowRoom.new()
     // As the live map does behind its first whole picture.
     let later = map.gui.sprites.Wanted.nothing()

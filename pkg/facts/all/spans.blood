@@ -105,7 +105,8 @@ pub fn spans(known: [LineHistory], found: [Found], entries: [Entry], line: recor
         // Whoever was asked about them is told by a part of him alone; the whole tells everybody.
         let is_of_these = if out.spans[place].of_part { out.spans[place].which == questions[place].which } else { !of_part }
         let same = out.spans[place].dataset == dataset && out.spans[place].line == line.id && out.spans[place].version > 0 && is_of_these
-        if same && !out.spans[place].is_old && out.spans[place].held.holds(at) {
+        let has_source = there is .Some(_) || (part is .Some(own) && own.history(dataset) is .Some(_)) || !out.spans[place].own.is_empty()
+        if same && !out.spans[place].is_old && out.spans[place].held.holds(at) && (!out.spans[place].is_away || has_source) {
             if out.spans[place].is_away {
                 out.spans[place].is_away = false
                 if there is .Some(own) { out.spans[place].spans = known[own].at(at) } else if part is .Some(own) && own.history(dataset) is .Some(told) { out.spans[place].spans = told.at(at) } else if !out.spans[place].own.is_empty() { out.spans[place].spans = out.spans[place].own[0].at(at) }

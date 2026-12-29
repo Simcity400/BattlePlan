@@ -3,18 +3,24 @@
 namespace map.view
 
 /// The columns and layers of such an hour: the texts and what they need, nothing else. Made when the first hour is passed over.
-struct PassedHours {
+pub struct PassedHours {
     columns: Vec<map.hour.HourColumns> = []
     layers: map.layers.run.Layers
-    /// The one cell that says whether anything happened, and the columns of the layers.
+    /// What says whether anything happened and whether somebody watched. Of that what stays as it is while nothing happens, and what each hour has for itself. And the columns of the layers.
     events: map.hour.Chosen
+    still: map.hour.Chosen
+    hours: map.hour.Chosen
     chosen: map.hour.Chosen
     /// What the layers were chosen for. One, or none.
     asked: Vec<map.layers.run.MapOptions> = []
     impacts: Vec<map.models.Impact> = []
+    rows: Vec<u32> = []
+    bytes: Vec<u8> = []
+    /// How many hours were looked at as a whole.
+    looked: u64 = 0
 }
 
-fn PassedHours.new() -> PassedHours { PassedHours { layers: map.layers.run.Layers.nothing(), events: map.hour.Chosen.nothing(), chosen: map.hour.Chosen.nothing() } }
+pub fn PassedHours.new() -> PassedHours { PassedHours { layers: map.layers.run.Layers.nothing(), events: map.hour.Chosen.nothing(), still: map.hour.Chosen.nothing(), hours: map.hour.Chosen.nothing(), chosen: map.hour.Chosen.nothing() } }
 
 /// Whether hours lie between two pictures whose texts are to rise too: never in a drag, nor behind a jump.
 fn passes_over(before: Option<ShownHour>, now: ShownHour, how: Went, jumps: bool) -> bool {
@@ -22,59 +28,245 @@ fn passes_over(before: Option<ShownHour>, now: ShownHour, how: Went, jumps: bool
     if before is .Some(last) { now.hour > last.hour + 1 } else { false }
 }
 
-/// What one passed hour writes over the map, or why nobody knows.
-struct PassedTold { at: record.file.RunHour, text: Result<map.names.MapText, str> }
-/// What the hours behind `from_` and before `until` write. Whoever works out an hour beside the pictures brings those that no picture shows along (`NextHour.work`).
-struct PassedRun { from_: i32, until: i32, told: Vec<PassedTold> }
+/// What one passed hour writes over the map, or why nobody knows; or hours one behind the other in which nothing happened, under the last of them: whoever is told of an event has to know that he missed none before it.
+struct PassedTold { at: record.file.RunHour, text: Result<PassedText, str> }
+enum PassedText { Words(map.names.MapText), Quiet(map.names.QuietHours) }
+/// The hours behind `from_` up to `until` and that one too.
+@derive(Copy, Eq)
+struct Stretch { from_: i32, until: i32 }
+/// What the hours of a stretch write.
+struct PassedRun { of: Stretch, told: Vec<PassedTold> }
 
-/// Goes through the hours behind `from_` and before `until`. An hour without an event costs a look at one cell, one with some a small layer: 0.1 ms.
-fn PassedHours.work(mut own: PassedHours, source: Source, ask: HourAsk, from_: i32, until: i32) -> PassedRun needs { SlotWork } {
+/// That of it which belongs to the hours behind `after` and up to `until`.
+priv fn PassedTold.part(told: PassedTold, after: i32, until: i32) -> Option<PassedTold> {
+    if told.text is .Ok(.Quiet(quiet)) {
+        let .Some(own) = quiet.part(after, until) else { return .None }
+        return .Some(PassedTold { at: record.file.RunHour { hour: own.interval.to_hour, ..told.at }, text: .Ok(.Quiet(own)) })
+    }
+    if told.at.hour > after && told.at.hour <= until { .Some(told.clone()) } else { .None }
+}
+
+/// The hours with which a picture has gone on, its own the last. What they write rises where that picture looked, however late it is told. `eye`: none as long as it is the picture at hand. `begins`: nobody looked at the hours before them.
+struct SeenHours { of: Stretch, eye: Option<map.base.Admission>, begins: bool }
+/// Texts of hours that one picture has gone on with.
+struct PassedPart { told: Vec<PassedTold>, eye: Option<map.base.Admission>, begins: bool }
+
+/// Which hours are told, which somebody is at, and what has come of them. Each hour is worked out once, whoever asks, and told once, in its order. What is not there yet comes with a later picture: no picture waits for it, and none works it out.
+struct PassedTexts {
+    /// Up to this hour nothing is left to be told. None before the first picture.
+    told: Option<i32> = .None
+    /// The hour that is shown.
+    reached: i32 = 0
+    /// The hours up to that one whose texts are owed, in their order. Those between them were passed while the camera was too high for texts: nobody asks for them.
+    seen: Vec<SeenHours> = []
+    runs: Vec<PassedRun> = []
+    away: Vec<Stretch> = []
+    /// Another number whenever what was worked out counts for nothing any more, and for which line and options it was.
+    turn: u64 = 0
+    line: u64 = 0
+    asked: Vec<map.layers.run.MapOptions> = []
+}
+fn PassedTexts.follow(mut texts: PassedTexts, line: u64, options: map.layers.run.MapOptions) {
+    if texts.line == line && texts.asked.len() == 1 && texts.asked[0] == options { return }
+    texts.line = line
+    texts.asked = [options.clone()]
+    texts.forget()
+}
+priv fn PassedTexts.forget(mut texts: PassedTexts) {
+    texts.turn += 1
+    texts.runs.clear()
+    texts.away.clear()
+}
+/// The time goes on from here: nothing before it is told any more. `is_jump`: nor is what somebody works out for the hours behind it of any use.
+fn PassedTexts.begin_at(mut texts: PassedTexts, hour: i32, is_jump: bool) {
+    texts.seen.clear()
+    texts.reached = hour
+    texts.rest()
+    if is_jump { texts.forget() }
+}
+/// Nothing is owed: all that was passed is done with.
+priv fn PassedTexts.rest(mut texts: PassedTexts) {
+    let hour = texts.reached
+    texts.told = .Some(hour)
+    texts.runs.retain({ run => run.of.until > hour })
+}
+/// Whether texts of hours up to the shown one are still to be told.
+fn PassedTexts.owes(texts: PassedTexts) -> bool { !texts.seen.is_empty() }
+/// A picture goes on to this hour. `is_near`: its camera is near enough for texts. From afar nobody sees them, so those hours are not even looked at; what a picture before was near enough for is owed all the same.
+fn PassedTexts.go_on(mut texts: PassedTexts, hour: i32, is_near: bool, begins: bool) {
+    if hour <= texts.reached { return }
+    if is_near { texts.seen.push(SeenHours { of: Stretch { from_: texts.reached, until: hour }, eye: .None, begins }) }
+    texts.reached = hour
+    if texts.seen.is_empty() { texts.rest() }
+}
+/// The picture at hand is over: what it still owes stays with where it looked.
+fn PassedTexts.keep_eye(mut texts: PassedTexts, eye: map.base.Admission) { for own in mut texts.seen { if own.eye is .None { own.eye = .Some(eye.clone()) } } }
+
+/// The hours up to `until` whose texts are owed, or will be when a picture comes to them, that nobody is at. `anew`: also those that somebody is at.
+fn PassedTexts.missing(texts: PassedTexts, until: i32, anew: bool) -> Vec<Stretch> {
+    let out: Vec<Stretch> = []
+    let .Some(told) = texts.told else { return out }
+    for own in texts.seen { texts.add_missing(Stretch { from_: std.num.max(told, own.of.from_), until: std.num.min(until, own.of.until) }, anew, mut out) }
+    texts.add_missing(Stretch { from_: std.num.max(told, texts.reached), until }, anew, mut out)
+    out
+}
+priv fn PassedTexts.add_missing(texts: PassedTexts, among: Stretch, anew: bool, mut out: Vec<Stretch>) {
+    let at = among.from_
+    while at < among.until {
+        let next = among.until
+        let covered: Option<i32> = .None
+        for own in texts.stretches(anew) {
+            if own.from_ <= at && own.until > at { covered = .Some(std.num.max(covered ?? own.until, own.until)) } else if own.from_ > at { next = std.num.min(next, own.from_) }
+        }
+        if covered is .Some(end) { at = end } else {
+            let last = out.len()
+            if last > 0 && out[last - 1].until == at { out[last - 1].until = next } else { out.push(Stretch { from_: at, until: next }) }
+            at = next
+        }
+    }
+}
+priv fn PassedTexts.stretches(texts: PassedTexts, anew: bool) -> Vec<Stretch> {
+    let all = [run.of for run in texts.runs]
+    if !anew { for own in texts.away { all.push(own) } }
+    all
+}
+/// Somebody goes to work at them.
+fn PassedTexts.give(mut texts: PassedTexts, all: [Stretch]) { for own in all { texts.away.push(own) } }
+/// He is back. What he has not worked out is missing again.
+fn PassedTexts.receive(mut texts: PassedTexts, turn: u64, all: [Stretch], move runs: Vec<PassedRun>) {
+    if turn != texts.turn { return }
+    texts.away.retain({ own => !all.any({ one => one == own }) })
+    for run in move runs { texts.keep(run) }
+}
+fn PassedTexts.keep(mut texts: PassedTexts, move run: PassedRun) { if texts.told is .Some(told) && run.of.until > told { texts.runs.push(run) } }
+/// What comes next in the order of the hours, of hours that one picture has gone on with, up to `until` or to the first one that is missing. That is told from here on. None when nothing has come.
+fn PassedTexts.take(mut texts: PassedTexts, until: i32) -> Option<PassedPart> {
+    let .Some(before) = texts.told else { return .None }
+    if texts.seen.is_empty() { return .None }
+    let of = texts.seen[0].of
+    let (at, end) = (std.num.max(before, of.from_), std.num.min(of.until, until))
+    let told: Vec<PassedTold> = []
+    while at < end {
+        let hour = at
+        let Option.Some(place) = texts.runs.find_index({ run => run.of.from_ <= hour && run.of.until > hour }) else { break }
+        let stop = std.num.min(texts.runs[place].of.until, end)
+        for one in texts.runs[place].told { if one.part(hour, stop) is .Some(own) { told.push(own) } }
+        at = stop
+    }
+    if at <= before { return .None }
+    let part = PassedPart { told, eye: texts.seen[0].eye.clone(), begins: texts.seen[0].begins }
+    texts.seen[0].begins = false
+    texts.told = .Some(at)
+    texts.runs.retain({ run => run.of.until > at })
+    if at >= of.until { let _ = try texts.seen.remove(0) }
+    if texts.seen.is_empty() { texts.rest() }
+    .Some(part)
+}
+/// The shown hour itself, once all before it is told: its texts are those of its own layer.
+fn PassedTexts.take_shown(mut texts: PassedTexts) -> Option<SeenHours> {
+    if texts.seen.len() != 1 || texts.seen[0].of.until != texts.reached || (texts.told ?? std.i32.MIN) < texts.reached - 1 { return .None }
+    let own = (try texts.seen.pop()).ok()
+    texts.rest()
+    own
+}
+
+/// Goes through the hours of a stretch. While nothing happens it looks at nothing but whether each hour goes on where the one before ended: a campaign has some events in a week. One with events costs a small layer.
+fn PassedHours.work(mut own: PassedHours, source: Source, ask: HourAsk, of: Stretch) -> PassedRun needs { SlotWork } {
     let told: Vec<PassedTold> = []
     let held: view Held = source.held
     own.choose(held.history, ask)
-    let hour = from_ + 1
-    while hour < until {
+    let awaits = held.awaits_columns()
+    let hour = of.from_.saturating_add(1)
+    while hour <= of.until {
         let now = hour
         hour += 1
         let moment = try map.hour.Moment.of(source.line, now)
         let .Ok(at) = moment else { continue }
-        if !show(source, at, own.events, mut own.columns[0]) {
+        own.looked += 1
+        if !show(source, awaits, at, own.events, mut own.columns[0]) {
             told.push(PassedTold { at: at.at, text: .Err(STILL_READ.clone()) })
             continue
         }
-        let found = try map.names.has_events(own.columns[0].look(held.history))
-        if found != .Ok(true) { continue }
-        if !show(source, at, own.chosen, mut own.columns[0]) {
+        let found = try map.names.passed_hour(own.columns[0].look(held.history), mut own.rows, mut own.bytes)
+        match found {
+            .Ok(.Quiet(first)) => {
+                let quiet = first
+                hour = own.go_on(source, awaits, now, of.until, mut quiet)
+                told.push(PassedTold { at: record.file.RunHour { hour: quiet.interval.to_hour, ..at.at }, text: .Ok(.Quiet(quiet)) })
+                continue
+            }
+            .Ok(.Unwatched) => {
+                hour = own.still_until(source, now)
+                continue
+            }
+            .Ok(.Writes) => {}
+            .Err(refused) => {
+                told.push(PassedTold { at: at.at, text: .Err(refused.why.clone()) })
+                continue
+            }
+        }
+        if !show(source, awaits, at, own.chosen, mut own.columns[0]) {
             told.push(PassedTold { at: at.at, text: .Err(STILL_READ.clone()) })
             continue
         }
         own.layers.build(map.layers.run.Scene { hour: own.columns[0].look(held.history), world: ask.world, options: ask.options, camera: ask.camera, ground: ask.ground }, .Every)
         let .Some(slot) = own.layers.slot(.MapText) else { continue }
-        told.push(PassedTold { at: at.at, text: if slot.fault is .Some(refused) { .Err(refused.why.clone()) } else { .Ok(slot.out.map_text[0].clone()) } })
+        told.push(PassedTold { at: at.at, text: if slot.fault is .Some(refused) { .Err(refused.why.clone()) } else { .Ok(.Words(slot.out.map_text[0].clone())) } })
     }
-    PassedRun { from_, until, told }
+    PassedRun { of, told }
 }
 priv const STILL_READ: str = "The recording is still being read"
 
-/// Hands the texts on. What comes down in those hours goes to the table.
-fn PassedHours.tell(mut own: PassedHours, run: PassedRun, world: map.world.World, sight: Sight, mut texts: map.names.FloatingTexts, mut table: map.models.TableShown, time: f32) {
-    let (parts, basis): (view map.world.Parts, view map.world.Basis) = (world.parts, world.basis())
+/// Up to where nothing but the place in time is another one than in this hour, which was looked at. The first hour behind that.
+priv fn PassedHours.still_until(own: PassedHours, source: Source, now: i32) -> i32 {
+    let next = now.saturating_add(1)
+    let .Some(place) = source.line.stretch_at(now) else { return next }
+    std.num.max(next, std.num.min(own.columns[0].quiet_until(source.held.history, own.still), source.line.stretches[place].last.saturating_add(1)))
+}
+/// Takes the hours behind a quiet one in that go on from it. The first hour that is still to be looked at.
+priv fn PassedHours.go_on(mut own: PassedHours, source: Source, awaits: bool, now: i32, until: i32, mut quiet: map.names.QuietHours) -> i32 needs { SlotWork } {
+    let (end, hour) = (std.num.min(own.still_until(source, now), until.saturating_add(1)), now.saturating_add(1))
+    while hour < end {
+        let moment = try map.hour.Moment.of(source.line, hour)
+        let .Ok(at) = moment else { break }
+        if !show(source, awaits, at, own.hours, mut own.columns[0]) || !quiet.takes(own.columns[0].look(source.held.history), mut own.rows) { break }
+        hour += 1
+    }
+    hour
+}
+
+/// Hands the texts on. What comes down in those hours goes to the table. `here`: where the picture at hand looks.
+fn PassedHours.tell(mut own: PassedHours, part: PassedPart, world: map.world.World, here: map.base.Admission, mut texts: map.names.FloatingTexts, mut table: map.models.TableShown, time: f32) {
+    let parts: view map.world.Parts = world.parts
+    if part.begins { texts.look_away() }
     if parts.letters.is_empty() || parts.sprites.is_empty() { return }
-    for one in run.told {
-        match one.text {
-            .Err(why) => { let _ = texts.miss(one.at, false, why) }
-            .Ok(text) => {
-                // What cannot be shown is counted by the texts themselves.
-                let _ = try texts.receive(text, map.names.TextsGiven { world, at: one.at, jumped: false }, { province => sight.shows(basis, province) }, mut own.impacts)
-                if !parts.table.is_empty() { table.strikes.explode(parts.table[0], own.impacts, time) }
-            }
+    for one in part.told {
+        one.hand_on(world, part.eye, here, mut texts, mut own.impacts)
+        if !parts.table.is_empty() { table.strikes.explode(parts.table[0], own.impacts, time) }
+    }
+}
+/// `impacts`: what comes down in it.
+priv fn PassedTold.hand_on(told: PassedTold, world: map.world.World, eye: Option<map.base.Admission>, here: map.base.Admission, mut texts: map.names.FloatingTexts, mut impacts: Vec<map.models.Impact>) {
+    impacts.clear()
+    match told.text {
+        .Err(why) => { let _ = texts.miss(told.at, false, why) }
+        .Ok(.Quiet(quiet)) => texts.pass_quiet(quiet)
+        .Ok(.Words(text)) => {
+            let basis: view map.world.Basis = world.basis()
+            // What cannot be shown is counted by the texts themselves.
+            let _ = try texts.receive(text, map.names.TextsGiven { world, at: told.at, jumped: false }, { province => sees(eye, here, basis, province) }, mut impacts)
         }
     }
 }
+/// Whether a province is seen from where the picture of the hour looked: none for the picture at hand.
+fn sees(eye: Option<map.base.Admission>, here: map.base.Admission, basis: map.world.Basis, province: u32) -> bool {
+    let .Some(bounds) = basis.box_of(province) else { return false }
+    if eye is .Some(own) { own.admits(bounds) } else { here.admits(bounds) }
+}
 
 /// Reads the columns of a passed hour. While the recording is still being read only the memory is asked: no picture waits for the file.
-priv fn show(source: Source, at: map.hour.Moment, chosen: map.hour.Chosen, mut out: map.hour.HourColumns) -> bool needs { SlotWork } {
-    if !source.held.awaits_columns() {
+priv fn show(source: Source, awaits: bool, at: map.hour.Moment, chosen: map.hour.Chosen, mut out: map.hour.HourColumns) -> bool needs { SlotWork } {
+    if !awaits {
         map.hour.show(source.on, source.held.history, source.held.near, at, chosen, mut out)
         return true
     }
@@ -87,12 +279,77 @@ priv fn PassedHours.choose(mut own: PassedHours, history: map.hour.History, ask:
     if own.asked.len() == 1 && own.asked[0] == ask.options { return }
     own.asked = [ask.options.to_owned()]
     let set = map.layers.run.LayerSet.only(.MapText, ask.options, ask.camera, ask.world.basis().limits)
-    let events = map.hour.Wanted.nothing()
-    map.names.events_wanted(mut events)
     let wanted = set.wanted(.Every)
-    wanted.add_all(events)
-    own.columns = [map.hour.HourColumns.of(history, wanted)]
-    own.events = own.columns[0].choose(events)
+    map.names.quiet_wanted(mut wanted)
+    own.lay(map.hour.HourColumns.of(history, wanted))
     own.chosen = own.columns[0].choose(wanted)
     own.layers.adopt(set, own.columns[0])
+}
+/// Room for the columns, and which of them say whether anything happened.
+fn PassedHours.lay(mut own: PassedHours, move columns: map.hour.HourColumns) {
+    let (events, still, hours) = (map.hour.Wanted.nothing(), map.hour.Wanted.nothing(), map.hour.Wanted.nothing())
+    map.names.quiet_wanted(mut events)
+    map.names.still_wanted(mut still)
+    map.names.hours_wanted(mut hours)
+    own.columns = [columns]
+    own.events = own.columns[0].choose(events)
+    own.still = own.columns[0].choose(still)
+    own.hours = own.columns[0].choose(hours)
+}
+
+/// For whoever plays without a picture (`parity_m2 behind`): what a viewer is told, hour for hour and as texts that wait to rise.
+pub struct PassedReader {
+    /// A line for each hour that wrote something, with the place from which it was seen.
+    pub lines: Vec<str> = []
+    texts: map.names.FloatingTexts
+    impacts: Vec<map.models.Impact> = []
+}
+pub fn PassedReader.new() -> PassedReader { PassedReader { texts: map.names.FloatingTexts.new() } }
+priv fn PassedReader.take(mut reader: PassedReader, told: [PassedTold], world: map.world.World, eye: map.base.Admission) {
+    for one in told {
+        if !(one.text is .Ok(.Quiet(_))) { reader.lines.push("${one.line()} from ${eye.eyes[0][0].to_i64()}") }
+        one.hand_on(world, .None, eye, mut reader.texts, mut reader.impacts)
+    }
+}
+/// The texts that nobody has let rise yet, by province, and what was missed.
+pub fn PassedReader.waiting(reader: PassedReader) -> Vec<str> {
+    let out = reader.texts.warnings()
+    for own in reader.texts.provinces { for text in own.waiting { out.push("${own.province} ${text.family.name()} ${std.hash.xxh64(text.bytes, 0)}") } }
+    out
+}
+/// Tells what has come as a picture of the shown hour does that looks from `eye`.
+pub fn NextLane.tells(mut lane: NextLane, slot: HourSlot, world: map.world.World, eye: map.base.Admission, mut reader: PassedReader) {
+    let .Some(now) = slot.shown else { return }
+    if lane.texts.told is .None { return lane.texts.begin_at(now.hour, false) }
+    lane.texts.go_on(now.hour, true, false)
+    while lane.texts.take(now.hour) is .Some(part) { if part.eye is .Some(own) { reader.take(part.told, world, own) } else { reader.take(part.told, world, eye) } }
+    lane.texts.keep_eye(eye)
+}
+/// The same for the hours behind `from_` up to `until`, worked out here and now and seen from one place.
+pub fn PassedReader.look_at(mut reader: PassedReader, mut own: PassedHours, source: Source, ask: HourAsk, from_: i32, until: i32, eye: map.base.Admission) needs { SlotWork } { reader.take(own.work(source, ask, Stretch { from_, until }).told, ask.world, eye) }
+/// Up to which hour the texts are told.
+pub fn NextLane.told_to(lane: NextLane) -> Option<i32> { lane.texts.told }
+priv fn PassedTold.line(told: PassedTold) -> str {
+    match told.text {
+        .Err(why) => "${told.at.hour}: !$why"
+        .Ok(.Quiet(_)) => "${told.at.hour}: nothing"
+        .Ok(.Words(text)) => {
+            let events: Vec<str> = []
+            for event in text.events {
+                let words = match event.text {
+                    .Ok(.Some(own)) => "${own.province} ${std.hash.xxh64(own.bytes, 0)}"
+                    .Ok(.None) => "-"
+                    .Err(why) => "!$why"
+                }
+                events.push("${event.sequence} ${event.family.name()} $words${if event.explosion is .Some(_) { " explodes" } else { "" }}")
+            }
+            "${told.at.hour}: ${text.ours} ${std.text.join(events, ", ")}"
+        }
+    }
+}
+/// Another play begins.
+pub fn NextLane.starts_anew(mut lane: NextLane) {
+    lane.texts.forget()
+    lane.texts.seen.clear()
+    lane.texts.told = .None
 }

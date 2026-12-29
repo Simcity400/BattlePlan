@@ -114,6 +114,8 @@ pub struct ScriptsAsked {
     /// For whom the chances of songs are wanted.
     songs_for: Option<SongsFor>
     singers: Vec<Singer>
+    /// Whether it is for the hour at which the map is: then it is worth nothing once that is another one. What plays asks ahead, and a film has an hour of its own.
+    is_for_now: bool
 }
 
 /// Of which hour.
@@ -199,12 +201,14 @@ fn View.songs_wanted(view_: View, pace: Pace) -> Option<SongsFor> {
     let wanted = if pace is .Runs(_) { view_.scripts.picking } else { view_.listener() }
     if wanted == view_.scripts.songs_of { .None } else { wanted }
 }
-/// For which country offers of raids are wanted: outside playback, once the still part of raids is there. On the map a word says from too far away why there is none, a film has only
-/// the icons.
-priv fn View.offers_for(view_: View, given: MapGiven, pace: Pace) -> Option<u32> {
+/// For which country offers of raids are wanted: outside playback, once the still part of raids is there, and only while raid icons can be shown (or the raid mode / report / open raid list or click needs them).
+priv fn View.offers_for(view_: View, given: MapGiven, pace: Pace) -> Option<u32> { view_.offers_for_world(!given.world.parts.raids.is_empty(), pace) }
+fn View.offers_for_world(view_: View, has_raids: bool, pace: Pace) -> Option<u32> {
     let options: view map.layers.run.MapOptions = view_.asked[0].options
-    if pace.runs_ahead() is .Some(_) || !options.graphics.counter(options.graphics.raid_icons) || given.world.parts.raids.is_empty() { return .None }
-    if pace is .Film { .. } && !map.raids.icons_show(options.mode, view_.camera) { return .None }
+    if pace.runs_ahead() is .Some(_) || !options.graphics.counter(options.graphics.raid_icons) || !has_raids { return .None }
+    let shows_icons = map.raids.icons_show(options.mode, view_.camera)
+    if pace is .Film { .. } && !shows_icons { return .None }
+    if !options.report && !options.needs_offers && options.mode.shows().raid_icons != .Some(.RaidMode) && !shows_icons { return .None }
     if view_.slot.shown is .Some(shown) { shown.viewer } else { .None }
 }
 
@@ -224,11 +228,11 @@ pub fn View.asks_scripts(mut view_: View, source: Source, given: MapGiven) -> Op
     if offers_for is .None && !is_asked && songs_for is .None { return .None }
     let .Some(hour) = view_.scripts.wants(view_.asked[0].hour, pace) else { return .None }
     let ahead = try map.hour.Moment.of(source.line, hour)
-    view_.scripts.ask(ahead.ok(), is_asked, offers_for, songs_for, clocks.gliding)
+    view_.scripts.ask(ahead.ok(), is_asked, offers_for, songs_for, clocks.gliding, pace is .Jumps | .Stands)
 }
 
 /// Share a read with the layers even when their prediction differs from the song's hour.
-fn ScriptsHeld.ask(mut held: ScriptsHeld, ahead: Option<map.hour.Moment>, is_asked: bool, offers_for: Option<u32>, songs_for: Option<SongsFor>, clock: f32) -> Option<ScriptsAsked> {
+fn ScriptsHeld.ask(mut held: ScriptsHeld, ahead: Option<map.hour.Moment>, is_asked: bool, offers_for: Option<u32>, songs_for: Option<SongsFor>, clock: f32, is_for_now: bool = false) -> Option<ScriptsAsked> {
     let wants_world = is_asked && ahead is .Some(at) && held.lacks_world(at.at)
     let wants_offers = ahead is .Some(at) && held.lacks_offers(at.at, offers_for)
     // A prediction beyond the end of the line never prevents a request for the picture still on screen.
@@ -241,13 +245,14 @@ fn ScriptsHeld.ask(mut held: ScriptsHeld, ahead: Option<map.hour.Moment>, is_ask
     .Some(ScriptsAsked {
         at: at.at, floor: at.read_from, tables: if wants_world { .Some(held.tables) } else { .None }, before: if wants_world { std.mem.replace(mut held.spare, []) } else { [] }, offers_for: held.offers_for
         desks: if wants_offers { std.mem.replace(mut held.desks, []) } else { [] }, songs_for, singers: if songs_for.is_some() { std.mem.replace(mut held.singers, []) } else { [] }
+        is_for_now
     })
 }
 
 /// Reads the rows of the hour that layers look at, with the files in which commanders got their roles while the game ran where they ask for commanders: only what has changed since the world before.
-/// Offers of raids come behind it, unless `stop` is asked for, or the chances of songs. `kept`: what the memory has of the hour.
-pub fn ScriptsAsked.read(move asked: ScriptsAsked, on: record.file.Recording, kept: record.hour.Kept, given: MapGiven, stop: content.layers.Stop) -> ScriptsRead needs { record.file.Reading, content.Reading, std.tasks.Tasks } {
-    let ScriptsAsked { at, floor, tables, before, offers_for, desks, songs_for, singers } = move asked
+/// Offers of raids come behind it, unless `stop` is asked for or the map has gone to another hour (`now`, `map.raids.OfferStop`), or the chances of songs. `kept`: what the memory has of the hour.
+pub fn ScriptsAsked.read(move asked: ScriptsAsked, on: record.file.Recording, kept: record.hour.Kept, given: MapGiven, stop: content.layers.Stop, now: Option<view map.base.HourNow> = .None) -> ScriptsRead needs { record.file.Reading, content.Reading, std.tasks.Tasks } {
+    let ScriptsAsked { at, floor, tables, before, offers_for, desks, songs_for, singers, is_for_now } = move asked
     let worlds: Vec<script.triggers.World> = []
     if tables is .Some(wanted) {
         let layers = given.world.basis().layers()
@@ -266,8 +271,8 @@ pub fn ScriptsAsked.read(move asked: ScriptsAsked, on: record.file.Recording, ke
     let (.Some(country), .Some(facts)) = (offers_for, given.facts) else { return ScriptsRead { worlds, offers: [], desks, chances, songs_for, singers } }
     let desk = (try desks.pop()).ok() ?? OfferDesk { room: map.raids.OfferRoom.new(), code: script.triggers.Code.new(.Caller) }
     let OfferDesk { room, code } = move desk
-    let offers: Vec<map.raids.RaidOffers> = []
-    if room.work(map.raids.OffersGiven { on, kept, at, floor, world: given.world, facts, code }, country, stop) is .Some(found) { offers.push(found) }
+    let (offers, left): (Vec<map.raids.RaidOffers>, content.layers.Stop) = ([], content.layers.Stop.new())
+    if room.work_until(map.raids.OffersGiven { on, kept, at, floor, world: given.world, facts, code }, country, map.raids.OfferStop { round: stop, now: if is_for_now { now } else { .None }, left: .Some(left), hour: at.hour }) is .Some(found) { offers.push(found) }
     ScriptsRead { worlds, offers, desks: [OfferDesk { room, code }], chances, songs_for, singers }
 }
 /// How likely each song is that a country hears at the hour: asked again for as long as the world lacks a table that a chance looks at. A chance that cannot be worked out says why.

@@ -359,6 +359,11 @@ fn Ask.wants_scripts(ask: Ask) -> bool {
         _ => false
     }
 }
+/// Whether the card is written from the rows that its text asks for (`FoundRows`). A table that it goes through is read whole then, and no other. Not where units can go: the rules of ways go through most of the hour. And not a text that stays as it is for
+/// as long as its rows do: from whole tables it is known how long.
+fn Ask.finds_rows(ask: Ask) -> bool { !ask.wants_ways() && !ask.outlives_hour() }
+/// Whether the card is made out of its own rows alone. Only one that lacks something in them is made of whole tables.
+pub fn Ask.has_own_rows(ask: Ask) -> bool { ask.finds_rows() || ask is .Province { card, routes, wings, .. } && card is .SeaRegion | .StrategicAir && routes.is_empty() && wings.is_empty() }
 /// Whether the card asks where units can go.
 fn Ask.wants_ways(ask: Ask) -> bool {
     match ask {

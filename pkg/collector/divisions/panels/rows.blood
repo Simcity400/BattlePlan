@@ -10,34 +10,22 @@ struct StatusNote {
     names: u32
     numbers: u32
     supply: u32
-    entrenchment: i64
     entrenchment_cap: i64
-    /// Rounded for a division in supply, exact for any other: one of the two pairs is always empty.
-    supply_ratio: Option<i64>
-    grace_remaining: i64
-    ratio_exact: Option<i64>
-    grace_exact: Option<i64>
     grace_maximum: i64
-    attrition_value: i64
     attrition_threshold: i64
     exercising: u8
-    has_order: u8
     invalid_orders: u8
     invalid_reason: Option<i32>
     strength_factor: i64
     model_number: i32
-    move_flags: u8
     border: Option<[i64; 3]>
     naming: Option<Naming>
     country_ordinal: Option<u32>
     dig_in: Option<i64>
     camouflage: Option<record.tables.domains.land.DivisionCamouflage>
-    weather_factor: Option<i64>
     days: Option<i32>
     commander: Option<[Option<i64>; 6]>
-    experience: Option<i64>
     pending: Option<u64>
-    officer: Option<i64>
     career: Option<i32>
     selection: Option<[u64; 3]>
     combat_movement: Option<Option<i64>>
@@ -45,47 +33,79 @@ struct StatusNote {
     maximum_organisation: Option<i64>
 }
 
+/// What runs on in the state of a division (`StatusRow.runs_on`), with what it and its officer have learnt, and what else is one number and is another one for many at once: the weather over it and whether it has an order. These columns of
+/// `DivisionStatus`, in their order.
+const RUNNING: [u64; 11] = [0, 2, 3, 6, 12, 16, 25, 30, 31, 32, 34]
+@derive(Copy)
+struct Condition {
+    entrenchment: i64
+    /// Rounded for a division in supply, exact for any other: one of the two pairs is always empty. Only for one that is known to be in supply the last digits don't matter.
+    supply_ratio: Option<i64>
+    attrition_value: i64
+    has_order: u8
+    move_flags: u8
+    grace_remaining: i64
+    weather_factor: Option<i64>
+    ratio_exact: Option<i64>
+    grace_exact: Option<i64>
+    experience: Option<i64>
+    officer: Option<i64>
+}
+fn condition_of(row: engine.army.StatusRow, kept: Kept) -> Condition {
+    let is_supplied = row.out_of_supply_days == .Some(0)
+    let move_flags = row.move_flags
+    if row.movement_organisation is .Some(known) { if known.is_some() { move_flags |= record.tables.domains.land.DivisionStatusRow.MOVE_LOW_ORGANISATION } } else { move_flags |= record.tables.domains.land.DivisionStatusRow.MOVE_ORGANISATION_REFUSED }
+    Condition {
+        entrenchment: row.entrenchment
+        supply_ratio: if is_supplied { .Some(row.supply_ratio) } else { .None }
+        attrition_value: record.tables.domains.land.DivisionStatusRow.displayed_attrition(row.attrition_threshold, row.attrition_value)
+        has_order: row.has_order
+        move_flags
+        grace_remaining: if is_supplied { row.supply_grace_remaining } else { 0 }
+        weather_factor: row.weather_factor
+        ratio_exact: if is_supplied { .None } else { .Some(row.supply_ratio) }
+        grace_exact: if is_supplied { .None } else { .Some(row.supply_grace_remaining) }
+        experience: kept.experience
+        officer: kept.officer
+    }
+}
+fn Condition.run(condition: Condition, mut running: collector.projection.Running) {
+    running.number(condition.entrenchment)
+    running.optional(condition.supply_ratio)
+    running.number(condition.attrition_value)
+    running.number(condition.has_order.to_i64())
+    running.number(condition.move_flags.to_i64())
+    running.number(condition.grace_remaining)
+    running.optional(condition.weather_factor)
+    running.optional(condition.ratio_exact)
+    running.optional(condition.grace_exact)
+    running.optional(condition.experience)
+    running.optional(condition.officer)
+}
+
 /// `slowed` is what a battle does to its speed, and `ordinal` its place in the list of its country.
 fn note_of_status(row: engine.army.StatusRow, kept: Kept, ordinal: Option<u32>, slowed: Option<Option<i64>>, commander: Option<[Option<i64>; 6]>) -> StatusNote {
-    // Only for a division that is known to be in supply the last digits don't matter.
-    let is_supplied = row.out_of_supply_days == .Some(0)
-    let organisation: Option<[i64; 2]> = .None
-    let move_flags = row.move_flags
-    if row.movement_organisation is .Some(known) {
-        organisation = known
-        if known.is_some() { move_flags |= record.tables.domains.land.DivisionStatusRow.MOVE_LOW_ORGANISATION }
-    } else { move_flags |= record.tables.domains.land.DivisionStatusRow.MOVE_ORGANISATION_REFUSED }
+    let organisation: Option<[i64; 2]> = row.movement_organisation ?? .None
     StatusNote {
         names: kept.name.at
         numbers: kept.numbers_at
         supply: kept.supply_at
-        entrenchment: row.entrenchment
         entrenchment_cap: row.entrenchment_cap
-        supply_ratio: if is_supplied { .Some(record.tables.domains.land.DivisionStatusRow.SUPPLY_RATIO_STEP.round(row.supply_ratio)) } else { .None }
-        grace_remaining: if is_supplied { record.tables.domains.land.DivisionStatusRow.SUPPLY_GRACE_STEP.round(row.supply_grace_remaining) } else { 0 }
-        ratio_exact: if is_supplied { .None } else { .Some(row.supply_ratio) }
-        grace_exact: if is_supplied { .None } else { .Some(row.supply_grace_remaining) }
         grace_maximum: row.supply_grace_maximum
-        attrition_value: record.tables.domains.land.DivisionStatusRow.displayed_attrition(row.attrition_threshold, row.attrition_value)
         attrition_threshold: row.attrition_threshold
         exercising: row.exercising
-        has_order: row.has_order
         invalid_orders: row.invalid_orders
         invalid_reason: row.invalid_orders_reason
         strength_factor: row.strength_factor
         model_number: row.model_number
-        move_flags
         border: row.border_combat_stats
         naming: kept.name.naming
         country_ordinal: ordinal
         dig_in: kept.dig_in
         camouflage: collector.divisions.models.camouflage(row.camouflage)
-        weather_factor: row.weather_factor
         days: row.out_of_supply_days
         commander
-        experience: kept.experience
         pending: kept.pending
-        officer: kept.officer
         career: kept.career
         selection: kept.source.selection
         combat_movement: slowed
@@ -110,26 +130,20 @@ priv const NAME: u64 = 21
 priv const ATTACK_STATS: u64 = 24
 priv const MOVEMENT_STATS: u64 = 27
 
-/// A bit for each column that says what it said.
+/// A bit for each column that says what it said, but for those in `RUNNING`.
 fn same_of_status(before: StatusNote, now: StatusNote) -> u64 {
     // Never recorded: the climate's two columns and what a division brings into an attack.
     let mask: u64 = 1 << 10 | 1 << 11 | 1 << 22
     let same = [
-        (0u64, before.entrenchment == now.entrenchment)
-        (1, before.entrenchment_cap == now.entrenchment_cap)
-        (2, before.supply_ratio == now.supply_ratio)
-        (3, before.attrition_value == now.attrition_value)
+        (1u64, before.entrenchment_cap == now.entrenchment_cap)
         (4, before.attrition_threshold == now.attrition_threshold)
         (5, before.exercising == now.exercising)
-        (6, before.has_order == now.has_order)
         (7, before.invalid_orders == now.invalid_orders)
         (8, before.strength_factor == now.strength_factor)
         (9, before.model_number == now.model_number)
-        (12, before.move_flags == now.move_flags)
         (13, before.border == now.border)
         (NAMING, before.naming == now.naming && before.names == now.names)
         (15, before.grace_maximum == now.grace_maximum)
-        (16, before.grace_remaining == now.grace_remaining)
         (17, before.country_ordinal == now.country_ordinal)
         (18, before.invalid_reason == now.invalid_reason)
         (SUPPLY, before.supply == now.supply)
@@ -137,16 +151,11 @@ fn same_of_status(before: StatusNote, now: StatusNote) -> u64 {
         (NAME, before.names == now.names)
         (23, before.camouflage == now.camouflage)
         (ATTACK_STATS, before.numbers == now.numbers)
-        (25, before.weather_factor == now.weather_factor)
         (26, template_of(before.naming) == template_of(now.naming))
         (MOVEMENT_STATS, before.numbers == now.numbers)
         (28, before.days == now.days)
         (29, others(before.commander) == others(now.commander))
-        (30, before.ratio_exact == now.ratio_exact)
-        (31, before.grace_exact == now.grace_exact)
-        (32, before.experience == now.experience)
         (33, before.pending == now.pending)
-        (34, before.officer == now.officer)
         (35, before.career == now.career)
         (36, before.selection == now.selection)
         (37, before.combat_movement == now.combat_movement)
@@ -161,7 +170,7 @@ priv fn template_of(naming: Option<Naming>) -> Option<u64> { if naming is .Some(
 priv fn is_left_out(columns: u64, column: u64) -> bool { columns >> column & 1 != 0 }
 
 /// `left_out` has a bit for each column that the row needn't say.
-fn row_of_status(division: u64, note: StatusNote, kept: Kept, left_out: u64) -> record.tables.domains.land.DivisionStatusRow {
+fn row_of_status(division: u64, note: StatusNote, condition: Condition, kept: Kept, left_out: u64) -> record.tables.domains.land.DivisionStatusRow {
     let naming: Option<record.tables.base.NameOperands> = .None
     if !is_left_out(left_out, NAMING) && note.naming is .Some(known) {
         naming = .Some(record.tables.base.NameOperands { kind: known.kind, order: known.order, ordered: known.ordered, programmatic: known.programmatic, custom: kept.name.custom.clone(), group: kept.name.group.clone() })
@@ -177,23 +186,23 @@ fn row_of_status(division: u64, note: StatusNote, kept: Kept, left_out: u64) -> 
     }
     record.tables.domains.land.DivisionStatusRow {
         division
-        entrenchment: note.entrenchment
+        entrenchment: condition.entrenchment
         entrenchment_cap: note.entrenchment_cap
-        supply_ratio: note.supply_ratio
-        attrition_value: note.attrition_value
+        supply_ratio: condition.supply_ratio
+        attrition_value: condition.attrition_value
         attrition_threshold: note.attrition_threshold
         exercising: note.exercising
-        has_order: note.has_order
+        has_order: condition.has_order
         invalid_orders: note.invalid_orders
         strength_factor: note.strength_factor
         model_number: note.model_number
         acclimatization_maximum: .None
         acclimatization: []
-        move_flags: note.move_flags
+        move_flags: condition.move_flags
         border_combat_stats: .Value(note.border)
         naming: .Value(move naming)
         supply_grace_maximum: .Value(note.grace_maximum)
-        supply_grace_remaining: .Value(note.grace_remaining)
+        supply_grace_remaining: .Value(condition.grace_remaining)
         country_ordinal: .Value(note.country_ordinal)
         invalid_orders_reason: .Value(note.invalid_reason)
         supply: .Value(move supply)
@@ -202,16 +211,16 @@ fn row_of_status(division: u64, note: StatusNote, kept: Kept, left_out: u64) -> 
         attack: .Value(record.rows.Witnessed { value: .None })
         camouflage: .Value(note.camouflage)
         attack_stats: .Value(move attack_stats)
-        weather_factor: .Value(note.weather_factor)
+        weather_factor: .Value(condition.weather_factor)
         name_template: .Value(record.rows.Witnessed { value: template_of(note.naming) })
         movement_stats: .Value(move movement_stats)
         out_of_supply_days: .Value(note.days)
         commander_modifiers: .Value(others(note.commander))
-        supply_ratio_exact: .Value(note.ratio_exact)
-        supply_grace_exact: .Value(note.grace_exact)
-        experience: .Value(note.experience)
+        supply_ratio_exact: .Value(condition.ratio_exact)
+        supply_grace_exact: .Value(condition.grace_exact)
+        experience: .Value(condition.experience)
         pending_template: .Value(note.pending)
-        officer_experience: .Value(note.officer)
+        officer_experience: .Value(condition.officer)
         career_counter: .Value(note.career)
         panel_source: .Value(note.selection)
         combat_movement: .Value(note.combat_movement)
@@ -251,12 +260,17 @@ fn row_of_stats(division: u64, note: StatsNote, kept: Kept) -> record.tables.dom
     }
 }
 
+/// What runs on in the way of a division (`MovementRow.runs_on`): how far it has come and its fuel, by their columns of `DivisionMovement`.
+const MARCHING: [u64; 2] = [2, 19]
+fn march_of(row: engine.army.MovementRow, mut running: collector.projection.Running) {
+    running.number(row.numerator)
+    running.optional(row.fuel)
+}
 /// Its two ways and its battles stand in the record.
 @derive(Copy, Eq)
 struct MovementNote {
     source: u32
     target: u32
-    numerator: i64
     retreat: u8
     strategic_redeployment: u8
     naval_transfer: u8
@@ -271,7 +285,6 @@ struct MovementNote {
     movement_priority: Option<i32>
     transport: Option<record.tables.domains.land.DivisionOrderTransportInputs>
     has_battles: bool
-    fuel: Option<i64>
     transport_speed: Option<i64>
     own_speed: Option<Option<i64>>
     queued_actions: Option<i32>
@@ -287,15 +300,14 @@ fn record_ways(movement: engine.army.DivisionMovement, row: engine.army.Movement
         }
     } else { record.number(std.u64.MAX) }
 }
-/// `speed` is what `DivisionPanelStats` says of its speed, when it can be asked.
-fn note_of_movement(movement: engine.army.DivisionMovement, row: engine.army.MovementRow, kept: Kept, speed: Option<i64>, transport: Option<record.tables.domains.land.DivisionOrderTransportInputs>) -> MovementNote {
+/// `speed` is what `DivisionPanelStats` says of its speed, when it can be asked, and `at_sea` how fast ships carry it.
+fn note_of_movement(movement: engine.army.DivisionMovement, row: engine.army.MovementRow, at_sea: Option<i64>, speed: Option<i64>, transport: Option<record.tables.domains.land.DivisionOrderTransportInputs>) -> MovementNote {
     let path_total = row.path_len.to_u32()
     // The speed is said here only where the panel says another one.
     let shown: Option<i64> = if path_total.to_i32() <= 0 { .None } else { speed }
     MovementNote {
         source: row.source
         target: row.target
-        numerator: row.numerator
         retreat: row.retreat
         strategic_redeployment: row.strategic_redeployment
         naval_transfer: row.naval_transfer
@@ -310,8 +322,7 @@ fn note_of_movement(movement: engine.army.DivisionMovement, row: engine.army.Mov
         movement_priority: row.movement_priority
         transport
         has_battles: battles_of(movement, row).is_some()
-        fuel: row.fuel
-        transport_speed: kept.transport_speed
+        transport_speed: at_sea
         own_speed: if shown == row.base_speed { .None } else { .Some(row.base_speed) }
         queued_actions: row.queued_actions
     }
@@ -332,7 +343,6 @@ fn same_of_movement(before: MovementNote, now: MovementNote, is_same: bool) -> u
     let same = [
         (0u64, before.source == now.source)
         (1, before.target == now.target)
-        (2, before.numerator == now.numerator)
         (3, before.retreat == now.retreat)
         (4, before.strategic_redeployment == now.strategic_redeployment)
         (5, before.naval_transfer == now.naval_transfer)
@@ -349,7 +359,6 @@ fn same_of_movement(before: MovementNote, now: MovementNote, is_same: bool) -> u
         (16, before.movement_priority == now.movement_priority)
         (17, before.transport == now.transport)
         (BATTLES, is_same && before.combat_count == now.combat_count && before.has_battles == now.has_battles)
-        (19, before.fuel == now.fuel)
         (20, before.transport_speed == now.transport_speed)
         (21, before.own_speed == now.own_speed)
         (22, before.queued_actions == now.queued_actions)
@@ -364,7 +373,7 @@ fn row_of_movement(movement: engine.army.DivisionMovement, row: engine.army.Move
         division: row.division
         source: note.source
         target: note.target
-        numerator: note.numerator
+        numerator: row.numerator
         retreat: note.retreat
         strategic_redeployment: note.strategic_redeployment
         naval_transfer: note.naval_transfer
@@ -381,7 +390,7 @@ fn row_of_movement(movement: engine.army.DivisionMovement, row: engine.army.Move
         movement_priority: .Value(note.movement_priority)
         order_transport: .Value(note.transport)
         combat_references: .Value(move battles)
-        fuel: .Value(note.fuel)
+        fuel: .Value(row.fuel)
         transport_speed: .Value(note.transport_speed)
         own_base_speed: note.own_speed
         queued_actions: .Value(note.queued_actions)

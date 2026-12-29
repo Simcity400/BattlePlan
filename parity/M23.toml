@@ -24,7 +24,8 @@ line = "Raid selection during playback"
 lines = 0
 shown = "Rust 5cab099c3a viewer/src/app/held_clicks.rs:120,211 keeps the clicked targets or drops the click. See pkg/map/input/raid_list_tests.blood."
 reason = "The map follows the chosen province for the same viewer. It hides stale targets until fresh offers arrive. A missing hour or observer suspends the list. Changing the history or viewer closes it."
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 case = "input"

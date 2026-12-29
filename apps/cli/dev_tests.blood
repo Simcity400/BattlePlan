@@ -18,6 +18,7 @@ test "developer help fails when the output pipe has closed" {
 
 test "dev inspect routes --characters offline and --coverage to the recorder" {
     assert !uses_offline_inspect(["a.battleplan"])
+    assert uses_offline_inspect(["columnar.2.0.h4j.1.kept"])
     assert !uses_offline_inspect(["a.battleplan", "--coverage"])
     assert uses_offline_inspect(["a.battleplan", "--characters", "Tito", "--hour", "1", "--branch", "1"])
 }

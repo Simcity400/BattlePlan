@@ -39,7 +39,7 @@ fn take_content(order: GatherOrder, quit: content.layers.Stop) -> (Taken, Gather
     let build = installed.tables.identity
     let version: str = "unknown version, SHA-256 ${exe.build.hex(build.sha256)}"
     if (try installed.tables.version.get_view()) is .Ok(named) { version = named.to_owned() }
-    let options = content.layers.GatherOptions { game_dir: order.installation.game_dir.clone(), user_dir: order.installation.user_dir.clone(), cache_dir: order.installation.cache_dir.clone(), dlc_order: .None, running: order.mounted.clone() }
+    let options = content.layers.GatherOptions { game_dir: order.installation.game_dir.clone(), user_dir: order.installation.user_dir.clone(), cache_dir: order.installation.cache_dir.clone(), dlc_order: .None, running: order.mounted.clone(), started: order.started, is_recording: true }
     let memory = content.layers.Memory.new()
     let gathered = try content.layers.gather_with(options, .Some(quit), mut memory)
     match move gathered {
@@ -64,7 +64,7 @@ fn take_content(order: GatherOrder, quit: content.layers.Stop) -> (Taken, Gather
 priv fn Taken.is_dlc(taken: Taken, at: u64) -> bool { taken.mount.layers[at].role == .Dlc }
 priv fn Taken.layer_name(taken: Taken, at: u64) -> str { taken.mount.layers[at].display_name.clone() ?? taken.mount.layers[at].id.clone() }
 
-priv fn Taken.news(taken: Taken, version: str, build: exe.build.Identity, recorder_version: str, move lines: Vec<str>, took: u64) -> GatheredNews needs { Helping } fails { publish.Failed } {
+fn Taken.news(taken: Taken, version: str, build: exe.build.Identity, recorder_version: str, move lines: Vec<str>, took: u64) -> GatheredNews needs { Helping } fails { publish.Failed } {
     let stats = taken.mount.hashed.clone()
     lines.push("Content: ${stats.files} files, ${game.text.fixed(stats.bytes.to_f64() / 1e6, 1)} MB covered, ${stats.known} cache hits, ${game.text.fixed(took.to_f64() / 1e9, 3)} s.")
     if stats.unsaved is .Some(why) { lines.push("Content hash cache was not saved: $why") }
@@ -76,22 +76,28 @@ priv fn Taken.news(taken: Taken, version: str, build: exe.build.Identity, record
         lines.push("${if taken.is_dlc(at) { "DLC" } else { "Mod" }} ${taken.layer_name(at)} is recorded without its game facts, which are withheld: $cause")
     }
     let demand = Demand.everything()
-    let refusal: Option<str> = .None
-    match (try read_demand(taken.mount.layers().for_load(), plain_language(taken.found.language))) {
-        .Ok(read) => demand = move read
-        .Err(failure) => {
-            if taken.found.withheld.is_empty() {
-                refusal = .Some("scripted map capture demand: ${failure.why}")
-            } else {
-                lines.push("Scripted map modes are captured in full, since a withheld mod keeps what they need from being read: ${failure.why}")
+    let warning: Option<str> = .None
+    if taken.found.language == "" {
+        warning = .Some("The game language could not be read from settings.txt. Countries are named by tag and scripted map modes are captured in full.")
+    } else if !taken.found.lacks_playset {
+        match (try read_demand(taken.mount.layers().for_load(), plain_language(taken.found.language))) {
+            .Ok(read) => demand = move read
+            .Err(failure) => {
+                warning = .Some("Scripted map modes are captured in full because their requirements could not be read.")
+                lines.push("Map requirements: ${failure.why}")
             }
         }
     }
+    if warning is .Some(why) { lines.push(why.clone()) }
     let own = content.layers.Identity { exe_hash: build.sha256, vanilla_hash: taken.found.vanilla_hash, dlc: taken.found.dlc.clone(), mods: taken.found.mods.clone(), loaded: content.layers.Loaded.default() }
-    let identity = recorded_identity(own, version, build.size, taken.found.language, recorder_version)
+    let identity = recorded_identity(own, version, build.size, taken.recorded_language(), recorder_version)
     let encoded = std.bytes.Bytes.new()
     record.records.put_identity(mut encoded, identity) catch { invalid => fail failed(invalid.why) }
-    GatheredNews { refusal, identity: encoded.into_vec(), lines, order_notes: taken.order_notes(), expected_mounts: taken.found.expected_mounts.clone(), mount_layers: taken.mount_layers(), mod_descriptors: taken.found.mod_descriptors.clone(), scripted_maps: demand.json(), differs: taken.found.differs.clone() }
+    GatheredNews { identity: encoded.into_vec(), lines, order_notes: taken.order_notes(warning), expected_mounts: taken.found.expected_mounts.clone(), mount_layers: taken.mount_layers(), mod_descriptors: taken.found.mod_descriptors.clone(), scripted_maps: demand.json(), differs: taken.found.differs.clone(), lacks_playset: taken.found.lacks_playset }
+}
+
+priv fn Taken.recorded_language(taken: Taken) -> str {
+    if taken.found.language == "" { "unknown" } else { taken.found.language.clone() }
 }
 /// What the recording will say it was made with. The recorder puts the collector's hash in.
 priv fn recorded_identity(own: content.layers.Identity, version: str, exe_size: u64, language: str, recorder_version: str) -> record.identity.Identity {
@@ -104,8 +110,9 @@ priv fn recorded_identity(own: content.layers.Identity, version: str, exe_size: 
 }
 
 /// What the collector is told of the order that isn't proven, and of the mods that couldn't be read.
-priv fn Taken.order_notes(taken: Taken) -> std.json.Value {
+priv fn Taken.order_notes(taken: Taken, warning: Option<str>) -> std.json.Value {
     let notes: Vec<std.json.Value> = []
+    if warning is .Some(why) { notes.push(game.json.object([("text", game.json.of_text(why))])) }
     for note in taken.found.order_notes {
         if note.layers is .Some((dlc, mods)) {
             notes.push(game.json.object([("text", game.json.of_text(note.text)), ("dlc", game.json.of_texts(dlc)), ("mods", game.json.of_texts(mods))]))
@@ -145,8 +152,7 @@ priv const AWAITING_VERDICT: str = "the sub-unit needs are read when the recordi
 fn Taken.pack_facts(taken: Taken, session: str, identity: record.identity.Identity) -> str needs { Helping } fails { publish.Failed } {
     let path = path_in(session, record.session.FACTS_FILE)
     if is_packed(path, identity) { return KEPT }
-    let withheld = taken.changed_layers(identity)?
-    let pack = content.layers.write_pack(taken.mount, derived.kit.identity_for_layers(identity), identity.language, withheld, .Ok(taken.program.clone()), AWAITING_VERDICT) catch { failure => fail failed_at(path, failure.why) }
+    let pack = taken.pack(identity) catch { refused => fail failed_at(path, refused.why) }
     let whole = record.session.encode_facts(identity, pack) catch { invalid => fail failed(invalid.why) }
     let staged = "$path.tmp"
     std.sys.Fs.write(staged, whole) catch { refused => fail refused_at(path, refused) }
@@ -156,6 +162,18 @@ fn Taken.pack_facts(taken: Taken, session: str, identity: record.identity.Identi
         fail refused_at(path, refused)
     }
     "install-backed manifest (${game.text.fixed(pack.len().to_f64() / 1e3, 1)} KB, 0 game files embedded)"
+}
+priv fn Taken.pack(taken: Taken, identity: record.identity.Identity) -> Vec<u8> needs { Helping } fails { publish.Failed } {
+    let withheld = taken.changed_layers(identity)?
+    content.layers.write_pack(taken.mount, derived.kit.identity_for_layers(identity), identity.language, withheld, .Ok(taken.program.clone()), AWAITING_VERDICT) catch { failure => fail failed(failure.why) }
+}
+/// What `Ahead` needs, in the form in which the session will ask for it: which collector writes it changes nothing.
+fn Taken.for_ahead(taken: Taken, news: GatheredNews, asked: GatherOrder) -> Option<AheadJob> needs { Helping } {
+    if asked.installation.cache_dir == "" { return .None }
+    let at: u64 = 0
+    let .Ok(identity) = try record.records.take_identity(news.identity, mut at) else { return .None }
+    let .Ok(pack) = try taken.pack(identity) else { return .None }
+    .Some(AheadJob { pack, identity, installed: asked.installation.own_options() })
 }
 priv fn is_packed(path: str, identity: record.identity.Identity) -> bool needs { std.sys.Fs } {
     let opened = try std.sys.Fs.open(path, .Read)
@@ -172,7 +190,7 @@ priv fn is_packed(path: str, identity: record.identity.Identity) -> bool needs {
 /// at the installation anew.
 priv fn Taken.changed_layers(taken: Taken, identity: record.identity.Identity) -> Vec<(u64, str)> fails { publish.Failed } {
     let found = taken.found.clone()
-    if found.language != identity.language { fail failed("the game's language is ${found.language} now, and the session recorded ${identity.language}") }
+    if taken.recorded_language() != identity.language { fail failed("the game's language is ${taken.recorded_language()} now, and the session recorded ${identity.language}") }
     if [one.id.clone() for one in found.dlc] != [one.id.clone() for one in identity.dlc] { fail failed("the DLC installed now are not those the session recorded") }
     if [one.id.clone() for one in found.mods] != [one.id.clone() for one in identity.mods] { fail failed("the mods enabled now are not those the session recorded") }
     let withheld = found.withheld.clone()
@@ -225,6 +243,10 @@ fn as_seen(identity: record.identity.Identity, loaded: record.identity.Loaded) -
 /// kept from one recording to the next, for as long as the files are the same.
 fn kept_texts(layers: content.layers.Layers, language: str) -> content.texts.localisation.Localisation needs { content.Reading } fails { content.Failure } {
     layers.kept("recording-texts-${content.layers.file_word(std.bytes.of_str(language))}", "1 $language", { stack => try content.texts.localisation.read(stack, language) })?
+}
+/// The same before anybody asks for them, so that the first recording of a new version finds them as well.
+fn Taken.keep_texts(taken: Taken) needs { Helping } {
+    if taken.found.language != "" && (try kept_texts(taken.mount.layers(), plain_language(taken.found.language))) is .Ok(_) { taken.keep() }
 }
 /// The texts of the content as the game has loaded it.
 fn Taken.read_texts(taken: Taken, identity: record.identity.Identity, verdict: Verdict) -> content.texts.localisation.Localisation needs { Helping } fails { publish.Failed } {

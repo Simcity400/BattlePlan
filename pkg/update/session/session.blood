@@ -166,6 +166,37 @@ priv fn hear(mut follow: Follow, at: u64, message: u32, wide: u64, long: i64) ne
     follow.awaited.with { awaited => awaited.store(true, std.sync.Ordering.Release) }
     follow.waits = follow.told.send(.Ends).is_ok()
 }
+test "sign-out does not wait for a receiver that has already closed" {
+    provide { Native } {
+        let told = std.sync.Channel.unbounded<Told>()
+        let follow = Follow {
+            told: told.sink(), saving: Shared.new_mutex<str>(""), awaited: Shared.new_atomic<bool>(false)
+            query: 0, done: Done { event: 0 }, waits: false
+        }
+        std.sync.Channel.close(told)
+        hear(mut follow, 0, END, 1, 0)
+        let waits = follow.waits
+        follow.release()
+        told.release()
+        assert !waits
+    }
+}
+
+@target(os: "windows")
+test "a failed wait returns from the hidden sign-out window" {
+    provide { Native, Callbacks, window.win32.Win32, sys.errors.Native } {
+        let told = std.sync.Channel.unbounded<Told>()
+        defer std.sync.Channel.release(move told)
+        // A null handle makes MsgWaitForMultipleObjectsEx return WAIT_FAILED.
+        let (at, follower) = watch("Saving", told.sink(), Done { event: 0 })?
+        let _ = window.win32.Win32.send(at, END, 1, 0)
+        let ended = told.try_recv() is .Ok(.Retired) && told.try_recv() is .Ok(.Ends)
+        let destroyed = window.win32.Win32.destroy_window(at)
+        follower.release()
+        assert ended && destroyed != 0
+    }
+}
+
 /// Both reasons as one text.
 pub fn reason(saving: str, drafts: str) -> str { if saving != "" && drafts != "" { "$saving $drafts." } else { "$saving$drafts" } }
 

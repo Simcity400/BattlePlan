@@ -22,6 +22,8 @@ pub layer Halves: draw.text.Plain {
         for text in words { most = most.max(text.len().to_f32() * style.size * 0.5) }
         most
     }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [text.char_count().to_f32() * style.size * 0.5 for text in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 /// Every picture is there.
 pub layer Shown1: draw.icons.Atlas {

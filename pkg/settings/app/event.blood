@@ -4,7 +4,7 @@ namespace settings.app
 
 /// A recording that the app was started with.
 @derive(Eq)
-pub struct Launch { pub recording: settings.paths.Path, pub joins: std.BTreeMap<str, str>, pub branch: Option<u64>, pub hour: Option<i32>, pub camera: Option<settings.map.Place> }
+pub struct Launch { pub recording: settings.paths.Path, pub joins: std.BTreeMap<str, str>, pub branch: Option<u64>, pub hour: Option<i32>, pub camera: Option<settings.map.Place>, pub main_branch: bool = false }
 pub fn Launch.of(recording: settings.paths.Path) -> Launch { Launch { recording: recording.clone(), joins: std.BTreeMap.new(), branch: .None, hour: .None, camera: .None } }
 fn no_launch_branch(branch: u64) -> str { "This recording holds no history $branch, so --branch is not used." }
 fn no_launch_hour(branch: u64, hour: i32) -> str { "History $branch of this recording holds no hour $hour, so --hour is not used." }

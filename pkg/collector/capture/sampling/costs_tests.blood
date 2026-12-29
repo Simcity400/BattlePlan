@@ -78,10 +78,13 @@ test "the pass stands beside the units, and each unit has what its pictures cost
         costs.note_pass(pass_ns)
         costs.note_reading(Unit.Air, 2)
         for lines in [30u64, 4] { costs.note_picture(.Air, collector.raw.PictureCost { lines, compared: 3, walked: 2, copied: 1, unseen: 0, kept: 100 }) }
+        costs.note_picture(.Combat, collector.raw.PictureCost { doubted: 2, name: "LandCombats" })
         let (gate_ns, _) = costs.take(cost_hour(hour, false))
         assert gate_ns == pass_ns + 2
     }
-    let ordinary = costs.status(UnheardStatus { count: 0, hooks: [] }).ordinary
+    let status = costs.status(UnheardStatus { count: 0, hooks: [] })
+    assert std.json.encode(status.doubted) == "{\"LandCombats\":4}"
+    let ordinary = status.ordinary
     assert ordinary.pass_ns == 12 && ordinary.units.map.get_cloned("air") is .Some(air) && air == UnitCost { lines: 68, compared: 12, walked: 8, copied: 4, unseen: 0, kept: 400, gate_ns: 4, beside_ns: 0 }
     assert std.json.encode(costs.stages()) == "{\"totals\":[{\"stage\":\"pass\",\"calls\":2,\"wall_ns\":12},{\"stage\":\"air\",\"calls\":2,\"wall_ns\":4}],\"slowest\":{\"hour\":10,\"held_ns\":9,\"stages\":[{\"stage\":\"pass\",\"wall_ns\":7},{\"stage\":\"air\",\"wall_ns\":2}]}}"
 }

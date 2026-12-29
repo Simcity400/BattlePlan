@@ -78,6 +78,51 @@ test "where no window of the game is, stands why, with a button to close it" {
     }
 }
 
+test "a designer asks the app for pictures during its file's opening fade" {
+    provide { wgpu.Calls, wgpu.Memory, sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = designer size = { width = 80 height = 60 } fade_type = linear fade_time = 500 iconType = { name = icon spriteType = GFX_plain } }")?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let designer = map.windows.equipment.EquipmentWindow.new()
+        designer.form.begin(given, "designer", map.windows.host.WindowView {})
+        let _ = designer.form.finish(given)?
+        let held = a_game_window(.Designer, "design:17", 3)
+        held.is_seen = true
+        held.games[0].designers = [move designer]
+        held.games[0].written = .Some(app.details.games.Written { changes: 1, hours: 1, scale: 1.0, art: 1, stage: (1, 1) })
+        held.games[0].find_whole()
+        let windows = DetailWindows.new()
+        // An outstanding read has its own wakeup. Only the fade should ask for frames.
+        held.ticket = 1
+        windows.stages.push_linear(GameStage { shown: held.shown.clone(), ready: Vec.new_linear<app.details.games.Stage>(), ticket: 2 })
+        windows.open.push(held)
+        windows.is_shown = true
+        defer DetailWindows.close(move windows)
+        assert windows.is_moving()
+        assert windows.next_turn(0.0) == .Some(0.0)
+        let batch = map.gui.sprites.Batch.new()
+        let seen: Vec<f32> = []
+        for frame in 0u64..12 {
+            let now = frame * 50_000_000
+            windows.open[0].games[0].find_whole()
+            windows.open[0].games[0].fade_in(now)
+            let alpha = windows.open[0].games[0].opacity()
+            batch.clear()
+            batch.append(windows.open[0].games[0].designers[0].form.batch)
+            batch.fade_panel(alpha)
+            let sprite = batch.now.quads[0]
+            let .Some(exact) = sprite.exact else { assert false; return }
+            let constants = batch.now.draws[exact.draw.to_u64()].constants
+            let painted = batch.now.constants[constants.start() + 19]
+            seen.push(painted)
+        }
+        assert !windows.is_moving()
+        assert windows.next_turn(1.0) is .None
+        assert seen[0] > 0.0 && seen[0] < seen[1] && seen[1] < seen[2] && seen[2] < 1.0
+        assert seen[11] == 1.0
+    }
+}
+
 test "the arrows between the copies of a design stand left of the game's own button to close" {
     provide { Ruled, sys.maths.C, sys.maths.C64 } {
         with_look { look =>
@@ -446,6 +491,19 @@ test "two recordings with the same design id keep their own workers, copies and 
     }
     let _ = own.step(.Campaign(role, .Close))?
     assert own.details().windows().len() == 1 && own.details().windows()[0].shown.recording.text == "A"
+}
+
+test "a window hour can run before the host and still needs all the files that name it" {
+    for (kind, subject) in [(Kind.Division, "template:7"), (.Designer, "design:17"), (.Organisation, "mio:3")] {
+        let held = a_game_window(kind, subject, 4)
+        held.games[0].find_needs()
+        let tickets = 0u64
+        let .Some(job) = held.next_job(mut tickets) else { assert false; return }
+        assert job.needs_files() && !job.prepares_game()
+        let parts = app.details.work.parts_for(job)
+        assert parts.contains(.Keys) && parts.contains(.Scripts)
+        assert app.details.work.parts_for(job.again()) == parts
+    }
 }
 
 test "a late answer has to name the request, campaign, history and hour" {

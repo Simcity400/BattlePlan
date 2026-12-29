@@ -1,7 +1,7 @@
 """Puts a wrong value into each file of the unit, all in one program, and tells whether the comparison finds each.
 
     python apps/parity/M12/wrong.py apply TREE        changes the unit's folders in a worktree that is thrown away
-    python apps/parity/M12/wrong.py run PROGRAM GAME STACKS WORK DXC [only=LETTERS] [card]
+    python apps/parity/M12/wrong.py run PROGRAM GAME STACKS WORK [only=LETTERS] [card]
 
 PROGRAM is parity_m12 built in that worktree. It does what the right one does until one byte of it is changed: then one of the values is
 wrong. WORK is the folder in which compare.py has compared the cases below, with the answers of the Rust app; it needs the DLLs that lie
@@ -89,7 +89,7 @@ fn broken(which: u8) -> bool {{ {"shade." if folder == SPRITES else ""}WHICH_IS_
     print(f"{len(WRONG)} wrong values are in")
 
 
-def differs(program, game, stacks, work, dxc, case, right):
+def differs(program, game, stacks, work, case, right):
     """How many lines of a case are not as they must be."""
     stack, kind, *part = case.split(":")
     stem = "-".join([stack, "pictures" if kind == "lost" else kind, *(one.replace("/", "-of-") for one in part)])
@@ -100,7 +100,7 @@ def differs(program, game, stacks, work, dxc, case, right):
         env["M12_VISUAL"] = "mod/m12.mod"
     if stack in MADE:
         stacks = work / "stacks"
-    done = subprocess.run([str(program), "quads" if kind == "made" else kind, game, f"{stacks}/{stack}", str(work / f"cache-blood-{stack}"), str(out), str(rust), dxc], cwd=work, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    done = subprocess.run([str(program), "quads" if kind == "made" else kind, game, f"{stacks}/{stack}", str(work / f"cache-blood-{stack}"), str(out), str(rust)], cwd=work, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if done.returncode or not out.exists():
         return 1, f"ended with {done.returncode}"
     if kind in ("load", "lost"):
@@ -110,7 +110,7 @@ def differs(program, game, stacks, work, dxc, case, right):
     return compare(rust, out, kind == "info", 1), ""
 
 
-def run(program, game, stacks, work, dxc, only="", card=False):
+def run(program, game, stacks, work, only="", card=False):
     data = Path(program).read_bytes()
     assert data.count(MARK) == 1, f"the switch stands {data.count(MARK)} times in {program}"
     at, work, right = data.index(MARK) + len(MARK), Path(work).absolute(), {}
@@ -119,14 +119,14 @@ def run(program, game, stacks, work, dxc, only="", card=False):
     missed = 0
     copy.write_bytes(data)
     for case in sorted({WRONG[n][3] for n in chosen}):
-        differ, ended = differs(copy, game, stacks, work, dxc, case, right)
+        differ, ended = differs(copy, game, stacks, work, case, right)
         print(f"the right program, {case}: {differ} lines differ {ended}", flush=True)
         if differ:
             sys.exit("the program without a wrong value has to be right first")
     for n in chosen:
         name, _, bad, case = WRONG[n]
         copy.write_bytes(data[:at] + letters()[n].encode() + data[at + 1:])
-        differ, ended = differs(copy, game, stacks, work, dxc, case, right)
+        differ, ended = differs(copy, game, stacks, work, case, right)
         found = differ and not ended
         missed += not found
         print(f"{'found ' if found else 'MISSED'} {letters()[n]} {name} by {case}: {differ} lines {ended}", flush=True)
@@ -139,5 +139,5 @@ if __name__ == "__main__":
     if sys.argv[1] == "apply":
         apply(sys.argv[2])
     else:
-        rest = sys.argv[7:]
-        sys.exit(1 if run(*sys.argv[2:7], "".join(one[5:] for one in rest if one.startswith("only=")), "card" in rest) else 0)
+        rest = sys.argv[6:]
+        sys.exit(1 if run(*sys.argv[2:6], "".join(one[5:] for one in rest if one.startswith("only=")), "card" in rest) else 0)

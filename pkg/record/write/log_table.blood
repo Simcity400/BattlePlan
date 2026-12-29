@@ -21,6 +21,10 @@ pub struct LogTable {
     standings: Vec<record.file.StandingRun>
     ended: Option<i32>
     is_dirty: bool
+    /// Whether somebody follows the hours, and what he was not told yet.
+    priv is_told: bool
+    priv told: record.file.LogRows
+    priv told_standings: Vec<record.file.StandingRun>
 }
 
 fn LogTable.new(index: u32, table: record.file.TableDirectory) -> LogTable { LogTable.behind(index, table, 0) }
@@ -29,7 +33,7 @@ fn LogTable.new(index: u32, table: record.file.TableDirectory) -> LogTable { Log
 fn LogTable.behind(index: u32, table: record.file.TableDirectory, count: u64) -> LogTable {
     let kinds: Vec<record.file.ColumnKind> = [column.kind for column in table.columns]
     let block = new_log_rows(count, kinds)
-    LogTable { index, kinds, count, block, full: [], amendments: no_amendments(), standing: .None, next_standing: .None, standings: [], ended: .None, is_dirty: false }
+    LogTable { index, kinds, count, block, full: [], amendments: no_amendments(), standing: .None, next_standing: .None, standings: [], ended: .None, is_dirty: false, is_told: false, told: new_log_rows(count, []), told_standings: [] }
 }
 
 pub fn LogTable.rows(table: LogTable) -> u64 { table.count }
@@ -37,6 +41,7 @@ pub fn LogTable.rows(table: LogTable) -> u64 { table.count }
 /// Adds a row that is born in the hour at hand, and returns its number. Fields without a cell are unrecorded.
 pub fn LogTable.born(mut table: LogTable, hour: i32, key: record.file.Key, cells: [Cell]) -> u64 fails { NotWritten } {
     add_log_row(mut table.block, hour, key, cells) catch { why => fail .Held(why) }
+    if table.is_told { add_log_row(mut table.told, hour, key, cells) catch { why => fail .Held(why) } }
     let row = table.count
     table.count += 1
     table.is_dirty = true
@@ -59,6 +64,17 @@ pub fn LogTable.stand(mut table: LogTable, standing: record.file.Standing) {
     table.is_dirty = true
 }
 
+fn LogTable.follow(mut table: LogTable) {
+    table.is_told = true
+    table.told = new_log_rows(table.count, table.kinds)
+}
+/// Nothing when nothing came.
+fn LogTable.take_told(mut table: LogTable, id: record.file.TableId) -> Option<ToldTable> {
+    if !table.is_told || (table.told.born.is_empty() && table.told_standings.is_empty()) { return .None }
+    let next = new_log_rows(table.count, table.kinds)
+    .Some(ToldTable { table: id, keys: [], alive: ToldColumn.none(.Number), columns: [], standings: std.mem.take(mut table.told_standings), rows: .Some(std.mem.replace(mut table.told, next)) })
+}
+
 fn LogTable.end_hour(mut table: LogTable, hour: i32, mut out: Vec<Waiting>) fails { NotWritten } {
     table.ended = .Some(hour)
     if !table.is_dirty { return }
@@ -67,6 +83,7 @@ fn LogTable.end_hour(mut table: LogTable, hour: i32, mut out: Vec<Waiting>) fail
         if table.standing != .Some(standing) {
             table.standing = .Some(standing)
             table.standings.push(record.file.StandingRun { from: hour, standing })
+            if table.is_told { table.told_standings.push(record.file.StandingRun { from: hour, standing }) }
         }
         table.next_standing = .None
     }

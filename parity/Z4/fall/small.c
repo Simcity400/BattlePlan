@@ -18,6 +18,10 @@ void core_fall_on(void), core_turn_away(void), slots_turn_away(void (*)(void)), 
 int blood_cdylib_last_trap(void);
 const char *blood_last_trap_msg(void);
 void core_gate_take(void) {}
+__declspec(thread) uint32_t core_idles;
+void core_side_rises(uint32_t cause) { (void)cause; }
+uint32_t core_heap_enters(void) { return 0; }
+void core_heap_leaves(uint32_t own) { (void)own; }
 void core_gate_give(void) {}
 void core_join(char *out, size_t room, const char *a, const char *b, const char *c) {
     const char *parts[] = {a, b, c}; size_t n = 0;

@@ -47,7 +47,7 @@ priv fn is_taken(name: str) -> bool needs { System, std.sys.Net, std.sys.Fs } {
 test "a name goes with its listener, and one that a dead program left counts as nobody's" {
     if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, Windows, Linux, Callbacks, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native } {
-        let name = endpoint("test", [part("goes"), part("${std.os.current_pid()}")])?
+        let name = place("goes")?
         let first = Listener.bind(name)?
         // The later one takes the name over, and the first one's end leaves it alone.
         let bound = try Listener.bind(name)
@@ -136,14 +136,14 @@ priv fn crowd(names: Vec<str>) -> (u64, bool) needs { System, std.tasks.Tasks, s
 test "more connections than processors wait, and the other tasks go on" {
     provide { std.sys.Host, std.tasks.PoolTasks, System } {
         let names: Vec<str> = []
-        for i in 0..std.tasks.Tasks.width() * 2 + 1 { names.push(endpoint("test", [part("crowd $i"), part("${std.os.current_pid()}")])?) }
+        for i in 0..std.tasks.Tasks.width() * 2 + 1 { names.push(place("crowd $i")?) }
         assert crowd(names) == (42, true)
     }
 }
 
 test "questions, notes, and a question that is taken back" {
     provide { std.sys.Host, std.tasks.PoolTasks, System } {
-        let said = talked(endpoint("test", [part("channel"), part("${std.os.current_pid()}")])?)?
+        let said = talked(place("channel")?)?
         assert said[0] == "true"
         assert said[1] == "{\"answer\":\"hello\"}"
         assert said[2] == "\"nobody\""

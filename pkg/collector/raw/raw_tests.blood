@@ -177,6 +177,50 @@ test "rows that a walking reader copies are kept part by part" {
     assert copied(log, 0x1304, 4).is_none()
 }
 
+test "what a reader has read is taken over whole behind other reads, joined or as it was, and is the same path in the next hour" {
+    let parts = [engine.memory.Part { from: 4, length: 4 }, engine.memory.Part { from: 0x20, length: 2 }]
+    for is_joined in [false, true] {
+        let log = Log.new()
+        for hour in 0u64..3 {
+            log.start()
+            provide { engine.memory.Memory.Recorded(page()) } {
+                assert log.take(0x1ff0, 8, 1) == .Some(0)
+                provide { engine.memory.Memory.Noting() } {
+                    for (at, width) in [(0x1408u64, 8u64), (0x1400, 8), (0x1410, 4), (0x1414, 2), (0x1416, 1), (0x1400, 4)] { assert engine.memory.Memory.word(at, width) is .Some(_) }
+                    let to: [u8; 12] = [0; 12]
+                    assert engine.memory.Memory.copy(0x1500, mut to) && engine.memory.Memory.rows([0x1600], parts, 6, mut to) == 1
+                    let nothing: [u8; 0] = []
+                    assert engine.memory.Memory.copy(0x1700, mut nothing)
+                    if is_joined { log.add_joined(Noted.taken()) } else { log.add(Noted.taken()) }
+                }
+                let at = log.len()
+                assert log.take(0x1800, 8, 1) == .Some(at)
+            }
+            assert log.spans().len() == if is_joined { 6 } else { 11 }
+            let end: u64 = 0
+            for span in log.spans() {
+                assert span.start.to_u64() == end && log.bytes()[end..end + span.length.to_u64()].to_vec() == bytes(span.address - 0x1000, span.length.to_u64())
+                end += span.length.to_u64()
+            }
+            assert end == log.len()
+            log.prepare()
+            for (at, width) in [(0x1ff0u64, 8u64), (0x1400, 8), (0x1408, 8), (0x1410, 4), (0x1414, 2), (0x1416, 1), (0x1500, 12), (0x1604, 4), (0x1620, 2), (0x1800, 8)] { assert copied(log, at, width) == .Some(bytes(at - 0x1000, width)) }
+        }
+    }
+    // Nothing may be missing that a reader went on without: it stands in the log that takes it over, joined or not.
+    let short = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        provide { engine.memory.Memory.Noting() } {
+            assert engine.memory.Memory.word(0, 8) is .None
+            short.add_joined(Noted.taken())
+            assert !short.is_short()
+            assert engine.memory.Memory.word(0x9_0000, 8) is .None
+            short.add_joined(Noted.taken())
+            assert short.is_short()
+        }
+    }
+}
+
 test "a log that takes in another one knows as well that the memory made no sense" {
     let (torn, all) = (Log.new(), Log.new())
     provide { engine.memory.Memory.Recorded(page()) } {

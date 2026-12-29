@@ -100,6 +100,19 @@ impl facts.sweep.Lasting for ServiceRecords {
             && found.rows.rows().all({ own => own.what <= ENTRY_REMOVED && is_kept(own.place, texts) && (if own.what == ENTRY_BATTLE { own.detail.to_u64() < fights } else { is_kept(own.detail, texts) }) && (own.what != ENTRY_REMOVED || (own.kind >= 0 && own.kind.to_u64() < EVENT_WORDS.len())) })
             && seen.all({ own => own.row == NO_ENTRY || own.row.to_u64() < rows }) && found.fights.all({ own => is_kept(own.place, texts) && own.sides.all({ side => is_kept(side, texts) }) })
     }
+    fn joined(mut parts: Vec<ServiceRecords>) -> Option<ServiceRecords> {
+        let (logs, all_rows, all_seen): (Vec<facts.kit.LogRows>, Vec<ServiceEntry>, Vec<HistorySeen>) = ([], [], [])
+        let (all_fights, all_texts): (Vec<ServiceFight>, Vec<Vec<u8>>) = ([], [])
+        for part in move std.mem.take(mut parts) {
+            let ServiceRecords { log, rows, fights, seen, texts } = part
+            logs.push(log)
+            all_rows.append_move(rows.rows())
+            all_fights.append_move(fights)
+            all_seen.append_move(seen.rows())
+            all_texts.append_move(texts)
+        }
+        .Some(ServiceRecords { log: facts.sweep.joined_log(move logs).0, rows: facts.kit.HeldList.of(all_rows), fights: all_fights, seen: facts.kit.HeldList.of(all_seen), texts: all_texts })
+    }
     fn memory(found: ServiceRecords) -> u64 { facts.sweep.log_bytes(found.log) + found.rows.memory() + facts.sweep.list_bytes(found.fights) + found.seen.memory() + facts.sweep.texts_bytes(found.texts) }
 }
 
@@ -112,6 +125,8 @@ pub struct ServiceSweep {
     log: facts.kit.LogRows
     rows: Vec<ServiceEntry>
     fights: Vec<ServiceFight>
+    /// Texts that list the countries of a side, by their places: they are asked for again when more join, also after the texts were given out (`shed`).
+    known_slots: Map<u32, Vec<u32>>
     fight_places: Map<(u64, i32), u32>
     seen: Vec<HistorySeen>
     /// Who took part in which battle, and the date under which each place of a history was told last.
@@ -122,7 +137,7 @@ pub struct ServiceSweep {
 }
 pub fn ServiceSweep.new() -> ServiceSweep {
     ServiceSweep {
-        seating: Seating.nothing(), book: facts.sweep.LogBook.new(), texts: TextBook.nothing(), log: facts.kit.LogRows.nothing(), rows: [], fights: [], fight_places: Map.new(), seen: []
+        seating: Seating.nothing(), book: facts.sweep.LogBook.new(), texts: TextBook.nothing(), log: facts.kit.LogRows.nothing(), rows: [], fights: [], known_slots: Map.new(), fight_places: Map.new(), seen: []
         took_part: Set.new(), told: Map.new(), ever: Set.new(), was_dark: true
     }
 }
@@ -195,6 +210,13 @@ impl facts.sweep.Sweep for ServiceSweep {
     fn end(mut sweep: ServiceSweep, through: i32) {
         let (log, _) = sweep.book.finish(through)
         sweep.log = move log
+    }
+    /// An entry never changes once it is written down. The battles do for as long as somebody joins them: they are few and stay for the last part.
+    fn shed(mut sweep: ServiceSweep) -> Option<Vec<u8>> {
+        let weight = sweep.book.weight() + sweep.rows.len() * std.mem.size_of<ServiceEntry>() + sweep.seen.len() * std.mem.size_of<HistorySeen>()
+        if weight < facts.sweep.WORTH_SHEDDING { return .None }
+        let (rows, seen): (Vec<ServiceEntry>, Vec<HistorySeen>) = (std.mem.take(mut sweep.rows), std.mem.take(mut sweep.seen))
+        facts.sweep.part_of(ServiceRecords { log: sweep.book.shed(), rows: facts.kit.HeldList.of(rows), fights: [], seen: facts.kit.HeldList.of(seen), texts: sweep.texts.shed() })
     }
 }
 /// Writes the entries of an hour down in their order.
@@ -270,9 +292,12 @@ priv fn ServiceSweep.note_sides(mut sweep: ServiceSweep, tables: facts.kit.Table
     if place != 0 { sweep.fights[fight].place = place }
     for side in 0..2u64 {
         if sides[side].partly { continue }
-        let slots = slots_in(kept_text(sweep.texts.list, sweep.fights[fight].sides[side]))
+        let slots: Vec<u32> = sweep.known_slots.get_cloned(sweep.fights[fight].sides[side]) ?? []
         for slot in sides[side].slots { if !slots.contains(slot) { slots.push(slot) } }
-        if !slots.is_empty() { sweep.fights[fight].sides[side] = sweep.texts.keep_text(std.text.join(["$slot" for slot in slots], ",")) }
+        if slots.is_empty() { continue }
+        let place = sweep.texts.keep_text(std.text.join(["$slot" for slot in slots], ","))
+        sweep.fights[fight].sides[side] = place
+        sweep.known_slots.insert(place, slots)
     }
 }
 

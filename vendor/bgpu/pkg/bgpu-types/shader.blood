@@ -34,8 +34,6 @@ pub struct CreateShaderModuleDescriptorPassthrough {
     pub label: str = ""
     pub entry_points: Vec<PassthroughShaderEntryPoint> = []
     pub spirv: Option<Vec<u32>> = .None
-    pub dxil: Option<Vec<u8>> = .None
-    pub hlsl: Option<str> = .None
     pub metallib: Option<Vec<u8>> = .None
     pub msl: Option<str> = .None
     pub glsl: Option<str> = .None
@@ -55,8 +53,6 @@ pub fn CreateShaderModuleDescriptorPassthrough.trace_data(d: CreateShaderModuleD
     }
     if d.metallib is .Some(bytes) { return bytes.clone() }
     if d.msl is .Some(text) { return std.bytes.of_str(text) }
-    if d.dxil is .Some(bytes) { return bytes.clone() }
-    if d.hlsl is .Some(text) { return std.bytes.of_str(text) }
     if d.glsl is .Some(text) { return std.bytes.of_str(text) }
     if d.wgsl is .Some(text) { return std.bytes.of_str(text) }
     // No binary data provided to `ShaderModuleDescriptorGeneric`.
@@ -69,8 +65,6 @@ pub fn CreateShaderModuleDescriptorPassthrough.trace_binary_ext(d: CreateShaderM
     if d.spirv is .Some(_) { return "spv" }
     if d.metallib is .Some(_) { return "metallib" }
     if d.msl is .Some(_) { return "metal" }
-    if d.dxil is .Some(_) { return "dxil" }
-    if d.hlsl is .Some(_) { return "hlsl" }
     if d.glsl is .Some(_) { return "glsl" }
     if d.wgsl is .Some(_) { return "wgsl" }
     // No binary data provided to `ShaderModuleDescriptorGeneric`.

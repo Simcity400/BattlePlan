@@ -28,6 +28,8 @@ pub struct WindowGiven {
     pub pictures: view DesignPictures
     /// Nobody waits for this window or card: it is left between two of its parts when somebody waits for something else, and what the room has read stays. None: it is written.
     pub way: Option<view map.base.GiveWay> = .None
+    /// The pictures that the same window lacked when it was written before. They go into the still map with it, so it is written as it will stand there.
+    pub coming: Option<view map.gui.sprites.SpriteArrival> = .None
 }
 priv fn WindowGiven.gives_way(given: WindowGiven) -> bool { map.base.gives_way(given.way) }
 
@@ -52,19 +54,28 @@ pub struct WindowHour {
     lacks_tactics: bool = false
     /// The designs whose picture it lacks. While there are any nobody shows it: `DesignPictures.tell` what `facts.kit.Content.design_picture` says of each, and read it again.
     pub designs: Vec<facts.kit.DesignPicture> = []
+    /// What the still map lacks of the windows of the files that it is laid out with (`Bindings.lacks_parts`): one or none.
+    pub parts: Vec<map.gui.sprites.Wanted> = []
 }
-/// How far the still map had come when a window was read, and whether the campaign's scripts were there: what arrives later the window calls missing. It never goes back.
+/// What the still map lacks for it, for whoever reads that: none where it is nothing. What it has looked for in vain is noted there already (`Sprites.is_asked`).
+pub fn WindowHour.lacked(made: WindowHour) -> Option<map.gui.sprites.Wanted> {
+    if made.parts.is_empty() && !made.is_lacking { return .None }
+    let out = map.gui.sprites.Wanted.nothing()
+    for own in made.parts { out.join(own) }
+    .Some(move out)
+}
+/// How far the still map had come when a window was read, whether the campaign's scripts were there, and whether the game's files were compared with the recording's (`map.world.World.vouched`): what arrives later the window calls missing. It never goes back.
 @derive(Copy, Eq)
-struct StillStamp { parts: u64 = 0, art: u64 = 0, flags: [u64; 3] = [0; 3], has_scripts: bool = false, arrived: u64 = 0 }
+struct StillStamp { parts: u64 = 0, art: u64 = 0, flags: [u64; 3] = [0; 3], has_scripts: bool = false, arrived: u64 = 0, is_vouched: bool = true }
 fn StillStamp.of(world: map.world.World, has_scripts: bool) -> StillStamp {
-    let stamp = StillStamp { parts: world.version(), has_scripts }
+    let stamp = StillStamp { parts: world.version(), has_scripts, is_vouched: (try world.vouched()).is_ok() }
     let .Ok(sprites) = try world.sprites() else { return stamp }
     // A second map can bring flags alone. Their pages change independently of the sprite sheets.
     StillStamp { art: sprites.art.version, flags: [sprites.small_flags.version, sprites.medium_flags.version, sprites.large_flags.version], arrived: sprites.arrived, ..stamp }
 }
 /// Whether more was there at the other one.
 fn StillStamp.is_behind(own: StillStamp, other: StillStamp) -> bool {
-    if !own.has_scripts && other.has_scripts { return true }
+    if !own.has_scripts && other.has_scripts || !own.is_vouched && other.is_vouched { return true }
     if own.parts != other.parts { return own.parts < other.parts }
     if own.art < other.art || own.arrived < other.arrived { return true }
     for at in 0..own.flags.len() { if own.flags[at] < other.flags[at] { return true } }
@@ -72,7 +83,8 @@ fn StillStamp.is_behind(own: StillStamp, other: StillStamp) -> bool {
 }
 /// The same for what was read when this one stood: `is_full` as in `WindowHour`.
 fn StillStamp.is_outdated(own: StillStamp, now: StillStamp, is_full: bool) -> bool { (if is_full { StillStamp { art: now.art, flags: now.flags, arrived: now.arrived, ..own } } else { own }).is_behind(now) }
-priv fn is_full(is_lacking: bool, world: map.world.World) -> bool { !is_lacking && (try world.sprites()) is .Ok(sprites) && !sprites.is_waiting() }
+/// `brings`: what is being read just now comes with it.
+priv fn is_full(is_lacking: bool, world: map.world.World, brings: bool) -> bool { !is_lacking && (try world.sprites()) is .Ok(sprites) && !(if brings { sprites.is_asked() } else { sprites.is_waiting() }) }
 /// What became of it.
 enum WindowRead {
     /// The country that looks is not in the battle: the window closes.
@@ -99,6 +111,14 @@ pub struct BattleCard {
 /// The next hour reads only the tables in which something has changed.
 pub struct WindowRoom {
     rows: map.cards.HourRows
+    /// The rows that the card of a battle on land asks for by itself, and the battle that they are of.
+    found: map.cards.FoundRows
+    found_for: Option<u64> = .None
+    /// How often the last of these was written until it asked for nothing more, and why it was made of whole tables after all. For whoever measures.
+    pub writings: u64 = 0
+    pub fell: Option<str> = .None
+    /// For whoever holds that card against one of whole tables.
+    pub only_whole: bool = false
     known: Known
     flags: FlagKeys
     /// The hours in which modifiers and flags stay as they are.
@@ -117,6 +137,9 @@ pub struct WindowRoom {
     lacks: std.sync.Atomic<u32>
     /// The countries of the hour for the pictures of aircraft in air regions and raids.
     designers: Result<facts.shared.DesignHour, str>
+    /// The windows of the files of which the still map has everything that any file gives, and those of which something was found lacking since (`WindowRoom.has_brought`).
+    whole: Set<str> = Set.new()
+    partial: Vec<str> = []
     /// How long the parts of the last reading took, in us, for whoever measures.
     pub took: Vec<(str, u64)> = []
 }
@@ -129,7 +152,7 @@ priv fn WindowRoom.note(mut room: WindowRoom, what: str, mut began: u64) {
 
 pub fn WindowRoom.new() -> WindowRoom {
     WindowRoom {
-        rows: map.cards.HourRows.new(), known: Known { definitions: map.windows.land_combat.texts.Definitions.listed([], []), commanders: .Err(NOT_READ.clone()), medals: .Err(NOT_READ.clone()), tactic_words: map.windows.land_combat.TacticWords.nothing() }
+        rows: map.cards.HourRows.new(), found: map.cards.FoundRows.new(), known: Known { definitions: map.windows.land_combat.texts.Definitions.listed([], []), commanders: .Err(NOT_READ.clone()), medals: .Err(NOT_READ.clone()), tactic_words: map.windows.land_combat.TacticWords.nothing() }
         flags: FlagKeys { keys: [], incomplete: .None, unavailable: .Some(NOT_READ.clone()) }, known_in: record.hour.Held.NEVER, flags_in: record.hour.Held.NEVER, at_sea: map.windows.naval_combat.SeaRows.nothing(), at_sea_in: record.hour.Held.NEVER, trees_in: record.hour.Held.NEVER, tag: .Err(NOT_READ.clone()), scripts: ScriptRoom.new(), speech: Speech.new(), cards: map.cards.CardRoom.new(), lacks: std.sync.Atomic.new(0u32), designers: .Err(NOT_READ.clone())
     }
 }
@@ -303,9 +326,13 @@ priv fn doubt_of(frame: record.derive.Frame, engagements: map.reads.Engagements,
     let reason: str = match engagements.land(battle) { .Yes | .No => return .None, .Unknown => UNKNOWN_FLAG.clone(), .Ambiguous(why) => why.reason() }
     .Some("Land combat $battle: at hour ${frame.hour} $reason.")
 }
-/// Whether what a window shows depends on nothing but its rows, the viewer and what he sees. Battles at sea tell how long they have gone on, regions of the air and the sea read the clock. The list of tactics beside
-/// a battle on land asks the scripts' world, and nobody says how long that stays as it is.
-priv fn outlives_hour(selection: map.reads.combat.Selection, asks_scripts: bool) -> bool { selection is .State(_) && !asks_scripts }
+/// A state can keep its rows until the monthly intelligence estimates change.
+/// Scripts and the other windows can depend on the hour itself.
+fn state_month(hour: i32) -> record.hour.Held {
+    if hour < game.time.HOUR_EPOCH { return record.hour.Held.at(hour) }
+    let month = game.time.month_bucket(hour)
+    record.hour.Held { from: game.time.month_first_hour(month), until: game.time.month_first_hour(month + 1) }
+}
 
 /// Reads and writes a window. It never fails: what cannot be told stands in the answer.
 ///
@@ -327,6 +354,11 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
     }
     if ask.selection is .Raid(_) | .RaidReport(_) { return room.read_raid(given, ask, move made) }
     if ask.selection is .NavalRegion(_) { room.rows.note_dominance(given.on, given.moment) }
+    let sampled_state = false
+    if ask.selection is .State(_) && given.on.run(at.run) is .Some(run) && run.directory.table(.Recorded(record.tables.Table.StateBuildingInputs.id())) is .Some(table) {
+        sampled_state = table.column(.Value(record.derive.column_at(.StateBuildingInputs, "population_sources").to_u16())).is_some()
+        if sampled_state { room.rows.note_samples(given.on, given.moment, [.States, .StateBuildingInputs, .CountryCounterInputs, .StateBaseResources, .StateBuildings, .ResourceRights]) }
+    }
     let is_shown = match standing_of(room.rows.frame, given.engagements, ask.selection) {
         .Close => return made
         .Hold(undecided) => {
@@ -370,8 +402,12 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
                     }
                     made.air = .Some(told)
                 }
-                write_window(mut bindings, Desk { asked, ..desk }, mut speech)
-                if doubt_of(room.rows.frame, given.engagements, ask.selection) is .Some(line) { bindings.warnings.push(line) } else if outlives_hour(ask.selection, wants_scripts) { made.held = held.and(given.settled) }
+                write_window(mut bindings, Desk { asked, state_sources: sampled_state, ..desk }, mut speech)
+                if doubt_of(room.rows.frame, given.engagements, ask.selection) is .Some(line) {
+                    bindings.warnings.push(line)
+                } else if ask.selection is .State(_) && !wants_scripts && !sampled_state {
+                    made.held = held.and(given.settled).and(state_month(at.hour))
+                }
                 made.designs = bindings.designs.clone()
                 made.read = .Show { is_shown, bindings: Box.new(bindings) }
             }
@@ -386,8 +422,17 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
     speech.wants_scripts = false
     room.speech = speech
     made.is_lacking = room.lacks.load(.Relaxed) != 0
-    made.is_full = is_full(made.is_lacking, given.world)
+    made.is_full = is_full(made.is_lacking, given.world, given.coming is .Some(_))
+    room.note_parts(mut made, given.world)
     made
+}
+/// Everything that its windows were found to lack has been read. What no file gives never comes, and is not to be read again with each hour.
+pub fn WindowRoom.has_brought(mut room: WindowRoom) { for name in std.mem.replace(mut room.partial, []) { let _ = room.whole.insert(name.clone()) } }
+priv fn WindowRoom.note_parts(mut room: WindowRoom, mut made: WindowHour, world: map.world.World) {
+    let sprites = world.sprites() catch { _ => return }
+    let basis = world.basis()
+    let more: Option<map.gui.sprites.Wanted> = if made.read is .Show { bindings, .. } { bindings.view().lacks_parts(made.ask, basis.interface, basis.texts, sprites.art, mut room.whole, mut room.partial) } else { .None }
+    if move more is .Some(own) { made.parts = [move own] }
 }
 /// A division of the country that looks, for whoever writes a card that nobody sees.
 pub fn WindowRoom.division_of(mut room: WindowRoom, given: WindowGiven) -> Option<u64> needs { record.file.Reading, std.tasks.Tasks } {
@@ -467,7 +512,8 @@ priv fn WindowRoom.read_raid(mut room: WindowRoom, given: WindowGiven, ask: Wind
     room.cards = cards
     room.speech = speech
     out.is_lacking = room.lacks.load(.Relaxed) != 0
-    out.is_full = is_full(out.is_lacking, given.world)
+    out.is_full = is_full(out.is_lacking, given.world, given.coming is .Some(_))
+    room.note_parts(mut out, given.world)
     out
 }
 /// Has whoever knows a window write it, and puts in the hovers of the files last.
@@ -487,12 +533,14 @@ priv fn write_window(mut out: Bindings, desk: Desk, mut speech: Speech) {
 }
 
 /// Everything that the writer of a window looks at. Refused where the map has no pictures at all.
-priv fn WindowRoom.desk(room: WindowRoom, given: WindowGiven, asked: WindowAsk, has_scripts: bool) -> Desk from { room, given, asked } fails { content.Refused } {
+priv fn WindowRoom.desk(room: WindowRoom, given: WindowGiven, asked: WindowAsk, has_scripts: bool) -> Desk from { room, given, asked } fails { content.Refused } { room.desk_over(room.rows, given, asked, has_scripts)? }
+priv fn WindowRoom.desk_over(room: WindowRoom, rows: map.cards.HourRows, given: WindowGiven, asked: WindowAsk, has_scripts: bool) -> Desk from { room, rows, given, asked } fails { content.Refused } {
+    given.world.vouched() catch { map.hour.Withheld { why } => fail content.Refused { why } }
     let sprites = given.world.sprites() catch { map.hour.Withheld { why } => fail content.Refused { why } }
     let basis = given.world.basis()
     Desk {
-        at: given.moment.at, world: given.world, frame: room.rows.frame, links: room.rows.links, viewer: given.viewer, vision: given.vision, engagements: given.engagements, rosters: given.rosters
-        words: map.windows.land_combat.texts.Wording.of(basis.texts, sprites.art), flags: room.flags, at_sea: room.at_sea, definitions: room.known.definitions, tactic_words: room.known.tactic_words, asked, commanders: room.known.commanders, medals: room.known.medals, tag: room.tag
+        at: given.moment.at, world: given.world, frame: rows.frame, links: rows.links, viewer: given.viewer, vision: given.vision, engagements: given.engagements, rosters: given.rosters
+        words: map.windows.land_combat.texts.Wording { coming: given.coming, ..map.windows.land_combat.texts.Wording.of_later(basis.texts, sprites.art, asked.is_unseen) }, flags: room.flags, at_sea: room.at_sea, definitions: room.known.definitions, tactic_words: room.known.tactic_words, asked, commanders: room.known.commanders, medals: room.known.medals, tag: room.tag
         scripts: room.scripts.texts(has_scripts, given, given.world.basis()), effects: room.scripts.lent(given.world.basis()), events: room.scripts.events, program: given.program, lacks: room.lacks, designers: room.designers, pictures: given.pictures
     }
 }
@@ -596,33 +644,70 @@ priv fn ScriptRoom.texts(own: ScriptRoom, is_wanted: bool, given: WindowGiven, b
 /// room.card(given, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) })
 /// ```
 pub fn WindowRoom.card(mut room: WindowRoom, given: WindowGiven, reads: [record.derive.Reads], write: Desk -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, reads, false, false, { desk, mut _ => write(desk) })
+    room.written(given, .None, reads, false, false, { desk, mut _ => write(desk) })
 }
 /// The card over the marker of a battle on land (Rust: `land_marker_tooltips::build`). A border war adds what its countries win and lose.
 pub fn WindowRoom.land_card(mut room: WindowRoom, given: WindowGiven, battle: u64, nato: bool) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, map.windows.land_combat.card_reads(), nato, false, { desk, mut speech => map.windows.land_combat.marker_card(desk, mut speech, battle) })
+    room.written(given, .Some(battle), map.windows.land_combat.card_reads(), nato, false, { desk, mut speech => map.windows.land_combat.marker_card(desk, mut speech, battle) })
 }
 /// What the card of a division gets below M18's text: its numbers, its history, its experience and the template that it changes to (Rust: `division_panel`).
 pub fn WindowRoom.division_card(mut room: WindowRoom, given: WindowGiven, division: u64) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, map.windows.land_combat.division_reads(), false, true, { desk, mut speech => map.windows.land_combat.division_panel(desk, mut speech, division) })
+    room.written(given, .None, map.windows.land_combat.division_reads(), false, true, { desk, mut speech => map.windows.land_combat.division_panel(desk, mut speech, division) })
 }
 /// A card stands for its own hour: battles and divisions tell how long something takes. The scripts' world is read when somebody asks for it: few cards tell what a script does.
-priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, reads: [record.derive.Reads], nato: bool, wants_medals: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+///
+/// `battle`: a battle on land, whose card is written from the rows that it asks for, and only where one of them can't be had from whole tables, which say why. Of a battle at sea or a division that cost more: their texts are written again for each row that
+/// is missing, five to nine times.
+priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, battle: Option<u64>, reads: [record.derive.Reads], nato: bool, wants_medals: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let asked: Vec<record.derive.Reads> = []
     join(mut asked, DESK_READS)
     join(mut asked, reads)
-    let _ = room.fill(given, asked)
+    // Modifiers, flags and commanders are made of whole tables, which hardly ever change.
+    let _ = room.fill(given, DESK_READS)
     if !given.gives_way() { room.know(given, true) }
     if wants_medals && !given.gives_way() { room.read_medals(given.world) }
-    let ask = WindowAsk.unseen(.Land(0), nato)
+    let held = record.hour.Held.at(given.moment.at.hour)
+    room.fell = .None
+    if battle is .Some(id) && !room.only_whole {
+        let wanted = record.derive.gathered(asked)
+        let asks = map.cards.FoundAsk { kind: "battle on land", wanted, is_same: room.found_for == .Some(id) }
+        room.found.begin(given.on, given.kept, given.moment, asks, OF_BATTLE, [id])
+        room.found_for = .Some(id)
+        if room.card_over(given, .Some(asks), nato, write) is .Some(tip) { return BattleCard { tip, held } }
+    }
+    let _ = room.fill(given, asked)
+    BattleCard { tip: room.card_over(given, .None, nato, write) ?? map.base.Tooltip.default(), held }
+}
+/// As `CardRoom.went_through`.
+pub fn WindowRoom.went_through(room: WindowRoom) -> Vec<str> { room.found.went_through() }
+/// The tables that have a row for the battle itself.
+priv const OF_BATTLE: [record.tables.Table; 2] = [.LandCombats, .LandCombatSides]
+/// The card, out of the rows that it asks for (`asks`) or of the room's whole tables. None: some of those rows can't be had.
+priv fn WindowRoom.card_over(mut room: WindowRoom, given: WindowGiven, asks: Option<map.cards.FoundAsk>, nato: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> Option<map.base.Tooltip> needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let ask = WindowAsk { is_unseen: given.way is .Some(_), ..WindowAsk.unseen(.Land(0), nato) }
     let speech = std.mem.replace(mut room.speech, Speech.new())
     let (tip, has_scripts) = (map.base.Tooltip.default(), false)
+    let is_found = asks is .Some(_)
+    room.writings = 0
     while !given.gives_way() {
-        match (try room.desk(given, ask, has_scripts)) {
+        speech.names = map.cards.CountryWords.new()
+        let ready = if is_found { try room.desk_over(room.found.rows, given, ask, has_scripts) } else { try room.desk_over(room.rows, given, ask, has_scripts) }
+        match ready {
             .Ok(desk) => tip = write(desk, mut speech)
             .Err(refused) => {
                 tip.refuse("combat card", refused.why)
                 break
+            }
+        }
+        room.writings += 1
+        if asks is .Some(own) {
+            match room.found.more(given.on, given.kept, given.moment, own) {
+                .Enough => ()
+                .Again => continue
+                .Lacks(why) => {
+                    room.fell = .Some(why)
+                    break
+                }
             }
         }
         let wants_scripts = std.mem.replace(mut speech.wants_scripts, false) && !has_scripts
@@ -633,7 +718,9 @@ priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, reads: [rec
         if !room.scripts.catch_up(mut speech, given) && !wants_scripts { break }
     }
     room.speech = speech
-    BattleCard { tip, held: record.hour.Held.at(given.moment.at.hour) }
+    if is_found && room.fell is .None { room.fell = map.cards.lack_in(tip) }
+    if is_found && room.fell is .Some(_) { return .None }
+    .Some(tip)
 }
 
 /// How somebody names a window without having clicked: by the number of a battle, by a province where one is fought, or a region or state itself.

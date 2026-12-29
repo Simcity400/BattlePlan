@@ -61,7 +61,7 @@ test "a second read mark for one table at the same hour is damage across a log b
             // Split this hour as if the first note had filled the block.
             let waiting: Vec<Waiting> = []
             writer.runs[0].logs[0].flush(mut waiting)?
-            writer.store_all(0, waiting)?
+            writer.store_all(0, waiting, { => false })?
             let _ = writer.runs[0].logs[0].born(1_000, record.file.Key { high: 0, low: second }, [.Number(1), .Number(1)])?
             write_hours(mut writer, 1_000, 1_001)?
             writer.finish_run(0, [])?

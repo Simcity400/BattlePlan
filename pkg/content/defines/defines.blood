@@ -9,6 +9,13 @@ pub fn read(layers: content.layers.Layers) -> content.defines_values.Defines nee
     layers.compare_defines(mut defines)
     defines
 }
+
+/// Pages and the map can use the game's initial values when its scripts omit a name.
+pub fn for_display(layers: content.layers.Layers) -> content.defines_values.Defines needs { content.Reading, lua.Native } fails { content.Failure } {
+    let defines = read(layers)?
+    defines.for_game(layers.mount.notes.define_notes())
+    defines
+}
 fn installed(layers: content.layers.Layers) -> content.defines_values.Defines needs { content.Reading, lua.Native } fails { content.Failure } {
     let seen = if layers.reads_visual_defines() { layers } else { layers.recorded_only() }
     let paths = content.layers.load_order(FOLDER, b"lua", seen.listed(FOLDER, "")?)

@@ -1,0 +1,76 @@
+namespace publish.live
+
+test "ending a run interrupts only its queued or active looks and still takes its findings" {
+    let finder = Finder.new([], [])
+    let other = finder.key()
+    let run = FollowedRun { key: finder.key(), is_caught_up: true, looks: .Some((0, 0)), makes_looks: true }
+    assert finder.goes_through(other)
+    finder.tell(run.key, .Ends(record.looks.PART_HOURS - 1))
+    assert !finder.gives_up.is_asked()
+    assert !finder.goes_through(run.key)
+    finder.answer(run.key, .Looks(.None))
+    finder.answer(run.key, .Parts([part_of_run(7)]))
+    finder.answer(run.key, .Ended)
+    assert numbers_heard(finder, mut run, true) == ([7u64], true)
+    let next = finder.key()
+    assert finder.goes_through(next) && !finder.gives_up.is_asked()
+    finder.tell(next, .Ends(record.looks.PART_HOURS - 1))
+    assert finder.gives_up.is_asked()
+    finder.end()
+    finder.close()
+}
+
+priv fn part_of_run(number: u64) -> record.write.FoundPart { record.write.FoundPart { finding: 0, number, is_last: false, bytes: [number.to_u8()] } }
+priv fn numbers_heard(finder: Finder, mut run: FollowedRun, waits: bool) -> (Vec<u64>, bool) {
+    let (parts, has_ended) = finder.heard(mut run, waits)
+    ([part.number for part in parts], has_ended)
+}
+
+test "two campaigns of one session each get all their parts, whoever of them listens first" {
+    let finder = Finder.new([], [record.write.FoundName { name: "finding.one", version: 1 }, record.write.FoundName { name: record.looks.PARTS_NAME, version: 1 }])
+    let (war, uk): (FollowedRun, FollowedRun) = (FollowedRun { key: finder.key(), is_caught_up: false, holds_file: true }, FollowedRun { key: finder.key(), is_caught_up: true, looks: .Some((2, 40)), makes_looks: true })
+    for number in 0..3u64 {
+        finder.answer(war.key, .Parts([part_of_run(number)]))
+        finder.answer(uk.key, .Parts([part_of_run(10 + number)]))
+    }
+    finder.answer(war.key, .Opened)
+    finder.answer(uk.key, .Looks(.Some(([7u8], 90))))
+    assert numbers_heard(finder, mut uk, false) == ([10u64, 11, 12, 2], false) && uk.looks == .Some((3, 90)) && !uk.makes_looks
+    finder.answer(war.key, .CaughtUp)
+    finder.answer(uk.key, .Ended)
+    finder.answer(war.key, .Parts([part_of_run(3)]))
+    assert war.holds_file
+    assert numbers_heard(finder, mut war, false) == ([0u64, 1, 2, 3], false) && war.is_caught_up && !war.holds_file
+    // Its end was put aside while the other one listened, and nobody waits for it in vain.
+    assert numbers_heard(finder, mut uk, true) == ([], true)
+    // Of a run that nobody writes any more nothing is kept, and its old hours are not gone through.
+    finder.leave(war.key)
+    finder.answer(war.key, .Parts([part_of_run(4)]))
+    assert numbers_heard(finder, mut uk, false) == ([], false) && numbers_heard(finder, mut war, false) == ([], false)
+    assert !finder.goes_through(war.key) && finder.gives_up.is_asked()
+    // Another run is not concerned by that.
+    assert finder.goes_through(uk.key) && !finder.gives_up.is_asked()
+    finder.leave(uk.key)
+    assert finder.gives_up.is_asked()
+    finder.end()
+    assert !finder.goes_through(finder.key())
+    finder.close()
+}
+
+test "a missed read of the map leaves the same part and first hour for the next commit" {
+    let finder = Finder.new([], [record.write.FoundName { name: record.looks.PARTS_NAME, version: 1 }])
+    let run = FollowedRun { key: finder.key(), is_caught_up: true, looks: .Some((2, 40)), makes_looks: true }
+    finder.answer(run.key, .Looks(.None))
+    assert numbers_heard(finder, mut run, false) == ([], false)
+    assert !run.makes_looks && run.looks == .Some((2, 40))
+    run.makes_looks = true
+    finder.answer(run.key, .Looks(.Some(([7u8], 90))))
+    assert numbers_heard(finder, mut run, false) == ([2u64], false)
+    assert !run.makes_looks && run.looks == .Some((3, 90))
+    run.makes_looks = true
+    finder.answer(run.key, .IncompleteLooks)
+    assert numbers_heard(finder, mut run, false) == ([], false)
+    assert !run.makes_looks && run.looks.is_none()
+    finder.end()
+    finder.close()
+}

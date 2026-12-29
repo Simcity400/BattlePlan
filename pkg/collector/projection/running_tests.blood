@@ -1,0 +1,272 @@
+namespace collector.projection
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+struct MarchRow {
+    @record.rows.Row(key_shift: 0) id: u64
+    target: u32
+    @record.rows.Row(step: 100, rounding: .TowardZero) way: i64
+    fuel: Option<i64>
+    name: Vec<u8>
+}
+/// `is_quiet`: all but its way and its fuel is what it was in the hour before, and whoever reads it knows that.
+@derive(Eq)
+struct March { id: u64, target: u32, way: i64, fuel: Option<i64>, name: Vec<u8>, is_quiet: bool, is_other: bool }
+@derive(Copy, Eq)
+struct MarchNote { target: u32 }
+priv const RUNS: [u64; 2] = [1, 2]
+
+priv fn march(id: u64, name: str) -> March { March { id, target: 1, way: 100, fuel: .None, name: std.bytes.of_str(name).clone(), is_quiet: false, is_other: true } }
+priv fn march_row(one: March) -> MarchRow { MarchRow { id: one.id, target: one.target, way: one.way, fuel: one.fuel, name: one.name.clone() } }
+/// `knows`: the reader says what may be another one. Whoever is asked for his note though nothing but the numbers ran on ends the test.
+priv fn tell_marches(mut held: Held<MarchNote>, moment: Moment, marches: [March], knows: bool) -> Told<MarchRow> {
+    if knows {
+        held.expects(.Some([one.is_other for one in marches]))
+        held.only_runs([one.is_quiet for one in marches])
+    } else { held.expects(.None) }
+    held.tell_running(moment, .Rows(marches.len()), marches, RUNS, { one, mut running =>
+        running.number(one.way)
+        running.optional(one.fuel)
+    }, { one, mut record =>
+        assert !knows || !one.is_quiet
+        record.text(one.name)
+        (uint.U128.from_u64(one.id), MarchNote { target: one.target })
+    }, { before, now, is_same => (if before == now { 1u64 } else { 0 }) | (if is_same { 8u64 } else { 0 }) }, { one, note, left_out =>
+        MarchRow { id: one.id, target: note.target, way: one.way, fuel: one.fuel, name: if left_out & 8 != 0 { [] } else { one.name.clone() } }
+    })
+}
+
+/// The cells of a row as a recording has them.
+@derive(Eq)
+struct Recorded { key: uint.U128, states: Vec<record.file.State>, numbers: Vec<i64>, bytes: Vec<Vec<u8>> }
+priv fn recorded(key: uint.U128, cells: record.rows.Cells) -> Recorded { Recorded { key, states: cells.states.clone(), numbers: cells.numbers.clone(), bytes: [cells.bytes(i).to_vec() for i in 0..cells.len()] } }
+priv fn wanted_of(marches: [March]) -> Vec<Recorded> {
+    let all: Vec<Recorded> = []
+    for one in marches {
+        let row = march_row(one)
+        record.rows.Row.round(mut row)
+        let cells = record.rows.Cells.new()
+        assert (try record.rows.Row.put_cells(row, 15, mut cells)).is_ok()
+        all.push(recorded(record.rows.Row.key(row), cells))
+    }
+    all.sort_by { a, b => a.key.cmp(b.key) }
+    all
+}
+/// Takes over what an hour tells, and answers how many rows and cells that is. A cell that says what stood there fails: it was told for nothing.
+priv fn take_over(mut all: Vec<Recorded>, told: Told<MarchRow>) -> (u64, u64) {
+    let (rows, count): (u64, u64) = (0, 0)
+    match told {
+        .Whole(whole) => {
+            all.clear()
+            for row in whole {
+                let cells = record.rows.Cells.new()
+                assert (try record.rows.Row.put_cells(row, 15, mut cells)).is_ok()
+                all.push(recorded(record.rows.Row.key(row), cells))
+            }
+        }
+        .ChangedCells { cells, gone, .. } => {
+            all.retain { one => !gone.contains(one.key) }
+            for i in 0..cells.len() {
+                let one = record.rows.Cells.new()
+                cells.put_cells(i, mut one)
+                let now = recorded(cells.keys()[i], one)
+                rows += 1
+                let place = all.find_index({ old => old.key == now.key })
+                let .Some(at) = place else {
+                    assert cells.is_full(i)
+                    all.push(move now)
+                    continue
+                }
+                for k in 0..now.states.len() {
+                    if now.states[k] == .Absent { continue }
+                    count += 1
+                    assert all[at].states[k] != now.states[k] || all[at].numbers[k] != now.numbers[k] || all[at].bytes[k] != now.bytes[k]
+                    all[at].states[k] = now.states[k]
+                    all[at].numbers[k] = now.numbers[k]
+                    all[at].bytes[k] = now.bytes[k].clone()
+                }
+            }
+            all.sort_by { a, b => a.key.cmp(b.key) }
+        }
+        .Same { .. } => ()
+        _ => assert false
+    }
+    (rows, count)
+}
+
+test "a number that runs on is told as one cell, in the steps that are recorded, and nobody asks for the rest of the row" {
+    let held: Held<MarchNote> = Held.new()
+    // Not by key, as a census gives them.
+    let marches: Vec<March> = [march(30, "c"), march(10, "a"), march(20, "b")]
+    assert tell_marches(mut held, at(0), marches, true) is .Whole(rows) && rows.len() == 3
+    for one in mut marches {
+        one.is_other = false
+        one.is_quiet = true
+    }
+    assert tell_marches(mut held, at(1), marches, true) == .Same { on: 0 }
+    marches[0].way = 250
+    marches[0].is_other = true
+    marches[1].way = 199
+    marches[1].is_other = true
+    marches[2].fuel = .Some(0)
+    marches[2].is_other = true
+    let told = tell_marches(mut held, at(2), marches, true)
+    // 199 is still one step of a hundred. A fuel of nothing isn't the same as none.
+    assert told is .ChangedCells { on: 1, cells, gone } && gone.is_empty() && cells.keys() == [uint.U128.from_u64(20), uint.U128.from_u64(30)]
+    if told is .ChangedCells { cells, .. } {
+        let (first, second) = (record.rows.Cells.new(), record.rows.Cells.new())
+        cells.put_cells(0, mut first)
+        cells.put_cells(1, mut second)
+        assert first.states.view_of() == [.Absent, .Absent, .Value, .Absent] && first.numbers[2] == 0
+        assert second.states.view_of() == [.Absent, .Value, .Absent, .Absent] && second.numbers[1] == 2
+    }
+    // One that `expects` hasn't named isn't looked at at all, whatever has become of it.
+    marches[0].way = 900
+    marches[0].is_other = false
+    assert tell_marches(mut held, at(3), marches, true) == .Same { on: 2 }
+}
+
+test "over many hours of running, coming, going, moving and changing the recording holds what the game has, and no cell is told twice" {
+    for seed in 0u64..60 {
+        let state = seed * 977 + 5
+        let marches: Vec<March> = [march((i * 7919) % 1000, "x") for i in 0u64..seed % 40]
+        let next: u64 = 1000
+        let held: Held<MarchNote> = Held.new()
+        let blind: Held<MarchNote> = Held.new()
+        let (all, unknown): (Vec<Recorded>, Vec<Recorded>) = ([], [])
+        for hour in 0i32..60 {
+            for one in mut marches {
+                one.is_other = false
+                one.is_quiet = true
+            }
+            let has_moved = hour == 0
+            for one in mut marches {
+                if mixed(mut state) % 3 != 0 { continue }
+                one.way += (mixed(mut state) % 160).to_i64()
+                if mixed(mut state) % 9 == 0 { one.fuel = if mixed(mut state) % 2 == 0 { .None } else { .Some((mixed(mut state) % 3).to_i64()) } }
+                one.is_other = true
+            }
+            for _ in 0u64..mixed(mut state) % 3 {
+                let pick = mixed(mut state)
+                if marches.is_empty() { break }
+                let place = pick % marches.len()
+                match mixed(mut state) % 7 {
+                    0 => {
+                        let _ = try marches.remove(place)
+                        has_moved = true
+                    }
+                    1 => {
+                        let _ = try marches.insert(place, march(next % 7 * 10_000 + next, "new"))
+                        next += 1
+                        has_moved = true
+                    }
+                    2 => if marches.len() > 1 {
+                        marches.swap(place, (place + 1) % marches.len())
+                        has_moved = true
+                    }
+                    3 | 4 => {
+                        marches[place].name = Vec.filled(pick / 64 % 20, (pick % 251).to_u8())
+                        marches[place].is_other = true
+                        marches[place].is_quiet = false
+                    }
+                    _ => {
+                        marches[place].target += 1
+                        marches[place].is_other = true
+                        marches[place].is_quiet = false
+                    }
+                }
+            }
+            // Now and then nothing stands, as behind a load.
+            let moment = Moment { branch: 1, hour, unbroken_since: if hour >= 30 { 30 } else { 0 } }
+            let _ = take_over(mut all, tell_marches(mut held, moment, marches, !has_moved && hour != 30))
+            let _ = take_over(mut unknown, tell_marches(mut blind, moment, marches, false))
+            let wanted = wanted_of(marches)
+            assert all == wanted && unknown == wanted
+        }
+    }
+}
+
+test "a list that is compared in one go says the same as one that is compared word by word" {
+    for length in 0u64..12 {
+        for other in 0u64..13 {
+            let first: Vec<u32> = [i.to_u32() * 3 for i in 0..length]
+            let held: Held<u64> = Held.new()
+            let lists: Vec<Vec<u32>> = [first.clone(), [7, 7]]
+            let places: Vec<u64> = [0, 1]
+            for hour in 0i32..4 {
+                if hour == 1 { if other < length { lists[0][other] = 99 } else { lists[0].push(5) } }
+                if hour == 2 { lists[0] = if length > 1 { first[..length - 1].to_vec() } else { [8, 8, 8] } }
+                let told: Told<UnitRow> = held.tell_noted(at(hour), .Rows(2), places, { one, mut record =>
+                    record.ids(lists[one])
+                    record.number(one)
+                    (uint.U128.from_u64(one), .Some(0u64))
+                }, { one => UnitRow { owner: 0, id: one.to_u32(), strength: 0, name: [lists[one].len().to_u8()] } })
+                if hour == 0 { assert told is .Whole(_) } else if hour == 3 { assert told == .Same { on: 2 } } else { assert told is .Changed { rows, .. } && rows.len() == 1 && rows[0].id == 0 }
+            }
+        }
+    }
+}
+
+test "records that stay as long as they were never make the heap longer" {
+    let held: Held<u64> = Held.new()
+    let texts: Vec<Vec<u8>> = [Vec.filled(200, 1u8) for _ in 0u64..400]
+    let places: Vec<u64> = [i for i in 0u64..400]
+    let before: u64 = 0
+    for hour in 0i32..50 {
+        for i in 0..texts.len() { texts[i][(hour.to_u64() * 7 + i) % 200] = (hour + 2).to_u8() }
+        let told: Told<UnitRow> = held.tell_noted(at(hour), .Rows(400), places, { one, mut record =>
+            record.text(texts[one])
+            (uint.U128.from_u64(one), .Some(0u64))
+        }, { one => UnitRow { owner: 0, id: one.to_u32(), strength: 0, name: texts[one].clone() } })
+        if hour == 0 { before = held.lists.heap.len() } else { assert told is .Changed { rows, .. } && rows.len() == 400 && rows[399].name == texts[399] }
+        assert held.lists.heap.len() == before
+    }
+}
+
+test "a record that grows by a byte leaves the one behind it as it was" {
+    let held: Held<u64> = Held.new()
+    let texts: Vec<Vec<u8>> = [Vec.filled(10, (i + 1).to_u8()) for i in 0u64..20]
+    let places: Vec<u64> = [i for i in 0u64..20]
+    for hour in 0i32..200 {
+        let grown = hour.to_u64() * 7 % 20
+        if hour > 0 { texts[grown].push(hour.to_u8()) }
+        let told: Told<UnitRow> = held.tell_noted(at(hour), .Rows(20), places, { one, mut record =>
+            record.text(texts[one])
+            (uint.U128.from_u64(one), .Some(0u64))
+        }, { one => UnitRow { owner: 0, id: one.to_u32(), strength: 0, name: texts[one].clone() } })
+        // Whoever had lost a byte to his neighbour would be told as well.
+        if hour == 0 { assert told is .Whole(_) } else { assert told == .Changed { on: hour - 1, rows: [UnitRow { owner: 0, id: grown.to_u32(), strength: 0, name: texts[grown].clone() }], gone: [], kept: [] } }
+    }
+}
+
+test "where a row turns out to be another one, those behind it are asked for though nobody has named them" {
+    for running in [false, true] {
+        let held: Held<MarchNote> = Held.new()
+        let noted: Held<UnitNote> = Held.new()
+        let marches: Vec<March> = [march(5, "a"), march(7, "b"), march(9, "c")]
+        let units: Vec<Unit> = [unit(1, 5, 100, "a"), unit(1, 7, 100, "b"), unit(1, 9, 100, "c")]
+        let all: Vec<Recorded> = []
+        let _ = take_over(mut all, tell_marches(mut held, at(0), marches, false))
+        assert tell_noted(mut noted, at(0), units) is .Whole(_)
+        for one in mut marches {
+            one.is_other = false
+            one.is_quiet = running
+        }
+        marches[0] = march(6, "new")
+        units[0] = unit(1, 6, 100, "new")
+        noted.expects(.Some([true, false, false]))
+        assert tell_noted(mut noted, at(1), units) == .Changed { on: 0, rows: [told_row(1, 6, 100, "new")], gone: [key(1, 5)], kept: [] }
+        held.expects(.Some([true, false, false]))
+        held.only_runs([false, true, true])
+        for one in mut marches { one.is_quiet = false }
+        let told = held.tell_running(at(1), .Rows(3), marches, RUNS, { one, mut running =>
+            running.number(one.way)
+            running.optional(one.fuel)
+        }, { one, mut record =>
+            record.text(one.name)
+            (uint.U128.from_u64(one.id), MarchNote { target: one.target })
+        }, { before, now, is_same => (if before == now { 1u64 } else { 0 }) | (if is_same { 8u64 } else { 0 }) }, { one, note, _left_out => MarchRow { id: one.id, target: note.target, way: one.way, fuel: one.fuel, name: one.name.clone() } })
+        let _ = take_over(mut all, told)
+        assert all == wanted_of(marches)
+    }
+}

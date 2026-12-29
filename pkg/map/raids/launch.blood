@@ -273,7 +273,7 @@ fn LaunchHour.command_power(facts: LaunchHour, mut e: script.triggers.Evaluator,
 priv fn LaunchHour.command_capacity(facts: LaunchHour) -> i64 fails { content.Refused } {
     let row = facts.command_power_row()?
     let (most, factor) = (registered(row.max_command_power, "max_command_power")?, registered(row.max_command_power_factor, "max_command_power_mult")?)
-    (facts.hour.raids.rules.base_max_command_power + most) * (100_000 + factor) / 100_000 - row.allocated_command_power_raw
+    (ruled(facts.hour.raids.rules.base_max_command_power)? + most) * (100_000 + factor) / 100_000 - row.allocated_command_power_raw
 }
 
 /// How many bombs the country has for the kind of raid.
@@ -311,7 +311,9 @@ priv fn LaunchHour.convoys(facts: LaunchHour) -> i32 fails { content.Refused } {
     let .Some(every) = facts.hour.given.world.rows.countries[at].convoys_raw else { fail refused("the convoy cache is not valid this hour") }
     let free = (every / 100_000).to_i32()
     let own: view record.tables.domains.projects.RaidCountryInputRow = facts.inputs(facts.ours)?
-    for pair in 0..own.convoy_reservations.len() / 2 { if own.convoy_reservations[2 * pair].to_i32() <= facts.hour.raids.rules.naval_invasion_priority { free = free - own.convoy_reservations[2 * pair + 1].to_i32() } }
+    if own.convoy_reservations.len() < 2 { return free }
+    let priority = ruled(facts.hour.raids.rules.naval_invasion_priority)?
+    for pair in 0..own.convoy_reservations.len() / 2 { if own.convoy_reservations[2 * pair].to_i32() <= priority { free = free - own.convoy_reservations[2 * pair + 1].to_i32() } }
     free
 }
 /// Whether the country can pay for the kind of raid.
@@ -735,12 +737,23 @@ priv fn LaunchHour.force_for(facts: LaunchHour, mut e: script.triggers.Evaluator
 priv fn LaunchHour.wing_range(facts: LaunchHour, wing: u64) -> i64 fails { content.Refused } {
     let read: Result<Option<record.tables.domains.air.AirWingRow>, record.Invalid> = try facts.hour.frame.find_by(wing)
     let sources: view map.reads.air.FrameSources = map.cards.lent(facts.ranges)?
-    let rules = facts.hour.raids.rules
+    let rules: view RaidRules = facts.hour.raids.rules
     match read {
         .Err(invalid) => fail refused(invalid.why)
         .Ok(.None) => fail refused("a wing of the hour is not in AirWings")
-        .Ok(.Some(row)) => map.reads.air.wing_range(row, map.reads.air.RangeDefines { map_scale: rules.map_scale, ace_wing_size: rules.ace_wing_size, ace_wing_size_max_bonus: rules.ace_wing_size_max_bonus }, sources) catch { record.Invalid { why } => fail refused(why) }
+        .Ok(.Some(row)) => {
+            // Without an ace nobody asks how much one counts for.
+            let ace: [i64; 2] = if rules.ace_wing is .Err(_) && !counts_ace(row, sources) { [0, 0] } else { ruled(rules.ace_wing)? }
+            let map_scale = ruled(rules.map_scale)?
+            map.reads.air.wing_range(row, map.reads.air.RangeDefines { map_scale, ace_wing_size: ace[0], ace_wing_size_max_bonus: ace[1] }, sources) catch { record.Invalid { why } => fail refused(why) }
+        }
     }
+}
+/// Whether an ace flies with the wing. One that can't be read is told by `wing_range`.
+fn counts_ace<S: map.reads.air.RangeSources>(wing: record.tables.domains.air.AirWingRow, sources: S) -> bool {
+    if wing.ace == 0 { return false }
+    let read = try map.reads.air.RangeSources.ace(sources, wing.ace)
+    read is .Ok(.Some(ace)) && ace.alive != 0 && ace.wing != 0
 }
 /// Whether a unit meets one block of needs.
 priv fn LaunchHour.meets(facts: LaunchHour, mut e: script.triggers.Evaluator, block: content.raids.UnitRequirement, needs: [Result<Admitted, str>], tokens: [Result<Option<u32>, script.triggers.Failure>], mut words: PoolWords, unit: RaidUnit) -> script.triggers.Eval {
@@ -916,10 +929,10 @@ priv fn LaunchHour.transport_range(facts: LaunchHour) -> Option<i64> fails { con
     hour.has_all(.VariantStats)?
     for variant in designs { if hour.frame.spot(.VariantStats, number_key(variant)) is .Some(own) && own.state(DESIGN_RANGE) != .Value { fail refused("variant $variant stat `air_range` was withheld") } }
     let factor = registered(facts.inputs(facts.ours)?.air_range_factor, "air_range_factor")?
-    let best: Option<i64> = .None
+    let (best, scale): (Option<i64>, i64) = (.None, ruled(hour.raids.rules.map_scale)?)
     for variant in designs {
         let .Some(own) = hour.frame.spot(.VariantStats, number_key(variant)) else { fail refused("a stockpiled transport variant has no recorded stats") }
-        let range = (factor + 100_000) * map.reads.air.to_map(own.number(DESIGN_RANGE), hour.raids.rules.map_scale) / 100_000
+        let range = (factor + 100_000) * map.reads.air.to_map(own.number(DESIGN_RANGE), scale) / 100_000
         best = .Some(if best is .Some(before) { std.num.max(before, range) } else { range })
     }
     best
@@ -935,11 +948,12 @@ priv fn LaunchHour.division_limit(facts: LaunchHour, kind: content.raids.RaidTyp
         return match transport { .Some(.Ok(.Some(best))) => factor * third(best) / 100_000, .Some(.Err(why)) => fail refused(why), _ => NO_LIMIT }
     }
     if categories & CONVOYS != 0 {
-        let rules = facts.hour.raids.rules
+        let rules: view RaidRules = facts.hour.raids.rules
+        let (scale, farthest) = (ruled(rules.map_scale)?, ruled(rules.naval_commando_distance)?)
         let more = registered(facts.inputs(facts.ours)?.naval_commando_range_factor, "naval_commando_raid_distance")?
-        let kilometres = (more + 100_000) * rules.naval_commando_distance / 100_000 * factor / 100_000
-        if rules.map_scale == 0 || !map.reads.air.is_finite(kilometres) { return 0xffff_ffff * 100_000 / 300_000 }
-        let pixels = kilometres * 100_000 / rules.map_scale
+        let kilometres = (more + 100_000) * farthest / 100_000 * factor / 100_000
+        if scale == 0 || !map.reads.air.is_finite(kilometres) { return 0xffff_ffff * 100_000 / 300_000 }
+        let pixels = kilometres * 100_000 / scale
         return if pixels < -0x7fff_ffff_ffff_fffe || pixels > 0x7fff_ffff_ffff_fffe { 0xffff_ffff } else { pixels * 100_000 / 300_000 }
     }
     NO_LIMIT

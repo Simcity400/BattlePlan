@@ -57,6 +57,8 @@ pub struct MapOptions {
     pub report: bool = false
     /// Open windows and raid details read visibility even above the fog cutoff.
     pub needs_vision: bool = false
+    /// Open raid lists and pending raid clicks need raid offers even above the raid-icon cutoff.
+    pub needs_offers: bool = false
 }
 
 /// Whether raids are shown at all: their icons, or their arrows with what flies along them.
@@ -100,6 +102,10 @@ pub struct Heights {
 
 pub fn Heights.below(camera: Heights, limit: f32) -> bool { camera.height < limit || (camera.target is .Some(target) && target < limit) }
 
+/// Whether it is below, or on its way down to three times the limit or less. What takes many pictures to reach the card is begun there, so that it is whole for the first picture that shows it.
+pub fn Heights.nears(camera: Heights, limit: f32) -> bool { camera.below(limit) || camera.target is .Some(target) && target < camera.height && target < limit * NEARLY }
+priv const NEARLY: f32 = 3.0f32
+
 pub fn Heights.reaches(camera: Heights, limit: f32) -> bool { camera.height >= limit || (camera.target is .Some(target) && target >= limit) }
 
 /// The ground that a camera shows, in map units, with room for what stands just outside of it.
@@ -110,6 +116,10 @@ pub struct Ground {
     pub south: f32
     pub north: f32
 }
+
+/// Whether all of the other one lies in this ground.
+pub fn Ground.holds(ground: Ground, other: Ground) -> bool { ground.west <= other.west && ground.east >= other.east && ground.south <= other.south && ground.north >= other.north }
+pub fn Ground.size(ground: Ground) -> f32 { (ground.east - ground.west) * (ground.north - ground.south) }
 
 /// Whether a province has some of its box in the ground, also where the camera looks over the seam between the map's east and west end.
 /// False for a province without pixels. It is wider than the camera, which `Admission` tells.
@@ -134,6 +144,10 @@ pub struct Limits {
     pub units: f32
     /// SHIPS_DISTANCE_CUTOFF
     pub ships: f32
+    /// NAVAL_MINES_DISTANCE_CUTOFF
+    pub mines: f32 = 0.0f32
+    /// NMapMode.DEPLOYED_GENERAL_FRONT_LINE_MAX_CAMERA_HEIGHT, inclusive.
+    pub generals: f32 = 0.0f32
     /// UNIT_ARROW_DISTANCE_CUTOFF
     pub unit_arrows: f32
     /// LAND_COMBAT_DISTANCE_CUTOFF

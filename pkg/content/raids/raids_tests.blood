@@ -130,3 +130,49 @@ test "what the windows of a raid show: pictures, the risk of the worst end, and 
     assert odd.refused == .Some("target_icon: a block where one value is stored")
     assert odd.level(3) is .Some(told) && told.victim.len() == 1
 }
+
+/// The signs of one opening, and what it had to make.
+priv fn signs_at_opening(root: str, campaign: (content.layers.Identity, Vec<u8>)) -> str needs { content.Reading } fails { content.Failure, exe.Invalid } {
+    let mount = content.layers.mounted_again(root, campaign.0, campaign.1)?
+    defer content.script.close_sample(move mount)
+    let known = content.script.Vocabulary.of(content.layers.made_words(RAID_WORDS)?)
+    let words = content.script.sample_words()
+    words.identity = known.identity
+    words.grammar = known.grammar
+    words.names = known.names
+    mount.words = words
+    mount.keep_in("$root/cache/pieces", "1")
+    let names = content.script.sample_names()
+    let layers = mount.layers()
+    let _ = layers.followed("names", { _ => .Ok(1u64) })?
+    let equipment = content.names.equipment.read(layers, names)?
+    let nothing = content.names.buildings.Buildings.default()
+    let own = signs(layers, names, equipment, nothing)?
+    let anew = read(layers, names, equipment, nothing)?
+    let icons = [kind.base_icon() for kind in anew.types]
+    let (made, faults) = (mount.made(), mount.keep_made())
+    "${std.text.join(own, " ")}${if own == icons { "" } else { " for ${std.text.join(icons, " ")}" }}, made ${std.text.join(made, " ")}${std.text.join(faults, " ")}"
+}
+priv const RAID_WORDS: [str; 4] = ["types", "category", "days_to_prepare", "name"]
+
+test "the signs that an older campaign of an updated mod keeps are whole for today's, and each has those that it may tell" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-raid-signs")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let base = folder.path().replace("\\", "/")
+        // Whether somebody saw the names of the mod before its update: only then is it known that one of the two raids is the same.
+        for was_seen in [false, true] {
+            let root = "$base/$was_seen"
+            let own_mod = "$root/steamapps/workshop/content/394360/111/common"
+            content.layers.installation(root)?
+            content.layers.put("$own_mod/raids/a.txt", "types = { one = { days_to_prepare = 7 } two = { days_to_prepare = 8 } }")?
+            content.layers.keep_words("$root/steamapps/common/Game", "$root/cache", content.layers.made_words(RAID_WORDS)?)?
+            let old = if was_seen { content.layers.remembered_in(root)? } else { content.layers.recorded_in(root)? }
+            content.layers.put("$own_mod/raids/a.txt", "types = { one = { days_to_prepare = 7 } two = { days_to_prepare = 9 } }")?
+            let now = content.layers.recorded_in(root)?
+            let told = [signs_at_opening(root, old)?, signs_at_opening(root, now)?, signs_at_opening(root, old)?]
+            let of_old = if was_seen { "GFX_raid_type_icon_one" } else { "" }
+            assert told == ["$of_old, made raid-signs", "GFX_raid_type_icon_one GFX_raid_type_icon_two, made ", "$of_old, made "]
+        }
+    }
+}

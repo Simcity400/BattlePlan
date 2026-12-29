@@ -135,7 +135,7 @@ pub struct NavalSinkings {
     pub dark: Vec<facts.kit.DarkHours>
     pub reasons: Vec<Vec<u8>>
 }
-priv fn NavalSinkings.nothing() -> NavalSinkings { NavalSinkings { ships: [], readings: [], copies: [], places: [], words: [], dark: [], reasons: [] } }
+fn NavalSinkings.nothing() -> NavalSinkings { NavalSinkings { ships: [], readings: [], copies: [], places: [], words: [], dark: [], reasons: [] } }
 impl facts.sweep.Lasting for NavalSinkings {
     fn name() -> str { "naval-sinkings" }
     fn version() -> u32 { 1 }
@@ -169,7 +169,7 @@ fn words_bytes(words: Vec<SunkWord>) -> u64 {
     bytes
 }
 /// The copies of a reading, from place to place.
-priv fn NavalSinkings.span(found: NavalSinkings, reading: u64) -> (u64, u64) {
+fn NavalSinkings.span(found: NavalSinkings, reading: u64) -> (u64, u64) {
     (found.readings[reading].first.to_u64(), if reading + 1 < found.readings.len() { found.readings[reading + 1].first.to_u64() } else { found.copies.len() })
 }
 /// Why the list could not be read at an hour.
@@ -420,7 +420,7 @@ priv fn replay_sinkings(found: NavalSinkings, first: i32, last: i32, move start:
     let (log, _) = book.finish(last)
     (SinkingsLog { log, rows, start: SeenSinkings.nothing() }, seen)
 }
-priv fn entry_bytes(entry: record.tables.base.SunkShipEntry) -> Vec<u8> {
+fn entry_bytes(entry: record.tables.base.SunkShipEntry) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     record.rows.Value.put(entry, mut out) catch { _ => assert false }
     out.view_of().to_vec()

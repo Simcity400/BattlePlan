@@ -230,6 +230,7 @@ fn UnitsShown.choose(mut shown: UnitsShown, first: u64, end: u64, step: PictureS
     let counts: [u16; 0x26] = [0; 0x26]
     for at in first..end {
         let own = shown.candidates[at]
+        if glides.is_absent(own.unit) { continue }
         let kind = own.kind.to_u64()
         if kind >= STACK_KINDS || counts[kind] == MOST_OF_A_KIND { continue }
         counts[kind] = counts[kind] + 1
@@ -569,10 +570,21 @@ fn UnitsShown.glide(mut shown: UnitsShown, mut glides: map.reads.routes.Glides) 
         let made = Glide { unit: own.unit, base: own.at, at: spot.at, turn: 0.0, scale: 1.0 }
         if spot.drawn is .Some(there) {
             // Between the places of two hours a unit goes straight and keeps its turn.
-            if !spot.is_between && there.heading is .Some(heading) { made.turn = heading + MESH_FORWARD - own.rotation }
+            if (!spot.is_between || spot.at == there.at) && there.heading is .Some(heading) { made.turn = heading + MESH_FORWARD - own.rotation }
             if there.scale is .Some(size) && own.scale > 0.0f32 { made.scale = size / own.scale }
         }
         shown.glides.push(made)
+    }
+    // A stale layer may still use a departed unit's model for a surviving stack.
+    // Only drop that model when its current leader is gone too.
+    if glides.has_absences() {
+        let places = shown.places.view_of()
+        shown.figures.retain { figure =>
+            let unit = figure.standing.unit
+            if !glides.is_absent(unit) { return true }
+            let at = places.partition_point({ own => own.unit < unit })
+            at < places.len() && places[at].unit == unit && !glides.is_absent(places[at].lead)
+        }
     }
 }
 fn UnitsShown.glide_of(shown: UnitsShown, unit: map.base.Unit) -> Option<Glide> {

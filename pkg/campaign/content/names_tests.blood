@@ -53,7 +53,7 @@ test "after an update only names whose definitions are still the campaign's are 
         let bytes = written?
         let memory = content.layers.Memory.new()
         let stop = content.layers.Stop.new()
-        for step in ["recorded", "updated", "again", "unseen", "removed", "removed unseen", "without the game"] {
+        for step in ["recorded", "updated", "again", "unseen", "removed", "removed unseen", "without the game", "empty installation"] {
             if step == "updated" {
                 lay_file("$first/localisation/english/replace/a_l_english.yml", words("GER_gun: \"New rifle\""))?
                 lay_file("$first/common/characters/of_mod.txt", "characters = { made_one = { name = \"Wrong Adviser\" } }")?
@@ -66,6 +66,10 @@ test "after an update only names whose definitions are still the campaign's are 
             let places = content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/$step", recorder_dir: if step.ends_with("unseen") { "" } else { "$root/recorder" } }
             if step == "again" { places.cache_dir = "$root/updated" }
             if step == "without the game" { places.game_dir = "" }
+            if step == "empty installation" {
+                places.game_dir = "$root/empty"
+                lay_file("$root/empty/hoi4.exe", "")?
+            }
             let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
             let files = Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
             defer files.close()
@@ -97,7 +101,7 @@ test "after an update only names whose definitions are still the campaign's are 
                         assert helmet == facts.shared.plain_text("Generic helmet") && is_told(one, "Mod 111") && other.is_err() && twice.is_err() && (try own.check_order(.Units)).is_err()
                         assert files.mounts[0].names_told() is .Some(line) && line.starts_with("Names come from today's game files: Mod 111 changed since the recording")
                     }
-                    "without the game" => {
+                    "without the game" | "empty installation" => {
                         // Somebody was sent the recording. Nothing of today can be taken for the campaign's, so a name stays what the recording says, and why.
                         for name in [facts.shared.localised(.Some("GER"), "gun"), facts.kit.text_of("helm")] { assert name is .Part { value: key, reason, .. } && (key.text() == "gun" || key.text() == "helm") && reason.text().contains("not installed") }
                     }

@@ -189,33 +189,6 @@ priv fn given_back(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surf
     marks.mark(told == std.text.join(["success, $wanted" for _ in 0..4], ", ") && after == 3, "a size that is refused behind a failed frame $rule: $told, then $after of 3 pictures")?
 }
 
-/// With Direct3D 12 the program waits before it draws until the window has a turn for it, and not only when it shows what it drew: else
-/// more pictures would lie waiting than were asked for. A computer that is too busy to be ahead of the screen has nothing to wait for,
-/// so it gets some more rounds.
-priv fn waits_its_turn(mut marks: Marks, mut card: wgpu.Card, place: wgpu.Window) needs { wgpu.Gpu, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
-    if card.about.backend != .Dx12 { return }
-    let surface = card.new_surface(place)?
-    defer wgpu.Surface.close(move surface)
-    let wanted = wgpu.SurfaceAsk { latency: 1, ..plain_ask(surface, card)? }
-    surface.configure(card, wanted)?
-    let (waited, rounds): (u64, u64) = (0, 0)
-    while waited < 30 && rounds < 10 {
-        waited = 0
-        rounds += 1
-        for _ in 0..60 {
-            let from = std.sys.Clock.now()
-            let acquired = surface.acquire(card)?
-            if std.sys.Clock.now() - from > 1_000_000 { waited += 1 }
-            if acquired is .Ready { texture, .. } {
-                defer texture.release()
-                draw_into(mut card, texture, wanted.format, .None)?
-                surface.present(card)?
-            }
-        }
-    }
-    marks.mark(waited >= 30, "with one picture waiting at most, $waited of 60 were waited for before they were drawn, seen in round $rounds")?
-}
-
 /// The window itself goes while its picture is out. X11 ends a program that draws into a window that is gone, so only Windows is asked.
 priv fn window_first(mut marks: Marks, mut card: wgpu.Card) needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     if std.os.target() is .Windows {
@@ -268,7 +241,6 @@ pub fn orders(ask: wgpu.CardAsk) -> bool needs { std.sys.Clock, wgpu.Gpu, Window
     {
         let card = wgpu.Card.open(ask)?
         defer wgpu.Card.close(move card)
-        waits_its_turn(mut marks, mut card, place)?
         surface_first(mut marks, mut card, place)?
         {
             let surface = card.new_surface(place)?
@@ -314,19 +286,4 @@ pub fn broken(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdi
     let answer = try surface.configure(card, wanted)
     say(if answer is .Err(fault) { fault.told() } else { "it was set up all the same" })?
     true
-}
-
-/// "amdihk64.dll", the library of AMD's Direct3D 12 driver whose thread outlives its device.
-const DRIVER: [u16; 13] = [97, 109, 100, 105, 104, 107, 54, 52, 46, 100, 108, 108, 0]
-
-/// Listing the cards with Direct3D 12 opens AMD's driver and lets it go again. It must not be unloaded.
-pub fn stays(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
-    let marks = Marks {}
-    if std.os.target() is .Windows {
-        let before = Windows.module_named(DRIVER)
-        wgpu.Card.close(wgpu.Card.open(ask)?)
-        let after = Windows.module_named(DRIVER)
-        marks.mark(before == 0 && after != 0, "AMD's driver was not there before and is there after the card has closed")?
-    } else { () }
-    marks.failed == 0
 }

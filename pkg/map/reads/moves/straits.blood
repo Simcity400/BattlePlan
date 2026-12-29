@@ -68,9 +68,12 @@ pub fn StraitVerdicts.ask_hour(mut verdicts: StraitVerdicts, on: record.file.Rec
 pub fn StraitVerdicts.follow(mut verdicts: StraitVerdicts, on: record.file.Recording, kept: record.hour.Kept, basis: map.world.Basis, facts: script.triggers.Facts, content: MoveContent, at: record.file.RunHour, through: i32, goes_on: () -> bool) needs { record.file.Reading, std.tasks.Tasks } {
     let asking = Asking.of(basis, facts, content)
     verdicts.all_steady = .Some(!asking.steady.contains(false))
-    // The keys of the tables are looked at at every hour of a change.
-    let tables: Vec<record.file.TableId> = [.Recorded(table.id()) for table in USUAL_SOURCES]
-    let keys = record.hour.Kept.of_keys(on, tables, [at.run])
+    // The keys of the tables are looked at at every hour of a change; a single hour needs no full-run scan.
+    let owned_keys: Vec<record.hour.Kept> = if at.hour >= through { [] } else {
+        let tables: Vec<record.file.TableId> = [.Recorded(table.id()) for table in USUAL_SOURCES]
+        [record.hour.Kept.of_keys(on, tables, [at.run])]
+    }
+    let keys: view record.hour.Kept = if owned_keys.is_empty() { kept } else { owned_keys[0] }
     let place = verdicts.runs.find_index({ own => own.is_whole && own.run == at.run && own.last.saturating_add(1) == at.hour }) ?? verdicts.runs.len()
     if place == verdicts.runs.len() { verdicts.runs.push(RunVerdicts { run: at.run, first: at.hour, last: at.hour.saturating_sub(1), is_whole: true, tracks: [[] for _ in 0..verdicts.rules * verdicts.countries.len()] }) }
     let (hour, is_open) = (at.hour, true)

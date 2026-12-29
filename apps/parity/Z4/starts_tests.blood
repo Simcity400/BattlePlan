@@ -267,3 +267,148 @@ test "a list of words is held to the words as well" {
     b.upgrade_tokens = [7, 8]
     assert differing(.FactionAccounts, 7, table_of([a])?, table_of([b])?, .None, two_starts(), false, words, .None)?.wrong == 1
 }
+
+priv fn gap_scope(country: u32, state: i32) -> record.tables.base.EventFeedScope {
+    let scope: record.tables.base.EventFeedScope = record.rows.Value.zero()
+    scope.country = country
+    scope.state = state
+    scope
+}
+
+priv fn gap_history(read_hour: i32, coverage: record.tables.domains.events.EventFeedCoverage, move events: Vec<record.tables.domains.events.EventFeedEvent>, tokens: str, move scopes: Vec<record.tables.base.EventFeedScope>) -> record.tables.domains.events.EventFeedHistoryRow fails { record.Invalid } {
+    let row: record.tables.domains.events.EventFeedHistoryRow = blank(0, 0)?
+    row.read_hour = read_hour
+    row.coverage = coverage
+    row.script_tokens = std.bytes.of_str(tokens)
+    row.script_scopes = move scopes
+    let settled: u64 = 0
+    for ev in events { if ev.source != .Annex { settled += 1 } }
+    row.counts = .Some(record.tables.domains.events.EventFeedCounts { acquired: settled, settled, failed: 0, rejected: 0 })
+    row.put_entries(move events)
+    row
+}
+
+priv fn gap_event(sequence: u64, age: u32, actor_id: u32, token_start: u32, token_len: u32, scope_start: u32, scope_len: u32) -> record.tables.domains.events.EventFeedEvent {
+    let actor = record.tables.domains.events.EventFeedCountry { reference: actor_id, id: actor_id, instance: 1 }
+    let nobody = record.tables.domains.events.EventFeedCountry.NOBODY
+    let script = record.tables.domains.events.EventFeedScript {
+        token_start, token_len, scope_start, scope_len, native_event: .None, instance: .None, option: .None, country_target: .None, numeric_target: .None
+        token_unrecorded: false, scope_unrecorded: false, change: .None, lifecycle: .None, days: .None
+    }
+    record.tables.domains.events.EventFeedEvent { sequence, age, source: .ScriptEvent, actor, target: nobody, cause: .NotRecorded, script: .Some(script) }
+}
+
+test "R14 gap events permit justified prior coverage and reject dropped or edited H+1 events or scopes" {
+    let hour = 106i32
+    let old_ev = gap_event(1, 2, 10, 0, 3, 0, 1)
+    let new_ev = gap_event(2, 0, 20, 3, 3, 1, 1)
+    let fresh_new = gap_event(10, 0, 20, 0, 3, 0, 1)
+    let baseline_script = record.tables.domains.events.EventFeedScript {
+        token_start: 0, token_len: 0, scope_start: 0, scope_len: 0, native_event: .None, instance: .Some(1), option: .None, country_target: .None, numeric_target: .None
+        token_unrecorded: false, scope_unrecorded: false, change: .Some(.Decision(record.tables.domains.events.DecisionChange { operation: .Store, container: 1 })), lifecycle: .None, days: .None
+    }
+    let baseline = record.tables.domains.events.EventFeedEvent {
+        sequence: 9, age: 0, source: .ScriptState, actor: record.tables.domains.events.EventFeedCountry.NOBODY, target: record.tables.domains.events.EventFeedCountry.NOBODY
+        cause: .NotRecorded, script: .Some(baseline_script)
+    }
+    let ours_ok = table_of([gap_history(hour, .Complete, [old_ev, new_ev], "oldnew", [gap_scope(10, 1), gap_scope(20, 42)])?])?
+    let fresh_ok = table_of([gap_history(hour, .Partial, [baseline, fresh_new], "new", [gap_scope(20, 42)])?])?
+    let good = judge_feed_after_gap(ours_ok.clone(), fresh_ok.clone(), hour)?
+    assert good.wrong == 0 && good.right > 0
+    // Dropping the H+1 event fails with its key and date.
+    let ours_dropped = table_of([gap_history(hour, .Complete, [old_ev], "old", [gap_scope(10, 1)])?])?
+    let dropped = judge_feed_after_gap(ours_dropped, fresh_ok.clone(), hour)?
+    assert dropped.wrong == 1 && dropped.lines.any({ line => line.contains("seq 10") && line.contains("hour 106") })
+    // Editing the H+1 event's script scope fails with its key and date.
+    let ours_scope = table_of([gap_history(hour, .Complete, [old_ev, new_ev], "oldnew", [gap_scope(10, 1), gap_scope(20, 99)])?])?
+    let bad_scope = judge_feed_after_gap(ours_scope, fresh_ok.clone(), hour)?
+    assert bad_scope.wrong == 1 && bad_scope.lines.any({ line => line.contains("script_scopes") && line.contains("seq 2") && line.contains("hour 106") })
+    // Old event without justified prior coverage (Partial vs Partial) fails.
+    let ours_unjustified = table_of([gap_history(hour, .Partial, [old_ev, new_ev], "oldnew", [gap_scope(10, 1), gap_scope(20, 42)])?])?
+    assert judge_feed_after_gap(ours_unjustified, fresh_ok, hour)?.wrong >= 1
+
+    // FeedEvents: derived keys carry (pack.generation, event.sequence) per derived/world/feed.blood:136 (seq 2 vs seq 10 across a gap).
+    let old_row: record.tables.derived.FeedEventRow = blank(1, 1)?
+    old_row.hour = 104
+    old_row.read_hour = hour
+    let h1_ours: record.tables.derived.FeedEventRow = blank(1, 2)?
+    h1_ours.hour = hour
+    h1_ours.read_hour = hour
+    h1_ours.scopes = .Value([gap_scope(20, 42)])
+    let h1_fresh: record.tables.derived.FeedEventRow = blank(1, 10)?
+    h1_fresh.hour = hour
+    h1_fresh.read_hour = hour
+    h1_fresh.scopes = .Value([gap_scope(20, 42)])
+    let marker: record.tables.derived.FeedEventRow = blank(record.tables.derived.FeedEventRow.DERIVED, hour.to_u32().to_u64() << 32)?
+    marker.hour = hour
+    marker.read_hour = hour
+    marker.kind = record.tables.derived.FeedEventRow.READ_INCOMPLETE
+    let fe_ours = table_of([old_row.clone(), h1_ours.clone()])?
+    let fe_fresh = table_of([h1_fresh.clone(), marker.clone()])?
+    let fe_good = judge_feed_events_after_gap(fe_ours.clone(), fe_fresh.clone(), hour, true)?
+    assert fe_good.wrong == 0 && fe_good.right >= 2
+    // Without prior coverage, old_row in ours is rejected.
+    assert judge_feed_events_after_gap(fe_ours.clone(), fe_fresh.clone(), hour, false)?.wrong >= 1
+    // Dropping the H+1 row fails with its key and date.
+    let fe_dropped = judge_feed_events_after_gap(table_of([old_row.clone()])?, fe_fresh.clone(), hour, true)?
+    assert fe_dropped.wrong == 1 && fe_dropped.lines.any({ line => line.contains("0x1000000000000000a") && line.contains("hour 106") })
+    // Editing the H+1 row's scope fails with its key and date.
+    let h1_edited = h1_ours.clone()
+    h1_edited.scopes = .Value([gap_scope(20, 99)])
+    let fe_edited = judge_feed_events_after_gap(table_of([old_row, h1_edited])?, fe_fresh, hour, true)?
+    assert fe_edited.wrong == 1 && fe_edited.lines.any({ line => line.contains("0x10000000000000002") && line.contains("hour 106") })
+}
+
+priv fn linked_feed_row(sequence: u64) -> record.tables.derived.FeedEventRow fails { record.Invalid } {
+    let row: record.tables.derived.FeedEventRow = blank(1, sequence)?
+    row.instance = .Some(231)
+    row.native_event_kind = .Some(1)
+    row.native_event_id = .Some(13)
+    row.hour = 106
+    row.read_hour = 106
+    row.kind = std.arena.Ordinal.index(record.tables.domains.events.EventFeedSource.ScriptEvent).to_u8()
+    row
+}
+
+test "reader game issued event instance remains equal at recovery" {
+    let picked = linked_feed_row(2)?
+    picked.instance = .Some(231)
+    let fresh = linked_feed_row(10)?
+    fresh.instance = .Some(231)
+    let before = judge_feed_events_after_gap(table_of([picked.clone()])?, table_of([fresh.clone()])?, 106, true)?
+    assert before.wrong == 0
+    fresh.instance = .Some(232)
+    let changed = judge_feed_events_after_gap(table_of([picked])?, table_of([fresh])?, 106, true)?
+    assert changed.wrong >= 1
+}
+
+test "reader child must point at the corresponding opening row" {
+    let opened = linked_feed_row(2)?
+    let other = linked_feed_row(3)?
+    let picked = linked_feed_row(4)?
+    opened.actor_reference = 1
+    other.actor_reference = 2
+    other.instance = .Some(232)
+    picked.actor_reference = 1
+    picked.kind = std.arena.Ordinal.index(record.tables.domains.events.EventFeedSource.EventOption).to_u8()
+    picked.option = .Some(0)
+    picked.opener = .Some(2)
+    picked.opener_hour = .Some(106)
+    let first = linked_feed_row(10)?
+    let second = linked_feed_row(11)?
+    let fresh = linked_feed_row(12)?
+    first.actor_reference = 1
+    second.actor_reference = 2
+    second.instance = .Some(232)
+    fresh.actor_reference = 1
+    fresh.kind = picked.kind
+    fresh.option = .Some(0)
+    fresh.opener = .Some(10)
+    fresh.opener_hour = .Some(106)
+    let a = table_of([opened, other, picked])?
+    let before = judge_feed_events_after_gap(a.clone(), table_of([first.clone(), second.clone(), fresh.clone()])?, 106, true)?
+    assert before.wrong == 0
+    fresh.opener = .Some(11)
+    let changed = judge_feed_events_after_gap(a, table_of([first, second, fresh])?, 106, true)?
+    assert changed.wrong >= 1
+}

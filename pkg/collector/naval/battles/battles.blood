@@ -59,7 +59,7 @@ struct Places {
 /// What the last hour told.
 priv struct TellHeld {
     details: collector.projection.Held<bool>
-    ships: collector.projection.Held<bool>
+    ships: collector.projection.Held<ShipNote>
     bases: collector.projection.Held<bool>
     trees: collector.projection.Held<u64>
     samples: collector.projection.Rows<record.tables.base.NavalModifierTreeSampleRow>
@@ -170,10 +170,10 @@ pub fn Battles.tell(mut battles: Battles, at: collector.projection.At, stretch: 
             note_battle(one, battles.buffers, mut lists)
             (uint.U128.from_u64(one.combat), .Some(true))
         }, { one => battle_row(one, battles.buffers) }) })
-        ships: times.timed(.NavalCombatShips, { mut _times => held.ships.tell_noted(stretch.at(.NavalCombatShips, hour), battles.went.participants, battles.ships, { one, mut lists =>
-            note_ship(one, battles.buffers, mut lists)
-            (one.member.key(), .Some(true))
-        }, { one => ship_row(one, battles.buffers) }) })
+        ships: times.timed(.NavalCombatShips, { mut _times => held.ships.tell_cells(stretch.at(.NavalCombatShips, hour), battles.went.participants, battles.ships
+            { one, mut lists => (one.member.key(), note_ship(one, battles.buffers, mut lists)) }
+            { before, now, is_same => same_of_ship(before, now, is_same) }
+            { one, _note, left_out => ship_row(one, battles.buffers, left_out) }) })
         air_base_wings: times.timed(.NavalCombatAirBaseWingHandles, { mut _times => held.bases.tell_noted(stretch.at(.NavalCombatAirBaseWingHandles, hour), battles.bases_went, battles.bases, { one, mut lists =>
             note_ids(part(battles.base_wings, [one.wings_start, one.wings_len]), mut lists)
             (uint.U128.from_u64(one.base), .Some(true))

@@ -53,6 +53,8 @@ test "what a click on the bar and its lists does" {
     // The second button opens the list only for a slot that can be changed.
     assert open.press(slots, changeable, .Slot(2), true) == .Nothing && open == .Closed && open.press(slots, changeable, .Slot(7), true) == .Nothing && open == .Assign(7)
     assert open.press(slots, changeable, .Slot(8), true) == .Nothing && open == .Assign(8) && open.press(slots, changeable, .Slot(2), true) == .Nothing && open == .Assign(8)
+    // The second button once more on the slot whose list is open closes it.
+    assert open.press(slots, changeable, .Slot(8), true) == .Nothing && open == .Closed && open.press(slots, changeable, .Slot(8), true) == .Nothing && open == .Assign(8)
     assert open.press(slots, changeable, .Entry("supply"), false) == .Slots(["resistance", "compliance", "supply", "raids", "factions"]) && open == .Closed
     assert open.press(slots, changeable, .All, false) == .Nothing && open == .All
     // A mode of the list is chosen and the list stays; the second button closes it.
@@ -67,10 +69,9 @@ test "why a mode has nothing to show" {
 }
 test "the hover of a mode" {
     let mode = ModeButton { mode: stock(.Raids), token: "raids", frame: .Some(16), sprite: .None, unavailable: .None, name: "Raids", tooltip: "Shows raids", description: "" }
-    let hint = map.raids.RaidQuiet.NoRaids.words()
-    assert mode_hover_text(mode, .None, "Click") == "Shows raids\nClick" && mode_hover_text(mode, .Some(hint.clone()), "Click") == "Shows raids\nNo raids are under way\nClick" && mode_hover_text(mode, .None, "") == "Shows raids"
+    assert mode_hover_text(mode, "Click") == "Shows raids\nClick" && mode_hover_text(mode, "") == "Shows raids"
     mode.unavailable = .Some("Not in this recording")
-    assert mode_hover_text(mode, .Some(hint), "Click") == "Shows raids\nNot in this recording"
+    assert mode_hover_text(mode, "Click") == "Shows raids\nNot in this recording"
 }
 test "how far the list grows for modes of mods" {
     let slot = content.gui.native.Coordinate.pixels(28)
@@ -79,13 +80,13 @@ test "how far the list grows for modes of mods" {
     assert (try grown_by(slot, 3, "list")) is .Err(_)
 }
 test "the bar grows from the corner that it stands in" {
-    let .Some(corner) = corner_zoom([1500.0, 900.0, 1900.0, 1060.0], [1920.0, 1080.0], 1.5) else { assert false; return }
+    let .Some(corner) = corner_zoom([1500.0, 900.0, 1900.0, 1060.0], [1920.0, 1080.0], 1.5, false) else { assert false; return }
     assert corner.pivot == [1900.0, 1060.0] && corner.scale == 1.5 && corner.point([1500.0, 900.0]) == [1300.0, 820.0]
-    // As far as there is room, but never smaller than the game has it.
-    let .Some(tight) = corner_zoom([0.0, 0.0, 1600.0, 100.0], [1920.0, 1080.0], 2.0) else { assert false; return }
-    assert tight.pivot == [0.0, 0.0] && tight.scale == 1.2f32
-    assert corner_zoom([0.0, 0.0, 1919.0, 100.0], [1000.0, 1080.0], 2.0) is .None && corner_zoom([1500.0, 900.0, 1900.0, 1060.0], [1920.0, 1080.0], 1.0) is .None
-    let .Some(small) = corner_zoom([1500.0, 900.0, 1900.0, 1060.0], [1920.0, 1080.0], 0.5) else { assert false; return }
+    // A full map draws the requested scale even if the edge is clipped.
+    let .Some(tight) = corner_zoom([0.0, 0.0, 1600.0, 100.0], [1920.0, 1080.0], 2.0, false) else { assert false; return }
+    assert tight.pivot == [0.0, 0.0] && tight.scale == 2.0f32
+    assert corner_zoom([0.0, 0.0, 1919.0, 100.0], [1000.0, 1080.0], 2.0, true) is .None && corner_zoom([1500.0, 900.0, 1900.0, 1060.0], [1920.0, 1080.0], 1.0, false) is .None
+    let .Some(small) = corner_zoom([1500.0, 900.0, 1900.0, 1060.0], [1920.0, 1080.0], 0.5, false) else { assert false; return }
     assert small.scale == 0.5
 }
 
@@ -119,7 +120,16 @@ test "which point of the map lies under the pointer" {
     assert world_point([1676.0, 2000.0], image, [5632, 2048]) == .Some([2816.0, 0.0]) && world_point([1676.0, 964.0], [1500, 900, 0, 128], [5632, 2048]) is .None && world_point([std.f32.NAN, 964.0], image, [5632, 2048]) is .None
 }
 test "when the small map slides away by itself" {
-    assert !crowds([400, 200], [1920, 1080]) && crowds([1000, 200], [1920, 1080]) && crowds([400, 361], [1920, 1080])
+    let small = SmallMap.new()
+    let frame = map.gui.files.Frame { at: [400, 400], size: [880, 320], content_at: [0, 0], content_size: [880, 320] }
+    small.rest(frame, [1279, 720], true, 0.0f32, .None)
+    assert !small.slide.is_open
+    small.rest(frame, [1279, 720], false, 0.0f32, .None)
+    assert small.slide.is_open
+    small.turn()
+    provide { sys.maths.C } { small.slide.toggle(1.0f32, 0.3f32) }
+    small.rest(frame, [1920, 1080], false, 0.0f32, .None)
+    assert !small.slide.is_open
     assert meets_corner([1400.0, 850.0, 200.0, 100.0], [400, 200], [1920, 1080]) && !meets_corner([1400.0, 850.0, 100.0, 100.0], [400, 200], [1920, 1080]) && !meets_corner([1600.0, 900.0, 0.0, 100.0], [400, 200], [1920, 1080])
 }
 test "which ping is chosen" {
@@ -234,4 +244,37 @@ test "the question closes with a key of its file" {
     assert question.is_open() && !question.key(accept)
     question.keys = [accept.clone()]
     assert question.key(accept) && !question.is_open() && !question.key(accept)
+}
+
+test "the question fades in and out in the time of its file, whatever the pace of the pictures, and comes back when it is asked again" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = default_confirmation_popup position = { x = 10 y = 10 } fade_time = 200 fade_type = linear size = { width = 100 height = 60 } }")?
+        let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([1920, 1080]) }
+        let (question, walk, time): (Confirmation, map.gui.files.Walk, f32) = (Confirmation.new(), map.gui.files.Walk.new(), 1.0)
+        for _ in 0..2 {
+            question.ask("Title", "Text")
+            let pictures: u64 = 0
+            let is_seen = false
+            while question.is_active() || !is_seen {
+                assert pictures < 60
+                let _ = question.present(map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.interface, bench.texts, art), extent: [1920.0, 1080.0], time, art_stamp: bench.art.version, flag_stamp: 1 }, mut walk)
+                is_seen = true
+                pictures += 1
+                time += 1.0f32 / 30.0f32
+            }
+            // The game adds each picture's share to what is there, so it is whole before its time.
+            assert pictures >= 3 && pictures <= 8 && !question.placed.is_empty()
+            question.close()
+            assert !question.is_open() && question.is_active() && !question.contains([20.0, 20.0])
+            let gone: u64 = 0
+            time += 9.0
+            while question.is_active() {
+                assert gone < 60
+                assert question.present(map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.interface, bench.texts, art), extent: [1920.0, 1080.0], time, art_stamp: bench.art.version, flag_stamp: 1 }, mut walk)
+                gone += 1
+                time += 1.0f32 / 30.0f32
+            }
+            assert gone >= 3 && gone <= 8
+        }
+    }
 }

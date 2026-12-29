@@ -1,8 +1,9 @@
-"""Lays the DLLs of the source beside every test program on Windows.
+"""Lay the app's shared libraries beside each test program.
 
-The compiler starts a test that needs nothing of the computer with a PATH of its own, C:\\Windows alone (compiler/runner/test_exec.blood, `test_child_env_for`), in an empty folder. Its program is the one of
-all tests of the call, so with tests of the app it is linked with SDL3 and wgpu, Windows finds neither, and it ends with 53, the last byte of 0xC0000135, before it begins. The one place that is left where
-Windows looks is the program's own folder, which the compiler makes anew in TEMP for each call, seconds before the program is linked into it."""
+The compiler gives isolated tests a clean PATH and no LD_LIBRARY_PATH. Windows searches beside the
+program for SDL3 and wgpu. On Linux the wgpu package links with an $ORIGIN runpath. The compiler
+makes the program's folder in TEMP before it links each cohort.
+"""
 import contextlib
 import os
 from pathlib import Path
@@ -11,15 +12,26 @@ import tempfile
 import threading
 
 LOOK_AGAIN = 0.05
+PROGRAM_FOLDERS = (".k2-cohort.blood-tmp-", ".k2-test.blood-tmp-")
 
 
 def dlls(tree):
     return sorted((Path(tree) / "pkg").glob("*/**/*.dll"))
 
 
+def for_tests(tree):
+    if os.name == "nt":
+        return dlls(tree)
+    library = Path(tree) / "pkg/wgpu/lib/libwgpu_native.so"
+    return [library] if library.is_file() else []
+
+
 def lay(folder, files, known):
-    for place in [Path(one.path) for one in os.scandir(folder) if one.is_dir() and one.name not in known]:
-        with contextlib.suppress(OSError):
+    for one in os.scandir(folder):
+        if not one.name.startswith(PROGRAM_FOLDERS) or one.name in known or not one.is_dir(follow_symlinks=False):
+            continue
+        place = Path(one.path)
+        with contextlib.suppress(OSError):   # the compiler may have taken the folder away again
             for file in files:
                 if not (laid := place / file.name).exists():
                     try:
@@ -31,7 +43,10 @@ def lay(folder, files, known):
 
 @contextlib.contextmanager
 def beside_tests(files, parent=None):
-    """The variables for the compiler: a TEMP of its own, in whose folders the files lie as soon as each is made."""
+    """Give the compiler a private TEMP and stage libraries in each new program folder."""
+    if not files:
+        yield {}
+        return
     folder, over, known = tempfile.mkdtemp(prefix="blood-tests-", dir=parent), threading.Event(), set()
 
     def watch():

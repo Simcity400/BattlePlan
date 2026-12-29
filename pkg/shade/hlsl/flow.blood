@@ -1,0 +1,218 @@
+/// The ways through a draft: which block leads to which, and which one every way to another passes.
+namespace shade.hlsl
+
+struct Shapes {
+    /// By block where the blocks that lead to it begin in `from`; one more than there are blocks.
+    marks: Vec<u32> = []
+    from: Vec<u32> = []
+    /// The blocks that some way reaches, each behind all that lead to it but for the rounds of a loop.
+    ways: Vec<u32> = []
+    /// By block its place in `ways`, or `UNGIVEN`.
+    places: Vec<u32> = []
+    /// By block the nearest one that every way to it passes; the first block's own is itself.
+    above: Vec<u32> = []
+    /// By block the header of the innermost frame that it stands in, or `NONE`.
+    inside: Vec<u32> = []
+}
+
+/// The blocks that a block leads to.
+fn Draft.leads_to(m: Draft, block: u32) -> Vec<u32> {
+    let end = m.blocks[block.to_u64()].end
+    match m.op(end) {
+        BRANCH => [m.x(end, 0)].to_vec()
+        BRANCH_IF => [m.x(end, 0), m.x(end, 1)].to_vec()
+        SWITCH => {
+            let out = [m.x(end, 0)].to_vec()
+            for k in 1..(m.step(end).extra + 1) / 2 { out.push(m.x(end, k * 2)) }
+            out
+        }
+        _ => []
+    }
+}
+
+fn Draft.reaches(m: Draft, block: u32) -> bool { m.shape.places[block.to_u64()] != UNGIVEN }
+
+/// The blocks that lead to a block.
+fn Draft.leading_to(m: Draft, block: u32) -> [u32] from { m } { m.shape.from.view_of()[m.shape.marks[block.to_u64()].to_u64()..m.shape.marks[block.to_u64() + 1].to_u64()] }
+
+fn holds(list: [u32], one: u32) -> bool {
+    for own in list { if own == one { return true } }
+    false
+}
+
+/// Finds the ways anew.
+fn Draft.find_ways(mut m: Draft) {
+    let count = m.blocks.len()
+    let next = [m.leads_to(own) for own in m.order]
+    let marks: Vec<u32> = Vec.filled(count + 1, 0u32)
+    for at in 0..m.order.len() { for k in 0..next[at].len() { if !holds(next[at].view_of()[..k], next[at][k]) { marks[next[at][k].to_u64() + 1] += 1 } } }
+    for at in 1..marks.len() { marks[at] += marks[at - 1] }
+    let (filled, from) = (marks.clone(), Vec.filled(marks[count].to_u64(), 0u32))
+    for at in 0..m.order.len() {
+        for k in 0..next[at].len() {
+            let to = next[at][k].to_u64()
+            if holds(next[at].view_of()[..k], next[at][k]) { continue }
+            from[filled[to].to_u64()] = m.order[at]
+            filled[to] += 1
+        }
+    }
+    let place_in_order: Vec<u32> = Vec.filled(count, 0u32)
+    for at in 0..m.order.len() { place_in_order[m.order[at].to_u64()] = at.to_u32() }
+    // Behind one another as they are left for good, and that turned round.
+    let (seen, ways): (Vec<bool>, Vec<u32>) = (Vec.filled(count, false), [])
+    let open: Vec<(u32, u64)> = [(m.order[0], 0u64)].to_vec()
+    seen[m.order[0].to_u64()] = true
+    while !open.is_empty() {
+        let top = open.len() - 1
+        let (block, k) = open[top]
+        let own = place_in_order[block.to_u64()].to_u64()
+        if k == next[own].len() {
+            ways.push(block)
+            open.truncate(top)
+            continue
+        }
+        open[top] = (block, k + 1)
+        let to = next[own][k]
+        if !seen[to.to_u64()] {
+            seen[to.to_u64()] = true
+            open.push((to, 0))
+        }
+    }
+    ways.reverse()
+    let places: Vec<u32> = Vec.filled(count, UNGIVEN)
+    for at in 0..ways.len() { places[ways[at].to_u64()] = at.to_u32() }
+    m.shape = Shapes { marks, from, ways, places, above: Vec.filled(count, NONE), inside: Vec.filled(count, NONE) }
+    m.find_above()
+    m.find_inside()
+}
+
+priv fn Draft.find_above(mut m: Draft) {
+    let first = m.shape.ways[0]
+    m.shape.above[first.to_u64()] = first
+    let changed = true
+    while changed {
+        changed = false
+        for at in 1..m.shape.ways.len() {
+            let block = m.shape.ways[at]
+            let common = NONE
+            for k in m.shape.marks[block.to_u64()].to_u64()..m.shape.marks[block.to_u64() + 1].to_u64() {
+                let own = m.shape.from[k]
+                if m.shape.above[own.to_u64()] == NONE { continue }
+                common = if common == NONE { own } else { m.meeting(own, common) }
+            }
+            if common != m.shape.above[block.to_u64()] {
+                m.shape.above[block.to_u64()] = common
+                changed = true
+            }
+        }
+    }
+}
+
+/// The nearest block that every way to both passes.
+fn Draft.meeting(m: Draft, a: u32, b: u32) -> u32 {
+    let (x, y) = (a, b)
+    while x != y {
+        while m.shape.places[x.to_u64()] > m.shape.places[y.to_u64()] { x = m.shape.above[x.to_u64()] }
+        while m.shape.places[y.to_u64()] > m.shape.places[x.to_u64()] { y = m.shape.above[y.to_u64()] }
+    }
+    x
+}
+
+/// Whether every way to `block` passes `over`, which it does itself.
+fn Draft.is_above(m: Draft, over: u32, block: u32) -> bool {
+    if !m.reaches(block) || !m.reaches(over) { return false }
+    let own = block
+    let place = m.shape.places[over.to_u64()]
+    while m.shape.places[own.to_u64()] > place { own = m.shape.above[own.to_u64()] }
+    own == over
+}
+
+priv fn Draft.find_inside(mut m: Draft) {
+    let headers: Vec<u32> = Vec.filled(m.blocks.len(), NONE)
+    for block in m.shape.ways { if m.blocks[block.to_u64()].frame != .None { headers[m.blocks[block.to_u64()].merge.to_u64()] = block } }
+    for at in 1..m.shape.ways.len() {
+        let own = m.shape.ways[at].to_u64()
+        let header = headers[own]
+        // A frame's merge block stands beside the frame, not in it.
+        if header != NONE && m.is_above(header, m.shape.ways[at]) {
+            m.shape.inside[own] = m.shape.inside[header.to_u64()]
+            continue
+        }
+        let over = m.shape.above[own]
+        m.shape.inside[own] = if m.blocks[over.to_u64()].frame != .None { over } else { m.shape.inside[over.to_u64()] }
+    }
+}
+
+/// Drops the blocks that no way reaches. A merge block or the next round of a loop that a frame names stays, empty.
+fn Draft.drop_unreached(mut m: Draft) {
+    m.find_ways()
+    // A loop that never begins another round, and that one way leaves, is none.
+    for at in 0..m.shape.ways.len() {
+        let block = m.shape.ways[at]
+        let own = m.blocks[block.to_u64()]
+        if own.frame != .Loop || m.reaches(own.again) { continue }
+        let count: u64 = 0
+        for from in m.leading_to(own.merge) { if m.reaches(from) { count += 1 } }
+        if count < 2 && m.op(own.end) == BRANCH { m.blocks[block.to_u64()].frame = .None }
+    }
+    let named: Vec<u32> = Vec.filled(m.blocks.len(), NONE)
+    let is_merge: Vec<bool> = Vec.filled(m.blocks.len(), false)
+    for block in m.shape.ways {
+        let own = m.blocks[block.to_u64()]
+        if own.frame == .None { continue }
+        if !m.reaches(own.merge) { is_merge[own.merge.to_u64()] = true }
+        if own.frame == .Loop && !m.reaches(own.again) { named[own.again.to_u64()] = block }
+    }
+    let kept: Vec<u32> = []
+    let old = m.order.clone()
+    for block in old {
+        let own = block.to_u64()
+        if m.reaches(block) {
+            m.leave_ways(block)
+            kept.push(block)
+            continue
+        }
+        let i = m.blocks[own].first
+        while i != NONE {
+            let after = m.step(i).after
+            m.drop(i)
+            i = after
+        }
+        m.forget(m.blocks[own].end)
+        m.blocks[own].frame = .None
+        if is_merge[own] {
+            m.end_with(block, NOWHERE, [], [])
+        } else if named[own] != NONE {
+            m.end_with(block, BRANCH, [], [named[own]])
+        } else {
+            continue
+        }
+        kept.push(block)
+    }
+    m.order = kept
+    m.find_ways()
+}
+
+/// Values that come together at a block come no longer over ways that are gone. One that is left alone is the value itself.
+priv fn Draft.leave_ways(mut m: Draft, block: u32) {
+    let i = m.blocks[block.to_u64()].first
+    while i != NONE && m.op(i) == PHI {
+        let after = m.step(i).after
+        let (values, ways): (Vec<u32>, Vec<u32>) = ([], [])
+        for k in 0..m.count(i) {
+            let from = m.x(i, k)
+            if m.reaches(from) && holds(m.leading_to(block), from) {
+                values.push(m.a(i, k))
+                ways.push(from)
+            }
+        }
+        if values.len() == 1 {
+            m.replace(i, values[0])
+            m.drop(i)
+        } else if values.len().to_u32() != m.count(i) {
+            m.become(i, PHI, values, ways)
+            m.settle(i)
+        }
+        i = after
+    }
+}

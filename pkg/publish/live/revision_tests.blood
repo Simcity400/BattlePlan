@@ -1,0 +1,116 @@
+namespace publish.live
+
+priv fn begun_at(id: u64, first: i32) -> record.records.BranchStart {
+    record.records.BranchStart { id, session: 7, first_hour: first, loaded_hour: .None, parent: .Unknown, reason: .SessionStart }
+}
+
+test "branch lookup and replacement agree before, at and after the existing start" {
+    let left = begun_at(1, 104)
+    let middle = begun_at(6, 88)
+    let right = begun_at(9, 57)
+    for starts in [[middle, left, right], [right, middle, left]] {
+        let known = Known.nothing()
+        for start in starts {
+            assert known.start_of(start.id).is_none()
+            known.add_branch(start)
+            assert known.start_of(start.id) == .Some(start)
+        }
+        assert known.branches == [left, middle, right]
+        for start in starts {
+            let other = begun_at(start.id, start.first_hour + 1)
+            known.add_branch(other)
+            assert known.start_of(start.id) == .Some(other)
+            assert known.branches.len() == 3
+            for prior in starts {
+                if prior.id != start.id { assert known.start_of(prior.id) == .Some(prior) }
+            }
+            known.add_branch(start)
+            assert known.branches == [left, middle, right]
+        }
+    }
+}
+
+test "a restored branch has the same neighbours as the live writer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("starts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        let first = publish.made.FIRST
+        let segment = publish.made.a_segment(7, [
+            publish.made.Stretch { branch: 6, first, count: 1, load: 0, players: 1 }
+            publish.made.Stretch { branch: 1, first: first + 4, count: 1, load: 0, players: 1 }
+            publish.made.Stretch { branch: 9, first: first + 8, count: 1, load: 0, players: 1 }
+        ])?
+        let journal = std.path.join(folder.path(), "journal")
+        publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+        let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+        defer pace.close()
+        let lent = Lent { pace, beside: .None, installed }
+        let opening = Opening { path: path.clone(), source: "fixture", capture: 0, kept: .Through(.None), is_over: true, rhythm: DAILY }
+        let expected = [begun_at(1, first + 4), begun_at(6, first), begun_at(9, first + 8)]
+        {
+            let writer = LiveWriter.open(opening, lent)?
+            defer writer.close()
+            let source = record.journal.Journal.open(journal, 0, true)
+            defer source.close()
+            writer.start_journal(mut source)?
+            let heard = Heard.nothing()
+            assert writer.advance(mut source, Orders.everything(), mut heard, lent, { _ => false })? == .Finished
+            assert writer.known.branches == expected
+            writer.keep(.BranchStart(expected[1]))?
+            let changed = try writer.keep(.BranchStart(begun_at(6, first + 2)))
+            assert changed is .Err(.Wrong { why }) && why == "conflicting branch context"
+            assert writer.known.branches == expected
+        }
+        let restored = LiveWriter.open(opening, lent)?
+        defer restored.close()
+        assert restored.known.branches == expected
+        for start in expected { assert restored.known.start_of(start.id) == .Some(start) }
+    }
+}
+
+/// Exchange the name after the recorder has opened the file, before it reopens the earlier revision.
+priv layer ExchangeAtRead(path: str, aside: str, other: str): std.sys.Fs needs { std.sys.Fs, sys.opened.Native } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if !std.sys.Fs.exists(aside)? && sys.opened.is_at(fd, path) {
+            std.sys.Fs.rename(path, aside)?
+            std.sys.Fs.rename(other, path)?
+        }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+test "a discard after a name exchange uses and releases only the opened revision" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for stale in [true, false] {
+            let folder = std.r#test.TempDir.with_prefix("held")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = sys.files.canonical(folder.path())?
+            let path = std.path.join(root, "a.battleplan")
+            let aside = std.path.join(root, "held.battleplan")
+            let other = std.path.join(root, "other.battleplan")
+            let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }])?
+            publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+            let first = record.session.Newest.of(path)?
+            let original = std.sys.Fs.read(path)?
+            std.sys.Fs.write(other, original)?
+            let added = revise(path, Added { named: [("map-looks.test", [4])], ..Added.nothing() })?
+            let replacement = revise(other, Added { named: [("map-looks.test", [5])], ..Added.nothing() })?
+            assert replacement.revision != added.revision
+            let (held, exchange) = (std.sys.Fs.read(path)?, std.sys.Fs.read(other)?)
+            let expected = if stale { replacement.revision } else { added.revision }
+            let done = provide { ExchangeAtRead(path.clone(), aside.clone(), other) } { try discard_tail(path, expected, first.revision, .None) }
+            assert std.sys.Fs.exists(aside)? && !sys.opened.has_writer(aside) && !sys.opened.has_writer(path)
+            assert std.sys.Fs.read(path)? == exchange && record.session.Newest.of(path)?.revision == replacement.revision
+            if stale {
+                assert done is .Err(why) && why.text() == "the recording changed; nothing discarded"
+                assert std.sys.Fs.read(aside)? == held
+            } else {
+                done?
+                assert std.sys.Fs.read(aside)? == original
+            }
+            assert publish.made.count_right_hours(aside)? == 3 && publish.made.count_right_hours(path)? == 3
+        }
+    }
+}

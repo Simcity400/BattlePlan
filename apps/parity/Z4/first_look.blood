@@ -8,7 +8,7 @@ priv fn observe_first_look(
 ) fails { record.Invalid } {
     // shared has already matched process, load and first hours. Require both
     // neighbours to lie within the very runs that meet here.
-    if ctx.ending_is_today || ctx.starting_is_today || ctx.has_commands || ctx.ordered.is_err()
+    if ctx.ending_is_today || ctx.starting_is_today || ctx.ordered.is_err()
         || ctx.starts.0.through != ctx.hour || ctx.starts.1.through <= ctx.hour { return }
     if ctx.slot == 0 { observe_recounts(mut ctx, a, b, prev, next)? }
     observe_routes(mut ctx, a, b, prev, next)?
@@ -102,21 +102,46 @@ priv fn observe_routes(
     for place in moves.rows {
         let id = moves.keys[place.to_u64()].low
         let .Some(owner) = ctx.owners.objects.lookup(id) else { continue }
-        if owner == 0 || !orders.has(owner, "CMassMoveCommand") { continue }
+        if owner == 0 { continue }
+        if cancelled(orders, owner) { observe_stop(mut ctx, a, b, prev, next, id, owner, mut cells)? }
+        let is_moved = orders.has(owner, "CMassMoveCommand")
+        let is_redeployed = orders.has(owner, "CStrategicRedeploymentCommand")
+        if !is_moved && !is_redeployed { continue }
         let march: record.tables.domains.land.DivisionMovementRow = moves.typed(place.to_u64(), mut cells)?
-        if march.path_total != 1 || march.path.len() != 1 || march.numerator != 0 { continue }
         let .Some(prior) = sampled<record.tables.domains.land.DivisionMovementRow>(a, .DivisionMovement, id, mut cells)? else { continue }
-        if prior.path_total != 0 || !prior.path.is_empty() { continue }
+        // Sent off by one step from where it stood, or taken from its way onto the rails.
+        let sets_out = is_moved && march.path_total == 1 && march.path.len() == 1 && march.numerator == 0 && prior.path_total == 0 && prior.path.is_empty()
+        let boards = is_redeployed && prior.strategic_redeployment == 0 && march.strategic_redeployment != 0 && !march.path.is_empty() && march.path != prior.path
+        if !sets_out && !boards { continue }
         let .Some(unit) = sampled<record.tables.domains.land.DivisionRow>(a, .Divisions, id, mut cells)? else { continue }
         let .Some(current) = sampled<record.tables.domains.land.DivisionRow>(b, .Divisions, id, mut cells)? else { continue }
         if unit != current || unit.roster_owner != owner || unit.logical_owner != owner || unit.province == march.path[0] { continue }
         let .Some(later) = neighbour<record.tables.domains.land.DivisionMovementRow>(next, .DivisionMovement, id, mut cells)? else { continue }
-        if later.path != march.path || later.path_total != 1 { continue }
+        if later.path != march.path || later.path_total != march.path_total { continue }
         let .Some(dest) = sampled<record.tables.domains.world.ProvinceRow>(b, .Provinces, march.path[0].to_u64(), mut cells)? else { continue }
         let panel = record.file.Key { high: 4u64 << 32 | dest.state.to_u64(), low: owner.to_u64() << 32 }
         let river = record.file.Key { high: 0, low: owner.to_u64() << 32 | dest.controller.to_u64() }
-        if !newly_asked(a, b, prev, next, .DivisionPanelSources, panel) || !newly_asked(a, b, prev, next, .RiverRelations, river) { continue }
-        let _ = ctx.changed.route_states.insert((dest.state, owner))
-        let _ = ctx.changed.route_rivers.insert((owner, dest.controller))
+        if newly_asked(a, b, prev, next, .DivisionPanelSources, panel) {
+            let _ = ctx.changed.route_states.insert((dest.state, owner))
+        }
+        if newly_asked(a, b, prev, next, .RiverRelations, river) {
+            let _ = ctx.changed.route_rivers.insert((owner, dest.controller))
+        }
+    }
+}
+
+/// A division that has a way asks for the state of its first step. One whose way was cancelled asks for the state that it stands in.
+priv fn observe_stop(
+    mut ctx: SharedContext, a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>],
+    prev: [Option<record.hour.TableRows>], next: [Option<record.hour.TableRows>], id: u64, owner: u32, mut cells: record.rows.Cells
+) fails { record.Invalid } {
+    let .Some(prior) = sampled<record.tables.domains.land.DivisionMovementRow>(a, .DivisionMovement, id, mut cells)? else { return }
+    let .Some(now) = sampled<record.tables.domains.land.DivisionMovementRow>(b, .DivisionMovement, id, mut cells)? else { return }
+    if prior.path.is_empty() || !now.path.is_empty() || now.path_total != 0 { return }
+    let .Some(unit) = sampled<record.tables.domains.land.DivisionRow>(b, .Divisions, id, mut cells)? else { return }
+    if unit.roster_owner != owner { return }
+    let .Some(ground) = sampled<record.tables.domains.world.ProvinceRow>(b, .Provinces, unit.province.to_u64(), mut cells)? else { return }
+    if newly_asked(a, b, prev, next, .DivisionPanelSources, record.file.Key { high: 4u64 << 32 | ground.state.to_u64(), low: owner.to_u64() << 32 }) {
+        let _ = ctx.changed.route_states.insert((ground.state, owner))
     }
 }

@@ -11,7 +11,7 @@
 /// Each folder has one struct that K17 keeps from hour to hour, and all are used alike:
 ///
 ///     let templates = Templates.new()                           // when the recording is opened
-///     if !templates.walk(at, mut times) { .. }                  // behind the closed gate. False: a thread that helped has trapped, give up the capture
+///     if !templates.walk(at, mut times) { .. }                  // behind the closed gate. False: there was no memory for the jobs, give up the capture
 ///     let tables = templates.tell(at, stretch, mut times)       // the gate is open again
 ///     let tables = templates.missed(at, stretch, why)           // in place of both, when the capture couldn't begin
 ///     templates.settled()                                       // the frame with the tables is staged, and only then
@@ -36,7 +36,7 @@ pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { co
 /// Once, from `collector.capture.close`.
 pub fn close() needs { collector.timing.Marking } { for (watch, _) in watches() { watch.close() } }
 
-/// Reads the jobs with the readers' crew: `door` is `read` for one of its threads. With nobody to help, and in a test, whose game no other thread can see, all are done right here. `.None` when a thread that helped has trapped.
+/// Reads the jobs with the readers' crew: `door` is `read` for one of its threads. With nobody to help, and in a test, whose game no other thread can see, all are done right here. `.None` when there was no memory for the jobs.
 fn shared<I: std.Portable + std.Storable, O: std.Portable + std.Storable>(door: std.ffi.CFn<fn(u64) -> u32>, move jobs: Vec<I>, read: (move I) -> O from {}) -> Option<Vec<O>> needs { collector.workers.Crews } {
     if jobs.len() > 1 && collector.workers.Crew.Readers.report().threads > 0 { return collector.workers.Crew.Readers.map<I, O>(door, move jobs) }
     let done: Vec<O> = Vec.with_capacity(jobs.len())

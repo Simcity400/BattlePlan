@@ -69,12 +69,10 @@ priv struct CInstanceExtras {
     chain: CChain
     backends: u64
     flags: u64
-    dx12_compiler: u32
-    gles3_minor: u32
-    gl_fence: u32
-    dxc_path: CText
-    dxc_shader_model: u32
-    dx12_swapchain: u32
+    /// Unused fields through the end of WGPUInstanceExtras in the v29 C ABI.
+    reserved_words: [u32; 3]
+    reserved_text: CText
+    reserved_options: [u32; 2]
     creation_budget: u64
     loss_budget: u64
     display_kind: u32
@@ -716,6 +714,7 @@ pub shareable extern service Calls {
     priv fn begin_render(encoder: CCommandEncoder, descriptor: CRenderPassDescriptor) -> CRenderPassEncoder = "wgpuCommandEncoderBeginRenderPass";
     priv fn end_render(pass: CRenderPassEncoder) = "wgpuRenderPassEncoderEnd";
     priv fn release_render(pass: CRenderPassEncoder) = "wgpuRenderPassEncoderRelease";
+    priv fn write_time_within(pass: CRenderPassEncoder, set: QuerySet, at: u32) = "wgpuRenderPassEncoderWriteTimestamp";
     priv fn begin_count(pass: CRenderPassEncoder, at: u32) = "wgpuRenderPassEncoderBeginOcclusionQuery";
     priv fn end_count(pass: CRenderPassEncoder) = "wgpuRenderPassEncoderEndOcclusionQuery";
     priv fn set_pipeline(pass: CRenderPassEncoder, pipeline: RenderPipeline) = "wgpuRenderPassEncoderSetPipeline";

@@ -1,0 +1,43 @@
+/// What each part of a picture costs the card, by the card's own clock: for measures (`parity_m2 flight .. bill`), never while somebody plays. Without a clock nothing of this is written down.
+namespace map.view
+
+/// Behind which part a time is noted. Each picture writes every one of them once, also where a part has nothing to draw, for a card may wait for a time that nobody wrote.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Mark {
+    /// What is new went over, and the card worked out snow, colours, stripes and the fog of war.
+    Head
+    Cast
+    Shadowed
+    Blurred
+    SeaBed
+    Land
+    LandLines
+    Trees
+    Water
+    SeaLines
+    /// All of the ground of the copies behind the first one.
+    Copies
+    Ribbons
+    Figures
+    /// Clear figures, texts and smoke.
+    Clear
+    Names
+    Sky
+    Resolved
+    /// The finish: tables of colours, what is bright, how bright all is, the glow.
+    Tables
+    Bright
+    Darker
+    Glow
+}
+pub const MARKS: u32 = 21
+
+/// Where this picture's times go: into `MARKS` places from `first` on.
+@derive(Copy)
+pub struct CardClock { pub times: wgpu.QuerySet, pub first: u32 }
+
+fn CardClock.at(clock: CardClock, mark: Mark) -> u32 { clock.first + std.arena.Ordinal.index(mark).to_u32() }
+fn note(clock: Option<CardClock>, mark: Mark, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { if clock is .Some(own) { encoder.time(own.times, own.at(mark)) } }
+/// The finish has nothing to do.
+fn note_finish(clock: Option<CardClock>, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { for mark in [Mark.Tables, Mark.Bright, Mark.Darker, Mark.Glow] { note(clock, mark, mut encoder) } }
+fn note_within(clock: Option<CardClock>, mark: Mark, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { if clock is .Some(own) { pass.time(own.times, own.at(mark)) } }

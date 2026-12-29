@@ -55,11 +55,49 @@ priv fn session_in(encoded: [u8]) -> record.records.Session fails { record.Inval
 }
 
 /// What was lost of one campaign.
-priv struct Lost {
+struct Lost {
     witness: record.witness.TerminalWitness
     ranges: Vec<record.witness.UncommittedRange>
     /// Whether the collector left several records, one for each stretch that it still held.
     is_bundle: bool
+}
+
+/// The same with the recording's numbers. A branch that never reached the journal gets the next free one, as in the tracker that finds where it began.
+fn Lost.in_recording(lost: Lost, branches: [record.records.BranchStart], numbers: [publish.live.Numbered], past: u64) -> Lost {
+    let own = Lost { witness: lost.witness, ranges: lost.ranges.clone(), is_bundle: lost.is_bundle }
+    let session = lost.witness.session
+    let told: Vec<u64> = [range.branch for range in lost.ranges]
+    if lost.witness.branch is .Some(branch) { told.push(branch) }
+    told.sort()
+    told.dedup()
+    let last = past
+    for start in branches { last = std.num.max(last, start.id) }
+    let exchanged: Vec<(u64, u64)> = []
+    for branch in told {
+        let known = publish.live.number_in(numbers, branch)
+        let is_others = known is .Some(number) && branches.any({ start => start.id == number && start.session != session })
+        if known is .Some(number) && !is_others {
+            exchanged.push((branch, number))
+            continue
+        }
+        // The number space ends here. Then what contradicts the recording is refused below as before.
+        if last == std.u64.MAX { return own }
+        last += 1
+        exchanged.push((branch, last))
+    }
+    for range in mut own.ranges { for (from, to) in exchanged { if from == range.branch { range.branch = to; break } } }
+    if lost.witness.branch is .Some(branch) { for (from, to) in exchanged { if from == branch { own.witness.branch = .Some(to) } } }
+    own
+}
+
+/// Behind which number the collector was told to begin, because sessions before it could not be ended yet.
+priv fn numbers_past(session: str, campaign: str) -> u64 needs { std.sys.Fs } {
+    let .Some(config) = read_json_if_whole(sys.files.join(session, COLLECTOR_FILE)) else { return 0 }
+    let .Some(.List { items }) = config.get_view(LEFT_BRANCHES) else { return 0 }
+    for at in 0..items.len() {
+        if game.json.text_at(items[at], "campaign") is .Some(name) && std.text.eq_ignore_ascii_case(name, campaign) { return game.json.u64_at(items[at], "last") ?? 0 }
+    }
+    0
 }
 
 priv fn is_same_campaign(id: [u8; 36], campaign: str) -> bool { id == std.bytes.of_str(campaign).view_of() }
@@ -100,7 +138,7 @@ fn name_lost_hours(places: Places, campaign: str, located: Option<str>, primary:
     if lost.ranges.is_empty() && !(is_failing && witness.failed_hour.is_some()) { return .None }
     let .Some(path) = located else {
         let session = failure_session(places.session, witness)?
-        let telling = Telling { witness, held: .None, found: [.SessionStart(session.clone())] }
+        let telling = Telling { witness, held: .None, found: [.SessionStart(session.clone())], past: numbers_past(places.session, campaign) }
         telling.apply(lost, is_failing) catch { record.Invalid { why } => fail publish.Failed { why } }
         let records = telling.new_records()
         if records.gaps.is_empty() && records.controls.is_empty() { return .None }
@@ -121,7 +159,8 @@ fn name_lost_hours(places: Places, campaign: str, located: Option<str>, primary:
         }
     }
     defer recording.close()
-    let told = try lost_from(recording, mut unpacker, path, lost, is_failing)
+    let numbers = publish.live.numbers_left(recording.container, game.text.path_name(places.session), mut unpacker)
+    let told = try lost_from(recording, mut unpacker, path, lost, is_failing, numbers, numbers_past(places.session, campaign))
     if told is .Ok(.Some(records)) && !records.is_empty() {
         let _ = claim.write(recording.container, publish.live.Added { records: records.clone(), ..publish.live.Added.nothing() }) catch { why => fail failure(path, why.text()) }
         return .None
@@ -141,8 +180,9 @@ priv fn failure_session(session: str, witness: record.witness.TerminalWitness) -
 }
 
 /// What a recording that is there does not say yet, or nothing when it says everything or knows nothing of the session.
-priv fn lost_from(recording: record.file.Recording, mut unpacker: record.file.Unpacker, path: str, lost: Lost, is_failing: bool) -> Option<record.records.CampaignRecords> needs { publish.Outside } fails { publish.Failed } {
+priv fn lost_from(recording: record.file.Recording, mut unpacker: record.file.Unpacker, path: str, told_lost: Lost, is_failing: bool, numbers: [publish.live.Numbered], past: u64) -> Option<record.records.CampaignRecords> needs { publish.Outside } fails { publish.Failed } {
     let own = record.session.RecordedCampaign.of(recording, mut unpacker) catch { why => fail failure(path, why.text()) }
+    let lost = told_lost.in_recording(own.records.branches, numbers, past)
     let .Some(at) = own.records.sessions.find_index({ session => session.id == lost.witness.session }) else { return .None }
     let told = try own.history(recording)
     let history: Result<record.session.CampaignHistory, str> = match told {
@@ -161,7 +201,7 @@ priv fn lost_from(recording: record.file.Recording, mut unpacker: record.file.Un
     }
     let signals: Vec<(u64, Option<i64>)> = []
     for branch in branches { if !signals.any({ known => known.0 == branch }) { signals.push((branch, recorded_signal(recording, own, branch))) } }
-    let telling = Telling { witness: lost.witness, held: .Some(Earlier { records: own.records.clone(), spans: own.spans.clone(), signals, history }), found: [.SessionStart(own.records.sessions[at].clone())] }
+    let telling = Telling { witness: lost.witness, held: .Some(Earlier { records: own.records.clone(), spans: own.spans.clone(), signals, history }), found: [.SessionStart(own.records.sessions[at].clone())], past }
     if !lost.is_bundle && lost.ranges.len() <= 1 {
         if telling.is_told(lost, is_failing) { return .None }
         // The one that began last is where the collector was.
@@ -194,6 +234,8 @@ struct Telling {
     witness: record.witness.TerminalWitness
     held: Option<Earlier>
     found: Vec<record.spool.SpoolRecord>
+    /// The collector gave its branches numbers behind this one.
+    past: u64 = 0
 }
 
 priv fn invalid(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
@@ -364,6 +406,7 @@ priv fn Telling.tracker(telling: Telling, contexts: [record.witness.UncommittedR
             tracker.seed(branch.start, branch.hours)?
         }
     }
+    tracker.number_past(telling.past)
     for start in begun {
         if history is .Some(held) && held.branches.any({ known => known.start.id == start.id }) { continue }
         if telling.last_lost(start.id) is .Some(hour) { missing.push((start.id, hour)) }

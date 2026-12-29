@@ -29,6 +29,8 @@ pub struct Revised {
     pub revision: record.file.RevisionPlace
     /// How many findings there was no room for. Whoever opens the recording works them out.
     pub left_out: u64
+    /// Damaged findings left out of the committed directories, independently of space.
+    pub damaged: u64 = 0
     /// Why it was not packed although somebody wanted that. It is whole all the same.
     pub unpacked: Option<str> = .None
 }
@@ -76,6 +78,9 @@ fn add(mut file: record.write.hours.HourWriter, container: record.file.Container
     if !added.records.doubts.is_empty() {
         let section = record.records.doubts_section(all_doubts(container, added.records.doubts)?)
         file.file.put_named(record.records.DOUBTS_NAME, section) catch { why => fail .Recording(why) }
+    }
+    if added.keeps_date && added.records.is_empty() && !added.saves && added.facts.is_none() {
+        file.file.begin_findings() catch { why => fail .Recording(why) }
     }
     write_added(mut file, added, chunk, has_facts, state) catch { why => fail .Recording(why) }
 }

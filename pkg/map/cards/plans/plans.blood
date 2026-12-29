@@ -17,7 +17,8 @@ const ARROW_NAMES: [str; 16] = [
 pub struct Plans {
     /// In the order in which the game comes to them. Whoever draws them sorts them by their arrows' places in the file, and of one kind the wider first.
     pub ribbons: map.view.ribbons.Ribbons
-    /// For each ribbon its order, and which part of an army group's front it is, by the place of the army that holds it. None for the whole order.
+    pub plates: map.aircraft.Symbols = map.aircraft.Symbols {}
+    /// For each order ribbon its order and which part of an army group's front it is. The generals' links follow the orders.
     pub orders: Vec<(map.reads.counters.OrderKey, Option<u32>)>
     /// Their names: `Ribbon.label` is a place among them.
     pub labels: map.names.GroundTexts
@@ -110,6 +111,7 @@ priv struct Drawing {
 /// for them.
 pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     out.ribbons.clear()
+    out.plates.clear()
     out.orders.clear()
     out.labels.clear()
     out.report = PlanReport.default()
@@ -124,7 +126,7 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
     let groups = group_order(hour, viewer.links, friends.countries, with_allies, mut tally)?
     let rows = PlanRows.read(hour, groups) catch { content.Refused { why } => fail map.hour.Withheld { why } }
     out.report.reached = rows.orders.len()
-    if rows.orders.is_empty() {
+    if rows.orders.is_empty() && !rows.groups.any({ group => group.hq_provider != 0 && group.leader != 0 }) {
         out.report.refused = tally.counts
         return
     }
@@ -157,10 +159,88 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
     let readiness = Readiness { hour, rules: arrows.execution, transport: transport_of(given), frames: [], has_planes: false, known: std.BTreeMap.new() }
     let gaps = Gaps { sum: 0, count: 0 }
     for place in order { drawing.put(place, made, mut readiness, mut gaps, mut out, mut tally) }
+    drawing.generals(groups, made, mut out, mut tally)
     if gaps.count > 0 { out.report.gap_mean = (gaps.sum / gaps.count).to_u32() }
     out.report.refused = tally.counts
 }
 priv const CONTROLLER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+
+/// 14170f9f0 and 14170f450 walk the viewer's own theatres. For a provider belonging to the viewer
+/// 1416b6560 returns full visibility. A borrowed provider needs the same visibility check as its counter.
+priv fn Drawing.generals(own: Drawing, groups: [u64], made: std.BTreeMap<OrderPlace, Drawn>, mut out: Plans, mut tally: Tally) {
+    let rules = own.arrows.orders.generals
+    if !rules.lines && !rules.plates { return }
+    for handle in groups {
+        let .Some(group) = own.rows.group(handle) else { continue }
+        if group.leader == 0 || group.hq_provider == 0 || own.links.slot(group.country) != .Some(own.ours) { continue }
+        if (try own.general(group, made, mut out)) is .Err(refused) { tally.add(refused.why, 1) }
+    }
+}
+
+priv fn Drawing.general(own: Drawing, group: record.tables.domains.land.OrdersGroupRow, made: std.BTreeMap<OrderPlace, Drawn>, mut out: Plans) fails { map.hour.Withheld } {
+    let divisions = own.hour.known(.Divisions)?
+    let .Some(row) = divisions.find(record.file.Key { high: 0, low: group.hq_provider }) else { fail map.hour.withheld("deployed general: HQ division is missing") }
+    let country = divisions.numbers(map.hour.number(.Divisions, "roster_owner"))?.value(row)
+    let .Some(owner) = own.links.slot((country ?? 0).to_u32()) else { fail map.hour.withheld("deployed general: HQ owner is unavailable") }
+    let .Some(province) = divisions.numbers(map.hour.number(.Divisions, "province"))?.value(row) else { fail map.hour.withheld("deployed general: HQ province is unavailable") }
+    let borrowed: Option<map.reads.BorrowedHQ> = if owner == own.ours { .None } else { .Some(map.reads.BorrowedHQ { unit: group.hq_provider, owner, province: province.to_u32() }) }
+    let .Some(start) = own.land.point(province.to_u32()) else { fail map.hour.withheld("deployed general: HQ position is unavailable") }
+    let .Some(color) = own.color(false, group, own.rows.root(group.handle)) else { fail map.hour.withheld("deployed general: group colour is unavailable") }
+    let rules = own.arrows.orders.generals
+    let root = own.rows.staff_order(group.handle, group.parent, group.hq_provider)
+    if rules.plates && root is .Some(place) && own.rows.order(place) is .Some(order) && order.order_type == TYPE_LINE {
+        let plate = general_plate(own.land.heights, start, own.ours, rules.radius, color)
+        out.plates.rows.push(map.aircraft.Symbol { borrowed, ..plate })
+    }
+    if !rules.lines { return }
+    let inputs = own.hour.known(.OrdersGroupCounterInputs)?
+    let .Some(at) = inputs.find(record.file.Key { high: 0, low: group.handle }) else { fail map.hour.withheld("deployed general: OrdersGroupCounterInputs is missing") }
+    let .Some(distance) = inputs.numbers(map.hour.number(.OrdersGroupCounterInputs, "hq_distance"))?.value(at) else { fail map.hour.withheld("deployed general: hq_distance is unavailable") }
+    let .Some(style) = rules.line(distance.to_i32()) else { return }
+    let .Some(front) = inputs.numbers(map.hour.number(.OrdersGroupCounterInputs, "hq_nearest_front"))?.value(at) else { fail map.hour.withheld("deployed general: hq_nearest_front is unavailable") }
+    if front < 0 { return }
+    let .Some(fallback) = own.land.point(front.to_u32()) else { fail map.hour.withheld("deployed general: nearest front province is unavailable") }
+    let line = map.view.ribbons.GENERAL_LINES[style]
+    let .Some(arrow) = own.arrows.types.find(line) else { fail map.hour.withheld("deployed general: maparrows has no $line") }
+    let curve: Option<view Drawn> = if root is .Some(place) { made.get_view(place) } else { .None }
+    let end = if curve is .Some(drawn) { general_end(drawn.points, drawn.sections, group.handle, start, own.land.geometry.width.to_i64() * SCALE) } else { fallback }
+    let first = out.ribbons.points.len()
+    out.ribbons.points.push(start)
+    out.ribbons.points.push(end)
+    let ribbon = map.view.ribbons.Ribbon.plain(arrow, .Front, own.arrows.types.rows[arrow.to_u64()].size_of(2), color)
+    let _ = out.ribbons.add(own.arrows.types, first, map.view.ribbons.Ribbon { is_general: true, borrowed, ..ribbon })
+}
+
+/// 14170d330 passes X and the still-zero Y slot to 140ab4180 for the height, then sets Y and keeps the HQ's Z.
+fn general_plate(heights: map.base.HeightField, start: [i64; 2], country: u32, radius: f32, color: [f32; 4]) -> map.aircraft.Symbol {
+    let (x, z) = (start[0].to_f32() / SCALE.to_f32(), start[1].to_f32() / SCALE.to_f32())
+    let fixed = ((if radius >= 0.0f32 { 1.0f32 } else { 0.0f32 }) + radius * SCALE.to_f32() - 0.5f32).to_i64()
+    map.aircraft.Symbol {
+        country, state: 0, is_ours: true, is_listed: true, position: [x, heights.native_height(x, 0.0f32), z]
+        diameter: fixed.wrapping_mul(2).to_f32() / SCALE.to_f32(), angle: .Some(0), tint: .Some(color)
+    }
+}
+
+/// Same search as the HQ communication tooltip. A child army can be assigned to its parent's order.
+fn PlanRows.staff_order(rows: PlanRows, handle: u64, parent: u64, provider: u64) -> Option<OrderPlace> {
+    for holder in [handle, parent] {
+        if holder == 0 { break }
+        let .Some(root) = rows.root(holder) else { continue }
+        for instance in root.primary_orders {
+            let place = OrderPlace { group: holder, instance }
+            if rows.plan(place) is .Some(plan) && plan.assigned_divisions.contains(provider) { return .Some(place) }
+        }
+    }
+    .None
+}
+
+/// 1412fae40 finds the nearest control of the army's part of the drawn front, or of its whole line.
+fn general_end(points: [[i64; 2]], sections: [Section], group: u64, start: [i64; 2], width: i64) -> [i64; 2] {
+    for part in sections {
+        if part.group == group { return nearest_point(part.points, start, width) ?? start }
+    }
+    nearest_point(points, start, width) ?? start
+}
 /// The font of the names, if they are shown.
 priv fn label_font(given: map.layers.run.LayerGiven, arrows: map.view.Arrows) -> Option<view map.gui.files.Font> from { given } {
     if !given.graphics().plan_labels() { return .None }

@@ -3,6 +3,13 @@ namespace script.triggers
 
 /// A row whose key is made of these two numbers and that says nothing else.
 fn blank<T: record.rows.Row>(high: u32, low: u32) -> T { record.rows.Row.blank(pair(high, low)) }
+/// The rows as the recording has them, with the columns that no script asks for blank.
+fn recorded_counts(rows: [CountryCounterInputRow]) -> Vec<record.tables.domains.presentation.CountryCounterInputRow> {
+    [record.tables.domains.presentation.CountryCounterInputRow {
+        pride_of_the_fleet: own.pride_of_the_fleet, owned_state_count: own.owned_state_count, controlled_state_count: own.controlled_state_count, owned_states: own.owned_states.clone(), controlled_states: own.controlled_states.clone(), core_states: own.core_states.clone(), army_leaders: own.army_leaders.clone(), navy_leaders: own.navy_leaders.clone(), mio_policies: own.mio_policies.clone(), neighbors: own.neighbors.clone(), co_belligerents: own.co_belligerents.clone()
+        ..blank<record.tables.domains.presentation.CountryCounterInputRow>(0, own.country)
+    } for own in rows]
+}
 /// A row about somebody of this kind.
 fn blank_of<T: record.rows.Row>(kind: u8, id: u32, low: u32) -> T { record.rows.Row.blank(of_kind(kind, id, low)) }
 
@@ -32,7 +39,7 @@ fn sample_rows() -> Rows {
         let link: record.tables.domains.world.CountryLinkRow = blank(0, raw)
         link.canonical_slot = slot
         rows.country_links.push(link)
-        let counts: record.tables.domains.presentation.CountryCounterInputRow = blank(0, raw)
+        let counts: CountryCounterInputRow = blank(0, raw)
         counts.owned_state_count = if slot == GER { 2 } else { 1 }
         counts.controlled_state_count = if slot == ENG { 2 } else { 1 }
         counts.neighbors = .Value(.Some(if slot == GER { [12, 13] } else { [11] }))

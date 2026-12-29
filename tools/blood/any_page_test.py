@@ -28,6 +28,7 @@ class Looks(unittest.TestCase):
         self.assertAlmostEqual(last, .091)
 
     def test_widgets_that_the_page_names_later_are_not_content(self):
+        # The page is told in two turns: first one widget is missing, then three, then two.
         self.assertAlmostEqual(any_page.ends([turn(1.0, "widget1"), turn(1.01, "widget1,widget2,widget3"), turn(1.04, "widget2,widget3")], 1.0, 2.0)[0], .041)
 
     def test_what_was_there_at_once_has_its_content_with_the_first_picture(self):
@@ -50,7 +51,7 @@ class Work(unittest.TestCase):
 
     def test_what_ended_last_and_was_long_holds_it_up(self):
         row = {"whole": .45, "work": any_page.work_of(self.MARKS, 1.0, 1.5)}
-        self.assertEqual(any_page.held_up_by(row), "charts (draws)")
+        self.assertEqual(any_page.held_up_by(row), "charts (draws)")   # the feed ended later, and is a twentieth of it
         self.assertEqual(any_page.held_up_by({"whole": .1, "work": {}}), "the drawing thread")
         self.assertEqual(any_page.held_up_by({"whole": None}), "never whole")
 
@@ -86,7 +87,7 @@ class Pages(unittest.TestCase):
         self.assertTrue(all(one["hidden"] == {"Rows": []} for one in held if one))
         self.assertEqual({str(one.get("axis")) for one in held if one}, {"None", "{'Choice': 'auto'}", "{'Choice': 'zero'}"})
         self.assertEqual({str(one.get("country_names")) for one in held if one}, {"None", "{'Toggle': True}", "{'Toggle': False}"})
-        self.assertFalse(any("digits" in one for one in held))
+        self.assertFalse(any("digits" in one for one in held))   # its default is the user's to say, and its kind isn't told
 
     def test_no_widget_lies_over_another_or_beside_the_page(self):
         from fractions import Fraction

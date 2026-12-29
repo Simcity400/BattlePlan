@@ -1,0 +1,71 @@
+/// A frame that begins with no rows at all and notes which ones a text asks for: they are read, and the text is written again until it asks for nothing new. So nobody has to say beforehand which rows a text needs, and it reads
+/// no others.
+///
+/// ```blood
+/// let frame = Frame.noting(hour)
+/// frame.put(Held.unasked(on, wanted, at))
+/// let text = write(frame)
+/// for one in frame.take_unread() { .. }       // empty: the text stands
+/// ```
+namespace record.derive
+
+const FIRST_KEY: record.file.Key = record.file.Key { high: 0, low: 0 }
+const LAST_KEY: record.file.Key = record.file.Key { high: std.u64.MAX, low: std.u64.MAX }
+
+/// Rows that were asked for, between two keys, both included.
+@derive(Copy, Eq)
+pub struct UnreadRows { pub table: record.tables.Table, pub first: record.file.Key, pub last: record.file.Key }
+/// Whether somebody wants to go through the whole table.
+pub fn UnreadRows.are_all(own: UnreadRows) -> bool { own.first == FIRST_KEY && own.last == LAST_KEY }
+
+/// A frame is only lent to whoever asks it, also to several threads, so the notes are numbers that anybody may write. What finds no room is asked for again when the text is written again.
+struct Unread { used: std.sync.Atomic<u64>, words: Vec<UnreadWord> }
+priv struct UnreadWord { word: std.sync.Atomic<u64> }
+priv fn UnreadWord.put(own: UnreadWord, number: u64) { own.word.store(number, .Relaxed) }
+priv fn UnreadWord.get(own: UnreadWord) -> u64 { own.word.load(.Relaxed) }
+priv fn Unread.put(own: Unread, note: u64, numbers: [u64; 5]) { for place in 0..WORDS { own.words[note * WORDS + place].put(numbers[place]) } }
+priv fn Unread.get(own: Unread, note: u64) -> [u64; 5] {
+    let numbers: [u64; 5] = [0; 5]
+    for place in 0..WORDS { numbers[place] = own.words[note * WORDS + place].get() }
+    numbers
+}
+/// The place of the next note.
+priv fn Unread.next(own: Unread) -> u64 { own.used.fetch_add(1, .Relaxed) }
+priv fn Unread.count(own: Unread) -> u64 { std.num.min(own.used.load(.Relaxed), NOTES) }
+priv fn Unread.forget(own: Unread) { own.used.store(0, .Relaxed) }
+/// The table and both keys.
+priv const WORDS: u64 = 5
+priv const NOTES: u64 = 512
+
+/// An empty frame that notes what is asked of it.
+pub fn Frame.noting(hour: i32) -> Frame {
+    Frame { hour, held: [], unread: [Unread { used: std.sync.Atomic.new(0u64), words: Vec.from_fn(NOTES * WORDS) { _ => UnreadWord { word: std.sync.Atomic.new(0u64) } } }] }
+}
+fn Frame.note(frame: Frame, table: record.tables.Table, first: record.file.Key, last: record.file.Key) {
+    if frame.unread.is_empty() { return }
+    let note = frame.unread[0].next()
+    if note >= NOTES { return }
+    frame.unread[0].put(note, [table.id().to_u64(), first.high, first.low, last.high, last.low])
+}
+/// What was asked for since the last call, each once. Nobody may ask the frame meanwhile.
+pub fn Frame.take_unread(mut frame: Frame) -> Vec<UnreadRows> {
+    let out: Vec<UnreadRows> = []
+    if frame.unread.is_empty() { return out }
+    for note in 0..frame.unread[0].count() {
+        let numbers = frame.unread[0].get(note)
+        let .Some(table) = record.tables.Table.of(numbers[0].to_u16()) else { continue }
+        let own = UnreadRows { table, first: record.file.Key { high: numbers[1], low: numbers[2] }, last: record.file.Key { high: numbers[3], low: numbers[4] } }
+        if !out.contains(own) { out.push(own) }
+    }
+    frame.unread[0].forget()
+    out
+}
+
+/// The table as it stands at the hour, before anybody has asked for a row of it.
+pub fn Held.unasked(on: record.file.Recording, wanted: Wanted, at: record.file.RunHour) -> Held {
+    let held = Held.without(wanted.table, stand_of(wanted.table, record.hour.standing_at(on, .Recorded(wanted.table.id()), at), at.hour))
+    // One without rows refuses whoever asks, whatever column he wants.
+    if held.stand.has_rows() { held.mask = wanted.mask }
+    held.is_part = true
+    held
+}

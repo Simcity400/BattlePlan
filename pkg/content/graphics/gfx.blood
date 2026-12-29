@@ -94,7 +94,7 @@ pub fn SpriteSet.withhold(mut set: SpriteSet, catalogue: content.layers.reach.Ca
 /// The names of all sprites, sorted. One that is no text can't be asked for.
 priv fn SpriteSet.spelled(set: SpriteSet) -> Vec<str> {
     let names: Vec<str> = []
-    set.registry.names().for_each { name => if (try std.text.from_utf8_slice(name)) is .Ok(text) { names.push(text) } }
+    set.registry.for_each_name { name => if (try std.text.from_utf8_slice(name)) is .Ok(text) { names.push(text) } }
     names
 }
 priv fn SpriteSet.reason(set: SpriteSet, name: str) -> Option<str> {
@@ -135,6 +135,12 @@ pub fn SpriteSet.refused_names(set: SpriteSet) -> Vec<(str, str)> {
     let all: Vec<(str, str)> = []
     set.refusals.for_each { name, why => all.push((name.clone(), why.clone())) }
     all
+}
+/// Of the names that somebody wants all that nothing refuses, sorted.
+pub fn SpriteSet.names_where(set: SpriteSet, is_wanted: (str) -> bool) -> Vec<str> {
+    let names: Vec<str> = []
+    set.registry.for_each_name { name => if (try std.text.from_utf8_slice(name)) is .Ok(text) && is_wanted(text) && !set.is_refused(text) { names.push(text) } }
+    names
 }
 /// All that nothing refuses, sorted.
 pub fn SpriteSet.names(set: SpriteSet) -> Vec<str> {

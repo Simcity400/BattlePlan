@@ -236,7 +236,7 @@ pub struct Fact {
     pub target: record.tables.domains.events.EventFeedCountry
     pub cause: record.tables.domains.events.EventFeedCause
 }
-pub fn fact_in(fields: [u64; 6]) -> Option<Result<Fact, str>> needs { collector.memory.Keeping } {
+pub fn fact_in(fields: [u64; 6]) -> Option<Result<Fact, str>> needs { collector.memory.Keeping, engine.memory.Memory } {
     let pages: Vec<u64> = []
     let heard = collector.observe.events.feed.hear(fields, mut pages)
     for page in pages { collector.memory.let_go(page) }

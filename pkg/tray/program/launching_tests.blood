@@ -121,10 +121,19 @@ priv fn recorded_with(held: Held, shelves: Shelves, game_dir: str, given: str) -
     let game_ = own?
     let process = publish.games.Process.open(game_.pid, .Look)?
     defer process.close()
+    // The running game still reads the folder it launched with. Choosing another
+    // one must not silently change its mod stack while that folder is missing.
+    std.sys.Fs.rename(given, "$given-moved")?
+    let missing = try held.folders_of(process, shelves, .None, true)
+    let flag_source = held.player_of(shelves, game_.pid, game_.start_time)?
+    std.sys.Fs.rename("$given-moved", given)?
+    if !(missing is .Err(refused) && refused.why.contains(given) && flag_source == given) {
+        fail publish.Failed { why: "The launched game's missing player folder was replaced." }
+    }
     let around = held.folders_of(process, shelves, .None, true)?
     (around.game.clone(), around.user.clone(), held.player_of(shelves, game_.pid, game_.start_time + 1)?)
 }
-test "a launched game is recorded with the player's folder that it was launched with, whatever was chosen since" {
+test "capture and flags follow the launched game through a missing and restored user folder" {
     if !(std.os.target() is .Linux) { return }
     provide { Whole } {
         let folder = std.r#test.TempDir.with_prefix("player")?.keep()
@@ -136,6 +145,67 @@ test "a launched game is recorded with the player's folder that it was launched 
         held.close()
         std.sys.Fs.remove_tree(folder)?
         assert seen == .Some(("$folder/game", "$folder/given", "$folder/chosen"))
+    }
+}
+
+@target(os: "linux")
+test "a restarted recorder reads the chosen folders and settings, then sees a cleared choice" {
+    provide { Whole } {
+        let room = std.r#test.TempDir.with_prefix("recorder-settings")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let (user, recordings) = (room.join("player")?, room.join("captures")?)
+        std.sys.Fs.make_dir_all(user)?
+        std.sys.Fs.make_dir_all(recordings)?
+        let places = Places { is_unseen: false, ..places_in(room.path()) }
+        let first = Held.new(places)
+        let saved = try first.apply(tray.state.SettingsPatch {
+            auto_save: .Some(false), show_after_save: .Some(true), user_folder: .Some(user.clone()), recordings_folder: .Some(recordings.clone())
+        })
+        first.close()
+        let second = Held.new(places)
+        let loaded = try second.settings()
+        let store = try second.places.store()
+        if store is .Ok(own) {
+            let _ = try own.change(second.exit, { mut folders => folders.user = .None; Result<(), record.settings.Failed>.Ok(()) })
+        }
+        let cleared = second.places.shelves(second.exit).folders.user
+        second.close()
+        assert saved.is_ok() && loaded is .Ok(viewed) && !viewed.settings.auto_save && viewed.settings.show_after_save
+        assert loaded is .Ok(viewed) && viewed.chosen_user_folder == .Some(user) && viewed.recordings_folder == recordings && cleared.is_none()
+    }
+}
+
+test "only one of two simultaneous launches takes the game" {
+    provide { Trying } {
+        let held = Held.new(places_in("/none"))
+        let (one, other) = scope {
+            let a = fork { try held.takes_launch() }
+            let b = fork { try held.takes_launch() }
+            (a.join_ok(), b.join_ok())
+        }
+        held.has_launched(.None)
+        held.close()
+        assert one.is_ok() != other.is_ok()
+        let refusal = if one.is_err() { one } else { other }
+        assert refusal is .Err(fault) && fault.sentence() == "Hearts of Iron IV is already starting."
+    }
+}
+
+test "a launch admitted just as the idle minute ends keeps its recorder" {
+    provide { Trying } {
+        let attendance = tray.answers.Attendance.new(0)
+        let held = Held.new(places_in("/none"))
+        // look_for_end has just observed an idle minute. A caller gets in before it seals the exit.
+        assert is_quiet(QUIET, 0, attendance.quiet_for(QUIET))
+        let first = try held.takes_launch()
+        let quits = held.leave_if_idle(attendance, QUIET, 0)
+        let other = try held.takes_launch()
+        held.has_launched(.None)
+        let later = held.leave_if_idle(attendance, QUIET * 2, QUIET)
+        let late = try held.takes_launch()
+        held.close()
+        assert first.is_ok() && !quits && other is .Err(busy) && busy.sentence().contains("already starting")
+        assert later && late is .Err(ended) && ended.code == .Some(tray.answers.LEAVING)
     }
 }
 
@@ -154,5 +224,64 @@ test "a recorder whose first launch came to nothing stays when a later one goes 
         let then = held.comes_to_nothing()
         held.close()
         assert !before && first.is_err() && after && second.is_err() && still && turn.is_ok() && !meanwhile && !then
+    }
+}
+
+priv fn hold_launches(held: Held, entered: std.sync.WaitFlag, release: std.sync.WaitFlag) {
+    held.launches.with { mut _ =>
+        entered.notify_all()
+        let _ = release.wait_timeout(5 * SECOND)
+    }
+}
+test "a stop during Held.start prevents recording after launch completes" {
+    provide { Trying } {
+        let held = Held.new(places_in("/none"))
+        let entered = std.sync.WaitFlag.new()
+        let release = std.sync.WaitFlag.new()
+        let (stopped, requested, given, overlap) = scope {
+            // Hold `held.launches` so `Held.start` pauses between admitting the launch and queuing it.
+            let blocker = fork { hold_launches(held, entered, release) }
+            let _ = entered.wait_timeout(5 * SECOND)
+            let starter = fork { try held.start(tray.state.Launch {}) }
+            let until = std.sys.Clock.now() + 5 * SECOND
+            while !held.snapshot().is_launching && std.sys.Clock.now() < until { let _ = try std.tasks.sleep(std.time.millis(5)) }
+            let stopper = fork { try held.stop_any(false, 5 * SECOND) }
+            while held.known.with({ mut known => known.waiting.is_empty() }) && std.sys.Clock.now() < until { let _ = try std.tasks.sleep(std.time.millis(5)) }
+            release.notify_all()
+            std.tasks.Task.join_ok(move blocker)
+            let _ = std.tasks.Task.join_ok(move starter)
+            let overlap = try held.start(tray.state.Launch {})
+            held.has_launched(.None)
+            let stopped = std.tasks.Task.join_ok(move stopper)
+            let (req, gu) = held.known.with { mut known => (known.course.take_request(), known.course.take_given_up()) }
+            (stopped, req, gu, overlap)
+        }
+        entered.close()
+        release.close()
+        held.close()
+        assert stopped is .Ok(.Some(_)) && !requested && given is .Some(own) && own.is_for_good && overlap.is_err()
+    }
+}
+
+test "told_end does not report saved for campaign A when fresh campaign B has zero hours" {
+    provide { Whole } {
+        let held = Held.new(places_in("/none"))
+        let other_campaign = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+        let b_load = recorder.session.LoadedCampaign { at: recorder.session.CampaignLoad { campaign: other_campaign.clone(), load: 2 }, hour: 60_759_371 }
+        held.records()
+        held.known.with { mut known =>
+            let now = recorder.session.Progress { places: publish.session.Places { session: "/r/sessions/1", recordings: "/r" }, status: .None, loaded: .Some(b_load.clone()), names: std.BTreeMap.new(), recordings: std.BTreeMap.new() }
+            known.course.recording(now, .None, 2)
+            held.settle(mut known)
+        }
+        assert held.snapshot().campaign == .Some(other_campaign.clone())
+        let captured = recorder.session.Captured {
+            detach_requested: true, was_asked: true, process_exited: false, recordings: ["/r/Germany 1936.battleplan"], discarded: false
+            undiscarded: .None, rerouted: false, not_continued: .None, omitted: [], waiting: [], unrenamed: [], failure_report: .None
+        }
+        let _ = held.told_end(recorder.session.Ended { result: .Ok(captured), leaving: .None, started: true, last_load: .None }, true)
+        let after = held.snapshot()
+        held.close()
+        assert after.phase is .NotRecording && after.campaign == .Some(other_campaign)
     }
 }

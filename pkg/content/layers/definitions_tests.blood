@@ -38,6 +38,55 @@ test "a kept reader of today's numbers cannot decide a past campaign's rule" {
     }
 }
 
+test "what was made with a campaign's doubts inside is not kept for another campaign" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-doubt-inside")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let old = recorded_in(root)?
+        put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 2 }")?
+        let now = recorded_in(root)?
+        let told: Vec<str> = []
+        for earlier in [true, false, false] {
+            let (identity, packed) = if earlier { old.clone() } else { now.clone() }
+            let mount = mounted_again(root, identity, packed)?
+            defer { let _ = mount.close() }
+            mount.keep_in("$root/kept", "app")
+            let layers = mount.layers()
+            let inside = layers.kept("inside", "1", { stack => .Ok(if stack.name_doubts().is_empty() { "sure" } else { "in doubt" }) })?
+            let unsure = layers.kept("unsure", "1", { stack => .Ok(if stack.unsure(["common/ideas"]).is_clear() { "sure" } else { "in doubt" }) })?
+            let files = layers.kept("files", "1", { stack => match (try stack.read("common/ideas/mod.txt")) { .Ok(bytes) => .Ok(std.text.from_utf8_lossy(bytes)), .Err(failure) => .Err(failure.clone()) } })?
+            told.push("$inside, $unsure, $files, made ${std.text.join(mount.made(), " ")}")
+            assert mount.keep_made().is_empty()
+        }
+        assert told == ["in doubt, in doubt, ideas = { b = 2 }, made inside unsure files", "sure, sure, ideas = { b = 2 }, made inside unsure", "sure, sure, ideas = { b = 2 }, made "]
+    }
+}
+
+test "what asks for doubts inside is kept for campaigns without one, and one that has a doubt is told so whoever was there before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-doubt-behind")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let old = recorded_in(root)?
+        put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 2 }")?
+        let now = recorded_in(root)?
+        let told: Vec<str> = []
+        for earlier in [false, true, false] {
+            let (identity, packed) = if earlier { old.clone() } else { now.clone() }
+            let mount = mounted_again(root, identity, packed)?
+            defer { let _ = mount.close() }
+            mount.keep_in("$root/kept", "app")
+            let read = mount.layers().kept_where_sure(["common/ideas"], "asks", "1", [], { stack => .Ok(if stack.unsure(["common/ideas"]).is_clear() { "sure" } else { "in doubt" }) })?
+            told.push("$read, made ${std.text.join(mount.made(), " ")}")
+            assert mount.keep_made().is_empty()
+        }
+        // Today's campaign goes on with what it has kept, also behind the older one.
+        assert told == ["sure, made asks", "in doubt, made ", "sure, made "]
+    }
+}
 /// Each changed definition has a neighbour in its file. Two characters trade places and a decision changes its category.
 test "a patch withholds only the changed definitions in their files" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {

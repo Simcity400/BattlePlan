@@ -63,3 +63,12 @@ test "what was read only in part is told for that hour alone" {
     let next = reads.tell(stretch.at(.SliceReads, FIRST + 2))
     assert next is .Changed { rows, .. } && hours_of(rows) == [(2, FIRST)]
 }
+
+test "each owner of some rows is named once, however many rows he has" {
+    for counts in [[1u64, 1, 1], [1, 9, 2], [40, 1, 7], [3, 64, 65], [0, 5, 0], [0, 0, 0]] {
+        let rows: Vec<record.tables.domains.politics.RelationOpinionRow> = []
+        for i in 0u64..3 { for target in 0..counts[i] { rows.push(record.tables.domains.politics.RelationOpinionRow { owner_country: (i * 7 + 2).to_u32(), target_country: target.to_u32(), opinion: 0 }) } }
+        let wanted: Vec<u32> = [(i * 7 + 2).to_u32() for i in 0u64..3 if counts[i] != 0]
+        assert owners_of(.RelationOpinions(rows), .RelationOpinions)? == wanted
+    }
+}

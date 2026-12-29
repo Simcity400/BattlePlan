@@ -22,6 +22,8 @@ BattlePlan is in early alpha, so expect bugs.
 
 ## Download and install
 
+BattlePlan needs a graphics card with a Vulkan driver.
+
 [Download BattlePlan from GitHub Releases](https://github.com/Simcity400/BattlePlan/releases). Check the release notes for the verified Hearts of Iron IV version. Nightly builds include the latest changes.
 
 | Platform | Download | Included |
@@ -30,6 +32,14 @@ BattlePlan is in early alpha, so expect bugs.
 | Linux x86-64 | Make the `.AppImage` executable and run it, or install the `.deb` with apt | Replay, analysis, recorder (native Linux and Steam Proton) and the command-line tool |
 
 On first launch, review the game, Paradox user and recordings folders, then choose **Get Started**. Use the button beside a folder to choose a different location. You can change these later in **Settings → Folders**.
+
+Each saved campaign is a `.battleplan` file. Choose **Show in folder** in the recorder to find yours. The default folder is `%LOCALAPPDATA%\BattlePlan\captures` on Windows and `$XDG_DATA_HOME/battleplan/captures` on Linux (usually `~/.local/share/battleplan/captures`).
+
+### Get updates
+
+Choose **Nightly** for frequent changes or **Stable** for tested releases in **Settings → About & Data**. BattlePlan checks GitHub after launch and hourly while open. It downloads the update in the background and checks its signature. Hover over the sidebar update button to read the changes. Choose **Restart To Update** when you’re ready. Finish recording and save your changes first. BattlePlan reopens the campaign after the restart.
+
+Windows may ask you to confirm the publisher before running setup. The release page lists the SHA-256 checksum for each download. To check a file in PowerShell, run `Get-FileHash` followed by its path and compare the result with `SHA256SUMS` from the same release.
 
 You need your own copy of HOI4 to record and to see the map and game artwork. You can explore a shared recording in Analytics before setting up the game folders.
 
@@ -47,7 +57,7 @@ In BattlePlan Recorder settings, turn on **With BattlePlan** to start it wheneve
 
 ### On Linux
 
-Choose your game, Paradox user and recordings folders in **Settings → Folders**. Open the recorder from the sidebar or run `battleplan --recorder`. For the AppImage, use its filename in place of `battleplan` or `battleplan-cli`.
+Choose your game, Paradox user and recordings folders in **Settings → Folders**. Open the recorder from the sidebar or run `battleplan --recorder`. If you saved the AppImage as `BattlePlan.AppImage`, run `./BattlePlan.AppImage --recorder`.
 
 #### Native Linux game
 
@@ -91,7 +101,7 @@ Keep the game and mod versions you played with if you want to revisit an older r
 
 ## Use it from an AI agent or a script
 
-BattlePlan installs `battleplan-cli`, which reads recordings, renders pictures and videos, drives the app, runs the naval simulator and controls the recorder. Standard commands reply with one line of JSON.
+The `battleplan-cli` command reads recordings, renders pictures and videos, drives the app, runs the naval simulator and controls the recorder. Standard commands reply with one line of JSON.
 
 It is also an MCP server, so an AI agent can answer questions about your campaigns. In Claude Code:
 
@@ -101,14 +111,16 @@ claude mcp add --scope user battleplan -- battleplan-cli mcp
 
 For other MCP clients, use `battleplan-cli` as the command and `mcp` as its argument. The client must support MCP version 2026-07-28. An agent can work in your open BattlePlan window or in a hidden session. Recording commands control the recorder and can save a replay.
 
-`battleplan-cli --help` lists the commands, and `battleplan-cli data --help` a group of them.
+On Windows and with the Linux `.deb`, run `battleplan-cli --help` to list commands or `battleplan-cli data --help` for the data commands.
+
+With the AppImage, use `./BattlePlan.AppImage help` or `./BattlePlan.AppImage help data`. For other commands, put the command after the AppImage path, as in `./BattlePlan.AppImage record status`. For MCP, give the client the full path to the AppImage and the argument `mcp`.
 
 ## Help
 
 - **Missing map or artwork** — Open **Settings → Folders** and choose **Detect Folders** or browse to the HOI4 installation and Paradox user folder.
 - **Missing replay** — Choose **Locate file…** and select the moved `.battleplan` file. In BattlePlan Recorder, choose **Recover** for an interrupted session or **Save** for a session waiting to be saved.
-- **Newer replay format** — Choose **Check for updates** on the replay. When an upgrade is available, choose **Download update**, then **Update and reopen**.
-- **Reporting a problem** — Review the **Support Report** under **Settings → About & Data** before copying it into a report.
+- **Newer replay format** — Choose **Check for updates** on the replay. When the download finishes, choose **Update and reopen**.
+- **Reporting a problem** — Include your BattlePlan version, operating system, game version, mods, steps to repeat the problem, and what you expected and saw. Review the **Support Report** under **Settings → About & Data** for private information before posting it to [GitHub Issues](https://github.com/Simcity400/BattlePlan/issues/new).
 - [Discord FAQ](https://discord.com/channels/1552506583634813000/1554013082043289721) for common questions.
 - [GitHub Issues](https://github.com/Simcity400/BattlePlan/issues) for bugs and feature requests.
 
@@ -119,7 +131,7 @@ Start in a Git checkout. Allow 20 GiB of free disk for development. A 16 GB mach
 - **Windows x64** — Install Git for Windows, Python 3.11 or 3.12, LLVM 16 or newer with Clang, lld-link and llvm-objdump, and Visual Studio Build Tools with Desktop development with C++ and the Windows SDK. Open an x64 developer shell in the checkout.
 - **Ubuntu 24.04 x86-64** — Run `bash tools/linux-setup.sh`. Create a virtual environment outside the checkout with `python3 -m venv ../battleplan-env` and activate it with `source ../battleplan-env/bin/activate`.
 
-Get the matching [compiler archive](toolchain/pin.toml) from a maintainer. Linux also needs `dxc.tar.gz`. Put these files together and replace `DIR` with their folder. Setup verifies the kit and downloads the remaining [libraries](libs/).
+Get the matching [compiler archive](toolchain/pin.toml) from [GitHub Releases](https://github.com/Simcity400/BattlePlan/releases). Use the archive for your system and replace `DIR` with its folder. Setup verifies the kit and downloads the remaining [libraries](libs/).
 
 ```text
 python tools/blood.py setup --from DIR

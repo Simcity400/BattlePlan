@@ -1,0 +1,337 @@
+/// The sea mines of the viewing country and its enemies. The game makes a full set of positions
+/// for each side, enemy first. Changing the number shows a different prefix of the same set.
+namespace map.layers.forces
+
+priv const MINE_CONTROLLER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const MINE_OPPONENT: map.hour.NumberColumn = map.hour.number(.AirCountryRelations, "other")
+priv const MINE_ENTITIES: [str; 2] = ["naval_mine_friendly_entity", "naval_mine_enemy_entity"]
+
+/// Graphics are chosen through the visual stack. The maximum belongs to the simulation.
+@derive(Copy, Eq)
+struct MineRules {
+    cutoff: f32
+    ratio: i64
+    cluster: i32
+    coast: i32
+}
+
+fn MineRules.read(defines: content.defines_values.Defines) -> MineRules fails { content.Failure } {
+    let rules = MineRules {
+        cutoff: defines.number("NGraphics", "NAVAL_MINES_DISTANCE_CUTOFF")?.to_f32()
+        ratio: defines.fixed5("NGraphics", "NAVAL_MINES_COUNT_TO_VISUAL_ASPECT")?
+        cluster: defines.int32("NGraphics", "NAVAL_MINES_CLUMPING")?
+        coast: defines.int32("NGraphics", "NAVAL_MINES_CLUMP_NEAR_TERRITORY")?
+    }
+    if rules.cluster < 0 || rules.coast < 0 { fail content.Failure.invalid("negative naval mine clumping is unsupported") }
+    rules
+}
+
+/// 1415eae70 rounds fixed5 to the nearest whole figure (1425766c0). Only a displayed
+/// count has the one-figure minimum. The number of places to reserve has none.
+fn MineRules.count(rules: MineRules, amount: i64, shown: bool) -> u64 {
+    let scaled = amount.wrapping_mul(rules.ratio) / 100000
+    let nearest = scaled / 100000 + if scaled % 100000 >= 50000 { 1 } else { 0 }
+    std.num.max(nearest, if shown && amount >= 100000 { 1 } else { 0 }).to_u64()
+}
+
+@derive(Copy, Eq)
+struct MineRun { z: u32, west: u32, east: u32 }
+
+/// Only even pixels are candidates. The eight neighbours, two pixels away, must
+/// have no land. The test stops at the map edge even at the seam (1415ea650).
+struct MineGrid {
+    width: u64 = 0
+    height: u64 = 0
+    land: Vec<u8> = []
+    by_province: Vec<Vec<MineRun>> = []
+}
+
+fn MineGrid.read(picture: map.base.ProvinceMap, flags: [u8]) -> MineGrid {
+    let (width, height) = (picture.width.to_u64() / 2, picture.height.to_u64() / 2)
+    let grid = MineGrid { width, height, land: Vec.filled(width * height, 0u8), by_province: Vec.filled(flags.len(), []) }
+    let z: u64 = 0
+    while z < height * 2 {
+        let x: u64 = 0
+        while x < width * 2 {
+            let row = picture.run_at(picture.height.to_u64() - 1 - z, x)
+            let end = std.num.min(row.end, width * 2)
+            let kind = if row.id.to_u64() < flags.len() { flags[row.id.to_u64()] } else { 1u8 }
+            let west = (x + 1) / 2
+            let east = (end + 1) / 2
+            if kind & 1 != 0 {
+                for at in west..east { grid.land[z / 2 * width + at] = 1 }
+            } else if kind & 2 == 0 && west < east {
+                grid.by_province[row.id.to_u64()].push(MineRun { z: z.to_u32(), west: (west * 2).to_u32(), east: (east * 2).to_u32() })
+            }
+            x = end
+        }
+        z += 2
+    }
+    grid
+}
+
+fn MineGrid.eligible(grid: MineGrid, x: u32, z: u32) -> bool {
+    let (column, row) = (x.to_u64() / 2, z.to_u64() / 2)
+    for y in row.saturating_sub(1)..std.num.min(row + 2, grid.height) {
+        for i in column.saturating_sub(1)..std.num.min(column + 2, grid.width) {
+            if grid.land[y * grid.width + i] != 0 { return false }
+        }
+    }
+    true
+}
+
+/// Which side gives a province the extra weight of nearby territory (1415ea8e0).
+/// Our mines favour our own coast. Enemy mines favour land outside the enemy roster.
+@derive(Copy, Eq)
+struct MineCoast { province: u32, near: [bool; 2] }
+
+/// The clumping of adjacent cells does not cross a province boundary.
+struct MinePatch {
+    near: [bool; 2]
+    cells: Vec<(u32, u32)> = []
+    weights: Vec<i32> = []
+    total: i64 = 0
+}
+
+fn MineGrid.patches(grid: MineGrid, coasts: [MineCoast]) -> Vec<MinePatch> {
+    let patches: Vec<MinePatch> = []
+    for coast in coasts {
+        if coast.province.to_u64() >= grid.by_province.len() { continue }
+        let patch = MinePatch { near: coast.near }
+        for run in grid.by_province[coast.province.to_u64()] {
+            let x = run.west
+            while x < run.east {
+                if grid.eligible(x, run.z) { patch.cells.push((run.z, x)) }
+                x += 2
+            }
+        }
+        if patch.cells.is_empty() { continue }
+        patch.weights = Vec.filled(patch.cells.len(), 1i32)
+        patches.push(move patch)
+    }
+    patches
+}
+
+/// 1415e9540 clears the first draw's weights but leaves every occupied cell excluded.
+fn MinePatch.reset(mut patch: MinePatch, side: u64, coast: i32) {
+    patch.total = 0
+    let value = 1 + if patch.near[side] { std.num.min(32767, coast) } else { 0 }
+    for at in 0..patch.weights.len() {
+        if patch.weights[at] == 0 { continue }
+        patch.weights[at] = value
+        patch.total += value.to_i64()
+    }
+}
+
+/// 1415e96c0 chooses the first nonempty cell whose cumulative weight reaches the draw.
+/// A stored weight includes the base point as well as the game's signed 16-bit bonus.
+fn MinePatch.draw(mut patch: MinePatch, ticket: i64, cluster: i32) -> Option<(u32, u32)> {
+    let left = ticket
+    for at in 0..patch.weights.len() {
+        let weight = patch.weights[at]
+        if weight == 0 { continue }
+        left -= weight.to_i64()
+        if left > 0 { continue }
+        patch.weights[at] = 0
+        patch.total -= weight.to_i64()
+        let (z, x) = patch.cells[at]
+        let first = patch.cells.view_of().partition_point({ own => own.0 < z.saturating_sub(2) })
+        for next in first..patch.cells.len() {
+            let (nz, nx) = patch.cells[next]
+            if nz > z + 2 { break }
+            if nx + 2 < x || nx > x + 2 || patch.weights[next] == 0 { continue }
+            let extra = std.num.min(32768 - patch.weights[next], cluster)
+            patch.weights[next] += extra
+            patch.total += extra.to_i64()
+        }
+        return .Some((x, z))
+    }
+    .None
+}
+
+/// 1415eb8f0 samples the height before displacing X and Z, and uses the next fraction
+/// modulo a whole turn. The fraction is already smaller than a turn.
+fn mine_instance(area: u32, at: u32, cell: (u32, u32), heights: map.base.HeightField) -> map.models.Instance {
+    let (x, z) = (cell.0.to_f32(), cell.1.to_f32())
+    let random = map.models.Random.from_counter(area.wrapping_add(at))
+    let dx = (random.next_word() % 11).to_f32() / 10.0f32
+    let dz = (random.next_word() % 11).to_f32() / 10.0f32
+    let angle = random.fraction()
+    map.models.Instance { position: [x + dx, heights.native_height(x, z), z + dz], rotation: angle, scale: 1.0f32, seed: area, identity: at }
+}
+
+/// A region's two lists last until an adjacent controller or the viewer's enemies change.
+struct MineRegion {
+    area: u32
+    coasts: Vec<MineCoast>
+    positions: [Vec<map.models.Instance>; 2] = [[], []]
+    shown: [u64; 2] = [0, 0]
+}
+
+fn MineRegion.scatter(mut field: MineRegion, grid: MineGrid, rules: MineRules, capacity: u64, heights: map.base.HeightField) {
+    let patches = grid.patches(field.coasts)
+    let random = map.models.Random.from_counter(field.area)
+    for side in [1u64, 0u64] {
+        let total: i64 = 0
+        for patch in mut patches {
+            patch.reset(side, rules.coast)
+            total += patch.total
+        }
+        for at in 0..capacity {
+            if total == 0 { break }
+            let ticket = random.next_word().to_i64() % (total + 1)
+            for patch in mut patches {
+                if patch.total == 0 || ticket > patch.total {
+                    ticket -= patch.total
+                    continue
+                }
+                total -= patch.total
+                let .Some(cell) = patch.draw(ticket, rules.cluster) else { break }
+                total += patch.total
+                field.positions[side].push(mine_instance(field.area, at.to_u32(), cell, heights))
+                break
+            }
+        }
+    }
+}
+
+pub struct Mines {
+    parts: Option<u64> = .None
+    grid: MineGrid = MineGrid {}
+    regions: Vec<MineRegion> = []
+    models: [Option<map.units.EntityId>; 2] = [.None, .None]
+    cutoff: f32 = 0.0f32
+    rows: Vec<u32> = []
+}
+
+fn Mines.wants(mut wanted: map.hour.Wanted) {
+    wanted.add_reads(map.cards.MINE_SHARE_READS)
+    wanted.number(MINE_OPPONENT)
+    wanted.number(MINE_CONTROLLER)
+}
+
+fn mine_rules(layers: content.layers.Layers, visual: Option<view content.defines_values.Defines>, drawing: content.defines_values.Defines) -> Result<MineRules, content.Failure> {
+    layers.graphics_define("naval mines", visual, drawing, { defines => try MineRules.read(defines) })
+}
+
+/// The two passes of 1415eb4d0 and 1415ea8e0 visit coastal land once, then
+/// increase a sea province's weight only once per side regardless of how many neighbours it has.
+priv fn mine_coasts(field: content.map.regions.StrategicRegion, movement: content.map.movement.MovementMap, hour: map.hour.Hour, viewer: map.reads.Viewer, enemies: [u32]) -> Vec<MineCoast> fails { map.hour.Withheld } {
+    let provinces = hour.known(.Provinces)?
+    let controllers = provinces.numbers(MINE_CONTROLLER)?
+    let sources: Vec<u32> = []
+    let members = field.native_provinces({ id => movement.terrain(id) is .Some(_) })
+    for id in members {
+        if movement.terrain(id) is .Some(own) && own.flags & 1 != 0 { sources.push(id) }
+        for next in movement.neighbours(id) ?? [] {
+            if movement.terrain(next) is .Some(own) && own.flags & 1 != 0 { sources.push(next) }
+        }
+    }
+    sources.sort()
+    sources.dedup()
+    let boosted: std.BTreeMap<u32, [bool; 2]> = std.BTreeMap.new()
+    for source in sources {
+        let .Some(row) = provinces.find(record.file.Key { high: 0, low: source.to_u64() }) else { fail map.hour.withheld("mine coast province $source is missing") }
+        let .Some(raw) = controllers.value(row) else { fail map.hour.withheld("mine coast controller is missing") }
+        let country: Option<u32> = if raw == 0 { .Some(0u32) } else { viewer.slot(raw.to_u32()) }
+        let .Some(slot) = country else { fail map.hour.withheld("mine coast country link is missing") }
+        for sea in movement.neighbours(source) ?? [] {
+            let before = boosted.get_cloned(sea) ?? [false, false]
+            let _ = boosted.replace(sea, [before[0] || slot == viewer.ours, before[1] || !std.slice.any(enemies, { other => other == slot })])
+        }
+    }
+    [MineCoast { province: id, near: boosted.get_cloned(id) ?? [false, false] } for id in members]
+}
+
+priv fn Mines.active(mut out: Mines, given: map.layers.run.LayerGiven) -> Vec<u32> fails { map.hour.Withheld } {
+    let enabled = map.counters.naval.features_have_mines(given.hour, mut out.rows)?
+    if enabled is .Err(why) { fail map.hour.withheld(why) }
+    if enabled == .Ok(false) { return [] }
+    let table = given.hour.whole(.NavalRegionalMines)?
+    let areas: Vec<u32> = []
+    for row in table.there(mut out.rows) {
+        let key = table.key(row.to_u64())
+        if key.low >> 32 & 1 != 0 { areas.push(key.low.to_u32()) }
+    }
+    if areas.is_empty() { return [] }
+    areas.sort()
+    areas.dedup()
+    let basis = given.world.basis()
+    let ground = given.ground()
+    areas.retain({ area => basis.regions.get_view(area) is .Some(field) && field.provinces.any({ id => ground.shows(basis, id) }) })
+    areas
+}
+
+pub fn Mines.build(mut out: Mines, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.models = [.None, .None]
+    for field in mut out.regions { field.shown = [0, 0] }
+    let areas = out.active(given)?
+    if areas.is_empty() { return }
+    let viewer = given.viewer()?
+    if viewer.ours == 0 { return }
+    let basis = given.world.basis()
+    let layers = basis.layers().presentation()
+    let visual: Option<view content.defines_values.Defines> = if layers.shows_visual_mods() { basis.art_rules.get_view(0) } else { .None }
+    let rules = match move mine_rules(layers, visual, basis.drawing_rules()) {
+        .Ok(own) => own
+        .Err(failure) => fail map.hour.Withheld { why: failure.why }
+    }
+    out.cutoff = rules.cutoff
+    if !given.is_below(rules.cutoff) { return }
+    let opponents = map.counters.naval.mine_opponents(given.hour, viewer.ours, mut out.rows)?
+    let enemies: Vec<u32> = []
+    for raw in opponents {
+        if raw == 0 { enemies.push(0) } else if viewer.slot(raw) is .Some(slot) { enemies.push(slot) } else { fail map.hour.withheld("mine opponent country link is missing") }
+    }
+    let frame = map.reads.frame_of_rows(given.hour, map.cards.MINE_SHARE_READS, { table, key =>
+        table != .CountryIntel || key.low.to_u32() == viewer.ours || viewer.slot((key.low >> 32).to_u32()) == .Some(viewer.ours)
+    })?
+    let rows = map.cards.RowsGiven { world: given.world.to_owned(), frame, links: viewer.links }
+    let (maximum, amounts) = map.cards.mine_amounts(rows, basis.rules, viewer.ours, opponents, areas) catch { content.Refused { why } => fail map.hour.Withheld { why } }
+    let capacity = rules.count(maximum, false)
+    let figures = given.world.figures()?
+    let movement = basis.movement()?
+    for at in 0..areas.len() {
+        let area = areas[at]
+        let counts = [rules.count(amounts[at][0], true), rules.count(amounts[at][1], true)]
+        if counts == [0u64, 0u64] { continue }
+        if out.parts != .Some(given.parts_version()) {
+            let flags: Vec<u8> = Vec.filled(movement.map.records(), 1u8)
+            for id in 0..flags.len() { if movement.map.terrain(id.to_u32()) is .Some(terrain) { flags[id] = terrain.flags } }
+            out.grid = MineGrid.read(map.base.ProvinceMap.of(basis.provinces), flags)
+            out.regions.clear()
+            out.parts = .Some(given.parts_version())
+        }
+        let .Some(field) = basis.regions.get_view(area) else { continue }
+        let coasts = mine_coasts(field, movement.map, given.hour, viewer, enemies)?
+        let index = out.regions.find_index({ own => own.area == area }) ?? out.regions.len()
+        if index == out.regions.len() || out.regions[index].coasts != coasts {
+            let made = MineRegion { area, coasts }
+            made.scatter(out.grid, rules, capacity, basis.heights())
+            if index == out.regions.len() { out.regions.push(move made) } else { out.regions[index] = move made }
+        }
+        for side in 0u64..2 {
+            let count = std.num.min(counts[side], out.regions[index].positions[side].len())
+            if count == 0 { continue }
+            let name = MINE_ENTITIES[side]
+            let .Some(entity) = figures.entity(name) else { fail map.hour.withheld("missing $name") }
+            out.models[side] = .Some(entity)
+            out.regions[index].shown[side] = count
+        }
+    }
+}
+
+pub fn Mines.entities(mines: Mines, mut wanted: Vec<map.units.EntityId>) {
+    for entity in mines.models { if entity is .Some(own) { wanted.push(own) } }
+}
+
+pub fn Mines.place(mines: Mines, stock: map.units.Stock, height: f32, mut out: Vec<map.models.Placed>) {
+    if height >= mines.cutoff { return }
+    for side in 0u64..2 {
+        let .Some(entity) = mines.models[side] else { continue }
+        let .Here(model) = stock.find(entity) else { continue }
+        for field in mines.regions {
+            for at in 0..field.shown[side] { out.push(map.models.Placed { model, instance: field.positions[side][at] }) }
+        }
+    }
+}

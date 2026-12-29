@@ -1,9 +1,13 @@
 /// What the output and the efficiency of every production line are worked out from: `CountryProductionModifiers`, with the sources of each modifier as a tree, and `ProductionLineModifiers`.
 /// Rust: `production_modifiers.rs` of `collector-production-daily`.
 ///
-/// **What it costs a frame.** Due once a day, at 8; else `read` and `tell` look at the clock and return. Then all lines and all countries are read, and the trees are the dear part: every source of every
-/// modifier with its name. The countries are shared among the readers' crew in the order of their slots, by the lines they had the day before. A country's tree is read once for all its modifiers
-/// (Rust: `RepeatCache`), and the game's defines once for everybody. Once the gate is open, a row is made only for a country or a line in which something differs from the day before.
+/// **What it costs a frame.** Due once a day, at 8; else `read` and `tell` look at the clock and return. Then the countries and their lines are read, for most lines are others each day. **The trees are the dear part,** every source of every modifier with its name, and most are what
+/// they were: each is a piece of a kept picture beside the list (`collector.raw.Picture.beside`), by the address of its root, and only one that differs is walked. The walk copies (tree.blood); the reader of `pkg/engine` goes over the copy once the gate is open, and only for a
+/// country that is told. The game makes some ninety trees anew each day without a change in any: such a one is walked and not told.
+///
+/// The defines of the game and of the modifiers are read at each time, beside the pieces: when one of them is another one, nothing stands.
+///
+/// **Each share of the countries has a picture of its own,** so that the readers' crew shares the comparison and the walks. A slot is always in the same share, whoever comes or goes.
 namespace collector.production.modifiers
 
 pub struct ModifierTables {
@@ -14,128 +18,207 @@ pub struct ModifierTables {
 pub struct Modifiers {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
-    /// What was read, until it is told. `.None` in an hour in which nothing was due.
-    priv found: Option<Found>
-    /// The slots of the countries, rising, and how much there was to read for each the last time.
-    priv work: Vec<(u32, u64)>
-    priv countries: collector.projection.Held<CountryNote>
+    priv shares: Vec<Share>
+    /// The defines by which the lines in `shares` were read, and what the game says of the modifiers themselves, for whoever reads a tree from its copy.
+    priv context: Option<engine.production.ProductionModifiersContext>
+    priv definitions: collector.raw.Log
+    /// How the reading of the hour went, until it is told. `.None` in an hour in which nothing was due.
+    priv went: Option<Result<(), engine.memory.Refused>>
+    /// A row has every tree of its country, so what was told is kept by its key alone.
+    priv countries: collector.projection.Keys
     priv lines: collector.projection.Held<engine.production.ProductionModifiersLine>
 }
-pub fn Modifiers.new() -> Modifiers { Modifiers { withheld: collector.memory.Withheld.nothing(), found: .None, work: [], countries: collector.projection.Held.new(), lines: collector.projection.Held.new() } }
+pub fn Modifiers.new() -> Modifiers { Modifiers { withheld: collector.memory.Withheld.nothing(), shares: all_shares(), context: .None, definitions: collector.raw.Log.new(), went: .None, countries: collector.projection.Keys.new(), lines: collector.projection.Held.new() } }
+pub fn Modifiers.each_picture(mut modifiers: Modifiers, visit: (mut collector.raw.Picture) -> ()) { for share in mut modifiers.shares { visit(mut share.picture) } }
 pub fn Modifiers.forget(mut modifiers: Modifiers) {
-    modifiers.found = .None
-    modifiers.work.clear()
-    modifiers.countries.forget()
+    modifiers.went = .None
+    modifiers.forget_shares()
     modifiers.lines.forget()
 }
-
-priv struct Found { context: Option<engine.production.ProductionModifiersContext>, parts: Vec<Part> }
-
-/// The countries in the slots from `from` up to `to`, which is one job of the crew.
-struct Slots { world: u64, from: u32, to: u32, context: Result<engine.production.ProductionModifiersContext, engine.memory.Refused> }
-struct Part {
-    inputs: engine.production.ProductionModifiersBuffers
-    trees: engine.production.AttritionModifierBreakdownBuffers
-    refusal: Option<str>
-    withheld: collector.memory.Withheld
+/// Every country is walked the next time, also when that is in this hour, and told: nobody knows any more who was here.
+priv fn Modifiers.forget_shares(mut modifiers: Modifiers) {
+    modifiers.context = .None
+    modifiers.countries.forget()
+    for share in mut modifiers.shares {
+        share.picture.forget()
+        share.slots.clear()
+    }
 }
-fn part_of(move slots: Slots) -> Part needs { engine.memory.Game } {
-    let inputs = engine.production.ProductionModifiersBuffers.new()
-    let trees = engine.production.AttritionModifierBreakdownBuffers.new()
-    let withheld = collector.memory.Withheld.nothing()
-    let context: Option<engine.production.ProductionModifiersContext> = .None
-    let read = withheld.reading(.CountryProductionModifiers, { =>
-        let captured = try engine.production.ProductionModifiers.capture_slots(slots.world, (slots.from, slots.to), .Some(slots.context.clone()), mut context, mut inputs)
-        if captured.is_ok() {
-            std.mem.swap(mut trees.requests, mut inputs.requests)
-            engine.production.AttritionModifierBreakdown.capture(mut trees)
+
+/// The countries in the slots `number`, `number + SHARES` and so on: `slots` has each at its place.
+struct Share { number: u64, picture: collector.raw.Picture, slots: Vec<Slot>, withheld: collector.memory.Withheld }
+priv fn all_shares() -> Vec<Share> { Vec.from_fn(collector.production.SHARES) { i => Share { number: i, picture: collector.raw.Picture.beside(DUE.name()), slots: [], withheld: collector.memory.Withheld.nothing() } } }
+struct Slot {
+    /// One country with its lines, or none.
+    inputs: engine.production.ProductionModifiersBuffers
+    refusal: Option<str>
+    /// The country itself is another one than the day before, and its tree may be.
+    is_other: bool
+    has_other_tree: bool
+    /// The country that was told from here, when another one or none is here now.
+    gone: Option<u32>
+}
+priv fn Slot.empty() -> Slot { Slot { inputs: engine.production.ProductionModifiersBuffers.new(), refusal: .None, is_other: false, has_other_tree: false, gone: .None } }
+priv fn Slot.country(slot: Slot) -> Option<engine.production.ProductionModifiersCountry> { if slot.inputs.countries.is_empty() { .None } else { .Some(slot.inputs.countries[0]) } }
+
+/// One job of the crew.
+struct Job { share: Share, world: u64, count: u64, context: Result<engine.production.ProductionModifiersContext, engine.memory.Refused> }
+
+fn read_share(move job: Job) -> Share needs { engine.memory.Game } {
+    let Job { share, world, count, context } = move job
+    share.withheld = collector.memory.Withheld.nothing()
+    let place: u64 = 0
+    share.picture.is_due()
+    while place < share.slots.len() || share.number + place * collector.production.SHARES < count {
+        if place == share.slots.len() { share.slots.push(Slot.empty()) }
+        read_country(world, (share.number + place * collector.production.SHARES).to_u32(), context, mut share.slots[place], mut share.withheld)
+        if share.slots[place].refusal.is_some() { break }
+        if share.slots[place].country() is .Some(country) {
+            share.slots[place].has_other_tree = share.picture.piece(country.accumulator, { mut log => copy_tree(country.accumulator, mut log) }) != .Same
         }
-        captured
-    })
-    Part { inputs: move inputs, trees: move trees, refusal: if read is .Err(refused) { .Some(refused.why.clone()) } else { .None }, withheld: move withheld }
+        place += 1
+    }
+    share
+}
+priv fn read_country(world: u64, number: u32, context: Result<engine.production.ProductionModifiersContext, engine.memory.Refused>, mut slot: Slot, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    let before = slot.country()
+    let shared: Option<engine.production.ProductionModifiersContext> = .None
+    slot.inputs = engine.production.ProductionModifiersBuffers.new()
+    let read = withheld.reading(DUE, { => try engine.production.ProductionModifiers.capture_slots(world, (number, number + 1), .Some(context.clone()), mut shared, mut slot.inputs) })
+    slot.refusal = if read is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+    // The trees are read from their copies, by the keys of `wanted_of`.
+    slot.inputs.requests = []
+    slot.is_other = slot.country() != before
+    slot.has_other_tree = false
+    slot.gone = if slot.is_other && before is .Some(country) { .Some(country.country) } else { .None }
+}
+priv fn wanted_of(accumulator: u64) -> engine.production.AttritionModifierBreakdownBuffers {
+    let trees = engine.production.AttritionModifierBreakdownBuffers.new()
+    for key in game.values.native.production_modifiers.KEYS { trees.requests.push(engine.production.AttritionModifierBreakdownRequest { accumulator, key }) }
+    trees
+}
+/// The trees of a country as the picture has them, once the gate is open.
+priv fn kept_trees(mut picture: collector.raw.Picture, definitions: collector.raw.Log, accumulator: u64) -> engine.production.AttritionModifierBreakdownBuffers needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let trees = wanted_of(accumulator)
+    let both = collector.raw.Log.new()
+    both.add(picture.open(accumulator)?)
+    both.add(definitions)
+    both.prepare()
+    provide { engine.memory.Memory.Kept(both), engine.memory.Known.Nothing } { engine.production.AttritionModifierBreakdown.capture(mut trees) }
+    trees
+}
+/// What the reader of a tree asks of the definitions of these modifiers. One that can't be read it refuses by itself, over the copy as well.
+priv fn definitions_now() -> collector.raw.Log needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting() } {
+        for key in game.values.native.production_modifiers.KEYS { let _ = try engine.world.ModifierDefinition.operands(key) }
+        collector.raw.Noted.taken()
+    }
 }
 
 @c_fn("collector_production_modifiers")
 fn modifiers_door(job: u64) -> u32 {
     provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
-        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Slots, Part>(job, { move slots => part_of(move slots) }) } } ?? 0
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Job, Share>(job, { move job => read_share(move job) }) } } ?? 0
     }
 }
 
 priv const DUE: record.tables.Table = .CountryProductionModifiers
-/// The trees of a country take about as long as this many lines, and a job of the crew does as much as a few countries.
-priv const COUNTRY: u64 = 16
-priv const SHARE: u64 = 64
-/// How many slots a job has as long as nobody knows what is in them.
-priv const BLIND: u32 = 16
 
 /// Behind the closed gate.
 pub fn Modifiers.read(mut modifiers: Modifiers, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
-    modifiers.found = .None
-    if !DUE.should_walk(at.hour, at.is_forced) { return }
+    modifiers.went = .None
+    if DUE.should_walk(at.hour, at.is_forced) { modifiers.went = .Some(try modifiers.look(at)) }
+}
+priv fn Modifiers.look(mut modifiers: Modifiers, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
     let own = collector.memory.Withheld.nothing()
-    let (count, context) = own.reading(DUE, { => (collector.production.slot_count(at.game), try engine.production.ProductionModifiersContext.read()) })
-    let jobs: Vec<Slots> = []
-    let from: u32 = 1
-    for start in collector.production.slot_starts(modifiers.work, SHARE, count, BLIND) {
-        jobs.push(Slots { world: at.game, from, to: start, context: context.clone() })
-        from = start
+    let (count, context, definitions) = own.reading(DUE, { => (collector.production.slot_count(at.game), try engine.production.ProductionModifiersContext.read(), definitions_now()) })
+    let known: Option<engine.production.ProductionModifiersContext> = if context is .Ok(given) { .Some(given) } else { .None }
+    let are_same = definitions.spans() == modifiers.definitions.spans() && definitions.bytes() == modifiers.definitions.bytes()
+    if known.is_none() || known != modifiers.context || !are_same { modifiers.forget_shares() }
+    modifiers.context = known
+    modifiers.definitions = move definitions
+    let jobs: Vec<Job> = Vec.with_capacity(collector.production.SHARES)
+    // Without a list of the countries the first slot says why.
+    let shares = std.mem.take(mut modifiers.shares)
+    for share in move shares { jobs.push(Job { share: move share, world: at.game, count: std.num.max(count, 2).to_u64(), context: context.clone() }) }
+    let done = collector.production.each_share<Job, Share>(collector.workers.Crews.production_modifiers(), move jobs, { move job => read_share(move job) })
+    let .Some(read) = move done else {
+        modifiers.shares = all_shares()
+        fail engine.memory.Refused { why: "slow acquisition failed" }
     }
-    jobs.push(Slots { world: at.game, from, to: std.u32.MAX, context: context.clone() })
-    let done = collector.production.each_share<Slots, Part>(collector.workers.Crews.production_modifiers(), move jobs, { move slots => part_of(move slots) })
-    let parts: Vec<Part> = if move done is .Some(all) { move all } else { [Part { inputs: engine.production.ProductionModifiersBuffers.new(), trees: engine.production.AttritionModifierBreakdownBuffers.new(), refusal: .Some("slow acquisition failed"), withheld: collector.memory.Withheld.nothing() }] }
+    modifiers.shares = move read
     // Only what a country has asked for in vain counts, so not what was asked for here if there is none.
-    if parts.any({ part => !part.inputs.countries.is_empty() || part.refusal.is_some() }) { modifiers.withheld.add(own) }
-    modifiers.found = .Some(Found { context: if context is .Ok(known) { .Some(known) } else { .None }, parts: move parts })
+    if modifiers.shares.any({ share => share.slots.any({ slot => slot.refusal.is_some() || !slot.inputs.countries.is_empty() }) }) { modifiers.withheld.add(own) }
+    for share in modifiers.shares { modifiers.withheld.add(share.withheld) }
+    if modifiers.first_refusal() is .Some(why) { fail engine.memory.Refused { why } }
+}
+/// Of the first country that couldn't be read, by the slots. Each share has stopped at its own first one.
+priv fn Modifiers.first_refusal(modifiers: Modifiers) -> Option<str> {
+    let first: Option<str> = .None
+    let least = std.u64.MAX
+    for share in modifiers.shares {
+        for place in 0..share.slots.len() {
+            let number = share.number + place * collector.production.SHARES
+            if number < least && share.slots[place].refusal is .Some(why) {
+                least = number
+                first = .Some(why.clone())
+            }
+        }
+    }
+    first
 }
 
 /// The gate is open again. Both tables stand or fall together. A modifier whose sources can't be read has the reason in its own tree.
-pub fn Modifiers.tell(mut modifiers: Modifiers, stretch: collector.projection.Stretch, at: collector.projection.At) -> ModifierTables {
-    let .Some(found) = std.mem.replace(mut modifiers.found, .None) else { return ModifierTables { countries: .NotRead, lines: .NotRead } }
-    for part in found.parts { modifiers.withheld.add(part.withheld) }
-    for part in found.parts { if part.refusal is .Some(why) { return modifiers.missed(stretch, at, why) } }
-    let countries: Vec<(u32, u32)> = []
-    let lines: Vec<(u32, u32)> = []
-    for i in 0..found.parts.len() {
-        for k in 0..found.parts[i].inputs.countries.len() { countries.push((i.to_u32(), k.to_u32())) }
-        for k in 0..found.parts[i].inputs.lines.len() { lines.push((i.to_u32(), k.to_u32())) }
-    }
-    if found.context.is_none() && !countries.is_empty() { return modifiers.missed(stretch, at, "production modifier context absent") }
+pub fn Modifiers.tell(mut modifiers: Modifiers, stretch: collector.projection.Stretch, at: collector.projection.At) -> ModifierTables needs { exe.sites.Sites } {
+    let .Some(went) = std.mem.replace(mut modifiers.went, .None) else { return ModifierTables { countries: .NotRead, lines: .NotRead } }
+    if went is .Err(refused) { return modifiers.missed(stretch, at, refused.why) }
+    let countries = modifiers.tell_countries(stretch.at(.CountryProductionModifiers, at.hour)) catch { engine.memory.Refused { why } => return modifiers.missed(stretch, at, why) }
+    ModifierTables { countries: move countries, lines: modifiers.tell_lines(stretch.at(.ProductionLineModifiers, at.hour)) }
+}
+priv fn Modifiers.tell_countries(mut modifiers: Modifiers, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.CountryProductionModifiersRow> needs { exe.sites.Sites } fails { engine.memory.Refused } {
     // Without a country nobody asks for it.
-    let context = found.context ?? NO_CONTEXT
-    modifiers.work = work_of(found.parts)
-    ModifierTables {
-        countries: modifiers.countries.tell_noted(stretch.at(.CountryProductionModifiers, at.hour), .Rows(countries.len()), countries, { one, mut record => note_country(found.parts[one.0.to_u64()], one.1.to_u64(), context, mut record) }, { one => country_row(found.parts[one.0.to_u64()], one.1.to_u64(), context) })
-        lines: modifiers.lines.tell_noted(stretch.at(.ProductionLineModifiers, at.hour), .Rows(lines.len()), lines, { one, mut record => note_line(found.parts[one.0.to_u64()].inputs, one.1.to_u64(), mut record) }, { one => line_row(found.parts[one.0.to_u64()].inputs, one.1.to_u64()) })
+    let context = modifiers.context ?? NO_CONTEXT
+    let is_whole = !modifiers.countries.stands(moment)
+    let rows: Vec<record.tables.domains.economy.CountryProductionModifiersRow> = []
+    let covers: Vec<collector.projection.Range> = []
+    for share in mut modifiers.shares { push_rows(mut share, context, modifiers.definitions, is_whole, mut rows, mut covers)? }
+    if is_whole { modifiers.countries.tell_whole(moment, .Rows(rows.len()), move rows) } else { modifiers.countries.tell(moment, covers, move rows) }
+}
+priv fn push_rows(
+    mut share: Share, context: engine.production.ProductionModifiersContext, definitions: collector.raw.Log, is_whole: bool, mut rows: Vec<record.tables.domains.economy.CountryProductionModifiersRow>, mut covers: Vec<collector.projection.Range>
+) needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    for slot in share.slots {
+        if slot.gone is .Some(country) { covers.push(collector.projection.Range.one(uint.U128.from_u64(country.to_u64()))) }
+        let .Some(country) = slot.country() else { continue }
+        if !is_whole && !slot.is_other && !(slot.has_other_tree && has_changed(share.picture, country.accumulator)?) { continue }
+        rows.push(country_row(country, kept_trees(mut share.picture, definitions, country.accumulator)?, context))
+        covers.push(collector.projection.Range.one(uint.U128.from_u64(country.country.to_u64())))
     }
+}
+/// Whether a tree that was walked says something else than the day before, wherever the game has laid it.
+priv fn has_changed(picture: collector.raw.Picture, accumulator: u64) -> bool fails { engine.memory.Refused } {
+    let .Some(before) = picture.bytes_before(accumulator) else { return true }
+    picture.has_failed(accumulator, HERE)? || !is_same_tree(before, picture.bytes(accumulator)?)
+}
+/// The lines of all countries lie here in any case, and each is held against what was told of it.
+priv fn Modifiers.tell_lines(mut modifiers: Modifiers, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.ProductionLineModifiersRow> {
+    let shares = std.mem.take(mut modifiers.shares)
+    let all: Vec<(u32, u32, u32)> = []
+    for i in 0..shares.len() { for place in 0..shares[i].slots.len() { for k in 0..shares[i].slots[place].inputs.lines.len() { all.push((i.to_u32(), place.to_u32(), k.to_u32())) } } }
+    let told = modifiers.lines.tell_noted(moment, .Rows(all.len()), all, { one, mut record => note_line(shares[one.0.to_u64()].slots[one.1.to_u64()].inputs, one.2.to_u64(), mut record) }, { one => line_row(shares[one.0.to_u64()].slots[one.1.to_u64()].inputs, one.2.to_u64()) })
+    modifiers.shares = move shares
+    told
 }
 priv const NO_CONTEXT: engine.production.ProductionModifiersContext = engine.production.ProductionModifiersContext { start: 0, cap: 0, gain: 0, balance: 0, factory_speed: [0; 4], retention: [0; 4], conversion: 0, module_mask: 0, bonus_keys: [0; 7] }
 
 pub fn Modifiers.missed(mut modifiers: Modifiers, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> ModifierTables {
-    modifiers.found = .None
+    modifiers.went = .None
     ModifierTables {
         countries: modifiers.countries.missed(.CountryProductionModifiers, stretch.at(.CountryProductionModifiers, at.hour), at.is_forced, why)
         lines: modifiers.lines.missed(.ProductionLineModifiers, stretch.at(.ProductionLineModifiers, at.hour), at.is_forced, why)
     }
 }
 
-/// The lines of a country follow each other in the order of the countries.
-priv fn work_of(parts: [Part]) -> Vec<(u32, u64)> {
-    let work: Vec<(u32, u64)> = []
-    for part in parts {
-        let line: u64 = 0
-        for country in part.inputs.countries {
-            let first = line
-            while line < part.inputs.lines.len() && part.inputs.lines[line].country == country.country { line += 1 }
-            work.push((country.slot, COUNTRY + line - first))
-        }
-    }
-    work
-}
-
-/// What a row of a country is made from, but for its trees, which stand in the record.
-@derive(Copy, Eq)
-struct CountryNote { power_raw: i64, context: engine.production.ProductionModifiersContext }
 priv const NO_ROOT: str = "production modifier source request missing"
 
 /// The tree of a modifier. The trees stand by their lists of modifiers and their keys, rising.
@@ -149,33 +232,14 @@ priv fn root_of(trees: engine.production.AttritionModifierBreakdownBuffers, accu
     }
     if low < trees.roots.len() && trees.roots[low].accumulator == accumulator && trees.roots[low].key == key { .Some(trees.roots[low]) } else { .None }
 }
-priv fn note_country(part: Part, at: u64, context: engine.production.ProductionModifiersContext, mut record: collector.projection.Record) -> (uint.U128, Option<CountryNote>) {
-    let country = part.inputs.countries[at]
-    for key in game.values.native.production_modifiers.KEYS {
-        let .Some(root) = root_of(part.trees, country.accumulator, key) else {
-            record.text(std.bytes.of_str(NO_ROOT))
-            record.number(0)
-            continue
-        }
-        if root.failure is .Some(why) { record.text(std.bytes.of_str(why)) } else { record.number(0) }
-        record.number(root.nodes[1])
-        for node in part.trees.nodes[root.nodes[0]..root.nodes[0] + root.nodes[1]] {
-            record.number(node.children.to_u64())
-            record.number(node.value.to_u64())
-            record.text(part.trees.text[node.name[0]..node.name[0] + node.name[1]])
-        }
-    }
-    (uint.U128.from_u64(country.country.to_u64()), .Some(CountryNote { power_raw: country.power_raw, context }))
-}
-priv fn country_row(part: Part, at: u64, context: engine.production.ProductionModifiersContext) -> record.tables.domains.economy.CountryProductionModifiersRow {
-    let country = part.inputs.countries[at]
+priv fn country_row(country: engine.production.ProductionModifiersCountry, trees_of: engine.production.AttritionModifierBreakdownBuffers, context: engine.production.ProductionModifiersContext) -> record.tables.domains.economy.CountryProductionModifiersRow {
     let trees: Vec<record.tables.domains.economy.ProductionModifierTree> = Vec.with_capacity(game.values.native.production_modifiers.KEYS.len())
     for key in game.values.native.production_modifiers.KEYS {
         let tree = record.tables.domains.economy.ProductionModifierTree { key, nodes: [], failure: [] }
-        if root_of(part.trees, country.accumulator, key) is .Some(root) {
+        if root_of(trees_of, country.accumulator, key) is .Some(root) {
             if root.failure is .Some(why) { tree.failure = std.bytes.of_str(why) }
-            for node in part.trees.nodes[root.nodes[0]..root.nodes[0] + root.nodes[1]] {
-                tree.nodes.push(game.values.modifier_breakdown.Node { children: node.children, value: node.value, name: part.trees.text[node.name[0]..node.name[0] + node.name[1]].to_vec() })
+            for node in trees_of.nodes[root.nodes[0]..root.nodes[0] + root.nodes[1]] {
+                tree.nodes.push(game.values.modifier_breakdown.Node { children: node.children, value: node.value, name: trees_of.text[node.name[0]..node.name[0] + node.name[1]].to_vec() })
             }
         } else { tree.failure = std.bytes.of_str(NO_ROOT) }
         trees.push(move tree)

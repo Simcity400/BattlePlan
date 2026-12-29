@@ -68,8 +68,28 @@ priv fn InputBook.end_all(mut book: InputBook, hour: i32, even_if: bool) {
 /// What the run saw, by key, measure and hour, and why powers were not known.
 fn InputBook.finish(mut book: InputBook) -> (facts.shared.RateInputs, Vec<Vec<u8>>) {
     let inputs = std.mem.replace(mut book.inputs, no_inputs())
-    inputs.steps.sort_by { a, b => a.key.cmp(b.key).then(a.measure.cmp(b.measure)).then(a.hour.cmp(b.hour)) }
+    put_in_order(mut inputs)
     (inputs, std.mem.replace(mut book.unread, []))
+}
+priv fn put_in_order(mut inputs: facts.shared.RateInputs) { inputs.steps.sort_by { a, b => a.key.cmp(b.key).then(a.measure.cmp(b.measure)).then(a.hour.cmp(b.hour)) } }
+/// Takes out what nothing changes any more, once it is worth it. The reasons are looked for again and stay for the end.
+fn InputBook.shed(mut book: InputBook) -> Option<facts.shared.RateInputs> {
+    if book.inputs.steps.len() * std.mem.size_of<facts.shared.RateInput>() < facts.sweep.WORTH_SHEDDING { return .None }
+    let part = std.mem.replace(mut book.inputs, no_inputs())
+    book.inputs.reasons = std.mem.take(mut part.reasons)
+    .Some(part)
+}
+/// The inputs of a run out of its parts.
+fn joined_inputs(move parts: Vec<facts.shared.RateInputs>) -> facts.shared.RateInputs {
+    let all = no_inputs()
+    for part in move parts {
+        let facts.shared.RateInputs { steps, lost, reasons } = part
+        all.steps.append_move(steps)
+        all.lost.append_move(lost)
+        all.reasons = reasons
+    }
+    put_in_order(mut all)
+    all
 }
 /// Whether inputs out of a file make sense, with the places of the reasons why powers were not known.
 fn are_sound_inputs(inputs: facts.shared.RateInputs, unread: u64, first: i32, through: i32) -> bool {

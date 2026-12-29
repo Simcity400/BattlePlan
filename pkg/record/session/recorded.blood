@@ -15,6 +15,8 @@ pub struct RecordedCampaign {
     /// What cannot be read, in words for the user, and how many parts that is.
     pub warnings: Vec<str>
     pub damaged_parts: u64
+    /// Warnings about the campaign's history whose hours are whole, not counted as damage.
+    pub history_warnings: Vec<str> = []
 }
 
 fn inconsistent(why: str) -> record.file.Refused { .Inconsistent { why: why.clone() } }
@@ -66,12 +68,13 @@ pub fn RecordedCampaign.from_links(recording: record.file.Recording, links: [Vec
     if records.sessions.any({ session => session.capture_mode != capture_mode }) { fail inconsistent("the recording's sessions name different capture modes") }
     let identities: Vec<record.identity.Identity> = [session.identity.clone() for session in records.sessions]
     let held = RecordedCampaign {
-        campaign: container_campaign(recording.container, mut unpacker)?, identity: identities[0].with_sessions_loaded(identities), capture_mode, records, spans: [], warnings: [], damaged_parts: recording.container.damaged_roots
+        campaign: container_campaign(recording.container, mut unpacker)?, identity: identities[0].with_sessions_loaded(identities), capture_mode, records, spans: [], warnings: [], damaged_parts: recording.container.damaged_roots, history_warnings: []
     }
     if held.damaged_parts > 0 { held.warnings.push("The latest revision failed its integrity check. BattlePlan opened earlier revision ${recording.container.revision().number}. Later changes may be missing.") }
     let check = check_records(mut held.records, held.identity, held.campaign) catch { record.Invalid { why } => fail inconsistent(why) }
     held.damaged_parts += check.damaged_parts
     for warning in check.warnings { held.warnings.push(warning.clone()) }
+    for warning in check.history_warnings { held.history_warnings.push(warning.clone()) }
     for run in recording.runs {
         let (number, first, last) = (run.directory.run, run.directory.first, run.directory.through)
         if last < first { continue }
@@ -137,9 +140,12 @@ pub fn RecordedCampaign.cursor(held: RecordedCampaign, source: str, capture: u32
     .None
 }
 
+/// Refuses a damaged recording: nobody adds to it.
+pub fn RecordedCampaign.check_whole(held: RecordedCampaign) fails { record.file.Refused } { if !held.warnings.is_empty() { fail inconsistent("This recording is damaged, so it can't be added to; start a new file.") } }
+
 /// The history a recorder goes on from. A damaged recording has none: nobody adds to it.
 pub fn RecordedCampaign.history(held: RecordedCampaign, recording: record.file.Recording) -> CampaignHistory needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    if !held.warnings.is_empty() { fail inconsistent("This recording is damaged, so it can't be added to; start a new file.") }
+    held.check_whole()?
     let hours: Vec<HoursHeld> = []
     let kept = record.hour.Kept.nothing()
     for span in held.spans { hours.push(HoursHeld { branch: span.branch, first: span.first_hour, last: span.last_hour, load_signal: load_signal_at(recording, kept, span)? }) }

@@ -118,6 +118,17 @@ test "a battle's window is as large as the game's window in it wants, and smalle
     let alone = arrange(false, (800.0, 600.0), (850.0, 700.0), 0.0, SIZES)
     assert alone.scale == 1.0 && alone.pane == .None && alone.game.x0 == 25.0
 }
+
+test "E640: placing a battle after a lines-only sinking stub re-centres vertically instead of pinning to the bottom" {
+    let room = draw.marks.Rect.of(242.0, 135.0, 1656.7, 1045.6)
+    let stub = arrange_lines(true, 60.0, (room.width(), room.height()), SIZES)
+    assert stub.game.width() == 0.0
+    let .Some(stub_rect) = placed(.None, stub, draw.marks.Rect {}, room) else { assert false; return }
+    let linked = arrange(true, (842.2, 544.5), (room.width(), room.height()), 1.0, SIZES)
+    let .Some(after) = placed(.Some(stub), linked, stub_rect, room) else { assert false; return }
+    let expected_y = room.y0 + ((room.height() - linked.height) / 2.0).max(0.0)
+    assert (after.y0 - expected_y).abs() < 0.5
+}
 test "a window with its pane folded away keeps the game's window where it was" {
     let room = draw.marks.Rect.of(0.0, 0.0, 1400.0, 900.0)
     let open = arrange(false, (800.0, 600.0), (1400.0, 900.0), 1.0, SIZES)

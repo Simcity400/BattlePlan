@@ -103,11 +103,13 @@ approved = true
 
 [[allowed]]
 what = "Before a session has recorded any hour, its stop names the branch with no last hour. Rust omits the stop. If the capture identity itself is torn, the user is told and the segments are kept as NAME.kept; Rust finishes silently and deletes them"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 what = "If a journal ends at a whole record before the committed cursor, the recording keeps a damage note with the segment and byte count. Rust records only a stop. Even when no segment remains, the session checks its unfinished capture against the recording"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"
 
 [[allowed]]
 what = "`dev finalize` adds our findings: one revision and the tables finding.* more"
@@ -123,4 +125,5 @@ approved = true
 
 [[allowed]]
 what = "Damage with whole records behind it, a segment torn before another one, or a recording in which this session's own hours can't be read: ours keeps the segments that may still hold a whole hour, byte for byte, as columnar.CAPTURE.SEGMENT.h4j.kept, tells the user once, ends the run and goes on with the next session. Rust deletes them without a word, or refuses the campaign from then on. After a torn last hour (cut, zeros, a hole) both have the same hours, cell for cell"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-29, 11:24"

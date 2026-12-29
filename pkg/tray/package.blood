@@ -6,7 +6,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
     // Shapes go to the card as they lie in memory (std.Unsafe); the rest is what `tray.program` asks of Windows.
     ffi: Ffi {
-        symbols: ["RegGetValueW", "RegSetKeyValueW", "RegDeleteKeyValueW", "GetCurrentProcess", "IsProcessInJob", "AttachConsole", "SHQueryUserNotificationState", "ExitProcess"]
+        symbols: ["RegGetValueW", "RegSetKeyValueW", "RegDeleteKeyValueW", "GetSystemPowerStatus", "GetCurrentProcess", "IsProcessInJob", "AttachConsole", "SHQueryUserNotificationState", "ExitProcess"]
         windows: Link { libs: ["advapi32", "shell32"] }
     }
     deps: [

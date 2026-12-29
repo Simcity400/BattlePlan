@@ -2,7 +2,7 @@ namespace derived.kit
 
 /// What a made-up writer does wrong.
 @derive(Copy, Eq)
-priv enum Slip { Nothing, SetsTwice, Fails, NamesAnother, SetsLog, AppendsState, OtherHour, SameKey, ForgetsUnknown, ForgetsTwice, DeletesLog, TooFewCells, HalfKnown, SaysWhy, Untold, ReadsOwn }
+priv enum Slip { Nothing, SetsTwice, Fails, NamesAnother, SetsLog, AppendsState, OtherHour, SameKey, ForgetsUnknown, ForgetsTwice, DeletesLog, TooFewCells, HalfKnown, SaysWhy, Untold, ReadsOwn, ReadsOwnStored }
 
 /// Copies the links of countries into SupplyHealth and notes their sum in a log each hour.
 priv struct Toy { slip: Slip, sum: i64, hours: i64, name: str, version: u32, needs_define: bool, log_at: u64 }
@@ -58,6 +58,7 @@ impl Writer for Toy {
             .HalfKnown => out.set_status(.SupplyHealth, .Truncated { missing: 2 })
             .SaysWhy => out.set_unavailable(.SupplyHealth, std.bytes.of_str("nobody looked"))
             .ReadsOwn => if hour.table(.SupplyHealth).rows() == 0 && !hour.wrote(.PowerSpendGains, EVERY_COLUMN) { out.put(.SupplyHealth, toy_row(9, 1)) }
+            .ReadsOwnStored => { let _ = hour.stored(record.derive.Wanted { table: .SupplyHealth, mask: 1 })? }
             .Untold => out.write(.SupplyHealth, [uint.U128.from_u64(5)], true, { key => if key.low_u64() == 5 { .Some(toy_row(5, 55)) } else { .None } })
         }
     }
@@ -167,6 +168,7 @@ test "a writer that breaks a rule stops for the run, says why, and leaves nothin
             (Slip.ForgetsTwice, "it forgot PowerSpendGains row 0, which the log forgot before")
             (Slip.DeletesLog, "it deleted a row of log table PowerSpendGains: a log's rows are appended and forgotten")
             (Slip.ReadsOwn, "it read its own supply health as an input")
+            (Slip.ReadsOwnStored, "it read its own supply health as an input")
         ] {
             let (store, writers) = begun(slip)
             step(mut store, mut writers, 100, [(1, 10)], [])?
@@ -186,6 +188,13 @@ test "a writer that breaks a rule stops for the run, says why, and leaves nothin
             step(mut store, mut writers, 200, [(1, 12)], [])?
             assert supply(store, 1) == .Some(12)
         }
+        // Also when the table is already Complete and lent to the writer in a later hour.
+        let (store, writers) = begun(.Nothing)
+        step(mut store, mut writers, 100, [(1, 10)], [])?
+        store.end_hour()?
+        writers.entries[0].writer.slip = .ReadsOwnStored
+        step(mut store, mut writers, 101, [(1, 11)], [])?
+        assert reason_of(store, .SupplyHealth) == "the recorder stopped working this out: it read its own supply health as an input"
     }
 }
 
@@ -421,9 +430,10 @@ test "what the game's files say is kept for the next recording, and read anew wh
         // Who asks for more, or for less, reads it, and leaves what was kept for the first list where it is.
         assert toys_in(root, 1, [.Define(Define { section: "NToy", name: "OTHERS", form: .Int32 })], "1")? == .Ok(4711)
         assert toys_in(root, 1, [], "1")? == .Ok(4712)
-        // Another build of the program, another collector, and then other files.
+        // The files say the same whichever collector recorded.
+        assert toys_in(root, 2, [], "1")? == .Ok(4712)
+        // Another build of the program, and then other files.
         assert toys_in(root, 1, [], "2")? == .Ok(4711)
-        assert toys_in(root, 2, [], "2")? == .Ok(4711)
         put_text(root, "game/common/defines/00_defines.lua", "NDefines = { NToy = { TOYS = 9 } }")?
         assert toys_in(root, 2, [], "2")? == .Ok(9)
     }

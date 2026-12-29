@@ -245,6 +245,30 @@ pub fn HeldShip.same_model(held: HeldShip, other: HeldShip, class_id: i32) -> bo
     for (from, to) in COPIED_MODEL { if held.ship.bytes[from..to] != other.ship.bytes[from..to] { return false } }
     held.ship.pool == other.ship.pool && held.ship.sprite == other.ship.sprite
 }
+/// Reads the ship where it lies, and answers whether what makes its model is what is held, when it is of the class `class_id`; then what makes its organisation is held as it is now. Nothing is copied besides. Its designs aren't looked at.
+pub fn HeldShip.renews(mut held: HeldShip, class_id: i32) -> bool needs { engine.memory.Game } {
+    if !held.revalidation_complete() { return false }
+    let bytes: [u8; 189] = [0; 189]
+    if copy_front(held.ship.pointer, ship_parts(), mut bytes) != SHIP_COPY || std.bytes.load_u32_le(bytes, COPIED_CLASS) != class_id.to_u32() { return false }
+    for (from, to) in COPIED_MODEL { if bytes[from..to] != held.ship.bytes[from..to] { return false } }
+    if !held.ship.pool.stands() || !held.ship.sprite.stands() { return false }
+    held.ship.bytes = bytes
+    true
+}
+priv const PIECE: u64 = 256
+/// Whether the game has the same there. Nothing lies nowhere.
+priv fn Outside.stands(outside: Outside) -> bool needs { engine.memory.Game } {
+    if outside.place.length == 0 { return true }
+    let .Some(held) = outside.bytes else { return false }
+    let some: [u8; 256] = [0; 256]
+    let at: u64 = 0
+    while at < held.len() {
+        let count = std.num.min(PIECE, held.len() - at)
+        if !engine.memory.read_bytes(outside.place.from.wrapping_add(at), mut some[..count]) || some[..count] != held[at..at + count] { return false }
+        at += count
+    }
+    true
+}
 priv fn are_complete(designs: Vec<HeldVariant>) -> bool {
     for design in designs { if !design.complete() { return false } }
     true

@@ -259,7 +259,7 @@ test "map folder validation fails by missing game executable or missing user fol
 }
 
 test "a dispatched theme export stopped before it runs preserves the previous file" {
-    provide { std.sys.Host, sys.places.Native, sys.files.Native, wgpu.Calls, wgpu.Memory } {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
         let room = std.r#test.TempDir.with_prefix("a7-prev-kept")?
         defer std.r#test.TempDir.close_quiet(move room)
         let target = "${room.path()}/theme.json"

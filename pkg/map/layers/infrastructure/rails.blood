@@ -41,13 +41,8 @@ pub fn Rails.build(mut out: Rails, given: map.layers.run.LayerGiven) needs { map
         return
     }
     let (rails, heights) = (given.world.rails()?, given.world.basis().heights())
-    if !given.may_come_later() { return out.strips.make(rails, heights, out.network) }
-    if out.strips.make_some(rails, heights, out.network, FIRST_STRIPS) { return }
-    given.leaves_rest()
-    fail map.hour.Withheld { why: "The railways are still being laid" }
+    out.strips.make(rails, heights, out.network, given.shares_threads())
 }
-/// For so many nanoseconds a picture lays railways that nobody has seen yet: a quarter of what 95 of 100 pictures may take.
-priv const FIRST_STRIPS: u64 = 1_000_000
 
 priv fn Rails.add_edges(mut out: Rails, edges: map.hour.TableAt) fails { map.hour.Withheld } {
     let rows = edges.there(mut out.rows)

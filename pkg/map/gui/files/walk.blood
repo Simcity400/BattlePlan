@@ -441,7 +441,7 @@ fn Sight.state_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, 
         }
         .PieChart { size: .None } => fail refusal(holder.path, .UndefinedRead, "shows ${lossy(Pictures.name<P>(sight.pictures, sprite))}, a PieChartType without size, which its constructor leaves uninitialised and the chart reads when sizing itself: the heap block is not zeroed")
         .PieChart { .. } | .LineChart { .. } => {
-            if sight.regions { walk.out.regions.push(Region { path: holder.known, owner: walk.owner, background: walk.background, scroll: .None, slide: .None, rect: [x, y, extent[0].to_f32(), extent[1].to_f32()], clip: own.clip, disabled: state is .Disable, hit: .None }) }
+            if sight.regions { walk.out.regions.push(Region { path: holder.known, owner: walk.owner, background: walk.background, scroll: .None, slide: .None, rect: [x, y, extent[0].to_f32(), extent[1].to_f32()], clip: own.clip, opacity: walk.opacity, disabled: state is .Disable, hit: .None }) }
             return .None
         }
         .CircularProgress { size, rotation: turn, amount } => {

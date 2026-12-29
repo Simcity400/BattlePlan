@@ -8,13 +8,52 @@ priv const BEGINNINGS: [str; 10] = ["landcombatview", "division_combat_", "reser
 /// letters it lacks, so without this none of them can be drawn. Once a load, never in a frame.
 pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) {
     let interface: view map.gui.files.Interface = basis.interface
-    let assets = map.gui.files.Assets.new()
+    let names: Vec<str> = []
     for number in 0..interface.len() {
         let name = interface.name(number.to_u32())
-        if BEGINNINGS.to_vec().any({ own => std.bytes.starts_with(name, own) }) { let _ = assets.add_window(interface, basis.texts, std.text.from_utf8_lossy(name)) }
+        if BEGINNINGS.to_vec().any({ own => std.bytes.starts_with(name, own) }) { names.push(std.text.from_utf8_lossy(name)) }
     }
+    want_windows(interface, basis.texts, names, mut out)
+}
+/// Everything that some windows of the files show of the interface. One that they don't have shows nothing.
+priv fn want_windows(interface: map.gui.files.Interface, texts: content.texts.localisation.Localisation, names: [str], mut out: map.gui.sprites.Wanted) {
+    let assets = map.gui.files.Assets.new()
+    for name in names { let _ = assets.add_window(interface, texts, name) }
     let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
     for name in sprites.to_vec_cloned() { let _ = out.sprites.insert(name.clone()) }
     for name in fonts.to_vec_cloned() { let _ = out.fonts.insert(name.clone()) }
     for name in textures.to_vec_cloned() { let _ = out.textures.insert(name.clone()) }
+}
+
+/// What the still map lacks of the windows that this one is laid out with: its own and those of all its rows. The hour names them itself, so those that a mod has put there are among them, and nobody finds out in a picture that one is
+/// missing. `whole`: those that were seen there; the still map gives nothing back. `partial`: gets the others of this reading, and none of an
+/// earlier one whose pictures nobody has read: only what is read with this answer may count as brought.
+fn Bindings.lacks_parts(bindings: Bindings, ask: WindowAsk, interface: map.gui.files.Interface, texts: content.texts.localisation.Localisation, art: map.gui.sprites.Art, mut whole: Set<str>, mut partial: Vec<str>) -> Option<map.gui.sprites.Wanted> {
+    partial.clear()
+    let names: Vec<str> = [window_name(ask.selection)]
+    gather_names(bindings.lent(ask.selection), mut names)
+    if ask.tactics && ask.selection is .Land(_) {
+        names.push(TACTICS_LIST.clone())
+        gather_names(Lent { own: bindings.tactics.values, menu: .Some(bindings.tactics) }, mut names)
+    }
+    let (more, is_whole) = (map.gui.sprites.Wanted.nothing(), true)
+    for name in names {
+        if whole.contains(name) { continue }
+        let own = map.gui.sprites.Wanted.nothing()
+        want_windows(interface, texts, [name.clone()], mut own)
+        if art.has_all(own, interface.registry) { let _ = whole.insert(name.clone()) } else {
+            more.join(own)
+            is_whole = false
+            if !partial.contains(name) { partial.push(name.clone()) }
+        }
+    }
+    if is_whole { .None } else { .Some(more) }
+}
+priv fn gather_names(all: Lent, mut names: Vec<str>) {
+    for group in all.rows() {
+        for at in group.rows {
+            if !names.contains(all.template(at)) { names.push(all.template(at).to_owned()) }
+            gather_names(Lent.of(all.values(at)), mut names)
+        }
+    }
 }

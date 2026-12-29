@@ -384,7 +384,10 @@ priv layer EmptyCatalogue: facts.kit.Content {
 /// Country 11 in slot 5 has five convoys in its pool and one gun in store.
 priv fn b2_stores(hour: i32) -> facts.kit.Tables {
     let stock = facts.kit.made_table([STOCK_AMOUNT], .Complete, [(facts.kit.key(5, 200), [b2_num(100_000)])])
-    let defs = facts.kit.made_table([ARCHETYPE, REWORK_ORIGIN, DESIGN_CREATOR], .Complete, [(facts.kit.key(0, 200), [b2_num(2), b2_num(0), b2_num(11)])])
+    let defs = facts.kit.made_table([ARCHETYPE, REWORK_ORIGIN, DESIGN_CREATOR, DESIGN_FLAGS], .Complete, [
+        (facts.kit.key(0, 100), [b2_num(1), b2_num(0), b2_num(11), b2_num(facts.shared.CONVOY_FLAG)])
+        (facts.kit.key(0, 200), [b2_num(2), b2_num(0), b2_num(11), b2_num(0)])
+    ])
     let lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 1), [facts.kit.text("convoy_1")]), (facts.kit.key(0, 2), [facts.kit.text("infantry_1")])])
     let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1], CONVOY_POOL], .Complete, [(facts.kit.key(0, 11), [b2_num(9), b2_num(500_000)])])
     let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [b2_num(5)])])
@@ -421,6 +424,15 @@ test "point 114e: with an empty catalogue the pool may be that of any type, in t
     provide { EmptyCatalogue } {
         let why: Result<i64, str> = .Err("$POOL_UNCLASSIFIED: The recording's equipment definitions have no archetype named infantry_1")
         assert b2_listed(2) == why && b2_charted(StockRules.all(), 2) == why
+    }
+}
+priv layer ChangedConvoys: facts.kit.Content {
+    fn unit_category_mask(_category: str) -> Result<Option<u64>, str> { .Err("convoy definitions changed") }
+}
+test "a recorded convoy pool has a reason even when the only row came from its changed definition" {
+    provide { ChangedConvoys } {
+        let why: Result<i64, str> = .Err("$POOL_UNCLASSIFIED: convoy definitions changed")
+        assert b2_listed(1) == why && b2_charted(StockRules.all(), 1) == why
     }
 }
 

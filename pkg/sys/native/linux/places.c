@@ -71,6 +71,10 @@ static uint64_t rename_in_folders(const uint8_t *from, size_t from_length, const
 uint64_t sys_place_replace(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return rename_in_folders(from, from_length, to, to_length, 0, 1); }
 uint64_t sys_place_exchange(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return rename_in_folders(from, from_length, to, to_length, RENAME_EXCHANGE, 1); }
 
+/* The exchange has already detached the old inode from the live name. A
+   read lease is refused if any writer still holds that inode, even one
+   ignoring flock. Close it before comparing the final bytes. SIGURG is
+   ignored by default if a new open races this short-lived lease. */
 int32_t sys_place_no_writers(const uint8_t *path, size_t length) {
     char *name = text_of(path, length);
     int file = name ? open(name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) : -1;

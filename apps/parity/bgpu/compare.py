@@ -1,12 +1,11 @@
 """What several tasks do to one card at once, and what becomes of them when it goes (standard library only).
 
-    python compare.py --program PARITY_BGPU --card NAME/BACKEND [--card ..] [--quick]
+    python compare.py --program PARITY_BGPU --card NAME/vulkan [--card ..] [--quick]
 
-Each --card is a part of the adapter's name and vulkan or dx12. Everything runs plain, with freed memory overwritten and guarded;
+Each --card is a part of the adapter's name and vulkan. Everything runs plain, with freed memory overwritten and guarded;
 --quick leaves out the last two. The pictures that were recorded side by side are compared with those recorded in turn, which X1's and Z5's
 comparisons hold against the Rust app. What has no picture has to end well: no crash, no hang, nothing left on the card.
-Two things are not asked of wgpu-native: it writes to memory that is gone when the card goes under a piece of the ring (`yank`), and with
-Direct3D 12 naga 30 makes HLSL of the end of a loop that the compiler cannot read (`loops`), which bgpu's copy of it has repaired."""
+Skip the reference library on the lost-card case `yank` because it writes to freed memory."""
 import argparse
 import os
 from pathlib import Path
@@ -30,6 +29,8 @@ def main():
         homes = {name: home for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")}
         for card in ask.card:
             name, _, backend = card.partition("/")
+            if backend != "vulkan":
+                parser.error("choose a card as NAME/vulkan")
             for memory in ("",) if ask.quick else ("", "BLOOD_RT_SCRUB", "BLOOD_RT_GUARD"):
                 env = {**os.environ, **homes, "WGPU_ADAPTER_NAME": name, "WGPU_BACKEND": backend, **({memory: "1"} if memory else {})}
                 for words in RUNS:
@@ -38,7 +39,7 @@ def main():
                         code, told = done.returncode, (done.stdout + done.stderr).splitlines()
                     except subprocess.TimeoutExpired:
                         code, told = "no end within ten minutes", []
-                    if (words[0] == "yank" or (words[0], backend) == ("loops", "dx12")) and not any("bgpu" in line for line in told[:1]):
+                    if words[0] == "yank" and not any("bgpu" in line for line in told[:1]):
                         continue
                     passed = code == 0 and not any(line.startswith("FAIL") for line in told) and any(line.startswith(("PASS", "NOTE")) for line in told)
                     where = f"{card}{f' with {memory}' if memory else ''}: {' '.join(words)}"

@@ -1,3 +1,6 @@
+; Keep the old directory usable while we unpack and start the new generation.
+; Only the transaction may change live names. NTFS rolls it back on process
+; death, on power loss before commit, or when the last handle closes.
 Var BpTransaction
 Var BpSystemGuard
 Var BpAppKey
@@ -7,7 +10,7 @@ Var BpDisplayVersion
 Var BpListedName
 Var BpListedVersion
 Var BpNeedsRepair
-Var BpOlderDir
+Var BpOlderDir ; The folder that this setup moves an older BattlePlan from.
 Var BpListedOlder
 
 !macro BP_RELEASE_GUARD
@@ -42,6 +45,8 @@ Var BpListedOlder
   ${EndIf}
 !macroend
 
+; Existing releases watch the local mutex. The second guard protects the
+; same installation and its private stages across Windows logon sessions.
 !macro BP_TAKE_GUARD
   ${If} $BpGuardHandle == ""
     !insertmacro BP_CLAIM $BpGuardHandle "${BP_SETUP_MUTEX}"
@@ -51,6 +56,8 @@ Var BpListedOlder
 
 !macro BP_BEGIN_STAGE
   CreateDirectory "$INSTDIR"
+  ; A killed extraction or rollback can leave a whole generation here.
+  ; Reclaim it under the setup guard, even when there is no room for another.
   !insertmacro BP_DROP_FOLDERS stage
   System::Call 'kernel32::GetTickCount() i .r0'
   StrCpy $0 "$INSTDIR\stage-$BpMyPid-$0"
@@ -59,6 +66,8 @@ Var BpListedOlder
   StrCpy $BpStage $0
 !macroend
 
+; Finish each write before making any name visible. In particular the NSIS
+; uninstaller and both graphics libraries have to reach the disk too.
 !macro BP_FLUSH_FILE name
   System::Call 'kernel32::CreateFileW(w "$BpStage\${name}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p .r0'
   StrCmp $0 -1 bp_payload_failed
@@ -80,7 +89,7 @@ Var BpListedOlder
   System::Call 'kernel32::DeleteFileTransactedW(w "$INSTDIR\${name}", p $BpTransaction) i .r0 ?e'
   Pop $1
   ${If} $0 != 1
-  ${AndIf} $1 != 2
+  ${AndIf} $1 != 2 ; An absent file already has the desired state.
     Goto bp_transaction_failed
   ${EndIf}
 !macroend
@@ -92,6 +101,8 @@ Var BpListedOlder
   StrCpy $BpTransaction $0
 !macroend
 
+; The key is in the same KTM transaction as the files. Even the first
+; install must have a working removal command the instant it is visible.
 !macro BP_LIST_TEXT name value
   StrCpy $2 '${value}'
   StrLen $3 $2
@@ -116,6 +127,8 @@ Var BpListedOlder
   StrCpy $BpListing ""
 !macroend
 
+; Read through the handle we will change. A missing or empty value is a gap.
+; A wrong type, a truncated path or a failed read cannot prove ownership.
 !macro BP_READ_LIST_FIELD name
   IntOp $3 ${NSIS_MAX_STRLEN} * 2
   StrCpy $0 -1
@@ -131,6 +144,8 @@ Var BpListedOlder
   ${EndIf}
 !macroend
 
+; The WebView app of November wrote every path in quotes alone. Its entry is
+; ours to replace in the folder that this setup moves it from.
 !macro BP_VERIFY_PATH name expected older
   !insertmacro BP_READ_LIST_FIELD ${name}
   ${If} $2 == ""
@@ -147,10 +162,15 @@ Var BpListedOlder
   ${EndIf}
 !macroend
 
+; Called under the guard before closing anything and again on the transacted
+; key. Every path that is left has to lead to this installation, and at least
+; one has to be left. The name, publisher and version fit any copy and prove
+; nothing. The records for PATH and file types outlive a removal and are no
+; entry. The app's own repair (update/native/windows/setup.c) has the same rule.
 !macro BP_CHECK_OWNER
   StrCpy $BpNeedsRepair 0
   StrCpy $BpListedOlder 0
-  StrCpy $4 ""
+  StrCpy $4 "" ; What is left of the entry: nothing, words, or a path to us.
   !insertmacro BP_READ_LIST_FIELD DisplayVersion
   StrCpy $BpListedVersion $2
   !insertmacro BP_READ_LIST_FIELD DisplayName
@@ -181,6 +201,7 @@ Var BpListedOlder
 !macro BP_REGISTER size
   StrCmp $BpAppKey "" bp_transaction_failed
   StrCpy $0 -1
+  ; HKEY_CURRENT_USER, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY.
   System::Call 'advapi32::RegCreateKeyTransactedW(p 0x80000001, w "$BpAppKey", i 0, p 0, i 0, i 0x103, p 0, *p .r1, p 0, p $BpTransaction, p 0) i .r0'
   StrCmp $0 0 0 bp_transaction_failed
   StrCpy $BpListing $1
@@ -210,6 +231,8 @@ Var BpListedOlder
   ${EndIf}
 !macroend
 
+; Leave the PATH ownership record and migrated file associations available
+; for their cleanup after commit. Neither makes an Installed Apps entry.
 !macro BP_UNREGISTER
   StrCmp $BpAppKey "" bp_transaction_failed
   StrCpy $0 -1
@@ -240,9 +263,14 @@ Var BpListedOlder
   StrCpy $BpTransaction ""
 !macroend
 
+; A copy of either uninstaller can have started before an update. Remove
+; the union of both payloads, including the uninstaller, in the same commit.
 !macro BP_REMOVE_PAYLOAD
   !insertmacro BP_BEGIN_TRANSACTION
   !insertmacro BP_EACH_SHIPPED BP_DELETE_FILE
+  ; Earlier releases installed these beside the app.
+  !insertmacro BP_DELETE_FILE "${BP_DXC_DLL}"
+  !insertmacro BP_DELETE_FILE "${BP_DXIL_DLL}"
   !ifdef BP_RUST_PAYLOAD
     !insertmacro BP_DELETE_FILE "${BP_SDL_DLL}"
     !insertmacro BP_DELETE_FILE "${BP_GRAPHICS_DLL}"
@@ -260,6 +288,8 @@ Var BpListedOlder
 !macro BP_HOOK_PAYLOAD_COMPLETE
   !insertmacro BP_EACH_SHIPPED BP_FLUSH_FILE
   !insertmacro BP_FLUSH_FILE "${BP_UNINSTALL_EXE}"
+  ; Both CLIs run the desktop beside them. Exercise the loader, including
+  ; its imports, before giving up the last runnable program.
   nsExec::Exec /TIMEOUT=120000 '"$BpStage\${BP_CLI_EXE}" --help'
   Pop $0
   SetOutPath "$INSTDIR"
@@ -274,6 +304,9 @@ Var BpListedOlder
   StrCpy $BpDisplayVersion "${BP_VERSION}"
   !insertmacro BP_REGISTER new
   !insertmacro BP_EACH_SHIPPED BP_PUBLISH_FILE
+  ; Earlier releases installed these beside the app.
+  !insertmacro BP_DELETE_FILE "${BP_DXC_DLL}"
+  !insertmacro BP_DELETE_FILE "${BP_DXIL_DLL}"
   !insertmacro BP_PUBLISH_FILE "${BP_UNINSTALL_EXE}"
   !ifdef BP_RUST_PAYLOAD
     !insertmacro BP_DELETE_FILE "${BP_SDL_DLL}"
@@ -306,6 +339,8 @@ Var BpListedOlder
   ${EndIf}
 !macroend
 
+; A setup predating the transaction could leave either half behind.
+; Repair the installed generation before even trying to stage the next.
 !macro BP_INSTALLED_STRING field output
   System::Call 'version::VerQueryValueW(p r5, w "\StringFileInfo\040904b0\${field}", *p .r1, *i .r2) i .r0'
   ${If} $0 != 0
@@ -329,6 +364,7 @@ Function ${un}BpRepairRegistration
     StrCpy $BpListing $1
     !insertmacro BP_CHECK_OWNER
     !insertmacro BP_CLOSE_LISTING
+    ; The older BattlePlan keeps its entry until the new one is committed.
     ${If} $BpListedOlder == 1
       Return
     ${EndIf}
@@ -337,6 +373,7 @@ Function ${un}BpRepairRegistration
   StrCpy $BpDisplayVersion $BpListedVersion
   ${If} ${FileExists} "$INSTDIR\${BP_APP_EXE}"
   ${AndIf} ${FileExists} "$INSTDIR\${BP_UNINSTALL_EXE}"
+    ; Use the installed binary's version, never the incoming version.
     System::Call 'version::GetFileVersionInfoSizeW(w "$INSTDIR\${BP_APP_EXE}", p 0) i .r6'
     ${If} $6 > 0
       System::Alloc $6
@@ -366,6 +403,7 @@ Function ${un}BpRepairRegistration
     !insertmacro BP_BEGIN_TRANSACTION
     !insertmacro BP_REGISTER repair
   ${ElseIf} $BpListedName != ""
+    ; Neither a disconnected volume nor access denied proves removal.
     System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\${BP_APP_EXE}") i .r0 ?e'
     Pop $1
     StrCmp $0 -1 0 bp_keep_listing
@@ -402,6 +440,9 @@ FunctionEnd
     IntOp $0 $0 & 0x410
     ${If} $0 = 0x10
       !insertmacro BP_EACH_SHIPPED BP_DROP_FILE
+      ; Earlier releases installed these beside the app.
+      !insertmacro BP_DROP_FILE "${BP_DXC_DLL}"
+      !insertmacro BP_DROP_FILE "${BP_DXIL_DLL}"
       !ifdef BP_RUST_PAYLOAD
         !insertmacro BP_DROP_FILE "${BP_SDL_DLL}"
         !insertmacro BP_DROP_FILE "${BP_GRAPHICS_DLL}"
@@ -417,6 +458,8 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; Clean only our exact <pid>-<signed GetTickCount> names. Older setups
+; used recovery-* for backups. Never interpret them as an instruction.
 !macro BP_DROP_FOLDERS prefix
   FindFirst $R8 $R9 "$INSTDIR\${prefix}-*"
   ${While} $R9 != ""

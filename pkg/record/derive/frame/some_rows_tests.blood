@@ -82,3 +82,51 @@ test "rows that are asked for again are those of their hour, however far on it i
         assert ahead > 5 && changed > 5
     }
 }
+
+/// Every table of the hour asked by a frame that begins without rows: what it notes is what was asked, and once that is read the frame answers as one that has all of them.
+test "a frame notes the rows that nobody has read, and answers as the whole table when they are" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let (kept, tables): (record.hour.Kept, u64) = (record.hour.Kept.nothing(), 0)
+        for known in known_tables(on) { for hour in [on.runs[0].directory.first, 1_200, on.runs[0].directory.through] {
+            let (table, at) = (known.table, record.file.RunHour { run: on.runs[0].directory.run, hour })
+            let (whole, _) = read_frame(on, kept, [Reads { table, columns: "*" }], at)
+            let .Some(held) = whole.table(table) else { continue }
+            if held.stand != .Complete || held.keys.len() < 2 { continue }
+            tables += 1
+            let (there, never) = (held.keys[1], record.file.Key { high: 7, low: 7 })
+            let frame = Frame.noting(at.hour)
+            frame.put(Held.unasked(on, wanted_of(table, "*"), at))
+            frame.check_complete(table)?
+            assert frame.take_unread() == []
+            // A row that is there, one that isn't, and the first again: each is noted once.
+            for key in [there, never, there] { assert (try frame.has_row(table, key)) is .Err(refused) && refused.why.contains(ONLY_SOME) }
+            assert frame.spot(table, there) is .None
+            assert frame.take_unread() == [UnreadRows { table, first: there, last: there }, UnreadRows { table, first: never, last: never }] && frame.take_unread() == []
+            let book = RowBook.new()
+            for own in move book.read(on, kept, [RowsAsked { wanted: wanted_of(table, "*"), keys: [(there, there), (never, never)] }], at) { frame.put(move own) }
+            assert frame.has_row(table, there)? && !frame.has_row(table, never)? && frame.spot(table, there) is .Some(_) && frame.take_unread() == []
+            // Whoever wants to go through all of them, by whatever name, has to have them all.
+            assert (try frame.check_all_there(table)) is .Err(_)
+            let all = frame.take_unread()
+            assert all.len() == 1 && all[0].are_all() && all[0].table == table
+            assert frame.table(table) is .Some(_) && frame.take_unread() == all
+            assert (try frame.told_loose_column(table, table.columns()[0].name)) is .Err(_) && frame.take_unread() == all
+            // Whoever takes a column to look for single rows has them noted one by one.
+            let sought = frame.sought_loose_column(table, table.columns()[0].name)?
+            assert sought.find_told(there)? is .Some(_) && frame.take_unread() == []
+            assert (try sought.find_told(record.file.Key { high: 8, low: 8 })) is .Err(_)
+            let last = record.file.Key { high: 8, low: 8 }
+            assert frame.take_unread() == [UnreadRows { table, first: last, last }]
+            // More than it has room for: the first of them are told, and the rest is asked again.
+            for low in 0u64..2_000 { let _ = try frame.has_row(table, record.file.Key { high: 9, low }) }
+            assert frame.take_unread().len() == 512 && frame.take_unread() == []
+        } }
+        assert tables > 0
+    }
+}

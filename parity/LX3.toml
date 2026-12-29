@@ -36,6 +36,12 @@ A synthetic program moves each typed reader member separately and checks the los
 `parity_lx3 hooks` resolves all 261 hook sites with one finder walk (~55 ms vs ~3 s per-site in an unknown build; known build unchanged)."""
 
 [[case]]
+kind = "the DLC word in an update that nobody knows (unit ship-linux)"
+inputs = "1.20.2.1 with a changed byte or two in 0x20ad690, the function that sets a bit behind each DLC's name, and in 0x20adc70, which only asks"
+compares = """`parity_lx3 sites`: SimulationFeatures.dlc_mask is withheld by name when two DLCs exchange their bits, one has another, or one of the bits for everybody is gone.
+It stays with a bit more for everybody and with another question. The other 84 columns stay in each."""
+
+[[case]]
 kind = "1.20.2.1 as an update that nobody knows (unit native-witness)"
 inputs = "the native game's own file and one byte behind it. known.blood has its places in 1.20.2.0, so the pieces of code lie 0x30 to 0xe0 further on, as after a real update"
 compares = """`parity_lx3 tables` of it with that of the known build: words, registries, equipment, numbers, commands, letters and cursors have equal digests, and

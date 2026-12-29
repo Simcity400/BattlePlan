@@ -41,7 +41,13 @@ pub enum MapAt {
 
 /// How a film goes on. `starts`: its first picture, or the first behind a cut. `projection_scale`: that of the preview it was framed in (`settings.map.Kept`), or none for the game's own.
 @derive(Copy, Eq)
-pub struct FilmStep { pub hours_per_second: f64, pub starts: bool, pub projection_scale: Option<f32> = .None }
+pub struct FilmStep {
+    pub hours_per_second: f64
+    pub starts: bool
+    pub projection_scale: Option<f32> = .None
+    /// The viewport that framed a map before export, independent of the output resolution.
+    pub viewport: Option<[u32; 2]> = .None
+}
 
 /// One picture. Making it costs nothing.
 ///
@@ -97,7 +103,7 @@ pub struct MapShown { pub branch: u64, pub hour: i32, pub is_stale: bool }
 /// How the map stands after `go`. Copied: ask it as often as you like.
 ///
 /// `is_loading`: the first picture lacks something that it waits for, and the cover lies over the map. `is_whole`: everything that belongs to this hour is in the picture, so that a report,
-/// a script or a film may take it. `is_new`: the picture differs from the one that was sent last, so its whole box is news for `draw.card.News`. `next_due`: in how many seconds it looks
+/// a script or a film may take it. `is_seen_whole`: the same but for parts of the still map that this camera doesn't show and that are still to be read. `is_new`: the picture differs from the one that was sent last, so its whole box is news for `draw.card.News`. `next_due`: in how many seconds it looks
 /// different although nobody does anything, 0 for the next picture; behind `draw` it is another one than behind `go`.
 ///
 /// `viewer`: the slot of the country that looks at this hour, for `map.view.PastAsk.countries`. `place`: where the user has put the camera, for what is kept; none while nobody has moved it or it walks. `drawn_from`: where the picture was drawn from.
@@ -111,6 +117,7 @@ pub struct MapStands {
     pub shown: Option<MapShown> = .None
     pub is_loading: bool = true
     pub is_whole: bool = false
+    pub is_seen_whole: bool = false
     pub is_new: bool = false
     pub next_due: Option<f32> = .None
     pub viewer: Option<u32> = .None

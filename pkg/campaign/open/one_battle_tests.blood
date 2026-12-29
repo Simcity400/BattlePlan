@@ -147,6 +147,30 @@ test "a battle on land that is read alone is the whole of it over two loads, whi
         assert told.link is .Linked(own) && own.start_hour == 1_105 && own.end_hour == .Some(1_150) && own.live_spans == [game.model.battle_link.HourSpan { first: 1_105, last: 1_149 }]
     }
 }
+test "a land battle key before an uncarried load still opens its own course after the combat number is reused" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = battles_opened(mut unpacker, .Some(1)) else { return }
+        let opened = move held
+        defer opened.close()
+        let line = line_over(opened, [0, 1, 2])
+        assert line < opened.lines.len()
+        let key = on_land_key(12, 1_126)
+        let .Some((alone, _)) = read_alone(opened, line, key, 1_155, mut unpacker) else { assert false; return }
+        readied(mut opened, [.LandBattlesLog, .LandBattleLinks, .LandBattleDetails])
+        let .Some(whole) = logged(opened, line, key, 1_155) else { assert false; return }
+        assert whole.link is .Linked(link) && link.start_hour == 1_126
+        assert whole.course is .Some(course) && course.start_hour == 1_126
+        assert alone == whole
+        let .Some(later) = logged(opened, line, on_land_key(12, 1_130), 1_155) else { assert false; return }
+        assert later.course is .Some(other) && other.start_hour == 1_130
+        let all = log_at(opened, line, 1_155, .LandBattleDetails, EVERY)
+        assert all.pages[0].page.rows.any({ row => row.born == 1_126 })
+        let data = log_at(opened, line, 1_155, .LandBattleDetails, facts.kit.PageAsk { limit: std.u32.MAX, carried_only: true })
+        assert !data.pages[0].page.rows.is_empty() && data.pages[0].page.rows.all({ row => row.born >= 1_130 })
+    }
+}
 test "a battle at sea that is read alone is the whole of it over a load, and what is said of it years later costs no hours between" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
         let unpacker = record.file.Unpacker.open()
@@ -283,5 +307,11 @@ test "N136: a carried naval battle opened from its sunk ship or from its result 
             let from_sinking = logged_following_result(opened, line, .Live { combat: FOUGHT_AT_SEA, first_hour: own.start_hour }, 2_000)
             assert from_sinking is .Some(got) && got == full_live
         }
+        // The log starts afresh, so the second run need not describe the same
+        // fight. The first run is still available by its own naval key.
+        opened.lines[line].joins[0].carried = false
+        let .Some((alone, _)) = read_alone(opened, line, at_sea_key(1_110), 2_000, mut unpacker) else { assert false; return }
+        assert alone.link is .Linked(earlier) && earlier.start_hour == 1_110
+        assert alone.detail is .Some(before) && before.start_hour == 1_110
     }
 }

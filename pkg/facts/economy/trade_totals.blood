@@ -26,6 +26,18 @@ impl facts.sweep.Lasting for TradeRates {
             && found.inputs.steps.all({ step => step.power != POWER_SPLIT || (step.impact >= 0 && step.impact.to_u64() < found.splits.len()) })
             && found.splits.all({ parts => parts.all({ part => part.power != POWER_UNREAD || (part.impact >= 0 && part.impact.to_u64() < unread) }) })
     }
+    fn joined(mut parts: Vec<TradeRates>) -> Option<TradeRates> {
+        let every: Vec<facts.shared.RateInputs> = []
+        let all = TradeRates.nothing()
+        for part in move std.mem.take(mut parts) {
+            let TradeRates { inputs, unread, splits } = part
+            every.push(inputs)
+            all.unread = unread
+            all.splits = splits
+        }
+        all.inputs = joined_inputs(every)
+        .Some(all)
+    }
     fn memory(found: TradeRates) -> u64 {
         let bytes = inputs_bytes(found.inputs) + facts.sweep.texts_bytes(found.unread) + facts.sweep.list_bytes(found.splits)
         for parts in found.splits { bytes += facts.sweep.list_bytes(parts) }
@@ -120,6 +132,8 @@ impl facts.sweep.Sweep for TradeSweep {
         let splits = std.mem.replace(mut sweep.splits, [])
         sweep.found = TradeRates { inputs, unread, splits }
     }
+    /// The splits are looked for again, as the reasons are, and stand in the last part.
+    fn shed(mut sweep: TradeSweep) -> Option<Vec<u8>> { facts.sweep.part_of(TradeRates { inputs: sweep.book.shed()?, unread: [], splits: [] }) }
 }
 impl facts.sweep.Parted for TradeSweep {
     fn begin() -> TradeSweep { TradeSweep.new() }
@@ -131,14 +145,14 @@ impl facts.sweep.Parted for TradeSweep {
             darks.push(own.book.is_dark)
             founds.push(own.found())
         }
-        whole.found = TradeRates.joined(founds, darks, firsts)
+        whole.found = TradeRates.of_stretches(founds, darks, firsts)
         whole
     }
 }
 /// The steps of stretches of a run as one sweep through all of them puts them down. In its first hour a stretch puts down every rate that goes: one that went on from the stretch before is no step,
 /// and one that is not there any more has ended. Texts and parts of splits stand in the order in which the hours came upon them. `darks`: whether nobody
 /// could tell the last hour of each.
-fn TradeRates.joined(parts: [TradeRates], darks: [bool], firsts: [i32]) -> TradeRates {
+fn TradeRates.of_stretches(parts: [TradeRates], darks: [bool], firsts: [i32]) -> TradeRates {
     let whole = TradeRates.nothing()
     let steps: Vec<(facts.shared.RateInput, u64)> = []
     for part in 0..parts.len() {
@@ -320,13 +334,21 @@ pub fn trade_totals(desk: facts.shared.Desk, at: record.file.RunHour, rates: fac
         answer.keys.push(facts.kit.RowKey { high: key.from.to_u64(), low: key.to.to_u64() })
         answer.push(TOTALS_FROM, .Known(key.from.to_i64()))
         answer.push(TOTALS_TO, .Known(key.to.to_i64()))
-        answer.push(TOTALS_SINCE, .Known(since.to_i64()))
+        answer.push(TOTALS_SINCE, rate_since(all.view_of()[first..end], since))
         push_measure(mut answer, (TOTALS_RATE, TOTALS_BANKED), all.view_of()[first..end], 0, since)
         for part in 0..named.len() { push_measure(mut answer, (TOTALS_BANKED + 1 + part, TOTALS_BANKED + 1 + named.len() + part), all.view_of()[first..end], named[part].1.to_u64() + 1, since) }
         first = end
     }
     answer.held = rates_held(rates, at.hour)
     answer
+}
+/// Consecutive unknown rates share one entry. Its beginning is not evidence
+/// that the rate has stood since then.
+fn rate_since(pair: [facts.shared.RateAt], since: i32) -> facts.kit.Figure {
+    for one in pair {
+        for rate in one.rates { if rate is .None { why, .. } { return facts.kit.Figure.missing(why) } }
+    }
+    .Known(since.to_i64())
 }
 /// One of the rates of a pair, or nothing a day for a resource that it never dealt in.
 priv fn push_measure(mut answer: facts.kit.Answer, columns: (u64, u64), pair: [facts.shared.RateAt], of: u64, since: i32) {

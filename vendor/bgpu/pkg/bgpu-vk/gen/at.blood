@@ -229,7 +229,6 @@ pub shareable extern service At {
     fn export_semaphore_create_info(x: ExportSemaphoreCreateInfo) -> Ptr = "bgpu_vk_at"
     fn import_semaphore_win32_handle_info_khr(x: ImportSemaphoreWin32HandleInfoKHR) -> Ptr = "bgpu_vk_at"
     fn export_semaphore_win32_handle_info_khr(x: ExportSemaphoreWin32HandleInfoKHR) -> Ptr = "bgpu_vk_at"
-    fn d3d12_fence_submit_info_khr(x: D3D12FenceSubmitInfoKHR) -> Ptr = "bgpu_vk_at"
     fn semaphore_get_win32_handle_info_khr(x: SemaphoreGetWin32HandleInfoKHR) -> Ptr = "bgpu_vk_at"
     fn import_semaphore_fd_info_khr(x: ImportSemaphoreFdInfoKHR) -> Ptr = "bgpu_vk_at"
     fn semaphore_get_fd_info_khr(x: SemaphoreGetFdInfoKHR) -> Ptr = "bgpu_vk_at"

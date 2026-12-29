@@ -65,6 +65,7 @@ import blood
 from tickets import Refused
 
 ROOTS = ("engine", "collector", "collector_linux", "battleplan_linux_recorder")
+# C files of a package that is not copied itself: the library for the native game takes them in.
 SHARED = ("apps/collector/native",)
 FIELDS = ("Field", "Moved")
 OUT = blood.TREE / "build" / "vendor" / f"{blood.ROOT.name}-linux"
@@ -80,20 +81,29 @@ CONSTANT = re.compile(rf"{CONST}([\w.]+): u64 = ({LITERAL})(?:u64)?[ \t]*$", re.
 LIST = re.compile(rf"{CONST}([\w.]+): \[(?:u64|\(u64(?:, u64)*\)); \d+\] = (\[[^\[\]]*\])", re.M)
 WORKED_OUT = re.compile(rf"{CONST}([\w.]+): (?:u64|\[u64; \d+\]|(?:engine\.memory\.)?(?:Field|Moved)<.*?>) = (.*)$", re.M)
 WHOLE_CONSTANT = re.compile(rf"{CONST}[^\n]*(?:\n[ \t]+[^\n]*|\n[)\]}}][^\n]*)*", re.M)
+# The types of a constant in which no place in an object can stand. A number may be one in a u64 or in a struct of our own.
 HARMLESS = re.compile(r"const [\w.]+: (?:[\[\]();,\d\s]|\b(?:[ui](?:8|16|32)|i64|f32|f64|bool|str|char|exe\.Rva|uint\.U128)\b)+ = ")
 RVA = re.compile(r"Rva \{ at: \w+")
 STATEMENT = re.compile(r"(?:^|\s)(?:const|let|fn) ")
+# Not behind a word or its dot, but behind the two dots of a range.
 STARTS = r"(?<!\w)(?<![\w)\]?]\.)"
 NAME = re.compile(rf"{STARTS}((?:\w+\.)*[A-Z][A-Z\d_]*)\b(?:\.now\(\))?(?:\.offset|\.original)?")
+# A name inside a function for a number that is worked out without a call.
 LOCAL = re.compile(r"\blet (\w+)(?:: u64)? = ([^()=]+)$")
 TAKES_A_LENGTH = re.compile(r"(?:load_\w+|zeroed_u8|with_capacity|resize_u8)$")
 TAKES_BYTES = re.compile(r"\bfn ([\w.]+)(?:<[^>]*>)?\(\w+: \[u8\], \w+: (?:u64|(?:engine\.memory\.)?Field<)")
 BARE = re.compile(r"(?<![&|^] )(?<!<< )\b0x[\da-fA-F_]+")
+# A run of fields from the start of an object, by its length. The method table and what follows right behind it lie at the
+# same place in both games.
 RUN = re.compile(r"\bPart \{ from: 0, length: (\d+) \}")
 FIRST_FIELDS = 16
+# No object of the game is as large as this, so a larger number in the code is no place in one.
 LARGEST = 0x8000
 
+# A number in a source file: from `start` to `end` stands `value`. `name` is the class of a Field or a Moved, later its object,
+# and the constant itself of a plain u64, which is Hex or Decimal by how it is written. `constant` is what holds a field.
 Place = namedtuple("Place", "path start end kind name value constant")
+# What is known of a number in the native game. `native` is None when no read may reach it.
 Known = namedtuple("Known", "native evidence")
 
 
@@ -279,6 +289,7 @@ def left(engine, found, rows, known):
                 of = [name for found in NAME.finditer(local[2]) if (name := full(found[1], folder)) in lost]
                 locals_.update({local[1]: of[0]} if of else {})
     for name, kinds in sorted(kinds_of(found).items()):
+        # What lies in `memory` is of the C++ library, and that one is another in each game.
         if not name.startswith("memory.") and (wrong := falling(name, seen(name, kinds, rows)[1])):
             yield f"falls\t{wrong}"
     whole, named = {path: text for path, _, text in texts}, uses(engine)
@@ -414,13 +425,22 @@ def main(arguments):
         print("\n".join([*lines, *(f"{kind}: {kinds.count(kind)}" for kind in ("ends", "falls", "bare", "stays"))]))
         return 1 if lines else 0
     print(f"native engine: {counted(known)}; {kinds.count('ends')} places where an unknown number ends the program, {kinds.count('stays')} constants that may be a place in the Windows game alone (`linux left`)", file=sys.stderr, flush=True)
-    import witness
-    files = second(blood.TREE, found, known)
-    readers = witness.Readers(engine.parent, (found, rows, known))
-    files[Path("pkg/exe/linux/readers.blood")] = witness.pack(list(readers.columns()), readers).encode("ascii")
-    write(files, OUT)
+    generate(blood.TREE, found, rows, known)
     blood.TREE = OUT
     return blood.build(rest) if command == "build" else blood.compiler(command, rest)
+
+
+def generate(tree, found, rows, known):
+    """Write the native recorder and collector workspace for either compiler."""
+    # A changed reader must never run with the previous build's column
+    # dependencies. Generate against the same numbers we just exchanged.
+    import witness
+    files = second(tree, found, known)
+    readers = witness.Readers(tree / "pkg", (found, rows, known))
+    files[Path("pkg/exe/linux/readers.blood")] = witness.pack(list(readers.columns()), readers).encode("ascii")
+    # Like any other standalone workspace under vendor, this has its own
+    # compiler store. Git still describes the checkout that supplied it.
+    write(files, OUT)
 
 
 if __name__ == "__main__":

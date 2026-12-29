@@ -94,7 +94,7 @@ priv fn stats_of(pointer: u64, mismatch: str) -> u64 needs { engine.memory.Game 
 }
 
 /// The stats, the leader and the name of the division at an address. Its name's texts are pushed onto `names`.
-pub fn DivisionCombatInputs.capture_stats(pointer: u64, expected_handle: u64, mut groups: engine.army.GroupKeys, mut names: Vec<u8>) -> DivisionCombatInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn DivisionCombatInputs.capture_stats(pointer: u64, expected_handle: u64, mut sources: CombatSources, mut names: Vec<u8>) -> DivisionCombatInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     check_division(pointer, expected_handle, "land combat division identity mismatch")?
     let stats = stats_of(pointer, "land combat division stat identity mismatch")?
     let armour_at = stats.wrapping_add(ARMOUR.now().offset)
@@ -119,7 +119,7 @@ pub fn DivisionCombatInputs.capture_stats(pointer: u64, expected_handle: u64, mu
     let categories = input(stats, engine.army.SubUnitDefinition.AIR_FLAGS.now())?
     let commander = division_commander(group)?
     if member == 0 { return refuse("land combat division name pointer invalid")? }
-    let naming = engine.army.NameGroupMember.inputs(member, mut groups, mut names)?
+    let naming = push_name(mut sources, member, mut names)?
     DivisionCombatInputsRow {
         division: expected_handle
         naming
@@ -136,6 +136,28 @@ pub fn DivisionCombatInputs.capture_stats(pointer: u64, expected_handle: u64, mu
         direction_group
         categories
     }
+}
+
+/// Pushes the texts of a name.
+priv fn push_name(mut sources: CombatSources, member: u64, mut names: Vec<u8>) -> engine.army.NameGroupMemberInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    sources.have(.Name, member)
+    let .Some(known) = sources.names.get_view(member) else { return refuse(INPUTS_LOST)? }
+    match known {
+        .Ok(name) => {
+            let start = names.len()
+            names.push_bytes(name.texts)
+            let naming = name.inputs
+            naming.custom.start += start
+            naming.group.start += start
+            naming
+        }
+        .Err(refused) => refuse(refused.why)?
+    }
+}
+priv fn read_name(member: u64) -> KnownName needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (groups, texts): (engine.army.GroupKeys, Vec<u8>) = (engine.army.GroupKeys.new(), [])
+    let inputs = engine.army.NameGroupMember.inputs(member, mut groups, mut texts)?
+    KnownName { inputs, texts: move texts }
 }
 
 /// The handle of the leader of a division's army, 0 without one.
@@ -157,14 +179,12 @@ priv fn division_commander(group: u64) -> u64 needs { engine.memory.Game } fails
 
 /// Which countries count as the home of a division in exile: the cores where it stands and the occupiers of its
 /// country. `.None` for any other division.
-pub fn DivisionCombatInputs.capture_exile(countries: engine.country.CountryReader, pointer: u64, mut tags: Vec<u32>) -> Option<ExileRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn DivisionCombatInputs.capture_exile(countries: engine.country.CountryReader, mut sources: CombatSources, pointer: u64, mut tags: Vec<u32>) -> Option<ExileRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let template = input(pointer, engine.army.Army.STANDARD_TEMPLATE)?
     if template == 0 { return .None }
-    let words = need(sixteen(need(plus(template, DivisionCombatInputs.TEMPLATE_COUNTRY_FALLBACK.offset), INPUTS_LOST)?), INPUTS_LOST)?
-    let first = DivisionCombatInputs.TEMPLATE_COUNTRY_FALLBACK.offset
-    let country_fallback = std.bytes.load_i32_le(words, 0)
-    let country = std.bytes.load_i32_le(words, DivisionCombatInputs.TEMPLATE_COUNTRY.offset - first)
-    let origin_type = std.bytes.load_i32_le(words, DivisionCombatInputs.TEMPLATE_ORIGIN_TYPE.offset - first)
+    sources.have(.Origin, template)
+    let origin = settled(sources.origins.lookup(template) ?? .Err(engine.memory.Refused { why: INPUTS_LOST }))?
+    let (origin_type, country, country_fallback) = (origin[0], origin[1], origin[2])
     if origin_type != engine.army.ArmyCombatInputs.EXILE_ORIGIN { return .None }
     let limit = countries.count()
     let province = input(pointer, engine.army.Unit.LOCATION)?
@@ -181,6 +201,12 @@ pub fn DivisionCombatInputs.capture_exile(countries: engine.country.CountryReade
     occupiers.push_numbers(mut tags, lost)?
     .Some(ExileRow { origin_type, country, country_fallback, cores: engine.memory.Span { start, length: middle - start }, occupiers: engine.memory.Span { start: middle, length: tags.len() - middle } })
 }
+/// Where a design comes from: the type of its origin, its country, and the one that counts without it.
+priv fn read_origin(template: u64) -> [i32; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let words = need(sixteen(need(plus(template, DivisionCombatInputs.TEMPLATE_COUNTRY_FALLBACK.offset), INPUTS_LOST)?), INPUTS_LOST)?
+    let first = DivisionCombatInputs.TEMPLATE_COUNTRY_FALLBACK.offset
+    [std.bytes.load_i32_le(words, DivisionCombatInputs.TEMPLATE_ORIGIN_TYPE.offset - first), std.bytes.load_i32_le(words, DivisionCombatInputs.TEMPLATE_COUNTRY.offset - first), std.bytes.load_i32_le(words, 0)]
+}
 /// A list of countries that may be empty, with no more countries than there are.
 priv fn country_list(address: u64, limit: u32) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let header = need(sixteen(address), "exile country list unreadable")?
@@ -195,10 +221,18 @@ pub fn DivisionCombatInputs.capture_modifiers(pointer: u64, expected_handle: u64
     check_division(pointer, expected_handle, "land combat division identity mismatch")?
     let header = need(sixteen(need(plus(pointer, engine.army.Unit.COMBAT_MODIFIER_DATA.offset), INPUTS_LOST)?), INPUTS_LOST)?
     let list = need(engine.memory.List.from_header(header, 24), "land combat division modifier header invalid")?
+    let unreadable = "land combat division modifiers unreadable"
+    let page: [u8; 1536] = [0; 1536]
+    let count = list.count.to_u64()
+    if count * 24 <= page.len() {
+        fill(list.data, mut page[..count * 24], unreadable)?
+        return push_modifiers(page[..count * 24], mut modifiers)
+    }
     let bytes: Vec<u8> = []
-    engine.memory.push_bytes(list.data, list.count.to_u64() * 24, mut bytes, "land combat division modifiers unreadable")?
-    for i in 0..list.count.to_u64() { modifiers.push(DivisionCombatInputsModifier { id: std.bytes.load_u32_le(bytes, i * 24), value_a: std.bytes.load_i64_le(bytes, i * 24 + 8), value_b: std.bytes.load_i64_le(bytes, i * 24 + 16) }) }
+    engine.memory.push_bytes(list.data, count * 24, mut bytes, unreadable)?
+    push_modifiers(bytes, mut modifiers)
 }
+priv fn push_modifiers(bytes: [u8], mut modifiers: Vec<DivisionCombatInputsModifier>) { for i in 0..bytes.len() / 24 { modifiers.push(DivisionCombatInputsModifier { id: std.bytes.load_u32_le(bytes, i * 24), value_a: std.bytes.load_i64_le(bytes, i * 24 + 8), value_b: std.bytes.load_i64_le(bytes, i * 24 + 16) }) } }
 
 /// What changes a division's reinforcing, width and initiative beyond its own stats. Its battalions are pushed onto
 /// `terms`.
@@ -206,9 +240,9 @@ pub fn DivisionCombatInputs.capture_context(countries: engine.country.CountryRea
     check_division(pointer, expected_handle, "land combat division context identity mismatch")?
     let owners = input_word(need(plus(pointer, engine.army.Unit.ROSTER_OWNER.offset), INPUTS_LOST)?)?
     let owner = if (owners >> 32).to_u32().to_i32() > 0 { (owners >> 32).to_u32() } else { owners.to_u32() }
-    let country = countries.resolve(owner)?
+    let country = country_of(mut sources, countries, owner)?
     let country_accumulator = need(plus(country.pointer, engine.parts.Country.MODIFIER_ACCUMULATOR.offset), "land combat context country address overflow")?
-    let country_modifiers = shared(mut sources.context_modifiers, country_accumulator) { try context_modifiers(country_accumulator) }?
+    let country_modifiers = modifiers_of(mut sources, country_accumulator)?
     let block = movement_block(mut sources, pointer, expected_handle)?
     let leader_modifier_kind: u8 = 0
     let leader_accumulator: u64 = 0
@@ -216,9 +250,9 @@ pub fn DivisionCombatInputs.capture_context(countries: engine.country.CountryRea
     if block is .Some(found) {
         leader_modifier_kind = if found.is_separate_hq { 2 } else { 1 }
         leader_accumulator = found.accumulator
-        leader_modifiers = shared(mut sources.context_modifiers, found.accumulator) { try context_modifiers(found.accumulator) }?
+        leader_modifiers = modifiers_of(mut sources, found.accumulator)?
     }
-    if sources.context_metadata.is_none() { sources.context_metadata = .Some(try read_context_metadata()) }
+    sources.have(.Metadata, 0)
     let metadata = settled(sources.context_metadata.clone() ?? .Err(engine.memory.Refused { why: INPUTS_LOST }))?
     let stats = stats_of(pointer, "land combat context stat identity mismatch")?
     let base_speed = input(stats, engine.army.SubUnitDefinition.MAXIMUM_SPEED.now())?
@@ -260,6 +294,10 @@ priv fn read_context_metadata() -> ContextMetadata needs { engine.memory.Game } 
     ContextMetadata { kinds, callback: flag(asked != 0), feature_flags }
 }
 
+priv fn modifiers_of(mut sources: CombatSources, accumulator: u64) -> [ContextModifier; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    sources.have(.Modifiers, accumulator)
+    settled(sources.context_modifiers.lookup(accumulator) ?? .Err(engine.memory.Refused { why: INPUTS_LOST }))?
+}
 /// The three modifiers of the context in the list at an address, which has to be in order to its end.
 priv fn context_modifiers(accumulator: u64) -> [ContextModifier; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let header = need(sixteen(accumulator), INPUTS_LOST)?
@@ -286,7 +324,7 @@ priv fn context_modifiers(accumulator: u64) -> [ContextModifier; 3] needs { engi
 priv struct TemplateWidth { handle: u64, terms: Vec<WidthTerm> }
 /// Pushes the battalions of a design. Answers its handle.
 priv fn push_width(mut sources: CombatSources, design: u64, mut terms: Vec<WidthTerm>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if !sources.widths.contains(design) { sources.widths.insert(design, try read_width(design)) }
+    sources.have(.Width, design)
     let .Some(known) = sources.widths.get_view(design) else { return 0 }
     match known {
         .Ok(width) => {

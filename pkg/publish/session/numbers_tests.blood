@@ -1,0 +1,461 @@
+/// Sessions of one campaign that gave their branches the same numbers, because the earlier one was not ended in time.
+namespace publish.session
+
+priv fn after(hour: i32) -> i32 { publish.made.FIRST + hour }
+
+priv fn stretch(branch: u64, from: i32, count: i32, load: i64) -> publish.made.Stretch { publish.made.Stretch { branch, first: after(from), count, load, players: 1 } }
+
+priv fn saved_on(own: publish.made.Stretch, parent: u64) -> publish.made.Stretch { publish.made.Stretch { parent: .Probable { branch: parent, hour: own.first }, ..own } }
+
+/// As a collector would have numbered it that knew of every session before.
+priv fn numbered(own: publish.made.Stretch, branch: u64, parent: record.records.Parentage) -> publish.made.Stretch { publish.made.Stretch { branch, parent, clock: .Some(own.branch), ..own } }
+
+priv fn lay(places: Places, capture: u32, session: u64, stretches: [publish.made.Stretch], ends: bool) needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused } {
+    let segment = publish.made.segment_for(CAMPAIGN, session, stretches)?
+    publish.made.write_journal(places.campaign(CAMPAIGN), capture, std.bytes.of_str(CAMPAIGN), [segment], ends)?
+}
+
+/// Ends a session of which nothing may be refused, and answers its recording.
+priv fn end_whole(places: Places) -> str needs { publish.Outside } fails { publish.Failed, std.sys.IoError } {
+    let ended = finish_all(places)?
+    if !ended.errors.is_empty() || !ended.concerns.is_empty() || ended.recordings.len() != 1 { fail publish.Failed { why: std.text.join([std.text.join(ended.errors, "; "), std.text.join(ended.concerns, "; ")], " | ") } }
+    assert record.journal.segments(places.campaign(CAMPAIGN))?.is_empty() && kept_in(places.campaign(CAMPAIGN))?.is_empty()
+    ended.recordings[0].clone()
+}
+
+/// Each run: its branch, whose session that is, its first hour and how many it has.
+priv fn runs_in(path: str) -> Vec<(u64, u64, i32, i32)> needs { publish.Outside } fails { publish.Failed, record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (records, runs) = record.session.read_records(container, mut unpacker)?
+    let told: Vec<(u64, u64, i32, i32)> = []
+    for run in runs {
+        for held in container.runs {
+            if held.run != run.run { continue }
+            let .Some(at) = records.branches.find_index({ start => start.id == run.branch }) else { fail publish.Failed { why: "run ${run.run} has no branch" } }
+            told.push((run.branch, records.branches[at].session, held.first - publish.made.FIRST, held.through - held.first + 1))
+        }
+    }
+    told
+}
+
+/// Nothing but what the recorder has to know to go on may differ, and a session behind them all makes that the same as well.
+priv fn assert_same(path: str, other: str) needs { publish.Outside } fails { record.file.Refused, record.write.NotWritten } {
+    let one = record.file.Container.open(path, .Today)?
+    defer one.close()
+    let two = record.file.Container.open(other, .Today)?
+    defer two.close()
+    record.write.tells_the_same(one, two, record.write.Stop.new())?
+}
+
+test "three sessions with the same numbers make the recording of three that were ended in time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("same-numbers")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let first = [stretch(1, 0, 5, 0), saved_on(stretch(2, 2, 4, 71), 1)]
+        // Loads of the session's own save, of one that only the first session has, and of an hour that both have.
+        let second = [stretch(1, 4, 8, 0), saved_on(stretch(2, 6, 3, 72), 1), stretch(3, 1, 2, 73), saved_on(stretch(4, 5, 2, 74), 1)]
+        let third = [stretch(1, 20, 3, 0), saved_on(stretch(2, 21, 2, 75), 1)]
+        let last = stretch(9, 40, 1, 0)
+        let late = sys.files.join(folder.path(), "late")
+        lay(session_at(late, "1"), 0, 1, first, true)?
+        lay(session_at(late, "2"), 0, 2, second, true)?
+        lay(session_at(late, "3"), 0, 3, third, true)?
+        for name in ["1", "2"] { let _ = end_whole(session_at(late, name))? }
+        let path = end_whole(session_at(late, "3"))?
+        assert publish.made.count_right_hours(path)? == 29
+        assert runs_in(path)? == [(1, 1, 0, 5), (2, 1, 2, 4), (3, 2, 4, 8), (4, 2, 6, 3), (5, 2, 1, 2), (6, 2, 5, 2), (7, 3, 20, 3), (8, 3, 21, 2)]
+        lay(session_at(late, "4"), 0, 4, [last], true)?
+        let whole = end_whole(session_at(late, "4"))?
+
+        let timely = sys.files.join(folder.path(), "timely")
+        lay(session_at(timely, "1"), 0, 1, first, true)?
+        let _ = end_whole(session_at(timely, "1"))?
+        lay(session_at(timely, "2"), 0, 2, [
+            numbered(second[0], 3, .Unknown), numbered(second[1], 4, .Probable { branch: 3, hour: after(6) }), numbered(second[2], 5, .Probable { branch: 1, hour: after(1) }), numbered(second[3], 6, .Unknown)
+        ], true)?
+        let _ = end_whole(session_at(timely, "2"))?
+        lay(session_at(timely, "3"), 0, 3, [numbered(third[0], 7, .Unknown), numbered(third[1], 8, .Probable { branch: 7, hour: after(21) })], true)?
+        let _ = end_whole(session_at(timely, "3"))?
+        lay(session_at(timely, "4"), 0, 4, [last], true)?
+        let expected = end_whole(session_at(timely, "4"))?
+        assert records_of(whole)?.branches == records_of(expected)?.branches
+        assert_same(whole, expected)?
+
+        // Stop after saving part of session 2, then interrupt the helper as it adds the waiting hours.
+        let interrupted = sys.files.join(folder.path(), "interrupted")
+        lay(session_at(interrupted, "1"), 0, 1, first, true)?
+        lay(session_at(interrupted, "2"), 0, 2, second, true)?
+        lay(session_at(interrupted, "3"), 0, 3, third, true)?
+        let _ = end_whole(session_at(interrupted, "1"))?
+        let (saved, through) = end_in_two(session_at(interrupted, "2"), 6, .Some(1))?
+        assert saved > 9 && saved < 24
+        assert publish.made.count_right_hours(through)? == 24
+        let resumed = end_whole(session_at(interrupted, "3"))?
+        assert publish.made.count_right_hours(resumed)? == 29
+        lay(session_at(interrupted, "4"), 0, 4, [last], true)?
+        let recovered = end_whole(session_at(interrupted, "4"))?
+        assert runs_in(recovered)? == runs_in(expected)?
+        assert records_of(recovered)?.branches == records_of(expected)?.branches
+        assert are_the_same(recovered, expected)?.is_none()
+        remove_names(session_at(interrupted, "1"))?
+        remove_names(session_at(late, "1"))?
+        remove_names(session_at(timely, "1"))?
+    }
+}
+
+/// What a journal tells beside the hours of two branches, the second of which is known by commands before its first hour.
+priv fn told_beside(one: u64, two: u64) -> Vec<record.spool.SpoolRecord> needs { codec.zstd.Library } fails { record.Invalid } {
+    let start = record.records.BranchStart { id: two, session: 2, loaded_hour: .None, first_hour: after(30), parent: .Unknown, reason: .HourDiscontinuity }
+    let campaign: [u8; 36] = [0; 36]
+    sys.bytes.copy(mut campaign, std.bytes.of_str(CAMPAIGN))
+    let head = record.records.PacketHead { branch: one, capture: 1, world: 1, ordinal: 0, from_qpc: 5, to_qpc: 6, lost: 0 }
+    let plain = record.records.Packet.pack(head, record.records.Batch.none())?
+    let begins = record.records.Packet.pack(record.records.PacketHead { branch: two, ordinal: 1, ..head }, record.records.Batch.none())?
+    begins.phase = .Some(Box.new(record.records.Phase { start, campaign, qpc: 9_000_000, hour: after(30), load_signal: 0 }))
+    [
+        .Gap(record.records.Gap { branch: one, first_hour: after(12), last_hour: after(13), reason: "a gap" })
+        .Control(.EventLoss { session: 2, branch: one, after_hour: after(4), hour: after(6) })
+        .Control(.Late { session: 2, branch: one, hour: after(5), how: .Newer })
+        .Control(.PlayerCommands { session: 2, packet: plain })
+        .Control(.PlayerCommands { session: 2, packet: begins })
+        .BranchStart(start)
+        .Gap(record.records.Gap { branch: two, first_hour: after(30), last_hour: after(31), reason: "another" })
+    ]
+}
+
+priv fn lay_told(places: Places, one: publish.made.Stretch, two: u64) needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused } {
+    let segment = publish.made.segment_for(CAMPAIGN, 2, [one])?
+    for told in told_beside(one.branch, two)? { segment.push_bytes(told.encode()?) }
+    publish.made.write_journal(places.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], true)?
+}
+
+test "gaps, losses, late hours and commands go with their branch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("told-beside")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let paths: Vec<str> = []
+        let own = stretch(1, 4, 8, 0)
+        for is_late in [true, false] {
+            let root = sys.files.join(folder.path(), if is_late { "late" } else { "timely" })
+            lay(session_at(root, "1"), 0, 1, [stretch(1, 0, 5, 0), stretch(2, 2, 4, 71)], true)?
+            let _ = end_whole(session_at(root, "1"))?
+            if is_late { lay_told(session_at(root, "2"), own, 2)? } else { lay_told(session_at(root, "2"), numbered(own, 3, .Unknown), 4)? }
+            let _ = end_whole(session_at(root, "2"))?
+            lay(session_at(root, "3"), 0, 3, [stretch(9, 40, 1, 0)], true)?
+            paths.push(end_whole(session_at(root, "3"))?)
+            remove_names(session_at(root, "1"))?
+        }
+        let held = records_of(paths[0])?
+        assert [(gap.branch, gap.reason.clone()) for gap in held.gaps] == [(3u64, "a gap"), (4, "another")]
+        assert held.controls.len() > 3 && held.doubts.len() == 1 && held.doubts[0].branch == 3
+        assert_same(paths[0], paths[1])?
+    }
+}
+
+test "a recorder that stops in between goes on with the numbers that it gave" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        // With the whole journal, and with a last segment that was cut off.
+        for is_cut in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("goes-on")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+            lay(one, 0, 1, [stretch(1, 0, 5, 0), stretch(2, 2, 4, 71)], true)?
+            let _ = end_whole(one)?
+            let journal = two.campaign(CAMPAIGN)
+            lay(two, 0, 2, [stretch(1, 4, 8, 0), stretch(2, 6, 5, 72)], false)?
+            let last = sys.files.join(journal, "columnar.0.2.h4j")
+            let whole = std.sys.Fs.read(last)?
+            // The run's beginning and three hours, and later the rest.
+            std.sys.Fs.write(last, whole[..borders(whole)[4]].to_vec())?
+            read_hourly(two)?
+            std.sys.Fs.write(last, if is_cut { harmed(whole, 5, .Cut) } else { whole })?
+            let ended = finish_all(two)?
+            assert ended.errors == [] && kept_in(journal)?.is_empty() && ended.concerns.len() == if is_cut { 1u64 } else { 0 }
+            let hours: i32 = if is_cut { 4 } else { 5 }
+            if !is_cut { assert ended.concerns.is_empty() }
+            assert runs_in(ended.recordings[0])? == [(1, 1, 0, 5), (2, 1, 2, 4), (3, 2, 4, 8), (4, 2, 6, hours)]
+            assert publish.made.count_right_hours(ended.recordings[0])? == 17 + hours.to_u64()
+            remove_names(one)?
+        }
+    }
+}
+
+test "a session ended out of order cannot inherit hours played by a later process" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("later-process")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two, three) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"), session_at(folder.path(), "3"))
+        lay(one, 0, 3, [stretch(1, 0, 7, 0)], true)?
+        let _ = end_whole(one)?
+        // The last process has the lowest id. It replayed an earlier save and reached a second save by itself.
+        let later = publish.made.a_session(1)
+        later.process_start_time += 1
+        let segment = publish.made.segment_in(CAMPAIGN, move later, [stretch(1, 3, 3, 0), stretch(2, 39, 3, 71)])?
+        publish.made.write_journal(three.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], true)?
+        let _ = end_whole(three)?
+        lay(two, 0, 2, [stretch(1, 5, 3, 72), stretch(2, 40, 2, 73)], true)?
+        let path = end_whole(two)?
+        let records = records_of(path)?
+        assert records.branches[3].parent == .Probable { branch: 1, hour: after(5) }
+        assert records.branches[4].parent == .Unknown
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_newest(path, mut unpacker)?
+        defer on.close()
+        let first = on.runs[3].directory.start
+        assert first.join is .Some(link) && link.run == 0 && first.carried && first.candidates.is_empty()
+        let next = on.runs[4].directory.start
+        assert !next.carried && !next.candidates.any({ link => link.run == 1 || link.run == 2 })
+        if next.join is .Some(link) { assert link.run != 1 && link.run != 2 }
+        remove_names(one)?
+    }
+}
+
+test "a later capture tells of its branches again, also behind another session" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for is_behind in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("captures")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let (one, two, three) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"), session_at(folder.path(), "3"))
+            lay(one, 0, 1, [stretch(1, 0, 5, 0)], true)?
+            let _ = end_whole(one)?
+            lay(two, 0, 2, [stretch(1, 4, 3, 0), stretch(2, 5, 2, 72)], true)?
+            let _ = end_whole(two)?
+            if is_behind {
+                lay(three, 0, 3, [stretch(4, 30, 2, 0)], true)?
+                let _ = end_whole(three)?
+            }
+            // The third is a load of the same save as the second.
+            let again = [
+                publish.made.Stretch { began: .Some(after(4)), ..stretch(1, 7, 1, 0) }
+                publish.made.Stretch { began: .Some(after(5)), ..stretch(2, 7, 2, 72) }
+                stretch(3, 5, 4, 72)
+            ]
+            lay(two, 1, 2, again, true)?
+            let path = end_whole(two)?
+            let expected: Vec<(u64, u64, i32, i32)> = [(1, 1, 0, 5), (2, 2, 4, 3), (3, 2, 5, 2)]
+            if is_behind { expected.push((4, 3, 30, 2)) }
+            expected.push((2, 2, 7, 1))
+            expected.push((3, 2, 7, 2))
+            expected.push((if is_behind { 5u64 } else { 4 }, 2, 5, 4))
+            assert runs_in(path)? == expected && publish.made.count_right_hours(path)? == if is_behind { 19u64 } else { 17 }
+            remove_names(one)?
+        }
+    }
+}
+
+/// Reads the journal until its second run has begun, and no hour of it. The recording then has the capture under way and no run.
+priv fn read_between_runs(places: Places) needs { publish.Outside } fails { publish.Failed } {
+    let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let _ = with_recorder(places.session, { naming, lent => {
+        let live = Live.new()
+        // It asks once for the campaign, then behind each record: the beginning, the first branch, the link, the run, its five hours, the next branch, the link, the next run.
+        let done = try live.advance(places, { _ => true }, naming, lent, { => count_to(asked, 12) })
+        live.close()
+        done
+    } })?
+}
+
+test "a session that stopped between two runs is ended before a later one goes into the recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("between-runs")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        lay(one, 0, 1, [stretch(1, 0, 5, 0), stretch(2, 2, 2, 71)], false)?
+        read_between_runs(one)?
+        let path = locate(one.recordings, CAMPAIGN)? ?? ""
+        {
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            assert container.root.open.is_empty() && container.runs.len() == 1
+        }
+        assert !records_of(path)?.cursors.any({ cursor => cursor.finished })
+        lay(two, 0, 2, [stretch(2, 4, 8, 0), stretch(3, 6, 5, 80)], true)?
+        let waits = finish_all(two)?
+        assert waits.errors.len() == 1 && waits.errors[0].contains("session 1") && !record.journal.segments(two.campaign(CAMPAIGN))?.is_empty()
+        assert finish_all(one)?.errors == []
+        let whole = end_whole(two)?
+        assert runs_in(whole)? == [(1, 1, 0, 5), (2, 1, 2, 2), (3, 2, 4, 8), (4, 2, 6, 5)] && publish.made.count_right_hours(whole)? == 20
+        remove_names(one)?
+    }
+}
+
+/// Lets the end of a capture with two starts of one branch fail once for another reason.
+priv fn end_twice(places: Places, naming: Naming, lent: publish.live.Lent) -> (bool, str) needs { publish.Outside } fails { publish.Failed } {
+    let campaign = Campaign.new(CAMPAIGN)
+    let way = Way { saves: true, is_over: true, has_names: false, is_packing_facts: false, rhythm: publish.live.AT_THE_END }
+    let done = try end_twice_in(mut campaign, places, way, lent)
+    let told = std.text.join(campaign.told, "; ")
+    campaign.close()
+    (done?, told)
+}
+priv fn end_twice_in(mut campaign: Campaign, places: Places, way: Way, lent: publish.live.Lent) -> bool needs { publish.Outside } fails { publish.Failed } {
+    campaign.open(places, 0, way, lent)?
+    let orders = campaign.orders(places, way)?
+    let loads: Vec<Load> = []
+    assert campaign.read_on(places, mut loads, orders, lent, { => false })? == .Waiting && campaign.broken.is_some()
+    assert campaign.writer is .Some(held) && held.has_conflicting_start
+    let (writer, journal) = campaign.take_writer()?
+    // A section that nobody can write on refuses the commit of what is still to be said.
+    writer.known.has_new_doubts = true
+    writer.known.unread_doubts = .Some("doubts of a later format")
+    campaign.put_back(move writer, move journal)
+    campaign.end_left(places, way, orders, lent)?
+}
+
+test "two starts of one branch stay refused when the end is tried a second time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("twice")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        lay(one, 0, 1, [stretch(1, 0, 5, 0)], true)?
+        let path = end_whole(one)?
+        // The recording has two hours of the capture, so a writer that is opened anew knows its session and could go on at the run behind the clash.
+        lay(two, 0, 1, [stretch(9, 15, 2, 0), stretch(1, 20, 3, 0)], true)?
+        read_hourly(two)?
+        let (goes_on, told) = with_recorder(folder.path(), { naming, lent => try end_twice(two, naming, lent) })?
+        assert !goes_on && told.contains("conflicting branch context")
+        assert kept_in(two.campaign(CAMPAIGN))?.len() == 2 && record.journal.segments(two.campaign(CAMPAIGN))?.is_empty()
+        assert publish.made.count_right_hours(path)? == 7 && runs_in(path)? == [(1, 1, 0, 5), (9, 1, 15, 2)]
+        remove_names(one)?
+    }
+}
+
+/// As a build before this one left it.
+priv fn set_apart(places: Places, capture: u32) needs { publish.Outside } fails { std.sys.IoError } {
+    let folder = places.campaign(CAMPAIGN)
+    for held in record.journal.segments(folder)? { if held.capture == capture { std.sys.Fs.rename(sys.files.join(folder, held.text()), sys.files.join(folder, held.kept(0)))? } }
+}
+
+test "hours that were set apart come back once the recording takes them, and are told of once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        // Whether the recording says already that the capture is over, and whether the names were being changed when the power went.
+        for (is_over, is_stopped) in [(false, false), (true, false), (true, true)] {
+            let folder = std.r#test.TempDir.with_prefix("kept")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+            let journal = two.campaign(CAMPAIGN)
+            if is_over {
+                lay(two, 0, 2, [stretch(7, 50, 1, 90)], true)?
+                let _ = end_whole(two)?
+            }
+            lay(two, 0, 2, [stretch(1, 4, 8, 0), stretch(2, 6, 5, 72)], true)?
+            set_apart(two, 0)?
+            assert has_kept_hours(two.session) && kept_to_bring_back(two).is_empty() == !is_over
+            lay(one, 0, 1, [stretch(1, 0, 5, 0), stretch(2, 2, 2, 71)], true)?
+            let _ = end_whole(one)?
+            if is_stopped {
+                let note = KeptNote { tried: [], bringing: [Bringing { kept: KeptCapture { capture: 0, copy: 0 }, to: 1 }] }
+                note.write(journal)?
+                std.sys.Fs.rename(sys.files.join(journal, "columnar.0.2.h4j.kept"), sys.files.join(journal, "columnar.1.2.h4j"))?
+            }
+            assert bring_back_kept(two)? == [CAMPAIGN.clone()]
+            let ended = finish_all(two)?
+            assert ended.errors == [] && ended.concerns == ["Campaign $CAMPAIGN: 13 hours that had been set apart are in the recording now."]
+            assert publish.made.count_right_hours(ended.recordings[0])? == if is_over { 21u64 } else { 20 }
+            assert runs_in(ended.recordings[0])?.view_of()[if is_over { 1u64 } else { 0 }..].to_vec() == if is_over { [(1u64, 1u64, 0i32, 5i32), (2, 1, 2, 2), (8, 2, 4, 8), (9, 2, 6, 5)] } else { [(1u64, 1u64, 0i32, 5i32), (2, 1, 2, 2), (3, 2, 4, 8), (4, 2, 6, 5)] }
+            assert kept_in(journal)?.is_empty() && kept_to_bring_back(two).is_empty() && bring_back_kept(two)?.is_empty()
+            remove_names(one)?
+        }
+    }
+}
+
+test "a set apart capture cannot repeat the second exchanged branch behind another session" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("exchanged-again")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two, three) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"), session_at(folder.path(), "3"))
+        lay(one, 0, 1, [stretch(1, 0, 5, 0)], true)?
+        let _ = end_whole(one)?
+        // The recording calls these branches 2 and 3. Only the second branch has hours in capture 1.
+        lay(two, 0, 2, [stretch(1, 4, 3, 0), stretch(2, 20, 3, 72)], true)?
+        let _ = end_whole(two)?
+        let again = [publish.made.Stretch { began: .Some(after(20)), ..stretch(2, 23, 3, 72) }]
+        lay(two, 1, 2, again, true)?
+        let _ = end_whole(two)?
+        lay(three, 0, 3, [stretch(4, 30, 2, 0)], true)?
+        let path = end_whole(three)?
+        assert runs_in(path)? == [(1, 1, 0, 5), (2, 2, 4, 3), (3, 2, 20, 3), (3, 2, 23, 3), (4, 3, 30, 2)]
+        lay(two, 1, 2, again, true)?
+        set_apart(two, 1)?
+        assert kept_to_bring_back(two) == [CAMPAIGN.clone()]
+        assert bring_back_kept(two)?.is_empty()
+        assert kept_to_bring_back(two).is_empty() && !kept_in(two.campaign(CAMPAIGN))?.is_empty()
+        assert publish.made.count_right_hours(path)? == 16
+        remove_names(one)?
+    }
+}
+
+test "a set apart capture can extend one branch across the hours of another load" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("kept-load")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        lay(one, 0, 1, [stretch(1, 0, 5, 0), stretch(2, 4, 3, 71)], true)?
+        let _ = end_whole(one)?
+        lay(two, 0, 2, [stretch(3, 30, 2, 0)], true)?
+        let _ = end_whole(two)?
+        lay(one, 1, 1, [publish.made.Stretch { began: .Some(after(0)), ..stretch(1, 5, 2, 0) }], true)?
+        set_apart(one, 1)?
+        assert bring_back_kept(one)? == [CAMPAIGN.clone()]
+        let ended = finish_all(one)?
+        assert ended.errors.is_empty() && publish.made.count_right_hours(ended.recordings[0])? == 12
+        assert runs_in(ended.recordings[0])? == [(1, 1, 0, 5), (2, 1, 4, 3), (3, 2, 30, 2), (1, 1, 5, 2)]
+        remove_names(one)?
+    }
+}
+
+test "what was set apart stays where the recording has it, or only damage would come" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("kept-stays")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        let journal = two.campaign(CAMPAIGN)
+        lay(one, 0, 1, [stretch(1, 0, 5, 0)], true)?
+        let _ = end_whole(one)?
+        lay(two, 0, 2, [stretch(1, 4, 3, 0)], true)?
+        let _ = end_whole(two)?
+        // The same hours once more. Another session was written since, so nobody knows the numbers that they got.
+        let three = session_at(folder.path(), "3")
+        lay(three, 0, 3, [stretch(3, 30, 2, 0)], true)?
+        let path = end_whole(three)?
+        lay(two, 0, 2, [stretch(1, 4, 3, 0)], true)?
+        set_apart(two, 0)?
+        assert kept_to_bring_back(two) == [CAMPAIGN.clone()] && bring_back_kept(two)?.is_empty()
+        assert kept_to_bring_back(two).is_empty() && kept_in(journal)?.len() == 2
+        // Hours of its own, of which the second can't be read. The first comes back, the rest is set apart for good.
+        lay(two, 5, 2, [stretch(1, 10, 3, 0)], true)?
+        let segment = sys.files.join(journal, "columnar.5.1.h4j")
+        std.sys.Fs.write(segment, harmed(std.sys.Fs.read(segment)?, 2, .Flip))?
+        set_apart(two, 5)?
+        assert bring_back_kept(two)? == [CAMPAIGN.clone()]
+        let ended = finish_all(two)?
+        assert ended.errors == [] && ended.concerns.len() == 2 && ended.concerns[1].contains("1 hour that had been set apart is in the recording now")
+        assert publish.made.count_right_hours(path)? == 11 && kept_in(journal)?.len() == 3
+        assert kept_to_bring_back(two).is_empty()
+        // Nobody makes a recording again that the user has deleted.
+        lay(two, 7, 2, [stretch(1, 14, 3, 0)], true)?
+        set_apart(two, 7)?
+        std.sys.Fs.remove(path)?
+        assert kept_to_bring_back(two).is_empty() && bring_back_kept(two)?.is_empty()
+        remove_names(one)?
+    }
+}
+
+priv fn begun(id: u64, session: u64) -> record.records.BranchStart { record.records.BranchStart { id, session, loaded_hour: .None, first_hour: 0, parent: .Unknown, reason: .SessionStart } }
+
+test "a collector's last words speak of the branch that the recording has" {
+    let branches = [begun(1, 1), begun(2, 1), begun(3, 2)]
+    let numbers = [publish.live.Numbered { told: begun(1, 2), start: begun(3, 2) }]
+    let witness = record.witness.TerminalWitness { session: 2, ..a_witness(.Some(2), .Some(5), .Some(24)) }
+    let lost = Lost { witness, ranges: [a_range(1, 21, 23), a_range(2, 24, 25)], is_bundle: true }
+    // The second branch never reached the journal, so it is the next one.
+    let own = lost.in_recording(branches, numbers, 0)
+    assert [range.branch for range in own.ranges] == [3u64, 4] && own.witness.branch == .Some(4)
+    // Without an exchange nothing changes, and a number that another session has is none of ours.
+    assert [range.branch for range in lost.in_recording([begun(1, 2), begun(2, 2)], [], 0).ranges] == [1u64, 2]
+    assert [range.branch for range in lost.in_recording([begun(1, 1)], [], 6).ranges] == [7u64, 2]
+}

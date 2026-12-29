@@ -379,7 +379,7 @@ fn choices_table(options: views.shared.Options, on: views.shared.Ground, mut wor
         let told = text_or(names, facts.politics.CHOICE_OPTION, row, NOT_A_READING)
         let stand = choice_stand(answer, row, told)
         let picture: Option<value.Art> = if !has_art { .None } else if names.arts[0][row] is .Some(art) { .Some(art.clone()) } else if receivers.is_empty() { .None } else { receivers[0].art.clone() }
-        let shown = shown_event(names, own, stand, if receivers.is_empty() { [] } else if receivers[0].name.measured() is .Some(name) { [name.text().to_owned()] } else { [] })
+        let shown = shown_event(names, page, own, stand, if receivers.is_empty() { [] } else if receivers[0].name.measured() is .Some(name) { [name.text().to_owned()] } else { [] })
         let line = widget.table.Line.new(key)
         line.at_hour(date, hour)
         line.put(name, widget.table.Who { name: text_or(names, facts.politics.CHOICE_EVENT, row, NOT_A_READING), art: picture })
@@ -448,14 +448,14 @@ priv fn after_line(label: str, fired: i32, at: i32) -> widget.table.TipLine {
     widget.table.TipLine.words(label, own_words(if days > 0 { "${days_text(days)} after it fired" } else { "The day it fired" }))
 }
 /// The event's own window: what it says, and the option that was chosen. Nothing for something else than an event. `receiver`: the country that has to choose, by name, if there is one.
-priv fn shown_event(names: facts.kit.Names, own: facts.kit.PageRow, stand: ChoiceStand, receiver: Vec<str>) -> Option<facts.politics.EventShown> {
+priv fn shown_event(names: facts.kit.Names, page: facts.kit.Page, own: facts.kit.PageRow, stand: ChoiceStand, receiver: Vec<str>) -> Option<facts.politics.EventShown> {
     let row = own.first.to_u64()
     let kind = words_of(text_or(names, facts.politics.CHOICE_KIND, row, NOT_A_READING))
     let is_news = kind == EVENT_SWITCHES[1].words[0]
     if !is_news && kind != EVENT_SWITCHES[0].words[0] { return .None }
     let options: Vec<facts.politics.EventOption> = if stand is .Chosen(_) { [facts.politics.EventOption { text: shown_text(text_or(names, facts.politics.CHOICE_OPTION, row, NOT_A_READING)), is_chosen: true }] } else { [] }
     let waits = is_picture_awaited(names.arts[0][row]) || std.slice.any([facts.politics.CHOICE_EVENT, facts.politics.CHOICE_OPTION, facts.politics.CHOICE_DESCRIPTION], { text => is_awaited(text_or(names, text, row, NOT_A_READING)) })
-    let source: Option<facts.politics.EventSource> = if waits { .Some(facts.politics.EventSource { log: .Choices, rows: [own.named()] }) } else { .None }
+    let source: Option<facts.politics.EventSource> = if waits { .Some(facts.politics.EventSource { log: .Choices, whose: whose_page(page), rows: [own.named()] }) } else { .None }
     .Some(facts.politics.EventShown {
         is_news, is_offered: false, title: shown_text(text_or(names, facts.politics.CHOICE_EVENT, row, NOT_A_READING)), description: shown_text(text_or(names, facts.politics.CHOICE_DESCRIPTION, row, NOT_A_READING))
         picture: shown_picture(names.arts[0][row]), options, note: .None, seen: if is_news { receiver.clone() } else { [] }, source
@@ -466,13 +466,19 @@ fn event_of_choices(event: facts.politics.EventShown, page: facts.kit.Page, name
     if page.rows.is_empty() { return .None }
     let own = page.rows[0]
     let stand = choice_stand(page.answer, own.first.to_u64(), text_or(names, facts.politics.CHOICE_OPTION, own.first.to_u64(), NOT_A_READING))
-    shown_event(names, own, stand, event.seen)
+    shown_event(names, page, own, stand, event.seen)
 }
+/// The slots of the countries whose rows a page shows, none for everybody's.
+fn whose_page(page: facts.kit.Page) -> Vec<u32> { if page.filter is .Some(filter) { filter.countries() ?? [] } else { [] } }
 /// The log that has it, and what is asked of that for `event_told`.
 pub fn event_dataset(log: facts.politics.EventLog) -> facts.all.Dataset { match log { .Feed { .. } => .FeedMoments, .Choices => .EventChoices } }
 pub fn event_questions(source: facts.politics.EventSource) -> facts.all.Questions {
     let ask = facts.kit.PageAsk { limit: std.u32.MAX - 1, only: source.rows.clone() }
     if source.log is .Feed { .. } { ask.moments = .Some(0) }
+    if !source.whose.is_empty() {
+        let slots: Vec<u64> = [slot.to_u64() for slot in source.whose]
+        ask.filter = .Some(facts.kit.Filter.of_countries(if source.log is .Choices { CHOICE_COUNTRY_COLUMN } else { FEED_COUNTRY_COLUMN }, slots))
+    }
     facts.all.Questions { pages: [facts.all.PageQuestion { dataset: event_dataset(source.log), ask }] }
 }
 priv const EVENT_GONE: str = "The recording has no such event at this hour"

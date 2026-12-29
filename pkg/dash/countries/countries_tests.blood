@@ -52,6 +52,15 @@ test "for the hours that a save has brought the list goes on as it was at the la
     let later = own.listed_until_told(500)
     assert !later.countries.is_empty() && later.countries == within.countries && later.held.holds(101) && later.held.holds(9_000)
 }
+test "single-slot lookup matches the full picker list at every hour and past the last told hour" {
+    let own = world()
+    assert own.country_at(1, 99) is .Some(before) && before.tag == "GER" && before.title() == "Weimar" && before.is_selectable
+    assert own.country_at(1, 100) is .Some(after) && after.tag == "GER" && after.title() == "German Reich"
+    assert own.country_at(4, 40) is .Some(alone) && alone.tag == "SPR" && own.country_at(4, 60) is .Some(split) && split.tag == "SPR#4"
+    assert own.country_at(7, 60) is .Some(rebels) && rebels.tag == "SPR#7" && !rebels.is_selectable
+    assert own.country_at(9, 30).is_none() && own.country_at(1, 500).is_none()
+    assert own.country_until_told(1, 500) == own.country_at(1, 200) && own.country_until_told(4, 60) == own.country_at(4, 60)
+}
 test "a page follows the player or the picked slot" {
     let own = world()
     assert Follow.Player.at(.Some(1), .Some(own), 60) == Followed { header: .Player, player: .Some("GER") } && Follow.Player.at(.None, .Some(own), 60).player.is_none()
@@ -59,4 +68,21 @@ test "a page follows the player or the picked slot" {
     // Nobody holds the slot: the last who did.
     assert Follow.Country(picked("OLD", 9)).at(.None, .Some(own), 30).header == .Gone(picked("VIC", 9))
     assert Follow.Country(picked("OLD", 9)).at(.None, .Some(own), 5).header == .Gone(picked("OLD", 9)) && Follow.Country(picked("OLD", 9)).at(.None, .None, 30).header == .Gone(picked("OLD", 9))
+}
+test "changed_slots finds only slots and tag-sharing mates that differ between hours" {
+    let own = world()
+    let touched: Vec<u32> = []
+    // Across hour 50, slot 7 enters as SPR, which also changes slot 4 from SPR to SPR#4.
+    assert own.changed_slots(40, 60, 10, mut touched) && touched == [4u32, 7u32]
+    // Going back from 60 to 40 touches the same two slots.
+    assert own.changed_slots(60, 40, 10, mut touched) && touched == [4u32, 7u32]
+    // Across hour 100, only Germany's slot 1 changes name.
+    assert own.changed_slots(99, 100, 10, mut touched) && touched == [1u32]
+    // Within a single held stretch nothing changes.
+    assert own.changed_slots(60, 80, 10, mut touched) && touched.is_empty()
+    // Limit exceeded signals a full rebuild.
+    assert !own.changed_slots(0, 100, 1, mut touched)
+    // Until-told clamps past the last hour so advancing beyond it touches nothing.
+    assert own.changed_slots_until_told(200, 500, 10, mut touched) && touched.is_empty()
+    assert own.held_until_told(500).holds(200) && own.held_until_told(500).holds(9_000)
 }

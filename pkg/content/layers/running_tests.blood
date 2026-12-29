@@ -85,6 +85,89 @@ test "the game's mounts decide what a recording is made with, whatever was chang
     }
 }
 
+test "a mod that lost an idea after launch cannot expose the idea below it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-removed")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        played_game(root)?
+        enable(root, ["mod/alpha.mod"], [])?
+        let idea = "$root/player/mod/alpha/common/ideas/own.txt"
+        put(idea, "ideas = { country = { retained = { cost = 65 } } }")?
+        let (running, before) = started(root)?
+        let stamp = stamp_of(idea)?
+        let began = std.num.max(stamp.modified, stamp.changed)
+        std.sys.Fs.remove(idea)?
+        let (mount, found) = gather(GatherOptions { running: .Some(running), started: .Some(began), ..options_of(root) })?
+        let _ = mount.close()
+        assert found.mods.len() == 1 && found.mods[0].hash == WITHHELD_HASH
+        assert found.withheld.len() == 1 && found.withheld[0].1.contains("after the game started")
+        assert found.expected_mounts == before.expected_mounts && found.mod_descriptors == before.mod_descriptors
+    }
+}
+
+test "a workshop replacement cannot supply the game facts of a mod already in memory" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-replaced")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        played_game(root)?
+        enable(root, ["mod/alpha.mod"], [])?
+        let (running, before) = started(root)?
+        let path = "$root/player/mod/alpha/common/ideas/own.txt"
+        put(path, "new version")?
+        let began = stamp_of(path)?.modified - 1
+        let (mount, found) = gather(GatherOptions { running: .Some(running), started: .Some(began), ..options_of(root) })?
+        let _ = mount.close()
+        assert found.mods.any({ one => one.id == "alpha.mod" && one.hash == WITHHELD_HASH })
+        assert found.withheld.len() == 1 && found.withheld[0].1.contains("after the game started")
+        assert found.expected_mounts == before.expected_mounts && found.mod_descriptors == before.mod_descriptors
+    }
+}
+
+test "a blank mod name still has the descriptor of the mod the game mounted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-blank")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        played_game(root)?
+        let (running, before) = started(root)?
+        for layer in mut running.mods {
+            if layer.descriptor == "mod/alpha.mod" { layer.name = "  " }
+        }
+        let found = as_running(root, running)?
+        assert found.mods.any({ one => one.id == "alpha.mod" && one.display_name == "alpha.mod" })
+        assert [one.hash for one in found.mods] == [one.hash for one in before.mods]
+        assert found.withheld.is_empty() && found.expected_mounts == before.expected_mounts
+    }
+}
+
+test "a drive root that no mod names has a usable layer id" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let game = Running { mounts: [], dlc: [], mods: [] }
+        let root = Mounted { text: game_notation("Q:/"), real: .None, dlc: .None, is_mod: true }
+        let changes: Vec<str> = []
+        let selected = game.selected([root], "", .None, mut changes)?
+        assert selected.len() == 1 && selected[0].descriptor == "mod/drive Q"
+        assert layer_id_is_valid(last_name(selected[0].descriptor)) && selected[0].mount == .Some("Q:")
+    }
+}
+
+test "a recorder without either content list reports the whole playset as unverified" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-playset")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        played_game(root)?
+        std.sys.Fs.remove("$root/player/dlc_load.json")?
+        let (mount, found) = gather(GatherOptions { is_recording: true, ..options_of(root) })?
+        let _ = mount.close()
+        assert found.lacks_playset && found.mods.is_empty() && found.dlc.is_empty()
+        assert found.order_notes.len() == 1 && found.order_notes[0].layers.is_none()
+        assert found.order_notes[0].text.contains("dlc_load.json")
+    }
+}
+
 test "a mount that none of the game's mods names is a layer by its folder" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-nameless")?

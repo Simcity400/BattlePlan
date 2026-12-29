@@ -4,7 +4,7 @@
 ///
 /// Most are there from the start, about 100,000 of them, and scripts add some while the game runs. So behind the gate one look at the state of the
 /// lexer (64 bytes, 80 in the native Linux game) tells whether there is anything to read: the words themselves never change, and `PreparedWitness` says that
-/// nobody has added one. Only when that has moved are the words copied, and read once the game goes on.
+/// nobody has added one. Only when that has moved are words copied, and read once the game goes on: those that were added, or all when nothing is held or when the last one that is held is another word now.
 /// Rust copies all of them at every full hour of the table, a megabyte and more, and compares them byte by byte with the last.
 namespace collector.workers.words
 
@@ -22,10 +22,12 @@ pub struct Words {
     /// The state that was found behind the gate, until `tell` has read what was copied.
     priv found: Option<Result<engine.equipment.PreparedWitness, engine.memory.Refused>>
     priv is_copied: bool
+    /// The first word of the copy. 0: all of them.
+    priv first: u64
     priv told: Option<collector.projection.Moment>
     pub withheld: collector.memory.Withheld
 }
-pub fn Words.new() -> Words { Words { log: collector.raw.Log.new(), text: [], ends: [], witness: .None, newest: .None, index: [], found: .None, is_copied: false, told: .None, withheld: collector.memory.Withheld.nothing() } }
+pub fn Words.new() -> Words { Words { log: collector.raw.Log.new(), text: [], ends: [], witness: .None, newest: .None, index: [], found: .None, is_copied: false, first: 0, told: .None, withheld: collector.memory.Withheld.nothing() } }
 
 /// The world was replaced or a frame was lost: the words are read and told anew. A game that was loaded may have added other words than the one
 /// before, and as many, so the witness proves nothing across a load.
@@ -46,7 +48,7 @@ priv fn newest_of_game() -> Option<i32> needs { engine.memory.Game } {
     engine.memory.read<i32>(at)
 }
 
-/// Behind the closed gate: copies the words, if one has been added since the last time.
+/// Behind the closed gate: copies the words that were added since the last time.
 pub fn Words.walk(mut words: Words) needs { engine.memory.Game } {
     words.log.start()
     let withheld = std.mem.replace(mut words.withheld, collector.memory.Withheld.nothing())
@@ -54,7 +56,11 @@ pub fn Words.walk(mut words: Words) needs { engine.memory.Game } {
     let is_new = if look is .Ok(now) { words.witness != .Some(now) } else { false }
     words.is_copied = is_new
     words.newest = if look is .Ok(now) { .Some(now.maximum().to_i32()) } else { .None }
-    if is_new { if look is .Ok(now) { withheld.reading(.LexicalTokens, { => copy_all(now, mut words.log) }) } }
+    if is_new { if look is .Ok(now) {
+        words.first = words.known_of(now)
+        let first = words.first
+        withheld.reading(.LexicalTokens, { => copy_from(first, now, mut words.log) })
+    } }
     words.withheld = move withheld
     words.found = .Some(move look)
 }
@@ -63,12 +69,24 @@ priv fn witnessed() -> engine.equipment.PreparedWitness needs { engine.memory.Ga
     witness
 }
 
+/// How many of the words that are held stand in this state as well: all of them or none.
+priv fn Words.known_of(words: Words, now: engine.equipment.PreparedWitness) -> u64 needs { engine.memory.Game } {
+    let .Some(before) = words.witness else { return 0 }
+    let count = words.ends.len()
+    if count != before.maximum().to_u64() + 1 || !now.goes_on(before) { return 0 }
+    if (try is_word(before.maximum(), words.word(count - 1))) == .Ok(true) { count } else { 0 }
+}
+priv fn is_word(token: u32, literal: [u8]) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (names, _) = engine.equipment.TokenNames.witnessed()?
+    names.text(token)?.is_word(literal)?
+}
+
 /// What the reader of the words will ask for. A word that can't be copied is one that the reader refuses, so nobody stops here for it.
-priv fn copy_all(witness: engine.equipment.PreparedWitness, mut log: collector.raw.Log) needs { engine.memory.Game } {
+priv fn copy_from(first: u64, witness: engine.equipment.PreparedWitness, mut log: collector.raw.Log) needs { engine.memory.Game } {
     let .Some(block) = (try engine.equipment.LexerBlock.find()).ok() else { return }
     let _ = log.take(block.address, block.length, 1)
-    let count = witness.maximum().to_u64() + 1
-    let heads = log.take_elements(witness.table(), engine.equipment.PdxLexer.TOKEN_NAME_STRIDE, count, 1)
+    let count = witness.maximum().to_u64() + 1 - first
+    let heads = log.take_elements(witness.table() + first * engine.equipment.PdxLexer.TOKEN_NAME_STRIDE, engine.equipment.PdxLexer.TOKEN_NAME_STRIDE, count, 1)
     for i in 0..heads.whole {
         let at = heads.at + i * engine.equipment.PdxLexer.TOKEN_NAME_STRIDE
         // A short word lies in its head, and what can't be a word is refused by the reader. The zero behind a word is copied with it, for the reader looks at it.
@@ -90,7 +108,10 @@ pub fn Words.tell(mut words: Words, at: collector.projection.Moment) -> collecto
     let before = words.ends.len()
     if words.is_copied {
         words.is_copied = false
-        if (try words.read()) is .Err(refused) {
+        let read = try words.read()
+        // The next walk goes to other words. A log that still knew the way of this one would copy all of it again, behind the closed gate.
+        words.log = collector.raw.Log.new()
+        if read is .Err(refused) {
             // What was held still are the words of the earlier state, but nobody knows whether they are all of this one.
             words.witness = .None
             words.newest = .None
@@ -105,18 +126,25 @@ pub fn Words.tell(mut words: Words, at: collector.projection.Moment) -> collecto
     if words.ends.len() == before { .Same { on } } else { .Changed { on, rows: words.rows(before), gone: [], kept: [] } }
 }
 
-/// Reads the copy. Words that were there are compared, for a lexer that was built anew may number them otherwise: then all are told.
+/// Reads the copy. When it has all words, those that were there are compared, for a lexer that was built anew may number them otherwise: then all are told.
 priv fn Words.read(mut words: Words) needs { exe.sites.Sites, engine.memory.Known } fails { engine.memory.Refused } {
     let rows: Vec<engine.equipment.PdxLexerRow> = []
     let text: Vec<u8> = []
     words.log.prepare()
     let withheld = std.mem.replace(mut words.withheld, collector.memory.Withheld.nothing())
-    let walked = provide { engine.memory.Memory.Kept(words.log) } { withheld.reading(.LexicalTokens, { => try engine.equipment.PdxLexer.walk(mut rows, mut text) }) }
+    let walked = provide { engine.memory.Memory.Kept(words.log) } { withheld.reading(.LexicalTokens, { => try engine.equipment.PdxLexer.walk(words.first.to_u32(), mut rows, mut text) }) }
     words.withheld = move withheld
     walked?
+    let before = words.ends.len()
+    if words.first != 0 {
+        let start = words.text.len()
+        words.text.push_bytes(text)
+        for row in rows { words.ends.push(start + row.text_start + row.text_len) }
+        words.note_from(before)
+        return
+    }
     let is_longer = text.len() >= words.text.len() && rows.len() >= words.ends.len() && text[..words.text.len()] == words.text.view_of()
     for i in 0..words.ends.len() { if is_longer && rows[i].text_start + rows[i].text_len != words.ends[i] { is_longer = false } }
-    let before = words.ends.len()
     if !is_longer {
         words.told = .None
         words.index = []

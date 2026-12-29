@@ -174,3 +174,12 @@ shown = "pkg/widget/table/table_tests.blood: a row that is gone is not pointed a
 reason = "The Rust app goes on pointing at it, lights it at once if it comes back, and a click on it moves the keyboard to it. Ours points at rows that are there, as the lists of widget.core do; the test 'a row that is gone is not pointed at while it fades' shows it. The comparison lets such rows fade out first."
 approved = true
 agreed = "the lead, 2026-12-25, 03:33: yes, the Rust app errs here and ours does not"
+
+[[allowed]]
+case = "widgets-tables/every-view"
+line = "a literal event hour equal to i32::MIN"
+lines = 12
+shown = "Event Feed, Day and Cards, all three sizes at 24 and 48"
+reason = "Rust scene-marks uses i32::MIN for CLOCK and substitutes the scene hour for a nuclear strike recorded at -2147483648. The feed keeps the literal hour, like the other strikes at -1 and 2147483647."
+approved = true
+agreed = "the lead, 2026-12-29, 15:42"

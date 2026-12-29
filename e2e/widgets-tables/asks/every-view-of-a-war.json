@@ -25,6 +25,7 @@
   {"fresh": "profile"},
   {"pages": "$({f'war-{at + 1}': widgets for at, widgets in enumerate(usual)})"},
   [["session", "start", "war", "--size", "1920x4000", "--scale", "1.1111112", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "show", "analytics"]],
   [["app", "open", "$(campaign)", "--hour", "60820000", "--timeout", "600"]],
   {"for": "sheet", "in": "$(sheets)", "do": [
     [["app", "show", "page:$(sheet.id)", "--timeout", "60"]],

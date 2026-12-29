@@ -333,6 +333,15 @@ priv fn building_world() -> Made {
     }
     put_modifiers(mut made, 0x8000 + State.BASE_MODIFIERS.offset, 0x2180, [(0x10, 300_000), (0x11, 50_000), (0x14, -20_000), (0x15, 10_000), (0x16, 1_000)])
     put_modifiers(mut made, 0x9000 + State.BASE_MODIFIERS.offset, 0x2200, [(0x10, 100_000)])
+    made.put_u64(0x2800, State.CATEGORY_VTABLE_RVA.at)
+    made.put_u8(0x2800 + CATEGORY_HAS_OVERRIDES, 1)
+    made.put_text(0x2800 + CATEGORY_DISPLAY, "Region")
+    made.put_u64(0x8000 + State.CATEGORY.offset, 0x2800)
+    made.put_u64(0x9000 + State.CATEGORY.offset, 0x2800)
+    made.put_text(0x3000 + engine.parts.Country.MODIFIER_ACCUMULATOR.offset + 0x48, "first")
+    made.put_text(0x5000 + engine.parts.Country.MODIFIER_ACCUMULATOR.offset + 0x48, "second")
+    made.put_text(0x8000 + State.BASE_MODIFIERS.offset + 0x48, "local")
+    made.put_text(0x9000 + State.BASE_MODIFIERS.offset + 0x48, "other")
     // The second country has modifiers of its own in the state that it controls.
     made.put_u8(0x2604, 1)
     made.put_u32(0x2608, 2)
@@ -350,14 +359,57 @@ priv fn inputs_of(made: Made, keys: [Option<u32>]) -> ReadInputs {
 }
 priv fn input_keys() -> Vec<Option<u32>> { [Option<u32>.Some(0x10 + i) for i in 0..8u32] }
 
+test "the resource hover keeps only contributing trees from the base state, keyed by the resource token" {
+    let made = building_world()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let descriptors = [
+            engine.raids.ResourceDescriptor { token: 321, keys: [0x10, 0x11, 0x14] }
+            engine.raids.ResourceDescriptor { token: 322, keys: [0x12, 0x13, 0x17] }
+        ]
+        let .Some(read) = resource_sources(0x8000 + State.BASE_MODIFIERS.offset, descriptors) else { assert false; return }
+        assert read.global_factor.is_empty() && read.resources.len() == 1
+        assert read.resources[0].token == 321 && read.resources[0].keys == [0x10, 0x11, 0x14]
+        assert read.resources[0].addition[0].value == 300_000 && read.resources[0].factor[0].value == 50_000 && read.resources[0].cost[0].value == -20_000
+        assert resource_sources(0, descriptors).is_none()
+    }
+}
+
 test "each state has the modifiers of its owner and of its controller" {
     let read = inputs_of(building_world(), input_keys())
     assert read.why == ""
+    let .Some(first) = read.rows[0].energy_sources else { assert false; return }
+    assert first[0][0].value == 10_000 && first[1][0].value == -10_000 && first[2][0].value == 1_000
+    assert first[0][0].name == std.bytes.of_str("local") && first[1][0].name == std.bytes.of_str("first")
+    let .Some(second) = read.rows[1].energy_sources else { assert false; return }
+    assert second[0][0].value == 0 && second[1][0].value == 5_000 && second[2][0].value == 0
+    assert second[1][0].name == std.bytes.of_str("second")
+    let .Some(ours) = read.rows[0].slot_sources else { assert false; return }
+    let .Some(theirs) = read.rows[1].slot_sources else { assert false; return }
+    assert ours[0][0].value == 300_000 && ours[1][0].value == 200_000 && ours[2][0].value == 50_000 && ours[3][0].value == 20_000
+    assert theirs[0][0].value == 100_000 && theirs[2][0].value == 0 && theirs[1] == ours[1] && theirs[3] == ours[3]
+    for row in read.rows {
+        assert row.population_sources is .Some(trees) && trees.national_state == row.state && trees.national is .Some(_)
+    }
+    for row in mut read.rows {
+        assert row.slot_category is .Some(label) && label == std.bytes.of_str("Region")
+        row.energy_sources = .None
+        row.slot_sources = .None
+        row.slot_category = .None
+        row.population_sources = .None
+    }
     assert read.rows == [
         StateBuildingInputsRow { state: 0, owner: 1, controller: 1, extra_shared_slots: 2, owner_state: .Some([300_000, 50_000]), owner_country: .Some([200_000, 20_000]), controller_state: .Some([-20_000, 10_000, 1_000]), controller_country: .Some(-10_000), energy_factor: .Some(7_500) }
         StateBuildingInputsRow { state: 2, owner: 1, controller: 2, extra_shared_slots: 0, owner_state: .Some([100_000, 0]), owner_country: .Some([200_000, 20_000]), controller_state: .Some([-50_000, 0, 0]), controller_country: .Some(5_000), energy_factor: .Some(12_000) }
     ]
 }
+test "a controller has one national population tree even across several state rows" {
+    let made = building_world()
+    made.put_u32(0x9000 + State.CONTROLLER.offset, 1)
+    let rows = inputs_of(made, input_keys()).rows
+    assert rows[0].population_sources is .Some(first) && first.national.is_some()
+    assert rows[1].population_sources is .Some(second) && second.national.is_none() && second.national_state == rows[0].state
+}
+
 test "an unknown modifier hides only the values beside it" {
     let keys = input_keys()
     keys[3] = .None
@@ -366,6 +418,7 @@ test "an unknown modifier hides only the values beside it" {
     made.put_u64(0x7800, 0)
     let rows = inputs_of(made, keys).rows
     assert rows[0].controller_state.is_none() && rows[0].owner_country.is_none()
+    assert rows[0].energy_sources.is_none() && rows[0].slot_sources.is_none()
     assert rows[0].owner_state == .Some([300_000, 50_000]) && rows[0].controller_country == .Some(-10_000)
     assert rows[0].energy_factor == .Some(7_500) && rows[1].energy_factor.is_none()
     let made = building_world()
@@ -681,6 +734,137 @@ test "the controller's research limits a level that needs it" {
     })?
     assert largest == 3
 }
+test "the state panel keeps a decision bonus apart from the controller's technology and an absent building" {
+    let made = map_world(false)
+    put_map_country(mut made)
+    made.put_list(0x6000 + engine.parts.BuildingDatabase.TEMPLATES.offset, 0x5ba0, 3)
+    made.put_u64(0x5ba8, 0)
+    made.put_u64(0x5bb0, MAP_KIND)
+    made.put_i32(MAP_KIND + ENABLE_TECHNOLOGIES, 1)
+    made.put_u64(0x3_0000 + engine.country.Country.TECHNOLOGY_STATUS.offset, 0x3_2000)
+    made.put_list(0x3_2000 + TECHNOLOGY_LIMITS, 0x5e80, 3)
+    made.put_i32(0x5e88, 3)
+    put_levels(mut made, 0, [(1, MAP_TOKEN, 2)])
+    for (index, bonus, current, maximum) in [(0i32, 2i16, 4i32, 3i32), (0, -1, 1, 1), (-1, 2, 2, 2)] {
+        made.put_i32(0x5808, index)
+        made.put_i16(MAP_BUILDING + 0x1e8, bonus)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let plans = StateBuildingPlans.read()?
+            let limits = plans.at(0x1000, MAP_STATE)?
+            assert limits.country == 1
+            assert limits.limits == [StateBuildingLimit { kind: MAP_TOKEN, bonus: if index == 0 { bonus } else { 0 }, current, maximum }]
+        }
+    }
+    made.put_u32(MAP_KIND + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let invalid = try StateBuildingPlans.read()
+        assert invalid.is_err()
+    }
+}
+test "a factory being converted uses one shared slot and the target type gets the overlay" {
+    let made = map_world(true)
+    made.put_u8(MAP_KIND + SHARES_SLOTS, 1)
+    made.put_i16(0x5900 + CONSTRUCTION_LEVEL, 1)
+    made.put_u8(0x5900 + CONVERSION, 1)
+    put_other_building(mut made, OTHER_KIND, OTHER_BUILDING, OTHER_TOKEN)
+    made.put_i32(OTHER_KIND + PROVINCE_MAXIMUM, 0)
+    made.put_list(0x6000 + engine.parts.BuildingDatabase.TEMPLATES.offset, 0x5ba0, 3)
+    made.put_u64(0x5ba8, OTHER_KIND)
+    made.put_u64(0x5bb0, MAP_KIND)
+    made.put_u64(0x6000 + CONVERSION_PAIR[0], MAP_KIND)
+    made.put_u64(0x6000 + CONVERSION_PAIR[1], OTHER_KIND)
+    made.put_list(MAP_STATE + State.BUILDING_STATUS.offset + ProvinceBuildings.BUILDINGS.offset, 0x5820, 2)
+    made.put_u64(0x5828, OTHER_BUILDING)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let plans = StateBuildingPlans.read()?
+        let queues = plans.slot_queues(MAP_STATE)?
+        assert queues.planned == 4
+        assert queues.entries == [
+            SlotQueue { kind: MAP_TOKEN, occupied: 3, converting: 1 }
+            SlotQueue { kind: OTHER_TOKEN, occupied: 0, converting: 0 }
+        ]
+    }
+}
+
+test "province limits floor all four additions before the bonus and keep empty provinces together" {
+    let made = map_world(false)
+    put_map_country(mut made)
+    made.put_list(0x6000 + engine.parts.BuildingDatabase.TEMPLATES.offset, 0x5ba0, 3)
+    made.put_u64(0x5bb0, MAP_KIND)
+    made.put_i32(MAP_KIND + STATE_MAXIMUM, 0)
+    made.put_i32(MAP_KIND + PROVINCE_MAXIMUM, 9)
+    made.put_list(MAP_STATE + State.PROVINCES.offset, 0x5b80, 3)
+    let terrain: u64 = 0x6000 + 0x500
+    made.put_u64(terrain, engine.parts.TerrainType.VTABLE_RVA.at)
+    made.put_i32(terrain + engine.parts.TerrainType.DATABASE_INDEX.offset, 1)
+    made.put_u64(terrain + TERRAIN_OVERRIDES, 0x5b00)
+    made.put_u8(0x5b00, 1)
+    made.put_u32(0x5b04, MAP_TOKEN)
+    made.put_i32(0x5b08, 4)
+    for i in 0..3u64 {
+        let province = 0x1_0000u64 + i * 0x1000
+        let definition = province + 0x500
+        let id = i.to_u32() + 1
+        let status = province + Province.BUILDING_STATUS.offset
+        made.put_u64(0x5b80 + i * 8, province)
+        made.put_u64(province, Province.VTABLE_RVA.at)
+        made.put_u32(province + Province.ID.offset, id)
+        made.put_u64(province + Province.STATE.offset, MAP_STATE)
+        made.put_u64(province + Province.DEFINITION.offset, definition)
+        made.put_u32(province + Province.CONTROLLER.offset, 1)
+        made.put_u32(definition + ProvinceDefinition.ID.offset, id)
+        made.put_u64(definition + ProvinceDefinition.TERRAIN.offset, terrain)
+        made.put_u64(status, ProvinceBuildings.VTABLE_RVA.at)
+        made.put_u32(status + ProvinceBuildings.FLAGS.offset, 1)
+        made.put_u32(status + ProvinceBuildings.ID.offset, id)
+        made.put_i32(status + ProvinceBuildings.COUNTRY.offset, 0)
+        if i == 0 {
+            made.put_list(status + ProvinceBuildings.BUILDING_INDICES.offset, 0x5800, 3)
+            made.put_list(status + ProvinceBuildings.BUILDINGS.offset, 0x5820, 1)
+        } else {
+            made.put_list(status + ProvinceBuildings.BUILDING_INDICES.offset, 0, 0)
+            made.put_list(status + ProvinceBuildings.BUILDINGS.offset, 0, 0)
+        }
+    }
+    made.put_i16(MAP_BUILDING + MAXIMUM_BONUS, 1)
+    made.put_u32(MAP_KIND + LOCAL_LEVEL, LOCAL_BUILDING_SLOTS)
+    made.put_u32(MAP_KIND + NATIONAL_LEVEL, GLOBAL_BUILDING_SLOTS)
+    made.put_list(MAP_KIND + LOCAL_TERRAIN_LEVELS, 0x5d00, 2)
+    made.put_list(MAP_KIND + NATIONAL_TERRAIN_LEVELS, 0x5d10, 2)
+    made.put_u32(0x5d04, LOCAL_BUILDING_SLOTS_FACTOR)
+    made.put_u32(0x5d14, GLOBAL_BUILDING_SLOTS_FACTOR)
+    made.put_u64(ModifierDefinition.TABLE_RVA.at, 0x4_0000)
+    for key in LOCAL_AND_GLOBAL { made.put_bytes(0x4_0000 + key.to_u64() * ModifierDefinition.STRIDE, Vec.zeroed_u8(ModifierDefinition.STRIDE)) }
+    made.put_u64(MAP_STATE + State.COUNTRY_MODIFIERS.offset, 0x5e00)
+    made.put_u8(MAP_STATE + State.COUNTRY_MODIFIERS.offset + 16, 1)
+    put_modifiers(mut made, MAP_STATE + State.BASE_MODIFIERS.offset, 0x5f00, [(LOCAL_BUILDING_SLOTS, -1), (LOCAL_BUILDING_SLOTS_FACTOR, 199_999)])
+    put_modifiers(mut made, 0x3_0000 + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 0x5f40, [(GLOBAL_BUILDING_SLOTS, 199_999), (GLOBAL_BUILDING_SLOTS_FACTOR, 99_999)])
+    for (cap, expected) in [(0i32, 6i32), (4, 4)] {
+        made.put_i32(MAP_KIND + ENABLE_TECHNOLOGIES, cap)
+        made.put_u64(0x3_0000 + engine.country.Country.TECHNOLOGY_STATUS.offset, 0x3_2000)
+        made.put_list(0x3_2000 + TECHNOLOGY_LIMITS, 0x5e80, 3)
+        made.put_i32(0x5e88, cap)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let plans = StateBuildingPlans.read()?
+            assert plans.provinces.len() == 1
+            let here = panel_province(MAP_STATE, 0x1_0000)?
+            assert here.country == 1 && here.id == 1
+            let groups = plans.province_limits(0x1000, MAP_STATE)?
+            assert groups.len() == 2
+            assert groups[0].provinces == [1] && groups[1].provinces == [2, 3]
+            assert groups[0].values.limits == [StateBuildingLimit { kind: MAP_TOKEN, bonus: 1, current: 6, maximum: expected }]
+            assert groups[1].values.limits[0].current == 5
+        }
+    }
+    made.put_i32(terrain + engine.parts.TerrainType.DATABASE_INDEX.offset, 2)
+    made.put_u32(0x1_0000 + Province.BUILDING_STATUS.offset + ProvinceBuildings.ID.offset, 2)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let plans = StateBuildingPlans.read()?
+        let groups = plans.province_limits(0x1000, MAP_STATE)?
+        assert groups.len() == 1 && groups[0].provinces == [2, 3] && groups[0].values.limits.is_empty()
+    }
+}
+
 /// Another kind of building rules out infrastructure. It stands in the state, or is only being built there.
 priv fn put_excluding(mut made: Made, is_active: bool, queued: i16) {
     put_other_building(mut made, OTHER_KIND, OTHER_BUILDING, OTHER_TOKEN)

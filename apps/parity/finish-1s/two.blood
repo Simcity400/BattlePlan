@@ -1,0 +1,42 @@
+/// Two campaigns in one session of the game: each keeps its writer until the recording stops, and one task makes the findings of both.
+namespace parity_finish_1s
+
+/// A journal that is written by hand. Two of them are open at once, as `publish.session.Live` has them when somebody leaves a campaign for another one in the same game.
+priv linear struct Hand { writer: publish.live.LiveWriter, journal: record.journal.Journal }
+priv fn hand_on(folder: str, path: str, facts: str, lent: publish.live.Lent) -> (Hand, Vec<u8>) needs { publish.Outside } fails { Failed } {
+    let start = publish.encode.journal_start(folder, 0) catch { publish.Failed { why } => fail failed(why) }
+    let pack = publish.encode.facts_pack(facts, start.session.identity, true) catch { publish.Failed { why } => fail failed(why) }
+    let writer = publish.encode.open(path, 0, lent) catch { publish.Failed { why } => fail failed(why) }
+    let journal = record.journal.Journal.open(folder, 0, true)
+    let begun = try journal.start(writer.segments())
+    if begun is .Err(why) { journal.close(); writer.close(); fail failed(why.text()) }
+    (Hand { writer: move writer, journal: move journal }, pack)
+}
+priv fn orders_of(pack: Vec<u8>, is_over: bool) -> publish.live.Orders {
+    let orders = publish.live.Orders.everything()
+    orders.rhythm = if is_over { publish.live.AT_THE_END } else { publish.live.WHILE_PLAYING }
+    orders.is_over = is_over
+    orders.facts = .Held(pack.clone())
+    orders
+}
+/// two FOLDER_A FACTS_A FOLDER_B FACTS_B INTO first=HOURS second=HOURS [wait=MS]: plays the first campaign so many hours, then the second one, and then ends both, as the session's end does.
+fn two(args: [str], lent: publish.live.Lent) needs { publish.Outside } fails { Failed } {
+    let (first, second) = (number_in(args, "first=", 200), number_in(args, "second=", 100))
+    let (a, pack_a) = hand_on(args[0], "${args[4]}-a.battleplan", args[1], lent)?
+    defer { let Hand { writer, journal } = move a; writer.close(); journal.close() }
+    let (heard_a, heard_b) = (publish.live.Heard.nothing(), publish.live.Heard.nothing())
+    let went = try a.writer.advance(mut a.journal, orders_of(pack_a, false), mut heard_a, lent, { so_far => so_far.written.count >= first })
+    line("the first campaign: ${heard_a.written.count} hours${match went { .Ok(_) => "", .Err(why) => ", REFUSED: ${why.text()}" }}")
+    // Somebody goes to the menu and loads the other campaign.
+    std.tasks.sleep(std.time.millis(number_in(args, "wait=", 1_500).to_i64())) catch { _ => () }
+    let (b, pack_b) = hand_on(args[2], "${args[4]}-b.battleplan", args[3], lent)?
+    defer { let Hand { writer, journal } = move b; writer.close(); journal.close() }
+    let more = try b.writer.advance(mut b.journal, orders_of(pack_b, false), mut heard_b, lent, { so_far => so_far.written.count >= second })
+    line("the second campaign: ${heard_b.written.count} hours${match more { .Ok(_) => "", .Err(why) => ", REFUSED: ${why.text()}" }}")
+    std.tasks.sleep(std.time.millis(1_500)) catch { _ => () }
+    lent.pace.promote()
+    let end_a = try a.writer.finish_stopped(mut a.journal, orders_of(pack_a, true), mut heard_a, lent, "the session ends")
+    line("THE END of the first: ${match end_a { .Ok(_) => "saved", .Err(why) => "FAILED: ${why.text()}" }}")
+    let end_b = try b.writer.finish_stopped(mut b.journal, orders_of(pack_b, true), mut heard_b, lent, "the session ends")
+    line("THE END of the second: ${match end_b { .Ok(_) => "saved", .Err(why) => "FAILED: ${why.text()}" }}")
+}

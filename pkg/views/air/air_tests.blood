@@ -35,6 +35,14 @@ priv fn paired(rows: [(str, i64, i64)], followed: str) -> PairRows {
     }
     out
 }
+test "air pairs keep the tag for the label without offering a history link" {
+    let rows = paired([("ENG", 3, 1), ("FRA", 0, 0)], "FRA")
+    rows.bars[0].country = .Some("ENG")
+    rows.bars[1].country = .Some("FRA")
+    let bars = rows.ordered([1, 0])
+    assert bars[0].short == .Some("FRA") && bars[1].short == .Some("ENG")
+    assert bars.all({ row => row.country is .None })
+}
 test "pairs stand by the first figure, then the second, then the name, and those with nothing go unless they are followed" {
     let rows = paired([("B", 3, 1), ("A", 3, 1), ("C", 3, 9), ("D", 0, 0), ("E", 0, 0)], "E")
     let (cut, is_nothing) = pairs_in_order(rows, true)

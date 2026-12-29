@@ -1,6 +1,7 @@
 """The controls: each breaks one mechanism of the core on purpose, and names the check that must then fail. `run.py controls`
 builds and runs them."""
 
+# These break the finished writer, so they are built with it (written.py).
 OF_THE_WRITER = {"questions-trap-unheard", "only-the-first-tells", "throws-the-first-hour-away", "one-refusal-ends-the-run", "tells-it-again-as-loaded"}
 CONTROLS = {
     "no-gate": ("parked", "the game's thread and another one wait at the gate", "writers don't wait at the gate", [
@@ -19,7 +20,17 @@ CONTROLS = {
         ("native/shells.c", "        core_mark(rules->marks, call->row);\n    }\n", "        if (call->row != EVERY_ROW) core_mark(rules->marks, call->row);\n    }\n")]),
     "remembers-lost-frames": ("frame-memory", "the next frame has what the lost one held", "the values of a frame that found no memory count as told", [
         ("capture/reader.blood", "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    let ready = collector.core.stage(encode_frame(frame))\n"),
-        ("capture/reader.blood", "names.drop_front(frame.names.len()) }\n    true\n}\n", "names.drop_front(frame.names.len()) }\n    ready\n}\n")]),
+        ("capture/reader.blood", "names.drop_front(frame.names.len())\n    }\n    true\n}\n", "names.drop_front(frame.names.len())\n    }\n    ready\n}\n")]),
+    "nobody-raises": ("gives-way", "whoever waits for a lock raises the one that holds it", "a thread that gave way stays below the game although somebody waits for its lock", [
+        ("native/guard.c", "        if (!core_idles) core_side_rises(BY_A_LOCK);\n", "")]),
+    "never-gives-way": ("gives-way", "the thread that tells gives way to the game", "telling has the game's own priority", [
+        ("native/side.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);\n", "")]),
+    "writes-behind": ("gives-way", "the writer is behind and gives way no more", "a writer that is behind stays below the game", [
+        ("native/side.c", "behind ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_LOWEST", "THREAD_PRIORITY_LOWEST")]),
+    "paused-for-good": ("gives-way", "half a second later it is raised although no hour ends", "in a paused game nobody raises what gave way", [
+        ("native/dll.c", "        core_side_looks();\n", "")]),
+    "counts-only-hours": ("gives-way-paused", "half a second later the writer stands beside the game's threads", "what stands in no count of hours is left below the game for good", [
+        ("native/side.c", " > SOON_MS) core_side_rises", " > SOON_MS && (core_telling() || core_hours_queued())) core_side_rises")]),
     "forgets-running-hours": ("inside-update", "that hour is counted, and lost", "an hour still under way at the end isn't counted", [
         ("native/ledger.c", "    hours.ended += hours.running;\n", "")]),
     "leaves-ended-threads": ("exit-inside", "no value is torn", "a thread that ends in the middle of a writer goes unnoticed", [
@@ -64,8 +75,8 @@ CONTROLS = {
     "every-word-is-a-frame": ("sleeper", "what an old call left on a stack is no reason to wait", "every word on a stack counts as a frame", [
         ("unseen.blood", "        if Core.walk_out() == 0 { break }", "        break")]),
     "drops-when-busy": ("play", "no call is missing", "an event is dropped when another thread holds the ledger", [
-        ("native/ledger.c", "    AcquireSRWLockExclusive(&told_lock);\n    event->number", "    if (!TryAcquireSRWLockExclusive(&told_lock)) return;\n    event->number")]),
-    "trap-ignored": ("trap-read trap-locked-read trap-write trap-runtime", "the trap stops the recording", "nobody asks whether Blood trapped", [
+        ("native/ledger.c", "    if (!clock && core_own && tell(&core_own->telling, event)) return;\n", "    static SRWLOCK busy = SRWLOCK_INIT;\n    if (!TryAcquireSRWLockExclusive(&busy)) return;\n    int kept = !clock && core_own && tell(&core_own->telling, event);\n    ReleaseSRWLockExclusive(&busy);\n    if (kept) return;\n")]),
+    "trap-ignored": ("trap-write trap-runtime", "the trap stops the recording", "nobody asks whether Blood trapped", [
         ("native/core.h", "    if (!answer && !core_is_gone()) core_trapped(what);\n", "    (void)what;\n")]),
     "one-hook-ends-it": ("trap-before trap-after trap-locked-hook notes-trap", "the recording goes on without it", "a trap in the callback of a hook ends the recording", [
         ("native/ledger.c", "    if (core_refused_bytes || atomic_load(&core_stopped)) { core_trapped(name); return 0; }\n", "    if (name) { core_trapped(name); return 0; }\n")]),
@@ -95,9 +106,9 @@ CONTROLS = {
     "keeps-ticking": ("throw-3", "the recorder may work again", "an exception leaves the hour under way", [
         ("native/shells.c", "    if (call->counted) core_hour_ends(call->row);\n    if (rules->duty == BATCH && call->depth == 0) core_batch_ends(call->thread);\n    if (rules->duty & WRITES) writer_leaves(call->thread, call->depth);\n    bump(", "    if (rules->duty == BATCH && call->depth == 0) core_batch_ends(call->thread);\n    if (rules->duty & WRITES) writer_leaves(call->thread, call->depth);\n    bump(")]),
     "lowers-on-escape": ("passing", "the DLL stays while Windows unwinds", "the in-flight count goes down when an exception passes", [
-        ("native/shells.c", "    bump(&call->thread->escaped[rules->family]);\n", "    bump(&call->thread->left[rules->family]);\n")]),
+        ("native/shells.c", "    bump(&call->thread->passed[rules->family].escaped);\n", "    bump(&call->thread->passed[rules->family].left);\n")]),
     "counts-behind-gate": ("parked", "the DLL stays as long as one thread is still at the gate", "a thread at the gate isn't counted, as today", [
-        ("native/shells.c", "    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n", "    atomic_fetch_sub(&call->thread->entered[rules->family], 1);\n    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n    atomic_fetch_add(&call->thread->entered[rules->family], 1);\n"),
+        ("native/shells.c", "    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n", "    if (rules->duty & WRITES) { atomic_fetch_sub(&call->thread->passed[rules->family].entered, 1); writer_enters(call->thread, call->depth, rules->duty, rules->family); atomic_fetch_add(&call->thread->passed[rules->family].entered, 1); }\n"),
         ("native/threads.c", "if (atomic_load(&arriving) || core_waiting()) return 1;", "if (atomic_load(&arriving)) return 1;")]),
     "no-look-at-code": ("standing", "the DLL stays as long as a thread stands in it", "nobody looks where the threads stand", [
         ("hook/publication.blood", "    for t in threads { if is_in(ours, t.ip) { return .Busy } }\n", "    let _ = ours.len() + threads.len()\n")]),
@@ -180,7 +191,7 @@ CONTROLS = {
     "stays-on-the-core": ("cores", "the reader is kept off both halves of the core", "the reader runs wherever Windows likes", [
         ("native/cores.c", "if (sets[i].core != core) others[n++]", "if (sets[i].core != core && !count) others[n++]")]),
     "leaves-the-reader-slow": ("cores", "stands two steps above the game", "a reader that has told an hour goes to sleep at the game's own priority", [
-        ("native/gate.c", "        atomic_store(&is_calm, 0);\n        raise_reader();\n    }\n    return 0;\n", "    }\n    return 0;\n")]),
+        ("native/gate.c", "        atomic_store(&is_calm, 0);\n        raise_reader();\n", ""), ("native/gate.c", "    rise();\n    wake_reader();\n", "    wake_reader();\n")]),
     "lowers-the-reader": ("still-reading", "behind the closed gate the reader is no slower than the game", "the reader runs below normal, as in Rust", [
         ("native/gate.c", "static void raise_reader(void) { SetThreadPriority(reader, THREAD_PRIORITY_HIGHEST); }", "static void raise_reader(void) { SetThreadPriority(reader, THREAD_PRIORITY_BELOW_NORMAL); }"),
         ("native/gate.c", "    SetThreadPriority(reader, THREAD_PRIORITY_HIGHEST);\n    return", "    SetThreadPriority(reader, THREAD_PRIORITY_BELOW_NORMAL);\n    return")]),
@@ -240,7 +251,7 @@ CONTROLS = {
     "counts-from-the-first-try": ("still-late-then-busy still-late-then-busy-out still-late-then-inside", "after the threads didn't stop in time for six seconds", "the five seconds for somebody in the way begin with the first try, though nobody could see him yet", [
         ("hookup.blood", "    if p.seen is .None { p.seen = .Some(now) }\n", "    if p.seen is .None { p.seen = .Some(p.since) }\n")]),
     "counts-out-early": ("still-inside", "the DLL stays as long as a call is in its last steps", "a call counts as out before our part behind it", [
-        ("native/shells.c", "        after(&call, rules); \\\n        count_out(&call, FAMILY_##family); \\\n", "        count_out(&call, FAMILY_##family); \\\n        after(&call, rules); \\\n")]),
+        ("native/shells.c", "    after(call, rules);\n    count_out(call, rules->family);\n", "    count_out(call, rules->family);\n    after(call, rules);\n")]),
     "leaves-the-counter-asked": ("exceptions", "is still asked", "the exception counter stays registered with Windows", [
         ("native/exceptions.c", "    if (handler) RemoveVectoredExceptionHandler(handler);\n", "")]),
     "leaves-them-standing": ("trap-standing", "crash", "nobody starts the game's threads again after a trap while they stand still", [
@@ -379,7 +390,18 @@ CONTROLS = {
         ("native/ledger.c", "static void other_world(void) {\n    AcquireSRWLockExclusive(&lock);\n    world++;\n", "static void other_world(void) {\n    AcquireSRWLockExclusive(&lock);\n    played = ++world;\n")]),
     "takes-a-torn-reading": ("cut-short", "no hour has a value of another", "an hour that the game went on in the middle of is recorded", [
         ("native/gate.c", "        if (is_torn || (atomic_load(&core_gate) != closing && !atomic_load(&telling))) answer = answer ? UNREADABLE : answer;\n", ""),
+        ("native/gate.c", "    return !is_torn;\n}", "    return 1;\n}"),
         ("native/ledger.c", "same = here || atomic_load(&read_world) == capture->world;", "same = here || atomic_load(&read_world) != 0;")]),
+    "settles-a-torn-reading": ("cut-steps", "each name is told once", "the reader isn't told that the game went on in the middle, and lets go of what comes again", [
+        ("core/runtime.blood", "{ Core.reading_is_over() != 0 }", "{ Core.reading_is_over() < 2 }")]),
+    "asks-and-goes-on": ("trap-errand", "the status counts both", "whoever asked for a round goes on without the part that a trapped job has kept", [
+        ("workers/crew.blood", "    if is_whole { assert crew.run(door, jobs) }\n", "    is_whole = is_whole && crew.run(door, jobs)\n")]),
+    "keeps-the-spoilt-reader": ("trap-part trap-tell", "the hours behind them are there", "nobody begins a new reader behind a trap", [
+        ("capture/reader.blood", "    if READER.is_lost() && !begin_anew() { return .Failed }\n", "")]),
+    "tells-them-again": ("trap-tell trap-job", "what it trapped on is told to nobody again", "the events that a reader has trapped on are handed to the next one", [
+        ("native/gate.c", "        if (is_broken) core_hour_is_broken();\n", "        if (is_broken) core_mark_everything();\n")]),
+    "never-gives-up": ("trap-again", "a trap in each hour stops the recording", "the recording goes on however often a reading traps", [
+        ("native/ledger.c", "++breaks_in_a_row == BREAKS_IN_A_ROW || all == BREAKS_IN_ALL", "++breaks_in_a_row == UINT32_MAX || all == UINT64_MAX")]),
     "never-listens-again": ("cut-short", "the hours behind it are whole", "once the game went on without a reading no hook is heard any more", [
         ("native/ledger.c", "    other_world();\n    atomic_store(&core_watching, 1);\n", "    other_world();\n")]),
     "waits-for-the-telling": ("cut-short", "it hangs", "an update waits for the telling of the hour before for as long as it takes", [
@@ -393,10 +415,14 @@ CONTROLS = {
     "forgets-the-pass": ("notes", "no value is older than its hour", "nobody hears that a pass came by, which left a hook out", [
         ("native/notes.c", "        if (!count || !passed[hook]) continue;\n", "        if (count || !passed[hook]) continue;\n")]),
     "plays-too-late": ("notes", "no value is older than its hour", "the notes of an hour are played behind its look", [
-        ("native/gate.c", "    } else if (core_notes_play() && (core_events_number(),", "    } else if ((core_events_number(),"),
+        ("native/gate.c", "core_events_cut(), core_notes_play() && (core_events_number(),", "core_events_cut(), (core_events_number(),"),
         ("native/gate.c", "        core_frame_settle(answer, &capture);\n", "        core_frame_settle(answer, &capture);\n        core_notes_play();\n")]),
     "tells-by-arrival": ("notes", "no call is missing", "events are numbered as they arrive, those of notes behind all others", [
-        ("native/ledger.c", "    const Order *order = kept ? in_order(room, room + count, count) : NULL;\n", "    const Order *order = room;\n    (void)in_order;\n")]),
+        ("native/ledger.c", "    put_in_order(&now);\n", "    (void)put_in_order;\n")]),
+    "takes-what-the-passed-one-told": ("notes-passed", "stands in its place among his notes", "the reader leaves a sleeping writer's notes for the next hour, but not what he told himself", [
+        ("native/ledger.c", " || waits_with_notes(order)) {", ") {\n        (void)waits_with_notes;")]),
+    "tells-in-the-notes-moment": ("notes-coarse", "no call is missing", "on a clock that stands still for 100 ns an event has the same moment as the note behind it", [
+        ("native/notes.c", "    if (is_steady) return clock;\n", "    return clock;\n")]),
     "sees-nobody-halfway": ("notes-halfway", "stands in no hour that doesn't say so", "nobody looks whether the held thread is in the middle of a function that wrote only a note", [
         ("native/gate.c", "    own->halfway = core_within_note(own);\n", "    own->halfway = 0;\n    (void)core_within_note;\n")]),
     "lets-the-next-batch-in": ("next-batch", "the next batch waits until the hour before it is read", "a batch begins although an hour waits to be read", [

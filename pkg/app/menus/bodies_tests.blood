@@ -356,7 +356,7 @@ test "a panel stays beside a press and an Escape, and tells where it is pulled" 
             let g = Stage.new()
             g.turn(look, .Left, { mut s => a_panel(mut s) })
             g.press_at(look, draw.marks.Point { x: 700.0, y: 500.0 }, { mut s => a_panel(mut s) })
-            assert g.s.rect_of(key("panel")) is .Some(_) && !g.s.is_any_open(.None) && g.s.heard(key("panel")).is_empty()
+            assert g.s.rect_of(key("panel")) is .Some(_) && g.s.is_any_open(.None) && g.s.heard(key("panel")).is_empty()
             g.turn(look, down(.Escape), { mut s => a_panel(mut s) })
             assert g.s.heard(key("panel")) == [Heard.Back]
             let at = draw.marks.Point { x: 100.0, y: 70.0 }
@@ -612,6 +612,8 @@ priv layer PlainLetters: draw.text.Plain {
     }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+    fn widths_of(words: [str], style: glyph.TypeStyle) -> Vec<f32> { [one.char_count().to_f32() * style.size * 0.5 for one in words] }
+    fn shape_number(_words: str, _style: glyph.TypeStyle, _max_width: Option<f32>) -> Option<(glyph.ShapedText, Option<[glyph.GlyphId; 10]>)> { .None }
 }
 
 test "the theme inspector hits a menu above a page and repaints its floating glass" {
@@ -897,20 +899,30 @@ test "E274: Surfaces.mark_in on an unfocused field exposes take_focus_for withou
 test "floating surfaces cover points on the page below them before finish, while pages and tips do not" {
     provide { Ruled, sys.maths.C, sys.maths.C64 } {
         with_look { look =>
-            let (g, page, panel, tip, dialog) = (Stage.new(), key("behind"), key("create theme"), key("tip"), key("modal"))
+            let (g, page, note, panel, tip, dialog) = (Stage.new(), key("behind"), key("loading note"), key("create theme"), key("tip"), key("modal"))
             let inside = draw.marks.Point { x: 160.0, y: 150.0 }
             let outside = draw.marks.Point { x: 20.0, y: 20.0 }
-            let (mid_inside, mid_outside, mid_tip): (bool, bool, bool) = (false, true, true)
+            let (note_inside, note_outside, mid_tip): (bool, bool, bool) = (false, true, true)
+            g.turn(look, .Left) { mut s =>
+                s.page(page, WINDOW, draw.marks.Stamp.of(1u64), { mut m => m.note("Behind") })
+                s.note(note, Note { bounds: draw.marks.Rect.from_size(100.0, 100.0, 240.0, 180.0) }, draw.marks.Stamp.of(2u64), { mut m => m.note("Notice") })
+                s.show_tip(tip, draw.marks.Rect.from_size(400.0, 100.0, 80.0, 24.0), Tip { text: "Header tip" })
+                note_inside = if s.rect_of(note) is .Some(r) { s.covers(r.centre()) } else { false }
+                note_outside = s.covers(outside)
+                mid_tip = if s.rect_of(tip.child("hover tip")) is .Some(r) { s.covers(draw.marks.Point { x: r.x0 + 4.0, y: r.y0 + 4.0 }) } else { false }
+            }
+            assert note_inside && !note_outside && !mid_tip
+            assert !g.s.covers(outside)
+            // An open panel (Create Theme) covers the whole window like a popover, including points outside its box.
+            let (panel_inside, panel_outside): (bool, bool) = (false, false)
             g.turn(look, .Left) { mut s =>
                 s.page(page, WINDOW, draw.marks.Stamp.of(1u64), { mut m => m.note("Behind") })
                 s.panel(panel, Panel { label: "Create Theme", at: draw.marks.Point { x: 100.0, y: 100.0 }, width: 240.0, height: .Some(180.0) }, draw.marks.Stamp.of(2u64), { mut m => m.note("Theme") })
-                s.show_tip(tip, draw.marks.Rect.from_size(400.0, 100.0, 80.0, 24.0), Tip { text: "Header tip" })
-                mid_inside = s.covers(inside)
-                mid_outside = s.covers(outside)
-                mid_tip = if s.rect_of(tip.child("hover tip")) is .Some(r) { s.covers(draw.marks.Point { x: r.x0 + 4.0, y: r.y0 + 4.0 }) } else { false }
+                panel_inside = s.covers(inside)
+                panel_outside = s.covers(outside)
             }
-            assert mid_inside && !mid_outside && !mid_tip
-            assert g.s.covers(inside) && !g.s.covers(outside)
+            assert panel_inside && panel_outside
+            assert g.s.covers(inside) && g.s.covers(outside)
             // An open modal dialog covers the whole window, including points outside its box.
             let dialog_outside = false
             g.turn(look, .Left) { mut s =>
@@ -918,6 +930,29 @@ test "floating surfaces cover points on the page below them before finish, while
                 dialog_outside = s.covers(outside)
             }
             assert dialog_outside
+        }
+    }
+}
+
+test "E636: an open panel counts as open, covers outside its box, and blocks inner hover below it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let (g, panel) = (Stage.new(), key("create theme"))
+            let outside = draw.marks.Point { x: 450.0, y: 150.0 }
+            g.turn(look, .Left) { mut s =>
+                s.panel(panel, Panel { label: "Create Theme", at: draw.marks.Point { x: 100.0, y: 100.0 }, width: 240.0, height: .Some(180.0) }, draw.marks.Stamp.of(1u64), { mut m => m.note("Theme") })
+            }
+            assert g.s.is_any_open(.None)
+            assert g.s.covers(outside)
+            let inner_key = key("widget gear")
+            let layers: Vec<ui.route.Layer> = [
+                ui.route.Layer { key: key("page"), places: [ui.route.Place { key: inner_key, rect: draw.marks.Rect.from_size(430.0, 130.0, 40.0, 40.0), sense: ui.route.Sense.INNER }] },
+            ]
+            g.s.put_layers(.Over, mut layers)
+            let router = ui.route.Router.new()
+            let told: Vec<ui.route.Told> = []
+            router.turn(layers, [.Moved(window.input.Point { x: outside.x, y: outside.y })], 1.0, mut told)
+            assert router.inner is .None
         }
     }
 }

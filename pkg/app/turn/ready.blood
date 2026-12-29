@@ -1,0 +1,90 @@
+/// The pages one click away stand ready: while the hour rests and nothing on the screen is missing, each of the user's other pages is brought to this hour and laid out beside the turns (`dash.page.Page.stand_on`), so that a click on its
+/// tab shows all of it in the next picture, visited before or not.
+///
+/// It is done behind the turns, a step of one page at a time, and stops as soon as something comes. A step is some comparisons where a page stands already. What it hands out goes the way of the shown page's work, and gives the campaign
+/// back after some milliseconds (`PlayJob`), so that a click waits for none of it.
+///
+/// While time plays every hour is another one, and only the shown page is kept up.
+namespace app.turn
+
+/// `done`: so many pages in a row stood ready since something changed, `sent`: so many went to the card since then. `wants_picture`: sheets of a page that is ready wait for a picture to go to the card with.
+struct Readying { done: u64 = 0, sent: u64 = 0, wants_picture: bool = false }
+
+/// Whether there is time for a page that nobody sees.
+priv fn App.may_ready(a: App) -> bool {
+    if !a.is_windowed || a.exits || !a.shell.is_told_seen || !a.state.leaving().is_staying() || a.clock.is_due || a.is_hour_moving() || a.shell.is_down || a.is_gliding() || a.clock.now - a.own.maps.moved_at < CAMERA_RESTS || a.said.is_short || a.lacks_something() { return false }
+    // Widgets beside another campaign, and a page that is being arranged, are made when they are seen.
+    a.state.compare() is .None && !is_arranging(a.state) && !is_adding(a.state)
+}
+/// Whether pictures that come back from beside the frames are a reason for a turn. `is_awaited`: a turn has wanted the campaign while it was away (`Held.is_awaited`). Without that a page that nobody sees asks for none: one beside the shown
+/// page, and any behind the map.
+fn wants_turn(is_awaited: bool, is_page_shown: bool, is_beside_shown: bool) -> bool { is_awaited || is_page_shown && !is_beside_shown }
+/// Something is another than before, so every page is looked at again.
+fn Readying.look_again(mut ready: Readying) { ready.done = 0; ready.sent = 0 }
+/// Goes on with the next page that doesn't stand ready. Whether there is more to do at once; if not, what is under way says so when it is back.
+fn App.ready_next(mut a: App) -> bool needs { Drawing } {
+    if !a.may_ready() { return false }
+    let (.Some(role), .Some(sample)) = (a.state.campaigns().shown_role(), a.state.sample()) else { return false }
+    let .Some(at) = a.place_of(role) else { return false }
+    let .Some(line) = a.line_shown(at) else { return false }
+    // While findings still come each of them would have every page asked anew.
+    if a.own.held[at].is_away() || !a.own.held[at].is_settled || !a.own.held[at].draws_beside() || !a.is_named(at) { return false }
+    let pages = pages_beside(a.state.pages(), a.is_page_shown())
+    if a.said.ready.done >= pages.len() {
+        // Each such page once: what the card didn't take is made when somebody turns to it.
+        if a.is_page_shown() && !a.own.screen.is_empty() && !a.said.ready.wants_picture && a.said.ready.sent < pages.len() && a.page.send_ready_next() {
+            a.said.ready.wants_picture = true
+            a.said.ready.sent += 1
+        }
+        return false
+    }
+    let id = pages[a.said.ready.done].clone()
+    let is_ready = true
+    if move a.stand_on_page(id, role) is .Some(aside) {
+        // As long as a picture, for a widget that sees no time pass takes itself for one of a film.
+        let moment = dash.page.Moment { dt: 1.0f32 / 60.0f32, ..a.moment_of(sample) }
+        a.read_unseen(at, line, moment)
+        if !a.own.held[at].is_away() { a.build_unseen(moment) }
+        is_ready = a.page.is_ready()
+        a.page.stand_back(move aside)
+    }
+    if is_ready { a.said.ready.done += 1 }
+    is_ready
+}
+/// The user's pages that are not on the screen, the nearest to the shown one first.
+fn pages_beside(pages: settings.pages.Pages, is_shown: bool) -> Vec<settings.pages.PageId> {
+    let all: Vec<settings.pages.PageId> = [page.id.clone() for page in pages.document().pages]
+    let shown = all.find_index({ id => id == pages.shown() }) ?? 0
+    let out: Vec<settings.pages.PageId> = if is_shown || all.is_empty() { [] } else { [all[shown].clone()] }
+    for by in 1..=all.len() {
+        if shown + by < all.len() { out.push(all[shown + by].clone()) }
+        if by <= shown { out.push(all[shown - by].clone()) }
+    }
+    out
+}
+/// The page's calls go to this one from here on: laid out for the room that the shown page has, and as far down as it was scrolled.
+priv fn App.stand_on_page(mut a: App, id: settings.pages.PageId, role: settings.campaigns.Role) -> Option<dash.page.Aside> needs { Drawing } {
+    let place = a.state.pages().place_of(id)?
+    let placements: Vec<settings.pages.Placement> = a.state.pages().placements_of(id)?.to_vec()
+    let (arrangement, area, scale) = (a.state.arranged(placements), a.said.laid.area, a.dress.scale)
+    let boxes = dash.page.boxes(arrangement, draw.marks.Point { x: area.x0 + a.state.page_room().metrics.gap * scale, y: area.y0 }, scale)
+    let rects: Vec<draw.marks.Rect> = [box_of(arrangement, boxes, placement.id) for placement in placements]
+    let around = around_of(placements, true)
+    let offset = a.ui.scrolls.offset_of(id)
+    stand_on(mut a.page, a.state, a.kinds, a.said.expand_keys, a.dress, a.design, a.drawings, Standing { role, place, placements, rects, area, height: arrangement.height * scale, around, offset })
+}
+priv struct Standing { role: settings.campaigns.Role, place: settings.pages.ShownPage, placements: Vec<settings.pages.Placement>, rects: Vec<draw.marks.Rect>, area: draw.marks.Rect, height: f32, around: widget.family.Around, offset: f32 }
+priv fn stand_on(mut page: dash.page.Page, state: settings.app.App, kinds: dash.kinds.Kinds, keys: dash.page.ExpandKeys, dress: app.pages.Dress, design: draw.style.Design, drawings: draw.icons.Drawings, own: Standing) -> Option<dash.page.Aside> {
+    let shown = dash.page.Shown {
+        kinds, place: own.place, catalogue: state.pages().catalogue(), role: own.role, placements: own.placements, rects: own.rects, area: own.area, height: own.height, icons: state.settings().value().widget_icons, around: own.around, previews: []
+        expand_keys: keys.clone(), offset: .Some(own.offset)
+    }
+    page.stand_on(shown, dress.look(design, drawings, .Full).cx)
+}
+priv fn App.build_unseen(mut a: App, moment: dash.page.Moment) needs { Drawing } {
+    a.page.lay_beside(a.lays_beside)
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { campaign.art.Shelved(a.own.art) } {
+        let _ = a.page.build(moment, draw.marks.Fades.NONE, a.dress.look(a.design, a.drawings, .Full).cx, a.design)
+    } } }
+    a.send_lays()
+}

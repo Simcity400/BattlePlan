@@ -24,6 +24,8 @@ enum PackItem {
 enum Work {
     /// Packs a section again, and keeps the old bytes when that saves nothing.
     Repack(record.file.Extent)
+    /// Takes a section over that builds on another one. When that one lies before `from` it stays there, and so does the section; else it gets to stand on its own.
+    Linked { extent: record.file.Extent, from: u64 }
     /// Takes one section out of a pack.
     Unpack(record.file.SectionRef)
     /// Joins parts of an epoch.
@@ -93,7 +95,7 @@ priv fn Stretch.kind(stretch: Stretch, container: record.file.Container, mut unp
 /// Makes a section and leaves it unpacked.
 fn make_raw(container: record.file.Container, work: Work, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<u8> needs { record.file.Reading } fails { NotWritten } {
     match work {
-        .Repack(extent) => container.section(extent, mut unpacker) catch { why => fail .Held(why) }
+        .Repack(extent) | .Linked { extent, .. } => container.section(extent, mut unpacker) catch { why => fail .Held(why) }
         .Unpack(section) => section_of(container, section, mut unpacker) catch { why => fail .Held(why) }
         .Join { kind, stretch } => {
             let whole: Vec<u8> = []
@@ -116,6 +118,12 @@ fn make(container: record.file.Container, work: Work, press: Press, mut presses:
             let stored = container.stored(extent) catch { why => fail .Held(why) }
             Pressed { bytes: stored, raw: extent.raw, codec: extent.codec }
         }
+        .Linked { extent, from } => {
+            let stored = container.stored(extent) catch { why => fail .Held(why) }
+            let base = record.file.base_of(extent, stored) catch { why => fail .Held(why) }
+            if base.end() <= from { return Pressed { bytes: stored, raw: extent.raw, codec: extent.codec } }
+            presses.press(.Settled, container.section(extent, mut unpacker) catch { why => fail .Held(why) })?
+        }
         .Unpack(section) => {
             let raw = section_of(container, section, mut unpacker) catch { why => fail .Held(why) }
             presses.press(press, raw)?
@@ -136,13 +144,42 @@ fn make(container: record.file.Container, work: Work, press: Press, mut presses:
     }
 }
 
+/// Makes a section of a run as what differs from `base`, a section of an earlier run that holds the same (`whole` is what it holds), when that is much shorter.
+fn make_on(container: record.file.Container, work: Work, press: Press, base: record.file.Extent, whole: [u8], mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop) -> Pressed needs { record.file.Reading } fails { NotWritten } {
+    let raw = make_raw(container, work, mut unpacker, stop)?
+    let packed = linked(raw, base, whole, mut presses, stop)?
+    match move packed {
+        .Some(own) => {
+            if own.bytes.len() < raw.len() / MUCH_SHORTER { return own }
+            let alone = presses.press(press, raw)?
+            if own.bytes.len() < alone.bytes.len() / 4 * 3 { own } else { alone }
+        }
+        .None => presses.press(press, raw)?
+    }
+}
+/// The same for a section that takes `stored` bytes as it is. Nothing when that is not worth it.
+fn make_linked(raw: Vec<u8>, stored: u64, base: record.file.Extent, whole: [u8], mut presses: Presses, stop: Stop) -> Option<Pressed> fails { NotWritten } {
+    let packed = linked(raw, base, whole, mut presses, stop)?
+    match move packed { .Some(own) => if own.bytes.len() < stored / 4 * 3 { .Some(own) } else { .None }, .None => .None }
+}
+priv fn linked(raw: [u8], base: record.file.Extent, whole: [u8], mut presses: Presses, stop: Stop) -> Option<Pressed> fails { NotWritten } {
+    if raw.len() <= 4 * BASE_NAME || raw.len() > BASE_MOST { return .None }
+    let head = std.bytes.Bytes.new()
+    push_link(mut head, base)
+    let packed = presses.press_behind(.Settled, whole, raw, head.into_vec(), stop)?
+    let length = section_length(raw.len())?
+    if packed is .Some(bytes) { .Some(Pressed { bytes: exactly(bytes), raw: length, codec: .ZstdOn }) } else { .None }
+}
+/// What takes less than this part of its length needn't be packed alone as well to know which is shorter.
+priv const MUCH_SHORTER: u64 = 40
+
 /// The head, snapshot and changes of an epoch, or one later part.
 priv fn joined_parts(container: record.file.Container, kind: record.file.ColumnKind, stretch: Stretch, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<Vec<u8>> needs { record.file.Reading } fails { NotWritten } {
     let told = stretch.retell(container, kind, mut unpacker, stop)?
     stop.check()?
     let through = stretch.through()
     let run = told.run(if stretch.from > 0 { stretch.parts[stretch.from].after } else { stretch.entry.first }) catch { why => fail .Held(why) }
-    // Every change stands in both now. What was heard goes before the run is written out and packed.
+    // The run owns the changes. Release the replayed rows before encoding it.
     let Retold { opening, .. } = move told
     stop.check()?
     if stretch.from > 0 { return [encode_part(kind, through, run)] }

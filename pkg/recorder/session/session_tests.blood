@@ -41,6 +41,8 @@ test "tries come later each time, up to a longest" {
     assert backoff.is_waiting() && !backoff.is_due(30 * SECOND) && backoff.is_due(30 * SECOND + 7)
     backoff.rest()
     assert !backoff.is_waiting() && backoff.again(0) == 5 * SECOND
+    backoff.rest()
+    assert backoff.at_once(7) == 0 && backoff.is_due(7) && backoff.at_once(7) == 5 * SECOND && !backoff.is_due(7) && backoff.at_once(7) == 10 * SECOND
     let short = Backoff.up_to(3 * SECOND)
     assert short.again(0) == 3 * SECOND
 }
@@ -49,6 +51,34 @@ test "what went wrong is told by its words, and only a try that never began is m
     assert trouble("x withheld: the game build is unrecognised", false) == .UnknownBuild
     assert trouble(COLLECTOR_LOADED, false) == .AnotherRecorder && trouble(GAME_CLAIMED, false) == .AnotherRecorder && trouble(LIBRARY_BUSY, false) == .AnotherRecorder
     assert trouble("recording completion is partial: a", false) == .Unfinished
+    // The words of the real recording of 2 August 1957.
+    let ended = "recording completion is partial: collector terminal error: reading an hour: trap: bounds_check in collector:collector.observe.events.notes.Written.turn_to at pkg/collector/observe/events/notes/notes.blood:157; collector final queue drain or spool sync was incomplete"
+    let broken = Failed { trouble: trouble(ended, true), why: ended }
+    assert broken.broke_off() && broken.begins_anew() && !broken.tries_again()
+    assert !Failed { was_asked: true, ..broken.clone() }.begins_anew()
+    // The words of `core_misses` in apps/collector/native/ledger.c, for a list that a trap has ended.
+    let spoilt = "recording completion is partial: collector terminal error: the hours that wait to be written: a trap has spoilt it"
+    assert Failed { trouble: trouble(spoilt, true), why: spoilt }.begins_anew()
+    // Every way in which the C of the collector ends for want of memory (`core_stop(NO_MEMORY, ..)`), of a thread to read with, and what Windows says when it can't write for want of memory.
+    for words in [
+        "an event: no memory to keep it", "a note: no memory to keep it", "the notes: no memory to play them", "a new thread: no memory for its record", "a hooked call: no memory to keep it until it is over"
+        "reading an hour: no thread of ours can read, and the game's own has too little left of its stack", "the recording can't be written: Windows error 1455", "the recording can't be written: Windows error 8"
+    ] {
+        for rest in ["", "; collector final queue drain or spool sync was incomplete"] {
+            let short = "recording completion is partial: collector terminal error: $words$rest"
+            assert Failed { trouble: trouble(short, true), why: short }.begins_anew()
+        }
+    }
+    // The file with the collector's words couldn't be written either: the witness alone tells of the memory.
+    let witness = Witnessed { session: 7, process_start_time: 9, phase: 2, code: 1, failed_hour: .None, drain_complete: false }
+    let told = classify_terminal(7, false, false, .Some(failure_status(.None, witness)), .None)
+    let unwritten = "recording completion is partial: ${std.text.join(told.issues, "; ")}"
+    assert Failed { trouble: trouble(unwritten, true), why: unwritten }.begins_anew()
+    // A full disk, a folder that is locked and a fault of the game stay as they are.
+    for words in ["the recording can't be written: Windows error 112", "the recording can't be written: Windows error 5", "play_hour: the game threw an exception through it, called from 0x14", "the events: no event numbers remain"] {
+        let lasting = "recording completion is partial: collector terminal error: $words; collector final queue drain or spool sync was incomplete"
+        assert !Failed { trouble: trouble(lasting, true), why: lasting }.begins_anew()
+    }
     assert trouble("timed out; spool retained", true) == .Unfinished && trouble("timed out; spool retained", false) == .NotStarted
     assert trouble("Paradox user folder C:/u: gone", true) == .UserFolder && trouble("gone", true) == .Stopped
     let (early, late) = (Failed { trouble: .NotStarted, why: LEFT_BEFORE_A_CAMPAIGN }, Failed { trouble: .Stopped, why: "gone" })
@@ -81,7 +111,7 @@ test "what the game runs with, by its own lists, and whether the installation wa
     let game = running_with(mounts, found)
     assert game.dlc == [content.layers.RunningLayer { descriptor: "dlc/dlc001_one/dlc001.dlc", name: "One" }] && game.switched_off == ["dlc/dlc002_two/dlc002.dlc"]
     assert game.mods == [content.layers.RunningLayer { descriptor: "mod/mine.mod", name: "Mine", source: "F:/m/mine", replaced: .Some(["common/ideas"]) }]
-    let news = GatheredNews { refusal: .None, identity: [], lines: [], order_notes: .Null, expected_mounts: ["F:/m/none\nF:/m/mine", "F:/game/dlc/dlc001_one", "F:/game"], mount_layers: .Null, mod_descriptors: ["mine.mod"], scripted_maps: .Null }
+    let news = GatheredNews { identity: [], lines: [], order_notes: .Null, expected_mounts: ["F:/m/none\nF:/m/mine", "F:/game/dlc/dlc001_one", "F:/game"], mount_layers: .Null, mod_descriptors: ["mine.mod"], scripted_maps: .Null }
     provide { std.sys.Host } {
         assert news.holds_for(.Some(game.clone())) && news.holds_for(.None)
         for wrong in 0..4 {
@@ -168,6 +198,72 @@ test "the record says whether the collector is gone" {
         assert texts_at(completed, "warnings") == ["one", COLLECTOR_UNLOAD_WARNING] && !is_true(completed, "detached") && game.json.copy_at(completed, "collector_loaded") is .Null
         completion_presence("nowhere", mut completed, CollectorPresence { process_exited: false, collector_loaded: .None }, true)
         assert texts_at(completed, "warnings") == ["one"] && is_true(completed, "unload_pending")
+    }
+}
+
+test "cleanup after an older recorder's cancellation checks what the collector wrote on its way out" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        for (discards, pending) in [(false, false), (false, true), (true, false)] {
+            let root = std.r#test.TempDir.with_prefix("cleanup")?.keep()
+            let places = a_left_session(root)?
+            let start = configured(places.session)?.start
+            let leaving = Leaving.of(places.session, start, true)
+            let completed = game.json.object([
+                ("cleanup_pending", game.json.of_bool(true)), ("detach_requested", game.json.of_bool(true))
+                ("nothing_recorded", game.json.of_bool(!discards)), ("discarded", game.json.of_bool(discards))
+            ])
+            completion_presence(places.session, mut completed, CollectorPresence.exited(), pending)
+            publish.session.write_session_end(places, .Completed, completed)?
+            let cleaned = if pending { try leaving.finish() } else { try discard_session(places.session) }
+            if discards {
+                cleaned?
+                assert publish.session.written_campaigns(places.session)?.is_empty()
+            } else {
+                assert publish.session.written_campaigns(places.session)? == [publish.made.CAMPAIGN.clone()]
+                assert cleaned is .Err(why) && why.why.contains("spool retained")
+                let reopened = read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null
+                assert !is_true(reopened, "cleanup_pending") && !is_true(reopened, "nothing_recorded") && is_true(reopened, "partial")
+                assert texts_at(reopened, UNFINISHED) == [publish.made.CAMPAIGN.clone()]
+                let order = EndOrder {
+                    root: root.clone(), session: places.session.clone(), settings: "$root/settings.json", installation: Installation { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", why: .None }
+                    process_exited: true, collector_loaded: .Some(false), restart: .None
+                }
+                let exit = record.settings.Exit.new()
+                defer exit.close()
+                for _ in 0..2 {
+                    assert end_session(order, exit)? == .Settled
+                    let rows = waiting_campaigns(places.session)
+                    assert rows.len() == 1 && rows[0].hours == .Some(460)
+                    // Another sweep had seen the old request before the helper finished.
+                    discard_session(places.session)?
+                    assert waiting_campaigns(places.session) == rows && configured(places.session)?.start == start
+                    let path = publish.session.locate(places.recordings, publish.made.CAMPAIGN)? ?? ""
+                    assert publish.made.count_right_hours(path)? == 460
+                }
+            }
+            std.sys.Fs.remove_tree(root)?
+        }
+    }
+}
+
+test "tidying up a cancelled session leaves a journal set aside after damage" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("kept-journal")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let places = a_left_session(root.path())?
+        let folder = path_in(places.session, publish.made.CAMPAIGN)
+        let kept: Vec<(str, Vec<u8>)> = []
+        for name in record.journal.segments(folder)? {
+            let path = path_in(folder, name.text())
+            let aside = "$path.kept"
+            kept.push((aside.clone(), std.sys.Fs.read(path)?))
+            std.sys.Fs.rename(path, aside)?
+        }
+        assert !kept.is_empty() && publish.session.written_campaigns(places.session)?.is_empty()
+        let completed = game.json.object([("cleanup_pending", game.json.of_bool(true)), ("nothing_recorded", game.json.of_bool(true))])
+        publish_completion(places, move completed, CollectorPresence.exited())?
+        discard_session(places.session)?
+        for (path, bytes) in kept { assert std.sys.Fs.read(path)? == bytes }
     }
 }
 
@@ -278,7 +374,7 @@ priv fn most_left_open(folder: str, lent: publish.live.Lent) -> u64 needs { publ
 }
 
 test "however long a campaign is, compactions beside the game leave only its last weeks to the end" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         for count in [2_400i32, 4_800] {
             let folder = std.r#test.TempDir.with_prefix("weeks")?
             defer std.r#test.TempDir.close_quiet(move folder)
@@ -346,19 +442,6 @@ test "orders and news go over a line each, and lines of the log lie between them
     for own in [Order.Rest, .Promote, .Stop, .Decided, .Undecidable("x"), .GameSaved(GameSaved { campaign: "a", hour: 3 })] { assert order_in(order_line(own)) == .Some(own.clone()) }
 }
 
-test "the helper's whole pass reports damaged findings once, including through the wire" {
-    let path = "a.battleplan"
-    let line = "$path packed tighter: 1000 to 900 bytes"
-    for count in [1u64, 0u64] {
-        let sizes = recorder.after.Sizes { before: 1000, after: 900, damaged: if count == 0 { .None } else { .Some(count) } }
-        let wire = news_line(.Treated(.Treated(sizes)))
-        let .Some(.Treated(outcome)) = news_in("${wire[..wire.len() - 1]}") else { assert false; return }
-        let file = TreatedFile { path: path.clone(), outcome }
-        let expected = if count == 0 { line.clone() } else { "$line. One damaged analytics table was left out." }
-        assert file.line(.Whole) == .Some(expected)
-    }
-}
-
 test "a flag's name leads into the folder of flags and nowhere else" {
     assert is_plain_key("GER") && is_plain_key("cosmetic/GER_fascism") && is_plain_key("Ö X")
     for key in ["", "/GER", "GER/", "a//b", "../GER", "a/./b", "a/..", ".", "a\\b", "C:", "C:GER", "a\0"] { assert !is_plain_key(key) }
@@ -382,6 +465,17 @@ test "a flag is at most 128 pixels long" {
     }
 }
 
+test "a damaged finding is reported once across the helper pipe" {
+    for count in [1u64, 0u64] {
+        let sizes = recorder.after.Sizes { before: 1000, after: 900, damaged: if count == 0 { .None } else { .Some(count) } }
+        let wire = news_line(.Treated(.Completed(sizes)))
+        let .Some(.Treated(outcome)) = news_in("${wire[..wire.len() - 1]}") else { assert false; return }
+        let file = TreatedFile { path: "a.battleplan", outcome }
+        if count == 1 { assert file.line() == .Some("a.battleplan: One damaged analytics table was left out.") }
+        else { assert file.line().is_none() }
+    }
+}
+
 test "the names of map events are split and trimmed" {
     assert map_families(" a, b ,,none") == ["a", "b"] && map_families("none").is_empty() && map_families("").is_empty()
 }
@@ -398,16 +492,15 @@ test "decisions that were lost are told" {
     assert with_lost_decisions("late", [choice("b", false), choice("a", true)]) == "late; not carried out, so choose again once the session is taken up: Discard of campaign a, Save of campaign b"
 }
 
-/// What the collector must read for the map modes of the installation at `root`, and whether that had to be found out.
-priv fn demand_of(root: str, version: str) -> (std.json.Value, bool) needs { Helping } fails { publish.Failed } {
+/// What the helper tells the recorder about the installation, and whether it filled its cache.
+priv fn gathered_at(root: str, version: str) -> (GatheredNews, bool) needs { Helping } fails { publish.Failed } {
     let game = "$root/game"
     let order = GatherOrder { program: "$game/hoi4.exe", running: "$game/hoi4.exe", installation: Installation { game_dir: game, user_dir: "$root/player", cache_dir: "$root/cache", why: .None }, recorder_version: version.clone() }
     let (taken, news) = take_content(order, content.layers.Stop.new())?
     let is_new = taken.mount.made().len() > 0
     taken.keep()
     taken.close()
-    if news.refusal is .Some(why) { fail failed(why) }
-    (news.scripted_maps, is_new)
+    (news, is_new)
 }
 test "what map modes ask of the collector is found out once, and anew when a file of theirs comes" {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
@@ -418,15 +511,55 @@ test "what map modes ask of the collector is found out once, and anew when a fil
             std.sys.Fs.make_dir_all("$root/${game.text.parent_path(path) ?? ""}")?
             std.sys.Fs.write("$root/$path", std.bytes.of_str(text))?
         }
-        let (first, was_new) = demand_of(root, "1")?
-        let (second, is_new) = demand_of(root, "1")?
-        assert was_new && !is_new && first == second && !is_true(first, "all_controllers")
-        assert demand_of(root, "2")?.1
-        // A map mode whose conditions nobody can read without the tables of the game's program: refused, and not answered from what was kept.
+        let (first, was_new) = gathered_at(root, "1")?
+        let (second, is_new) = gathered_at(root, "1")?
+        assert was_new && !is_new && first.scripted_maps == second.scripted_maps && !is_true(first.scripted_maps, "all_controllers")
+        assert gathered_at(root, "2")?.1
+        // Re-evaluate the mode even when a demand was already cached for this version.
         std.sys.Fs.make_dir_all("$root/game/common/map_modes")?
         std.sys.Fs.write("$root/game/common/map_modes/own.txt", std.bytes.of_str("scripted_map_modes = { own = { top = { type = state_controller color = { is_in_tech_sharing_group = yes } } } }"))?
-        let changed = try demand_of(root, "2")
-        assert if changed is .Ok(own) { own.1 && own.0 != first } else { true }
+        let changed = gathered_at(root, "2")?.0
+        assert changed.scripted_maps != first.scripted_maps && is_true(changed.scripted_maps, "all_controllers")
+        // A listed file can disappear between gathering its hash and reading the mode.
+        let (mount, found) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/player", cache_dir: "", dlc_order: .None })?
+        let taken = Taken { mount: move mount, found, program: [] }
+        let removed = try std.sys.Fs.remove("$root/game/common/map_modes/own.txt")
+        let news = try taken.news("test", exe.build.Identity.of(b"no program"), "2", [], 0)
+        taken.close()
+        removed?
+        let fallback = news?
+        assert fallback.scripted_maps == Demand.everything().json()
+        assert fallback.lines.filter({ line => line.contains("Scripted map modes") }).len() == 1
+        assert sys.json.text(fallback.order_notes).contains("Scripted map modes")
+    }
+}
+
+test "a missing game language is recorded as unknown and the collector still reads every map input" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-language")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("$root/game/dlc")?
+        std.sys.Fs.make_dir_all("$root/player")?
+        std.sys.Fs.write("$root/game/hoi4.exe", b"no program")?
+        std.sys.Fs.write("$root/player/dlc_load.json", b"{\"enabled_mods\":[],\"disabled_dlcs\":[]}")?
+        for text in ["", "music_volume=1", "language=\"  \"", "language=\"l_french\""] {
+            if text != "" { std.sys.Fs.write("$root/player/settings.txt", std.bytes.of_str(text))? }
+            let news = gathered_at(root, "1")?.0
+            let at: u64 = 0
+            let identity = record.records.take_identity(news.identity, mut at)?
+            let known = text.contains("l_french")
+            assert identity.language == (if known { "l_french" } else { "unknown" })
+            assert news.lines.filter({ line => line.contains("settings.txt") }).len() == (if known { 0 } else { 1 })
+            assert sys.json.text(news.order_notes).contains("settings.txt") == !known
+            assert (news.scripted_maps == Demand.everything().json()) == !known
+        }
+        std.sys.Fs.remove("$root/player/dlc_load.json")?
+        let missing = gathered_at(root, "1")?.0
+        assert missing.lacks_playset && missing.scripted_maps == Demand.everything().json()
+        assert missing.lines.filter({ line => line.contains("dlc_load.json") }).len() == 1
+        assert sys.json.text(missing.order_notes).contains("\"whole\":true")
+        assert !missing.holds_for(.Some(content.layers.Running { mounts: missing.expected_mounts.clone(), dlc: [], mods: [] }))
     }
 }
 
@@ -470,7 +603,7 @@ priv fn texts_of(root: str) -> (Option<str>, bool) needs { Helping } fails { pub
 }
 priv fn named(word: str) -> str { "\u{feff}l_english:\n GER:0 \"$word\"\n" }
 test "the texts that recordings are named with are read once, and anew when a file of theirs changes" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-texts")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
@@ -490,4 +623,92 @@ test "the texts that recordings are named with are read once, and anew when a fi
     }
 }
 
+/// The files that recordings are begun with, and when each was written.
+priv fn kept_for_recordings(root: str) -> Vec<(str, i64)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kept: Vec<(str, i64)> = []
+    for entry in std.sys.Fs.list("$root/cache/recorder")? { if entry.name.starts_with("recording-") { kept.push((entry.name.clone(), std.sys.Fs.stat("$root/cache/recorder/${entry.name}")?.modified.ns)) } }
+    kept.sort_by { a, b => a.0.cmp(b.0) }
+    kept
+}
+test "what the first hour needs of the game is kept as soon as the installation is gathered, and the session finds it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-ahead")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        for (path, text) in [("game/hoi4.exe", "no program"), ("game/dlc/none.txt", ""), ("game/localisation/english/countries_l_english.yml", named("German Reich")), ("game/localisation/languages.yml", "l_english:\n l_english:0 \"English\"\n")
+            ("player/settings.txt", "language=\"l_english\"\n"), ("player/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")] {
+            std.sys.Fs.make_dir_all("$root/${game.text.parent_path(path) ?? ""}")?
+            std.sys.Fs.write("$root/$path", std.bytes.of_str(text))?
+        }
+        let game = "$root/game"
+        let order = GatherOrder { program: "$game/hoi4.exe", running: "$game/hoi4.exe", installation: Installation { game_dir: game, user_dir: "$root/player", cache_dir: "$root/cache", why: .None }, recorder_version: "1" }
+        let (taken, news) = take_content(order, content.layers.Stop.new())?
+        defer taken.close()
+        let ahead = Ahead.new()
+        let .Some(job) = taken.for_ahead(news, order) else { assert false; return }
+        ahead.ask(move job)
+        scope {
+            let works = fork { ahead.work() }
+            ahead.wait()
+            ahead.end()
+            works.join_ok()
+        }
+        ahead.close()
+        taken.keep_texts()
+        let kept = kept_for_recordings(root)?
+        assert kept.len() == 2 && kept[0].0.starts_with("recording-definitions-") && kept[1].0.starts_with("recording-texts-")
+        // The session of a campaign that is loaded later. Its identity names the collector as well.
+        let at: u64 = 0
+        let identity = record.records.take_identity(news.identity, mut at)?
+        identity.collector_hash = [7u8; 32]
+        let session = "$root/session"
+        std.sys.Fs.make_dir_all(session)?
+        assert taken.pack_facts(session, identity)? != KEPT
+        let foreseen = publish.live.Foreseen.new()
+        foreseen.read(session, identity, order.installation.own_options(), true)
+        assert (try kept_texts(taken.mount.layers(), "english")) is .Ok(_)
+        taken.keep()
+        assert kept_for_recordings(root)? == kept
+    }
+}
+
 test "a language is told without its mark" { assert plain_language("l_english") == "english" && plain_language("german") == "german" }
+
+test "a load into the past counts journal hours waiting at stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let root = std.r#test.TempDir.with_prefix("waiting")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let places = a_left_session(root.path())?
+        let status = game.json.object([("hours", game.json.of_u64(460)), ("last_hour", game.json.of_i64(publish.made.FIRST.to_i64() + 159))])
+        publish.session.write_json(path_in(places.session, "status.json"), status)?
+        let pace = record.session.Pace.new()
+        defer pace.close()
+        let exit = record.settings.Exit.new()
+        defer exit.close()
+        let installed = publish.made.an_installation()
+        let lent = publish.live.Lent { pace, beside: .None, installed }
+        let naming = publish.session.Naming { texts: .None, settings: path_in(root.path(), "settings.json"), exit }
+        let live = publish.session.Live.new()
+        defer live.close()
+        let calls = std.sync.Atomic.new(0u64)
+        let _ = live.advance(places, { _ => false }, naming, lent, { =>
+            let count = calls.load(.Relaxed) + 1
+            calls.store(count, .Relaxed)
+            count == 210
+        })?
+        let written = if live.unsaved(publish.made.CAMPAIGN) is .Some(own) { own.hours } else { 0u64 }
+        assert written > 160 && written < 210
+        let total = journal_hours(places.session)
+        assert hours_waiting(total, pace) == 460 - written
+        let progress = FinishProgress.begin(places.session, total)
+        progress.advance(pace)
+        assert hours_waiting(total, pace) == 460 - written
+        let books = json_of("{\"hours\":461,\"spool_work\":{\"columnar\":[{\"hours\":60}],\"columnar_finished\":[{\"hours\":400}]}}")
+        publish.session.write_json(path_in(places.session, "status.json"), books)?
+        assert journal_hours(places.session) == 460
+        let _ = live.advance(places, { _ => false }, naming, lent, { => false })?
+        assert pace.hours_taken() == .Some(460)
+        pace.took_over()
+        assert hours_waiting(1000, pace) == 0
+    }
+}

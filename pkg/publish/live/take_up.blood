@@ -13,7 +13,7 @@ fn LiveWriter.take_up(mut writer: LiveWriter, opening: Opening, lent: Lent) need
         }
     }
     defer container.close()
-    let learned = try writer.learn(fd, container)
+    let learned = try writer.learn(fd, container, opening)
     let cursor = match move learned {
         .Ok(cursor) => cursor
         .Err(why) => {
@@ -21,6 +21,7 @@ fn LiveWriter.take_up(mut writer: LiveWriter, opening: Opening, lent: Lent) need
             fail why
         }
     }
+    if cursor.is_some() { lent.pace.took_over() }
     let mode: record.file.CaptureMode = if writer.known.sessions.is_empty() { .Full } else { writer.known.sessions[writer.known.sessions.len() - 1].capture_mode }
     let tables: Vec<record.write.hours.Recorded> = if writer.known.sessions.is_empty() { [] } else { record.write.hours.recorded_tables(mode) }
     let file = record.write.hours.HourWriter.resume(move fd, container, record.write.LIVE_RULES, writer.cadence, move tables) catch { why => fail .Recording(why) }
@@ -50,7 +51,7 @@ priv fn LiveWriter.last_run(writer: LiveWriter, held: [record.file.RunRef]) -> O
 
 /// Reads the recorder's records, and refuses a recording whose last state is damaged: nobody could tell of its hours any more once something is
 /// written behind an older one. Returns how far this capture is in it.
-priv fn LiveWriter.learn(mut writer: LiveWriter, fd: std.os.Fd, container: record.file.Container) -> Option<record.records.JournalCursor> needs { publish.Outside } fails { Failed } {
+priv fn LiveWriter.learn(mut writer: LiveWriter, fd: std.os.Fd, container: record.file.Container, opening: Opening) -> Option<record.records.JournalCursor> needs { publish.Outside } fails { Failed } {
     writer.wrote.hold(fd)?
     if container.damaged_roots > 0 { fail .Recording(.Held(record.file.damaged("the latest revision", "failed its integrity check. Start a new file to continue recording."))) }
     let unpacker = container.unpacker()
@@ -58,6 +59,15 @@ priv fn LiveWriter.learn(mut writer: LiveWriter, fd: std.os.Fd, container: recor
     let (records, runs) = record.session.read_records(container, mut unpacker) catch { why => fail .Recording(.Held(why)) }
     let cursor: Option<record.records.JournalCursor> = .None
     for held in records.cursors { if held.source == writer.source && held.capture == writer.capture { cursor = .Some(held.clone()) } }
+    // An earlier session may still need its open run, or between two runs the state that says where
+    // it stands in its journal. Name it before reading any of the run's extents, which may be
+    // precisely what that session could not read.
+    if cursor.is_none() && !records.cursors.is_empty() && opening.earlier is .Some(beside) {
+        let last = records.cursors[records.cursors.len() - 1]
+        if !last.finished && last.source != writer.source && beside.is_awaited(last.source) {
+            fail .Waits { why: "Capture ${last.capture} of session ${last.source} is under way. Restore access to that session and finish it first." }
+        }
+    }
     for run in runs {
         for held in container.runs { if held.run == run.run && held.through >= held.first { writer.recorded.push((run.branch, held.first, held.through)) } }
     }
@@ -74,14 +84,15 @@ priv fn LiveWriter.learn(mut writer: LiveWriter, fd: std.os.Fd, container: recor
         writer.branches[at].is_admitted = .Some(true)
     }
     writer.runs = runs
+    writer.numbers = numbers_left(container, writer.source, mut unpacker)
     if cursor is .Some(held) {
         writer.is_finished = held.finished
         writer.segments = held.segments
         // A footer can be visible before its second sync, or survive a torn write to a section it names.
         // Check before resume can truncate or compact the file, and before either start or finish retires anything.
         std.sys.Fs.sync(fd, .Ordered) catch { error => fail .Recording(.File(error)) }
-        writer.prove(container, .Some(held.session), records.notes, mut unpacker)?
-    } else { writer.prove(container, .None, records.notes, mut unpacker)? }
+        writer.prove(container, .Some(held.session), opening.kept_hours(), records.notes, mut unpacker)?
+    } else { writer.prove(container, .None, .None, records.notes, mut unpacker)? }
     cursor
 }
 
@@ -102,23 +113,20 @@ priv fn LiveWriter.go_on(mut writer: LiveWriter, mut file: record.write.hours.Ho
         writer.compactions = compactions_of(path, opening.rhythm.compacts, writer.kept)
         writer.compactions.ended = ended
     }
-    if writer.is_finished {
-        // The last recorder committed the end and stopped before everything lay in its place.
-        writer.compact(mut file, opening.rhythm, opening.is_over, lent)?
-        return writer.compact_end(mut file, lent)?
-    }
+    if writer.is_finished { return }
     let is_under_way = cursor is .Some(held) && !held.finished
     if !is_own {
-        if is_under_way { fail wrong("$path: its resume state is of capture ${state.capture} of ${state.source}, which is under way in it; finish that session first") }
+        if is_under_way { fail .Waits { why: "Capture ${state.capture} of session ${state.source} is under way. Restore access to that session and finish it first." } }
         let .Some(open) = file.open() else { return }
         let is_awaited = if opening.earlier is .Some(earlier) { state.source == writer.source || earlier.is_awaited(state.source) } else { true }
-        if is_awaited { fail .Waits { why: "$path: a run under way in it is of another capture than its resume state names" } }
+        if is_awaited { fail .Waits { why: "Run ${open.run} is under way in capture ${state.capture} of session ${state.source}. Restore access to that session and finish it first." } }
         // Its journal is gone, so nobody will ever end it.
         writer.pending.notes.push(record.records.RecoveryNote { session: .None, segment: state.at.segment, valid_bytes: 0, reason: "the session ${state.source} that wrote run ${open.run} is gone; the run ends at hour ${open.next - 1}" })
         return writer.end_left_run(mut file, record.session.JournalPlace { segment: 0, read: 0 })?
     }
     writer.segments = state.at.segment
     writer.restore_session(state, cursor)?
+    if writer.begun.is_some() { file.follow_journal(writer.columns) }
     if file.open().is_none() { writer.ended = writer.last_run(container.runs) }
     // What was left half moved lies in its place now, and `container` knows only the old ones.
     let refused = if has_moved { writer.restore_moved_run(mut file, state, lent)? } else { writer.restore_run(mut file, container, state, lent)? }
@@ -145,6 +153,7 @@ priv fn LiveWriter.restore_session(mut writer: LiveWriter, state: record.session
         let number: Option<u64> = if cursor is .Some(held) { .Some(held.session) } else { .None }
         let .Some(at) = writer.known.sessions.find_index({ session => number == .Some(session.id) }) else { fail wrong("The recording's cursor names a session it does not hold") }
         let told = record.columnar.section.CaptureIdentity.read(state.identity) catch { record.Invalid { why } => fail .Wrong { why } }
+        writer.columns = record.journal.capture_columns(mut writer.store, told.schema) catch { record.Invalid { why } => fail .Wrong { why } }
         writer.session_id = .Some(writer.known.sessions[at].id)
         writer.begun = .Some(Begun { campaign: told.campaign.clone(), session: writer.known.sessions[at].clone(), raw: state.identity.clone() })
     }
@@ -181,6 +190,15 @@ priv fn LiveWriter.restore_run(mut writer: LiveWriter, mut file: record.write.ho
             writer.store.tidy()
             writer.started = .Some(entry)
             writer.run = .Some(run)
+            if lent.finder is .Some(finder) && writer.is_own_run && rebuilt is .GoesOn {
+                let looks: Option<(u64, i32)> = if on.runs.find_index({ held => held.run == entry.run }) is .Some(at) { looks_until(on, on.runs[at]) } else { .None }
+                let own = FollowedRun { key: finder.key(), is_caught_up: false, holds_file: true, looks }
+                let declared = file.follow(finder.followed, finder.names) catch { why => fail .Recording(why) }
+                if declared is .Some(_) {
+                    finder.tell(own.key, .GoesOn { campaign: writer.campaign(), path: on.path.clone(), length: on.length, run: entry.run })
+                    writer.following = .Some(own)
+                }
+            }
             if rebuilt is .Retires {
                 writer.ended = .Some((run.branch, through))
                 writer.run = .Some(RunNow { first_hour: through + 1, hours: 0, ..run })
@@ -196,6 +214,15 @@ priv fn LiveWriter.restore_run(mut writer: LiveWriter, mut file: record.write.ho
         }
         .Err(why) => fail why
     }
+}
+
+/// How many parts of its looks a run has already, and the hour behind them.
+priv fn looks_until(on: record.file.Container, listed: record.file.RunRef) -> Option<(u64, i32)> needs { publish.Outside } {
+    let unpacker = on.unpacker()
+    let read = try on.run_directory(listed, mut unpacker)
+    unpacker.close()
+    let .Ok(directory) = move read else { return .None }
+    record.looks.parts_until(on, directory)
 }
 
 /// Why a run ends in which the Rust app worked out tables of its own.

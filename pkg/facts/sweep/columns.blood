@@ -1,0 +1,55 @@
+/// Rows of numbers as a leaf of a finding holds them: one column behind the other, and each number as what it is more than the one above it. The hours, places and counts of a log go up by little, so this takes half of what the
+/// same rows take one by one.
+namespace facts.sweep
+
+/// `number`: what stands in a row and a column.
+pub fn put_columns(count: u64, columns: u64, number: (u64, u64) -> i64, mut out: std.bytes.Bytes) {
+    record.codec.push_varint_u64(mut out, count)
+    for column in 0..columns {
+        let above: i64 = 0
+        for row in 0..count {
+            let own = number(row, column)
+            record.codec.push_zigzag(mut out, own.wrapping_sub(above))
+            above = own
+        }
+    }
+}
+/// By column.
+pub fn take_columns(bytes: [u8], mut at: u64, columns: u64) -> Vec<Vec<i64>> fails { record.Invalid } {
+    let count = record.codec.take_varint_u64(bytes, mut at)?
+    // Each number takes a byte at least.
+    if count > bytes.len() { fail record.Invalid { why: "a leaf has more rows than bytes" } }
+    let all: Vec<Vec<i64>> = Vec.with_capacity(columns)
+    for _ in 0..columns {
+        let (own, above): (Vec<i64>, i64) = (Vec.with_capacity(count), 0)
+        for _ in 0..count {
+            above = above.wrapping_add(record.codec.take_zigzag(bytes, mut at)?)
+            own.push(above)
+        }
+        all.push(move own)
+    }
+    all
+}
+/// A number of a column that has to fit into fewer bits.
+pub fn small(number: i64) -> u32 fails { record.Invalid } { if number < 0 || number > std.u32.MAX.to_i64() { fail record.Invalid { why: "a number of a leaf is out of range" } } else { number.to_u32() } }
+pub fn hour_of(number: i64) -> i32 fails { record.Invalid } { if number < std.i32.MIN.to_i64() || number > std.i32.MAX.to_i64() { fail record.Invalid { why: "an hour of a leaf is out of range" } } else { number.to_i32() } }
+
+pub fn put_log(log: facts.kit.LogRows, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    put_columns(log.born.len(), 2, { row, column => if column == 0 { log.born[row].hour.to_i64() } else { log.born[row].id.to_i64() } }, mut out)
+    put_columns(log.chosen.len(), 4, { row, column => match column { 0 => log.chosen[row].column.to_i64(), 1 => log.chosen[row].value.to_i64(), 2 => log.chosen[row].row.to_i64(), _ => log.chosen[row].since.to_i64() } }, mut out)
+    put_columns(log.amended.len(), 3, { row, column => match column { 0 => log.amended[row].run.to_i64(), 1 => log.amended[row].row.to_i64(), _ => log.amended[row].hour.to_i64() } }, mut out)
+    record.rows.Value.put(log.dark, mut out)?
+    record.rows.Value.put(log.reasons, mut out)?
+    record.rows.Value.put(log.chosen_before, mut out)?
+}
+pub fn take_log(bytes: [u8], mut at: u64) -> facts.kit.LogRows fails { record.Invalid } {
+    let (born, chosen, amended) = (take_columns(bytes, mut at, 2)?, take_columns(bytes, mut at, 4)?, take_columns(bytes, mut at, 3)?)
+    let log = facts.kit.LogRows.nothing()
+    for row in 0..born[0].len() { log.born.push(facts.kit.Birth { hour: hour_of(born[0][row])?, id: born[1][row].to_u64() }) }
+    for row in 0..chosen[0].len() { log.chosen.push(facts.kit.Chosen { column: small(chosen[0][row])?, value: chosen[1][row].to_u64(), row: small(chosen[2][row])?, since: hour_of(chosen[3][row])? }) }
+    for row in 0..amended[0].len() { log.amended.push(facts.kit.Amended { run: small(amended[0][row])?, row: small(amended[1][row])?, hour: hour_of(amended[2][row])? }) }
+    log.dark = record.rows.Value.take(bytes, mut at)?
+    log.reasons = record.rows.Value.take(bytes, mut at)?
+    log.chosen_before = record.rows.Value.take(bytes, mut at)?
+    log
+}

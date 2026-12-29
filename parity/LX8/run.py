@@ -13,7 +13,7 @@ Blood runs on Linux, with clang.
 DIR is an empty folder to work in, and the same one for `game`, `library` and `play`. FROM names other trees (folders that hold a `blood`) whose files come before those of this one, for as long as the
 shared C of the core isn't merged here.
 
-alone/hooks.def   nine hooks in the place of the real ones, one of each kind that the native game has.
+alone/hooks.def   ten hooks in the place of the real ones, one of each kind that the native game has.
 alone/game.S      the game: places that lead into the library by the very bytes that collector/hook/crossing.blood writes, and a function that fills every
                   register, comes by such a place and writes down what it finds behind it.
 alone/blood.c     what Blood does in the library, as little of it as the C needs: callbacks, notes, an hour that is read and written.
@@ -49,6 +49,7 @@ NO_HOUR = 2 ** 64 - 1
 PATIENCE = 20
 
 LIBRARY = f"{APP}/native"
+# What is broken, in which file, and words of the line that must fail.
 BROKEN = {
     "wide-halves": (f"{LIBRARY}/stubs.S", "vmovaps ymm\\n, ymmword ptr [rsp + ZMM + 64 * \\n]", "vmovaps xmm\\n, xmmword ptr [rsp + ZMM + 64 * \\n]", "every piece alone"),
     "direction-flag": (f"{LIBRARY}/stubs.S", "    popfq\n", "    popfq\n    cld\n", "every piece alone"),
@@ -176,6 +177,7 @@ def tells_times(judge, process, path, name, threads_of, roles):
         time.sleep(0.01)
     new = path.read_bytes()
     now, rows = worked(process), threads_of(json.loads(new))
+    # The system counts user and kernel in whole ticks each.
     loose, faults = 2 * 10 ** 9 // os.sysconf("SC_CLK_TCK"), [] if new != old else ["no status came any more"]
     for row in rows:
         own = row["thread_id"]

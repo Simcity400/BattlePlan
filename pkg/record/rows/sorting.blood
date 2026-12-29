@@ -1,0 +1,55 @@
+/// Rows in the order of their keys, the order in which a table is stored.
+///
+/// The key of a row is worked out once, and not at each look that a sort takes. Readers mostly give stretches of rows that rise already, country by country, so stretches are joined, and what stands in order costs one look at each key.
+namespace record.rows
+
+/// The places of the keys, by key. Equal ones as they stood.
+pub fn order_of(keys: [uint.U128]) -> Vec<u32> {
+    let order = Vec.from_fn(keys.len()) { i => i.to_u32() }
+    // Where each stretch that rises ends.
+    let ends: Vec<u64> = [i for i in 1..std.num.max(keys.len(), 1) if keys[i].lt(keys[i - 1])]
+    if ends.is_empty() { return order }
+    ends.push(keys.len())
+    let joined: Vec<u32> = Vec.filled(keys.len(), 0)
+    while ends.len() > 1 {
+        let next: Vec<u64> = Vec.with_capacity(ends.len() / 2 + 1)
+        let begin: u64 = 0
+        for i in 0..(ends.len() + 1) / 2 {
+            let (middle, end) = (ends[i * 2], ends[std.num.min(i * 2 + 1, ends.len() - 1)])
+            join(keys, order, begin, middle, end, mut joined)
+            next.push(end)
+            begin = end
+        }
+        std.mem.swap(mut order, mut joined)
+        ends = move next
+    }
+    order
+}
+/// Two stretches that lie side by side, each in order.
+priv fn join(keys: [uint.U128], order: [u32], begin: u64, middle: u64, end: u64, mut to: [u32]) {
+    let (a, b) = (begin, middle)
+    for at in begin..end {
+        let is_second = a == middle || b < end && keys[order[b].to_u64()].lt(keys[order[a].to_u64()])
+        to[at] = if is_second { order[b] } else { order[a] }
+        if is_second { b += 1 } else { a += 1 }
+    }
+}
+/// Puts each item where `order` has it: `order[place]` is where the one that belongs there stands. Every place stands in it once.
+pub fn put_in_order<T>(mut items: [T], move order: Vec<u32>) {
+    for i in 0..order.len() {
+        let at = i
+        while order[at].to_u64() != i {
+            let from = order[at].to_u64()
+            items.swap(at, from)
+            order[at] = at.to_u32()
+            at = from
+        }
+        order[at] = at.to_u32()
+    }
+}
+/// Puts rows into the order of their keys. Equal ones stay as they stood.
+pub fn sort_rows<T: Row>(mut rows: [T]) {
+    let keys: Vec<uint.U128> = Vec.with_capacity(rows.len())
+    for row in rows { keys.push(Row.key(row)) }
+    put_in_order(mut rows, order_of(keys))
+}

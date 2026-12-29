@@ -113,8 +113,8 @@ fn Land.army_hq(land: Land, side: record.tables.domains.land.LandCombatSideDetai
     if group.leader != 0 && group.hq_provider != 0 && side.committed.contains(group.hq_provider) { group.hq_provider } else { 0 }
 }
 priv fn lacks_formation(frame: record.derive.Frame, formation: u64) -> str {
-    let .Some(held) = frame.table(.OrdersGroups) else { return "the OrdersGroups table holding the commander's formation $formation is unavailable (${record.derive.NOT_SELECTED})" }
-    match held.stand {
+    let .Some(stand) = frame.stand(.OrdersGroups) else { return "the OrdersGroups table holding the commander's formation $formation is unavailable (${record.derive.NOT_SELECTED})" }
+    match stand {
         .Complete => "the OrdersGroups table has no row for the commander's formation $formation"
         .Truncated { missing } => "the truncated OrdersGroups table ($missing rows not reached) lacks the commander's formation $formation"
         .Unavailable { reason } => "the OrdersGroups table holding the commander's formation $formation is unavailable ($reason)"

@@ -1,0 +1,140 @@
+/// Our own reader of the game's shaders, from HLSL to SPIR-V.
+///
+/// 1. `Source` reads the words of a text and writes its macros out.
+/// 2. `Tree` holds what the text declares, and the functions that somebody calls.
+/// 3. `Writer` makes a `Draft` of the stage: steps in blocks, with every call written out.
+/// 4. `Draft.finish` works constants out and puts the arithmetic into the order that the game's pictures are drawn with.
+/// 5. `Writer.print` gives the words.
+///
+/// It reads the language as far as the game uses it and a little further. What it doesn't know it refuses with the file, the line and the
+/// word, and never guesses.
+namespace shade.hlsl
+
+
+priv const POSITION_OUT: u32 = 0
+priv const POSITION_IN: u32 = 15
+
+/// The words of a stage whose text begins at `main`, or what the reader doesn't know in it.
+pub fn compile(text: str, is_pixel: bool) -> Vec<u32> fails { Refused } {
+    let w = draft_of(text, is_pixel)?
+    w.m.finish(w.goes_twice)
+    w.print()?
+}
+
+/// A stage in its plain form.
+fn draft_of(text: str, is_pixel: bool) -> Writer fails { Refused } {
+    let m = Draft.new()
+    let tree = Tree.open(text, is_pixel, mut m)?
+    let first = m.new_block()
+    m.order.push(first)
+    let w = Writer { m, tree, is_pixel, block: first, first }
+    w.declare_outer()
+    w.write_main()?
+    w
+}
+
+/// A place outside the stage.
+priv fn Writer.outside(mut w: Writer, ty: u32, storage: u32) -> u32 { w.m.make(VARIABLE, ty, [], [storage]) }
+
+/// Constants from outside and pictures, at the bindings that DXC is told to give them.
+priv fn Writer.declare_outer(mut w: Writer) {
+    let odd: u32 = if w.is_pixel { 1 } else { 0 }
+    for k in 0..w.tree.blocks.len() {
+        let id = w.outside(w.tree.blocks[k].ty, IN_BLOCK)
+        w.outer.push(Outer { id, name: w.tree.blocks[k].name, binding: w.tree.blocks[k].register * 2 + odd })
+    }
+    for k in 0..w.tree.bound.len() {
+        let own = w.tree.bound[k]
+        let id = w.outside(own.ty, IN_PICTURES)
+        w.outer.push(Outer { id, name: own.name, group: if own.ty == SAMPLER { 2 } else { 1 }, binding: own.register * 2 + odd })
+    }
+}
+
+/// The semantics of a stage's inputs or outputs, and how many of them have got a location.
+priv struct Edge {
+    storage: u32
+    next: u32 = 0
+    seen: Vec<u32> = []
+}
+
+/// One input or output, or all of a record's.
+priv fn Writer.edge(mut w: Writer, mut edge: Edge, ty: u32, semantic: u32, line: u32) -> Vec<u32> fails { Refused } {
+    let own = w.m.type_at(ty)
+    let is_in = edge.storage == IN_INPUT
+    if own.shape == .Record && semantic == NONE {
+        let out: Vec<u32> = []
+        for k in 0..own.count {
+            let member = w.m.members[(own.first + k).to_u64()]
+            if w.m.type_at(member.ty).shape == .Record { fail w.refusal(line, "a record in a record among inputs or outputs") }
+            for id in w.edge(mut edge, member.ty, member.semantic, line)? { out.push(id) }
+        }
+        return out
+    }
+    let word = std.text.ascii_upper_str(w.tree.source.names.text(semantic))
+    let part = w.m.component(ty)
+    if semantic == NONE || !w.m.is_plain(ty) || part == TRUTH { fail w.refusal(line, "${w.type_text(ty)} with the semantic $word among inputs or outputs") }
+    if part != REAL && !(is_in && !w.is_pixel) { fail w.refusal(line, "whole numbers from the vertex to the pixel shader") }
+    if edge.seen.contains(semantic) { fail w.refusal(line, "$word stands twice") }
+    edge.seen.push(semantic)
+    let outer = Outer { id: w.outside(ty, edge.storage), name: semantic }
+    if word.starts_with("SV_") {
+        if w.is_pixel && !is_in && word.starts_with("SV_TARGET") && word.len() <= 10 {
+            let digits = std.bytes.of_str(word)
+            outer.location = if digits.len() == 10 { (digits[9] - '0').to_u32() } else { 0 }
+        } else if word == "SV_POSITION" && is_in == w.is_pixel {
+            if w.m.width(ty) != 4 { fail w.refusal(line, "a place of ${w.type_text(ty)}") }
+            outer.built_in = if is_in { POSITION_IN } else { POSITION_OUT }
+        } else {
+            fail w.refusal(line, "the semantic $word")
+        }
+    } else {
+        if w.is_pixel && !is_in { fail w.refusal(line, "the semantic $word of a pixel shader's output") }
+        outer.location = edge.next
+        edge.next += 1
+    }
+    w.outer.push(outer)
+    [outer.id].to_vec()
+}
+
+/// What comes in as a value of its type.
+priv fn Writer.taken_in(mut w: Writer, ids: Vec<u32>, ty: u32) -> u32 {
+    let reads: Vec<u32> = []
+    for id in ids { reads.push(w.put(LOAD, w.m.ty(id), [id], [])) }
+    if w.m.type_at(ty).shape == .Record { w.put(CONSTRUCT, ty, reads, []) } else { reads[0] }
+}
+
+priv fn Writer.handed_out(mut w: Writer, ids: Vec<u32>, value: u32, ty: u32) {
+    let is_record = w.m.type_at(ty).shape == .Record
+    for k in 0..ids.len() {
+        let part = if is_record { w.put(EXTRACT, w.m.ty(ids[k]), [value], [k.to_u32()]) } else { value }
+        let _ = w.put(STORE, NONE, [ids[k], part], [])
+    }
+}
+
+priv fn Writer.write_main(mut w: Writer) fails { Refused } {
+    let found: Option<u64> = .None
+    for at in 0..w.tree.functions.len() { if w.tree.functions[at].name == W_MAIN { found = .Some(at) } }
+    let .Some(at) = found else { fail Refused { why: "a stage without main" } }
+    let (takes, ty, line) = (w.tree.functions[at].takes.clone(), w.tree.functions[at].ty, w.tree.functions[at].line)
+    let (inward, outward) = (Edge { storage: IN_INPUT }, Edge { storage: IN_OUTPUT })
+    let (places, back): (Vec<Local>, Vec<(Vec<u32>, u32, u32)>) = ([], [])
+    for own in takes {
+        let place = w.variable(own.ty)
+        if own.goes_in {
+            let ids = w.edge(mut inward, own.ty, own.semantic, line)?
+            let value = w.taken_in(ids, own.ty)
+            let _ = w.put(STORE, NONE, [place, value], [])
+        }
+        places.push(Local { word: own.name, got: Got { id: place, ty: own.ty, is_place: true } })
+    }
+    // The outputs have their locations in the order of what is returned first, then of what else comes out.
+    let result: Vec<u32> = if ty == VOID { [] } else { w.edge(mut outward, ty, w.tree.functions[at].semantic, line)? }
+    for k in 0..takes.len() { if takes[k].comes_out { back.push((w.edge(mut outward, takes[k].ty, takes[k].semantic, line)?, places[k].got.id, takes[k].ty)) } }
+    let returned = w.written_here(at, places, line)?
+    if ty != VOID { w.handed_out(result, returned.id, ty) }
+    for (ids, place, own) in back {
+        let value = w.put(LOAD, own, [place], [])
+        w.handed_out(ids, value, own)
+    }
+    w.m.end_with(w.block, RETURN, [], [])
+}

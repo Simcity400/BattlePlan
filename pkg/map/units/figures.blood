@@ -24,6 +24,7 @@ pub struct FigureDefines {
     pub ships_shrink: f32
     /// How fast they go over the map: NAVAL_UNIT_MOVEMENT_SPEED and LAND_UNIT_MOVEMENT_SPEED, as `routes.GlideFrame.speeds` wants them.
     pub speeds: [f32; 2]
+    pub turn_speed: f32 = 0.0f32
     /// Ships that sail around their region: how fast, in how wide a turn, how near to their course they need not steer, and how large
     /// (SHIP_IN_MISSION_SPEED, _TURN_RADIUS, _TARGET_SIZE and _SCALE).
     pub mission_speed: f32
@@ -41,11 +42,12 @@ priv fn FigureDefines.read(defines: content.defines_values.Defines) -> FigureDef
     let ships_shrink = defines.number("NGraphics", "SHIP_POPUP_SCALE_DOWN_SPEED")?.to_f32()
     let sea = defines.number("NGraphics", "NAVAL_UNIT_MOVEMENT_SPEED")?.to_f32()
     let land = defines.number("NGraphics", "LAND_UNIT_MOVEMENT_SPEED")?.to_f32()
+    let turn_speed = defines.number("NGraphics", "UNIT_TURN_SPEED")?.to_f32()
     let mission_speed = defines.number("NGraphics", "SHIP_IN_MISSION_SPEED")?.to_f32()
     let mission_turn_radius = defines.number("NGraphics", "SHIP_IN_MISSION_TURN_RADIUS")?.to_f32()
     let mission_target_size = defines.number("NGraphics", "SHIP_IN_MISSION_TARGET_SIZE")?.to_f32()
     let mission_scale = defines.number("NGraphics", "SHIP_IN_MISSION_SCALE")?.to_f32()
-    FigureDefines { transport_scale, grow, shrink, ships_shrink, speeds: [land, sea], mission_speed, mission_turn_radius, mission_target_size, mission_scale }
+    FigureDefines { transport_scale, grow, shrink, ships_shrink, speeds: [land, sea], turn_speed, mission_speed, mission_turn_radius, mission_target_size, mission_scale }
 }
 
 /// Whose files an entity is read from.
@@ -127,7 +129,7 @@ pub fn Figures.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
             // What a visual mod breaks is taken from the recording: first its settings, then all of its files.
             if made is .Err(failure) && !basis.art_rules.is_empty() {
                 let told: Vec<str> = []
-                let again = try read_figures(own, below, basis.rules, layers, basis, mut told)
+                let again = try read_figures(own, below, basis.drawing_rules(), layers, basis, mut told)
                 if again is .Ok(_) {
                     layers.note_overlay_refusal("graphics defines for the unit models (${failure.why})")
                     made = move again
@@ -138,7 +140,7 @@ pub fn Figures.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     }
     if made is .Err(failure) && below is .Some(recorded) {
         let told: Vec<str> = []
-        let again = try read_figures(recorded, .None, basis.rules, layers.without_overlays() ?? layers, basis, mut told)
+        let again = try read_figures(recorded, .None, basis.drawing_rules(), layers.without_overlays() ?? layers, basis, mut told)
         if again is .Ok(_) {
             layers.note_overlay_refusal("unit models (${failure.why})")
             made = move again

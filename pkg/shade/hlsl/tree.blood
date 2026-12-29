@@ -1,0 +1,717 @@
+/// The words of a stage as a tree: what it declares, and the bodies of the functions that somebody calls.
+namespace shade.hlsl
+
+@derive(Copy, Eq)
+enum Form {
+    /// Expressions. `word` is a name, `bits` a number, `a`, `b` and `c` are nodes, and a list is a place and a count in `Tree.lists`.
+    Name
+    Whole
+    Real
+    Truth
+    Call
+    Ask
+    Make
+    Cast
+    Member
+    Index
+    Before
+    Behind
+    Pair
+    Assign
+    Choose
+    Several
+    /// Statements.
+    Declare
+    Value
+    If
+    For
+    Return
+    Break
+    Discard
+    Block
+}
+
+@derive(Copy)
+struct Node {
+    form: Form
+    line: u32
+    word: u32 = 0
+    ty: u32 = 0
+    a: u32 = 0
+    b: u32 = 0
+    c: u32 = 0
+    d: u32 = 0
+    bits: u64 = 0
+    /// How many nodes stand in one another here, this one among them. A long sum is as deep as it has marks.
+    deep: u32 = 0
+}
+
+@derive(Copy)
+struct Taken {
+    name: u32
+    ty: u32
+    semantic: u32
+    goes_in: bool
+    comes_out: bool
+}
+
+struct Function {
+    name: u32
+    ty: u32
+    semantic: u32
+    takes: Vec<Taken>
+    line: u32
+    /// Where it is declared first among the tokens: what stands before that doesn't know it.
+    seen: u64
+    /// Where its body begins among the tokens, and the node of the body once somebody has called it.
+    begins: u64
+    body: u32 = 0
+    is_open: bool = false
+}
+
+/// A function that is declared without a body.
+struct Promised {
+    name: u32
+    takes: Vec<Taken>
+    at: u64
+}
+
+/// A picture or a sampler that is bound from outside.
+@derive(Copy)
+struct Bound {
+    name: u32
+    ty: u32
+    register: u32
+}
+
+struct ConstantBlock {
+    name: u32
+    register: u32
+    ty: u32
+}
+
+@derive(Copy)
+struct Fixed {
+    name: u32
+    ty: u32
+    value: u32
+    line: u32
+    /// Where it stands among the tokens: what stands before that, and its own value, don't know it.
+    at: u64
+}
+
+struct Tree {
+    source: Source
+    tokens: Vec<Token>
+    at: u64 = 0
+    /// How many statements, brackets and marks before a value are open.
+    depth: u32 = 0
+    /// The first node is none.
+    nodes: Vec<Node>
+    lists: Vec<u32> = []
+    functions: Vec<Function> = []
+    promised: Vec<Promised> = []
+    bound: Vec<Bound> = []
+    blocks: Vec<ConstantBlock> = []
+    fixed: Vec<Fixed> = []
+    /// The names of all variables inside of functions that were read so far.
+    inner: Vec<u32> = []
+    /// By word the type it names, or 0.
+    type_names: Vec<u32> = []
+}
+
+fn Tree.now(tree: Tree) -> Token { tree.tokens[std.num.min(tree.at, tree.tokens.len() - 1)] }
+priv fn Tree.ahead(tree: Tree, more: u64) -> Token { tree.tokens[std.num.min(tree.at + more, tree.tokens.len() - 1)] }
+priv fn Tree.is(tree: Tree, c: u8) -> bool { is_mark(tree.now(), c) }
+priv fn Tree.is_word(tree: Tree, word: u32) -> bool { tree.now().kind == .Word && tree.now().code == word }
+
+/// What a token says, for whoever reads a refusal.
+priv fn Tree.said(tree: Tree, token: Token) -> str {
+    match token.kind {
+        .Word | .Quoted => tree.source.names.text(token.code)
+        .Mark => {
+            let bytes: Vec<u8> = if token.code > 255 { [(token.code / 256).to_u8(), (token.code % 256).to_u8()].to_vec() } else { [token.code.to_u8()].to_vec() }
+            std.text.from_utf8_lossy(bytes)
+        }
+        .End => "the end"
+        _ => "a number"
+    }
+}
+
+fn Tree.refusal(tree: Tree, line: u32, why: str) -> Refused { tree.source.refusal(line, why) }
+priv fn Tree.unknown(tree: Tree, what: str) -> Refused { tree.refusal(tree.now().line, "$what: ${tree.said(tree.now())}") }
+
+/// Goes on behind a mark when it stands here.
+priv fn Tree.passes(mut tree: Tree, c: u8) -> bool {
+    if !tree.is(c) { return false }
+    tree.at += 1
+    true
+}
+priv fn Tree.passes_word(mut tree: Tree, word: u32) -> bool {
+    if !tree.is_word(word) { return false }
+    tree.at += 1
+    true
+}
+priv fn Tree.need(mut tree: Tree, c: u8) fails { Refused } {
+    if !tree.passes(c) {
+        let mark: Vec<u8> = [c].to_vec()
+        fail tree.unknown("${std.text.from_utf8_lossy(mark)} is missing before")
+    }
+}
+priv fn Tree.need_word(mut tree: Tree) -> u32 fails { Refused } {
+    if tree.now().kind != .Word { fail tree.unknown("a name is missing before") }
+    tree.at += 1
+    tree.tokens[tree.at - 1].code
+}
+
+fn Tree.node(tree: Tree, i: u32) -> Node { tree.nodes[i.to_u64()] }
+fn Tree.add(mut tree: Tree, node: Node) -> u32 {
+    let deep = match node.form {
+        .Member | .Cast | .Before | .Behind | .Declare | .Value | .Return => tree.node(node.a).deep
+        .Index | .Pair | .Assign => std.num.max(tree.node(node.a).deep, tree.node(node.b).deep)
+        .Choose | .If => std.num.max(tree.node(node.a).deep, std.num.max(tree.node(node.b).deep, tree.node(node.c).deep))
+        .For => std.num.max(std.num.max(tree.node(node.a).deep, tree.node(node.b).deep), std.num.max(tree.node(node.c).deep, tree.node(node.d).deep))
+        .Ask => std.num.max(tree.node(node.a).deep, tree.deepest(node))
+        .Call | .Make | .Several | .Block => tree.deepest(node)
+        _ => 0
+    }
+    tree.nodes.push(Node { deep: deep + 1, ..node })
+    (tree.nodes.len() - 1).to_u32()
+}
+/// Lays a list of nodes; its place and its count go into `b` and `c` of whoever has it.
+priv fn Tree.lay_list(mut tree: Tree, nodes: Vec<u32>) -> (u32, u32) {
+    let at = tree.lists.len().to_u32()
+    for node in nodes { tree.lists.push(node) }
+    (at, nodes.len().to_u32())
+}
+priv fn Tree.deepest(tree: Tree, node: Node) -> u32 {
+    let deep: u32 = 0
+    for at in node.b.to_u64()..(node.b + node.c).to_u64() { deep = std.num.max(deep, tree.node(tree.lists[at]).deep) }
+    deep
+}
+fn Tree.listed(tree: Tree, node: Node) -> Vec<u32> { [tree.lists[at] for at in node.b.to_u64()..(node.b + node.c).to_u64()] }
+
+/// The type that a word of the language names: a number, a vector or a matrix of them.
+priv fn plain_type(mut m: Draft, word: str) -> u32 {
+    let (part, rest): (u32, u64) = if word.starts_with("float") { (REAL, 5u64) } else if word.starts_with("half") { (REAL, 4) } else if word.starts_with("int") { (SIGNED, 3) } else if word.starts_with("uint") { (UNSIGNED, 4) } else if word.starts_with("bool") { (TRUTH, 4) } else { return NONE }
+    let bytes = std.bytes.of_str(word)
+    match bytes.len() - rest {
+        0 => part
+        1 => if is_size(bytes[rest]) { m.vector(part, (bytes[rest] - '0').to_u32()) } else { NONE }
+        3 => {
+            if !is_size(bytes[rest]) || bytes[rest + 1] != 'x' || !is_size(bytes[rest + 2]) || part != REAL { return NONE }
+            let (rows, columns) = ((bytes[rest] - '0').to_u32(), (bytes[rest + 2] - '0').to_u32())
+            let row = m.vector(part, columns)
+            m.type_of(.Matrix, row, rows)
+        }
+        _ => NONE
+    }
+}
+/// A vector of one is no single number: beside a wider one everything is cut down to it. The reader doesn't know that kind.
+priv fn is_size(c: u8) -> bool { c >= '2' && c <= '4' }
+
+fn Tree.open(text: str, is_pixel: bool, mut m: Draft) -> Tree fails { Refused } {
+    let source = Source.open(text, is_pixel)?
+    let tokens = source.read()?
+    let tree = Tree { source, tokens, nodes: [Node { form: .Block, line: 0 }].to_vec() }
+    for word in 1..=tree.source.names.count() {
+        let ty = match word {
+            W_VOID => VOID
+            W_SAMPLER_STATE => SAMPLER
+            W_TEXTURE_2D => FLAT_PICTURE
+            W_TEXTURE_CUBE => CUBE_PICTURE
+            _ => plain_type(mut m, tree.source.names.text(word))
+        }
+        tree.type_names.push(ty)
+    }
+    while tree.now().kind != .End { tree.top(mut m)? }
+    tree
+}
+
+/// The type that a token names, or 0.
+priv fn Tree.named_type(tree: Tree, token: Token) -> u32 {
+    if token.kind != .Word || token.code == 0 || token.code.to_u64() > tree.type_names.len() { return NONE }
+    tree.type_names[token.code.to_u64() - 1]
+}
+
+priv fn Tree.need_type(mut tree: Tree) -> u32 fails { Refused } {
+    let ty = tree.named_type(tree.now())
+    if ty == NONE { fail tree.unknown("a type that isn't known") }
+    tree.at += 1
+    if (ty == FLAT_PICTURE || ty == CUBE_PICTURE) && tree.passes('<') {
+        if !tree.passes_word(W_FLOAT4) { fail tree.unknown("a picture of something else than float4") }
+        tree.need('>')?
+    }
+    ty
+}
+
+/// The sizes behind a name.
+priv fn Tree.list_type(mut tree: Tree, mut m: Draft, ty: u32) -> u32 fails { Refused } {
+    if !tree.is('[') { return ty }
+    let line = tree.now().line
+    tree.need('[')?
+    let size = tree.expression()?
+    tree.need(']')?
+    if tree.is('[') { fail tree.refusal(line, "a list of lists") }
+    let .Some(count) = tree.fixed_whole(size) else { fail tree.refusal(line, "a list whose size isn't a plain number") }
+    if count == 0 || count > 65536 { fail tree.refusal(line, "a list of $count") }
+    m.type_of(.List, ty, count.to_u32())
+}
+
+/// A whole number that stands fixed: written down, or the name of one.
+priv fn Tree.fixed_whole(tree: Tree, i: u32) -> Option<u64> {
+    let node = tree.node(i)
+    // One constant may name another, but only one that stands before it.
+    let at = tree.fixed.len()
+    while at > 0 && node.form == .Name && !tree.inner.contains(node.word) {
+        at -= 1
+        if tree.fixed[at].name == node.word { node = tree.node(tree.fixed[at].value) }
+    }
+    if node.form == .Whole { .Some(node.bits) } else { .None }
+}
+
+priv fn Tree.semantic(mut tree: Tree) -> u32 fails { Refused } {
+    if !tree.passes(':') { return NONE }
+    if tree.is_word(W_REGISTER) { fail tree.unknown("a semantic was expected instead of") }
+    tree.need_word()?
+}
+
+priv fn Tree.register(mut tree: Tree, letter: u8) -> u32 fails { Refused } {
+    tree.need(':')?
+    if !tree.passes_word(W_REGISTER) { fail tree.unknown("a register is missing before") }
+    tree.need('(')?
+    let line = tree.now().line
+    let word = std.bytes.of_str(tree.source.names.text(tree.need_word()?))
+    tree.need(')')?
+    if word.len() < 2 || word.len() > 4 || word[0] != letter { fail tree.refusal(line, "a register of another kind: ${std.text.from_utf8_lossy(word)}") }
+    let number: u32 = 0
+    for digit in word[1..] {
+        if digit < '0' || digit > '9' { fail tree.refusal(line, "the register ${std.text.from_utf8_lossy(word)}") }
+        number = number * 10 + (digit - '0').to_u32()
+    }
+    number
+}
+
+/// The members of a record or a block of constants, up to the closing bracket.
+priv fn Tree.members(mut tree: Tree, mut m: Draft) -> (u32, u32) fails { Refused } {
+    tree.need('{')?
+    let found: Vec<Member> = []
+    while !tree.passes('}') {
+        let ty = tree.need_type()?
+        loop {
+            let name = tree.need_word()?
+            let own = tree.list_type(mut m, ty)?
+            let semantic = tree.semantic()?
+            found.push(Member { name, ty: own, semantic })
+            if !tree.passes(',') { break }
+        }
+        tree.need(';')?
+    }
+    let first = m.members.len().to_u32()
+    for member in found { m.members.push(member) }
+    (first, found.len().to_u32())
+}
+
+/// Whether the reader knows how something lies in a block of constants: numbers, matrices, and lists of these but for truths.
+priv fn Draft.lies_among_constants(m: Draft, ty: u32) -> bool {
+    let own = m.type_at(ty)
+    if own.shape == .List { return m.type_at(own.part).shape == .Matrix || m.is_plain(own.part) && m.component(own.part) != TRUTH }
+    own.shape == .Matrix || m.is_plain(ty)
+}
+
+/// One declaration outside of all functions.
+priv fn Tree.top(mut tree: Tree, mut m: Draft) fails { Refused } {
+    if tree.passes(';') { return }
+    let line = tree.now().line
+    if tree.passes_word(W_STRUCT) {
+        let name = tree.need_word()?
+        let (first, count) = tree.members(mut m)?
+        tree.need(';')?
+        m.types.push(Type { shape: .Record, count, first, name })
+        while tree.type_names.len() < name.to_u64() { tree.type_names.push(NONE) }
+        tree.type_names[name.to_u64() - 1] = (m.types.len() - 1).to_u32()
+        return
+    }
+    if tree.passes_word(W_CBUFFER) {
+        let name = tree.need_word()?
+        let register = tree.register('b')?
+        let (first, count) = tree.members(mut m)?
+        let _ = tree.passes(';')
+        for k in 0..count {
+            let member = m.members[(first + k).to_u64()]
+            if !m.lies_among_constants(member.ty) { fail tree.refusal(line, "${tree.source.names.text(member.name)} has a type that isn't known among constants") }
+            // Truths lie there as whole numbers, and so many of them have to be a type of the stage.
+            if m.component(member.ty) == TRUTH { let _ = m.vector(UNSIGNED, m.width(member.ty)) }
+        }
+        m.types.push(Type { shape: .Record, count, first, name })
+        tree.blocks.push(ConstantBlock { name, register, ty: (m.types.len() - 1).to_u32() })
+        return
+    }
+    let (is_static, is_const) = (false, false)
+    loop { if tree.passes_word(W_STATIC) { is_static = true } else if tree.passes_word(W_CONST) { is_const = true } else { break } }
+    let ty = tree.need_type()?
+    if ty == FLAT_PICTURE || ty == CUBE_PICTURE || ty == SAMPLER {
+        if tree.ahead(1).kind == .Mark && tree.ahead(1).code == ':' {
+            let name = tree.need_word()?
+            let register = tree.register(if ty == SAMPLER { 's' } else { 't' })?
+            tree.need(';')?
+            tree.bound.push(Bound { name, ty, register })
+            return
+        }
+        fail tree.unknown("a picture or a sampler without a register")
+    }
+    let name = tree.need_word()?
+    if tree.is('(') {
+        tree.function(mut m, name, ty, line)?
+        return
+    }
+    if !is_static || !is_const { fail tree.refusal(line, "${tree.source.names.text(name)} stands outside of all functions and isn't static const") }
+    loop {
+        let (own, at) = (tree.list_type(mut m, ty)?, tree.at)
+        tree.need('=')?
+        let value = tree.initial()?
+        tree.fixed.push(Fixed { name, ty: own, value, line, at })
+        if !tree.passes(',') { break }
+        name = tree.need_word()?
+    }
+    tree.need(';')?
+}
+
+priv fn Tree.function(mut tree: Tree, mut m: Draft, name: u32, ty: u32, line: u32) fails { Refused } {
+    let seen = tree.at
+    tree.need('(')?
+    let takes: Vec<Taken> = []
+    while !tree.passes(')') {
+        let (goes_in, comes_out) = (true, false)
+        loop {
+            if tree.passes_word(W_IN) || tree.passes_word(W_CONST) { continue }
+            if tree.passes_word(W_INOUT) { comes_out = true } else if tree.passes_word(W_OUT) {
+                comes_out = true
+                goes_in = false
+            } else { break }
+        }
+        if tree.is_word(W_VOID) && is_mark(tree.ahead(1), ')') {
+            tree.at += 1
+            continue
+        }
+        let own = tree.need_type()?
+        let word = tree.need_word()?
+        let whole = tree.list_type(mut m, own)?
+        let semantic = tree.semantic()?
+        if tree.is('=') { fail tree.unknown("a value for what a function takes") }
+        takes.push(Taken { name: word, ty: whole, semantic, goes_in, comes_out })
+        if !tree.passes(',') && !tree.is(')') { fail tree.unknown("a comma is missing before") }
+    }
+    let semantic = tree.semantic()?
+    if tree.passes(';') {
+        tree.promised.push(Promised { name, takes, at: seen })
+        return
+    }
+    if !tree.is('{') { fail tree.unknown("a function without a body before") }
+    for own in tree.promised { if own.name == name && take_the_same(own.takes, takes) { seen = std.num.min(seen, own.at) } }
+    tree.functions.push(Function { name, ty, semantic, takes, line, seen, begins: tree.at })
+    let depth: u64 = 0
+    loop {
+        if tree.now().kind == .End { fail tree.refusal(line, "the function ${tree.source.names.text(name)} has no end") }
+        if tree.is('{') { depth += 1 }
+        if tree.is('}') { depth -= 1 }
+        tree.at += 1
+        if depth == 0 { break }
+    }
+}
+
+priv fn take_the_same(a: Vec<Taken>, b: Vec<Taken>) -> bool {
+    if a.len() != b.len() { return false }
+    for k in 0..a.len() { if a[k].ty != b[k].ty { return false } }
+    true
+}
+
+/// The body of a function as nodes, read when the first one calls it.
+fn Tree.body_of(mut tree: Tree, mut m: Draft, at: u64) -> u32 fails { Refused } {
+    if tree.functions[at].body == 0 {
+        tree.at = tree.functions[at].begins
+        tree.functions[at].body = tree.statement(mut m)?
+    }
+    tree.functions[at].body
+}
+
+/// One more thing is open inside another.
+priv fn Tree.goes_in(mut tree: Tree) fails { Refused } {
+    tree.depth += 1
+    if tree.depth > MOST_NESTED { fail tree.refusal(tree.now().line, TOO_DEEP) }
+}
+
+/// Who goes through the nodes goes in at each, so there may only be so many in one another.
+priv fn Tree.not_too_deep(tree: Tree, i: u32) fails { Refused } { if tree.node(i).deep > MOST_NESTED { fail tree.refusal(tree.node(i).line, TOO_DEEP) } }
+
+fn Tree.statement(mut tree: Tree, mut m: Draft) -> u32 fails { Refused } {
+    tree.goes_in()?
+    let made = tree.statement_here(mut m)?
+    tree.depth -= 1
+    tree.not_too_deep(made)?
+    made
+}
+
+priv fn Tree.statement_here(mut tree: Tree, mut m: Draft) -> u32 fails { Refused } {
+    // The two loop hints have the same meaning in SPIR-V (LoopControl).
+    let control: u32 = 0
+    if tree.passes('[') {
+        if tree.now().kind != .Word { fail tree.unknown("a loop attribute is missing before") }
+        let attribute = tree.source.names.text(tree.now().code)
+        if attribute == "unroll" { control = 1 } else if attribute == "loop" { control = 2 } else { fail tree.unknown("a statement attribute that isn't known") }
+        tree.at += 1
+        tree.need(']')?
+        if !tree.is_word(W_FOR) { fail tree.unknown("a loop attribute before") }
+    }
+    let token = tree.now()
+    let line = token.line
+    if tree.passes('{') {
+        let own: Vec<u32> = []
+        while !tree.passes('}') { own.push(tree.statement(mut m)?) }
+        let (b, c) = tree.lay_list(own)
+        return tree.add(Node { form: .Block, line, b, c })
+    }
+    if tree.passes(';') { return tree.add(Node { form: .Block, line }) }
+    if token.kind == .Word {
+        match token.code {
+            W_IF => {
+                tree.at += 1
+                tree.need('(')?
+                let a = tree.whole_expression()?
+                tree.need(')')?
+                let b = tree.statement(mut m)?
+                let c = if tree.passes_word(W_ELSE) { tree.statement(mut m)? } else { 0 }
+                return tree.add(Node { form: .If, line, a, b, c })
+            }
+            W_FOR => {
+                tree.at += 1
+                tree.need('(')?
+                let a = tree.statement(mut m)?
+                let b = if tree.is(';') { 0 } else { tree.whole_expression()? }
+                tree.need(';')?
+                let c = if tree.is(')') { 0 } else { tree.whole_expression()? }
+                tree.need(')')?
+                let d = tree.statement(mut m)?
+                return tree.add(Node { form: .For, line, word: control, a, b, c, d })
+            }
+            W_RETURN => {
+                tree.at += 1
+                let a = if tree.is(';') { 0 } else { tree.whole_expression()? }
+                tree.need(';')?
+                return tree.add(Node { form: .Return, line, a })
+            }
+            W_BREAK => {
+                tree.at += 1
+                tree.need(';')?
+                return tree.add(Node { form: .Break, line })
+            }
+            W_DISCARD => {
+                tree.at += 1
+                tree.need(';')?
+                return tree.add(Node { form: .Discard, line })
+            }
+            W_STATIC => fail tree.unknown("a statement that isn't known")
+            _ => ()
+        }
+    }
+    if tree.is_word(W_CONST) || tree.named_type(tree.now()) != NONE && tree.ahead(1).kind == .Word { return tree.declaration(mut m, line)? }
+    let a = tree.whole_expression()?
+    tree.need(';')?
+    tree.add(Node { form: .Value, line, a })
+}
+
+priv fn Tree.declaration(mut tree: Tree, mut m: Draft, line: u32) -> u32 fails { Refused } {
+    let is_first = tree.passes_word(W_CONST)
+    let ty = tree.need_type()?
+    let is_fixed = tree.passes_word(W_CONST) || is_first
+    let own: Vec<u32> = []
+    loop {
+        let word = tree.need_word()?
+        let whole = tree.list_type(mut m, ty)?
+        tree.inner.push(word)
+        let a = if tree.passes('=') { tree.initial()? } else { 0 }
+        own.push(tree.add(Node { form: .Declare, line, word, ty: whole, a, bits: if is_fixed { 1 } else { 0 } }))
+        if !tree.passes(',') { break }
+    }
+    tree.need(';')?
+    if own.len() == 1 { return own[0] }
+    let (b, c) = tree.lay_list(own)
+    tree.add(Node { form: .Block, line, b, c, word: 1 })
+}
+
+/// What a variable begins with: a value, or several in brackets.
+fn Tree.initial(mut tree: Tree) -> u32 fails { Refused } {
+    let line = tree.now().line
+    if !tree.passes('{') { return tree.expression()? }
+    tree.goes_in()?
+    let own: Vec<u32> = []
+    while !tree.passes('}') {
+        own.push(tree.initial()?)
+        if !tree.passes(',') && !tree.is('}') { fail tree.unknown("a comma is missing before") }
+    }
+    tree.depth -= 1
+    let (b, c) = tree.lay_list(own)
+    tree.add(Node { form: .Several, line, b, c })
+}
+
+/// Expressions with commas between them.
+priv fn Tree.whole_expression(mut tree: Tree) -> u32 fails { Refused } {
+    let left = tree.expression()?
+    while tree.is(',') {
+        let line = tree.now().line
+        tree.at += 1
+        let b = tree.expression()?
+        left = tree.add(Node { form: .Pair, line, word: ',', a: left, b })
+        tree.not_too_deep(left)?
+    }
+    left
+}
+
+fn Tree.expression(mut tree: Tree) -> u32 fails { Refused } {
+    tree.goes_in()?
+    let made = tree.expression_here()?
+    tree.depth -= 1
+    tree.not_too_deep(made)?
+    made
+}
+
+priv fn Tree.expression_here(mut tree: Tree) -> u32 fails { Refused } {
+    let left = tree.pair(0)?
+    let token = tree.now()
+    if token.kind != .Mark { return left }
+    if token.code == '?' {
+        tree.at += 1
+        let b = tree.expression()?
+        tree.need(':')?
+        let c = tree.expression()?
+        return tree.add(Node { form: .Choose, line: token.line, a: left, b, c })
+    }
+    let op: u32 = match token.code {
+        0x3d => 0
+        M_ADD => '+'
+        M_SUBTRACT => '-'
+        M_MULTIPLY => '*'
+        M_DIVIDE => '/'
+        M_REST => '%'
+        _ => return left
+    }
+    tree.at += 1
+    let b = tree.expression()?
+    tree.add(Node { form: .Assign, line: token.line, word: op, a: left, b })
+}
+
+fn Tree.pair(mut tree: Tree, least: u32) -> u32 fails { Refused } {
+    let left = tree.one()?
+    while tree.now().kind == .Mark {
+        let token = tree.now()
+        // Bitwise AND binds between && and equality. Shifts bind between
+        // comparisons and addition. The preprocessor has its own operators.
+        let own = match token.code {
+            0x26 => 5u32
+            M_RIGHT_SHIFT => 9u32
+            _ => 2 * strength(token.code)
+        }
+        if own == 0 || own <= least { break }
+        tree.at += 1
+        let b = tree.pair(own)?
+        left = tree.add(Node { form: .Pair, line: token.line, word: token.code, a: left, b })
+    }
+    left
+}
+
+/// What stands behind a mark or a type in brackets.
+priv fn Tree.one_inside(mut tree: Tree) -> u32 fails { Refused } {
+    tree.goes_in()?
+    let made = tree.one()?
+    tree.depth -= 1
+    made
+}
+
+fn Tree.one(mut tree: Tree) -> u32 fails { Refused } {
+    let token = tree.now()
+    let line = token.line
+    if token.kind == .Mark {
+        let c = token.code
+        if c == '-' || c == '!' || c == '+' || c == M_MORE || c == M_LESS {
+            tree.at += 1
+            let a = tree.one_inside()?
+            return tree.add(Node { form: .Before, line, word: c, a })
+        }
+        if tree.is('(') && tree.named_type(tree.ahead(1)) != NONE && is_mark(tree.ahead(2), ')') {
+            tree.at += 1
+            let ty = tree.need_type()?
+            tree.need(')')?
+            let a = tree.one_inside()?
+            return tree.add(Node { form: .Cast, line, ty, a })
+        }
+    }
+    let own = tree.first()?
+    loop {
+        let (next, at) = (tree.now(), tree.now().line)
+        if tree.passes('.') {
+            let word = tree.need_word()?
+            if tree.passes('(') {
+                let (b, c) = tree.given()?
+                own = tree.add(Node { form: .Ask, line: at, word, a: own, b, c })
+            } else {
+                own = tree.add(Node { form: .Member, line: at, word, a: own })
+            }
+        } else if tree.passes('[') {
+            let b = tree.whole_expression()?
+            tree.need(']')?
+            own = tree.add(Node { form: .Index, line: at, a: own, b })
+        } else if next.kind == .Mark && (next.code == M_MORE || next.code == M_LESS) {
+            tree.at += 1
+            own = tree.add(Node { form: .Behind, line: at, word: next.code, a: own })
+        } else {
+            return own
+        }
+    }
+}
+
+/// What stands in the brackets of a call.
+fn Tree.given(mut tree: Tree) -> (u32, u32) fails { Refused } {
+    let own: Vec<u32> = []
+    while !tree.passes(')') {
+        own.push(tree.expression()?)
+        if !tree.passes(',') && !tree.is(')') { fail tree.unknown("a comma is missing before") }
+    }
+    tree.lay_list(own)
+}
+
+priv fn Tree.first(mut tree: Tree) -> u32 fails { Refused } {
+    let token = tree.now()
+    let line = token.line
+    match token.kind {
+        .Whole => {
+            tree.at += 1
+            tree.add(Node { form: .Whole, line, word: token.code, bits: token.bits })
+        }
+        .Real => {
+            tree.at += 1
+            tree.add(Node { form: .Real, line, word: token.code, bits: token.bits })
+        }
+        .Word => {
+            let ty = tree.named_type(token)
+            if ty != NONE {
+                tree.at += 1
+                if !tree.passes('(') { fail tree.refusal(line, "the type ${tree.source.names.text(token.code)} in the place of a value") }
+                let (b, c) = tree.given()?
+                return tree.add(Node { form: .Make, line, ty, b, c })
+            }
+            tree.at += 1
+            if token.code == W_TRUE || token.code == W_FALSE { return tree.add(Node { form: .Truth, line, bits: if token.code == W_TRUE { 1 } else { 0 } }) }
+            if token.code < W_MAIN { fail tree.refusal(line, "the word ${tree.source.names.text(token.code)}, which isn't known") }
+            if !tree.passes('(') { return tree.add(Node { form: .Name, line, word: token.code }) }
+            let (b, c) = tree.given()?
+            tree.add(Node { form: .Call, line, word: token.code, b, c })
+        }
+        _ => {
+            if !tree.passes('(') { fail tree.unknown("a value was expected instead of") }
+            let own = tree.whole_expression()?
+            tree.need(')')?
+            // Brackets matter to nobody but the reader of a comma.
+            own
+        }
+    }
+}

@@ -143,6 +143,7 @@ for line in Path(cases).read_text(encoding="utf-8").splitlines():
         for text in sorted(b.keys() - a.keys()):
             differ("report", "only the Rust app: " + text)
     if "control" in kinds and words[1] == "controls":
+        # The app's own still picture of the search tells no places.
         a, b = (Counter(place(x) for x in side["control"] if not x.startswith("find:")) for side in (ours, rust))
         for own in ((a - b) + (b - a)).elements():
             differ("control", f"{'ours' if own in a else 'the Rust app'}: {own}")

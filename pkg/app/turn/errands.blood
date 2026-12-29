@@ -13,6 +13,8 @@ pub service Errands {
     fn read(move part: ControlsRead)
     /// The pictures of a page that plays (played.blood).
     fn play(move task: PlayTask)
+    /// A widget to be laid out (laying_beside.blood).
+    fn lay(move task: LayTask)
     fn throw_away(move old: Old)
     /// Without a window it counts for nothing.
     fn ask(move ask: window.Ask)
@@ -33,12 +35,13 @@ pub service Errands {
 /// Of a hidden session and of a script.
 ///
 ///     provide { Hidden(beside, installed, closing, cards, folders) } { .. app.act(event) .. }
-pub layer Hidden(beside: view Beside, installed: view std.sync.Channel<InstalledWork>, closing: view Closing, cards: view std.sync.Channel<CardOrder>, folders: view std.sync.Channel<WatchOrder>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+pub layer Hidden(beside: view Beside, installed: view std.sync.Channel<InstalledWork>, closing: view Closing, cards: view std.sync.Channel<CardOrder>, folders: view std.sync.Channel<WatchOrder>): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
     fn send(move work: Work) { beside.send(move work) }
     fn order(move work: InstalledWork) { let _ = installed.send(move work) }
     fn film(move job: FilmJob) { beside.film(move job) }
     fn read(move part: ControlsRead) { beside.read(move part) }
     fn play(move task: PlayTask) { beside.play(move task) }
+    fn lay(move task: LayTask) { beside.lay(move task) }
     fn throw_away(move old: Old) { beside.throw_away(move old) }
     fn ask(move ask: window.Ask) { let _ = move ask }
     fn open_card(window: Option<wgpu.Window>) { let _ = cards.send(.Open(window)) }
@@ -49,12 +52,13 @@ pub layer Hidden(beside: view Beside, installed: view std.sync.Channel<Installed
     fn say_saving(is_saving: bool) { closing.say_saving(is_saving) }
 }
 /// Of a window, whose desktop runs on the main thread.
-pub layer InWindow(beside: view Beside, installed: view std.sync.Channel<InstalledWork>, closing: view Closing, cards: view std.sync.Channel<CardOrder>, folders: view std.sync.Channel<WatchOrder>, asks: view std.sync.Channel<window.Ask>, bell: window.Bell): Errands needs { std.sys.Fs, wgpu.Gpu, window.System, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+pub layer InWindow(beside: view Beside, installed: view std.sync.Channel<InstalledWork>, closing: view Closing, cards: view std.sync.Channel<CardOrder>, folders: view std.sync.Channel<WatchOrder>, asks: view std.sync.Channel<window.Ask>, bell: window.Bell): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz, window.System, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
     fn send(move work: Work) { beside.send(move work) }
     fn order(move work: InstalledWork) { let _ = installed.send(move work) }
     fn film(move job: FilmJob) { beside.film(move job) }
     fn read(move part: ControlsRead) { beside.read(move part) }
     fn play(move task: PlayTask) { beside.play(move task) }
+    fn lay(move task: LayTask) { beside.lay(move task) }
     fn throw_away(move old: Old) { beside.throw_away(move old) }
     fn ask(move ask: window.Ask) {
         if ask is .Lay { shows, .. } && shows { app.base.reached("first picture painted") }

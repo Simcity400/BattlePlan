@@ -29,19 +29,29 @@ pub fn run(data: Option<str>) -> u8 needs { Showing } {
     match (try recorder.native.Chosen.find(setup)) {
         .Ok(.Some(_)) => show_recorder(setup, data)
         .Ok(.None) => match (try recorder.proton.show_panel(setup)) { .Ok(_) => 0, .Err(refused) => show_reason(setup.folders, data, refused.why) }
-        .Err(refused) => show_reason(setup.folders, data, refused.why)
+        .Err(refused) => if has_live_recorder(setup) { show_recorder(setup, data) } else { show_reason(setup.folders, data, refused.why) }
     }
+}
+/// Whether a native recorder for this profile is already answering on its socket.
+priv fn has_live_recorder(setup: recorder.proton.Setup) -> bool needs { Showing } {
+    let .Ok(name) = (try tray.program.pipe_name()) else { return false }
+    let .Ok(profile) = (try setup.folders.config()) else { return false }
+    let .Ok(data) = (try setup.folders.data()) else { return false }
+    let .Ok(envelope) = (try ask_within(name, request("record status", profile, data, .None, []), 2 * SECOND, { => false })) else { return false }
+    let .Some(reply) = agent.Reply.from_envelope(envelope) else { return false }
+    reply.result.is_ok()
 }
 priv fn show_recorder(setup: recorder.proton.Setup, data: Option<str>) -> u8 needs { Showing } {
     let name = tray.program.pipe_name() catch { broken => return show_reason(setup.folders, data, broken.why) }
     let profile = setup.folders.config() catch { none => return show_reason(setup.folders, data, none.why) }
+    let data_folder = setup.folders.data() catch { none => return show_reason(setup.folders, data, none.why) }
     let variables = std.sys.Env.snapshot()
-    provide { There.Live(name, profile) } { provide { Remote(data, variables.clone()) } { show(setup, variables, true) } }
+    provide { There.Live(name, profile, data_folder) } { provide { Remote(data, variables.clone()) } { show(setup, variables, true) } }
 }
 /// Says in the window why there is no recorder. BattlePlan can be opened from it, where that is mended.
 priv fn show_reason(folders: sys.process.Folders, data: Option<str>, why: str) -> u8 needs { Showing } {
     let (setup, variables) = (recorder.proton.Setup.new(folders), std.sys.Env.snapshot())
-    provide { There.Live("", "") } {
+    provide { There.Live("", "", "") } {
         There.hears(unavailable(why, 0))
         provide { Remote(data, variables.clone()) } { show(setup, variables, false) }
     }
@@ -191,7 +201,7 @@ fn keep_following(setup: recorder.proton.Setup, words: std.sync.Channel<Word>, t
 fn follow(words: std.sync.Channel<Word>, told: std.sync.Channel<window.Told>) -> LineEnd needs { There, Asking } {
     let last = std.sync.Atomic<u64>.new(std.sys.Clock.now())
     let (is_silent, has_met) = (std.sync.Atomic<bool>.new(false), std.sync.Atomic<bool>.new(false))
-    let ended = try listen(There.name(), request(tray.answers.FOLLOW, There.profile(), .None, []), .None, { =>
+    let ended = try listen(There.name(), request(tray.answers.FOLLOW, There.profile(), There.data(), .None, []), .None, { =>
         let is_late = has_met.load(.Acquire) && std.sys.Clock.now().saturating_sub(last.load(.Acquire)) >= SILENT
         if is_late && !is_silent.swap(true, .AcqRel) { tell(words, told, .Lost("BattlePlan Recorder isn\u{2019}t answering.")) }
         There.is_closing()

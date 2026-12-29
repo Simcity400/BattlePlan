@@ -1,0 +1,117 @@
+/// The trees that a picture can show, taken out of the parts of the map in which the game draws them whole: a part is 256 pixels wide, and a camera near the ground sees a few of a hundred of its trees.
+/// They stay in the game's order, for their edges blend.
+namespace map.ground
+
+/// What is known of all trees without looking at each: where the rows of trees begin, and how far one reaches from the place where it stands.
+struct TreeRows {
+    /// The trees as the card has them.
+    words: Vec<u32> = []
+    /// The first tree of each row, and behind the last row the number of trees. A row runs from west to east.
+    firsts: Vec<u32> = []
+    /// By bucket its first row, and behind the last one the number of rows.
+    of_bucket: Vec<u32> = []
+    /// Between which heights trees are seen, and how far to each side.
+    low: f32 = 0.0
+    high: f32 = 0.0
+    reach: f32 = 0.0
+}
+
+/// How much larger a shader may make a tree than its file has it. The game's own makes one up to a quarter higher.
+priv const GROWS: f32 = 2.0
+
+/// `size`: how far the farthest corner of a tree is from its foot.
+fn TreeRows.of(field: TreeField, size: f32) -> TreeRows {
+    let out = TreeRows { words: [number.to_bits() for number in field.trees], reach: size * GROWS, low: std.f32.MAX, high: std.f32.MIN }
+    for bucket in field.buckets {
+        out.of_bucket.push(out.firsts.len().to_u32())
+        let last = std.f32.NAN
+        for tree in bucket.first..bucket.first + bucket.count {
+            let at = tree.to_u64() * TREE_WORDS
+            let (height, north) = (field.trees[at + 1], field.trees[at + 2])
+            if north != last { out.firsts.push(tree) }
+            last = north
+            // On a slope one side of it stands lower, and the other higher.
+            let leans = size * GROWS * (field.trees[at + 4].abs() + field.trees[at + 5].abs())
+            out.low = out.low.min(height - leans)
+            out.high = out.high.max(height + leans + size * GROWS)
+        }
+    }
+    out.of_bucket.push(out.firsts.len().to_u32())
+    out.firsts.push((field.trees.len() / TREE_WORDS).to_u32())
+    out
+}
+priv fn TreeRows.east(rows: TreeRows, tree: u64) -> f32 { std.f32.from_bits(rows.words[tree * TREE_WORDS]) }
+
+/// The first tree of a row that stands at `east` or farther to the east.
+priv fn TreeRows.from_east(rows: TreeRows, first: u64, end: u64, east: f32) -> u64 {
+    let (low, high) = (first, end)
+    while low < high {
+        let middle = (low + high) / 2
+        if rows.east(middle) < east { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The trees of the batches of a view that stand in one piece of the map.
+struct NearTrees {
+    /// For which piece they were taken, or none when the whole batches are drawn.
+    held: Option<map.base.Footing> = .None
+    /// Of which batches.
+    taken_of: u64 = 0
+    batches: Vec<Vec<TreeBatch>> = []
+    before: Vec<Vec<TreeBatch>> = []
+    words: map.base.Words = map.base.Words {}
+    buffer: map.base.Growing = map.base.Growing { label: "trees in sight", usage: wgpu.BufferUsage.VERTEX }
+}
+
+fn NearTrees.release(mut near: NearTrees) needs { wgpu.Gpu } { near.buffer.release() }
+
+/// Takes them for the piece that is seen `now`, if those that are there don't serve it. `version`: of the whole batches. Whether other commands draw them than before.
+fn NearTrees.follow(mut near: NearTrees, trees: Trees, whole: Vec<Vec<TreeBatch>>, version: u64, copies: [f32], now: Option<map.base.Footing>, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let was_near = near.held is .Some(_)
+    let .Some(seen) = now else {
+        near.held = .None
+        return was_near
+    }
+    if near.taken_of == version && near.held is .Some(held) && held.serves(seen) { return false }
+    let held = seen.farther()
+    std.mem.swap(mut near.batches, mut near.before)
+    near.take(trees.rows, whole, copies, held)
+    near.held = .Some(held)
+    near.taken_of = version
+    let is_new = near.buffer.fit(card, std.num.max(near.words.len() * 4, TREE_WORDS * 4), 16384)?
+    writes.put(near.buffer.buffer(), 0, near.words.view_of())
+    is_new || !was_near || near.batches != near.before
+}
+
+/// Copies the trees of each batch that stand on the piece, row by row.
+fn NearTrees.take(mut near: NearTrees, rows: TreeRows, whole: Vec<Vec<TreeBatch>>, copies: [f32], piece: map.base.Footing) {
+    near.words.clear()
+    near.batches.clear()
+    let ends = piece.ends()
+    for copy in 0..whole.len() {
+        let kept: Vec<TreeBatch> = []
+        // Parts of the map beside one another have rows at the same places.
+        let known_at = std.f32.NAN
+        let known: Option<[f32; 2]> = .None
+        for batch in whole[copy] {
+            let first_tree = (near.words.len() / TREE_WORDS).to_u32()
+            for row in rows.of_bucket[batch.bucket.to_u64()].to_u64()..rows.of_bucket[batch.bucket.to_u64() + 1].to_u64() {
+                let (first, end) = (rows.firsts[row].to_u64(), rows.firsts[row + 1].to_u64())
+                let north = std.f32.from_bits(rows.words[first * TREE_WORDS + 2])
+                if north + rows.reach < ends[1] || north - rows.reach > ends[3] { continue }
+                if north != known_at {
+                    known_at = north
+                    known = piece.span(north - rows.reach, north + rows.reach)
+                }
+                let .Some(span) = known else { continue }
+                let from_ = rows.from_east(first, end, span[0] - copies[copy] - rows.reach)
+                let to = rows.from_east(from_, end, span[1] - copies[copy] + rows.reach)
+                near.words.add(rows.words[from_ * TREE_WORDS..to * TREE_WORDS])
+            }
+            let count = (near.words.len() / TREE_WORDS).to_u32() - first_tree
+            if count > 0 { kept.push(TreeBatch { first_tree, trees: count, ..batch }) }
+        }
+        near.batches.push(kept)
+    }
+}

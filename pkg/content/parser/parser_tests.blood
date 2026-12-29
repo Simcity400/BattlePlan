@@ -34,3 +34,13 @@ test "a file that could not be read hides what came before it" {
     assert coverage.unknown("late") is .None
     assert coverage.before_first("early") is .None
 }
+
+test "quoted texts and the ends of words are as they are written" {
+    let document = parse("a=\"\" b=\"plain\" c=\"with \\\"signs\\\\\" d=\"back\\slash\"")?
+    assert [item.value.scalar_str() ?? "?" for item in document.items] == ["", "plain", "with \"signs\\", "back\\slash"]
+    assert (try parse("a=\"open")) is .Err(_) && (try parse("a=\"nul\0\"")) is .Err(_)
+    for byte in 0u32..256 {
+        let own = byte.to_u8()
+        assert ends_word(own) == (own is ' ' | '\t' | '\n' | '\r' | 12 | '{' | '}' | '=' | '<' | '>' | '"' | '#')
+    }
+}

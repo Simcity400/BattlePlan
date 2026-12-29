@@ -1,5 +1,14 @@
 folders = ["pkg/facts/all", "pkg/facts/air", "pkg/facts/production", "pkg/facts/shared", "pkg/views/air", "pkg/views/production", "pkg/views/shared", "pkg/views/world", "apps/parity/charts-now"]
 
+# `parity_charts_now RECORDING GAME USER CACHE time|same|alone|said|views N [DATASET ..]` (its head says what each prints). It asks every question for lines over time that any view of the
+# catalogue asks with any two of its choices, whether a built-in page has it or not. Nothing of the Rust app is held against it: its charts of whole datasets are held in charts.toml, and
+# here what a chart asks for is held against the chart of the whole dataset.
+#
+# uk8, 28 December 2026:
+# - narrow charts against those of all lines (`same`): 344 charts, 55,623,235 figures, 0 differ (569fd7e8ef); 172 charts, 28,480,058 figures, 0 differ (f681bbd960).
+# - each line as it was drawn on from hour to hour against the same hour alone (`alone`): 531 charts, 448,330 lines, 0 differ, at both.
+# - the picture of each view out of the lines that it asks for against the one out of all (`views`): 824 pictures, 0 differ (25baeb2d7d); the run ended before Ships Produced and Naval Supremacy.
+# - planted, each figure moved by one: found (b36f8326fe).
 
 [[cost]]
 what = "one chart from nothing, uk8, the shortest of 15 on a sandbox of eight threads that others used too (f681bbd960), before: all lines of the dataset (535b2c1c64 and before)"
@@ -12,3 +21,11 @@ ours = "Equipment Produced 2,330 to 250; stockpile of one country 2,220 to 900; 
 [[cost]]
 what = "blocks of half a year cut in two on eight threads, by turns, three rounds"
 ours = "one and a half to three times as long: each part reads its tables from the beginning. Taken out again (146bf77f5d)"
+
+[[cost]]
+what = "the turn of another choice in a widget whose page rests (`switch`), sandboxes of eight threads with two to three times as much to do; before (69ec3f71bc, the reader's figures): each choice was drawn"
+ours = "uk8 2.0 ms in the middle, 95 of 100 at most 10.5, the largest 22 (228 to 800 for a type, 121 to 387 for a country); 22 years 1.8, 15, 24 (1,557 to 4,319 and 377 to 825)"
+
+[[cost]]
+what = "what it is cut from, drawn once nothing on the screen is missing and waited for by nobody"
+ours = "uk8 0.4 to 3.9 s and 0.4 to 5 s of processors for each dataset, 22 years 0.5 to 6 s and 2 to 18 s; a chart that is opened in the middle of it takes 1.38 times (uk8) and 1.09 times (22 years) as long as alone, in the middle of 143 and 28"

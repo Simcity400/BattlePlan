@@ -1,16 +1,16 @@
 namespace collector.divisions.panels
 
-priv const SUMS: u64 = collector.divisions.FREE
+const SUMS: u64 = collector.divisions.FREE
 priv const STORE: u64 = collector.divisions.FREE + 0x1000
 priv const ENTRIES: u64 = collector.divisions.FREE + 0x1800
 priv const FIRST_ENTRY: u64 = collector.divisions.FREE + 0x2000
 priv const SECOND_ENTRY: u64 = collector.divisions.FREE + 0x2200
-priv const MEMBER: u64 = collector.divisions.FREE + 0x3000
-priv const NINE: u64 = 9 << 32 | 51
+const MEMBER: u64 = collector.divisions.FREE + 0x3000
+const NINE: u64 = 9 << 32 | 51
 priv const EIGHT: u64 = 8 << 32 | 51
 
 /// The small world, in which every division has numbers, men and a pool of equipment. All three share one block of numbers. A2 has been without supply for three days.
-priv fn dressed_world() -> collector.divisions.World {
+fn dressed_world() -> collector.divisions.World {
     let world = collector.divisions.small_world()
     world.global(exe.Rva { at: 0x033e_0008 }, [500])
     world.table(SUMS, engine.army.SubUnitDefinition.VTABLE_RVA)
@@ -54,7 +54,7 @@ priv fn put_history(mut world: collector.divisions.World, entries: u64) {
     }
 }
 /// Gives A1 a name that the player typed, the third of its kind.
-priv fn put_name(mut world: collector.divisions.World, typed: [u8], name: [u8]) {
+fn put_name(mut world: collector.divisions.World, typed: [u8], name: [u8]) {
     world.u64(collector.divisions.A1 + engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset, MEMBER)
     world.table(MEMBER, engine.army.NameGroupMember.VTABLE_RVA)
     world.u32(MEMBER + engine.army.NameGroupMember.TYPE.offset, 1)
@@ -70,6 +70,7 @@ priv fn read_in(mut panels: Panels, world: collector.divisions.World, hour: i32,
     let reader = collector.divisions.CensusReader.new()
     provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
         let census = reader.read_alone(at)
+        panels.each_picture() { mut picture => picture.begins_alone() }
         panels.read_alone(at, census, BLIND, has_status)
         panels.read_border_stats(fighting)
     }
@@ -88,7 +89,7 @@ priv fn cells_at(cells: record.columnar.writer.Batch, row: u64) -> (record.rows.
     (one, mask)
 }
 /// The rows that were told, whole or in part. What is as it was is blank.
-priv fn rows_of<R: std.Clone + record.rows.Row>(told: collector.projection.Told<R>) -> Vec<R> {
+fn rows_of<R: std.Clone + record.rows.Row>(told: collector.projection.Told<R>) -> Vec<R> {
     match told {
         .Whole(rows) => rows.clone()
         .Changed { rows, .. } => rows.clone()
@@ -346,16 +347,16 @@ test "what a division needs to be carried is found by its place, or by its numbe
     assert transport_of(plans, 7, 3).is_some() && transport_of(plans, 1, 8).is_none() && transport_of(plans, 0, 4).is_none() && transport_of([], 0, 4).is_none()
 }
 
-priv struct Dice { seed: u64 }
-priv fn Dice.below(mut dice: Dice, most: u64) -> u64 {
+struct Dice { seed: u64 }
+fn Dice.below(mut dice: Dice, most: u64) -> u64 {
     dice.seed = dice.seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
     (dice.seed >> 33) % most
 }
 /// Where the ways of the divisions lie, and their men.
-priv const WAY: u64 = collector.divisions.FREE + 0x4000
+const WAY: u64 = collector.divisions.FREE + 0x4000
 priv const MEN: u64 = collector.divisions.FREE + 0x5000
 /// Something happens to a division: it goes another way, or the same way on, its men come from elsewhere, or only what runs on does.
-priv fn happens(mut world: collector.divisions.World, mut dice: Dice) {
+fn happens(mut world: collector.divisions.World, mut dice: Dice) {
     let which = dice.below(3)
     let army = [collector.divisions.A1, collector.divisions.A2, collector.divisions.A3][which]
     match dice.below(12) {
@@ -376,11 +377,24 @@ priv fn happens(mut world: collector.divisions.World, mut dice: Dice) {
 }
 priv fn at_once(mut panels: Panels, mut speeds: collector.divisions.speeds.Speeds, census: collector.divisions.Census, at: collector.projection.At) needs { collector.core.Reading } {
     speeds.read(at, census, collector.divisions.speeds.Templates { templates: collector.observe.changes.divisions.ARMY_STATS, subunits: collector.observe.changes.divisions.ARMY_STATS }, true)
+    panels.each_picture() { mut picture => picture.begins_alone() }
     panels.read_alone(at, census, BLIND, true)
 }
 
-/// The states without their supply, which is a sample of once a day and of a new division.
-priv fn unsampled(rows: [engine.army.StatusRow]) -> Vec<engine.army.StatusRow> { [engine.army.StatusRow { supply: .None, supply_origins_start: 0, supply_failure: .None, ..row.clone() } for row in rows] }
+/// Whether two parts of the same divisions say the same of each, wherever its lists lie. The supply is left out: it is a sample of once a day and of a new division.
+fn Part.is_alike(part: Part, other: Part) -> bool {
+    if part.kept.len() != other.kept.len() || part.status.len() != other.status.len() || part.movement.len() != other.movement.len() || part.land.len() != other.land.len() { return false }
+    if part.wishes.common != other.wishes.common || part.wishes.designs != other.wishes.designs { return false }
+    if part.movement.is_empty() { return true }
+    for i in 0..part.kept.len() {
+        let (mine, theirs) = (part.before(i), other.before(i))
+        let way = engine.army.MovementRow { path_start: mine.movement.path_start, alternate_start: mine.movement.alternate_start, combat_references: mine.movement.combat_references.clone(), ..theirs.movement.clone() }
+        if mine.movement != way || mine.way != theirs.way || mine.other_way != theirs.other_way || mine.battles != theirs.battles || mine.land != theirs.land || mine.shown != theirs.shown { return false }
+        if part.status.len() == 1 && unsampled(part.status[0].rows[i]) != unsampled(other.status[0].rows[i]) { return false }
+    }
+    true
+}
+priv fn unsampled(row: engine.army.StatusRow) -> engine.army.StatusRow { engine.army.StatusRow { supply: .None, supply_origins_start: 0, supply_failure: .None, ..row.clone() } }
 
 test "what is kept of ways, men and states is what a reader finds who sees them for the first time" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
@@ -406,12 +420,10 @@ test "what is kept of ways, men and states is what a reader finds who sees them 
                 at_once(mut fresh, mut fresh_speeds, whole, at)
                 reader.takes_back(move census)
             }
-            assert (panels.refusals.movement is .Some(_)) == (fresh.refusals.movement is .Some(_)) && panels.movements.len() == fresh.movements.len()
-            for i in 0..panels.movements.len() { assert panels.movements[i].rows == fresh.movements[i].rows && panels.movements[i].paths == fresh.movements[i].paths && panels.movements[i].combat_references == fresh.movements[i].combat_references }
-            if panels.movements.len() == 1 && !panels.movements[0].paths.is_empty() { walked += 1 }
-            assert panels.lands.len() == 1 && panels.lands[0].rows == fresh.lands[0].rows && panels.lands[0].contributors == fresh.lands[0].contributors
-            assert panels.states.len() == fresh.states.len()
-            for i in 0..panels.states.len() { assert unsampled(panels.states[i].rows) == unsampled(fresh.states[i].rows) }
+            assert (panels.refusals.movement is .Some(_)) == (fresh.refusals.movement is .Some(_)) && panels.parts.len() == 1 && fresh.parts.len() == 1
+            assert panels.parts[0].is_alike(fresh.parts[0])
+            if panels.parts[0].movement.len() == 1 && !panels.parts[0].movement[0].paths.is_empty() { walked += 1 }
+            assert panels.wrong().0.is_empty()
             assert speeds.is_alike(fresh_speeds)
             let _ = tell_at(mut panels, hour)
             if is_lost {

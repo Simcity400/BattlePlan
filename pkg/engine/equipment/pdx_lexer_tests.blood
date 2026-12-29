@@ -12,7 +12,7 @@ priv fn words_of(made: Made) -> Result<Vec<u8>, engine.memory.Refused> {
 priv fn words_read() -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let rows: Vec<PdxLexerRow> = [std.Default.default()]
     let text = std.bytes.of_str("old")
-    let read = try PdxLexer.walk(mut rows, mut text)
+    let read = try PdxLexer.walk(0, mut rows, mut text)
     if read is .Err(_) { assert rows.len() == 1 && text.len() == 3 }
     read?
     assert rows[1..] == [PdxLexerRow { token: 0, text_start: 3, text_len: 1 }, PdxLexerRow { token: 1, text_start: 4, text_len: 2 }]

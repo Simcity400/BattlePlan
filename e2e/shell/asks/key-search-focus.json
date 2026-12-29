@@ -1,0 +1,21 @@
+{
+ "about": "Returning from About leaves the key binding search unfocused until the user selects it again.",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [
+    {"opened": "$(campaign)"}, {"app": {"Go": {"Settings": "KeyBindings"}}}, 5,
+    {"press": "Find An Action Or Key"}, 1, {"text": "zoomzzzz"}, 4, {"snapshot": "typed"},
+    {"app": {"Go": {"Settings": "About"}}}, 5, {"text": "z"}, 1, {"snapshot": "about"},
+    {"app": {"Go": {"Settings": "KeyBindings"}}}, 5, {"snapshot": "back"},
+    {"text": "x"}, 3, {"snapshot": "unfocused"},
+    {"press": "Find An Action Or Key"}, 1, {"text": "x"}, 3],
+   "size": "1920x1200",
+   "so": [
+    "search = lambda seen: node(seen, 'Find An Action Or Key', 'TextInput')",
+    "search(typed).focused and search(typed).value == 'zoomzzzz'",
+    "search(about) is None and not search(back).focused and search(back).value == search(typed).value",
+    "not search(unfocused).focused and search(unfocused).value == search(back).value",
+    "search(it).focused and search(it).value != search(back).value and 'x' in search(it).value"]}
+ ]
+}

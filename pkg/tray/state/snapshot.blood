@@ -84,7 +84,8 @@ pub struct Snapshot {
     @game.json.Serde(rename: "settingsDiffer", leave_out: true) pub settings_differ: Option<str> = .None
     /// Nobody can say which files the game has loaded, and why. Its hours are recorded, and what is read from its files is withheld.
     @game.json.Serde(rename: "contentUnknown", leave_out: true) pub content_unknown: Option<str> = .None
-    /// So many hours are not written yet.
+    /// So many hours are not written yet: while the game runs, while its recording is being saved when that takes longer than a second, and behind that, when it was saved while they waited. 0 there when
+    /// nobody can say how many.
     @game.json.Serde(leave_out: true) pub behind: Option<u64> = .None
     /// Another one for each campaign that is loaded, so that an answer never meets the wrong one.
     @game.json.Serde(rename: "sessionKey", leave_out: true) pub session_key: Option<u64> = .None

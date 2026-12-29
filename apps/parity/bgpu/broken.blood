@@ -1,0 +1,169 @@
+/// What becomes of the program when the library makes a mistake inside itself: the card is lost with words, the program lives, and the
+/// next card is as good as the first, for all threads. broken.py lays the mistakes into a copy of the library; each happens only
+/// where a call brings the size or the name below.
+namespace parity_bgpu
+
+/// In `Queue::write_buffer`, under the lock of the card.
+const BREAKS_WRITE: u64 = 47_820
+/// In `Device::create_buffer`, under the lock of the card, where a handle is asked for.
+const BREAKS_BUFFER: u64 = 47_824
+/// In the encoder, while nobody else can have it.
+const BREAKS_COPY: u64 = 47_828
+/// In the encoder, where the handle of a pass is asked for.
+const BREAKS_PASS: str = "breaks"
+
+/// What went another way than it has to, the first of it in words.
+struct Odd { count: u64 = 0, first: str = "" }
+
+priv fn note(odd: std.sync.Mutex<Odd>, what: str) {
+    std.sync.Mutex.with(odd, |mut o: Odd| {
+        if o.count == 0 { o.first = what.clone() }
+        o.count += 1
+    })
+}
+
+/// Holds that the card said it is lost.
+priv fn is_lost<T: ?Discard>(odd: std.sync.Mutex<Odd>, what: str, move answer: Result<T, wgpu.CardFault>, drop_it: |move T| -> () from { drop_it }) {
+    match move answer {
+        .Ok(value) => {
+            drop_it(move value)
+            note(odd, "$what: done, on a lost card")
+        }
+        .Err(fault) => if !fault.lost { note(odd, "$what: ${fault.why}") }
+    }
+}
+
+/// Every kind of call on a card that is gone. None may end the program, or never come back.
+priv fn after_the_loss(card: wgpu.Card, made: Made, target: wgpu.Buffer, odd: std.sync.Mutex<Odd>) needs { wgpu.Gpu } {
+    is_lost<wgpu.Buffer>(odd, "a buffer", move try { card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST })? }, |move b: wgpu.Buffer| { b.release() })
+    is_lost<()>(odd, "a write", move try { card.write(target, 0, [1, 2, 3, 4])? }, |move _n: ()| {})
+    is_lost<wgpu.CommandBuffer>(odd, "a list", move try { made.listed(card, 0, 10)? }, |move c: wgpu.CommandBuffer| { c.discard() })
+    is_lost<wgpu.Texture>(odd, "a picture", move try { card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 8, height: 8 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.COPY_DST })? }, |move t: wgpu.Texture| { t.release() })
+    is_lost<wgpu.TextureView>(odd, "a view", move try { card.new_view(made.pictures[0], wgpu.ViewAsk { format: .Rgba8Unorm })? }, |move v: wgpu.TextureView| { v.release() })
+    is_lost<wgpu.RenderPipeline>(odd, "a pipeline", move try { new_pipeline(card, made.shapes, made.module)? }, |move p: wgpu.RenderPipeline| { p.release() })
+}
+
+/// The mistake itself, and what the thread that met it hears next.
+priv fn breaks(card: wgpu.Card, made: Made, target: wgpu.Buffer, how: str) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    match how {
+        "write" => card.write(target, 0, Vec.filled(BREAKS_WRITE, 7u8))?
+        "buffer" => card.new_buffer(wgpu.BufferAsk { size: BREAKS_BUFFER, usage: wgpu.BufferUsage.COPY_DST })?.release()
+        "copy" => {
+            let encoder = card.encoder()
+            encoder.copy_span(wgpu.Span { buffer: made.spots, at: 0, len: BREAKS_COPY }, target, 0)
+            encoder.copy_span(wgpu.Span { buffer: made.spots, at: 0, len: 16 }, target, 0)
+            encoder.finish()?.discard()
+        }
+        "pass" => {
+            let encoder = card.encoder()
+            let pass = encoder.render(BREAKS_PASS, [wgpu.ColorAttachment { view: made.views[0], load: .Clear }], .None)
+            pass.set_pipeline(made.pipelines[0])
+            pass.end()
+            encoder.finish()?.discard()
+        }
+        _ => fail wgpu.CardFault { why: "no mistake is called $how" }
+    }
+}
+
+const WIDE: u32 = 256
+const TALL: u32 = 64
+priv fn row_of(round: u64, y: u64) -> Vec<u8> { Vec.filled((WIDE * 4).to_u64(), ((round * 31 + y * 7) % 251).to_u8()) }
+
+/// On a new card two threads draw, one writes texels and one makes buffers, while whoever still has the old card goes on asking it. All pictures and texels are right every time.
+priv fn crowd(mut card: wgpu.Card, meter: sys.process.Meter, old: wgpu.Card, before: Made, target: wgpu.Buffer, rounds: u64, odd: std.sync.Mutex<Odd>) -> u64 needs { wgpu.Gpu, std.tasks.Tasks, sys.process.Native } fails { wgpu.CardFault } {
+    let made = Made.new(card, 2, 40)?
+    defer Made.release(move made)
+    let _ = send_in_turn(mut card, made, meter, 2, 40)?
+    let (right, wrong) = (read_all(mut card, made)?, 0u64)
+    let texels = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: WIDE, height: TALL }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.COPY_DST | wgpu.TextureUsage.COPY_SRC })?
+    defer texels.release()
+    for round in 0..rounds {
+        std.tasks.par_for([who for who in 0u64..6]) { who =>
+            let hand = card.again()
+            defer wgpu.Card.close(move hand)
+            let answer = try {
+                if who < 2 {
+                    for _ in 0..4 {
+                        let commands = made.listed(hand, who, 40)?
+                        let _ = hand.send_one(move commands)?
+                    }
+                } else if who == 2 {
+                    for y in 0..TALL.to_u64() { hand.write_texture(wgpu.Texels { y: y.to_u32(), ..wgpu.Texels.of(texels) }, row_of(round, y), WIDE * 4, 1, wgpu.Extent { width: WIDE, height: 1 })? }
+                } else if who == 3 {
+                    for size in 1u64..60 { hand.new_filled(wgpu.BufferAsk { size: size * 16, usage: wgpu.BufferUsage.UNIFORM }, Vec.filled(size * 16, 9u8))?.release() }
+                }
+            }
+            if answer is .Err(fault) { note(odd, "round $round, thread $who on the new card: ${fault.why}") }
+            if who > 3 { after_the_loss(old, before, target, odd) }
+        }
+        let seen = card.read_texture(texels, .Rgba8Unorm, WIDE, TALL)?
+        for y in 0..TALL.to_u64() { if seen[y * (WIDE * 4).to_u64()..(y + 1) * (WIDE * 4).to_u64()] != row_of(round, y) { wrong += WIDE.to_u64() } }
+        if read_all(mut card, made)? != right { wrong += 1_000_000 }
+    }
+    wrong
+}
+
+/// The card shows one cleared picture in the window, or says why it can't.
+priv fn shows(mut card: wgpu.Card, mut surface: wgpu.Surface) -> str needs { wgpu.Gpu } {
+    let done = try {
+        let offer = surface.offer(card)?
+        let format = offer.format() ?? .Bgra8Unorm
+        surface.configure(card, wgpu.SurfaceAsk { width: 320, height: 200, format, present: offer.present(false) })?
+        for _ in 0..3 { if !show_one(mut card, mut surface, format, false)? { fail wgpu.CardFault { why: "the window gave no picture" } } }
+    }
+    match done { .Ok(_) => "", .Err(fault) => fault.why.clone() }
+}
+
+fn broken(how: str, meter: sys.process.Meter) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, sys.process.Native } fails { wgpu.CardFault, std.sys.IoError } {
+    let ask = wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)
+    if !(std.os.target() is .Windows) {
+        let card = wgpu.Card.open(ask)?
+        return broken_on(move card, Vec.new_linear(), .None, ask, how, meter)?
+    }
+    let instance = Windows.module(0)
+    let window = Windows.create(0, 32_770, 0, 0x8000_0000, 0, 0, 320, 200, 0, 0, instance, 0)
+    defer { let _ = Windows.destroy(window) }
+    let place: wgpu.Window = .Windows { instance, window }
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    let shown: Vec<wgpu.Surface> = Vec.new_linear()
+    shown.push_linear(move surface)
+    broken_on(move card, move shown, .Some(place), ask, how, meter)?
+}
+
+/// Several threads meet the mistake at once, each with a hand of its own as in the app.
+priv fn broken_on(move card: wgpu.Card, move surfaces: Vec<wgpu.Surface>, place: Option<wgpu.Window>, ask: wgpu.CardAsk, how: str, meter: sys.process.Meter) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio, sys.process.Native } fails { wgpu.CardFault, std.sys.IoError } {
+    defer wgpu.Card.close(move card)
+    defer surfaces.drain_with(|move s: wgpu.Surface| { s.close() })
+    std.sys.Stdio.write_out("wgpu ${wgpu.version()} on ${card.about.name}\n")?
+    let odd = std.sync.Mutex.new(Odd {})
+    defer { let _ = std.sync.Mutex.into_inner(move odd) }
+    let before = if surfaces.len_linear() > 0 { shows(mut card, mut surfaces[0]) } else { "" }
+    let made = Made.new(card, 1, 200)?
+    defer Made.release(move made)
+    let target = card.new_buffer(wgpu.BufferAsk { size: 64_000, usage: wgpu.BufferUsage.COPY_DST })?
+    defer target.release()
+    let started = std.sync.Atomic.new(0u64)
+    std.tasks.par_for([0u64, 1, 2]) { who =>
+        let hand = card.again()
+        defer wgpu.Card.close(move hand)
+        let _ = started.fetch_add(1u64, .SeqCst)
+        while started.load(.SeqCst) < 3 {}
+        if who < 2 { is_lost<()>(odd, "the call with the mistake", move try { breaks(hand, made, target, how)? }, |move _n: ()| {}) }
+        else { for _ in 0..200 { if (try hand.write(target, 0, [1, 2, 3, 4])) is .Err(fault) && !fault.lost { note(odd, "beside the mistake: ${fault.why}") } } }
+    }
+    after_the_loss(card, made, target, odd)
+    // As the app: the window goes, then another card is opened for it, while others still have the lost one.
+    std.mem.replace(mut surfaces, Vec.new_linear()).drain_with(|move s: wgpu.Surface| { s.close() })
+    let next = if place is .Some(window) {
+        let (second, shown) = wgpu.Card.open_for(ask, window)?
+        surfaces.push_linear(move shown)
+        move second
+    } else { wgpu.Card.open(ask)? }
+    defer wgpu.Card.close(move next)
+    let after = if surfaces.len_linear() > 0 { shows(mut next, mut surfaces[0]) } else { "" }
+    let wrong = crowd(mut next, meter, card, made, target, 20, odd)?
+    let (count, first) = std.sync.Mutex.with(odd, |mut o: Odd| -> (u64, str) { (o.count, o.first.clone()) })
+    let good = count == 0 && wrong == 0 && before.is_empty() && after.is_empty()
+    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} broken $how: $count calls went another way than they have to${if count > 0 { " ($first)" } else { "" }}; on the next card $wrong texels are wrong; ${if place is .None { "no window was asked" } else if after.is_empty() { "the window shows it" } else { "the window says: $after" }}\n")?
+    good
+}

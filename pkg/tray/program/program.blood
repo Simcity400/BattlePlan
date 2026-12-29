@@ -208,10 +208,11 @@ priv fn run_beside(
         others.push_linear(fork { Hub.name_recordings() })
         others.push_linear(fork { Hub.find_flags() })
         others.push_linear(fork { Hub.treat_recordings() })
+        others.push_linear(fork { Hub.follow_adding() })
         others.push_linear(fork { pass_on(told, session) })
         others.push_linear(fork { read_fonts(whereabouts, fonts, told) })
         others.push_linear(fork { follow_session(session, followers) })
-        others.push_linear(fork { answer_callers(callers, places.data(), attendance) })
+        others.push_linear(fork { answer_callers(callers, places.profile(), attendance) })
         others.push_linear(fork { answer_setup(servers) })
         others.push_linear(fork { if has_updates { update.Updates.poll() } })
         if (try desk.run()) is .Err(refused) {
@@ -268,7 +269,7 @@ priv fn follow_session(session: std.sync.Channel<update.session.Told>, followers
     }
     follower.release()
 }
-fn answer_callers(callers: std.sync.Channel<agent.channel.Listener>, profile: Option<str>, attendance: tray.answers.Attendance) needs { tray.state.Recorder, tray.answers.Standing, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+fn answer_callers(callers: std.sync.Channel<agent.channel.Listener>, profile: Option<sys.process.Folders>, attendance: tray.answers.Attendance) needs { tray.state.Recorder, tray.answers.Standing, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let .Ok(listener) = move callers.try_recv() else { return }
     tray.answers.serve(mut listener, profile, attendance)
     listener.close()

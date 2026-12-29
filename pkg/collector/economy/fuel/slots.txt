@@ -1,5 +1,15 @@
-FuelTurns what the fuel of a country was as its turn began, for every turn under way (economy.fuel)
-thread FuelTurn the turn under way on this thread: its place among them, whether it is spoilt, and its country, 0 for none
+FuelOpened how often the hooks of fuel were opened: a turn that began before is nobody's (economy.fuel)
+thread FuelTurn the turn under way on this thread: when the hooks were opened, whether it is spoilt, and its country, 0 for none
+thread FuelStatus the status of that country's fuel, and what stood in it as the turn began: these nine
+thread FuelInstance which of its lives the country is in
+thread FuelPendingGain what it has got in this hour
+thread FuelPendingConsumed what it has used
+thread FuelPendingOther what has changed besides
+thread FuelBase what everybody gets
+thread FuelStates what its states give
+thread FuelCost what its units cost
+thread FuelLendLease what comes in by lend-lease
+thread FuelHistory the place in its history, and above it the hours that are left of the day
 thread FuelAwarded the last award of that turn, as the bytes that were kept of it, 0 for none
 thread FuelReceiver who got it, by his address, 0 when the next one isn't to be taken for him
 thread FuelContainer for an air base the part of it that the country has

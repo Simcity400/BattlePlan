@@ -12,7 +12,7 @@ const ADVISES: u32 = 4
 /// What he is as a commander, and his traits as one.
 const COMMANDS: u32 = 8
 const LEARNED: u32 = 16
-/// His experience as a commander, with the traits he is learning. It waits for noon.
+/// The traits that a commander is learning. They wait for noon.
 const NOON: u32 = 32
 /// His traits as a head of state and as an adviser, and those as a scientist.
 const TRAITS: u32 = 64
@@ -47,8 +47,6 @@ struct Person {
     counted: u32
     /// His number as a commander, once that was read.
     leader: Option<u32>
-    /// Which noon's experience his row has, see `People.noon`.
-    noon: u32
     /// Where he lies as an operative, 0 when his object isn't there, and the look as of which he was read.
     agent: u64
     agent_looked: u32
@@ -118,15 +116,13 @@ struct People {
     waiting: Vec<u32>
     /// Slots of which nothing is due but what is read at noon, some perhaps twice. The game touches every commander at midnight, so these are many, and no hour before noon looks at them.
     for_noon: Vec<u32>
-    /// Goes up when what was read at a noon doesn't count any more: whoever is read next brings the experience he has then.
-    noon: u32
     ledgers: Ledgers
 }
 
 fn People.new(wanted: u32) -> People {
     People {
         wanted, all: [], kept: [], free: [], order: [], operatives: [], historical: 0, is_known: false, counts: 0, by_pointer: Map.new(), by_id: Map.new(), by_unit: Map.new(), by_leader: Map.new()
-        has_twins: false, has_twin_leaders: false, waiting: [], for_noon: [], noon: 1, ledgers: Ledgers.new()
+        has_twins: false, has_twin_leaders: false, waiting: [], for_noon: [], ledgers: Ledgers.new()
     }
 }
 
@@ -190,7 +186,7 @@ priv fn People.slot_of(people: People, place: u64, face: Face) -> Option<u32> {
     if person.face.pointer == face.pointer && person.face.id == face.id && person.counted != people.counts { .Some(slot) } else { .None }
 }
 priv fn People.add(mut people: People, face: Face) -> u32 {
-    let blank = Person { face, place: 0, due: 0, counted: people.counts, leader: .None, noon: 0, agent: 0, agent_looked: 0 }
+    let blank = Person { face, place: 0, due: 0, counted: people.counts, leader: .None, agent: 0, agent_looked: 0 }
     let slot = people.free.try_pop() ?? NOBODY
     if slot == NOBODY {
         slot = people.all.len().to_u32()
@@ -232,7 +228,6 @@ priv fn People.lose_leader(mut people: People, slot: u32) {
     let at = slot.to_u64()
     let .Some(id) = people.all[at].leader else { return }
     people.all[at].leader = .None
-    people.all[at].noon = 0
     if people.by_leader.lookup(id) == .Some(slot) { let _ = people.by_leader.remove(id) }
     if !people.kept[at].commands.is_empty() { people.ledgers.commands.owners.push(id) }
     if !people.kept[at].learned.is_empty() { people.ledgers.learned.owners.push(id) }

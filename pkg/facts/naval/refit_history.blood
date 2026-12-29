@@ -71,6 +71,7 @@ impl facts.sweep.Sweep for RefitSweep {
         if past.whole || stirred(past, facts.kit.NAVAL_REFIT_SHIPS) || stirred(past, facts.kit.SHIP_MODELS) { sweep.follow_ships(past) }
     }
     fn wake(_sweep: RefitSweep) -> i32 { std.i32.MAX }
+    fn goes_back(_sweep: RefitSweep) -> bool { true }
     fn remembers(_sweep: RefitSweep) -> i32 { std.i32.MAX }
     fn end(mut _sweep: RefitSweep, _through: i32) {}
 }

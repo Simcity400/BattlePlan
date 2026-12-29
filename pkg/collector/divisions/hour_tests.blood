@@ -78,6 +78,7 @@ fn play_alone(mut units: Units, world: World, hour: i32) -> UnitsTold needs { Pl
         units.divisions.read(at, census)
         units.provinces.read(at, census)
         units.speeds.read(at, census, collector.divisions.speeds.Templates { templates: watch, subunits: watch }, true)
+        units.panels.each_picture() { mut picture => picture.begins_alone() }
         units.panels.read_alone(at, census, collector.divisions.panels.Variants { terrain: watch, lifetimes: watch }, true)
     }
     tell_hour(mut units, at, since_ten(), .None)
