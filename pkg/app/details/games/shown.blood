@@ -24,7 +24,7 @@ fn GameHeld.renew(mut g: GameHeld, desk: Desk, mut pens: Pens, changes: (u64, u6
     let before = g.version()
     let seen = g.state.asked_view(g.scale)
     // The task beside the frames has written this very window already.
-    let is_drafted = g.drafted == .Some((now.changes, now.scale))
+    let is_drafted = g.is_drafted()
     g.drafted = .None
     let done: Result<map.windows.host.Finish, map.windows.host.Unshown> = if is_drafted { .Ok(.New) } else { try g.write(desk, mut pens, seen) }
     if !is_drafted { pens.gather(desk.own) }

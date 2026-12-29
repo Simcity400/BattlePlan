@@ -6,6 +6,9 @@ namespace app.details.games
 /// What a window was written for last: the user's changes, the hour that was read, its scale, and what had come of pictures and files.
 @derive(Copy, Eq)
 struct Written { changes: u64, hours: u64, scale: f32, art: u64, stage: (u64, u64) }
+/// What the task beside the frames has written a whole window for: its hour, if it needs one, the user's changes and the scale.
+@derive(Copy, Eq)
+struct Drafted { of: Option<HourAsked>, changes: u64, scale: f32 }
 
 /// The hours of a window that has closed, one for each menu or tab, and the tables that its effects had asked for.
 struct KeptHours { hours: Vec<GameHour> = [], tables: Vec<record.tables.Table> = [] }
@@ -33,8 +36,8 @@ struct GameHeld {
     // What came of writing it. `refused`: why the window can't be shown. `is_unnamed`: the popup that should say so can't be shown either. `failed`: the card refused it. `current`: for which
     // changes and hour the window is that is shown.
     written: Option<Written> = .None
-    /// The task beside the frames has written the window for these changes at this scale, and nobody has shown it yet.
-    drafted: Option<(u64, f32)> = .None
+    /// The task beside the frames has written the window for this, and nobody has shown it yet.
+    drafted: Option<Drafted> = .None
     is_waiting: bool = false
     lacks_sources: bool = false
     refused: Option<str> = .None
@@ -105,15 +108,19 @@ pub struct Draft {
 }
 /// Goes on with it instead of writing the same window again. What stands on the screen gives way only to a finished one that is what the user asks for by now.
 fn GameHeld.take_draft(mut g: GameHeld, move own: Draft) {
-    if own.of is .Some(of) && (g.hours.is_empty() || g.hours[0].of != of) { return }
+    if own.of is .Some(_) && own.of != g.hour_held() { return }
     if g.composition() is .Some(_) && own.whole != .Some((g.state.changes, g.scale)) { return }
     let Draft { events, organisations, designers, divisions, whole, .. } = move own
     g.events = events
     g.organisations = organisations
     g.designers = designers
     g.divisions = divisions
-    g.drafted = whole
+    g.drafted = if whole is .Some(own) { .Some(Drafted { of: g.hour_held(), changes: own.0, scale: own.1 }) } else { .None }
 }
+/// The hour that it would be written with now.
+priv fn GameHeld.hour_held(g: GameHeld) -> Option<HourAsked> { if g.hours.is_empty() { .None } else { .Some(g.hours[0].of) } }
+/// Whether the window that is to be written now is the drafted one. The draft of another hour stays when the newer one can't be shown or lacks a picture, but it is never taken for that hour's window.
+fn GameHeld.is_drafted(g: GameHeld) -> bool { g.drafted == .Some(Drafted { of: g.hour_held(), changes: g.state.changes, scale: g.scale }) }
 
 // What is shown
 

@@ -345,9 +345,35 @@ test "what the task beside the frames has written is shown and not written again
     let of: Option<HourAsked> = .Some(g.hours[0].of)
     let written: Draft = Draft { of, events: [], organisations: [map.windows.organisation.OrganisationWindow.new()], designers: [], divisions: [], whole: .Some((g.state.changes, g.scale)) }
     g.take_draft(move written)
-    assert g.organisations.len() == 1 && g.drafted == .Some((g.state.changes, g.scale))
+    assert g.organisations.len() == 1 && g.is_drafted()
     // Of another hour it is no window of this one.
     let other = Draft { of: .Some(HourAsked { hour: 49, what: .Organisation(.Traits) }), events: [], organisations: [], designers: [], divisions: [], whole: .None }
     g.take_draft(move other)
-    assert g.organisations.len() == 1 && g.drafted is .Some(_)
+    assert g.organisations.len() == 1 && g.is_drafted()
+}
+test "a drafted window is not taken for that of an earlier hour at which its organisation is not recorded" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.new()?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let window = map.windows.organisation.OrganisationWindow.new()
+        window.form.begin(given, "Popup", map.windows.host.WindowView {})
+        assert Pens.new().finish_organisation(mut window.form, given)? == .New
+        let g = an_organisation()
+        g.find_needs()
+        let _ = g.next_hour()
+        g.take_hour(hour_read(.Organisation(.Traits), 50))
+        let whole: Option<(u64, f32)> = .Some((g.state.changes, g.scale))
+        g.take_draft(Draft { of: .Some(g.hours[0].of), events: [], organisations: [move window], designers: [], divisions: [], whole })
+        assert g.composition() is .Some(_) && g.is_drafted()
+        // The time went back before the draft was shown.
+        g.state.hour = 49
+        g.find_needs()
+        assert !g.has_hour() && hour_of(g.next_hour()) == .Some((49i32, 0u64))
+        let of = HourAsked { hour: 49, what: .Organisation(.Traits) }
+        g.take_hour(GameHour.nothing(of, "not recorded"))
+        g.take_draft(Draft { of: .Some(of), events: [], organisations: [], designers: [], divisions: [], whole: .None })
+        assert g.composition() is .Some(_) && g.has_hour() && first_reason(g) == "not recorded"
+        assert !g.is_drafted()
+    }
 }
