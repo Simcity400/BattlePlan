@@ -122,7 +122,7 @@ def exercise(root, version, deb, image, sudo_bwrap):
     application = [*base, "--ro-bind", str(image), "/BattlePlan.AppImage", "/BattlePlan.AppImage"]
     require([*application, "--dev-check-shader"], "BattlePlan compiled SPIR-V")
     panel(application)
-    package = ["dpkg", "--force-not-root", "--root", str(root)]
+    package = ["dpkg", "--force-not-root", "--root", str(root), f"--log={root.parent}/dpkg.log"]
     subprocess.run([*package, "--unpack", str(deb)], check=True)
     app = [*base, "/usr/bin/battleplan"]
     require([*app, "--dev-check-shader"], "BattlePlan compiled SPIR-V")
