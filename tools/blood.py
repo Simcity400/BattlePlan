@@ -609,7 +609,7 @@ def under_ticket(arguments):
     game = "game" in asked.kinds
     first = game and "game" not in tickets.held()
     with ticket(asked.kinds, asked.why or " ".join(command)), tickets.game_lock() if first else contextlib.nullcontext() as lock:
-        env = {**os.environ, **({"BLOOD_THREADS": str(threads)} if threads else {})}
+        env = {**os.environ, **({"BLOOD_THREADS": str(threads), "NEW_THREADS": str(threads)} if threads else {})}
         return tickets.run([program, *command[1:]], env, cores=asked.cores, everything=game, lock=lock, memory=started.MEMORY if "card" in asked.kinds else 0)
 
 

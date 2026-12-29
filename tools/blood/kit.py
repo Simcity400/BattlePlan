@@ -5,10 +5,11 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
+
+import libraries
 
 
 def sources(root):
@@ -83,10 +84,7 @@ def compile_tests(root, kit, target, paths, dest, key=None):
                 if (work / file).exists():
                     print((work / file).read_text(errors="replace"), file=sys.stderr)
             raise SystemExit(why or f"{took['left']} functions were left out")
-    for library in ("pkg/window/native/sdl/SDL3.dll", "pkg/wgpu/lib/wgpu_native.dll") if target == "windows" else ("pkg/wgpu/lib/libwgpu_native.so",):
-        source = root / library
-        if source.is_file():
-            shutil.copy2(source, dest)
+    libraries.stage(root, target, dest)
     manifest.write_text(json.dumps(dict(target=target, tests=expected, key=key)), encoding="utf-8")
 
 
