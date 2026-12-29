@@ -108,15 +108,15 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/compilers"
           cd "$RUNNER_TEMP/compilers"
-          archive=battleplan-compiler-e656e9bef69e-linux-x64-no-gcc.tar.xz
-          gh api -H 'Accept: application/octet-stream' repos/Simcity400/BattlePlan/releases/assets/966840302 > "$archive"
-          echo "864e39a89858d021c68a4547119184412b08dcaf3f407608381fb211397d323e  $archive" | sha256sum --check
+          archive=battleplan-compiler-ef4f592513aa-linux-x64-no-gcc.tar.xz
+          gh api -H 'Accept: application/octet-stream' repos/Simcity400/BattlePlan/releases/assets/967593091 > "$archive"
+          echo "5aad40e33b0910129003b3437b3d292134070e749e56d66efad006ed6bfad2cb  $archive" | sha256sum --check
 
       - name: Share this compiler with this run
         uses: actions/cache/save@v6
         with:
-          path: ${{ runner.temp }}/compilers/battleplan-compiler-e656e9bef69e-linux-x64-no-gcc.tar.xz
-          key: ci-864e39a89858-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/compilers/battleplan-compiler-ef4f592513aa-linux-x64-no-gcc.tar.xz
+          key: ci-5aad40e33b09-${{ github.run_id }}-${{ github.run_attempt }}
 
   run:
     needs: [changes, kit]
@@ -150,8 +150,8 @@ jobs:
       - if: matrix.target != '' && needs.kit.result == 'success'
         uses: actions/cache/restore@v6
         with:
-          path: ${{ runner.temp }}/compilers/battleplan-compiler-e656e9bef69e-linux-x64-no-gcc.tar.xz
-          key: ci-864e39a89858-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/compilers/battleplan-compiler-ef4f592513aa-linux-x64-no-gcc.tar.xz
+          key: ci-5aad40e33b09-${{ github.run_id }}-${{ github.run_attempt }}
           fail-on-cache-miss: true
       - if: matrix.target != ''
         uses: ./.github/actions/blood
