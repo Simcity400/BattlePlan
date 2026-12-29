@@ -6,8 +6,10 @@ namespace parity.x2
 
 /// One of the menus in the panel or the dialog, with the field and the button beside it.
 priv struct Chooser { text: draw.marks.Key, button: draw.marks.Key, menu: draw.marks.Key, trigger: draw.marks.Key, options: Vec<draw.marks.Key>, chosen: u64, holder: draw.marks.Key }
+priv const RUST_POPOVER_INITIAL_EXTENT: f32 = 160.0f32
 priv struct Test_page {
     c: draw.style.ChromeStyle
+    initial_height: f32
     motions: draw.style.Motions
     reduced: bool
     window: draw.marks.Rect
@@ -61,7 +63,7 @@ priv fn read_page(first: str, mut lines: Lines, design: draw.style.Design) -> Te
         let trigger = next_key(mut d)
         choosers.push(Chooser { text, button, menu, trigger, options: some_keys(mut d, 4), chosen: at, holder: ids[at + 1] })
     }
-    Test_page { c: tokens.styles(design).chrome.clone(), motions: tokens.motion, reduced, window, sides, triggers, ids, tips, ground, rows, dead, expands, choosers }
+    Test_page { c: tokens.styles(design).chrome.clone(), initial_height: tokens.scale.px(RUST_POPOVER_INITIAL_EXTENT), motions: tokens.motion, reduced, window, sides, triggers, ids, tips, ground, rows, dead, expands, choosers }
 }
 priv fn Test_page.is_menu(p: Test_page, key: draw.marks.Key) -> bool { key == p.ids[0] || key == p.ids[1] || key == p.choosers[0].menu || key == p.choosers[1].menu }
 /// What has closed is still on the Rust side's list for a turn.
@@ -79,7 +81,7 @@ priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>, fresh: Vec
         let places: Vec<ui.route.Place> = []
         for place in layers[l].places {
             let (width, height) = (place.rect.width(), place.rect.height())
-            let is_guess = is_about(width, 600.0) && is_about(height, 400.0) || is_fresh && is_about(height, p.c.popover_initial_extent) && width >= p.c.menu_width - 0.5
+            let is_guess = is_about(width, 600.0) && is_about(height, 400.0) || is_fresh && is_about(height, p.initial_height) && width >= p.c.menu_width - 0.5
             if !is_guess { places.push(place) }
         }
         layers[l].places = places

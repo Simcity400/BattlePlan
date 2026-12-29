@@ -29,8 +29,8 @@ fn ToLay.close(move own: ToLay) needs { glyph.shape.HarfBuzz } {
     let ToLay { text, .. } = move own
     text.close()
 }
-linear enum Done { Played(ToThink), Part(dash.page.PlayPart), Laid(dash.page.LayJob) }
-fn Done.close(move own: Done) needs { std.sys.Fs } { match move own { .Played(play) => play.close(), .Part(_) | .Laid(_) => {} } }
+linear enum Done { Played(ToThink), Part(dash.page.PlayPart), Asked(dash.page.PlayAsked), Laid(dash.page.LayJob) }
+fn Done.close(move own: Done) needs { std.sys.Fs } { match move own { .Played(play) => play.close(), .Part(_) | .Asked(_) | .Laid(_) => {} } }
 struct Tasks { plays: std.sync.Channel<ToThink>, lays: std.sync.Channel<ToLay>, done: std.sync.Channel<Done> }
 fn Tasks.new() -> Tasks { Tasks { plays: std.sync.Channel.unbounded<ToThink>(), lays: std.sync.Channel.unbounded<ToLay>(), done: std.sync.Channel.unbounded<Done>() } }
 fn Tasks.close(move own: Tasks) needs { std.sys.Fs, glyph.shape.HarfBuzz } {
@@ -54,7 +54,9 @@ fn think_pages(tasks: Tasks, countries: campaign.content.Countries) needs { Behi
         let .Some(task) = move (try tasks.plays.recv()).ok() else { return }
         let ToThink { job, companion, telling, known } = move task
         let due = job
-        provide { value.missing.Met.Nowhere, campaign.content.Recorded(known, countries, telling, companion.recording, companion.lines[due.line], false) } { due.run_in_parts(kinds, companion, { move part => tell_done(tasks, .Part(move part)) }) }
+        provide { value.missing.Met.Nowhere, campaign.content.Recorded(known, countries, telling, companion.recording, companion.lines[due.line], false) } {
+            due.run_in_parts(kinds, companion, { move part => tell_done(tasks, .Part(move part)) }, { move asked => tell_done(tasks, .Asked(move asked)) })
+        }
         tell_done(tasks, .Played(ToThink { job: due, companion: move companion, telling: move telling, known: move known }))
     }
 }
@@ -112,11 +114,11 @@ fn Aside.take(mut aside: Aside, mut page: dash.page.Page, mut own: campaign.open
                 aside.since = 0
                 let _ = page.take_laid(move job, false, given.catalogue)
             }
-            // As `App.has_played_in_part`. Its errands have numbers that no other has.
-            .Part(part) => {
+            .Part(part) => page.played_in_part(move part),
+            .Asked(asked) => {
                 aside.ticket += 2
                 let own_number = ERRANDS + aside.ticket
-                aside.errands.push((own_number, page.played_in_part(move part, own_number, own_number + 1)))
+                aside.errands.push((own_number, page.asked_in_part(move asked, own_number, own_number + 1)))
             }
             .Played(play) => {
                 let ToThink { job, companion, telling, known } = move play
