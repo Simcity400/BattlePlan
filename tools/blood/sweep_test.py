@@ -43,13 +43,13 @@ class Said:
 
 @contextlib.contextmanager
 def a_ticket(kinds, why):
-    os.environ[tickets.HELD] = ",".join(kinds)
-    yield
-    del os.environ[tickets.HELD]
+    with mock.patch.dict(os.environ, {tickets.HELD: ",".join(kinds)}):
+        yield
 
 
 class Sweeps(unittest.TestCase):
     def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, {tickets.HELD: ""}))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)

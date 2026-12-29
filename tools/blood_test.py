@@ -495,7 +495,9 @@ class Tool(Shared):
         program.chmod(0o755)
         with mock.patch.object(tickets, "run", return_value=0) as run:
             self.assertEqual(blood.main(["ticket", "light", "--", str(self.folder / "program"), "-v"]), 0)
-            self.assertEqual(run.call_args.args[0], [str(program), "-v"])
+            path, *arguments = run.call_args.args[0]
+            self.assertTrue(program.samefile(path))
+            self.assertEqual(arguments, ["-v"])
             self.assertIn("There is no program no-such-program", self.refusal("ticket", "light", "--", "no-such-program"))
             run.assert_called_once()
 

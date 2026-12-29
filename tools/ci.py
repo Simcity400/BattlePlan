@@ -352,8 +352,8 @@ def report(outcomes, title):
     ordered = sorted(outcomes, key=lambda outcome: (ORDER.index(outcome.state), outcome.name))
     for outcome in ordered:
         if outcome.state in ("fail", "not run") and outcome.log:
-            lines = Path(outcome.log).read_text(encoding="utf-8", errors="replace").splitlines()
-            print(f"\n== {outcome.name} ({outcome.log})\n" + "\n".join(lines[-200:]), flush=True)
+            log = Path(outcome.log).read_text(encoding="utf-8", errors="replace")
+            print(f"\n== {outcome.name} ({outcome.log})\n{log}", flush=True)
     print("")
     for outcome in ordered:
         seconds = f"{outcome.seconds:6.1f}s" if outcome.seconds else "       "
