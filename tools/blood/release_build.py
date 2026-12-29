@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "tools"))
 
 import glibc
+import join
 import libs
 import linux
 import stamp
@@ -42,6 +43,7 @@ def build(target, out, kit, xwin):
         raise SystemExit("Only the Windows build needs --xwin.")
     out.mkdir(parents=True)
     prepare_libraries()
+    join.join(ROOT / "pkg")
     graphics = ROOT / "pkg/wgpu/lib"
     graphics.mkdir(parents=True, exist_ok=True)
 
@@ -73,6 +75,7 @@ def build(target, out, kit, xwin):
             so = compile_one("pkg/bgpu-c", "libwgpu_native.so", workspace=ROOT / "vendor/bgpu", library=True)
             shutil.copy2(so, graphics)
             linux.generate(ROOT, *linux.numbers(ROOT / "pkg/engine"))
+            join.join(linux.OUT / "pkg")
             compile_one("apps/collector_linux", "libbattleplan_collector.so", workspace=linux.OUT, library=True)
             compile_one("apps/recorder_linux", "battleplan-linux-recorder", workspace=linux.OUT)
             compile_one("battleplan.main", "battleplan")
