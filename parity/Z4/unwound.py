@@ -10,9 +10,18 @@ secs = [struct.unpack_from("<8sIIII", b, pe + 24 + opt + 40 * i) for i in range(
 def off(rva):
     for _, vs, va, rs, ra in secs:
         if va <= rva < va + max(vs, rs): return ra + rva - va
-def dirof(k): return struct.unpack_from("<II", b, pe + 24 + 112 + 8 * k)
-pd, size = dirof(3)
-rows = sorted(struct.unpack_from("<III", b, off(pd) + 12 * i) for i in range(size // 12))
+optional = pe + 24
+if opt < 112 + 4 * 8 or struct.unpack_from("<I", b, optional + 108)[0] < 4:
+    sys.exit(f"FAIL {path}: missing Windows exception directory")
+pd, size = struct.unpack_from("<II", b, optional + 112 + 3 * 8)
+if not pd or not size or size % 12:
+    sys.exit(f"FAIL {path}: invalid Windows exception directory at {pd:#x} ({size} bytes)")
+offset = off(pd)
+if offset is None or offset + size > len(b) or off(pd + size - 1) != offset + size - 1:
+    sys.exit(f"FAIL {path}: truncated Windows exception directory")
+rows = sorted(struct.iter_unpack("<III", memoryview(b)[offset:offset + size]))
+if any(begin >= end or not info for begin, end, info in rows):
+    sys.exit(f"FAIL {path}: invalid Windows unwind row")
 REG = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
 def codes(x):
     at = off(x); ver, pro, count, frame = b[at], b[at + 1], b[at + 2], b[at + 3]; out = []; i = 0
