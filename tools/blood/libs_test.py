@@ -53,17 +53,18 @@ class Libraries(unittest.TestCase):
         pin = {"address": "https://example.invalid/lib.tar.gz", "sha256": hashlib.sha256(self.data).hexdigest()}
         kept = libs.shared() / "archives" / pin["sha256"]
         reset = urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer"))
-        outage = urllib.error.HTTPError(pin["address"], 503, "busy", {}, None)
+        outage = urllib.error.HTTPError(pin["address"], 503, "busy", {}, io.BytesIO())
         broken = mock.MagicMock()
         broken.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"part")
         replies = [reset, outage, broken, io.BytesIO(self.data)]
         with mock.patch("time.sleep"), mock.patch.object(libs.urllib.request, "urlopen", side_effect=replies):
             self.assertEqual(libs.archive(pin, []), self.data)
+        self.assertTrue(outage.closed)
         self.assertEqual(kept.read_bytes(), self.data)
 
     def test_permanent_errors_and_wrong_bytes_are_final_and_outages_still_fail(self):
         pin = {"address": "https://example.invalid/lib.tar.gz", "sha256": hashlib.sha256(self.data).hexdigest()}
-        missing = urllib.error.HTTPError(pin["address"], 404, "missing", {}, None)
+        missing = urllib.error.HTTPError(pin["address"], 404, "missing", {}, io.BytesIO())
         cases = [(missing, urllib.error.HTTPError, 1), (io.BytesIO(b"wrong"), libs.Refused, 1), (TimeoutError(), TimeoutError, 4)]
         for result, error, attempts in cases:
             get = mock.Mock(side_effect=[result] * attempts)
