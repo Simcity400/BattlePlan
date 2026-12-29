@@ -19,6 +19,7 @@ packaging/linux/appimage/AppImage-type2-runtime-LICENSE.txt copied-text the AppI
 pkg/record/vectors/*.rows rows with made-up values, written by the app's own row codec
 pkg/record/vectors/*.recording recordings with made-up values, written by the app's own recording writer
 .github/actions/blood/action.yml our CI workflows
+.github/actions/windows-vulkan/action.yml our CI action selecting the Windows runner’s installed software Vulkan driver
 .github/workflows/release*.yml our CI workflows
 LICENSES/*.txt copied-text notices for what our programs carry use the same standard licences as upstream projects
 pkg/glyph/fonts/files/LICENSE-*.txt copied-text the theme fonts' SIL Open Font Licenses, the standard text every OFL font ships
