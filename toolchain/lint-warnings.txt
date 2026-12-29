@@ -224,7 +224,6 @@ pkg/map/input/carrying.blood silent_catch 8
 pkg/map/input/clicks/ground.blood silent_catch 2
 pkg/map/input/eye.blood silent_catch 1
 pkg/map/input/input_tests.blood silent_catch 1
-pkg/map/input/input_tests.blood sleep_in_test 1
 pkg/map/input/jobs.blood silent_catch 1
 pkg/map/input/overlay.blood silent_catch 3
 pkg/map/input/telling.blood silent_catch 7
@@ -241,7 +240,6 @@ pkg/map/names/floating_texts.blood redundant_self_copy 1
 pkg/map/raids/offers.blood silent_catch 2
 pkg/map/raids/raid_reasons.blood silent_catch 1
 pkg/map/raids/raids_tests.blood unused_closure_param 1
-pkg/map/view/next_hour.blood silent_catch 1
 pkg/map/view/scripts_asked.blood silent_catch 1
 pkg/map/windows/controls/bar.blood silent_catch 1
 pkg/map/windows/controls/controls_tests.blood conditional_assert 1
