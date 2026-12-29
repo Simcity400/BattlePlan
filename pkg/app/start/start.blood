@@ -321,7 +321,7 @@ priv fn run_beside(running: Running, folders: sys.process.Folders, places: app.b
     let script_wrong = std.sync.Channel.unbounded<str>()
     // The desktop's thread owns the window, so it hears of the end of the session while it runs.
     let listener = listen_to_windows(running.closing, session, update.app_name(made))
-    let data = if places.is_own_data { game.text.parent_path(places.lasting) } else { .None }
+    let data: Option<str> = if places.is_own_data { game.text.parent_path(places.lasting) } else { .None }
     let all_wrong = provide { Updating(running.closing.link(), data, std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(made, places)) } { scope {
         let tasks: view Awaited = running.tasks
         let follows = tasks.one(fork { running.closing.follow_session(session, running.inbox); tasks.ended() })
