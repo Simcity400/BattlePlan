@@ -240,6 +240,8 @@ priv fn Campaign.newest_due(campaign: Campaign, shown: [facts.all.Dataset]) -> V
         let line = campaign.lines[place].clone()
         let hour = std.num.min(asked, line.through())
         let asks: Vec<facts.kit.PageAsk> = [own.ask.clone() for own in campaign.wants.newest if own.dataset == dataset && own.line == line.id]
+        // The page has spoken, and wants these rows in another order than by age or looks for words in them: the newest tell it nothing.
+        if campaign.wants.is_asked && has_newest_job(dataset) && asks.is_empty() { continue }
         due.push(NewestDue { dataset, line, hour, battles: dataset.newest_sought(), has_some: facts.all.has_newest(campaign.found, dataset), asks })
     }
     due
@@ -480,7 +482,7 @@ fn next_piece(on: record.file.Recording, mut missing: Missing, stop: record.writ
             .Nothing => {}
         }
         // Whoever has nobody beside him shows the newest rows before he goes through the campaign.
-        let first: Vec<Job> = missing.give_out(missing.newest_to_fly(), std.u64.MAX)
+        let first: Vec<Job> = missing.give_out(missing.newest_to_fly(true), std.u64.MAX)
         let jobs: Vec<Job> = if first.is_empty() { missing.to_fly_for(on, true, fits) } else { first }
         if jobs.is_empty() { return .None }
         // The game's files are asked on this task alone.
@@ -664,7 +666,7 @@ priv fn Missing.to_fly_for(mut missing: Missing, on: record.file.Recording, has_
     let runs: Vec<u32> = [run.directory.run for run in on.runs]
     missing.stand_by_run(runs)
     let awaited: u64 = std.u64.MAX
-    let aims = missing.newest_to_fly()
+    let aims = missing.newest_to_fly(has_said)
     let is_ordering = missing.flying.any({ own => own.what is .Orders { .. } })
     if !missing.orders.is_empty() && !is_ordering { aims.push(.Orders { due: [missing.orders[0]], lines: missing.lines.clone() }) }
     // The parts first: a widget shows no more than that, and the whole finding is made behind them for everybody else.
@@ -778,8 +780,8 @@ priv fn Missing.histories_to_fly(mut missing: Missing) -> Vec<HistoryDue> {
     }
     out
 }
-/// The logs whose newest rows nobody works on yet.
-priv fn Missing.newest_to_fly(mut missing: Missing) -> Vec<Aim> {
+/// The logs whose newest rows nobody works on yet. `has_said`: as in `to_fly_for`; whose battles a page shows, and in which order, decides whether a job looks for any and how far back.
+priv fn Missing.newest_to_fly(mut missing: Missing, has_said: bool) -> Vec<Aim> {
     let aims: Vec<Aim> = []
     for due in missing.newest {
         let is_read = missing.flying.any({ own =>
@@ -790,7 +792,10 @@ priv fn Missing.newest_to_fly(mut missing: Missing) -> Vec<Aim> {
             }
         })
         if is_read { continue }
-        if due.flies() { aims.push(.Newest(due.clone())); continue }
+        if due.flies() {
+            if has_said { aims.push(.Newest(due.clone())) }
+            continue
+        }
         let first_projects = due.dataset is .ConstructionLog && !due.has_some
         let at_hand: Vec<facts.all.Found> = if !first_projects && (due.dataset is .FeedMoments | .Decisions) {
             let findings = due.dataset.findings()

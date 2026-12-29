@@ -161,18 +161,28 @@ fn map.layers.run.Layer.steps(layer: map.layers.run.Layer, options: map.layers.r
         .Weather => if options.graphics.weather { [Step.Weather] } else { [] }
         .Strikes => [Step.Table]
         .MapText => [Step.Sprites, Step.Letters]
-        .Convoys | .Radar => [Step.Arrows]
-        .Orders => [Step.Arrows, Step.UnitRules]
-        .Ships | .Units | .Mines => if options.graphics.unit_figures || options.graphics.units { [Step.Figures] } else { [] }
-        .Aircraft => [Step.Aircraft]
-        // Without the figures an arrow has nothing flying along it. That is seen near the ground, where units ask for them; from afar they may come later.
-        .Scripts => if options.shows_raids() { [Step.Raids, Step.Arrows, Step.UnitRules] } else { [] }
-        .IntelIcons => [Step.Raids, Step.Sprites]
+        .Political | .ModeFills => [Step.Borders]
+        .Convoys => [Step.Arrows, Step.Figures, Step.UnitRules]
+        .Radar => [Step.Arrows]
+        .Orders => [Step.Arrows, Step.Sprites, Step.UnitRules]
+        .Units | .Mines => if options.graphics.unit_figures || options.graphics.units { [Step.Figures] } else { [] }
+        // In which region a province of a fleet lies.
+        .Ships => if options.graphics.unit_figures || options.graphics.units { [Step.Figures, Step.Counters] } else { [Step.Counters] }
+        .Aircraft => [Step.Aircraft, Step.Figures]
+        // Songs are chosen by scripts too, also where nobody hears the battles.
+        .Scripts => {
+            let own: Vec<Step> = if options.shows_raids() { [Step.Raids, Step.Arrows, Step.UnitRules, Step.Figures] } else { [] }
+            if options.sound { own.push(.Sounds) }
+            own
+        }
+        // The portraits of operatives lie with those of commanders.
+        .IntelIcons => [Step.Raids, Step.UnitRules, Step.LandCounters, Step.Sprites]
         .Buildings => [Step.Buildings, Step.Sprawl]
         .ResourceIcons | .OccupationMarks | .Labels => [Step.GroundIcons, Step.Sprites]
         .Counters | .GunCounters | .LandMarkers | .NavalResults => [Step.Counters, Step.LandCounters, Step.Sprites]
-        .NavalMarkers | .BaseCounters | .AirMissionCounters | .NavalForces | .Installations => [Step.Counters, Step.NavalCounters, Step.Sprites]
-        .NavalMissions => [Step.Counters, Step.NavalCounters, Step.Sprites, Step.UnitRules]
+        // Their windows take the heights from which on nothing is drawn from the counters on land.
+        .NavalMarkers | .BaseCounters | .AirMissionCounters | .NavalForces | .Installations => [Step.Counters, Step.LandCounters, Step.NavalCounters, Step.Sprites]
+        .NavalMissions => [Step.Counters, Step.LandCounters, Step.NavalCounters, Step.Sprites, Step.UnitRules]
         .Countries => [Step.Sprites]
         .Pins => [Step.Counters, Step.Sprites]
         .Rails => [Step.Rails]
@@ -181,7 +191,7 @@ fn map.layers.run.Layer.steps(layer: map.layers.run.Layer, options: map.layers.r
         .Sounds => [Step.Sounds]
         .Vision => [Step.UnitRules]
         // They work for others, or lay colours over the ground.
-        .Viewer | .Political | .ModeFills | .Intel | .Snow | .Naval | .Engagements | .Relations | .Geography => []
+        .Viewer | .Intel | .Snow | .Naval | .Engagements | .Relations | .Geography => []
     }
 }
 

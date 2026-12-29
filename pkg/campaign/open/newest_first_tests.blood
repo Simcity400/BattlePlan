@@ -79,6 +79,13 @@ test "the newest battles are read by a job beside everything else that a page ne
         assert missing.next_here(opened.recording, never)? is .Looked
         // Nothing is left for whoever has the game's files: joins and charts don't wait for the battles.
         assert missing.next_here(opened.recording, never)? is .Nothing
+        // Nobody has said yet whose battles the page shows.
+        assert newest_among(missing.to_fly(opened.recording)) == 0
+        let asked = NewestAsk { dataset: .Naval(.BattlesLog), line: opened.lines[opened.first_line()].id, ask: facts.kit.PageAsk { limit: 40 } }
+        assert opened.want_newest([asked])
+        let told = opened.missing()
+        told.go_on_from(move missing)
+        missing = move told
         let jobs = missing.to_fly(opened.recording)
         assert newest_among(jobs) == 1 && aims_of(jobs)[0] == "newest" && missing.to_fly(opened.recording).is_empty()
         let next = opened.missing()
@@ -86,6 +93,22 @@ test "the newest battles are read by a job beside everything else that a page ne
         assert newest_among(next.to_fly(opened.recording)) == 0
         next.take_landed(jobs[0].fly(opened.recording, never))?
         assert next.next_here(opened.recording, never)? is .Made(made) && made.tried == [facts.all.Dataset.Naval(.BattlesLog)] && next.newest.is_empty()
+    }
+}
+test "a page that wants its battles in another order than by age is not kept waiting for the newest" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let dataset = facts.all.Dataset.Naval(.BattlesLog)
+        let order = facts.kit.LogOrder { column: facts.naval.BATTLES_ATTACKER_IC_COLUMN, descending: true }
+        let questions = facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 40, sift: facts.kit.Sift { order: .Some(order) } } }] }
+        opened.want([dataset], [])
+        assert opened.newest_of(opened.first_line(), questions).is_empty()
+        let _ = opened.want_newest([])
+        assert opened.missing().newest.is_empty() && opened.missing().shown == [dataset]
     }
 }
 test "the newest rows are looked for once more when the page asks for other countries, and not because it is told again what is missing" {

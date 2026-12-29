@@ -123,7 +123,8 @@ priv fn one(on: record.file.Recording, place: u64, slot: u32, rounds: u64, in_pa
         }
         let spent = sys.process.process_ns() - cpu
         if spent < least { least = spent; passed = clock.elapsed_ns() }
-        if !found.is_empty() && found[0].bytes_of(finding) is .Some(raw) { bytes = raw.len(); digest = std.enc.hex_str(std.hash.blake3(raw)) }
+        // The log of battles at sea is stored with the other two, and without them says nothing of these.
+        if !found.is_empty() && found[0].bytes_of(if finding == .NavalBattleLog { .NavalBattles } else { finding }) is .Some(raw) { bytes = raw.len(); digest = std.enc.hex_str(std.hash.blake3(raw)) }
     }
     say("FOUND|${facts.all.name_of(finding)}|${if in_part { "part" } else { "whole" }}|$run|$bytes|$digest|${ms(least)}|${ms(passed)}")?
 }

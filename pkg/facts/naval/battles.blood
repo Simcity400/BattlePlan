@@ -409,8 +409,8 @@ pub fn BattleParts.without(parts: BattleParts, other: BattleParts) -> BattlePart
 /// Whether how the battles go is looked at.
 priv fn BattleParts.has_courses(parts: BattleParts) -> bool { parts.log || parts.details }
 /// Goes through a run for `NavalBattles`. All three logs look at a battle only when a row about it moved.
-/// `has_more`: another stretch of the run comes behind this one (`BattleSweep.begin_stretch`). `only`, `ships`, `results`: the combats that are looked at, and who fought in them and what came of them where that is known; all where none is named. `given_sides`: so many of `found.sides` were given out already (`shed`).
-pub struct BattleSweep { parts: BattleParts, found: NavalBattles, sights: SightWatch, links: LinkWatch, details: DetailWatch, sides: SideBook, courses: CourseBook = CourseBook.nothing(), origins: Origins, lives: Vec<LiveRow>, is_lit: bool, only: Vec<u64> = [], ships: Vec<u64> = [], results: Vec<u64> = [], has_more: bool = false, given_sides: u64 = 0 }
+/// `has_more`: another stretch of the run comes behind this one (`BattleSweep.begin_stretch`). `only`, `ships`, `results`: the combats that are looked at, and who fought in them and what came of them where that is known; all where none is named. `given_sides`: so many of `found.sides` were given out already (`shed`). `behind`: the hour before its stretch, which it looks at first, and `taken` what it had noted then (battle_parts.blood).
+pub struct BattleSweep { parts: BattleParts, found: NavalBattles, sights: SightWatch, links: LinkWatch, details: DetailWatch, sides: SideBook, courses: CourseBook = CourseBook.nothing(), origins: Origins, lives: Vec<LiveRow>, is_lit: bool, only: Vec<u64> = [], ships: Vec<u64> = [], results: Vec<u64> = [], has_more: bool = false, given_sides: u64 = 0, behind: Option<i32> = .None, taken: Option<TakenOver> = .None }
 /// `run`: the number of the run, by which the changes of its rows are found.
 pub fn BattleSweep.new(run: u32) -> BattleSweep { BattleSweep.of(run, WHOLE_BATTLES) }
 pub fn BattleSweep.of(run: u32, parts: BattleParts) -> BattleSweep { BattleSweep { parts, found: NavalBattles.nothing(), sights: SightWatch.new(), links: LinkWatch.new(run), details: DetailWatch.new(run), sides: SideBook.nothing(), origins: Origins.nothing(), lives: [], is_lit: false } }
@@ -476,6 +476,7 @@ impl facts.sweep.Sweep for BattleSweep {
         let at = BattleHour { hour: past.hour, is_first: past.whole, is_anew, lives: sweep.lives.clone(), moved: moved_combats(past), results, all_results: every }
         let crowds = CrowdBook.nothing()
         if sweep.parts.log { sweep.sights.hour(past, at, sweep.origins, mut crowds, mut sweep.sides, mut sweep.courses, mut sweep.found) }
+        if sweep.behind == .Some(past.hour) { sweep.taken = .Some(TakenOver.of(sweep.found)) }
         if sweep.parts.links { sweep.links.hour(past, at, mut sweep.found.links) }
         if sweep.parts.details { sweep.details.hour(past, at, sweep.origins, mut crowds, mut sweep.sides, mut sweep.courses, mut sweep.found.details) }
     }

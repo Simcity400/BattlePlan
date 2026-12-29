@@ -38,6 +38,10 @@ test "the first picture asks for what its camera shows, and the rest comes later
     for step in [Step.Trees, Step.Aircraft, Step.Trains, Step.Buildings, Step.Weather, Step.Cards, Step.Sounds] { assert !far.contains(step) }
     let no_figures = options()
     no_figures.graphics.unit_figures = false
+    // Something flies along the arrow of a raid all the same.
+    assert needed_at(no_figures, at(1800.0f32), LIMITS, 700.0f32, true).contains(.Figures)
+    no_figures.graphics.raid_icons = false
+    no_figures.graphics.battle_plans = false
     assert !needed_at(no_figures, at(1800.0f32), LIMITS, 700.0f32, true).contains(.Figures)
     let near = needed_at(options(), at(100.0f32), LIMITS, 700.0f32, true)
     for step in [Step.Trees, Step.Figures, Step.Aircraft, Step.Trains, Step.Buildings, Step.Weather, Step.LandCounters] { assert near.contains(step) }
@@ -46,6 +50,26 @@ test "the first picture asks for what its camera shows, and the rest comes later
     let rest = later(far)
     assert far.len() + rest.len() == STEPS
     for step in rest { assert !far.contains(step) }
+}
+
+test "whatever a layer reads of the still map is asked for with it" {
+    let modes: Vec<map.modes.Stock> = [.Default, .StrategicAir, .StrategicNavy, .Operatives, .Resistance, .Resources, .Terrain, .Raids]
+    let missing: Vec<str> = []
+    for mode in modes { for height in [100.0f32, 500.0f32, 1000.0f32, 1800.0f32] { for choice in 0..4u64 {
+        let own = map.layers.run.MapOptions { mode: .Stock(mode), sound: choice == 1, ..options() }
+        if choice == 1 { own.audio.ambient = 0.0f32 }
+        if choice == 2 { own.graphics.borders = false }
+        if choice == 3 { own.graphics.unit_figures = false }
+        let steps = needed_at(own, at(height), LIMITS, 700.0f32, false)
+        for layer in map.layers.run.LayerSet.of(own, at(height), LIMITS).layers {
+            for part in layer.parts() {
+                // Without figures nobody waits for their models, and without raids and songs scripts read nothing.
+                let is_spared = layer is .Ships | .Units | .Mines && part == .Figures && choice == 3 || layer == .Scripts && part == .Sounds && choice != 1
+                if !steps.contains(part) && !is_spared { missing.push("${layer.name()} lacks ${part.name()} at $height, choice $choice") }
+            }
+        }
+    } } }
+    assert missing == []
 }
 
 test "the map is shown before what stands on its ground was read, but not before the trains that it shows" {

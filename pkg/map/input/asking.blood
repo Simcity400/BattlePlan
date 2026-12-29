@@ -310,7 +310,8 @@ fn LiveMap.ask_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map.
         own.card.wanted.clear()
         let at = seen.moment.at
         let job = own.input_job(.Card, question, .Card { ask: ask.clone(), seen: move seen })
-        own.card.asked = [CardAsked { ask, at, ticket: job.ticket, still: map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_)) }]
+        let lacks_parts = !given.world.parts.awaits(ask.steps()).is_empty()
+        own.card.asked = [CardAsked { ask, at, ticket: job.ticket, still: map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_)), lacks_parts }]
         return .Some(move job)
     }
     .None

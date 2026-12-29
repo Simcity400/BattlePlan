@@ -230,6 +230,8 @@ pub struct MapSeen {
     pub hour: Option<i32> = .None
     pub hour_wanted: Option<i32> = .None
     pub is_stale: bool = false
+    /// What lies under the pointer has a card, and that is still being read.
+    pub is_card_awaited: bool = false
     pub camera: Option<settings.map.Place> = .None
     pub mode: Option<str> = .None
     pub is_report_ready: bool = false

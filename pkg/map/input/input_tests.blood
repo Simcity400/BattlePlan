@@ -1282,6 +1282,44 @@ test "a card stands in the hours that it was read for, and another thing under t
     assert card.title.is_empty() && card.rect is .None && card.wanted.is_empty()
 }
 
+test "what lies under the pointer asks for every part that its card is written from until it has moved on" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let place = map.cards.ModeCard.Location { category: false }
+        let wanted: Vec<(CardAsk, Vec<map.world.Step>)> = [
+            (.LandBattle(7), [.LandCombat]), (.SeaBattle(8), [.NavalCombat, .LandCombat]), (.Terrain { province: 5, is_sea: true, routes: [] }, [.Regions])
+            (.Of(.Province { province: 5, card: place, routes: [], units: [], wings: [] }), [.Buildings]), (.Raid(.Offers([])), [.Raids])
+            (.Figures { met: map.input.clicks.FiguresMet {}, under: .Some(5), recorded: .None, ground: [.Terrain { province: 5, is_sea: true, routes: [] }] }, [.Regions])
+        ]
+        let live = without_card()
+        let at = record.file.RunHour { run: 0, hour: 100 }
+        let still = map.windows.land_combat.host.StillStamp { parts: 2 }
+        let (is_asked, is_kept, is_partial, is_written_again, is_left) = (true, true, true, true, true)
+        for (ask, own) in move wanted {
+            live.card.follow(CardUnder { now: .Ask(ask.clone()), rect: [0.0f32; 4] }, at, still)
+            is_asked = is_asked && asks_for(live, own) && asks_for(live, [.Cards, .UnitRules])
+            // It was written without them: nobody takes it for whole, and they are asked for until they have come.
+            live.card.asked = [CardAsked { ask: ask.clone(), at, ticket: 9, still, lacks_parts: true }]
+            live.card.take(9, CardMade { tip: map.base.Tooltip { title: "Half", ..map.base.Tooltip.default() }, held: record.hour.Held.EVER })
+            live.card.follow(CardUnder { now: .Ask(ask.clone()), rect: [0.0f32; 4] }, at, still)
+            is_kept = is_kept && live.card.wanted.is_empty() && asks_for(live, own)
+            is_partial = is_partial && live.card.lacks_parts && live.awaits_card()
+            live.card.follow(CardUnder { now: .Ask(ask), rect: [0.0f32; 4] }, at, map.windows.land_combat.host.StillStamp { parts: 3 })
+            is_written_again = is_written_again && live.card.wanted.len() == 1
+            live.card.show_nothing()
+            is_left = is_left && !asks_for(live, own) && !live.awaits_card()
+        }
+        close_test_map(move live)
+        assert is_asked && is_kept && is_partial
+        assert is_written_again && is_left
+    }
+}
+priv fn asks_for(live: LiveMap, wanted: [map.world.Step]) -> bool {
+    let steps: Vec<map.world.Step> = []
+    live.add_asked_steps(mut steps)
+    for step in wanted { if !steps.contains(step) { return false } }
+    true
+}
+
 test "a card that was made for one country says nothing to another" {
     let card = CardHeld {}
     let who = CardFor { viewer: .Some(2), fog: true, style: map.cards.CardStyle { nato: false, diagnostics: false } }

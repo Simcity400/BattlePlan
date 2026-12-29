@@ -1,0 +1,123 @@
+/// The sweep behind `naval.battles-log` over stretches of a run that go side by side (`facts.sweep.Parted`).
+///
+/// A stretch looks once at the hour before it, as if the run began there, and what it notes of that hour is how everything stood when the stretch before it ended. So the two are held against each other, and only where they
+/// say the same of every battle that goes on, of its ships and of every result are they put together. Otherwise one sweep goes through all of it. What was dated, numbered or listed anew in a stretch gets the place that one
+/// sweep would have given it.
+namespace facts.naval
+
+/// How much a stretch had noted when it had looked at the hour before it.
+struct TakenOver { lives: u64, live: u64, fallen: u64, rosters: u64, crews: u64, results: u64 }
+fn TakenOver.of(found: NavalBattles) -> TakenOver { TakenOver { lives: found.lives.len(), live: found.live.len(), fallen: found.fallen.len(), rosters: found.rosters.len(), crews: found.crews.len(), results: found.results.len() } }
+
+impl facts.sweep.Parted for BattleSweep {
+    fn begin() -> BattleSweep { BattleSweep.of(0, BattleParts { log: true }) }
+    fn looks_behind() -> bool { true }
+    fn takes_over(mut sweep: BattleSweep, hour: i32) { sweep.behind = .Some(hour) }
+    fn fit(parts: [BattleSweep]) -> bool {
+        // A battle that was over and is there again is one that the stretch before knows and this one takes for new.
+        let met: Set<(u64, i32)> = Set.new()
+        for at in 0..parts.len() {
+            let own: view BattleSweep = parts[at]
+            if own.sights.gone_crews > 0 || own.given_sides > 0 || !own.is_lit { return false }
+            let known: u64 = if own.taken is .Some(taken) { taken.lives } else { 0 }
+            if at > 0 && !(own.found.dark.is_empty() && own.goes_on_from(parts[at - 1])) { return false }
+            for place in known..own.found.lives.len() { if !met.insert((own.found.lives[place].combat, own.found.lives[place].first_hour)) { return false } }
+        }
+        true
+    }
+    fn joined(move parts: Vec<BattleSweep>, _firsts: [i32]) -> BattleSweep {
+        let whole = BattleSweep.of(0, BattleParts { log: true })
+        let shelf = Shelf { places: Map.new(), rosters: [] }
+        for part in move parts { whole.go_on_with(part, mut shelf) }
+        whole
+    }
+}
+/// By combat and first hour the place of a battle in `NavalBattles.lives`, and by that the list of ships that it had last.
+priv struct Shelf { places: Map<(u64, i32), u32>, rosters: Vec<u32> }
+
+/// Whether a stretch saw in the hour before it just what the one before it saw there.
+priv fn BattleSweep.goes_on_from(sweep: BattleSweep, before: BattleSweep) -> bool {
+    let .Some(taken) = sweep.taken else { return false }
+    let (now, then): (view NavalBattles, view NavalBattles) = (sweep.found, before.found)
+    let active: view Vec<u32> = before.sights.active
+    if taken.lives != active.len() || taken.live != active.len() || taken.rosters != active.len() || taken.results != before.sights.results.len() { return false }
+    let fallen: u64 = 0
+    for at in 0..active.len() {
+        let own: view Watched = before.sights.battles[active[at].to_u64()]
+        fallen += own.fallen.len()
+        let (live, roster) = (now.live[at], now.rosters[at])
+        if live.battle.to_u64() != at || roster.battle.to_u64() != at || now.lives[at].combat != own.combat || now.lives[at].first_hour != own.first_hour { return false }
+        let .Some(last) = own.last else { return false }
+        let as_then = LiveSight { hour: last.hour, battle: last.battle, sides: last.sides, ..live }
+        if as_then != last || !are_same_sides(now, live.sides, then, last.sides) { return false }
+        if roster.convoy_only != own.convoy_only || now.crews[roster.roster.to_u64()].ships != own.ships { return false }
+    }
+    if taken.fallen != fallen { return false }
+    for at in 0..taken.fallen {
+        let one = now.fallen[at]
+        if !before.sights.battles[active[one.battle.to_u64()].to_u64()].fallen.any({ held => held.side == one.loss.side && held.place == one.loss.place }) { return false }
+    }
+    for at in 0..taken.results {
+        let one = now.results[at]
+        let .Some(last) = before.sights.results.get_cloned(one.result) else { return false }
+        let as_then = ResultSight { hour: last.hour, sides: last.sides, ..one }
+        if as_then != last || !are_same_sides(now, one.sides, then, last.sides) { return false }
+    }
+    true
+}
+priv fn are_same_sides(now: NavalBattles, own: [u32; 2], then: NavalBattles, other: [u32; 2]) -> bool {
+    for side in 0..2u64 {
+        let (one, two): (view FoundCountries, view FoundCountries) = (now.sides[own[side].to_u64()], then.sides[other[side].to_u64()])
+        if one.slots != two.slots || one.why.is_some() != two.why.is_some() { return false }
+        if one.why is .Some(why) && two.why is .Some(reason) && now.reasons[why.to_u64()] != then.reasons[reason.to_u64()] { return false }
+    }
+    true
+}
+/// Puts down what a stretch found behind those before it.
+priv fn BattleSweep.go_on_with(mut whole: BattleSweep, move part: BattleSweep, mut shelf: Shelf) {
+    let taken = part.taken ?? TakenOver { lives: 0, live: 0, fallen: 0, rosters: 0, crews: 0, results: 0 }
+    let own: view NavalBattles = part.found
+    let reasons: Vec<u32> = []
+    for reason in own.reasons { reasons.push(facts.sweep.place_of(mut whole.found.reasons, std.text.from_utf8_lossy(reason))) }
+    let sides: Vec<u32> = []
+    for side in own.sides {
+        let why: Option<u32> = if side.why is .Some(reason) { .Some(reasons[reason.to_u64()]) } else { .None }
+        sides.push(side_place(mut whole.found.sides, FoundCountries { slots: side.slots.clone(), why }))
+    }
+    let battles: Vec<u32> = []
+    for live in own.lives {
+        let known = shelf.places.get_cloned((live.combat, live.first_hour))
+        let place = known ?? whole.found.lives.len().to_u32()
+        if known is .None {
+            shelf.places.insert((live.combat, live.first_hour), place)
+            shelf.rosters.push(0)
+            whole.found.lives.push(live)
+        }
+        battles.push(place)
+    }
+    let crews: Vec<u32> = Vec.filled(own.crews.len(), 0)
+    // One list for each battle that went on, and it is the one that the battle had.
+    for sight in own.rosters.view_of()[0..taken.rosters] { crews[sight.roster.to_u64()] = shelf.rosters[battles[sight.battle.to_u64()].to_u64()] }
+    for at in taken.crews..own.crews.len() {
+        crews[at] = whole.found.crews.len().to_u32()
+        whole.found.crews.push(own.crews[at].clone())
+    }
+    for sight in own.live.view_of()[taken.live..] { whole.found.live.push(LiveSight { battle: battles[sight.battle.to_u64()], sides: [sides[sight.sides[0].to_u64()], sides[sight.sides[1].to_u64()]], ..sight }) }
+    for sight in own.fallen.view_of()[taken.fallen..] { whole.found.fallen.push(FallenShip { battle: battles[sight.battle.to_u64()], ..sight }) }
+    for sight in own.rosters.view_of()[taken.rosters..] {
+        let (battle, roster) = (battles[sight.battle.to_u64()], crews[sight.roster.to_u64()])
+        shelf.rosters[battle.to_u64()] = roster
+        whole.found.rosters.push(RosterSight { battle, roster, ..sight })
+    }
+    // Whether some result came of a battle is known by all that were written down so far.
+    for gone in own.gone {
+        let unharmed = gone.unharmed && whole.origins.is_whole && !whole.origins.combats.contains(own.lives[gone.battle.to_u64()].combat)
+        whole.found.gone.push(LiveGone { battle: battles[gone.battle.to_u64()], unharmed, ..gone })
+    }
+    for sight in own.results.view_of()[taken.results..] { whole.found.results.push(ResultSight { sides: [sides[sight.sides[0].to_u64()], sides[sight.sides[1].to_u64()]], ..sight }) }
+    whole.found.results_gone.append_copy(own.results_gone)
+    for dark in own.dark { whole.found.dark.push(facts.kit.DarkHours { why: reasons[dark.why.to_u64()], ..dark }) }
+    if part.taken is .None { for first in own.first { whole.found.first.push(first.clone()) } }
+    whole.origins.is_whole = whole.origins.is_whole && part.origins.is_whole
+    whole.origins.combats.append_copy(part.origins.combats)
+}

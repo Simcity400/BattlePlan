@@ -1385,7 +1385,7 @@ fn App.map_seen(a: App, still: MapStill, with_report: bool) -> app.agent.MapSeen
     let live: view map.input.LiveMap = a.own.maps.live[0]
     let stands = live.stands()
     let seen = app.agent.MapSeen {
-        is_open, is_on_page, is_loading: is_awaited && (stands.is_loading || a.own.maps.is_behind), refused: refused.clone(), camera: stands.place, mode: live.mode_shown(), is_report_ready: stands.is_whole && !a.own.maps.is_behind && !a.shows_map_loading()
+        is_open, is_on_page, is_loading: is_awaited && (stands.is_loading || a.own.maps.is_behind), refused: refused.clone(), camera: stands.place, mode: live.mode_shown(), is_card_awaited: live.awaits_card(), is_report_ready: stands.is_whole && !a.own.maps.is_behind && !a.shows_map_loading()
         hour: if stands.shown is .Some(own) { .Some(own.hour) } else { .None }, is_stale: stands.shown is .Some(own) && (own.is_stale || a.own.maps.is_behind)
     }
     if refused is .None && live.clock_refused() is .Some(why) { seen.refused = .Some(why.to_owned()) }

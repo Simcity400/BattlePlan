@@ -1357,6 +1357,10 @@ fn find_in_parts(on: record.file.Recording, run: record.file.Run, finding: Findi
             let led = own
             found.type_names = .Some(led.found())
         }
+        .NavalBattleLog => {
+            let .Some(own) = move facts.sweep.sweep_in_parts<facts.naval.BattleSweep>(on, run, asked, stop, mut unpacker)? else { return .None }
+            found.take_swept(.NavalBattles(Box.new(move own)))
+        }
         _ => return .None
     }
     .Some(move found)

@@ -134,6 +134,22 @@ fn JobWhat.told(what: JobWhat) -> str {
         _ => what.label()
     }
 }
+/// The parts of the still map that the card is written from. Those that what lies under the pointer is drawn with are there already.
+fn CardAsk.steps(ask: CardAsk) -> Vec<map.world.Step> {
+    let out: Vec<map.world.Step> = [.Cards, .UnitRules]
+    match ask {
+        // The air base, the launch site and the gun emplacement of a province stand where their buildings may.
+        .Of(own) => if own is .Province { card, .. } && card is .Location { .. } { out.push(.Buildings) }
+        .Division { .. } | .LandBattle(_) => add_steps(battle_steps(false), mut out)
+        .SeaBattle(_) => add_steps(battle_steps(true), mut out)
+        // What a sea does to ships.
+        .Terrain { is_sea, .. } => if is_sea { out.push(.Regions) }
+        .AirMission(_) | .SeaMission { .. } | .SeaRaiders { .. } | .Wings { .. } => add_steps([.Counters, .NavalCounters], mut out)
+        .Raid(_) => out.push(.Raids)
+        .Figures { ground, .. } => for own in ground { add_steps(own.steps(), mut out) }
+    }
+    out
+}
 fn CardAsk.label(ask: CardAsk) -> str {
     match ask {
         .Of(own) => own.label()

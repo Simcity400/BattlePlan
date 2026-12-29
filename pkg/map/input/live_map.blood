@@ -459,6 +459,8 @@ pub fn LiveMap.waits(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { own.w
 pub fn LiveMap.lacks(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { own.why_not_whole(for_windows(given, own.windows)) }
 /// None while the pointer is on nothing that has a card. Some texts.
 pub fn LiveMap.card(own: LiveMap) -> Option<MapCard> { own.shown_card() }
+/// Whether something with a card lies under the pointer and the card has not been read yet, or not all of it. A look.
+pub fn LiveMap.awaits_card(own: LiveMap) -> bool { own.card.awaits() }
 /// How many battles on land the hour has, and whether who is told of them was followed from hour to hour. None: the layer is not there. A look.
 pub fn LiveMap.land_battles(own: LiveMap, source: map.view.Source) -> Option<(u64, bool)> {
     let made = map.layers.counters.Made.of(own.view_[0].slot.layers, own.view_[0].slot.hour(source.held.history))

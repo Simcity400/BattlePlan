@@ -67,6 +67,37 @@ test "a run that is looked at part by part tells what one look tells, and the lo
     other.take_parts(part_of_battle(BattleParts { log: true }), BattleParts { log: true })
     assert other == whole
 }
+/// The log's sweep over some of the hours, which begins with the hour before them where there is one.
+priv fn stretch_of_battle(stages: [(i32, u32)], through: i32, behind: Option<i32>) -> BattleSweep {
+    let sweep: BattleSweep = facts.sweep.Parted.begin()
+    if behind is .Some(hour) { facts.sweep.Parted.takes_over(mut sweep, hour) }
+    let reads = facts.sweep.Sweep.reads(BattleSweep.new(0))
+    let led: Vec<(i32, Vec<facts.kit.TableAt>)> = [(own.0, battle_tables(reads, own.1, 10)) for own in stages]
+    go_through(mut sweep, led, through)
+    move sweep
+}
+test "stretches of a run side by side find what one sweep finds, and only where each begins as the one before it ended" {
+    let whole = part_of_battle(BattleParts { log: true })
+    let stages: Vec<(i32, u32)> = [(9, 0), (10, 1), (12, 2), (14, 3)]
+    let told: u64 = 0
+    // Cut before the battle, while it goes on, when the ship is lost, and behind the result.
+    for cut in 9i32..19 {
+        let at = stages.view_of().partition_point({ own => own.0 <= cut })
+        let later: Vec<(i32, u32)> = [(cut, stages[at - 1].1)]
+        for own in stages.view_of()[at..] { later.push(own) }
+        let parts: Vec<BattleSweep> = [stretch_of_battle(stages.view_of()[0..at], cut, .None), stretch_of_battle(later, 20, .Some(cut))]
+        assert facts.sweep.Parted.fit(parts)
+        assert facts.sweep.Parted.joined(move parts, [9, cut + 1]).found() == whole
+        told += 1
+    }
+    assert told == 10
+    // The second one saw another hour than that with which the first ended.
+    for (ended, begins) in [(1u32, 0u32), (0, 1), (1, 2), (2, 3), (3, 1)] {
+        let parts: Vec<BattleSweep> = [stretch_of_battle([(9, 0), (10, ended)], 13, .None), stretch_of_battle([(13, begins)], 20, .Some(13))]
+        assert !facts.sweep.Parted.fit(parts)
+    }
+}
+
 test "the links are told without the ships, the planes and the losses, which change nearly every hour" {
     let reads = facts.sweep.Sweep.reads(BattleSweep.of(0, BattleParts { links: true }))
     let dear: [facts.kit.Table; 7] = [facts.kit.SHIPS, facts.kit.NAVAL_COMBAT_SHIPS, facts.kit.NAVAL_COMBAT_DETAILS, facts.kit.VARIANT_STATS, facts.kit.TASK_FORCES, facts.kit.FLEETS, facts.kit.SUNK_SHIPS]

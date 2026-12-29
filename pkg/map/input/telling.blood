@@ -165,29 +165,37 @@ fn LiveMap.shown_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.St
     let has_interface = !(own.at is .Film(_)) && (!own.eye.is_free() || own.eye.has_overlays)
     map.world.needed(basis, own.choices.options, map.layers.run.Heights { height: own.view_[0].camera.height, target }, has_interface)
 }
-/// All parts that what is shown, hovered, clicked, unmuted or opened needs. Parts that nothing asks for are not read.
+/// All parts that what is shown, hovered or opened needs. Parts that nothing asks for are not read.
 pub fn LiveMap.needed_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.Step> {
     let steps = own.shown_steps(basis)
-    if own.eye.mode == .Fly && !steps.contains(.Aircraft) { steps.push(.Aircraft) }
-    let has_open_window = own.over[0].any_open()
-    let wants_sound = (own.clicked is .Some(_) || has_open_window) && own.choices.options.sound
-    if wants_sound && !steps.contains(.Sounds) { steps.push(.Sounds) }
-    if (own.ear.at is .Some(_) || !own.card.wanted.is_empty() || !own.card.asked.is_empty()) && !steps.contains(.Cards) { steps.push(.Cards) }
+    own.add_asked_steps(mut steps)
+    steps
+}
+fn LiveMap.add_asked_steps(own: LiveMap, mut steps: Vec<map.world.Step>) {
+    // Whoever walks or flies is drawn as a figure of the units.
+    if own.eye.mode == .Fly { add_steps([.Aircraft, .Figures], mut steps) }
+    if own.eye.mode == .Walk { add_steps([.Figures], mut steps) }
+    // The pointer brings up a card, or on the button of the resources why none are drawn from so high up.
+    if own.ear.at is .Some(_) { add_steps([.Cards, .UnitRules, .GroundIcons], mut steps) }
+    for ask in own.card.under { add_steps(ask.steps(), mut steps) }
     for slot in [MAIN_WINDOW, AIR_WINDOW] {
         if own.over[0].windows[slot].shown_selection() is .Some(selection) { add_selection_steps(selection, mut steps) }
     }
-    if own.limits.is_wanted && !steps.contains(.Audit) { steps.push(.Audit) }
-    steps
+    // The report also says which planes of the campaign have no model, whether one is in sight or not.
+    if own.limits.is_wanted { add_steps([.Audit, .Aircraft, .Figures], mut steps) }
 }
+fn add_steps(wanted: [map.world.Step], mut steps: Vec<map.world.Step>) { for step in wanted { if !steps.contains(step) { steps.push(step) } } }
+/// What the window and the card of a battle are written from.
+fn battle_steps(is_at_sea: bool) -> Vec<map.world.Step> { if is_at_sea { [.UnitRules, .NavalCombat, .LandCombat, .Cards] } else { [.UnitRules, .LandCombat, .Cards] } }
 priv fn add_selection_steps(selection: map.reads.combat.Selection, mut steps: Vec<map.world.Step>) {
     let wanted: Vec<map.world.Step> = match selection {
-        .Land(_) => [.UnitRules, .LandCombat, .Cards]
-        .Naval(_) | .NavalResult(_) => [.UnitRules, .NavalCombat, .LandCombat, .Cards]
+        .Land(_) => battle_steps(false)
+        .Naval(_) | .NavalResult(_) => battle_steps(true)
         .AirRegion(_) => [.NavalCombat, .Regions, .Cards]
         .State(_) | .NavalRegion(_) => [.Regions, .Cards]
-        .Raid(_) | .RaidReport(_) => [.Raids, .Cards]
+        .Raid(_) | .RaidReport(_) => [.UnitRules, .Raids, .LandCombat, .Cards]
     }
-    for step in wanted { if !steps.contains(step) { steps.push(step) } }
+    add_steps(wanted, mut steps)
 }
 /// Whether tooltips, map windows or map diagnostics need the installed files compared with the recording.
 pub fn LiveMap.wants_compare(own: LiveMap) -> bool {
@@ -362,7 +370,7 @@ fn LiveMap.shown_card(own: LiveMap) -> Option<MapCard> {
         if !std.slice.any(std.bytes.of_str(words), { byte => byte != '-' }) { continue }
         lines.push(words)
     }
-    .Some(MapCard { lines, is_whole: own.over[0].windows[own.over[0].tip_source].tip_is_whole() && !text.contains(map.cards.READING) })
+    .Some(MapCard { lines, is_whole: own.over[0].windows[own.over[0].tip_source].tip_is_whole() && !text.contains(map.cards.READING) && !own.card.lacks_parts })
 }
 fn told_refusal(layer: map.layers.run.Layer, why: str) -> str { "${layer.name()}: $why" }
 
