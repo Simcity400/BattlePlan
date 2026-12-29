@@ -231,10 +231,13 @@ jobs:
         run: mv .draft/bin-windows "$RUNNER_TEMP/prebuilt"
 
       - uses: ./.github/actions/windows-vulkan
+        with:
+          program-folder: ${{ runner.temp }}/prebuilt
 
       - name: Check the Windows programs before packing
         run: |
           python tools/blood/asks.py commands/help shell/undrawn-end --program "$RUNNER_TEMP/prebuilt/battleplan.exe"
+          mv "$RUNNER_TEMP/prebuilt/vulkan-1.dll" "$RUNNER_TEMP/test-vulkan/"
           python tools/blood/packages.py record-runtime "$RUNNER_TEMP/prebuilt"
 
       - name: Fetch the pinned NSIS installer tools
@@ -273,6 +276,7 @@ jobs:
           "$cli" --help | grep -q "battleplan-cli:"
           "$cli" dev --help | grep -q "battleplan-cli dev:"
           "$cli" schema > "$RUNNER_TEMP/windows-smoke/schema.json"
+          cp "$RUNNER_TEMP/test-vulkan/vulkan-1.dll" "$(dirname "$cli")/"
           python tools/blood/asks.py commands/help shell/undrawn-end --program "$(dirname "$cli")/battleplan.exe"
 
       - name: Verify install, session shutdown, legacy migration and uninstall
@@ -285,7 +289,7 @@ jobs:
             Installer = Join-Path $env:RUNNER_TEMP "windows\battleplan-$env:VERSION-x64-setup.exe"
             Manifest = Join-Path $env:RUNNER_TEMP 'windows\windows-package-manifest.json'
           }
-          & ./packaging/windows/disposable-install-check.ps1 @package
+          & ./packaging/windows/disposable-install-check.ps1 @package -VulkanLoader (Join-Path $env:RUNNER_TEMP 'test-vulkan\vulkan-1.dll')
           & ./packaging/windows/disposable-migration-check.ps1 @package
 
       - name: Check for leaks

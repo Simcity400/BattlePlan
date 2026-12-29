@@ -19,6 +19,7 @@ Verifies against windows-package-manifest.json:
 param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$Manifest,
+    [string]$VulkanLoader,
     [switch]$ExpectMissingVcRuntime,
     [switch]$AllowUnsafeHost
 )
@@ -135,6 +136,11 @@ foreach ($path in $links.Keys) {
     $shortcut.TargetPath = Join-Path $installDir $links[$path]
     $shortcut.Save()
 }
+# On a hosted runner the installed app needs the test loader beside it only for the drawing session.
+if ($VulkanLoader) {
+    $localLoader = Join-Path $installDir 'vulkan-1.dll'
+    [IO.File]::Move($VulkanLoader, $localLoader)
+}
 $started = & $cli session start setup-test --idle 5 | ConvertFrom-Json
 Assert-Condition ($LASTEXITCODE -eq 0 -and $started.ok) "The installed CLI failed to start a session"
 $listed = & $cli session list setup-test | ConvertFrom-Json
@@ -152,6 +158,8 @@ foreach ($scPath in $expectedShortcuts) {
 Assert-Condition ([Environment]::GetEnvironmentVariable('Path', 'User') -ceq $installedPath) "Upgrade changed the user PATH"
 $listed = & $cli session list setup-test | ConvertFrom-Json
 Assert-Condition ($listed.result.sessions[0].state -eq 'gone') "Setup must close the session and keep its output"
+
+if ($VulkanLoader) { [IO.File]::Move($localLoader, $VulkanLoader) }
 
 $localData = Join-Path $env:LOCALAPPDATA 'BattlePlan'
 $localSentinel = Join-Path $localData 'captures\campaign.battleplan'
