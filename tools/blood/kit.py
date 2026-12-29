@@ -132,8 +132,11 @@ def run_tests(dest):
     if plan["key"]:
         matches = re.compile(re.escape(plan["key"]), re.IGNORECASE)
         command.extend(["0/1", *sorted({matches.search(name)[0] for _, name in expected})])
-    env = dict(os.environ, LD_LIBRARY_PATH=str(dest))
-    done = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", env=env)
+    with tempfile.TemporaryDirectory() as runtime:
+        env = os.environ.copy()
+        if target == "linux":
+            env.update(LD_LIBRARY_PATH=str(dest), XDG_RUNTIME_DIR=runtime)
+        done = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", env=env)
     passed = Counter()
     lines = done.stdout.splitlines()
     for line in lines:
