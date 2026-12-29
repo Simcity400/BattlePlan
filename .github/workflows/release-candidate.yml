@@ -137,6 +137,17 @@ jobs:
           python tools/blood/release_build.py "$SYSTEM" --kit "$RUNNER_TEMP/compilers/kit" --out "$RUNNER_TEMP/out" "${sdk[@]}"
           ls -lh "$RUNNER_TEMP/out"
 
+      - name: Check that Windows can unwind the compiled programs and libraries
+        if: matrix.system == 'windows'
+        run: |
+          python -m pip install --only-binary=:all: -c tools/python-requirements.txt capstone
+          result=0
+          for file in collector.dll wgpu_native.dll battleplan.exe battleplan-recorder.exe battleplan-cli.exe; do
+            echo "Checking $file"
+            python parity/Z4/unwound.py "$RUNNER_TEMP/out/$file" || result=1
+          done
+          exit "$result"
+
       - name: Check the programs for leaks before upload
         env:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}

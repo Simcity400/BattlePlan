@@ -164,6 +164,7 @@ jobs:
         env:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
         run: |
+          PYTHONPATH=tools python tools/blood/join.py
           python "$RUNNER_TEMP/compilers/kit/build.py" battleplan_release_signer.main --target windows \
             --workspace "$GITHUB_WORKSPACE" --xwin "$RUNNER_TEMP/xwin" -o "$RUNNER_TEMP/battleplan-release-signer.exe"
           python tools/leak-gate.py "$RUNNER_TEMP/battleplan-release-signer.exe"
