@@ -137,6 +137,25 @@ jobs:
           python tools/blood/release_build.py "$SYSTEM" --kit "$RUNNER_TEMP/compilers/kit" --out "$RUNNER_TEMP/out" "${sdk[@]}"
           ls -lh "$RUNNER_TEMP/out"
 
+      - name: Build the signer from this workflow's checkout
+        if: matrix.system == 'windows'
+        env:
+          LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
+        run: |
+          PYTHONPATH=tools python tools/blood/join.py
+          python "$RUNNER_TEMP/compilers/kit/build.py" battleplan_release_signer.main --target windows \
+            --workspace "$GITHUB_WORKSPACE" --xwin "$RUNNER_TEMP/xwin" -o "$RUNNER_TEMP/battleplan-release-signer.exe"
+          python tools/leak-gate.py "$RUNNER_TEMP/battleplan-release-signer.exe"
+          mkdir -p .draft/signer
+          mv "$RUNNER_TEMP/battleplan-release-signer.exe" .draft/signer/
+
+      - name: Keep the signer for this draft run
+        if: matrix.system == 'windows'
+        uses: actions/cache/save@v6
+        with:
+          path: .draft/signer
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-signer
+
       - name: Check that Windows can unwind the compiled programs and libraries
         if: matrix.system == 'windows'
         run: |
@@ -461,6 +480,13 @@ jobs:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
         run: python tools/leak-gate.py dist/*.json
 
+      - name: Take the signer for this draft run
+        uses: actions/cache/restore@v6
+        with:
+          path: .draft/signer
+          key: rehearsal-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}-bin-signer
+          fail-on-cache-miss: true
+
       - name: Encrypt the candidate for the private installation test
         run: |
           cat > "$RUNNER_TEMP/recipient.crt" <<'CERT'
@@ -490,7 +516,7 @@ jobs:
           k9rgEio=
           -----END CERTIFICATE-----
           CERT
-          tar -cf - -C dist . | openssl cms -encrypt -binary -aes-256-gcm -stream -outform DER -out rehearsal.cms "$RUNNER_TEMP/recipient.crt"
+          tar -cf - -C dist . -C "$GITHUB_WORKSPACE/.draft/signer" battleplan-release-signer.exe | openssl cms -encrypt -binary -aes-256-gcm -stream -outform DER -out rehearsal.cms "$RUNNER_TEMP/recipient.crt"
           sha256sum rehearsal.cms
 
       - name: Keep only the encrypted candidate
