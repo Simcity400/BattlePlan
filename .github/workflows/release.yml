@@ -75,6 +75,40 @@ jobs:
           path: ${{ runner.temp }}/compilers/battleplan-compiler-b07684778963-linux-x64-no-gcc.tar.xz
           key: candidate-ea2ef9b0d291-${{ github.run_id }}-${{ github.run_attempt }}
 
+  previous:
+    name: Check the previous rehearsal's Windows collector
+    if: github.repository == 'Simcity400/BattlePlan' && github.event_name == 'workflow_dispatch' && inputs.draft && inputs.channel == 'nightly' && github.ref == 'refs/heads/release/blood-nightly'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/cache/restore@v6
+        with:
+          path: .draft/bin-windows
+          key: rehearsal-ea2ef9b0d291-52541753419-1-bin-windows
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - name: Require the checker to reject the previous collector's saved register
+        run: |
+          python -m pip install --only-binary=:all: -c tools/python-requirements.txt capstone
+          dll=.draft/bin-windows/collector.dll
+          sha256sum "$dll"
+          if python parity/Z4/unwound.py "$dll" > prior.txt; then
+            cat prior.txt
+            echo "::error::The previous collector passed the new unwind check."
+            exit 1
+          fi
+          cat prior.txt
+          grep -E '^Windows looks for a kept register in another place: .*xmm6:' prior.txt
+          grep '^FAIL ' prior.txt
+
   rehearse:
     needs: kit
     permissions:
