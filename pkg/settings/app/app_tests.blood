@@ -1,5 +1,19 @@
 namespace settings.app
 
+test "a clean update restarts in one press while a downgrade or unsaved work asks first" {
+    let leaving = Leaving.Staying
+    let effects = leaving.request(.Restart, Unsaved.none())?
+    assert effects.len() == 1 && effects[0] is .Restart
+    leaving = .Staying
+    assert leaving.request(.Restart, Unsaved.none(), true)?.is_empty()
+    assert leaving is .Asking { .. }
+    leaving = .Staying
+    let pending = Unsaved.none()
+    let _ = pending.items.insert(.Theme(UnsavedTheme { name: "Dusk" }))
+    assert leaving.request(.Restart, pending)?.is_empty()
+    assert leaving is .Asking { .. }
+}
+
 test "the first check downloads once and waits for an explicit restart" {
     let update = Update.new(.None)
     assert update.step(.Tick(14.0))? == .None

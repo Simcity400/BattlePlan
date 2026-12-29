@@ -947,7 +947,12 @@ priv fn App.update_event(mut app: App, event: UpdateEvent) -> Vec<AppEffect> fai
 priv fn App.leave(mut app: App, kind: Leave) -> Vec<AppEffect> fails { settings.machine.Undone } {
     if kind is .Restart && app.update.install_refusal() is .Some(why) { fail settings.machine.refused(why) }
     let effects = if app.leaving.is_staying() { app.remember(true) } else { [] }
-    let outcome = try app.leaving.request(kind, app.unsaved())
+    let switching = match app.update.state() {
+        .Downloaded(of) => of.offer is .Downgrade
+        .InstallFailed { of, .. } => of.offer is .Downgrade
+        _ => false
+    }
+    let outcome = try app.leaving.request(kind, app.unsaved(), switching)
     if outcome is .Err(undone) && effects.is_empty() { fail undone.clone() }
     if outcome is .Ok(found) { take(mut effects, app.carry_out(found)) }
     effects

@@ -155,10 +155,10 @@ priv fn Leaving.ask(mut leaving: Leaving, kind: Leave, unsaved: Unsaved) -> Vec<
     []
 }
 /// The user closes the window or wants the update.
-pub fn Leaving.request(mut leaving: Leaving, kind: Leave, unsaved: Unsaved) -> Vec<LeavingEffect> fails { settings.machine.Undone } {
+pub fn Leaving.request(mut leaving: Leaving, kind: Leave, unsaved: Unsaved, switching: bool = false) -> Vec<LeavingEffect> fails { settings.machine.Undone } {
     if leaving is .Going { .. } { fail .Unchanged }
-    let is_other = leaving is .Staying || (leaving is .Finishing { kind: held, .. } && held is .Close)
-    if leaving is .Asking { .. } || (kind is .Restart && is_other) { return leaving.ask(kind, unsaved)? }
+    let asks = switching || (leaving is .Finishing { kind: held, .. } && held is .Close)
+    if leaving is .Asking { .. } || (kind is .Restart && asks) { return leaving.ask(kind, unsaved)? }
     let accepted = leaving.accepted()
     if !unsaved.settles_within(accepted) { return leaving.ask(kind, unsaved)? }
     leaving.decide(kind, unsaved, accepted, [])?
