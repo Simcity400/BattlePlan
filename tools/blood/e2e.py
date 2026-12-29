@@ -866,7 +866,7 @@ def freeze(script, program, by, look, target, held, marks, say=print):
 
 
 def approved(case, look, files):
-    """Exact pairs of rectangles and spoken sequences. Never used to keep or confirm a reference."""
+    """Approved changes to pictures, spoken sequences and replies. Never used to keep or confirm a reference."""
     decisions = tomllib.loads(DECISIONS.read_text(encoding="utf-8"))
     places = {}
     for group in decisions["group"]:
@@ -876,6 +876,10 @@ def approved(case, look, files):
             reason = decisions["reasons"][part["name"]]
             if not reason["why"].strip() or not reason["evidence"].strip():
                 raise Refused(f"{DECISIONS}: {part['name']} lacks a reason or evidence")
+            if part["name"] == "schema-4":
+                if "replies.json" in files:
+                    places["replies.json"] = files["replies.json"]
+                continue
             if "nodes" in part:
                 for name, pair in part["nodes"].items():
                     if not name.endswith(".nodes.json") or len(pair) != 2:

@@ -631,11 +631,6 @@ name = "reading"
 "25-most-decorated-divisions-default-tile.nodes.json" = ["2e1cfebf5f322b4898c66ba0862c15e87536d0b82a0843bcc4d42eb134f13789", "39ee1c4f4215d2cacd904aac22e4fe10b8c722f2bcb849aaf85ff1f7b86505c2"]
 "26-most-decorated-divisions-default-expanded.nodes.json" = ["2d8aa65aadfd07883b8cdff7ebca6ab70df5a4f49499541afdbae86b88a5fce0", "18b01252304205f29b03f27a1d06db00f36cf603e8af3036cb8f5e59b12cd327"]
 "27-most-decorated-divisions-default-later.nodes.json" = ["93c2e227eeb706d9184a4bc0f532f66474d62d0f3e6fda13f9198c07d0fad435", "b932212e816ee8ea2f3dcfe2d668cbab585f8c30f7e57ea24cd95301e03106df"]
-[[group.part]]
-name = "reading-plain"
-[group.part.nodes]
-"21-generals-default-later.nodes.json" = ["d8f4b5e63410716fc599c42c29f295ba5b75e2f066b707451ef6e2e4b34d3402", "84cc237134471ffbc4fc5303c7ab4f7ff107922e557bf35cf5f76956fdeba0b2"]
-
 [[group]]
 look = "dark@1"
 cases = ["widgets-tables/politics"]
@@ -732,12 +727,12 @@ name = "reading"
 "18-supply-health-default-later.nodes.json" = ["67b5344bfdd1c6dbdef49cb42fcdb47d57e0b628d967035b005feb271d2a4c4e", "01acaab8c8ad5b335ceb9c59d1ca98fecc74adb87b4fa030938bfef335a2385a"]
 
 [reasons.ranked]
-why = "Rank and display plain production counts. The narrower values and new rank numbers move the bars."
-evidence = "Owner, decisions.md:648. Rust widget-models table/order.rs:720 and table/facts.rs:446 withhold every rank on seeing one bound. 30 rows in order and every amount checked in sweep-faults-4.md."
+why = "Rank and display plain production counts. Count the 81 producing countries in the footer. The narrower values and new rank numbers move the bars."
+evidence = "Owner, decisions.md:648. Rust widget-models table/order.rs:720 and table/facts.rs:446 withhold every rank on seeing one bound. 30 rows and amounts checked in sweep-faults-4.md. Lead, 30 December 08:33 and 09:12. Only the count changes from 44."
 
 [reasons.battles]
 why = "Count every battle a country joined and keep a single row across a load. The visible battles and scrollbar change with the list."
-evidence = "Lead, parity/datasets.toml:75,98. Nationalist Spain at long8 hour 60820000. 499 earlier battles, 163 at the start of combat, 42 more later and one duplication at a load. See sweep-faults-4.md, data reads of the log and the runs of the battles."
+evidence = "Lead, parity/datasets.toml:75,98. Nationalist Spain at long8 hour 60820000. The log recovers four results for Spain, bringing 703 to 707. Amiens, Loire, Normandy and Loire precede Picardy in order of discovery. Lead, 30 December 08:21 and 09:12."
 
 [reasons.captions]
 why = "Keep the game’s own punctuation and the division average reliability label."
@@ -803,13 +798,19 @@ cases = ["widgets-tables/land-1"]
 [[group.part]]
 name = "battles"
 shot = "24-land-battles-default-later.png"
+box = [239, 194, 1195, 199]
+ours = "6fba14d688760a0d11d88c16da1bf3cd6272a5da7aae7306657f8ec42091e481"
+reference = "c84bc82abda4c776a856d0a82935570e08b089c40c4b971684250fddf97e4ebc"
+[[group.part]]
+name = "battles"
+shot = "24-land-battles-default-later.png"
 box = [231, 199, 1481, 933]
-ours = "3771d4f6376c330df326f17083154ee07e22375e29381d89627700a91ee0c9ca"
+ours = "cd729e495f34bf28fbf43fa9573ae05dc28bc9f1d8f7b42c34e71f3886d42617"
 reference = "b49597211f5074e9048dde5fbba085edc9bb571b68d9cdbc549646ea86908082"
 [[group.part]]
 name = "battles"
 [group.part.nodes]
-"24-land-battles-default-later.nodes.json" = ["749644ed849312358c0ea7d3bbc1a19b2682d371042493a47527fc279d51a6cd", "5ce627e6ede31b8dfd6830f3e39c2f973a50f82786a48215c4f2da33a66c7f7e"]
+"24-land-battles-default-later.nodes.json" = ["ecb76f37a6f26f117c84655f29938e46987f123e7f5a35468c9957732c376d3c", "5ce627e6ede31b8dfd6830f3e39c2f973a50f82786a48215c4f2da33a66c7f7e"]
 
 [[group]]
 look = "dark@1"
@@ -818,20 +819,20 @@ cases = ["widgets-tables/production-1"]
 name = "ranked"
 shot = "15-equipment-produced-table-later.png"
 box = [235, 191, 1463, 935]
-ours = "be546ac52ddf0cf01c5456a1711d3720e4a20a450aab9eb4bed9ccfe1ab5fc7f"
+ours = "710bf95d105def7449c03e2cc616222a62a74e7681da90268bf20fcba2b78fef"
 reference = "d32043ea7abe6948c9afd18a3e13b52d7fb44a8860cd65ddf4a572030d7be95a"
 [[group.part]]
 name = "ranked"
 [group.part.nodes]
-"15-equipment-produced-table-later.nodes.json" = ["d86a759b03ef1b0bc8ce4522ddfc9db44439d37eea451f62354483eba0057ead", "9a00a45082cc3024c145c6abe51bf4629b438b2ac042b05b914982d3088a14f6"]
+"15-equipment-produced-table-later.nodes.json" = ["fcab703ccf2ba12d0bcba9533180ace6ae4ac18137ce2e18010407632d7491c0", "9a00a45082cc3024c145c6abe51bf4629b438b2ac042b05b914982d3088a14f6"]
 
 [reasons.designer-read]
 why = "Read the disabled Save caption and price, game stat labels, the focused dialog, text as labels and the scrolling list as a scroll view, with controls in screen order."
 evidence = "Lead, decisions.md:671,675 and lead-astra.md:8063. See designs.toml:116, panels-3.md:116,341, app/details/games/regions.blood:60,91 and sweep-faults-4.md."
 
 [reasons.art]
-why = "The reference rounds premultiplied colour on its round trip. These icon samples change by one step in one or two channels."
-evidence = "Lead, decisions.md:675 and lead-astra.md:8063, 22:04. 28 individual samples over 7 pictures. Their other controls agree after the reading decision at decisions.md:671."
+why = "The reference rounds premultiplied colour on its round trip. These icon samples change by one step in one to three colour channels."
+evidence = "Lead, decisions.md:675 and lead-astra.md:8063, 22:04. 28 individual samples over 7 pictures. Lead, 30 December 09:27, 15 more individual samples over 2 resource pictures. Their other controls agree after the reading decision at decisions.md:671."
 
 [reasons.quiet]
 why = "Show plain casualty counts and join consecutive quiet years. This reflows the table."
@@ -1174,3 +1175,166 @@ cases = ["designer-division/armour"]
 name = "designer-tip"
 [group.part.nodes]
 "02-draft.nodes.json" = ["ab5a779cbae60ef5a203e669727cc74a0bd8f4b556ba6416ea3d0a19e1970168", "b98213647d3d06da48bd5cba523d6b5f89addc9fae23d57b8fd177e8a640e6fb"]
+
+[reasons.schema-4]
+why = "The app identifies replies as schema 4 after the change to plain reading values. The pinned Rust app identifies them as schema 3."
+evidence = "6f4238aebf. Lead approval on 30 December at 08:59 for the 609 outer reply versions in these 16 runs."
+
+[[group]]
+look = "dark@1"
+cases = [
+    "designer-division/armour",
+    "designer-division/infantry",
+    "designer-division/symbols",
+    "widgets-bars/economy",
+    "widgets-bars/wars-1",
+    "widgets-bars/world",
+    "widgets-charts/land",
+    "widgets-charts/wars",
+    "widgets-charts/world",
+    "widgets-shares/production-1",
+    "widgets-shares/production-2",
+    "widgets-tables/land-1",
+    "widgets-tables/politics",
+    "widgets-tables/production-1",
+]
+[[group.part]]
+name = "schema-4"
+
+[[group]]
+look = "light@1.5"
+cases = ["designer-division/infantry", "naval-combat/adriatic"]
+[[group.part]]
+name = "schema-4"
+
+[reasons.win-rate]
+why = "Show the percentage of resolved battles won. A commander with no wins or losses has a blank cell."
+evidence = "368cce9464. Lead, 30 December 09:12. Same 24 pairs of won and lost in Rust, 44 and 45. All 18 percentages checked and six empty."
+
+[reasons.convoy-link]
+why = "The Convoy design now opens the Equipment Designer. Its arrow appears beside the design."
+evidence = "ef2ddbd3ec, widget/table/lines.blood:222. Lead, 30 December 09:12. Both pictures change at the same 19 pixels and their spoken sequences agree with 44."
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/land-1"]
+[[group.part]]
+name = "win-rate"
+shot = "21-generals-default-later.png"
+box = [1374, 192, 1465, 842]
+ours = "7ad99f573c73d6c18951a3c32e2cab3d36b81a4e7ae5fd87169054a216f6017b"
+reference = "52cdd552b41d7a9ff7cb6af77e9ac5b5bdbb213dcaea8c3a6a94051e24fcf6fb"
+[[group.part]]
+name = "win-rate"
+[group.part.nodes]
+"21-generals-default-later.nodes.json" = ["51dedddd1e7f8958305e08da60d41303dea873dc68c31095a129b5eb75e90482", "84cc237134471ffbc4fc5303c7ab4f7ff107922e557bf35cf5f76956fdeba0b2"]
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-tables/production-1"]
+[[group.part]]
+name = "convoy-link"
+shot = "26-ship-designs-default-expanded.png"
+box = [887, 810, 892, 817]
+ours = "ad37b427939c5c54751d6999e728e32cbea0978cdfe31bbd6d6de33f026b1c68"
+reference = "9247ed7d97f0ff28a1ee451db56d60d5b6498aa017a10e489fdfa711eef03f63"
+[[group.part]]
+name = "convoy-link"
+shot = "27-ship-designs-default-later.png"
+box = [887, 810, 892, 817]
+ours = "ad37b427939c5c54751d6999e728e32cbea0978cdfe31bbd6d6de33f026b1c68"
+reference = "9247ed7d97f0ff28a1ee451db56d60d5b6498aa017a10e489fdfa711eef03f63"
+
+[[group]]
+look = "dark@1"
+cases = ["widgets-bars/economy"]
+[[group.part]]
+name = "art"
+shot = "13-resource-balance-bars-tile.png"
+box = [240, 248, 241, 249]
+ours = "cdb277144a38eb3e29d31b5aa686fcf76c29893bfa9bd11fbb1771504b177963"
+reference = "792d6c593dc0e96ded11f22fc373110144bad4616b99ae79679294790bd83529"
+[[group.part]]
+name = "art"
+shot = "13-resource-balance-bars-tile.png"
+box = [240, 283, 241, 284]
+ours = "c5bf83b818b9de55bf86a6dc388c91ef646929820c0d166f5bbd0fb1e56fa63a"
+reference = "fd20ea071856e35bf4e6d186eb6b8ed12209e42169091f0ad7a2f6d896085e6d"
+[[group.part]]
+name = "art"
+shot = "13-resource-balance-bars-tile.png"
+box = [240, 286, 241, 287]
+ours = "6a0b527d44670abac5886c7c887ae11b820d6e682d181392eea2932afb37df13"
+reference = "3cf1977782358cf091e78e721fb9e23b857aebf303f170c1cb66d4dd7cf88f32"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [245, 171, 246, 172]
+ours = "e8ece79a1471b1af0fe1509c633db3db421f4d1f9333fc26b19dd17820115617"
+reference = "48e3605a756d5a64efb1f494b3356782a744e5d707d34b76ec6e5fbea29f44b1"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [245, 172, 246, 173]
+ours = "304269f73665de88797e7967149d6421495e44b294294f96dc0d4797b50cc171"
+reference = "9220a9979d55ad0b02fe3259df2727df63278f2e5d2d0fa2eb52cace7315f8c8"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [245, 173, 246, 174]
+ours = "129173541e3927e95bb8a753585a97914559feddaebb12fd925edc2754d2568f"
+reference = "a71ecd3a348d1eec65910268759689048faad49fb8654d445acd33c5fb7718c9"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [247, 185, 248, 186]
+ours = "e77d9ce6e6454597c3511c366cf3b91961e4d776327ea96baa4c6c611f32d577"
+reference = "284c0898b97ca7d8a4f173646cfd76670b070d8b0293aa7f400ca114e632ee05"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 186, 343, 187]
+ours = "bd1652dab4f3cb95af2018e9de62a25e8ad7a9609979ccd89ca437fdd9d5baf8"
+reference = "4c348d6cf95a9b76c1c10f74bccb4ced8a82f67f72a777eb265bfe3cb3f1ed6e"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [247, 187, 248, 188]
+ours = "c6634c2ba08e63730b0d93ba55d07514dd9c10a83ad5588e5540fe2dfa57ab9d"
+reference = "714bd4a81a6fe0a8f5861152abd513dd28d28eba9bcd0b39e6cadbd069a8670a"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 187, 343, 188]
+ours = "1fd53b9eeaa905f9072312397164a69590d092757719d24afb886fd3cc8825b1"
+reference = "4ce139e0f14e16a851ff7ea78890f549ff5cbef77214a71133c251279e98bf08"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 188, 343, 189]
+ours = "5b676c8c359657ed2eb0cc7c7ff081a2bc396e1a92d350f5d959823bc6264ef7"
+reference = "a90b9ee28647cfc52224789b46ea7ddfb485d51dfbae92201bebf9b9c3942887"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 189, 343, 190]
+ours = "5ef0778e3c70d0fa2c80a42143cc278197c90c485774cfa16db70546e1155582"
+reference = "1616aa033e5fc4b5db44911d778408387d2b183d0d5f6814112c2c9e7b8718ea"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 190, 343, 191]
+ours = "1e0fbcf2284d552b002bd0c294f9732405e83282b8ce674d6537e16a698566da"
+reference = "708f77a363a5d6d7102baeeec2ecad3636cc32a11ee24f4648594a2e2b4d2839"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 194, 343, 195]
+ours = "c5bf83b818b9de55bf86a6dc388c91ef646929820c0d166f5bbd0fb1e56fa63a"
+reference = "fd20ea071856e35bf4e6d186eb6b8ed12209e42169091f0ad7a2f6d896085e6d"
+[[group.part]]
+name = "art"
+shot = "16-trade-flows-flow-tile.png"
+box = [342, 197, 343, 198]
+ours = "6a0b527d44670abac5886c7c887ae11b820d6e682d181392eea2932afb37df13"
+reference = "3cf1977782358cf091e78e721fb9e23b857aebf303f170c1cb66d4dd7cf88f32"

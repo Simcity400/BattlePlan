@@ -194,6 +194,44 @@ class Judged(unittest.TestCase):
         self.script = {"stack": "one", "recording": "day", "steps": [["app", "show", "map"], {"keep": "a"}]}
         self.was = e2e.recorded(self.script, "p" * 10, "dark@1", {"adapter": "card"}, e2e.digest(self.folder), {})
 
+    def test_only_the_outer_versions_of_the_pinned_replies_can_change(self):
+        def replies(version, inner=3):
+            reply = {"schemaVersion": version, "result": {"schemaVersion": inner}}
+            return alike.printed([{"reply": reply}, {"reply": reply}]).encode()
+
+        name = "replies.json"
+        original = replies(3)
+        (self.folder / name).write_bytes(original)
+        trial = self.folder.parent / "trial"
+        trial.mkdir()
+        for file in self.folder.iterdir():
+            (trial / file.name).write_bytes(file.read_bytes())
+        (trial / name).write_bytes(replies(4))
+        files = e2e.digest(self.folder)
+        decisions = self.folder.parent / "pictures.toml"
+        decisions.write_text("""
+[reasons.schema-4]
+why = "version change"
+evidence = "the decision"
+[[group]]
+look = "dark@1"
+cases = ["one/two"]
+[[group.part]]
+name = "schema-4"
+""", encoding="utf-8")
+        with mock.patch.object(e2e, "DECISIONS", decisions):
+            rules = e2e.approved("one/two", "dark@1", files)
+            self.assertFalse(e2e.approved("another/case", "dark@1", files))
+        found = alike.folders(trial, self.folder, approved=rules)
+        self.assertEqual((found.differ, found.compared["approved reply versions"]), (0, 2))
+        self.assertTrue(alike.folders(trial, self.folder).differ)
+        for other in (replies(5), replies(4, 4), replies(4) + b" ", replies(4).replace(b": 4", b": 3", 1)):
+            (trial / name).write_bytes(other)
+            self.assertEqual(set(alike.folders(trial, self.folder, approved=rules).parts), {name})
+        (self.folder / name).write_bytes(replies(3, 9))
+        (trial / name).write_bytes(replies(4, 9))
+        self.assertEqual(set(alike.folders(trial, self.folder, approved=rules).parts), {name})
+
     def test_spoken_order_is_paired_in_full_and_only_counts_with_a_matching_picture(self):
         nodes = "01-a.nodes.json"
         ours = b'[{"name":"header"},{"name":"body"}]'

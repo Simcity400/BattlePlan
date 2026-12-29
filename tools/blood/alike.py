@@ -302,6 +302,27 @@ def files(folder):
     return {path.relative_to(folder).as_posix(): path for path in sorted(Path(folder).rglob("*")) if path.is_file()}
 
 
+def renewed_replies(ours, reference, digest):
+    """Count only exact 3-to-4 changes to the outer reply versions in the pinned file."""
+    if hashlib.sha256(reference).hexdigest() != digest:
+        return 0
+    try:
+        entries = json.loads(reference)
+        if not isinstance(entries, list) or printed(entries).encode() != reference:
+            return 0
+    except ValueError:
+        return 0
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("reply"), dict):
+            return 0
+        reply = entry["reply"]
+        version = reply.get("schemaVersion")
+        if type(version) is not int or version != 3:
+            return 0
+        reply["schemaVersion"] = 4
+    return len(entries) if printed(entries).encode() == ours else 0
+
+
 def folders(ours, theirs, diffs=None, texts=text, *, approved=None):
     """Compares two folders file by file. `diffs` is a folder for pictures of what differs, `texts` what compares two texts.
     NAME.png.or1 and so on beside a picture of theirs are other versions that they showed as well."""
@@ -322,6 +343,9 @@ def folders(ours, theirs, diffs=None, texts=text, *, approved=None):
         found.add("files", 1)
         if left[name].suffix == ".png":
             one = picture(mine, wanted, name, others.get(name, ()), approved=rules.get(name, ()), diffs=diffs)
+        elif name == "replies.json" and name in rules and (count := renewed_replies(mine, wanted, rules[name])):
+            found.add("approved reply versions", count)
+            continue
         elif name in sequences:
             shot = name.removesuffix(".nodes.json") + ".png"
             pair = [hashlib.sha256(data).hexdigest() for data in (mine, wanted)]
