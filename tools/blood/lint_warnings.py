@@ -62,4 +62,5 @@ def check(command, base):
     else:
         print(f"{LIST} is introduced in this change")
         prior = listed
+    sys.stdout.flush()
     return compare(found, listed, prior)

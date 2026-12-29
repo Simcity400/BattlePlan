@@ -135,6 +135,24 @@ class TestProgram(unittest.TestCase):
                 if code:
                     self.assertIn("assertion", errors.getvalue())
 
+    def test_failed_cases_are_readable_after_output_from_passing_tests(self):
+        target = "windows" if sys.platform == "win32" else "linux"
+        tests = [(self.file, name) for name in ("A", "B")]
+        (self.root / "tests.json").write_text(json.dumps(dict(target=target, tests=tests, key=None)), encoding="utf-8")
+        failed = f"{self.file}:2:1 A"
+        passed = f"{self.file}:3:1 B"
+        output = f"ASSERT\t{failed}\nok\t{passed}\ntests to 2: passed 1, failed 1, trapped 0, crashed 0\n"
+        errors = f"== {failed}\nassert failed here\n== {passed}\nbackground output\n"
+        done = subprocess.CompletedProcess([], 1, output, errors)
+        log = io.StringIO()
+        with patch.dict(os.environ, GITHUB_ACTIONS="false"), patch.object(subprocess, "run", return_value=done), \
+                contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            self.assertEqual(kit.run_tests(self.root), 1)
+        text = log.getvalue()
+        for message in ("assert failed here", f"ASSERT\t{failed}", "tests to 2:", "Not passed (1):"):
+            self.assertLess(text.index("background output"), text.index(message))
+        self.assertNotIn(f"== {passed}", text)
+
     def test_a_filter_uses_the_case_in_the_source_for_the_native_program(self):
         report = f"ok\t{self.file}:2:1 Always\ntests to 2: passed 1, failed 0, trapped 0, crashed 0\n"
         self.assertEqual(self.run_plan(report, key="always"), (0, ["0/1", "Always"]))

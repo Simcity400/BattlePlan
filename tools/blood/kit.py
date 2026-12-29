@@ -120,13 +120,15 @@ def run_part(command, target):
         return subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", env=env)
 
 
-def report_part(done, start, end, filtered):
+def report_part(done, start, end, filtered, summary):
     passed = Counter()
     lines = done.stdout.splitlines()
     for line in lines:
         if line.startswith("ok\t"):
             place, _, name = line[3:].partition(" ")
             passed[place.rsplit(":", 2)[0], name] += 1
+        elif "\tblood/" in line or line.startswith("tests to "):
+            summary.append((sys.stdout, line))
         else:
             print(line)
     count = end - start
@@ -136,8 +138,15 @@ def report_part(done, start, end, filtered):
         if not complete or passed.total() != count:
             print(f"Missing or inconsistent final result for {count} tests ending at {end}", file=sys.stderr)
         started = {"== " + line[3:] for line in lines if line.startswith("ok\t")}
+        failed_case = False
         for line in done.stderr.splitlines():
-            if line not in started:
+            if line.startswith("== blood/"):
+                failed_case = line not in started
+                if not failed_case:
+                    continue
+            if failed_case:
+                summary.append((sys.stderr, line))
+            else:
                 print(line, file=sys.stderr)
         return passed, False
     return passed, True
@@ -161,14 +170,18 @@ def run_tests(dest):
 
     passed = Counter()
     success = True
+    summary = []
     with ThreadPoolExecutor(max_workers=len(commands)) as pool:
         results = [pool.submit(run_part, command, target) for command in commands]
         for index, result in enumerate(results):
             start = count * index // len(commands)
             end = count * (index + 1) // len(commands)
-            cases, complete = report_part(result.result(), start, end, plan["key"])
+            cases, complete = report_part(result.result(), start, end, plan["key"], summary)
             passed.update(cases)
             success = success and complete
+    sys.stdout.flush()
+    for stream, line in summary:
+        print(line, file=stream, flush=True)
     if not success or expected != passed:
         for label, cases in (("Not passed", expected - passed), ("Unexpected", passed - expected)):
             for (file, name), count in cases.items():
