@@ -71,10 +71,9 @@ command = ["slow"]
 name = "lint"
 group = "blood"
 tier = "check"
-kind = "packages"
-reach = "changed"
 toolchain = "blood"
-command = ["{python}", "tools/blood.py", "lint", "{packages}"]
+inputs = ["pkg/**"]
+command = ["{python}", "tools/blood.py", "lint"]
 [[job]]
 name = "test"
 group = "blood"
@@ -82,7 +81,7 @@ tier = "check"
 kind = "packages"
 reach = "above"
 toolchain = "blood"
-command = ["{python}", "tools/blood.py", "test", "{packages}"]
+command = ["{python}", "tools/blood.py", "test", "{packages}", "--share", "{shard}"]
 shards = 2
 after-draft = true
 """
@@ -97,7 +96,7 @@ PACKAGES = {each.name: each for each in (package("core"), package("map", "core")
 
 def context(changed, text=PIPELINE):
     pipeline = ci.load_pipeline(text)
-    return ci.Context({"src/a", "src/b", "README.md", "tools/scan.py"}, set(changed), PACKAGES, pipeline, {job.name: job.definition for job in pipeline.jobs}, pipeline.frame)
+    return ci.Context({"src/a", "src/b", "README.md", "tools/scan.py", *(f"pkg/core/{at}_tests.blood" for at in range(9000))}, set(changed), PACKAGES, pipeline, {job.name: job.definition for job in pipeline.jobs}, pipeline.frame)
 
 
 def decide(name, ctx, tier="check"):
@@ -123,8 +122,8 @@ class Plan(unittest.TestCase):
         self.assertFalse(ci.matcher([])("anything"))
 
     def test_a_job_runs_when_something_of_it_changed_and_a_later_tier_is_left_to_it(self):
-        for changed, tier, expected in ((["docs/x.md"], "check", {}), (["src/a"], "check", {"scan": "", "ratchet": "", "per-file": "1 files"}), (["pkg/core/a.blood"], "main", {"slow": "", "lint": "1 packages", "test": "3 packages"}),
-                                        (["pkg/tool/a.blood"], "main", {"lint": "1 packages"}), (["package.lock"], "check", {"lint": "5 packages (all)", "test": "4 packages (all)"}), (["tools/scan.py"], "check", {"per-file": "3 files"})):
+        for changed, tier, expected in ((["docs/x.md"], "check", {}), (["src/a"], "check", {"scan": "", "ratchet": "", "per-file": "1 files"}), (["pkg/core/a.blood"], "main", {"slow": "", "lint": "", "test": "3 packages"}),
+                                        (["pkg/tool/a.blood"], "main", {"lint": ""}), (["package.lock"], "check", {"lint": "", "test": "4 packages (all)"}), (["tools/scan.py"], "check", {"per-file": "3 files"})):
             with self.subTest(changed=changed):
                 ctx = context(changed)
                 self.assertEqual({job.name: decided.detail for job in ctx.pipeline.jobs if (decided := ci.decide(job, ctx, tier)).state == "run"}, expected)
@@ -144,7 +143,7 @@ class Plan(unittest.TestCase):
 
     def test_packages_that_cannot_be_read_never_pass_as_unchanged(self):
         ctx = ci.replace(context(["pkg/core/a.blood"]), packages=None)
-        self.assertEqual([decide(name, ctx).state for name in ("lint", "test", "scan")], ["not run", "not run", "skipped"])
+        self.assertEqual([decide(name, ctx).state for name in ("test", "scan")], ["not run", "skipped"])
         self.assertEqual(ci.verdict([ci.Outcome("a", "pass"), ci.Outcome("b", "not run")]), "error")
         self.assertEqual(ci.verdict([ci.Outcome("a", "fail"), ci.Outcome("b", "not run")]), "failure")
         self.assertEqual(ci.verdict([ci.Outcome("a", state) for state in ("pass", "skipped", "later", "ci only")]), "success")
@@ -174,18 +173,40 @@ class Runners(unittest.TestCase):
         decisions = [ci.decide(job, ctx, "check") for job in ctx.pipeline.jobs]
         return ctx, decisions, ci.matrix_legs(ctx.pipeline, decisions)
 
-    def test_every_package_is_tested_on_exactly_one_runner(self):
+    def test_every_machine_takes_its_share_of_the_same_packages(self):
         _, decisions, legs = self.planned(["pkg/core/a.blood"])
         self.assertEqual([(leg["name"], leg["jobs"], leg["group"], leg["target"], leg["after_draft"]) for leg in legs],
-                         [("lint 1/1", "lint", "blood", "linux", False), ("test 1/2", "test", "blood", "linux", True), ("test 2/2", "test", "blood", "linux", True)])
-        taken = [ci.share_of(decisions, [leg["jobs"]], leg["group"], leg["shard"]) for leg in legs[1:]]
-        self.assertEqual([refused for _, refused in taken], [[], []])
-        self.assertEqual(sorted(folder for (decision,), _ in taken for folder in decision.arguments), ["pkg/app", "pkg/core", "pkg/map"])
+                         [("test 1/2", "test", "blood", "linux", True), ("test 2/2", "test", "blood", "linux", True), ("blood", "lint", "blood", "linux", False)])
+        for at, leg in enumerate(legs[:2], 1):
+            (decision,), refused = ci.share_of(decisions, ["test"], "blood", leg["shard"])
+            self.assertEqual((decision.arguments, refused), (["pkg/app", "pkg/core", "pkg/map"], []))
+            self.assertRegex(ci.expand(decision.job.command, {"python": "p", "packages": decision.arguments, "shard": decision.shard})[-1], rf"^{at}/2/\w+$")
+
+    def test_a_runner_without_the_commit_to_compare_with_refuses(self):
+        with self.assertRaisesRegex(SystemExit, "fetch it"):
+            ci.plan("check", "HEAD", exact=True, ratchet="1" * 40)
+
+    def test_checks_compare_with_the_commit_that_the_plan_found(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "snapshot.json")
+            path.write_text(json.dumps({"root": str(ROOT), "ratchet_base": "2" * 40}), encoding="utf-8")
+            with patch.dict(os.environ, {ci.check_support.SNAPSHOT_ENV: str(path)}):
+                self.assertEqual(ci.check_support.compared_with(ROOT, "2" * 40), "2" * 40)
+                self.assertEqual(ci.check_support.compared_with(ROOT, "3" * 40), "")
+
+    def test_a_change_that_reaches_few_tests_takes_few_machines(self):
+        ctx = context(["pkg/app/a.blood"])
+        ctx.pipeline.jobs = [ci.replace(job, shards=8) for job in ctx.pipeline.jobs]
+        ctx.tree = {f"pkg/{name}/{at}_tests.blood" for name in ("core", "map", "app", "other") for at in range(10)}
+        with patch.object(ci.shares, "weights", side_effect=lambda files, target: [ci.shares.MACHINE / 5] * len(files)):
+            for changed, machines in (("pkg/app/a.blood", 2), ("pkg/core/a.blood", 6), ("package.lock", 8)):
+                ctx.changed = {changed}
+                self.assertEqual(decide("test", ctx).machines, machines, changed)
 
     def test_a_runner_that_plans_otherwise_fails(self):
         _, decisions, legs = self.planned(["pkg/core/a.blood"])
         _, elsewhere, _ = self.planned(["pkg/other/a.blood"])
-        for own, names, group, shard in ((elsewhere, ["test"], "blood", legs[1]["shard"]), (decisions, ["test"], "blood", ""), (decisions, ["test"], "blood", "1/2"), (decisions, ["test"], "all", legs[1]["shard"]),
+        for own, names, group, shard in ((elsewhere, ["test"], "blood", legs[0]["shard"]), (decisions, ["test"], "blood", ""), (decisions, ["test"], "blood", "1/2"), (decisions, ["test"], "all", legs[0]["shard"]),
                                          (decisions, ["scan"], "all", ""), (decisions, ["gone"], "all", "")):
             with self.subTest(names=names, group=group, shard=shard):
                 taken, refused = ci.share_of(own, names, group, shard)
@@ -193,38 +214,52 @@ class Runners(unittest.TestCase):
 
     def test_the_plan_is_written_for_the_workflow_and_a_draft_holds_the_tests_back(self):
         ctx, decisions, _ = self.planned(["pkg/core/a.blood", "src/a"])
-        for draft, tested, names, held in ((False, False, ["lint 1/1", "test 1/2", "test 2/2", "all"], "false"),
-                                            (True, False, ["lint 1/1", "all"], "true"), (False, True, [], "false")):
+        for draft, tested, names, held in ((False, False, ["all", "blood", "test 1/2", "test 2/2"], "false"), (True, False, ["all", "blood"], "true"), (False, True, [], "false")):
             with tempfile.TemporaryDirectory() as folder:
                 args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False, draft=draft, tested=tested, github_output=Path(folder, "output"))
-                with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(ci, "plan", return_value=(ctx, {"base": "ratchet"}, decisions, "base")), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(ci.changes(args), 0)
                 said = dict(line.split("=", 1) for line in Path(folder, "output").read_text(encoding="utf-8").splitlines())
-            self.assertEqual(([leg["name"] for leg in json.loads(said["run"])], said["held"], said["base"]), (names, held, "base"))
+            self.assertEqual((sorted(leg["name"] for leg in json.loads(said["run"])), said["held"], said["base"]), (names, held, "base"))
 
-    def test_windows_builds_are_planned_once_and_start_execution_independently(self):
+    def test_what_is_built_for_windows_goes_on_there(self):
         ctx, decisions, _ = self.planned(["pkg/core/a.blood"])
         ctx.pipeline.groups["blood"]["target"] = "windows"
-        with tempfile.TemporaryDirectory() as folder:
-            args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False,
-                                      draft=False, tested=False, github_output=Path(folder, "output"))
-            with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(ci.changes(args), 0)
-            output = dict(line.split("=", 1) for line in args.github_output.read_text(encoding="utf-8").splitlines())
-        self.assertEqual([leg["name"] for leg in json.loads(output["run"])], ["lint 1/1"])
-        self.assertEqual([leg["name"] for leg in json.loads(output["windows"])], ["test 1/2", "test 2/2"])
+        ship = ci.replace(next(job for job in ctx.pipeline.jobs if job.name == "slow"), name="ship", group="blood", programs=("cli",))
+        legs = ci.matrix_legs(ctx.pipeline, [*decisions, ci.Decision(ship, "run")])
+        self.assertEqual([(leg["name"], leg["stage"], leg["tests"]) for leg in legs],
+                         [("test 1/2", True, True), ("test 2/2", True, True), ("blood", False, False), ("ship", True, False)])
 
-    def test_windows_runs_the_staged_tests_once_without_a_second_build(self):
+    def test_windows_machines_start_early_while_all_of_them_fit(self):
+        leg = {"stage": False}, {"stage": True}
+        for local, staged, early in ((13, 3, True), (14, 3, False), (6, 7, False), (4, 3, True)):
+            legs = ci.start_early([leg[0]] * local + [leg[1]] * staged)
+            self.assertEqual([each["early"] for each in legs], [False] * local + [early] * staged, (local, staged))
+
+    def test_an_early_machine_ends_when_the_build_does_and_hands_nothing_over(self):
+        steps = workflow("ci-machine")["jobs"]["early"]["steps"]
+        script = next(step["run"] for step in steps if step.get("name", "").startswith("Take what"))
+        for states, there, code in ((["going", "going", "success"], 4, 0), (["going", "failure"], 99, 1), (["going", "success", "success"], 99, 1), ([], 1, 0)):
+            with self.subTest(states=states, there=there), tempfile.TemporaryDirectory() as folder:
+                Path(folder, "states").write_text("\n".join(states + states[-1:] * 5) + "\n", encoding="utf-8")
+                tools = """sleep() { :; }
+                gh() {
+                  if [ "$1" = run ]; then echo x >> asked; [ "$(wc -l < asked)" -ge "$THERE" ]; return; fi
+                  head -n 1 states; sed -i 1d states
+                }
+                """
+                env = dict(os.environ, THERE=str(there), GITHUB_RUN_ID="1", GITHUB_REPOSITORY="o/r", NAME="n", BUILD="b")
+                self.assertEqual(subprocess.run([bash(), "-e", "-o", "pipefail", "-c", tools + script], cwd=folder, env=env, capture_output=True, timeout=30).returncode, code)
+
+    def test_a_build_for_windows_only_compiles(self):
         job = next(job for job in ci.load_pipeline(PIPELINE).jobs if job.name == "test")
         programs = str(ci.check_support.workspace(ROOT) / "build" / "release")
-        for phase, expected in (("stage", ["python", "tools/blood.py", "test", "pkg/core", "--stage", programs]),
-                                ("execute", [sys.executable, "tools/blood/kit.py", "run-tests", "--stage", programs])):
-            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as folder:
-                runner = ci.Runner(Path(folder), {"python": "python"}, phase=phase)
-                with patch.object(runner, "execute", side_effect=lambda command, log: log.touch() or 1) as called:
-                    outcome = runner.run(ci.Decision(job, "run", arguments=["pkg/core"]))
-                called.assert_called_once_with(expected, Path(folder) / "test.log")
-                self.assertEqual(outcome.state, "fail")
+        with tempfile.TemporaryDirectory() as folder:
+            runner = ci.Runner(Path(folder), {"python": "python"}, phase="stage")
+            with patch.object(runner, "execute", side_effect=lambda command, log: log.touch() or 1) as called:
+                outcome = runner.run(ci.Decision(job, "run", arguments=["pkg/core"], shard="1/1/x"))
+            called.assert_called_once_with(["python", "tools/blood.py", "test", "pkg/core", "--share", "1/1/x", "--stage", programs], Path(folder) / "test.log")
+            self.assertEqual(outcome.state, "fail")
 
     def test_programs_are_built_first_and_a_job_whose_build_fails_does_not_run(self):
         text = PIPELINE + '[[job]]\nname = "ship"\ngroup = "blood"\ntier = "check"\ntoolchain = "blood"\npackage = "app"\nprograms = ["cli", "battleplan"]\ncommand = ["{programs}/battleplan-cli", "schema"]\n'
@@ -294,6 +329,15 @@ class Repository(unittest.TestCase):
             text = output.getvalue()
             self.assertLess(text.index("remaining warning"), text.index("incomplete compiler result"))
 
+    def test_a_passed_share_says_which_of_its_tests_were_slow_and_no_more(self):
+        with tempfile.TemporaryDirectory() as place:
+            log = Path(place) / "test-linux.log"
+            log.write_text("what a passing test said\n90 s of tests in 25 s; 1 took 1 s or more:\n    8.0 s  blood/pkg/a_tests.blood:1:1 slow\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(ci.report([ci.Outcome("test-linux", "pass", log=str(log))], "linux"), 0)
+        self.assertIn("8.0 s  blood/pkg/a_tests.blood:1:1 slow", output.getvalue())
+        self.assertNotIn("what a passing test said", output.getvalue())
+
     def test_windows_checks_lint_and_exercises_the_built_program_with_both_tables(self):
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
         jobs = {job.name: job for job in pipeline.jobs if job.group == "blood-windows"}
@@ -319,8 +363,8 @@ class Repository(unittest.TestCase):
         self.assertEqual([path.name for path in (ROOT / "tools").glob("check-*.py") if f"tools/{path.name}" not in commands], [])
         for group in pipeline.groups.values():
             self.assertRegex(group["runs-on"], r"^(ubuntu|windows)-(latest|\d{2,4}(\.\d+)?)$")
-        found = ci.packages_here()
-        self.assertIsNotNone(found)
+        found = ci.packages_here(ci.z(ci.git("ls-files", "-co", "--exclude-standard", "-z")))
+        self.assertEqual(found, ci.graph.packages(ROOT), "a package keeps its tests in a file that ends in _tests.blood")
         for job in pipeline.jobs:
             for path in (*job.inputs, *job.shared):
                 if "*" not in path and not path.endswith("schema-v1.json") and not path.endswith("schema-v4.json"):
@@ -332,34 +376,35 @@ class Repository(unittest.TestCase):
         self.assertTrue(here)
         self.assertEqual([job.name for job in here if ci.compiles(job) or re.search(r"(^|-)tests?($|-)", job.name)], [])
 
-    def test_the_same_windows_programs_go_from_the_builder_to_the_runner(self):
-        jobs = workflow()["jobs"]
-        self.assertEqual(jobs["windows"]["runs-on"], "windows-latest")
-        self.assertEqual(jobs["windows"]["strategy"]["matrix"]["include"], "${{ fromJSON(needs.changes.outputs.windows) }}")
-        self.assertEqual(jobs["windows"]["needs"], ["changes", "stage"])
-        self.assertEqual(jobs["stage"]["strategy"]["matrix"], jobs["windows"]["strategy"]["matrix"])
-        self.assertEqual(jobs["stage"]["steps"], jobs["run"]["steps"])
-        saved = next(step["with"] for step in jobs["stage"]["steps"] if step.get("if") == "matrix.stage")
-        taken = next(step["with"] for step in jobs["windows"]["steps"] if step.get("with", {}).get("path") == "build/release")
-        self.assertEqual((saved["path"], saved.get("name"), saved.get("key")), (taken["path"], taken.get("name"), taken.get("key")))
-        self.assertIn("matrix.artifact", str(saved))
+    def test_what_is_built_goes_to_the_windows_machine_with_all_that_it_needs(self):
+        jobs = workflow("ci-machine")["jobs"]
+        self.assertEqual([(jobs[name]["runs-on"], jobs[name].get("needs"), jobs[name]["if"]) for name in ("windows", "early")],
+                         [("windows-latest", "here", "fromJSON(inputs.leg).stage && !fromJSON(inputs.leg).early"), ("windows-latest", None, "fromJSON(inputs.leg).early")])
+        self.assertEqual(jobs["early"]["steps"], jobs["windows"]["steps"])
+        saved = next(step["with"] for step in jobs["here"]["steps"] if "upload-artifact" in step.get("uses", ""))
         steps = jobs["windows"]["steps"]
-        restored = next(i for i, step in enumerate(steps) if step.get("with") == taken)
-        self.assertEqual(steps[restored + 1], {"uses": "./.github/actions/windows-vulkan",
-                                               "with": {"program-folder": taken["path"]}})
-        self.assertIn("--phase execute", jobs["windows"]["steps"][-1]["run"])
-        self.assertFalse(any(step.get("uses") == "./.github/actions/blood" for step in jobs["windows"]["steps"]))
+        taken = next(at for at, step in enumerate(steps) if "download-artifact" in step.get("uses", ""))
+        self.assertEqual(steps[taken]["with"], {"name": saved["name"]}, "it lies where it lay in the checkout that built it")
+        self.assertTrue(saved["include-hidden-files"])
+        self.assertTrue(all("!fromJSON(inputs.leg).tests" in step["if"] for step in steps[:taken]), "a machine for tests checks nothing out")
+        self.assertEqual((steps[taken]["if"], steps[taken + 1]["if"]), ("${{ !fromJSON(inputs.leg).early }}", "fromJSON(inputs.leg).early"))
+        self.assertEqual(steps[taken + 1]["env"]["NAME"], saved["name"])
+        self.assertEqual(steps[taken + 2], {"uses": "./.github/actions/windows-vulkan", "with": {"program-folder": "build/release"}})
+        self.assertEqual((steps[taken + 3]["if"], steps[taken + 3]["run"]), ("fromJSON(inputs.leg).tests", "python tools/blood/run_tests.py build/release"))
+        for needed in ("build/release", "tools/blood/run_tests.py", ".github/actions/windows-vulkan"):
+            self.assertIn(needed, saved["path"].split())
 
     def test_the_workflow_makes_each_runner_ready_with_what_the_plan_says(self):
-        jobs = workflow()["jobs"]
-        self.assertEqual(set(jobs) - {"kit"}, {"changes", "run", "stage", "windows", "check", "nightly"})
-        self.assertEqual((jobs["run"]["runs-on"], jobs["run"]["strategy"]["matrix"]["include"]), ("${{ matrix.runs_on }}", "${{ fromJSON(needs.changes.outputs.run) }}"))
-        self.assertEqual(sorted(jobs["check"]["needs"]), ["changes", "run", "stage", "windows"])
-        named = set(re.findall(r"matrix\.(\w+)", json.dumps(jobs["run"])))
+        jobs, machine = workflow()["jobs"], workflow("ci-machine")
+        self.assertEqual(set(jobs), {"changes", "run", "check", "nightly"})
+        self.assertEqual((jobs["run"]["uses"], jobs["run"]["strategy"]["matrix"]["include"]), ("./.github/workflows/ci-machine.yml", "${{ fromJSON(needs.changes.outputs.run) }}"))
+        self.assertEqual(set(jobs["run"]["with"]), set(machine[True]["workflow_call"]["inputs"]))
+        self.assertEqual(sorted(jobs["check"]["needs"]), ["changes", "run"])
+        named = set(re.findall(r"fromJSON\(inputs\.leg\)\.(\w+)", json.dumps(machine["jobs"])))
         pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
         self.assertEqual(named - set(ci.leg(pipeline, "linux", "x", pipeline.jobs[:1])), set())
         action = yaml.safe_load((ROOT / ".github" / "actions" / "blood" / "action.yml").read_text(encoding="utf-8"))
-        ready = next(step for step in jobs["run"]["steps"] if step.get("uses") == "./.github/actions/blood")
+        ready = next(step for step in machine["jobs"]["here"]["steps"] if step.get("uses") == "./.github/actions/blood")
         self.assertEqual(set(ready["with"]), set(action["inputs"]))
         usage = (ROOT / "tools" / "linux-setup.sh").read_text(encoding="utf-8")
         for group in pipeline.groups.values():
@@ -368,17 +413,13 @@ class Repository(unittest.TestCase):
     def test_the_check_passes_only_when_every_planned_runner_did(self):
         script = workflow()["jobs"]["check"]["steps"][0]["run"]
 
-        def check(changes="success", held="false", run="skipped", runners="[]", stage="skipped", windows="skipped", programs="[]"):
-            return subprocess.run([bash(), "-e", "-c", script], env=dict(os.environ, CHANGES=changes, HELD=held, RUN=run, RUNNERS=runners, STAGE=stage, WINDOWS=windows, PROGRAMS=programs), capture_output=True).returncode
+        def check(changes="success", held="false", run="skipped", runners="[]"):
+            return subprocess.run([bash(), "-e", "-c", script], env=dict(os.environ, CHANGES=changes, HELD=held, RUN=run, RUNNERS=runners), capture_output=True).returncode
 
         planned = '[{"name":"x"}]'
         self.assertEqual([check(), check(run="success", runners=planned)], [0, 0])
-        self.assertEqual(check(run="success", runners=planned, stage="success", windows="success", programs=planned), 0)
-        self.assertEqual(check(stage="success", windows="success", programs=planned), 0)
-        self.assertNotEqual(check(stage="success"), 0)
         for state in ("failure", "skipped", "cancelled"):
-            self.assertNotEqual(check(run="success", runners=planned, stage="success", windows=state, programs=planned), 0)
-            self.assertNotEqual(check(run="success", runners=planned, stage=state, windows="success", programs=planned), 0)
+            self.assertNotEqual(check(run=state, runners=planned), 0)
         for wrong in ({"run": "failure", "runners": planned}, {"run": "skipped", "runners": planned}, {"run": "success"}, {"runners": ""}, {"held": "true"}, {"changes": "failure"}):
             with self.subTest(wrong=wrong):
                 self.assertEqual(check(**wrong), 1)

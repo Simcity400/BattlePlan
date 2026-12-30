@@ -229,62 +229,70 @@ test "whoever asks for the end while the collector is still on its way has it, w
         std.sys.Fs.remove_tree(root)?
     }
 }
+/// The journal of the collector before comes `late`, while the recorder lets go, or was there from the beginning.
+priv fn keeps_first_journal(late: bool) needs { System } fails { publish.Failed, record.Invalid, record.frame.Refused, record.file.Refused, record.file.NotOpened, std.sys.IoError } {
+    let process = publish.games.Process.open(std.sys.Process.pid(), .Look)?
+    defer process.close()
+    let target = ProcessOf.of(process)
+    let control = Control.new()
+    let told = Mutex.new<Vec<str>>([])
+    defer control.close()
+    defer { let _ = Mutex.into_inner(move told) }
+    let recorder = recorder_of("1", 1)
+    let root = std.r#test.TempDir.with_prefix("taking-over")?.keep()
+    let (demands, folders) = (Demands.usual(), sys.process.Folders.under("$root/config", "$root/local"))
+    let made = Recording { root: root.clone(), target: path_in(root, "recordings"), user: "$root/user", loads: .All, version: "1" }
+    let around = Around { process, probe: .None, made, demands, folders, control, recorder, target }
+    // The destination cannot be opened. The old collector still has the session.
+    std.sys.Fs.write(made.target, b"occupied")?
+    let (session, events) = begin_session(root, made.target, target, recorder, found_by("1")?, demands)?
+    defer events.close()
+    std.sys.Fs.write(path_in(session.folder, STOP_REQUEST), b"1")?
+    let count = if late { 1 } else { 3 }
+    let segment = publish.made.a_segment(session.configured.start.id, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count, load: 0, players: 1 }])?
+    let campaign = path_in(session.folder, publish.made.CAMPAIGN)
+    if !late {
+        publish.made.write_journal(campaign, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment.clone()], true)?
+        events.done.set()?
+    }
+    let known = Known { started: false, was_asked: false, last_load: .None, leaving: .None, status: .None }
+    let attempt = provide { Owner.Example(control, told) } { try record_taken(around, session, made.target, mut known) }
+    if late {
+        publish.made.write_journal(campaign, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+        events.done.set()?
+    }
+    if known.leaving is .Some(leaving) { leaving.finish()? }
+    assert publish.session.written_campaigns(session.folder)? == [publish.made.CAMPAIGN.clone()]
+    assert !is_there(path_in(session.folder, COMPLETED_FILE))
+    let .Err(refused) = attempt else { assert false; return }
+    let failure = Failed { trouble: trouble(refused.why, known.started), why: refused.why.clone() }
+    assert came_to(failure, known.was_asked) is .Err(end) && end.trouble == .Unfinished && end.why.contains("spool retained")
+    std.sys.Fs.remove(made.target)?
+    let order = EndOrder {
+        root: root.clone(), session: session.folder.clone(), settings: "$root/settings.json", installation: Installation { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", why: .None }
+        process_exited: false, collector_loaded: .Some(false), restart: .None
+    }
+    let exit = record.settings.Exit.new()
+    defer exit.close()
+    let _ = end_session(order, exit)?
+    assert end_session(order, exit)? == .Settled
+    let rows = waiting_campaigns(session.folder)
+    assert rows.len() == 1 && rows[0].is_ended && rows[0].recovered && rows[0].hours == .Some(count.to_u64())
+    assert rows[0].campaign == publish.made.CAMPAIGN && rows[0].first_hour == .Some(publish.made.FIRST)
+    let .Some(path) = publish.session.locate(rows[0].target, rows[0].campaign)? else { assert false; return }
+    assert publish.made.count_right_hours(path)? == count.to_u64()
+    std.sys.Fs.remove_tree(root)?
+}
 @target(os: "linux")
-test "a stopped takeover keeps the first journal even when it arrives during detach" {
+test "a stopped takeover keeps the first journal that arrives during detach" {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
-        let process = publish.games.Process.open(std.sys.Process.pid(), .Look)?
-        defer process.close()
-        let target = ProcessOf.of(process)
-        let control = Control.new()
-        let told = Mutex.new<Vec<str>>([])
-        defer control.close()
-        defer { let _ = Mutex.into_inner(move told) }
-        let recorder = recorder_of("1", 1)
-        for late in [true, false] {
-            let root = std.r#test.TempDir.with_prefix("taking-over")?.keep()
-            let (demands, folders) = (Demands.usual(), sys.process.Folders.under("$root/config", "$root/local"))
-            let made = Recording { root: root.clone(), target: path_in(root, "recordings"), user: "$root/user", loads: .All, version: "1" }
-            let around = Around { process, probe: .None, made, demands, folders, control, recorder, target }
-            // The destination cannot be opened. The old collector still has the session.
-            std.sys.Fs.write(made.target, b"occupied")?
-            let (session, events) = begin_session(root, made.target, target, recorder, found_by("1")?, demands)?
-            defer events.close()
-            std.sys.Fs.write(path_in(session.folder, STOP_REQUEST), b"1")?
-            let count = if late { 1 } else { 3 }
-            let segment = publish.made.a_segment(session.configured.start.id, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count, load: 0, players: 1 }])?
-            let campaign = path_in(session.folder, publish.made.CAMPAIGN)
-            if !late {
-                publish.made.write_journal(campaign, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment.clone()], true)?
-                events.done.set()?
-            }
-            let known = Known { started: false, was_asked: false, last_load: .None, leaving: .None, status: .None }
-            let attempt = provide { Owner.Example(control, told) } { try record_taken(around, session, made.target, mut known) }
-            if late {
-                publish.made.write_journal(campaign, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
-                events.done.set()?
-            }
-            if known.leaving is .Some(leaving) { leaving.finish()? }
-            assert publish.session.written_campaigns(session.folder)? == [publish.made.CAMPAIGN.clone()]
-            assert !is_there(path_in(session.folder, COMPLETED_FILE))
-            let .Err(refused) = attempt else { assert false; continue }
-            let failure = Failed { trouble: trouble(refused.why, known.started), why: refused.why.clone() }
-            assert came_to(failure, known.was_asked) is .Err(end) && end.trouble == .Unfinished && end.why.contains("spool retained")
-            std.sys.Fs.remove(made.target)?
-            let order = EndOrder {
-                root: root.clone(), session: session.folder.clone(), settings: "$root/settings.json", installation: Installation { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", why: .None }
-                process_exited: false, collector_loaded: .Some(false), restart: .None
-            }
-            let exit = record.settings.Exit.new()
-            defer exit.close()
-            let _ = end_session(order, exit)?
-            assert end_session(order, exit)? == .Settled
-            let rows = waiting_campaigns(session.folder)
-            assert rows.len() == 1 && rows[0].is_ended && rows[0].recovered && rows[0].hours == .Some(count.to_u64())
-            assert rows[0].campaign == publish.made.CAMPAIGN && rows[0].first_hour == .Some(publish.made.FIRST)
-            let .Some(path) = publish.session.locate(rows[0].target, rows[0].campaign)? else { assert false; continue }
-            assert publish.made.count_right_hours(path)? == count.to_u64()
-            std.sys.Fs.remove_tree(root)?
-        }
+        keeps_first_journal(true)?
+    }
+}
+@target(os: "linux")
+test "a stopped takeover keeps the first journal that was there before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        keeps_first_journal(false)?
     }
 }
 
@@ -839,61 +847,85 @@ priv fn adds_for_a_second(session: str, settles: bool, is_at_it: std.sync.Semaph
         .Ok(.None) | .Err(_) => is_at_it.release(1)
     }
 }
+/// The recorder has the campaign to itself again while a helper is at the hours of the last session for a second. `told`: what the
+/// old collector left; whether the new recording goes into the same folder, of which campaign a load was refused, and whether it then has to wait.
+priv fn begins_at_once(is_told: Option<bool>, is_same_folder: bool, refused: Option<str>, waits: bool) needs { System } fails { publish.Failed, record.Invalid, record.frame.Refused, std.sys.IoError } {
+    let campaign = publish.made.CAMPAIGN.clone()
+    let first = publish.made.FIRST
+    let start = record.records.BranchStart { id: 1, session: 1, loaded_hour: .None, first_hour: first, parent: .Unknown, reason: .SessionStart }
+    let left = record.session.HandedOver {
+        numbers: [.Some(8)], campaigns: [record.session.HandedCampaign {
+            campaign: campaign.clone(), world: .Some(2), branches: [record.records.HeldBranch { start, hours: [(first, first + 399)] }], last: .Some(record.records.LastSeen { branch: 1, hour: first + 399, load_signal: .None, how: .Recorded })
+        }]
+    }
+    let another = record.session.HandedOver { numbers: [], campaigns: [record.session.HandedCampaign { campaign: "1f0e0d0c-0b0a-4908-8706-050403020100", world: .None, branches: [], last: .None }] }
+    let told: Option<record.session.HandedOver> = match is_told { .Some(true) => .Some(left.clone()), .Some(false) => .Some(another), .None => .None }
+    let root = std.r#test.TempDir.with_prefix("at-once")?
+    defer std.r#test.TempDir.close_quiet(move root)
+    let places = a_left_session(root.path())?
+    publish.session.write_json(path_in(places.session, COMPLETED_FILE), game.json.object([(UNFINISHED, game.json.of_texts([campaign.clone()])), (SAVES, game.json.of_texts([campaign.clone()]))]))?
+    if told is .Some(own) { std.sys.Fs.write(path_in(places.session, record.session.HANDED_OVER_FILE), own.encode()?)? }
+    if refused is .Some(name) {
+        publish.session.begin_admissions(places, false)?
+        let admissions = publish.session.Admissions.nothing()
+        admissions.admit(places, campaign, 5)?
+        admissions.refuse(places, name, 77, .Off)?
+    }
+    let recordings = if is_same_folder { places.recordings.clone() } else { path_in(root.path(), "recordings (2)") }
+    let (control, notices, is_at_it) = (Control.new(), Mutex.new<Vec<str>>([]), std.sync.Semaphore.new(0))
+    let game_ = ProcessOf.session(publish.made.a_session(1))
+    let (session, folders) = (places.session.clone(), sys.process.Folders.under(root.path(), root.path()))
+    let (done, took) = scope {
+        let adds = fork { adds_for_a_second(session, waits, is_at_it) }
+        is_at_it.acquire(1)
+        let began = std.sys.Clock.now()
+        let done = provide { Owner.Example(control, notices) } { try recover_before_attachment(root.path(), recordings, game_, folders, control) }
+        let took = std.sys.Clock.now() - began
+        adds.join_ok()
+        (move done, took)
+    }
+    control.close()
+    let _ = Mutex.into_inner(move notices)
+    let handed = done?
+    if waits { assert took >= 900 * MILLISECOND } else { assert took < 700 * MILLISECOND }
+    assert handed.len() == if is_same_folder && !waits { 1u64 } else { 0 }
+    let (own, events) = begin_session_behind(root.path(), recordings, GAME, recorder_of("1", 1), found_by("1")?, Demands.usual(), handed)?
+    events.close()
+    let given = list_at(own.configured.value, publish.session.HANDED_OVER)
+    assert given.len() == handed.len() && publish.session.sessions_before(own.folder, campaign).len() == handed.len()
+    if given.is_empty() { return }
+    assert publish.session.sessions_before(own.folder, campaign) == ["1"] && !has_list(own.configured.value, publish.session.LEFT_BRANCHES)
+    let bytes: Vec<u8> = [(byte.as_u64() ?? 0).to_u8() for byte in list_at(given[0], "told")]
+    assert record.session.HandedOver.read(bytes)? == left
+}
 test "a new recording of the same game doesn't wait until all hours of the last one are in, and its collector is told what they were" {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
-        let campaign = publish.made.CAMPAIGN.clone()
-        let first = publish.made.FIRST
-        let start = record.records.BranchStart { id: 1, session: 1, loaded_hour: .None, first_hour: first, parent: .Unknown, reason: .SessionStart }
-        let left = record.session.HandedOver {
-            numbers: [.Some(8)], campaigns: [record.session.HandedCampaign {
-                campaign: campaign.clone(), world: .Some(2), branches: [record.records.HeldBranch { start, hours: [(first, first + 399)] }], last: .Some(record.records.LastSeen { branch: 1, hour: first + 399, load_signal: .None, how: .Recorded })
-            }]
-        }
-        let another = record.session.HandedOver { numbers: [], campaigns: [record.session.HandedCampaign { campaign: "1f0e0d0c-0b0a-4908-8706-050403020100", world: .None, branches: [], last: .None }] }
-        // What the old collector left, whether the new recording goes into the same folder, of which campaign a load was refused, and whether it then has to wait.
-        let nobody: Option<str> = .None
-        for (told, is_same_folder, refused, waits) in [
-            (Option.Some(left.clone()), true, nobody, false), (.None, false, .None, false), (.None, true, .None, true), (.Some(another), true, .None, true)
-            (.Some(left.clone()), true, .Some(campaign.clone()), true), (.Some(left.clone()), true, .Some("1f0e0d0c-0b0a-4908-8706-050403020100"), false)
-        ] {
-            let root = std.r#test.TempDir.with_prefix("at-once")?
-            defer std.r#test.TempDir.close_quiet(move root)
-            let places = a_left_session(root.path())?
-            publish.session.write_json(path_in(places.session, COMPLETED_FILE), game.json.object([(UNFINISHED, game.json.of_texts([campaign.clone()])), (SAVES, game.json.of_texts([campaign.clone()]))]))?
-            if told is .Some(own) { std.sys.Fs.write(path_in(places.session, record.session.HANDED_OVER_FILE), own.encode()?)? }
-            if refused is .Some(name) {
-                publish.session.begin_admissions(places, false)?
-                let admissions = publish.session.Admissions.nothing()
-                admissions.admit(places, campaign, 5)?
-                admissions.refuse(places, name, 77, .Off)?
-            }
-            let recordings = if is_same_folder { places.recordings.clone() } else { path_in(root.path(), "recordings (2)") }
-            let (control, notices, is_at_it) = (Control.new(), Mutex.new<Vec<str>>([]), std.sync.Semaphore.new(0))
-            let game_ = ProcessOf.session(publish.made.a_session(1))
-            let (session, folders) = (places.session.clone(), sys.process.Folders.under(root.path(), root.path()))
-            let (done, took) = scope {
-                let adds = fork { adds_for_a_second(session, waits, is_at_it) }
-                is_at_it.acquire(1)
-                let began = std.sys.Clock.now()
-                let done = provide { Owner.Example(control, notices) } { try recover_before_attachment(root.path(), recordings, game_, folders, control) }
-                let took = std.sys.Clock.now() - began
-                adds.join_ok()
-                (move done, took)
-            }
-            control.close()
-            let _ = Mutex.into_inner(move notices)
-            let handed = done?
-            if waits { assert took >= 900 * MILLISECOND } else { assert took < 700 * MILLISECOND }
-            assert handed.len() == if is_same_folder && !waits { 1u64 } else { 0 }
-            let (own, events) = begin_session_behind(root.path(), recordings, GAME, recorder_of("1", 1), found_by("1")?, Demands.usual(), handed)?
-            events.close()
-            let given = list_at(own.configured.value, publish.session.HANDED_OVER)
-            assert given.len() == handed.len() && publish.session.sessions_before(own.folder, campaign).len() == handed.len()
-            if given.is_empty() { continue }
-            assert publish.session.sessions_before(own.folder, campaign) == ["1"] && !has_list(own.configured.value, publish.session.LEFT_BRANCHES)
-            let bytes: Vec<u8> = [(byte.as_u64() ?? 0).to_u8() for byte in list_at(given[0], "told")]
-            assert record.session.HandedOver.read(bytes)? == left
-        }
+        begins_at_once(.Some(true), true, .None, false)?
+    }
+}
+test "a new recording of the same game in another folder waits for nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        begins_at_once(.None, false, .None, false)?
+    }
+}
+test "a new recording of the same game waits when the last collector left no word" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        begins_at_once(.None, true, .None, true)?
+    }
+}
+test "a new recording of the same game waits when the last collector told of another campaign alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        begins_at_once(.Some(false), true, .None, true)?
+    }
+}
+test "a new recording of the same game waits when a load of this campaign was refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        begins_at_once(.Some(true), true, .Some(publish.made.CAMPAIGN.clone()), true)?
+    }
+}
+test "a new recording of the same game doesn't wait for a refused load of another campaign" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        begins_at_once(.Some(true), true, .Some("1f0e0d0c-0b0a-4908-8706-050403020100"), false)?
     }
 }
 

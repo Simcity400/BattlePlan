@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: tools/linux-setup.sh [--build | --test | --pack]
+usage="usage: tools/linux-setup.sh [--build | --run | --test | --windows | --pack | --lay FOLDER]
 Prepares a fresh Ubuntu 24.04 to build, test and pack the Linux side of BattlePlan with tools/blood.py.
 --build: only what building needs, SDL's own sources included.
---test: that, a software graphics card and the virtual display that windows are tested on.
+--run: only what the tests need to run: a software graphics card and the virtual display that windows are tested on.
+--test: what building and running the tests needs.
+--windows: only the C compiler for Windows.
+--lay FOLDER: the files of the packages in FOLDER, which a CI runner of the same image fetched before.
 --pack: what building needs, and the tools that pack the .deb and the AppImage (tools/release_pack_*.py).
 With no option: what testing needs, and the libraries and fonts the windowed app loads.
 Then follow README's steps for a Python environment and the pinned compiler archive."
@@ -15,12 +18,12 @@ BUILD=(
   libwayland-dev wayland-protocols libdecor-0-dev libxkbcommon-dev
   libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev
 )
-TEST=(
-  "${BUILD[@]}"
-  clang lld
+RUN=(
   libvulkan1 mesa-vulkan-drivers
   xvfb xauth libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
 )
+TEST=("${BUILD[@]}" "${RUN[@]}" clang lld)
+WINDOWS=(gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32)
 DESKTOP=(
   curl ca-certificates git python3 vulkan-tools
   libwayland-client0 libwayland-cursor0
@@ -28,9 +31,22 @@ DESKTOP=(
   libdbus-1-3 xdg-desktop-portal xdg-desktop-portal-gtk dbus-bin xdg-utils
 )
 
+if [[ ${1:-} == --lay ]]; then
+  laid=()
+  for file in "$2"/*.deb; do
+    dpkg-deb --fsys-tarfile "$file" | sudo tar -x -C / --keep-directory-symlink --no-overwrite-dir &
+    laid+=($!)
+  done
+  for one in "${laid[@]}"; do wait "$one"; done
+  sudo ldconfig
+  exit
+fi
+
 case "${1:-}" in
   --build) PACKAGES=("${BUILD[@]}") ;;
+  --run) PACKAGES=("${RUN[@]}") ;;
   --test) PACKAGES=("${TEST[@]}") ;;
+  --windows) PACKAGES=("${WINDOWS[@]}") ;;
   --pack) PACKAGES=("${BUILD[@]}" dpkg-dev squashfs-tools bubblewrap desktop-file-utils shared-mime-info libglib2.0-bin debian-archive-keyring x11-utils xvfb xauth) ;;
   "") PACKAGES=("${TEST[@]}" "${DESKTOP[@]}") ;;
   *) echo "$usage" >&2; exit 2 ;;

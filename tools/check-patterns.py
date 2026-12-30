@@ -115,7 +115,7 @@ def grown(pairs, before, after):
 
 
 def against(ref):
-    base = git("merge-base", "HEAD", ref, check=False).strip()
+    base = check_support.compared_with(ROOT, ref)
     if not base:
         sys.exit(f"No merge base with {ref}: fetch it, or pass another --against.")
     if not git("ls-tree", "--name-only", base, "--", "workspace.blood", check=False).strip():

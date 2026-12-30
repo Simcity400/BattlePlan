@@ -143,17 +143,44 @@ priv fn new_game() -> Game needs { Real } {
     game
 }
 
-test "rows from the kept picture are those of a walk from the beginning, hour after hour" {
+/// Plays 400 hours in one way of keeping the picture, and holds every row against a walk through the game.
+priv fn rows_are_right(by_reading: bool, walks_everything: bool, is_beside: bool) needs { Real } fails { engine.memory.Refused } {
+    let game = new_game()
+    let picture = if is_beside { Picture.beside("Objects") } else { Picture.new("Objects") }
+    let pass = Pass.new()
+    if walks_everything { pass.walks_everything() }
+    let (wrong, said) = play(mut game, mut pass, mut picture, 400, by_reading)?
+    assert wrong == 0 && said[0] > 30_000 && said[1] > 200 && said[2] > 1_000 && (game.again > 100) == !is_beside
+    assert picture.unlike().is_empty() && pass.watched() == 0 && pass.facts().doubted == 0
+}
+test "rows from the kept picture are those of a walk from the beginning, hour after hour: compared by the pass" {
     provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
-        for (by_reading, walks_everything, is_beside) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, false, true), (false, true, true)] {
-            let game = new_game()
-            let picture = if is_beside { Picture.beside("Objects") } else { Picture.new("Objects") }
-            let pass = Pass.new()
-            if walks_everything { pass.walks_everything() }
-            let (wrong, said) = play(mut game, mut pass, mut picture, 400, by_reading)?
-            assert wrong == 0 && said[0] > 30_000 && said[1] > 200 && said[2] > 1_000 && (game.again > 100) == !is_beside
-            assert picture.unlike().is_empty() && pass.watched() == 0 && pass.facts().doubted == 0
-        }
+        rows_are_right(false, false, false)?
+    }
+}
+test "rows from the kept picture are those of a walk from the beginning, hour after hour: compared by reading" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        rows_are_right(true, false, false)?
+    }
+}
+test "rows from the kept picture are those of a walk from the beginning, hour after hour: walked in every hour" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        rows_are_right(false, true, false)?
+    }
+}
+test "rows from the kept picture are those of a walk from the beginning, hour after hour: beside the list, compared by the pass" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        rows_are_right(false, false, true)?
+    }
+}
+test "rows from the kept picture are those of a walk from the beginning, hour after hour: beside the list, compared by reading" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        rows_are_right(true, false, true)?
+    }
+}
+test "rows from the kept picture are those of a walk from the beginning, hour after hour: beside the list, walked in every hour" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        rows_are_right(false, true, true)?
     }
 }
 
@@ -821,41 +848,58 @@ test "the all-ones key is compared, dropped and reused in both kinds of picture"
     }
 }
 
-test "fifty worlds behind each other leave nothing in the list, whatever has become of the pictures of those before" {
-    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
-        let (count, there) = (4_000u64, block(64 * 8_000))
-        for i in 0..count * 2 { put(there + i * 64, i + 1) }
-        for how in 0u64..4 {
-            let pictures = [Picture.new("Shared"), Picture.in_turns("In turns")]
-            let pass = Pass.new()
-            let settled: u64 = 0
-            for hour in 0u64..150 {
-                pass.begins(1)
-                for picture in mut pictures { pass.shows(mut picture) }
-                pass.runs()
-                for picture in mut pictures { pass.takes(mut picture) }
-                // Each world lies elsewhere.
-                let from = there + hour / 3 % 2 * count * 64
-                for picture in mut pictures { for i in 0..count { let _ = picture.piece(from + i * 64) { mut log => { let _ = log.read<u64>(from + i * 64, 1) } } } }
-                let is_last = hour % 3 == 2
-                // The frame of the last hour is lost, or it is told and another world comes.
-                let is_lost = is_last && how == 3
-                if !is_lost {
-                    for picture in mut pictures { pass.keeps(mut picture) }
-                    pass.joins()
-                    for picture in mut pictures { picture.settled() }
-                    let facts = pass.facts()
-                    assert facts.lines == count * 2 && facts.compared == (if hour % 3 == 0 { 0 } else { count * 2 })
-                    if hour == 30 { settled = facts.bytes }
-                    assert hour < 30 || facts.bytes <= settled + settled / 4
-                }
-                if !is_last { continue }
-                // Emptied, emptied and then replaced by others, or replaced as they are.
-                if how != 2 { for picture in mut pictures { picture.forget() } }
-                if how != 0 { pictures = [Picture.new("Shared"), Picture.in_turns("In turns")] }
-            }
-            pass.close()
+/// `how`: emptied, emptied and then replaced by others, replaced as they are, or the same behind an hour whose frame was lost.
+priv fn fifty_worlds(how: u64) needs { Real } fails { engine.memory.Refused } {
+    let (count, there) = (4_000u64, block(64 * 8_000))
+    for i in 0..count * 2 { put(there + i * 64, i + 1) }
+    let pictures = [Picture.new("Shared"), Picture.in_turns("In turns")]
+    let pass = Pass.new()
+    let settled: u64 = 0
+    for hour in 0u64..150 {
+        pass.begins(1)
+        for picture in mut pictures { pass.shows(mut picture) }
+        pass.runs()
+        for picture in mut pictures { pass.takes(mut picture) }
+        // Each world lies elsewhere.
+        let from = there + hour / 3 % 2 * count * 64
+        for picture in mut pictures { for i in 0..count { let _ = picture.piece(from + i * 64) { mut log => { let _ = log.read<u64>(from + i * 64, 1) } } } }
+        let is_last = hour % 3 == 2
+        // The frame of the last hour is lost, or it is told and another world comes.
+        let is_lost = is_last && how == 3
+        if !is_lost {
+            for picture in mut pictures { pass.keeps(mut picture) }
+            pass.joins()
+            for picture in mut pictures { picture.settled() }
+            let facts = pass.facts()
+            assert facts.lines == count * 2 && facts.compared == (if hour % 3 == 0 { 0 } else { count * 2 })
+            if hour == 30 { settled = facts.bytes }
+            assert hour < 30 || facts.bytes <= settled + settled / 4
         }
+        if !is_last { continue }
+        // Emptied, emptied and then replaced by others, or replaced as they are.
+        if how != 2 { for picture in mut pictures { picture.forget() } }
+        if how != 0 { pictures = [Picture.new("Shared"), Picture.in_turns("In turns")] }
+    }
+    pass.close()
+}
+test "fifty worlds behind each other leave nothing in the list when the pictures of those before are emptied" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        fifty_worlds(0)?
+    }
+}
+test "fifty worlds behind each other leave nothing in the list when the pictures of those before are emptied and replaced" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        fifty_worlds(1)?
+    }
+}
+test "fifty worlds behind each other leave nothing in the list when the pictures of those before are replaced as they are" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        fifty_worlds(2)?
+    }
+}
+test "fifty worlds behind each other leave nothing in the list when the pictures of those before are lost with their last frame" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        fifty_worlds(3)?
     }
 }
 

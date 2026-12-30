@@ -27,28 +27,34 @@ priv fn noise(count: u64) -> Vec<u8> {
 const EFFORTS: [Effort; 8] = [.Fastest, .Fast, .Light, .Packet, .Live, .Settled, .Shard, .Tight]
 const LENGTHS: [u64; 12] = [700_001, 393_216, 131_073, 131_072, 131_071, 40_000, 4_096, 1_000, 100, 7, 1, 0]
 
-test "what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before" {
+priv fn comes_back(effort: Effort) fails { Refused, std.compress.zstd.Error } {
     let unpacker = Unpacker.new()
-    for effort in EFFORTS {
-        let packer = Packer.new(effort)
-        for count in LENGTHS {
-            let raw = sample(count)
-            for start in [0u64, count / 3] {
-                let stored: Vec<u8> = b"head".to_vec()
-                assert packer.pack_on(raw, start, mut stored) { => true }?
-                assert stored[..4] == b"head"
-                let again: Vec<u8> = b"head".to_vec()
-                let fresh = Packer.new(effort)
-                assert fresh.pack_on(raw, start, mut again) { => true }?
-                assert again == stored
-                let out = Vec.zeroed_u8(count - start)
-                assert unpacker.unpack_on(raw[..start], stored[4..], mut out)? == count - start
-                assert out[..] == raw[start..]
-                if start == 0 { assert std.compress.zstd.decompress(stored[4..], count)? == raw }
-            }
+    let packer = Packer.new(effort)
+    for count in LENGTHS {
+        let raw = sample(count)
+        for start in [0u64, count / 3] {
+            let stored: Vec<u8> = b"head".to_vec()
+            assert packer.pack_on(raw, start, mut stored) { => true }?
+            assert stored[..4] == b"head"
+            let again: Vec<u8> = b"head".to_vec()
+            let fresh = Packer.new(effort)
+            assert fresh.pack_on(raw, start, mut again) { => true }?
+            assert again == stored
+            let out = Vec.zeroed_u8(count - start)
+            assert unpacker.unpack_on(raw[..start], stored[4..], mut out)? == count - start
+            assert out[..] == raw[start..]
+            if start == 0 { assert std.compress.zstd.decompress(stored[4..], count)? == raw }
         }
     }
 }
+test "what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Fastest" { comes_back(.Fastest)? }
+test "what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Fast" { comes_back(.Fast)? }
+test "what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Light" { comes_back(.Light)? }
+test "what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Packet" { comes_back(.Packet)? }
+test "what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Live" { comes_back(.Live)? }
+test "what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Settled" { comes_back(.Settled)? }
+test "what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Shard" { comes_back(.Shard)? }
+test "what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Tight" { comes_back(.Tight)? }
 
 /// Two states of a table: most rows change in one byte, and once a match is 32,771 bytes long. Such lengths once overflowed the
 /// description of their codes, and the frame could not be read.

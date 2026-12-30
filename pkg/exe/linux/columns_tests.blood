@@ -136,7 +136,8 @@ priv fn moved_in_example(input: Requirement) -> Option<str> fails { exe.Invalid 
     member_loss(input.name, input.owner, id, field, facts)
 }
 
-test "move every native reader member in turn and withhold each column which reads it" {
+/// Moves every third member that the native readers go by, from the one `first`, and looks which columns are withheld for it.
+priv fn withholds_its_columns(first: u64) fails { exe.Invalid } {
     let (inputs, columns) = inventory(std.bytes.of_str(READERS))
     let dependents: Vec<Vec<u64>> = Vec.from_fn(inputs.len()) { _ => [] }
     for j in 0..columns.len() {
@@ -153,6 +154,7 @@ test "move every native reader member in turn and withhold each column which rea
     let controls: Vec<u64> = [j for j in 0..columns.len() if columns[j].name == "GameScoreMultipliers.army_raw" || columns[j].name == "GameScoreMultipliers.navy_raw"]
     assert controls.len() == 2
     for i in 0..inputs.len() {
+        if i % 3 != first { continue }
         let input = inputs[i]
         reasons[i] = if input.site != 0 || input.owner.is_empty() || input.access.width == 0 {
             check_input(input, file, located, empty, changed, proofs)
@@ -174,6 +176,9 @@ test "move every native reader member in turn and withhold each column which rea
     }
     assert select_losses(columns, reasons, changed).is_empty()
 }
+test "move every native reader member in turn and withhold each column which reads it: the first third" { withholds_its_columns(0)? }
+test "move every native reader member in turn and withhold each column which reads it: the second third" { withholds_its_columns(1)? }
+test "move every native reader member in turn and withhold each column which reads it: the third third" { withholds_its_columns(2)? }
 
 test "allocation counters follow their owners and refuse an unexplained alias" {
     let proofs = empty_proofs()

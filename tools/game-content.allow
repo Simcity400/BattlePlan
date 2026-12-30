@@ -1,5 +1,6 @@
 .github/actionlint.yaml our workflow lint configuration for GitHub release queues
 .github/dependabot.yml our GitHub configuration
+.github/workflows/ci-machine.yml our CI workflows
 .github/workflows/ci.yml our CI workflows
 .github/workflows/discord-github-feed.yml our Discord commit feed workflow
 .github/workflows/release-candidate.yml our CI workflows

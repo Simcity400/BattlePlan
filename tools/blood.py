@@ -8,7 +8,7 @@
     python tools/blood.py config [NAME VALUE]                read or set shared machine settings
 
 BATTLEPLAN_TARGET selects linux or windows. Cross compilation needs the SDK in BLOOD_XWIN.
-A Windows test job runs the binaries produced on Linux with tools/blood/kit.py run-tests.
+A Windows test job runs the binaries produced on Linux with tools/blood/run_tests.py.
 """
 import argparse
 import contextlib
