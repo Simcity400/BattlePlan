@@ -304,6 +304,26 @@ test "a sum says that payments may be missing, or that some of its costs were no
     assert figure_of(100, KNOWN | UNKNOWN | UNCOVERED, .None).0 is .Known(100)
 }
 
+test "a recorded decision keeps its amount and date when the mod no longer supplies a category" {
+    let sweep = SpendingSweep.new()
+    let found = sweep.found()
+    found.texts.push(std.bytes.of_str("a_decision"))
+    found.covers.push(FoundCover { payer: 5, currency: 0, hour: 1, state: 1, why: 0 })
+    found.items.push(FoundItem {
+        payer: 5, currency: 0, hour: 1, state: 0, kind: COST, cause: DECISION, component: .None, charged: true
+        worded: 0, token: 0, item_token: .None, seat: .None, character: .None, object_kind: 0, object: .None, target: .None
+    })
+    found.charges.push(FoundCharge { item: 0, first: 1, days: 1, amount: 5_000_000, flags: KNOWN, lag: 0 })
+    let entry = provide { facts.kit.Plain(.Ok(12)) } { SpendingEntry.first(1, .Some(found), .Political) }
+    entry.headings[1].withheld = .Some("decision definitions changed")
+    entry.headings[1].kind = .None
+    let cover = facts.kit.made_table([POLITICAL, COMMAND], .Complete, [(facts.kit.key(0, 5), [count(1), count(1)])])
+    let tables = facts.kit.standing(2, spending_reads(), [two_holders(true), cover])
+    let answer = spending(tables, record.file.RunHour { run: 0, hour: 2 }, found, entry, .Political, .All)
+    assert answer.keys.len() == 3
+    for at in [1u64, 2] { assert answer.figures[SPENT].units[at] == 5_000_000 && answer.figures[LAST].units[at] == 1 }
+}
+
 test "a focus refund after a rate change cannot silently increase spending and gains" {
     let sweep = SpendingSweep.new()
     let found = sweep.found()
@@ -331,7 +351,10 @@ test "a focus refund after a rate change cannot silently increase spending and g
     entry.headings[1].withheld = .Some("focus rate changed")
     for hour in [1i32, 2] {
         let answer = spending(tables, record.file.RunHour { run: 0, hour }, found, entry, .Political, .All)
-        assert answer.keys.len() == 1 && answer.figure(LOST_AT_CAP, 0) is .Known(_)
+        assert answer.figure(LOST_AT_CAP, 0) is .Known(_)
+        // The raw daily payment is known until a refund needs the missing split.
+        if hour == 1 { assert answer.keys.len() == 3 && answer.figures[SPENT].units[1] == 200_000 }
+        else { assert answer.keys.len() == 1 }
         for column in [SPENT, GAINED_POWER] {
             if hour == 1 { assert answer.figure(column, 0) is .Known(_) }
             else { assert answer.figure(column, 0) is .Absent { reason, .. } && reason.text().contains("focus rate changed") }

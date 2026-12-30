@@ -252,7 +252,7 @@ priv fn StockHour.at(tables: facts.kit.Tables, desk: facts.shared.Desk, slots: [
         hour.unclassified = recorded_convoys(tables)
         // A changed installation withholds the category, but the recorder marked the actual convoy designs.
         // An unnamed convoy keeps the pool unassigned. Several recorded types share the pool.
-        if convoys is .Unknown(_) && !hour.unclassified.is_empty() && !hour.unclassified.contains(0) {
+        if convoys is .Unknown(_) && tables.at(facts.kit.VARIANT_DEFINITIONS).complete() && !hour.unclassified.is_empty() && !hour.unclassified.contains(0) {
             hour.convoys = .Known(hour.unclassified.clone())
         }
     }

@@ -24,13 +24,8 @@ pub struct Heading {
     pub category: str, pub kind: Option<str>, pub part: Option<(u64, u64)>
     pub withheld: Option<str> = .None
 }
-/// A moved payment affects the subtotals on both sides of the move.
-fn Heading.group(heading: Heading) -> str {
-    let category = heading.category.clone()
-    if category == "laws" || category == "advisors" || category.starts_with("ideas") { return "ideas" }
-    if category == "dailyCosts" { return FOCUS }
-    category
-}
+/// The price of a running focus divides one recorded payment between these two headings.
+fn Heading.is_focus_cost(heading: Heading) -> bool { [FOCUS, "dailyCosts", "dailyPayments", "focusPayments"].contains(heading.category) }
 /// How an item of a finding counts. `note`: what is said beside it, a place among the words of the line. `is_upkeep`: the daily cost from which a running focus takes its price.
 @derive(Copy, Eq)
 pub struct Counts { pub heading: u32, pub note: u32, pub is_upkeep: bool }
@@ -72,7 +67,13 @@ fn heading_class(item: FoundItem, texts: [Vec<u8>], price: Result<i64, str>) -> 
     if word is .Some(token) && item.cause >= IDEA && item.cause <= DECISION_TIMEOUT {
         if facts.kit.Content.spending_breakdown(token, item.cause >= DECISION) is .Err(why) { withheld = .Some(why.clone()) }
     }
-    if is_upkeep && price is .Err(why) { withheld = .Some(why.clone()) }
+    // These sums have different membership from the normal split. Give the recorded payments distinct keys.
+    if withheld.is_some() && category == "ideas" { category = "unclassifiedIdeas" }
+    if price is .Err(why) {
+        if is_upkeep { withheld = .Some(why.clone()) }
+        if category == "dailyCosts" { category = "dailyPayments" }
+        if category == FOCUS { category = "focusPayments" }
+    }
     HeadingClass { category, kind, withheld, note, is_upkeep, has_part: true, word }
 }
 

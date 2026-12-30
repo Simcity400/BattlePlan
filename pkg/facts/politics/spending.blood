@@ -531,28 +531,28 @@ priv fn push_payer(mut answer: facts.kit.Answer, entry: SpendingEntry, orders: [
         answer.push(LAST, .Nothing)
         answer.push(GAINED_POWER, facts.kit.Figure.missing(why))
         answer.push(LOST_AT_CAP, gained_figure(payer.lost, uncounted))
-        push_ids(mut answer, owner, .Nothing, .Nothing, .Some("Spending breakdown withheld: $why"), .Nothing)
-        return
+        beside = .Some(why.clone())
+    } else {
+        answer.push(SPENT, figure)
+        answer.push(LAST, .Nothing)
+        answer.push(GAINED_POWER, gained_figure(payer.gained, uncounted))
+        answer.push(LOST_AT_CAP, gained_figure(payer.lost, uncounted))
     }
-    answer.push(SPENT, figure)
-    answer.push(LAST, .Nothing)
-    answer.push(GAINED_POWER, gained_figure(payer.gained, uncounted))
-    answer.push(LOST_AT_CAP, gained_figure(payer.lost, uncounted))
-    let groups: Vec<str> = []
+    // A missing subcategory leaves each recorded payment under its cause. An unpriced focus refund
+    // affects only the focus and daily costs from which the refunded amount must be taken.
     let reasons: Vec<str> = []
     for one in payer.spent {
         let heading: view Heading = entry.headings[one.heading.to_u64()]
-        if heading.withheld is .Some(why) && !groups.contains(heading.group()) {
-            groups.push(heading.group())
-            reasons.push(why.clone())
+        if heading.withheld is .Some(why) {
+            if !reasons.contains(why) { reasons.push(why.clone()) }
         }
     }
-    if !reasons.is_empty() { beside = .Some("Spending breakdown withheld: ${std.text.join(reasons, "; ")}") }
+    if payer.refund_gap is .None && !reasons.is_empty() { beside = .Some("Some spending categories are unavailable: ${std.text.join(reasons, "; ")}") }
     push_ids(mut answer, owner, .Nothing, .Nothing, beside, .Nothing)
     if !payer.seen { return }
     let order: Vec<u32> = []
     for at in 0..payer.spent.len() {
-        if groups.is_empty() || !groups.contains(entry.headings[payer.spent[at].heading.to_u64()].group()) { order.push(at.to_u32()) }
+        if payer.refund_gap is .None || !entry.headings[payer.spent[at].heading.to_u64()].is_focus_cost() { order.push(at.to_u32()) }
     }
     order.sort_by_key { at => entry.place_in(orders, payer.spent[at.to_u64()].heading) }
     // Categories, then things, then kinds: three rounds over the same order.
