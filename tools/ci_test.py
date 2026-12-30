@@ -242,14 +242,23 @@ class Runners(unittest.TestCase):
         for states, there, code in ((["going", "going", "success"], 4, 0), (["going", "failure"], 99, 1), (["going", "success", "success"], 99, 1), ([], 1, 0)):
             with self.subTest(states=states, there=there), tempfile.TemporaryDirectory() as folder:
                 Path(folder, "states").write_text("\n".join(states + states[-1:] * 5) + "\n", encoding="utf-8")
+                Path(folder, "temp").mkdir()
+                Path(folder, "run_tests.py").write_text("the checkout's\n", encoding="utf-8")
                 tools = """sleep() { :; }
                 gh() {
-                  if [ "$1" = run ]; then echo x >> asked; [ "$(wc -l < asked)" -ge "$THERE" ]; return; fi
+                  if [ "$1" = run ]; then
+                    echo x >> asked; [ "$(wc -l < asked)" -ge "$THERE" ] || return 1
+                    to=.; while [ $# -gt 0 ]; do if [ "$1" = --dir ]; then to=$2; fi; shift; done
+                    if [ -e "$to/run_tests.py" ]; then echo "run_tests.py: file exists" >&2; return 1; fi
+                    mkdir -p "$to/build"; echo "the build's" > "$to/run_tests.py"; echo x > "$to/build/app.exe"; return
+                  fi
                   head -n 1 states; sed -i 1d states
                 }
                 """
-                env = dict(os.environ, THERE=str(there), GITHUB_RUN_ID="1", GITHUB_REPOSITORY="o/r", NAME="n", BUILD="b")
+                env = dict(os.environ, THERE=str(there), GITHUB_RUN_ID="1", GITHUB_REPOSITORY="o/r", NAME="n", BUILD="b", RUNNER_TEMP=str(Path(folder, "temp")))
                 self.assertEqual(subprocess.run([bash(), "-e", "-o", "pipefail", "-c", tools + script], cwd=folder, env=env, capture_output=True, timeout=30).returncode, code)
+                self.assertEqual((Path(folder, "run_tests.py").read_text(encoding="utf-8"), Path(folder, "build/app.exe").exists()),
+                                 ("the build's\n", True) if code == 0 else ("the checkout's\n", False))
 
     def test_a_build_for_windows_only_compiles(self):
         job = next(job for job in ci.load_pipeline(PIPELINE).jobs if job.name == "test")
