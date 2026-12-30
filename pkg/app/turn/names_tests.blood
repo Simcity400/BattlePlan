@@ -722,10 +722,21 @@ test "same hour in another history: late countries and factions never reach the 
                 own.clock.is_due = false
                 assert own.has_all()
             }
+            own.follow_head()
+            assert !own.head.countries.is_empty()
+            own.change_content()
+            let requested = own.see(app.agent.Look { is_snapshot_wanted: true }, inbox, MapStill.none())
+            assert requested.snapshot[0].get_view("countries") is .Some(.Null)
             let (scripts, edition) = (Vec.new_linear<campaign.content.Content>(), 0u64)
             own.take_content_for_map(mut scripts, mut edition)
             let had_scripts = !scripts.is_empty()
-            own.hand(token, .OtherFiles { than_recorded: false })
+            own.change_content()
+            let effects: Vec<settings.app.AppEvent> = []
+            for mount in [1u64, 2u64] {
+                own.take_piece(Piece { of: ROLE, token, mounted: .Some(mount), what: .OtherFiles { than_recorded: false } }, mut effects)
+                assert own.own.held[0].waits_for_mount() == (mount == 1)
+            }
+            own.follow_campaigns()
             own.take_content_for_map(mut scripts, mut edition)
             let waits = scripts.is_empty() && edition == 0
             for part in move scripts { part.close() }

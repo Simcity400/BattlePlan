@@ -145,11 +145,12 @@ priv fn App.release(mut a: App, role: settings.campaigns.Role) needs { Drawing }
 fn App.take_piece(mut a: App, move piece: Piece, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
     // Its weight is away for as long as a page takes, and it is taken in behind that.
     if a.place_of(piece.of) is .Some(at) && a.own.held[at].is_away() { return a.own.awaiting.push_linear(move piece) }
-    let Piece { of, token, reading, what } = move piece
+    let Piece { of, token, reading, mounted, what } = move piece
     if a.underway_at(of, token) is .Some(at) { return a.take_early(at, move what, mut queue) }
     let .Some(at) = a.place_of(of) else { return what.discard() }
     if a.own.held[at].token != token { return what.discard() }
     if reading is .Some(revision) && revision != a.own.held[at].campaign.recording.container.revision() { return what.discard() }
+    if mounted is .Some(number) { a.own.held[at].mounted = number }
     a.take_late(at, move what, mut queue)
 }
 /// Of an opening whose campaign isn't there yet.

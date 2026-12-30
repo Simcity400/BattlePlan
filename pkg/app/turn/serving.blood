@@ -228,7 +228,7 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
     let shown = a.state.campaigns().shown_role()
     let has_heading = false
     let same_countries = false
-    if shown is .Some(role) && a.place_of(role) is .Some(at) && a.line_shown(at) is .Some(line) {
+    if shown is .Some(role) && a.place_of(role) is .Some(at) && a.line_shown(at) is .Some(line) && !a.own.held[at].waits_for_mount() {
         let held: view Held = a.own.held[at]
         let id = held.campaign.lines[line].id
         if held.listed_of == .Some(id) { countries = first(held.listed) }
