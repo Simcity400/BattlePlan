@@ -935,48 +935,109 @@ priv fn same_recording(old: str, new: str) needs { publish.Outside } fails { rec
     assert one.named(record.session.OURS_NAME, mut unpacker)? == two.named(record.session.OURS_NAME, mut unpacker)?
 }
 
-test "a game can resume immediately after a stop at ten points during the pass" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        let folder = std.r#test.TempDir.with_prefix("resume-stops")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let (path, first, played, never) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "first"), std.path.join(folder.path(), "played"), record.write.Stop.new())
-        write_runs(first, 2, 4_200, .Saved, true)?
-        // A finding of another version lies in the packed part, so the pass packs all of it.
-        let old = a_finding(1, 900)?
-        old.name = "finding.feed"
-        {
-            let (claim, container) = publish.live.Claim.take(first)?
-            defer container.close()
-            assert claim.write_and_pack(container, publish.live.Added { found: [old], ..publish.live.Added.nothing() }, never)?.unpacked.is_none()
-        }
-        let bytes = std.sys.Fs.read(first)?
-        std.sys.Fs.write(played, bytes.clone())?
-        resume_after_stop(played)?
-        let (total, quiet) = (Shared.new_atomic<u64>(0), Shared.new(record.write.Stop.new()))
-        defer Shared.release_atomic(move total)
-        defer quiet.release()
+/// Count the reads and writes of a full pass, then stop at the requested tenth of that count.
+priv fn resume_at_tenth(place: u64)
+    needs { publish.Outside, std.sys.Env }
+    fails { std.sys.IoError, record.write.NotWritten, record.file.Refused, record.file.NotOpened, publish.live.Failed } {
+    let folder = std.r#test.TempDir.with_prefix("resume-stops")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let (path, first, played, never) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "first"), std.path.join(folder.path(), "played"), record.write.Stop.new())
+    write_runs(first, 2, 4_200, .Saved, true)?
+    // A finding of another version lies in the packed part, so the pass packs all of it.
+    let old = a_finding(1, 900)?
+    old.name = "finding.feed"
+    {
+        let (claim, container) = publish.live.Claim.take(first)?
+        defer container.close()
+        assert claim.write_and_pack(container, publish.live.Added { found: [old], ..publish.live.Added.nothing() }, never)?.unpacked.is_none()
+    }
+    let bytes = std.sys.Fs.read(first)?
+    std.sys.Fs.write(played, bytes.clone())?
+    resume_after_stop(played)?
+    let (total, quiet) = (Shared.new_atomic<u64>(0), Shared.new(record.write.Stop.new()))
+    defer Shared.release_atomic(move total)
+    defer quiet.release()
+    std.sys.Fs.write(path, bytes.clone())?
+    provide { StopsAt(total, std.u64.MAX, quiet) } { assert complete(path, no_game(), never) is .Completed(_) }
+    let all: u64 = Shared.with(total, { own => own.load(.Acquire) })
+    assert all >= 10
+    {
         std.sys.Fs.write(path, bytes.clone())?
-        provide { StopsAt(total, std.u64.MAX, quiet) } { assert complete(path, no_game(), never) is .Completed(_) }
-        let all: u64 = Shared.with(total, { own => own.load(.Acquire) })
-        assert all >= 10
-        for place in 0..10u64 {
-            std.sys.Fs.write(path, bytes.clone())?
-            let seen = Shared.new_atomic<u64>(0)
-            let stop = Shared.new(record.write.Stop.new())
-            defer Shared.release_atomic(move seen)
-            defer stop.release()
-            let at = all * place / 10
-            let outcome = Shared.with(stop, { own => provide { StopsAt(seen, at, stop) } { complete(path, no_game(), own) } })
-            assert Shared.with(stop, { own => own.is_asked() })
-            assert outcome == .Stopped || outcome is .Completed(_)
-            if place == 0 { assert outcome == .Stopped }
-            same_recording(first, path)?
-            resume_after_stop(path)?
-            same_recording(played, path)?
-            assert complete(path, no_game(), never) is .Completed(_)
-            same_recording(played, path)?
-            assert lacks(path)? == (0, 0) && lacks_steps(path)?.0 == 0
-            assert complete(path, no_game(), never) == .Already
-        }
+        let seen = Shared.new_atomic<u64>(0)
+        let stop = Shared.new(record.write.Stop.new())
+        defer Shared.release_atomic(move seen)
+        defer stop.release()
+        let at = all * place / 10
+        let outcome = Shared.with(stop, { own => provide { StopsAt(seen, at, stop) } { complete(path, no_game(), own) } })
+        assert Shared.with(stop, { own => own.is_asked() })
+        assert outcome == .Stopped || outcome is .Completed(_)
+        if place == 0 { assert outcome == .Stopped }
+        same_recording(first, path)?
+        resume_after_stop(path)?
+        same_recording(played, path)?
+        assert complete(path, no_game(), never) is .Completed(_)
+        same_recording(played, path)?
+        assert lacks(path)? == (0, 0) && lacks_steps(path)?.0 == 0
+        assert complete(path, no_game(), never) == .Already
+    }
+}
+
+test "a game can resume immediately after a stop at 0% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(0)?
+    }
+}
+
+test "a game can resume immediately after a stop at 10% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(1)?
+    }
+}
+
+test "a game can resume immediately after a stop at 20% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(2)?
+    }
+}
+
+test "a game can resume immediately after a stop at 30% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(3)?
+    }
+}
+
+test "a game can resume immediately after a stop at 40% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(4)?
+    }
+}
+
+test "a game can resume immediately after a stop at 50% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(5)?
+    }
+}
+
+test "a game can resume immediately after a stop at 60% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(6)?
+    }
+}
+
+test "a game can resume immediately after a stop at 70% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(7)?
+    }
+}
+
+test "a game can resume immediately after a stop at 80% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(8)?
+    }
+}
+
+test "a game can resume immediately after a stop at 90% of the pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        resume_at_tenth(9)?
     }
 }
