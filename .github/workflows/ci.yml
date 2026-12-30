@@ -17,7 +17,6 @@ permissions:
 
 env:
   PYTHONUTF8: '1'
-  NEW_MOST_GB: '13'
 
 jobs:
   changes:
@@ -27,9 +26,9 @@ jobs:
       actions: read
     outputs:
       run: ${{ steps.plan.outputs.run }}
-      windows: ${{ steps.plan.outputs.windows }}
       held: ${{ steps.plan.outputs.held }}
       base: ${{ steps.plan.outputs.base }}
+      ratchet: ${{ steps.plan.outputs.ratchet }}
       tier: ${{ steps.tier.outputs.tier }}
       exact: ${{ steps.tier.outputs.exact }}
       everything: ${{ steps.tier.outputs.everything }}
@@ -39,6 +38,11 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && 2 || 0 }}
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/
+            package.blood
+            workspace.blood
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -99,115 +103,24 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run != '[]'
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.run) }}
-    steps: &build_steps
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && 2 || 0 }}
-          persist-credentials: false
-      - if: needs.changes.outputs.exact != ''
-        shell: bash
-        env:
-          BASE: ${{ needs.changes.outputs.base }}
-        run: git cat-file -e "$BASE" 2>/dev/null || git fetch --no-tags origin "$BASE"
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - if: matrix.requirements != ''
-        shell: bash
-        env:
-          REQUIREMENTS: ${{ matrix.requirements }}
-        run: |
-          for file in $REQUIREMENTS; do python -m pip install --only-binary=:all: -r "$file"; done
-      - if: matrix.target != ''
-        uses: ./.github/actions/blood
-        with:
-          target: ${{ matrix.target }}
-          packages: ${{ matrix.packages }}
-          windows-sdk: ${{ matrix.stage }}
-      - if: matrix.target == ''
-        run: python tools/blood/join.py
-      - shell: bash
-        env:
-          TIER: ${{ needs.changes.outputs.tier }}
-          BASE: ${{ needs.changes.outputs.base }}
-          EXACT: ${{ needs.changes.outputs.exact }}
-          EVERYTHING: ${{ needs.changes.outputs.everything }}
-          BATTLEPLAN_TARGET: ${{ matrix.target }}
-          PHASE: ${{ matrix.stage && 'stage' || 'local' }}
-          GROUP: ${{ matrix.group }}
-          JOBS: ${{ matrix.jobs }}
-          SHARD: ${{ matrix.shard }}
-        run: python tools/ci.py job --phase "$PHASE" --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" $EXACT $EVERYTHING ${SHARD:+--shard "$SHARD"}
-      - if: matrix.stage
-        uses: actions/upload-artifact@v7
-        with:
-          name: programs-${{ matrix.artifact }}
-          path: build/release
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
-
-  stage:
-    needs: changes
-    if: needs.changes.outputs.windows != '[]'
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changes.outputs.windows) }}
-    steps: *build_steps
-
-  windows:
-    needs: [changes, stage]
-    if: always() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.windows != '[]'
-    name: Execute ${{ matrix.name }}
-    runs-on: windows-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changes.outputs.windows) }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && 2 || 0 }}
-          persist-credentials: false
-      - if: needs.changes.outputs.exact != ''
-        shell: bash
-        env:
-          BASE: ${{ needs.changes.outputs.base }}
-        run: git cat-file -e "$BASE" 2>/dev/null || git fetch --no-tags origin "$BASE"
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - uses: actions/download-artifact@v8
-        with:
-          name: programs-${{ matrix.artifact }}
-          path: build/release
-      - uses: ./.github/actions/windows-vulkan
-        with:
-          program-folder: build/release
-      - shell: bash
-        env:
-          TIER: ${{ needs.changes.outputs.tier }}
-          BASE: ${{ needs.changes.outputs.base }}
-          EXACT: ${{ needs.changes.outputs.exact }}
-          EVERYTHING: ${{ needs.changes.outputs.everything }}
-          GROUP: ${{ matrix.group }}
-          JOBS: ${{ matrix.jobs }}
-          SHARD: ${{ matrix.shard }}
-        run: python tools/ci.py job --phase execute --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" $EXACT $EVERYTHING ${SHARD:+--shard "$SHARD"}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci-machine.yml
+    with:
+      leg: ${{ toJSON(matrix) }}
+      tier: ${{ needs.changes.outputs.tier }}
+      base: ${{ needs.changes.outputs.base }}
+      ratchet: ${{ needs.changes.outputs.ratchet }}
+      exact: ${{ needs.changes.outputs.exact }}
+      everything: ${{ needs.changes.outputs.everything }}
 
   check:
-    needs: [changes, run, stage, windows]
+    needs: [changes, run]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -217,9 +130,6 @@ jobs:
           HELD: ${{ needs.changes.outputs.held }}
           RUN: ${{ needs.run.result }}
           RUNNERS: ${{ needs.changes.outputs.run }}
-          STAGE: ${{ needs.stage.result }}
-          WINDOWS: ${{ needs.windows.result }}
-          PROGRAMS: ${{ needs.changes.outputs.windows }}
         run: |
           echo "changes: $CHANGES; run: $RUN; suites held for a draft: $HELD"
           [ "$CHANGES" = success ] || { echo "The changes job did not succeed"; exit 1; }
@@ -228,11 +138,6 @@ jobs:
             '[]') [ "$RUN" = skipped ] || { echo "The run job ran although no runner was planned"; exit 1; } ;;
             '') echo "The changes job planned no runners"; exit 1 ;;
             *) [ "$RUN" = success ] || { echo "A planned runner did not pass"; exit 1; } ;;
-          esac
-          case "$PROGRAMS" in
-            '[]') [ "$STAGE" = skipped ] && [ "$WINDOWS" = skipped ] || exit 1 ;;
-            '') echo "Missing Windows plan"; exit 1 ;;
-            *) [ "$STAGE" = success ] && [ "$WINDOWS" = success ] || { echo "Windows build or execution failed or missing"; exit 1; } ;;
           esac
       - if: needs.changes.outputs.mark != ''
         shell: bash

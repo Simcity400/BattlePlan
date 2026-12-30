@@ -18,6 +18,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import check_support
+
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_REL = "pkg/agent/schema-v4.json"
 
@@ -125,7 +127,7 @@ def main(argv):
         return 1
     problems = []
     if args.against:
-        base = subprocess.run(["git", "merge-base", "HEAD", args.against], cwd=ROOT, capture_output=True, text=True).stdout.strip() or args.against
+        base = check_support.compared_with(ROOT, args.against) or args.against
         before = at(base)
         if before is not None:
             problems = compare(before, current)

@@ -643,7 +643,9 @@ def changed_since(ref):
     if snapshot and snapshot.get("ratchet_base") == ref and "changed_no_renames" in snapshot:
         return set(snapshot["changed_no_renames"]) | set(snapshot.get("untracked", ()))
     git = lambda *args: subprocess.run(["git", *args], cwd=ROOT, capture_output=True, check=True).stdout
-    base = git("merge-base", ref, "HEAD").decode().strip()
+    base = check_support.compared_with(ROOT, ref)
+    if not base:
+        sys.exit(f"No merge base with {ref}: fetch it, or pass another --against.")
     names = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", base) + git("ls-files", "-z", "--others", "--exclude-standard")
     return {name for name in names.decode("utf-8").split("\0") if name}
 

@@ -28,7 +28,7 @@ A job in tools/ci.toml, for whoever adds one. Put it in its sorted place and tou
     package = "NAME"   it runs also when that package or one that it stands on changed. This is in place of a list of folders
     programs = ["battleplan", "cli"]
                        builds them first, as they are released, and {programs} is the folder they lie in
-    shards = 4         on so many runners; {shard} is AT/COUNT. Packages are divided by themselves
+    shards = 4         on so many runners; {shard} is AT/COUNT. Tests of packages take fewer when a change reaches few of them
     ci-only = true     left out of `check`
     after-draft = true held back while a pull request is a draft, whose `check` fails until it ran
 """
@@ -51,13 +51,16 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 
 import check_support
 import graph
+import shares
 
 PIPELINE_PATH = "tools/ci.toml"
 PIPELINE = ROOT / PIPELINE_PATH
 COMMAND_LIMIT = 24_000
+MACHINES = 20
 KINDS = {"command", "files", "packages"}
 REACHES = {"", "changed", "above"}
 ORDER = ("fail", "not run", "pass", "skipped", "later", "ci only")
+SAID = re.compile(r"(?m)^\d+ tests in \d+ files for .*$|^\d+ s of tests in [\s\S]*")
 EXIT = {"success": 0, "failure": 1, "error": 2}
 UNCHANGED = "no input changed since the base"
 FIELDS = {"name", "group", "tier", "toolchain", "kind", "reach", "inputs", "shared", "command", "whole", "base", "package", "programs", "shards", "ci-only", "after-draft"}
@@ -186,6 +189,7 @@ class Decision:
     arguments: list = field(default_factory=list)
     whole: bool = False
     shard: str = ""
+    machines: int = 1
 
 
 def widened(ctx, job):
@@ -229,7 +233,10 @@ def decide_inputs(job, ctx):
         taken = {name for name in (ctx.packages if wide else graph.above(ctx.packages, changed)) if ctx.packages[name].has_tests}
     if not taken:
         return Decision(job, "skipped", "no package of it changed since the base")
-    return Decision(job, "run", f"{len(taken)} packages" + (" (all)" if wide else ""), sorted(ctx.packages[name].folder for name in taken))
+    folders = sorted(ctx.packages[name].folder for name in taken)
+    tests = [path for path in ctx.tree if path.endswith("_tests.blood") and path.startswith(tuple(f"{folder}/" for folder in folders))]
+    return Decision(job, "run", f"{len(taken)} packages" + (" (all)" if wide else ""), folders,
+                    machines=shares.machines(tests, ctx.pipeline.groups[job.group].get("target", "linux"), job.shards))
 
 
 def expand(command, values, batch=None):
@@ -321,8 +328,6 @@ class Runner:
                 commands[0].extend(["--stage", values["programs"]])
         elif self.phase == "execute":
             builds = []
-            if not job.programs:
-                commands = [[sys.executable, "tools/blood/kit.py", "run-tests", "--stage", values["programs"]]]
         code = next((code for command in builds if (code := self.execute(command, log))), 0)
         if not code:
             code = next(filter(None, [self.execute(command, log) for command in commands]), 0)
@@ -348,12 +353,14 @@ def run_all(runner, decisions):
 
 
 def report(outcomes, title):
-    """Show failures and remaining lint warnings, then summarize the jobs and return the verdict."""
+    """Show failures, remaining lint warnings, how long tests took to build and which were slow, then summarize the jobs and return the verdict."""
     ordered = sorted(outcomes, key=lambda outcome: (ORDER.index(outcome.state), outcome.name))
     for outcome in reversed(ordered):
         if outcome.log and (outcome.state in ("fail", "not run") or outcome.name in ("lint", "lint-windows")):
             log = Path(outcome.log).read_text(encoding="utf-8", errors="replace")
             print(f"\n== {outcome.name} ({outcome.log})\n{log}", flush=True)
+        elif outcome.log and (said := SAID.findall(Path(outcome.log).read_text(encoding="utf-8", errors="replace"))):
+            print(f"\n== {outcome.name}", *said, sep="\n", flush=True)
     print("")
     for outcome in ordered:
         seconds = f"{outcome.seconds:6.1f}s" if outcome.seconds else "       "
@@ -377,9 +384,9 @@ def pipeline_at(base):
     return None if shown.returncode else base_pipeline(shown.stdout.decode("utf-8", errors="replace"))
 
 
-def packages_here():
+def packages_here(files):
     try:
-        return graph.packages(ROOT)
+        return graph.packages(ROOT, files)
     except (graph.Refused, OSError) as error:
         print(f"packages: {error}", file=sys.stderr)
         return None
@@ -394,9 +401,10 @@ def ratchet_base(base):
     return git("rev-parse", "--verify", "--quiet", "HEAD^1", check=False).strip() or None
 
 
-def plan(tier, base_ref, exact=False, everything=False):
+def plan(tier, base_ref, exact=False, everything=False, ratchet=""):
     """The decisions for a tier against the merge base with `base_ref`, or against `base_ref` itself when `exact` (main compares
-    with its last green commit, which a force-push may have dropped), from the files alone."""
+    with its last green commit, which a force-push may have dropped), from the files alone. A runner has no history, so it is told the
+    commit to ratchet against."""
     pipeline = load_pipeline(PIPELINE.read_text(encoding="utf-8"))
     if tier not in pipeline.tiers:
         sys.exit(f"{PIPELINE_PATH} has no tier {tier!r}")
@@ -406,10 +414,13 @@ def plan(tier, base_ref, exact=False, everything=False):
         base = git("merge-base", "HEAD", base_ref, check=False).strip()
     if not base:
         sys.exit(f"No base at {base_ref}: fetch it, or pass --base.")
+    if ratchet and git("cat-file", "-t", ratchet, check=False).strip() not in ("commit", "tree"):
+        sys.exit(f"No commit {ratchet} to compare with: fetch it.")
     tracked, deleted = set(z(git("ls-files", "-z"))), set(z(git("ls-files", "-d", "-z")))
     untracked, diff = set(z(git("ls-files", "-o", "--exclude-standard", "-z"))), set(z(git("diff", "--name-only", "--no-renames", "-z", base)))
-    ratchet, at_base = ratchet_base(base) if exact else base, pipeline_at(base)
-    ctx = Context((tracked - deleted) | untracked, diff | untracked, packages_here(), pipeline, None if at_base is None else {job.name: job.definition for job in at_base.jobs},
+    ratchet, at_base = ratchet or (ratchet_base(base) if exact else base), pipeline_at(base)
+    tree = (tracked - deleted) | untracked
+    ctx = Context(tree, diff | untracked, packages_here(tree), pipeline, None if at_base is None else {job.name: job.definition for job in at_base.jobs},
                   None if at_base is None else at_base.frame, everything, tracked, untracked, diff)
     decisions = [decide(job, ctx, tier) for job in pipeline.jobs]
     if not ratchet:
@@ -433,16 +444,14 @@ def write_snapshot(folder, ctx, values, decisions, base):
     return path
 
 
-def shares(decision):
-    """What each runner of a job takes: AT/COUNT, and for packages a hash of all shares, so that a runner that sees another change
+def divided(decision):
+    """What each runner of a job takes: AT/COUNT, and for packages a hash of them all, so that a runner that sees another change
     than the plan does refuses instead of leaving something out."""
     job = decision.job
     if job.kind != "packages":
         return {f"{at}/{job.shards}": [] for at in range(1, job.shards + 1)} if job.shards > 1 else {}
-    count = min(job.shards, len(decision.arguments))
-    split = [decision.arguments[at::count] for at in range(count)]
-    digest = hashlib.sha256(json.dumps(split).encode()).hexdigest()[:12]
-    return {f"{at}/{count}/{digest}": share for at, share in enumerate(split, 1)}
+    digest = hashlib.sha256(json.dumps(decision.arguments).encode()).hexdigest()[:12]
+    return {f"{at}/{decision.machines}/{digest}": decision.arguments for at in range(1, decision.machines + 1)}
 
 
 def leg(pipeline, group, name, jobs, shard=""):
@@ -455,29 +464,41 @@ def leg(pipeline, group, name, jobs, shard=""):
     packages = table.get("packages", "build") if native else "check"
     artifact = name.replace(" ", "-").replace("/", "-") if stage else ""
     return dict(group=group, runs_on=table["runs-on"], name=name, jobs=" ".join(job.name for job in jobs),
-                shard=shard, target=target, packages=packages, stage=stage, artifact=artifact, requirements=" ".join(sorted(files)),
+                shard=shard, target=target, packages=packages, stage=stage, artifact=artifact, tests=any(job.kind == "packages" for job in jobs), early=False, requirements=" ".join(sorted(files)),
                 after_draft=any(job.after_draft for job in jobs))
 
 
 def matrix_legs(pipeline, decisions):
-    """One runner for each share of a job, and one for all other jobs of a group together."""
+    """One runner for each share of a job and for each that builds programs, and the group's `machines` for all its other jobs."""
     together, legs = {}, []
     for decision in decisions:
         job = decision.job
         if decision.state != "run":
             continue
-        if split := shares(decision):
+        if split := divided(decision):
             for shard in split:
                 label = f"{job.name} {'/'.join(shard.split('/')[:2])}"
                 legs.append(leg(pipeline, job.group, label, [job], shard))
         else:
-            together.setdefault((job.group, job.after_draft, bool(job.programs)), []).append(job)
-    return legs + [leg(pipeline, group, jobs[0].name if builds else group, jobs) for (group, held, builds), jobs in together.items()]
+            together.setdefault((job.group, job.after_draft, job.name if job.programs else ""), []).append(job)
+    for (group, _, builds), jobs in together.items():
+        count = min(pipeline.groups[group].get("machines", 1), len(jobs))
+        for at in range(count):
+            name = builds or (group if count == 1 else f"{group} {at + 1}/{count}")
+            legs.append(leg(pipeline, group, name, jobs[at::count]))
+    return legs
+
+
+def start_early(legs):
+    """Whether the Windows machines start with their builds, and take each program the moment it is there: as long as all of them
+    together stay below what GitHub gives a public repository at once."""
+    early = len(legs) + sum(leg["stage"] for leg in legs) < MACHINES
+    return [{**leg, "early": early and leg["stage"]} for leg in legs]
 
 
 def changes(args):
     """The workflow's `changes` job: each job's gate, and the runners."""
-    ctx, _, decisions, base = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything)
+    ctx, values, decisions, base = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything)
     for decision in decisions:
         print(f"  {decision.state:8} {decision.job.name:22} {decision.job.group:14} {decision.detail}")
     if args.tested:
@@ -488,16 +509,14 @@ def changes(args):
     if held:
         legs = [each for each in legs if each not in held]
         print(f"draft: {', '.join(each['name'] for each in held)} wait until the pull request is ready for review, and its check fails until they run")
+    legs = start_early(legs)
     print("\n".join([*(f"runner {each['name']}: {each['jobs']}" for each in legs), f"runners: {len(legs) or 'none'}"]))
     if unplanned := [decision.job.name for decision in decisions if decision.state == "not run"]:
         print(f"could not plan: {', '.join(unplanned)}")
         return EXIT["error"]
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as out:
-            windows = [leg for leg in legs if leg["stage"]]
-            local = [leg for leg in legs if not leg["stage"]]
-            out.write(f"windows={json.dumps(windows, separators=(',', ':'))}\n")
-            out.write(f"run={json.dumps(local, separators=(',', ':'))}\nheld={'true' if held else 'false'}\nbase={base}\n")
+            out.write(f"run={json.dumps(legs, separators=(',', ':'))}\nheld={'true' if held else 'false'}\nbase={base}\nratchet={values['base']}\n")
     return 0
 
 
@@ -508,7 +527,7 @@ def share_of(decisions, planned, group, shard):
     taken, refused = [], []
     for name in planned:
         decision, why = named.get(name), ""
-        split = shares(decision) if decision and decision.state == "run" else {}
+        split = divided(decision) if decision and decision.state == "run" else {}
         if decision is None:
             why = f"but {PIPELINE_PATH} has no such job"
         elif decision.job.group != group:
@@ -520,7 +539,7 @@ def share_of(decisions, planned, group, shard):
         if why:
             refused.append(Outcome(name, "fail", f"planned {why}"))
         elif shard:
-            some = f": {len(split[shard])} of {decision.detail}" if split[shard] else ""
+            some = f": {decision.detail}" if split[shard] else ""
             taken.append(replace(decision, shard=shard, arguments=split[shard], detail=f"share {'/'.join(shard.split('/')[:2])}{some}"))
         else:
             taken.append(decision)
@@ -529,7 +548,7 @@ def share_of(decisions, planned, group, shard):
 
 def job_group(args):
     """The workflow's matrix leg: the jobs of one group that `changes` planned, or one runner's share of one."""
-    ctx, values, decisions, base = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything)
+    ctx, values, decisions, base = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything, ratchet=args.ratchet)
     if args.group not in ctx.pipeline.groups:
         sys.exit(f"{PIPELINE_PATH} has no group {args.group!r}")
     taken, refused = share_of(decisions, args.jobs.split(), args.group, args.shard)
@@ -572,6 +591,7 @@ def main(argv=None):
     gating.add_argument("--draft", action="store_true", help="a draft pull request: hold back the jobs that say after-draft")
     gating.add_argument("--tested", action="store_true", help="these files passed the check tier on this base before: plan only later tiers")
     grouped.add_argument("--group", required=True)
+    grouped.add_argument("--ratchet", default="", metavar="COMMIT", help="what the ratchets compare with, as `changes` found it")
     grouped.add_argument("--jobs", required=True, help="the job names `changes` planned for this runner, space-separated")
     grouped.add_argument("--shard", default="", metavar="AT/COUNT", help="this runner's share of the one job planned")
     grouped.add_argument("--phase", choices=("local", "stage", "execute"), default="local")

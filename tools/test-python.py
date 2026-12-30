@@ -1,8 +1,8 @@
 """Run the Python tool tests (Python 3.11+).
 
-usage: python tools/test-python.py [FILE...]
+usage: python tools/test-python.py [--shard AT/COUNT] [FILE...]
 
-Runs every `tools/**/*_test.py`, or the named files, each in a process of its own and all at
+Runs every `tools/**/*_test.py`, one share of them, or the named files, each in a process of its own and all at
 once, printing the output of those that fail and a line per file. Exits 1 when any fails.
 The tests need the packages pinned in tools/python-requirements.txt:
 `python -m pip install -r tools/python-requirements.txt`.
@@ -32,7 +32,12 @@ def run(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("files", nargs="*", metavar="FILE")
-    names = parser.parse_args().files or discover()
+    parser.add_argument("--shard", default="1/1", metavar="AT/COUNT")
+    args = parser.parse_args()
+    at, count = map(int, args.shard.split("/"))
+    if not 1 <= at <= count:
+        parser.error(f"no share {args.shard}")
+    names = args.files or discover()[at - 1::count]
     with ThreadPoolExecutor(max_workers=max(1, min(len(names), os.cpu_count() or 1))) as pool:
         results = list(pool.map(run, names))
     for name, code, output, _ in results:

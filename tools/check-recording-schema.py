@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import check_support
+
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_REL = "pkg/record/schema-v1.json"
 SCHEMA = ROOT / SCHEMA_REL
@@ -35,15 +37,9 @@ def fact(column: dict, name: str):
 
 
 def base_schema(against: str) -> dict | None:
-    mb = subprocess.run(
-        ["git", "merge-base", against, "HEAD"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    if mb.returncode != 0:
+    rev = check_support.compared_with(ROOT, against)
+    if not rev:
         return None
-    rev = mb.stdout.strip()
     show = subprocess.run(
         ["git", "show", f"{rev}:{SCHEMA_REL}"],
         cwd=ROOT,
