@@ -307,7 +307,8 @@ test "a click on a template takes its figures along" {
 }
 test "an order says how many divisions it trains and how far they are" {
     assert order_note(3, [whole(40), whole(12), no_figure("gone")]) == "3 Divisions · 12%–40%" && order_note(1, [whole(12)]) == "1 Division · 12%" && order_note(2, []) == "2 Divisions"
-    assert words_said(items_told(whole(40), whole(1200))) == "40 / 1,200" && words_said(items_told(no_figure("unread"), whole(120))) == "120 needed" && words_said(items_told(whole(1), no_figure("unread"))) == NOT_AT_THIS_HOUR
+    assert words_said(items_told(whole(40), whole(1200))) == "40 / 1,200" && words_said(items_told(no_figure("unread"), whole(120))) == "120 needed" && words_said(items_told(whole(1), no_figure("unread"))) == "1 held, need unknown"
+    assert words_said(items_told(no_figure("unread"), no_figure("unread"))) == NOT_AT_THIS_HOUR
 }
 
 /// Nobody has the game's files: every name is the key that the recording has.

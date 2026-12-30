@@ -177,6 +177,10 @@ fn MemberSums.weighed(sums: MemberSums, factors: LeaseFactors) -> game.values.wa
     scores
 }
 
+/// Only whole units of fuel enter the score.
+fn MemberSums.unpriced_sent(sums: MemberSums) -> bool { sums.history.industry_sent != 0 || sums.history.fuel_sent / 100_000 != 0 }
+fn MemberSums.unpriced_received(sums: MemberSums) -> bool { sums.history.industry_received != 0 || sums.history.fuel_received / 100_000 != 0 }
+
 /// The figures of a member, by `WarMeasure`.
 fn figures_of(scores: game.values.war_participation.Scores, share: i64) -> [i64; 12] {
     [
@@ -186,8 +190,7 @@ fn figures_of(scores: game.values.war_participation.Scores, share: i64) -> [i64;
 }
 /// The figures of a whole side. A member's share is that of its score in the side's, with 15 binary places as the game reckons it.
 @overflow(wrap)
-fn side_figures(side: [MemberSums], factors: LeaseFactors) -> Vec<[i64; 12]> {
-    let weighed = [one.weighed(factors) for one in side]
+fn side_figures(weighed: [game.values.war_participation.Scores]) -> Vec<[i64; 12]> {
     let whole: i64 = 0
     for one in weighed { whole += record.tables.base.fixed5_to_q15(one.total(false)) }
     let figures: Vec<[i64; 12]> = Vec.with_capacity(weighed.len())

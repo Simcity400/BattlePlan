@@ -65,7 +65,7 @@ pub fn produced_handed_on_reads() -> Vec<facts.kit.Field> {
 priv const PERIOD_INCOMPLETE: str = "The recording does not hold this whole period for this country"
 priv const PERIOD_RESTARTED: str = "The recording began counting production again inside this period"
 priv const EARLIER_UNKNOWN: str = "Production before a load was not recorded"
-priv const TYPE_NOT_PLACED: str = "The recording does not say which factories build an equipment type produced here, so this is the sum of the types it places"
+priv const TYPE_NOT_PLACED: str = "The recording does not say which factories build an equipment type produced here, so the total for each factory kind is unknown"
 priv const PLACED_IN_PERIOD: str = "The recording does not say which factories build an equipment type produced here, so what they made in this period is not known"
 /// Why the recorder could not tell a value, by the number it gives (`ProducedValueRow`).
 fn produced_unknown(code: u8) -> str {
@@ -349,8 +349,9 @@ priv fn push_builders(tables: facts.kit.Tables, before: ProducedTotals, mut part
     for at in 0..2u64 {
         let sum = sums[at]
         // A type whose amount is not known makes the sum unknown, and not only larger.
-        let amount = if sum.missing != 0 { Amount.missing(sum.missing) } else { Amount.known(sum.units) }
-        if sum.missing == 0 && lower == 0 && sum.measured == 0 { continue }
+        let why = if sum.missing != 0 { sum.missing } else { lower }
+        if why == 0 && sum.measured == 0 { continue }
+        let amount = if why == 0 { Amount.known(sum.units) } else { Amount.missing(why) }
         parts.push(PartMade { part: if at == 0 { MILITARY_TYPES } else { DOCKYARD_TYPES }, amount })
     }
     parts.sort_by_key { one => one.part }

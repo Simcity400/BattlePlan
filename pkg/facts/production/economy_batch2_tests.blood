@@ -429,10 +429,10 @@ test "point 114e: with an empty catalogue the pool may be that of any type, in t
 priv layer ChangedConvoys: facts.kit.Content {
     fn unit_category_mask(_category: str) -> Result<Option<u64>, str> { .Err("convoy definitions changed") }
 }
-test "a recorded convoy pool has a reason even when the only row came from its changed definition" {
+test "after a mod update the recorded convoy flag places the pool and leaves the guns in store" {
     provide { ChangedConvoys } {
-        let why: Result<i64, str> = .Err("$POOL_UNCLASSIFIED: convoy definitions changed")
-        assert b2_listed(1) == why && b2_charted(StockRules.all(), 1) == why
+        assert b2_listed(1) == .Ok(500_000) && b2_charted(StockRules.all(), 1) == .Ok(500_000)
+        assert b2_listed(2) == .Ok(100_000) && b2_charted(StockRules.all(), 2) == .Ok(100_000)
     }
 }
 

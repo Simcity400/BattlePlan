@@ -248,7 +248,14 @@ priv fn StockHour.at(tables: facts.kit.Tables, desk: facts.shared.Desk, slots: [
     let linked: Option<str> = if links.complete() { .None } else { .Some(links.refusal().why) }
     let is_linked = linked is .None
     let hour = StockHour { convoys: convoys.clone(), lines_why: linked.clone(), needs_why: linked, ..StockHour.nothing() }
-    if convoys is .Unknown(_) || convoys.is_empty() { hour.unclassified = recorded_convoys(tables) }
+    if convoys is .Unknown(_) || convoys.is_empty() {
+        hour.unclassified = recorded_convoys(tables)
+        // A changed installation withholds the category, but the recorder marked the actual convoy designs.
+        // An unnamed convoy keeps the pool unassigned. Several recorded types share the pool.
+        if convoys is .Unknown(_) && !hour.unclassified.is_empty() && !hour.unclassified.contains(0) {
+            hour.convoys = .Known(hour.unclassified.clone())
+        }
+    }
     let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
     let needs: view facts.kit.TableAt = tables.at(facts.kit.LOGISTICS_EQUIPMENT)
     let stock: view facts.kit.TableAt = tables.at(facts.kit.STOCK_BY_VARIANT)
@@ -631,7 +638,7 @@ impl facts.sweep.Drawing for StockpileDrawing {
             drawing.types = .Some(types)
         }
         if moved_holders { anew = true }
-        if !anew && past.moved(facts.kit.VARIANT_DEFINITIONS) && (drawing.sorted.convoys is .Unknown(_) || drawing.sorted.convoys.is_empty()) {
+        if !anew && past.moved(facts.kit.VARIANT_DEFINITIONS) && (drawing.types is .Some(.Unknown(_)) || drawing.sorted.convoys.is_empty()) {
             anew = drawing.sorted.unclassified != recorded_convoys(past.tables)
         }
         if !anew && !moved_words && !STOCK_TABLES.any({ table => past.moved(table) }) { return }

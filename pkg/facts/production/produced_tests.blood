@@ -97,6 +97,13 @@ test "production lines can still be assigned to factories or dockyards from reco
         assert parts.len() == 4
         assert parts[2].part == MILITARY_TYPES && parts[2].amount == parts[0].amount
         assert parts[3].part == DOCKYARD_TYPES && parts[3].amount == parts[1].amount
+
+        // Where even the recorded flags are missing the separate type still stands, with no false zero for either total.
+        let unplaced: Vec<PartMade> = [parts[0], PartMade { part: LATER, amount: parts[1].amount }]
+        push_builders(tables, before, mut unplaced, mut built, mut whys)
+        assert unplaced.len() == 4 && unplaced[1].amount == parts[1].amount
+        assert unplaced[2].amount.told == .Missing && unplaced[3].amount.told == .Missing
+        assert whys.text(unplaced[2].amount.why) == TYPE_NOT_PLACED
     }
 }
 

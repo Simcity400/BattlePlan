@@ -86,6 +86,19 @@ test "a member that the game lists twice has one row and counts twice in the who
     assert rows[1].unknown == "not told" && rows[1].tag == "FRA" && rows[1].shared && rows[1].attacks == .Some(false)
 }
 
+test "a missing lend-lease rule affects only deliveries, their scores and the shares of their side" {
+    let roster = Roster { sights: [0], viewpoint: [5, 8], opposing: [7], first: [5, 8], second: [7], shown: .Some(0), participants: 3, outside: 0 }
+    let own = MemberSums { scores: game.values.war_participation.Scores { equipment_damage: 100_000, ..MemberSums.NOTHING.scores }, history: MemberSums.NOTHING.history }
+    let giver = own
+    giver.history.industry_sent = 5
+    let sides: Vec<SideNow> = [SideNow { sums: [giver, own], unknown: "", tags: [] }, SideNow { sums: [own], unknown: "", tags: [] }]
+    let rows = share_rows(roster, sides, .Some(true), 130, .Err("rules unavailable"))
+    assert rows[0].missing[0] && rows[0].missing[9] && rows[0].missing[11] && !rows[0].missing[10]
+    assert !rows[0].missing[1] && rows[0].figures[1] == 100_000
+    assert rows[1].unknown.is_empty() && rows[1].figures[0] == 100_000
+    assert rows[2].missing[0] && !rows[2].missing[11] && rows[2].figures[11] == 100_000
+}
+
 test "point 110: missing lend-lease factors takes precedence over missing or ambiguous ledger" {
     let roster = Roster { sights: [0], viewpoint: [5], opposing: [7], first: [5], second: [7], shown: .Some(0), participants: 2, outside: 0 }
     let sides: Vec<SideNow> = [SideNow { sums: [], unknown: MISSING_LEDGER, tags: [] }, SideNow { sums: [], unknown: AMBIGUOUS_LEDGER, tags: [] }]
