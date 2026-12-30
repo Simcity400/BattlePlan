@@ -400,31 +400,48 @@ priv fn no_installation() -> GatherOrder { GatherOrder { program: "", running: "
 /// Takes every order and says nothing, with its output open. It ends when its input is closed, and by itself after twenty seconds, so that a wait without an end fails here and doesn't hang.
 priv fn a_silent_one() -> HelperProgram { HelperProgram { path: .Some("/bin/sh"), args: ["-c", "exec timeout 20 sed -n ''"], stalls: 500 * MILLISECOND } }
 
+/// What a part of a recording comes to beside a helper of this kind, and how long it took.
+priv fn beside_helper(part: Part, program: HelperProgram) -> (Result<str, publish.Failed>, u64) needs { System } fails { publish.Failed, std.sys.IoError, record.Invalid, record.frame.Refused } {
+    let root = std.r#test.TempDir.with_prefix("stands-still")?.keep()
+    let places = a_left_session(root)?
+    let (control, told) = (Control.new(), Mutex.new<Vec<str>>([]))
+    let began = std.sys.Clock.now()
+    let came = provide { Owner.Example(control, told) } { try go_through(part, root, places, control, program) }
+    let took = std.sys.Clock.now().saturating_sub(began)
+    control.close()
+    let _ = Mutex.into_inner(move told)
+    std.sys.Fs.remove_tree(root)?
+    (move came, took)
+}
 @target(os: "linux")
-test "whoever stops a recording doesn't wait for a helper that stands still" {
+test "whoever settles a session doesn't wait for a helper that stands still" {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
-        let root = std.r#test.TempDir.with_prefix("stands-still")?.keep()
-        let places = a_left_session(root)?
-        let (control, told) = (Control.new(), Mutex.new<Vec<str>>([]))
+        let (settled, took) = beside_helper(.Settle, a_silent_one())?
+        assert settled is .Ok(why) && why.contains("stands still") && took < 5 * SECOND
+    }
+}
+@target(os: "linux")
+test "whoever discards a recording doesn't wait for a helper that stands still" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let (discarded, took) = beside_helper(.Discard, a_silent_one())?
+        assert discarded is .Err(refused) && refused.why.contains("stands still") && took < 5 * SECOND
+    }
+}
+@target(os: "linux")
+test "whoever stops a recording doesn't wait for a helper that stands still, and keeps the spool" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let (finished, took) = beside_helper(.Finish, a_silent_one())?
+        assert finished is .Err(refused) && refused.why.contains("stands still") && refused.why.contains("spool retained") && took < 5 * SECOND
+    }
+}
+@target(os: "linux")
+test "a helper that is still at work is waited for" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
         // It computes for some seconds before it says that it is done.
         let at_work = r#"i=0; while [ $i -lt 3000000 ]; do i=$((i+1)); done; printf '%s' "$1"; exec sed -n ''"#
         let busy = HelperProgram { path: .Some("/bin/sh"), args: ["-c", at_work, "at-work", news_line(.Done)], stalls: 500 * MILLISECOND }
-        let (settled, discarded, finished, waited_for, took) = provide { Owner.Example(control, told) } {
-            let began = std.sys.Clock.now()
-            let settled = try go_through(.Settle, root, places, control, a_silent_one())
-            let discarded = try go_through(.Discard, root, places, control, a_silent_one())
-            let finished = try go_through(.Finish, root, places, control, a_silent_one())
-            let took = std.sys.Clock.now().saturating_sub(began)
-            (settled, discarded, finished, try go_through(.Discard, root, places, control, busy), took)
-        }
-        control.close()
-        let _ = Mutex.into_inner(move told)
-        std.sys.Fs.remove_tree(root)?
-        assert settled is .Ok(why) && why.contains("stands still")
-        assert discarded is .Err(refused) && refused.why.contains("stands still")
-        assert finished is .Err(refused) && refused.why.contains("stands still") && refused.why.contains("spool retained")
+        let (waited_for, _) = beside_helper(.Discard, busy)?
         assert waited_for is .Ok(why) && why == ""
-        assert took < 15 * SECOND
     }
 }
 

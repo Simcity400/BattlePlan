@@ -373,19 +373,26 @@ priv fn most_left_open(folder: str, lent: publish.live.Lent) -> u64 needs { publ
     }
 }
 
-test "however long a campaign is, compactions beside the game leave only its last weeks to the end" {
+/// Records `count` hours beside the game, and looks how many are left to the end at most.
+priv fn leaves_only_weeks(count: i32) needs { publish.Outside, std.sys.Env } fails { record.Invalid, record.frame.Refused, std.sys.IoError, publish.Failed, publish.live.Failed } {
+    let folder = std.r#test.TempDir.with_prefix("weeks")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count, load: 0, players: 1 }])?
+    publish.made.write_journal(path_in(folder.path(), "journal"), 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+    let (pace, installed) = (record.session.Pace.new(), content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" })
+    let most = try most_left_open(folder.path(), publish.live.Lent { pace, beside: .None, installed })
+    pace.close()
+    // A compaction begins at every second commit and is installed at the one behind it.
+    assert most? <= 3 * publish.live.CATCHING_UP.cadence.hours.to_u64()
+}
+test "in a campaign of 2,400 hours, compactions beside the game leave only its last weeks to the end" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        for count in [2_400i32, 4_800] {
-            let folder = std.r#test.TempDir.with_prefix("weeks")?
-            defer std.r#test.TempDir.close_quiet(move folder)
-            let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count, load: 0, players: 1 }])?
-            publish.made.write_journal(path_in(folder.path(), "journal"), 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
-            let (pace, installed) = (record.session.Pace.new(), content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" })
-            let most = try most_left_open(folder.path(), publish.live.Lent { pace, beside: .None, installed })
-            pace.close()
-            // A compaction begins at every second commit and is installed at the one behind it.
-            assert most? <= 3 * publish.live.CATCHING_UP.cadence.hours.to_u64()
-        }
+        leaves_only_weeks(2_400)?
+    }
+}
+test "in a campaign of 4,800 hours, compactions beside the game leave only its last weeks to the end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        leaves_only_weeks(4_800)?
     }
 }
 

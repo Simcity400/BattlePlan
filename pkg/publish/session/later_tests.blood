@@ -83,16 +83,35 @@ test "a recording is saved and opens while hours wait, and with them it is the o
     }
 }
 
-test "whatever ends the second step, the next start has every hour once" {
+/// Ends the second step after each of these many hours, and starts again.
+priv fn ends_second_step(cuts: [u64]) needs { publish.Outside, std.sys.Env } fails { record.Invalid, record.frame.Refused, record.file.Refused, record.file.NotOpened, std.sys.IoError, publish.Failed } {
+    let folder = std.r#test.TempDir.with_prefix("later-cut")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    for cut in cuts {
+        let places = a_session(sys.files.join(folder.path(), "$cut"), 0, true)?
+        let (hours, path) = end_in_two(places, 20, .Some(cut))?
+        assert hours > 0 && hours <= 20
+        assert publish.made.count_right_hours(path)? == 460 && journal_campaigns(places.session)?.is_empty()
+    }
+}
+test "whatever ends the second step early, the next start has every hour once" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        let folder = std.r#test.TempDir.with_prefix("later-cut")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        for cut in [0u64, 1, 2, 50, 200, 335, 336, 400, 440, 445] {
-            let places = a_session(sys.files.join(folder.path(), "$cut"), 0, true)?
-            let (hours, path) = end_in_two(places, 20, .Some(cut))?
-            assert hours > 0 && hours <= 20
-            assert publish.made.count_right_hours(path)? == 460 && journal_campaigns(places.session)?.is_empty()
-        }
+        ends_second_step([0, 1, 2])?
+    }
+}
+test "whatever ends the second step in the middle, the next start has every hour once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        ends_second_step([50, 200, 335])?
+    }
+}
+test "whatever ends the second step in the last segment, the next start has every hour once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        ends_second_step([336, 400])?
+    }
+}
+test "whatever ends the second step just before the end, the next start has every hour once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        ends_second_step([440, 445])?
     }
 }
 
@@ -187,25 +206,37 @@ priv fn segments_on_the_way(places: Places, naming: Naming, lent: publish.live.L
     if cut.is_none() { assert ended?.errors == [] }
     on_the_way
 }
-test "thousands of hours that waited go segment by segment behind the commit that holds them, and none is lost where that breaks off" {
+/// Brings 3,060 hours behind the recording, all at once or in two goes with a break after `cut` hours.
+priv fn thousands_go_later(cut: Option<u64>) needs { publish.Outside, std.sys.Env } fails { record.Invalid, record.frame.Refused, record.file.Refused, record.file.NotOpened, std.sys.IoError, publish.Failed } {
+    let first = publish.made.FIRST
+    let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first, count: 3_000, load: 0, players: 1 }, publish.made.Stretch { branch: 2, first: first + 100, count: 60, load: 77, players: 1 }])?
+    let folder = std.r#test.TempDir.with_prefix("later-thousands")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let places = Places { session: sys.files.join(folder.path(), "a session"), recordings: sys.files.join(folder.path(), "recordings") }
+    publish.made.write_journal(places.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment.clone()], true)?
+    let on_the_way = with_recorder(places.session, { naming, lent => try segments_on_the_way(places, naming, lent, cut) })?
+    // The last segment stays until the recording has its place and name.
+    if cut.is_none() { assert on_the_way == [7u64, 5, 4, 3, 2, 1] } else { assert on_the_way.len() > 1 && on_the_way.len() < 6 }
+    let path = if cut.is_none() { locate(places.recordings, CAMPAIGN)? ?? "" } else {
+        let last = finish_all(places)?
+        assert last.errors == [] && last.concerns == []
+        last.recordings[0].clone()
+    }
+    assert publish.made.count_right_hours(path)? == 3_060 && journal_campaigns(places.session)?.is_empty() && written_campaigns(places.session)?.is_empty()
+}
+test "thousands of hours that waited go segment by segment behind the commit that holds them, and the last one stays until the recording has its name" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        let first = publish.made.FIRST
-        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first, count: 3_000, load: 0, players: 1 }, publish.made.Stretch { branch: 2, first: first + 100, count: 60, load: 77, players: 1 }])?
-        for cut in [Option<u64>.None, .Some(800), .Some(2_300)] {
-            let folder = std.r#test.TempDir.with_prefix("later-thousands")?
-            defer std.r#test.TempDir.close_quiet(move folder)
-            let places = Places { session: sys.files.join(folder.path(), "a session"), recordings: sys.files.join(folder.path(), "recordings") }
-            publish.made.write_journal(places.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment.clone()], true)?
-            let on_the_way = with_recorder(places.session, { naming, lent => try segments_on_the_way(places, naming, lent, cut) })?
-            // The last segment stays until the recording has its place and name.
-            if cut.is_none() { assert on_the_way == [7u64, 5, 4, 3, 2, 1] } else { assert on_the_way.len() > 1 && on_the_way.len() < 6 }
-            let path = if cut.is_none() { locate(places.recordings, CAMPAIGN)? ?? "" } else {
-                let last = finish_all(places)?
-                assert last.errors == [] && last.concerns == []
-                last.recordings[0].clone()
-            }
-            assert publish.made.count_right_hours(path)? == 3_060 && journal_campaigns(places.session)?.is_empty() && written_campaigns(places.session)?.is_empty()
-        }
+        thousands_go_later(.None)?
+    }
+}
+test "thousands of hours that waited go segment by segment behind the commit that holds them, and none is lost where that breaks off after 800 hours" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        thousands_go_later(.Some(800))?
+    }
+}
+test "thousands of hours that waited go segment by segment behind the commit that holds them, and none is lost where that breaks off after 2,300 hours" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        thousands_go_later(.Some(2_300))?
     }
 }
 

@@ -12,24 +12,11 @@ priv enum Odd {
 priv const ODDS: u64 = 15
 
 priv const CHANGE_HOUR: facts.kit.Field = facts.kit.COUNTRY_POWER_CHANGES.field("hour")
-priv const COUNTER: facts.kit.Field = facts.kit.CLOCK.field("debug_current_ref_id")
 
-/// Declares a table with some of its columns, and tells it whole.
-priv fn declared(mut writer: record.write.Writer, at: u64, table: facts.kit.Table, fields: [facts.kit.Field]) -> u64 fails { record.write.NotWritten } {
-    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
-    for field in fields { columns.push((.Value(field.column), field.kind(), 0)) }
-    let .State(place) = writer.declare(at, record.write.table_of(.Recorded(table.id), .State, columns))? else { assert false; return 0 }
-    writer.runs[at].states[place.to_u64()].stand(.Complete)
-    place.to_u64()
-}
 priv fn declared_log(mut writer: record.write.Writer, at: u64, table: facts.kit.Table) -> u64 fails { record.write.NotWritten } {
     let .Log(place) = writer.declare(at, record.write.table_of(.Recorded(table.id), .Log, [(.Value(0), .Number, 0)]))? else { assert false; return 0 }
     writer.runs[at].logs[place.to_u64()].stand(.Complete)
     place.to_u64()
-}
-priv fn put(mut writer: record.write.Writer, at: u64, table: u64, key: u64, cells: [(facts.kit.Field, i64)]) fails { record.write.NotWritten } {
-    let row = writer.runs[at].states[table].born(record.file.Key { high: 0, low: key })?
-    for (field, number) in cells { writer.runs[at].states[table].set(row, field.column, .Number(number))? }
 }
 
 priv fn write_pair(path: str, odd: Odd) needs { record.write.Writing } fails { record.write.NotWritten } {

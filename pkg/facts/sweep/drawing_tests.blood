@@ -233,50 +233,54 @@ test "a drawing that looks at some rows of a table draws them as the one that lo
     }
 }
 
-test "a damaged part of a table is dark in its own hours and in no others, and never ends the program or the page" {
-    for name in ["rewritten", "following"] {
-        let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
-        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
-            std.sys.Fs.write("r", file)?
-            let unpacker = record.file.Unpacker.open()
-            defer unpacker.close()
-            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
-            defer on.close()
-            let (first, last) = (on.runs[0].directory.first, on.runs[0].directory.through)
-            let (whole, _) = drawn_apart(on, Twin {}, first, last, 431, mut unpacker)?
-            let (whole_later, _) = drawn_apart(on, Twin {}, first + 8_765, last, 61, mut unpacker)?
-            let (tried, hidden, columns_hidden, spared, later_hidden) = (0u64, 0u64, 0u64, 0u64, 0u64)
-            // One in thirty of more than two hundred is enough, and the pages of the finished year. The keys of both tables are among them.
-            let every = marked_places(on.container, on.runs[0])
-            let pages = page_places(on.runs[0])
-            for place in [every[at] for at in 0..every.len() if every.len() < 50 || at % 30 == 0 || pages.contains(every[at])] {
-                let bytes = file.clone()
-                bytes[place] = bytes[place] ^ 1
-                write_over(bytes)?
-                tried += 1
-                for twin in [Twin { is_careful: true }, Twin { looks_back: true }] {
-                    if twin.looks_back && tried % 3 != 1 { continue }
-                    let (judged, points) = drawn_apart(on, twin, first, last, 431, mut unpacker)?
-                    assert judged.told == ""
-                    assert judged.differ == 0 && !points.lost
-                    if twin.is_careful && judged.dark > whole.dark { hidden += 1; assert points.is_damaged }
-                }
-                // Hours of the run's second year, into which epochs of the first one reach.
-                let (later, later_points) = drawn_apart(on, Twin { is_careful: true }, first + 8_765, last, 61, mut unpacker)?
-                assert later.told == ""
-                if later.dark > whole_later.dark { later_hidden += 1; assert later_points.is_damaged }
-                let (judged, points) = columns_apart(on, first, last, 431, mut unpacker)?
-                assert judged.told == ""
-                assert judged.differ == 0 && !points.lost
-                if points.is_damaged {
-                    columns_hidden += 1
-                    if judged.dark < judged.looked { spared += 1 }
-                }
-            }
-            // A part hides the hours that it answers for, and leaves the others.
-            assert tried >= 8 && hidden * 2 > tried && columns_hidden * 3 >= tried && spared >= 2 && later_hidden > 0
+/// Damages one place after the other of a recording, and holds what is drawn of it against what is drawn of the whole one.
+priv fn dark_where_damaged(file: Vec<u8>) needs { record.file.Reading, std.tasks.Tasks } fails { std.sys.IoError, record.file.Refused, record.file.NotOpened } {
+    std.sys.Fs.write("r", file.clone())?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+    defer on.close()
+    let (first, last) = (on.runs[0].directory.first, on.runs[0].directory.through)
+    let (whole, _) = drawn_apart(on, Twin {}, first, last, 431, mut unpacker)?
+    let (whole_later, _) = drawn_apart(on, Twin {}, first + 8_765, last, 61, mut unpacker)?
+    let (tried, hidden, columns_hidden, spared, later_hidden) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    // One in thirty of more than two hundred is enough, and the pages of the finished year. The keys of both tables are among them.
+    let every = marked_places(on.container, on.runs[0])
+    let pages = page_places(on.runs[0])
+    for place in [every[at] for at in 0..every.len() if every.len() < 50 || at % 30 == 0 || pages.contains(every[at])] {
+        let bytes = file.clone()
+        bytes[place] = bytes[place] ^ 1
+        write_over(bytes)?
+        tried += 1
+        for twin in [Twin { is_careful: true }, Twin { looks_back: true }] {
+            if twin.looks_back && tried % 3 != 1 { continue }
+            let (judged, points) = drawn_apart(on, twin, first, last, 431, mut unpacker)?
+            assert judged.told == ""
+            assert judged.differ == 0 && !points.lost
+            if twin.is_careful && judged.dark > whole.dark { hidden += 1; assert points.is_damaged }
+        }
+        // Hours of the run's second year, into which epochs of the first one reach.
+        let (later, later_points) = drawn_apart(on, Twin { is_careful: true }, first + 8_765, last, 61, mut unpacker)?
+        assert later.told == ""
+        if later.dark > whole_later.dark { later_hidden += 1; assert later_points.is_damaged }
+        let (judged, points) = columns_apart(on, first, last, 431, mut unpacker)?
+        assert judged.told == ""
+        assert judged.differ == 0 && !points.lost
+        if points.is_damaged {
+            columns_hidden += 1
+            if judged.dark < judged.looked { spared += 1 }
         }
     }
+    // A part hides the hours that it answers for, and leaves the others.
+    assert tried >= 8 && hidden * 2 > tried && columns_hidden * 3 >= tried && spared >= 2 && later_hidden > 0
+}
+test "a damaged part of a table is dark in its own hours and in no others, and never ends the program or the page: a recording that was written anew" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/rewritten.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } { dark_where_damaged(file)? }
+}
+test "a damaged part of a table is dark in its own hours and in no others, and never ends the program or the page: a recording that is still written" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } { dark_where_damaged(file)? }
 }
 
 test "a column can be read in the hours that an epoch of it answers for, also one of an earlier year" {

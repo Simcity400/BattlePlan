@@ -147,7 +147,7 @@ pkg/collector/naval/naval_tests.blood assertless_test 1
 pkg/collector/observe/events/feed/seeing.blood unused_local 1
 pkg/collector/observe/events/feed/store_tests.blood assertless_test 1
 pkg/collector/projects/recheck_tests.blood empty_catch_swallow 1
-pkg/collector/raw/picture_tests.blood conditional_assert 2
+pkg/collector/raw/picture_tests.blood conditional_assert 1
 pkg/collector/sorties/patrols/patrols.blood empty_catch_swallow 1
 pkg/collector/spool/alone.blood silent_catch 2
 pkg/collector/spool/spool.blood silent_catch 1
