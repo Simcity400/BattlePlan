@@ -224,7 +224,9 @@ test "a missing delivery owner leaves both directional scores and captured provi
     let made = collector.observe.changes.Made.new()
     put_war(mut made, FIRST_WAR, 7, 40)
     provide { collector.slots.Native, collector.timing.Marking, engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        let since = collector.observe.changes.begin([LEDGERS, DELIVERIES, collector.observe.changes.relations.WAR_HISTORIES, collector.observe.changes.relations.WAR_RELATIONS])
+        let watches = [LEDGERS, DELIVERIES, collector.observe.changes.relations.WAR_HISTORIES, collector.observe.changes.relations.WAR_RELATIONS]
+        let since = collector.observe.changes.begin(watches)
+        defer collector.observe.changes.end(watches)
         done.read(0, [owned(FIRST_WAR, 1, 1, 2, 0)], engine.country.DiscoveryCache.new(), false, true, since, [])
         assert done.outcome() == .Rows(0) && convoys(done)[0].3 == 7
         assert done.delivery_failure == .Some("war history owner census source absent")

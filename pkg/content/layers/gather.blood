@@ -82,9 +82,16 @@ priv fn inventory_layer(mut layer: Layer, shown: bool, mut seen: Seen, mut shelf
 priv fn digest_layer(mut layer: Layer, mut book: HashBook, mut seen: Seen, stop: Option<view Stop>) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
     going_on(stop)?
     let source = layer.source.clone()
-    hash_inventory(mut layer.inventory, source, mut book, stop)?
+    let refreshed = hash_inventory(mut layer.inventory, source, mut book, seen.doubted, stop)?
     layer.hashed = true
     if source is .Folder(root) {
+        for folder_at in refreshed {
+            let folder: view WalkedFolder = layer.inventory.folders[folder_at]
+            let known = seen.paths.get_cloned(folder.path) ?? []
+            known.retain { old => !(old is .Files(_)) }
+            known.push(.Files(.Some((folder.names, folder.stamps))))
+            seen.paths.insert(folder.path.clone(), known)
+        }
         for at in layer.inventory.several {
             let path = joined(root, text_of(layer.inventory.path(at))?)
             let own = layer.inventory.members[at]

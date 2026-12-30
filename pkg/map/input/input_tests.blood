@@ -1365,6 +1365,24 @@ priv fn asks_for(live: LiveMap, wanted: [map.world.Step]) -> bool {
     true
 }
 
+test "a map hover waits for the active window's tooltip delay even when the card has nothing left to read" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        let defines = map.gui.sprites.TooltipDefines { offsets: [0, 0, 0, 0], timing: [1.5f32, 2.0f32, 0.1f32] }
+        let hover = map.windows.land_combat.host.MapHover { text: "Area", later: .Some("Details"), rect: [0.0, 0.0, 50.0, 50.0], province: .None }
+        let point = [10.0f32, 20.0f32]
+        let _ = live.over[0].windows[AIR_WINDOW].point(defines, .Some(point), .Some(hover), 0)
+        assert !live.awaits_card()
+        live.over[0].tip_source = AIR_WINDOW
+        assert !live.card.awaits() && live.awaits_card()
+        assert live.over[0].windows[AIR_WINDOW].point(defines, .Some(point), .Some(hover), 1_750_000_000)
+        assert live.awaits_card()
+        assert live.over[0].windows[AIR_WINDOW].point(defines, .Some(point), .Some(hover), 2_250_000_000)
+        assert !live.awaits_card()
+        close_test_map(move live)
+    }
+}
+
 test "a card that was asked for before the files were compared is awaited, and written again whatever the comparison says" {
     let card = CardHeld {}
     let at = record.file.RunHour { run: 1, hour: 100 }

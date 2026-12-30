@@ -501,7 +501,7 @@ test "dev finalize brings in both recordings of one game, and says so when hours
         }
         // Asked again it is no better.
         for _ in 0..2u32 {
-            assert finalized(root, three, three_is) is .Err(refused) && refused.why.contains("recording completion is partial") && refused.why.contains(std.path.join(three, CAMPAIGN))
+            assert finalized(root, three, three_is) is .Err(refused) && refused.why.contains("recording completion is partial") && refused.why.contains(sys.files.join(three, CAMPAIGN))
             let completed = recorder.session.read_status(std.path.join(three, recorder.session.COMPLETED_FILE)) ?? .Null
             assert recorder.session.is_true(completed, "partial") && recorder.session.texts_at(completed, "issues").len() == 1
         }

@@ -501,17 +501,18 @@ priv fn look_below_into(book: HashBook, root: str, inventory: Inventory, at: u64
 /// How the book calls a record of an archive.
 priv fn record_key(archive: str, path: [u8]) -> str { "archive-record-digest-2\0$archive\0${display(path)}" }
 
-/// Keeps the digest of every covered file. What the book doesn't know is read.
-priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: HashBook, stop: Option<view Stop>) needs { content.Reading } fails { content.Failure } {
+/// Keeps the digest of every covered file. What the book doesn't know is read. Returns the indices of walked folders whose directory entries caught up to covered files hashed during this call on Windows.
+priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: HashBook, doubted: Set<str>, stop: Option<view Stop>) -> Vec<u64> needs { content.Reading } fails { content.Failure } {
     if inventory.digested is .Some(_) {
         book.count_known(inventory.covers, inventory.covered_bytes)
-        return
+        return []
     }
     if inventory.covers == 0 {
         inventory.digested = .Some(inventory.named(true))
-        return
+        return []
     }
     book.open()
+    let refreshed: Vec<u64> = []
     match source {
         .Folder(root) => {
             let places: Vec<u64> = []
@@ -531,14 +532,25 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
                 }
                 mine
             }
+            let synced: Vec<(u64, FileStamp, FileStamp)> = []
             for batch in move batches {
                 for (index, res) in move batch {
                     match move res {
                         .Ok(answer) => {
+                            let listed = inventory.members[index].stamp
+                            let is_synced = std.os.target() is .Windows && answer.read && !inventory.members[index].link && listed is .Some(old) && old != answer.stamp && (!answer.one_name || same_content_stamp(old, answer.stamp))
                             if !answer.one_name {
                                 inventory.several.push(index)
                                 // Another name may have brought it to a state that this folder has not heard of.
                                 if !inventory.members[index].link { inventory.members[index].stamp = .Some(answer.stamp) }
+                            }
+                            if is_synced {
+                                inventory.members[index].stamp = .Some(answer.stamp)
+                                if answer.stamp.length != inventory.members[index].size {
+                                    inventory.covered_bytes = inventory.covered_bytes - inventory.members[index].size + answer.stamp.length
+                                    inventory.members[index].size = answer.stamp.length
+                                }
+                                if listed is .Some(old) { synced.push((index, old, answer.stamp)) }
                             }
                             inventory.members[index].digest = book_settle(mut book, move answer, inventory.members[index].size)
                         }
@@ -546,9 +558,13 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
                     }
                 }
             }
+            if !synced.is_empty() {
+                inventory.dated = inventory.named(false)
+                refreshed = refresh_synced_folders(root, mut inventory, synced, doubted)
+            }
         }
         .Archive(path) => {
-            let .Some(contents) = std.mem.replace(mut inventory.archive, .None) else { return }
+            let .Some(contents) = std.mem.replace(mut inventory.archive, .None) else { return [] }
             let stamp = stamp_of(path)?
             if inventory.stamp != .Some(stamp) { fail content.Failure.invalid("archive changed since inventory") }
             let name = book_name(path)
@@ -577,6 +593,61 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
     }
     inventory.digested = .Some(inventory.named(true))
     inventory.is_kept = false
+    refreshed
+}
+/// The file name at the end of a slash-separated inventory path.
+priv fn path_leaf(path: [u8]) -> [u8] from { path } {
+    let at = path.len()
+    while at > 0 && path[at - 1] != '/' { at -= 1 }
+    path[at..]
+}
+/// The index of this member's folder in `inventory.folders`.
+priv fn folder_index_in(root: str, inventory: Inventory, member: u64) -> Option<u64> {
+    let .Ok(below) = try text_of(folder_part(inventory.path(member))) else { return .None }
+    let place = root.clone()
+    for part in below.split("/") { if part != "" { place = joined(place, part) } }
+    inventory.folders.find_index({ one => one.path == place })
+}
+/// Re-reads `folder` and returns its new `(stamps_digest, glanced)` only when every change from `(expected_names, expected_stamps)` is explained by `updates`.
+priv fn synced_folder_state(folder: str, expected_names: [u8; 32], expected_stamps: [u8; 32], updates: Map<Vec<u8>, (FileStamp, FileStamp)>, doubted: Set<str>) -> Option<([u8; 32], [u8; 32])> needs { content.Files } {
+    let entries = (try entries_in(folder)).ok()?
+    if names_in(entries) != expected_names { return .None }
+    let now_stamps = (try stamps_in(folder, entries, doubted)).ok()?
+    let before = now_stamps.clone()
+    let file_at: u64 = 0
+    for at in 0..entries.len() {
+        if entries.kind(at) != .File { continue }
+        if updates.get_cloned(entries.name(at).to_vec()) is .Some((old, fresh)) {
+            if now_stamps[file_at] != fresh && now_stamps[file_at] != old { return .None }
+            before[file_at] = old
+        }
+        file_at += 1
+    }
+    if file_at != now_stamps.len() || stamps_digest(before) != expected_stamps { return .None }
+    .Some((stamps_digest(now_stamps), entries.glanced() ?? NO_GLANCE))
+}
+/// Updates walked folder digests after hashing covered files flushed lagging NTFS directory entries.
+priv fn refresh_synced_folders(root: str, mut inventory: Inventory, synced: [(u64, FileStamp, FileStamp)], doubted: Set<str>) -> Vec<u64> needs { content.Files } {
+    let by_folder: Map<u64, Map<Vec<u8>, (FileStamp, FileStamp)>> = Map.new()
+    let order: Vec<u64> = []
+    for (member, old, fresh) in synced {
+        let .Some(folder_at) = folder_index_in(root, inventory, member) else { continue }
+        let updates = by_folder.remove(folder_at) ?? Map.new()
+        if updates.len() == 0 { order.push(folder_at) }
+        updates.insert(path_leaf(inventory.path(member)).to_vec(), (old, fresh))
+        by_folder.insert(folder_at, updates)
+    }
+    let refreshed: Vec<u64> = []
+    for folder_at in order {
+        let .Some(updates) = by_folder.remove(folder_at) else { continue }
+        let walked: view WalkedFolder = inventory.folders[folder_at]
+        if synced_folder_state(walked.path, walked.names, walked.stamps, updates, doubted) is .Some((stamps, glanced)) {
+            inventory.folders[folder_at].stamps = stamps
+            inventory.folders[folder_at].glanced = glanced
+            refreshed.push(folder_at)
+        }
+    }
+    refreshed
 }
 priv fn going_on(stop: Option<view Stop>) fails { content.Failure } { if stop is .Some(asked) && asked.requested() { fail content.Failure { cause: .Stopped, why: "content verification was stopped" } } }
 priv fn text_of(path: [u8]) -> str fails { content.Failure } { std.text.from_utf8_slice(path) catch { std.Malformed {} => fail content.Failure.invalid("folder layer path is not UTF-8") } }

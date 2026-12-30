@@ -144,6 +144,54 @@ test "of many files that a kept piece rests on each one that was written since i
         }
     }
 }
+test "a lagging directory entry flushed while hashing covered files still keeps pieces and stays valid" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let pause = std.sync.Channel.unbounded<bool>()
+        defer pause.release()
+        for is_alias in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-ntfs-sync")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            many_ideas(root)?
+            let (path, alias) = ("$root/steamapps/common/Game/common/ideas/idea_3.txt", "$root/alias")
+            std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(alias))?
+            // Cross an NTFS timestamp tick so removing or writing the alias leaves the other folder's entry behind the file's own stamp.
+            let _ = pause.recv_timeout(25_000_000)
+            if is_alias { write_into(alias, "ideas = { idea_3 = 9 }")? } else { std.sys.Fs.remove(alias)? }
+            assert opened(root, "app", 1, "1")?.1 && !opened(root, "app", 1, "1")?.1
+            let mount = keeping(root, "app", 1)?
+            defer { let _ = mount.close() }
+            mount.validate()?
+            write_into(if is_alias { alias } else { path }, "ideas = { idea_3 = 2 }")?
+            let found = try ideas_of(mount, "1")
+            assert found is .Err(_) || found is .Ok((text, made)) && made && text.contains("idea_3 = 2")
+        }
+    }
+}
+test "an uncovered file overwritten in place with its modified time restored is noticed after a second read" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let pause = std.sync.Channel.unbounded<bool>()
+        defer pause.release()
+        let folder = std.r#test.TempDir.with_prefix("battleplan-uncovered-rewrite")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let art = "$root/steamapps/common/Game/gfx/x/y.dds"
+        put(art, "flag")?
+        let before = std.sys.Fs.stat(art)?.modified
+        let (mount, _) = gather(options_of(root))?
+        defer { let _ = mount.close() }
+        mount.reports_uncovered = true
+        assert mount.layers().read("gfx/x/y.dds")? == b"flag"
+        // Same size and restored modified time; only ChangeTime advances.
+        let _ = pause.recv_timeout(25_000_000)
+        write_into(art, "flog")?
+        std.sys.Fs.set_times(art, .Omit, .At { value: before })?
+        let _ = try mount.layers().read("gfx/x/y.dds")
+        assert (try mount.validate()) is .Err(_)
+    }
+}
 test "places that lie nearly in order are sorted as by any other way, and equal ones stay as they came" {
     let seed: u64 = 7
     for length in [0u64, 1, 2, 3, 17, 200] {
