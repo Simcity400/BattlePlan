@@ -42,12 +42,26 @@ priv const ENTRY_BYTES: u64 = 60
 /// A column that nobody reads all the time gets a state when it pays off so many times over.
 priv const UNREAD: u64 = 16
 
-/// Decides about every column of a run, its tables side by side.
+/// Decides about every column of a run, its tables side by side on a bounded set of threads.
 fn plan_cuts(container: record.file.Container, directory: record.file.RunDirectory, kappa: u64, stop: Stop) -> Cuts needs { Writing } fails { NotWritten } {
     let tables: Vec<u64> = [at for at in 0..directory.tables.len() if directory.tables[at].shape == .State]
-    let planned = std.tasks.par_map_dynamic(tables, 1) { at => try plan_table(container, directory.tables[at], kappa, stop) }
+    if tables.is_empty() { return Cuts.none() }
+    let count = std.num.min(tables.len(), MAX_BACKGROUND_SHARES)
+    let shares: Vec<Share> = [Share { from: part * tables.len() / count, to: (part + 1) * tables.len() / count } for part in 0..count]
+    let planned = std.tasks.par_map_dynamic(shares, 1) { share => try plan_tables(container, directory, tables.view_of()[share.from..share.to], kappa, stop) }
     let all = Cuts.none()
     for made in move planned { all.take((move made)?) }
+    all
+}
+
+priv fn plan_tables(container: record.file.Container, directory: record.file.RunDirectory, tables: [u64], kappa: u64, stop: Stop) -> Cuts needs { record.file.Reading } fails { NotWritten } {
+    let presses = Presses.new()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let all = Cuts.none()
+    for at in tables {
+        all.take(plan_table(container, directory.tables[at], kappa, mut presses, mut unpacker, stop)?)
+    }
     all
 }
 
@@ -71,10 +85,7 @@ fn all_epochs(container: record.file.Container, column: record.file.ColumnDirect
     all
 }
 
-priv fn plan_table(container: record.file.Container, table: record.file.TableDirectory, kappa: u64, stop: Stop) -> Cuts needs { record.file.Reading } fails { NotWritten } {
-    let presses = Presses.new()
-    let unpacker = container.unpacker()
-    defer unpacker.close()
+priv fn plan_table(container: record.file.Container, table: record.file.TableDirectory, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop) -> Cuts needs { record.file.Reading } fails { NotWritten } {
     let cuts = Cuts.none()
     for column in 0..table.columns.len() {
         let held = table.columns[column]

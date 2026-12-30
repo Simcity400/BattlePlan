@@ -7,6 +7,9 @@ priv const WORTH_A_JOB: u64 = 1_048_576
 /// Beside the game a packer takes 3.7 MB for a long section, so that a second one for less than that costs more memory than it packs.
 priv const WORTH_BESIDE_THE_GAME: u64 = 4_194_304
 
+/// At most this many background threads pack, cut, or verify sections at once, leaving cores for the app and capping work memory.
+const MAX_BACKGROUND_SHARES: u64 = 4
+
 /// Some items that one thread takes.
 @derive(Copy)
 struct Share {
@@ -21,6 +24,27 @@ fn shares_for(lengths: [u64], worth: u64) -> Vec<Share> {
     for at in 0..lengths.len() {
         bytes += lengths[at]
         if bytes >= worth || at + 1 == lengths.len() {
+            shares.push(Share { from, to: at + 1 })
+            from = at + 1
+            bytes = 0
+        }
+    }
+    shares
+}
+
+/// Cuts items of these raw lengths into at most `most` balanced shares. One when there is little to do.
+fn shares_capped(lengths: [u64], most: u64) -> Vec<Share> {
+    if lengths.is_empty() { return [] }
+    if most <= 1 { return [Share { from: 0, to: lengths.len() }] }
+    let total: u64 = 0
+    for length in lengths { total += length }
+    let goal = std.num.max(WORTH_A_JOB, (total + most - 1) / most)
+    let shares: Vec<Share> = []
+    let (from, bytes) = (0u64, 0u64)
+    for at in 0..lengths.len() {
+        bytes += lengths[at]
+        let is_last = shares.len() + 1 == most
+        if (!is_last && bytes >= goal) || at + 1 == lengths.len() {
             shares.push(Share { from, to: at + 1 })
             from = at + 1
             bytes = 0
@@ -124,7 +148,16 @@ struct TightMade {
 /// Makes and packs sections as small as they get.
 fn tighten_beside(container: record.file.Container, jobs: [TightJob], stop: Stop) -> Vec<TightMade> needs { Writing } fails { NotWritten } {
     let lengths: Vec<u64> = [match job.source { .Made(work) => work.length() * 4, .Taken(extent) => extent.raw.to_u64() * 4 } for job in jobs]
-    let made = std.tasks.par_map_dynamic(shares_for(lengths, WORTH_A_JOB), 1) { share =>
+    let shares = shares_capped(lengths, MAX_BACKGROUND_SHARES)
+    if shares.len() < 2 {
+        let presses = Presses.new()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let all: Vec<TightMade> = Vec.with_capacity(jobs.len())
+        for job in jobs { all.push(tighten_one(container, job, mut presses, mut unpacker, stop)?) }
+        return all
+    }
+    let made = std.tasks.par_map_dynamic(shares, 1) { share =>
         let presses = Presses.new()
         let unpacker = container.unpacker()
         defer unpacker.close()

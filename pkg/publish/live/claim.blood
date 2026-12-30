@@ -87,41 +87,74 @@ priv fn write_on(move fd: std.os.Fd, container: record.file.Container, move tabl
     Revised { revision: newest, left_out: done?, damaged, unpacked }
 }
 
-/// Packs, compares both states of the file, and gives the old one up. What can't be packed, for a reason that lies in the recording, is noted and told this once.
+/// Packs one stretch at a time, comparing both states of the file after each stretch and settling it down so progress survives stops.
+/// What can't be packed, for a reason that lies in the recording, is noted and told this once.
 priv fn pack(mut file: record.write.Writer, fd: std.os.Fd, path: str, stop: record.write.Stop, mut damaged: u64) needs { publish.Outside } fails { Failed } {
     if stop.is_asked() { return }
+    let pending = try file.finish_moving(stop)
+    if pending is .Err(why) {
+        if why is .Stopped { return }
+        fail .Recording(why.clone())
+    }
     {
         let now = same_container(fd, path)?
         defer now.close()
+        // Before the first note is written: a disk that stays full would get one more behind every game.
+        if (file.next_stretch(now) catch { why => fail .Recording(why) }) is .Some(first) { ask_for_room(path, first)? }
         damaged = file.note_packing(now, stop) catch { why => {
             if why is .Stopped { return }
             file.cancel_append() catch { other => fail .Recording(other) }
             fail .Recording(why)
         } }
     }
-    let old = same_container(fd, path)?
-    defer old.close()
-    let done = try packed_and_proven(mut file, fd, old, stop)
-    match done {
-        .Ok(is_done) => file.note_packed(is_done, old) catch { why => fail .Recording(why) }
-        .Err(.Recording(.Stopped)) => ()
-        .Err(why) => {
+    let stretches: u64 = 0
+    loop {
+        if stop.is_asked() { return }
+        let old = same_container(fd, path)?
+        defer old.close()
+        let stretch = file.next_stretch(old) catch { why => fail .Recording(why) }
+        let .Some(next) = stretch else {
+            file.note_packed(true, old) catch { why => fail .Recording(why) }
+            return
+        }
+        ask_for_room(path, next)?
+        let checks_saving = stretches == 0 && next.is_last
+        let done = try packed_stretch_and_proven(mut file, fd, old, next, checks_saving, stop)
+        if done is .Ok((is_done, was_settled)) {
+            stretches += 1
+            if is_done {
+                let now = same_container(fd, path)?
+                defer now.close()
+                file.note_packed(was_settled, now) catch { why => fail .Recording(why) }
+                return
+            }
+            continue
+        }
+        if done is .Err(why) {
+            if why is .Recording(.Stopped) { return }
             if why.is_wrong() && file.newest() == old.revision() { file.note_packed(false, old) catch { other => fail .Recording(other) } }
             fail why.clone()
         }
     }
 }
 
-/// False when it stays as it is because packing saves nothing.
-priv fn packed_and_proven(mut file: record.write.Writer, fd: std.os.Fd, old: record.file.Container, stop: record.write.Stop) -> bool needs { publish.Outside } fails { Failed } {
-    let begun = file.pack_behind(old, stop) catch { why => fail .Recording(why) }
-    let .Some(packing) = begun else { return false }
+/// A stretch lies in the file twice until it is compared.
+priv fn ask_for_room(path: str, stretch: record.write.PackStretch) needs { publish.Outside } fails { Failed } {
+    let folder = std.path.parent(path) ?? ""
+    let free = sys.files.free_space(if folder.is_empty() { "." } else { folder }) ?? return
+    if free < stretch.bytes { fail .NoRoom { needs: stretch.bytes, free } }
+}
+
+/// Returns `(is_done, was_settled)`. When the final stretch saves nothing, returns `(true, false)`.
+priv fn packed_stretch_and_proven(mut file: record.write.Writer, fd: std.os.Fd, old: record.file.Container, stretch: record.write.PackStretch, checks_saving: bool, stop: record.write.Stop) -> (bool, bool) needs { publish.Outside } fails { Failed } {
+    let begun = file.pack_stretch_behind(old, stretch, checks_saving, stop) catch { why => fail .Recording(why) }
+    let .Some(packing) = begun else { return (true, false) }
     let proof = try is_the_same(fd, old, stop)
     if proof is .Err(why) {
         file.drop_packed(packing) catch { other => fail .Recording(other) }
         fail why
     }
-    file.keep_packed(packing) catch { why => fail .Recording(why) }
+    file.keep_stretch(packing, stop) catch { why => fail .Recording(why) }
 }
 
 priv fn is_the_same(fd: std.os.Fd, old: record.file.Container, stop: record.write.Stop) needs { publish.Outside } fails { Failed } {

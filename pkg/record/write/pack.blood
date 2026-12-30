@@ -1,28 +1,53 @@
-/// Packs a finished recording as small as it gets, in the file itself. The new sections go behind the old ones and count with a root of their own; the old state stays whole in front of
-/// them until somebody has compared both. Only then the new ones move down over it, as after every compaction. So there is never a second file, and it is the same on every kind of drive.
+/// Packs a finished recording as small as it gets, in the file itself, one finished stretch at a time.
+/// Each stretch streams straight to the file tail in bounded memory, commits behind the old state until verified cell by cell,
+/// then moves into the dead space it vacated so progress survives stops and power cuts and peak extra disk stays bounded.
 namespace record.write
 
-/// What says how far a recording is packed. A writer that takes findings out of it takes this out too (`Writer.add_found`).
+/// What says how far a recording is packed. `Writer.add_found` lowers `until` to the earliest dropped finding instead of wiping packed runs.
 const PACKED_NAME: str = "recorder.packed"
 
-/// The revision that this was written with, and the place before which everything is packed.
-@derive(Copy)
-priv struct PackedTo {
+/// Stored bytes of consecutive unpacked runs grouped into one checkpointed stretch.
+const STRETCH_BYTES: u64 = 16_777_216
+/// Raw bytes packed per streaming batch before flushing directly to disk, keeping RAM constant regardless of campaign length.
+priv const STREAM_ROUND: u64 = 16_777_216
+
+/// The revision that this was written with, the place before which everything is packed, and the run IDs already packed once.
+struct PackedTo {
     revision: u64
     until: u64
     /// Whether a packing began behind that revision and has not ended.
     goes_on: bool
+    /// Finished run IDs whose recorded sections were already laid out and packed once.
+    runs: Vec<u32>
 }
 
-priv fn packed_to(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<PackedTo> needs { record.file.Reading } {
+fn PackedTo.encode(mark: PackedTo) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut body, mark.revision)
+    record.codec.push_varint_u64(mut body, mark.until)
+    push_flag(mut body, mark.goes_on)
+    if !mark.runs.is_empty() {
+        record.codec.push_varint_u64(mut body, mark.runs.len())
+        for run in mark.runs { record.codec.push_varint_u64(mut body, run.to_u64()) }
+    }
+    body.into_vec()
+}
+
+fn packed_to(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<PackedTo> needs { record.file.Reading } {
     let .Ok(.Some(raw)) = try container.named(PACKED_NAME, mut unpacker) else { return .None }
     (try read_packed(raw)).ok()
 }
 priv fn read_packed(raw: [u8]) -> PackedTo fails { record.file.Refused } {
     let c = record.file.open_section(.Named, raw)?
-    let mark = PackedTo { revision: c.varint()?, until: c.varint()?, goes_on: c.flag()? }
+    let revision = c.varint()?
+    let until = c.varint()?
+    let goes_on = c.flag()?
+    let runs: Vec<u32> = []
+    if c.remaining() > 0 {
+        for _ in 0..c.count()? { runs.push(c.count32()?) }
+    }
     c.finish("the mark of a packed recording")?
-    mark
+    PackedTo { revision, until, goes_on, runs }
 }
 
 /// Whether nothing was written since the recording was packed.
@@ -34,38 +59,411 @@ pub fn is_left_by_packing(container: record.file.Container, mut unpacker: record
     packed_to(container, mut unpacker) is .Some(mark) && mark.goes_on && container.revision().number - std.num.min(mark.revision, container.revision().number) <= 2
 }
 
+/// Lowers the packed frontier when findings below it were dropped or replaced, keeping already-packed run IDs so they are copied rather than repacked.
+fn Writer.retreat_packed(mut writer: Writer, hole: u64) needs { Writing } fails { NotWritten } {
+    let .Some(body) = writer.read_named(PACKED_NAME)? else { return }
+    let raw = section(.Named)
+    raw.push_bytes(body)
+    let .Ok(mark) = try read_packed(raw.view_of()) else {
+        writer.named.retain { held => held.name != PACKED_NAME }
+        return
+    }
+    let next = PackedTo { revision: 0, until: std.num.min(mark.until, hole), goes_on: false, runs: mark.runs }
+    writer.put_named(PACKED_NAME, next.encode())?
+}
+
 /// What a packing changes in the writer, as it was before.
-priv struct Unchanged { newest: record.file.RevisionPlace, facts: Vec<record.file.FactExtent>, named: Vec<record.file.NamedExtent>, finished: Vec<record.file.RunRef>, list: Option<record.file.Extent>, is_list_old: bool }
+priv struct Unchanged { newest: record.file.RevisionPlace, facts: Vec<record.file.FactExtent>, named: Vec<record.file.NamedExtent>, finished: Vec<record.file.RunRef>, list: Option<record.file.Extent>, is_list_old: bool, overwrites: u64 }
+
+priv fn unchanged(writer: Writer) -> Unchanged {
+    Unchanged { newest: writer.newest, facts: writer.facts.clone(), named: writer.named.clone(),
+        finished: writer.finished.clone(), list: writer.finished_list, is_list_old: writer.is_list_old, overwrites: writer.file.overwrites }
+}
+
+/// One stretch of finished runs selected to pack together.
+pub struct PackStretch {
+    pub runs: Vec<u32>
+    pub is_last: bool
+    /// How long they are now. They are packed behind the rest, so this much room is asked for first.
+    pub bytes: u64 = 0
+}
+
+fn has_run(runs: [u32], wanted: u32) -> bool {
+    for run in runs { if run == wanted { return true } }
+    false
+}
 
 /// A packing that is in the file and not yet compared.
-pub struct Behind { before: Unchanged }
+pub struct Behind {
+    before: Unchanged
+    runs: Vec<u32>
+    packed_runs: Vec<u32>
+    from: u64
+    dead: u64
+    begins: u64
+    r1_end: u64
+    is_last: bool
+}
 
-/// Lays everything out that came since the last packing, or all of it where findings went out of the part that was packed, and commits it behind the rest. `container` is the newest state of the very file that is written.
+/// Finishes any pending move left behind by an interrupted packing pass before starting new work.
+pub fn Writer.finish_moving(mut writer: Writer, stop: Stop) -> bool needs { Writing } fails { NotWritten } {
+    if writer.settled()?.moving is .None { return true }
+    if stop.is_asked() { fail .Stopped }
+    let moved = writer.settle_in_steps(0, { => false }, { => !stop.is_asked() })?
+    if stop.is_asked() { fail .Stopped }
+    moved
+}
+
+/// Picks the next stretch of unpacked finished runs to pack, or none when everything is already packed.
+pub fn Writer.next_stretch(writer: Writer, container: record.file.Container) -> Option<PackStretch> needs { Writing } fails { NotWritten } {
+    let from = std.num.max(std.num.max(writer.facts_end, record.file.HEADER_BYTES), begins_unpacked(container)?)
+    if from >= container.length { return .None }
+    let packed = packed_runs_of(container)
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let behind: Vec<(u32, u64, bool)> = []
+    for listed in container.runs {
+        if container.root.open.any({ run => run.run == listed.run }) { continue }
+        let .Some(extent) = listed.directory else { continue }
+        if extent.offset < from { continue }
+        let held = container.run_directory(listed, mut unpacker) catch { why => fail .Held(why) }
+        let pages = pages_of(container, held, mut unpacker) catch { why => fail .Held(why) }
+        let seen: Set<u64> = Set.new()
+        let stored: u64 = extent.stored.to_u64()
+        for page in pages { if page.offset >= from && seen.insert(page.offset) { stored += 4_096 } }
+        for used in uses_of(held, pages, .Rows) {
+            if used.extent.offset >= from && seen.insert(used.extent.offset) { stored += used.extent.stored.to_u64() }
+        }
+        behind.push((listed.run, stored, packed.contains(listed.run)))
+    }
+    let unpacked_count: u64 = 0
+    for (_, _, is_done) in behind { if !is_done { unpacked_count += 1 } }
+    if unpacked_count == 0 {
+        let all_runs: Vec<u32> = []
+        for (run, _, _) in behind { all_runs.push(run) }
+        return .Some(PackStretch { runs: all_runs, is_last: true, bytes: container.length - from })
+    }
+    let picked: Vec<u32> = []
+    let bytes: u64 = 0
+    for (run, stored, is_done) in behind {
+        if is_done { continue }
+        if !picked.is_empty() && bytes + stored > STRETCH_BYTES { break }
+        picked.push(run)
+        bytes += stored
+    }
+    let is_last = picked.len() == unpacked_count
+    .Some(PackStretch { runs: picked, is_last, bytes: if is_last { container.length - from } else { bytes } })
+}
+
+/// Lays everything out that came since the last packing and commits it behind the rest, streaming directly to disk.
 /// Nothing when that saves nothing. When it fails the recording is as it was.
 pub fn Writer.pack_behind(mut writer: Writer, container: record.file.Container, stop: Stop) -> Option<Behind> needs { Writing } fails { NotWritten } {
     if !writer.runs.is_empty() || !writer.is_at_rest() { fail .Misused { why: "a recording that goes on is not packed for good" } }
     let from = std.num.max(std.num.max(writer.facts_end, record.file.HEADER_BYTES), begins_unpacked(container)?)
-    let begun = Begun { length: container.length, from }
-    if from >= begun.length { return .None }
-    let image = lay_out_small(container, begun, stop)?
-    stop.check()?
-    // Its pages and directories come to that.
-    if image.stored() >= begun.length - from { return .None }
-    let before = Unchanged { newest: writer.newest, facts: writer.facts.clone(), named: writer.named.clone(), finished: writer.finished.clone(), list: writer.finished_list, is_list_old: writer.is_list_old }
-    if !writer.install(image)? { fail .Misused { why: "the recording changed while it was packed" } }
-    .Some(Behind { before })
+    if from >= container.length { return .None }
+    let runs: Vec<u32> = []
+    for listed in container.runs {
+        if listed.directory is .Some(extent) && extent.offset >= from { runs.push(listed.run) }
+    }
+    writer.pack_stretch_behind(container, PackStretch { runs, is_last: true }, true, stop)?
 }
 
-/// Moves what was packed down over the old state. False when it has no room there: then the old state is the newest again.
-pub fn Writer.keep_packed(mut writer: Writer, move packing: Behind) -> bool needs { Writing } fails { NotWritten } {
-    if writer.settle(0)? { return true }
+/// Streams one stretch of finished runs directly to the file tail and commits it behind the old state.
+/// `checks_saving`: skip committing when the packed stretch is not shorter than the remaining tail.
+pub fn Writer.pack_stretch_behind(mut writer: Writer, container: record.file.Container, stretch: PackStretch, checks_saving: bool, stop: Stop) -> Option<Behind> needs { Writing } fails { NotWritten } {
+    if !writer.runs.is_empty() || !writer.is_at_rest() { fail .Misused { why: "a recording that goes on is not packed for good" } }
+    let from = std.num.max(std.num.max(writer.facts_end, record.file.HEADER_BYTES), begins_unpacked(container)?)
+    if from >= container.length { return .None }
+    let packed = packed_runs_of(container)
+    let before = unchanged(writer)
+    let begins = writer.len()
+    let tightener = Tightener.on(container)
+    let streamed = try writer.stream_stretch(container, from, stretch, packed, begins, checks_saving, mut tightener, stop)
+    tightener.close()
+    if streamed is .Err(_) {
+        // A disk that filled up has shut the file for writing. What lies behind the old state goes all the same, or it would fill the disk for good.
+        if (try writer.file.cut(begins)) is .Err(_) { let _ = try writer.file.discard_after(begins) }
+        writer.newest = before.newest
+        writer.facts = before.facts.clone()
+        writer.named = before.named.clone()
+        writer.finished = before.finished.clone()
+        writer.finished_list = before.list
+        writer.is_list_old = before.is_list_old
+    }
+    let .Some(info) = (move streamed)? else {
+        writer.file.cut(begins)?
+        return .None
+    }
+    .Some(Behind { before, runs: info.runs, packed_runs: info.packed_runs, from: info.from, dead: info.dead, begins: info.begins, r1_end: info.r1_end, is_last: info.is_last })
+}
+
+priv struct Streamed {
+    runs: Vec<u32>
+    packed_runs: Vec<u32>
+    from: u64
+    dead: u64
+    begins: u64
+    r1_end: u64
+    is_last: bool
+}
+
+priv fn Writer.stream_stretch(
+    mut writer: Writer, container: record.file.Container, from: u64, stretch: PackStretch, packed: [u32], begins: u64, checks_saving: bool, mut tightener: Tightener, stop: Stop,
+) -> Option<Streamed> needs { Writing } fails { NotWritten } {
+    tightener.learn_bases(container, from, packed, stretch.runs)?
+    let laying = plan_stretch(container, from, stretch.runs, stretch.is_last, packed, mut tightener.unpacker, stop)?
+    stop.check()?
+    laying.image.freeze(0)
+    let names = laying.image.names_of_parts()
+    let work_of: Map<u64, u64> = Map.with_capacity(laying.works.len())
+    for at in 0..laying.works.len() { work_of.insert(laying.works[at].part, at) }
+    let order = laying.image.order()
+    let placed = Placed { extents: Vec.filled(laying.image.parts.len(), nowhere()), from, dead: container.length }
+    let copied_bases: Map<u64, record.file.Extent> = Map.new()
+    let pending: Set<u64> = Set.new()
+    let jobs: Vec<TightJob> = []
+    let waiting: Vec<u64> = []
+    let bytes: u64 = 0
+    let finals = begins
+    let pieces = begins
+    for i in 0..order.parts.len() {
+        stop.check()?
+        if i == order.finals {
+            writer.flush_stream_jobs(container, mut jobs, mut waiting, mut placed, mut copied_bases, mut tightener, stop)?
+            pending.clear()
+            bytes = 0
+            finals = writer.len()
+        }
+        if i == order.pieces {
+            writer.flush_stream_jobs(container, mut jobs, mut waiting, mut placed, mut copied_bases, mut tightener, stop)?
+            pending.clear()
+            bytes = 0
+            pieces = writer.len()
+        }
+        let at = order.parts[i]
+        if work_of.get_cloned(at) is .Some(w) {
+            if !jobs.is_empty() && names[at].any({ name => pending.contains(name) }) {
+                writer.flush_stream_jobs(container, mut jobs, mut waiting, mut placed, mut copied_bases, mut tightener, stop)?
+                pending.clear()
+                bytes = 0
+            }
+            let work = std.mem.replace(mut laying.works[w].work, .Raw([]))
+            let work_len = work.length()
+            let source = to_tight_source(work)
+            let job = writer.tight_job(container, source, std.mem.take(mut names[at]), mut tightener, stop)?
+            bytes += work_len + job.whole.len()
+            for name in job.names { pending.insert(name) }
+            jobs.push(job)
+            waiting.push(at)
+            if bytes >= STREAM_ROUND {
+                writer.flush_stream_jobs(container, mut jobs, mut waiting, mut placed, mut copied_bases, mut tightener, stop)?
+                pending.clear()
+                bytes = 0
+            }
+            continue
+        }
+        let source = std.mem.replace(mut laying.image.parts[at].source, .Missing)
+        if !(source is .Copied(extent) && extent.codec != .ZstdOn) {
+            writer.flush_stream_jobs(container, mut jobs, mut waiting, mut placed, mut copied_bases, mut tightener, stop)?
+            pending.clear()
+            bytes = 0
+        }
+        let placed_ext = writer.put_stream_part(container, source, from, placed, mut copied_bases, mut tightener, stop)?
+        if placed_ext.codec != .ZstdOn && placed_ext.raw.to_u64() <= BASE_MOST {
+            for name in names[at] { tightener.bases.insert(name, placed_ext) }
+        }
+        placed.extents[at] = placed_ext
+    }
+    writer.flush_stream_jobs(container, mut jobs, mut waiting, mut placed, mut copied_bases, mut tightener, stop)?
+    if order.finals == order.parts.len() { finals = writer.len() }
+    if order.pieces == order.parts.len() { pieces = writer.len() }
+    stop.check()?
+    let written = writer.len() - begins
+    if stretch.is_last && checks_saving && written >= container.length - from { return .None }
+    for chain in laying.image.chains { writer.relink_chain(chain, laying.image.links, placed, mut tightener.unpacker)? }
+    for new in laying.image.finished {
+        for held in mut writer.finished {
+            if held.run == new.run {
+                held.directory = .Some(placed.find(new.extent))
+                held.page = .None
+            }
+        }
+        writer.is_list_old = true
+    }
+    for fact in laying.image.facts {
+        for held in mut writer.facts {
+            if held.name == fact.name && placed.is_dead(held.extent) { held.extent = placed.find(fact.extent) }
+        }
+    }
+    for named in laying.image.named {
+        for held in mut writer.named {
+            if held.name == named.name && placed.is_dead(held.extent) { held.extent = placed.find(named.extent) }
+        }
+    }
+    if writer.finished_list is .Some(extent) && placed.is_dead(extent) { writer.is_list_old = true }
+    writer.forget_begun()
+    let dead = writer.safe_dead(from, begins, mut tightener.unpacker)?
+    writer.check_empty(Placed { extents: [], from, dead })?
+    let moving: Option<record.file.Moving> = if stretch.is_last { .Some(record.file.Moving { from, dead, image: dead, finals, pieces }) } else { .None }
+    writer.put_named(record.file.SETTLED_NAME, record.file.SettledTo { settled: from, pieces: from, hours: laying.image.hours, revision: writer.newest.number + 1, moving }.encode())?
+    writer.publish([])?
+    let merged = merged_runs(packed, stretch.runs)
+    .Some(Streamed { runs: stretch.runs.clone(), packed_runs: merged, from, dead, begins, r1_end: writer.len(), is_last: stretch.is_last })
+}
+
+priv fn to_tight_source(move work: Work) -> TightSource {
+    match work {
+        .Repack(extent) => .Taken(extent)
+        .Linked { extent, .. } => .Taken(extent)
+        .Unpack(section) => .Made(.Unpack(section))
+        .Join { kind, stretch } => .Made(.Join { kind, stretch })
+        .Bundle(stretches) => .Made(.Bundle(stretches))
+        .Pack(items) => .Made(.Pack(items))
+        .Raw(raw) => .Made(.Raw(raw))
+    }
+}
+
+priv fn Writer.put_stream_part(
+    mut writer: Writer, container: record.file.Container, move source: Source, from: u64, placed: Placed, mut copied_bases: Map<u64, record.file.Extent>, mut tightener: Tightener, stop: Stop,
+) -> record.file.Extent needs { Writing } fails { NotWritten } {
+    if source is .Copied(extent) {
+        return writer.put_stream_copied(container, extent, from, mut copied_bases, mut tightener, stop)?
+    }
+    writer.put_part(source, placed)?
+}
+
+priv fn Writer.flush_stream_jobs(
+    mut writer: Writer, container: record.file.Container, mut jobs: Vec<TightJob>, mut waiting: Vec<u64>, mut placed: Placed, mut copied_bases: Map<u64, record.file.Extent>, mut tightener: Tightener, stop: Stop,
+) needs { Writing } fails { NotWritten } {
+    if jobs.is_empty() { return }
+    let batch = std.mem.take(mut jobs)
+    let parts = std.mem.take(mut waiting)
+    let places = writer.pack_round(container, batch, mut tightener, stop)?
+    for at in 0..parts.len() {
+        placed.extents[parts[at]] = places[at]
+        if batch[at].source is .Taken(was) && places[at].codec != .ZstdOn { copied_bases.insert(was.offset, places[at]) }
+    }
+}
+
+priv fn Writer.put_stream_copied(
+    mut writer: Writer, container: record.file.Container, extent: record.file.Extent, from: u64, mut copied_bases: Map<u64, record.file.Extent>, mut tightener: Tightener, stop: Stop,
+) -> record.file.Extent needs { Writing } fails { NotWritten } {
+    if extent.codec == .ZstdOn {
+        let stored = container.stored(extent) catch { why => fail .Held(why) }
+        let base = record.file.base_of(extent, stored) catch { why => fail .Held(why) }
+        if base.offset < from {
+            let offset = writer.len()
+            writer.file.append(stored)?
+            return record.file.Extent { offset, ..extent }
+        }
+        if copied_bases.get_cloned(base.offset) is .Some(new_base) {
+            return writer.file.store(Pressed { bytes: built_on(stored, new_base), raw: extent.raw, codec: .ZstdOn })?
+        }
+        let raw = container.section(extent, mut tightener.unpacker) catch { why => fail .Held(why) }
+        return writer.file.store(tightener.presses.press_tight(raw, stop)?)?
+    }
+    let offset = writer.len()
+    let stored = container.stored(extent) catch { why => fail .Held(why) }
+    if record.file.check_of(stored) != extent.check { fail .Held(record.file.damaged("an extent", "at ${extent.offset} differs from its check")) }
+    writer.file.append(stored)?
+    let placed_ext = record.file.Extent { offset, ..extent }
+    copied_bases.insert(extent.offset, placed_ext)
+    placed_ext
+}
+
+/// The lowest byte offset >= `from` and < `begins` still referenced by any live section or `.ZstdOn` base in the writer's current revision.
+/// Nothing in `[from .. result]` is referenced by any live section.
+priv fn Writer.safe_dead(writer: Writer, from: u64, begins: u64, mut unpacker: record.file.Unpacker) -> u64 needs { Writing } fails { NotWritten } {
+    let limit = begins
+    for fact in writer.facts {
+        if fact.extent.offset >= from && fact.extent.offset < limit { limit = fact.extent.offset }
+    }
+    for held in writer.named {
+        if held.name == record.file.SETTLED_NAME || held.name == BEGUN_NAME { continue }
+        if held.extent.offset >= from && held.extent.offset < limit { limit = held.extent.offset }
+        if held.name == RECORDS_NAME {
+            let next: Option<record.file.Extent> = .Some(held.extent)
+            loop {
+                let .Some(extent) = next else { break }
+                if extent.offset < from { break }
+                if extent.offset < limit { limit = extent.offset }
+                let raw = writer.read(extent, mut unpacker)?
+                let (previous, _) = read_link(raw) catch { why => fail .Held(why) }
+                next = previous
+            }
+        }
+    }
+    let seen_bases: Set<u64> = Set.new()
+    for run in writer.finished {
+        let .Some(dir_ext) = run.directory else { continue }
+        if dir_ext.offset < from { continue }
+        if dir_ext.offset < limit { limit = dir_ext.offset }
+        let raw = writer.read(dir_ext, mut unpacker)?
+        let directory = record.file.RunDirectory.decode(raw, .Compact) catch { why => fail .Held(why) }
+        let pages = writer.pages_of_run(directory, mut unpacker)?
+        for page in pages {
+            if page.offset >= from && page.offset < limit { limit = page.offset }
+        }
+        for used in uses_of(directory, pages, .Rows) {
+            let ext = used.extent
+            if ext.offset < from { continue }
+            if ext.offset < limit { limit = ext.offset }
+            if ext.codec == .ZstdOn && seen_bases.insert(ext.offset) {
+                let head = writer.file.read(ext.offset, BASE_NAME)?
+                let c = record.file.Cursor.over(head)
+                let base = record.file.Extent.read_link(mut c) catch { why => fail .Held(why) }
+                if base.offset >= from && base.offset < limit { limit = base.offset }
+            }
+        }
+    }
+    limit
+}
+
+priv fn Writer.pages_of_run(writer: Writer, directory: record.file.RunDirectory, mut unpacker: record.file.Unpacker) -> Vec<PageAt> needs { Writing } fails { NotWritten } {
+    let pages: Vec<PageAt> = []
+    for table in 0..directory.tables.len() {
+        for column in 0..directory.tables[table].columns.len() {
+            let held = directory.tables[table].columns[column]
+            for year in 0..held.years.len() {
+                if held.years[year] is .Some(extent) {
+                    let raw = writer.read(extent, mut unpacker)?
+                    pages.push(PageAt { table, column, year, offset: extent.offset, epochs: record.file.decode_year_page(raw, held.coding) catch { why => fail .Held(why) } })
+                }
+            }
+        }
+    }
+    pages
+}
+
+/// Moves what was packed down over the old state. False when it has no room there.
+/// Whoever is stopped before anything was written there has the old state back, and later what was packed stays: the next pass moves it (`finish_moving`).
+pub fn Writer.keep_packed(mut writer: Writer, move packing: Behind, stop: Stop) -> bool needs { Writing } fails { NotWritten } {
+    if !stop.is_asked() && writer.settle_in_steps(0, { => false }, { => !stop.is_asked() })? { return true }
     writer.drop_packed(packing)?
+    stop.check()?
     false
 }
 
-/// Takes the packing back.
+/// Settles one verified stretch: moves the final stretch down via `keep_packed`, or settles an intermediate stretch into its vacated
+/// dead hole and frees the temporary tail immediately (Subcase B1), falling back to marking its runs packed at the tail (Subcase B2), also when it is stopped.
+/// Returns `(is_done, was_settled)`.
+pub fn Writer.keep_stretch(mut writer: Writer, move packing: Behind, stop: Stop) -> (bool, bool) needs { Writing } fails { NotWritten } {
+    if packing.is_last {
+        let settled = writer.keep_packed(packing, stop)?
+        return (true, settled)
+    }
+    let moved = writer.move_stretch(packing.runs, packing.from, packing.dead, packing.begins, packing.r1_end, packing.packed_runs, stop)?
+    if !moved {
+        writer.note_runs(packing.from, true, packing.packed_runs)?
+        stop.check()?
+    }
+    (false, moved)
+}
+
+/// Takes the packing back, as long as nothing was written over the state before it. Else that state is no longer whole, and the packed one stays the newest.
 pub fn Writer.drop_packed(mut writer: Writer, move packing: Behind) needs { Writing } fails { NotWritten } {
-    let Behind { before } = packing
+    let Behind { before, .. } = packing
+    if writer.file.overwrites != before.overwrites { return }
     writer.file.cut(before.newest.length)?
     writer.file.sync()?
     writer.newest = before.newest
@@ -77,45 +475,70 @@ pub fn Writer.drop_packed(mut writer: Writer, move packing: Behind) needs { Writ
 }
 
 /// The packing starts from a revision that names only readable findings. Only derived tables can go.
-/// Check them before writing anything, then commit their directories with the mark even when packing will save no bytes.
+/// Runs already packed before `from` are skipped. Check the remaining ones before writing anything, then commit their directories with the mark even when packing will save no bytes.
 pub fn Writer.note_packing(mut writer: Writer, container: record.file.Container, stop: Stop) -> u64 needs { Writing } fails { NotWritten } {
+    let from = begins_unpacked(container)?
+    let runs = packed_runs_of(container)
     let unpacker = container.unpacker()
     defer unpacker.close()
     let changed: Vec<(u64, record.file.RunDirectory)> = []
     let damaged: u64 = 0
+    let earliest = from
     for at in 0..writer.finished.len() {
         stop.check()?
+        if writer.finished[at].directory is .Some(extent) && extent.offset < from { continue }
         let directory = container.run_directory(writer.finished[at], mut unpacker) catch { why => fail .Held(why) }
         let tables = std.mem.take(mut directory.tables)
         let before = tables.len()
         for table in move tables {
             if finding_name(container.root.forms, table.table).is_some() && !is_whole(container, table, mut unpacker, stop)? {
+                let extents: Vec<record.file.Extent> = []
+                table_extents(table, mut extents)
+                for held in extents { earliest = std.num.min(earliest, held.offset) }
                 damaged += 1
             } else { directory.tables.push(move table) }
         }
         if directory.tables.len() != before { changed.push((at, move directory)) }
     }
-    if changed.is_empty() { writer.note(begins_unpacked(container)?, true)?; return 0 }
     writer.begin_findings()?
+    if changed.is_empty() { writer.note_runs(from, true, runs)?; return 0 }
     for (at, directory) in changed {
         let extent = writer.put(.Live, encode_run_directory(directory))?
         writer.finished[at].directory = .Some(extent)
     }
     writer.is_list_old = true
-    writer.note(0, true)?
+    writer.note_runs(std.num.min(from, earliest), true, runs)?
     damaged
 }
 
 /// Notes that nobody has to pack this state again. `is_done`: all of it is packed, and otherwise it stays as it is.
-pub fn Writer.note_packed(mut writer: Writer, is_done: bool, container: record.file.Container) needs { Writing } fails { NotWritten } { writer.note(if is_done { writer.settled()?.settled } else { begins_unpacked(container)? }, false)? }
+pub fn Writer.note_packed(mut writer: Writer, is_done: bool, container: record.file.Container) needs { Writing } fails { NotWritten } {
+    let runs = if is_done { [run.run for run in writer.finished] } else { packed_runs_of(container) }
+    writer.note_runs(if is_done { writer.settled()?.settled } else { begins_unpacked(container)? }, false, runs)?
+}
 
-priv fn Writer.note(mut writer: Writer, until: u64, goes_on: bool) needs { Writing } fails { NotWritten } {
-    let body = std.bytes.Bytes.new()
-    record.codec.push_varint_u64(mut body, writer.newest.number + 1)
-    record.codec.push_varint_u64(mut body, until)
-    push_flag(mut body, goes_on)
-    writer.put_named(PACKED_NAME, body.view_of())?
+priv fn Writer.note_runs(mut writer: Writer, until: u64, goes_on: bool, runs: [u32]) needs { Writing } fails { NotWritten } {
+    let mark = PackedTo { revision: writer.newest.number + 1, until, goes_on, runs: runs.to_vec() }
+    writer.put_named(PACKED_NAME, mark.encode())?
     writer.commit()?
+}
+
+priv fn packed_runs_of(container: record.file.Container) -> Vec<u32> needs { record.file.Reading } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let .Some(mark) = packed_to(container, mut unpacker) else { return [] }
+    if !mark.runs.is_empty() { return mark.runs }
+    let runs: Vec<u32> = []
+    for listed in container.runs {
+        if listed.directory is .Some(extent) && extent.offset < mark.until { runs.push(listed.run) }
+    }
+    runs
+}
+
+priv fn merged_runs(existing: [u32], added: [u32]) -> Vec<u32> {
+    let all = existing.to_vec()
+    for run in added { if !all.contains(run) { all.push(run) } }
+    all
 }
 
 /// The place before which everything is packed, or 0. Another program may have laid the file out since, so it counts only when no section lies across it.
@@ -133,17 +556,4 @@ priv fn begins_unpacked(container: record.file.Container) -> u64 needs { record.
         for used in uses_of(directory, pages_of(container, directory, mut unpacker) catch { why => fail .Held(why) }, .Rows) { extents.push(used.extent) }
     }
     if extents.any({ extent => extent.offset < mark.until && extent.end() > mark.until }) { 0 } else { mark.until }
-}
-
-/// What the parts take that are packed or taken over.
-priv fn Image.stored(image: Image) -> u64 {
-    let bytes: u64 = 0
-    for part in image.parts {
-        match part.source {
-            .Pressed(pressed) => bytes += pressed.bytes.len()
-            .Copied(extent) => bytes += extent.stored.to_u64()
-            _ => ()
-        }
-    }
-    bytes
 }

@@ -1,0 +1,86 @@
+namespace recorder.after
+
+priv fn ends_in_tail_stretches(part: u64) needs { publish.Outside, std.sys.Env } fails { std.sys.IoError, record.write.NotWritten, record.file.Refused } {
+    let folder = std.r#test.TempDir.with_prefix("every-write")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let (path, original, longer) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "original"), std.path.join(folder.path(), "longer"))
+    {
+        let writer = record.write.hours.HourWriter.create(std.sys.Fs.open(path, .ReadWriteCreateNew)?, record.write.LIVE_RULES, record.write.hours.RECORDING, [])?
+        defer writer.close()
+        writer.file.put_named("keep.early", b"hold")?
+        for run in 0..4u32 { write_run(mut writer, run, 3, .Saved, true)? }
+    }
+    std.sys.Fs.write(original, std.sys.Fs.read(path)?)?
+    std.sys.Fs.write(longer, std.sys.Fs.read(path)?)?
+    append_short_session(longer)?
+    let held: Shared<Mutex<CapturedDisk>> = Shared.new_mutex<CapturedDisk>(CapturedDisk { snaps: [] })
+    defer Shared.release_mutex(move held)
+    let (_, count) = run_stretches_captured(path, [0, 1, 2, 3], held)?
+    let snaps = Shared.with_mutex(held) { own => own.snaps.clone() }
+    assert count >= 1 && snaps.len() >= 10
+    verify_captured_states(folder.path(), original, longer, snaps, part)?
+}
+
+priv fn ends_in_moving_stretches(part: u64) needs { publish.Outside, std.sys.Env } fails { std.sys.IoError, record.write.NotWritten, record.file.Refused } {
+    let folder = std.r#test.TempDir.with_prefix("every-write")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let (path, original, longer) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "original"), std.path.join(folder.path(), "longer"))
+    write_runs(path, 2, 20, .Saved, true)?
+    std.sys.Fs.write(original, std.sys.Fs.read(path)?)?
+    std.sys.Fs.write(longer, std.sys.Fs.read(path)?)?
+    append_short_session(longer)?
+    let held: Shared<Mutex<CapturedDisk>> = Shared.new_mutex<CapturedDisk>(CapturedDisk { snaps: [] })
+    defer Shared.release_mutex(move held)
+    let (count, _) = run_stretches_captured(path, [0, 1], held)?
+    let snaps = Shared.with_mutex(held) { own => own.snaps.clone() }
+    assert count >= 1 && snaps.len() >= 8
+    verify_captured_states(folder.path(), original, longer, snaps, part)?
+}
+
+test "ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 1 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_tail_stretches(0)? }
+}
+
+test "ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 2 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_tail_stretches(1)? }
+}
+
+test "ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 3 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_tail_stretches(2)? }
+}
+
+test "ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 4 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_tail_stretches(3)? }
+}
+
+test "ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 5 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_tail_stretches(4)? }
+}
+
+test "ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 6 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_tail_stretches(5)? }
+}
+
+test "ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 1 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_moving_stretches(0)? }
+}
+
+test "ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 2 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_moving_stretches(1)? }
+}
+
+test "ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 3 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_moving_stretches(2)? }
+}
+
+test "ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 4 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_moving_stretches(3)? }
+}
+
+test "ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 5 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_moving_stretches(4)? }
+}
+
+test "ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 6 of 6" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { ends_in_moving_stretches(5)? }
+}

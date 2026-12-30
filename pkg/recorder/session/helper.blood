@@ -203,7 +203,12 @@ priv fn serve_orders(inbox: Inbox, ahead: Ahead) needs { Helping } {
                 tell(.Named([stacks.predict(one, asked, exit) for one in asked.waiting]))
             }
             .Flag(asked) => tell(match (try stacks.flag(asked)) { .Ok(found) => News.Flag(found.clone()), .Err(refused) => .Failed(refused.why.clone()) })
-            .Treat(asked) => tell(.Treated(recorder.after.complete(asked.path, if asked.with_looks { .Some(asked.installation.own_options()) } else { .None }, inbox.stop)))
+            .Treat(asked) => {
+                let _ = inbox.give_way(true)
+                let outcome = recorder.after.complete(asked.path, if asked.with_looks { .Some(asked.installation.own_options()) } else { .None }, inbox.stop)
+                let _ = inbox.give_way(false)
+                tell(.Treated(outcome))
+            }
             // Late words for a session that is over.
             .Look(_) | .GameSaved(_) | .SetAside(_) | .Promote | .Rest | .Decided | .Undecidable(_) | .AddLater | .Stop => ()
             .DiscardHeld(_) | .Finish(_) => tell(.Failed("there is no session that could be finished"))

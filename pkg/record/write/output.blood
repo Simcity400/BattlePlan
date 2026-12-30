@@ -17,6 +17,8 @@ linear struct Output {
     priv broken: Option<NotWritten>
     /// The file was made shorter, and the disk may not have that yet (`cut_last`).
     priv was_cut: bool = false
+    /// How often something was written over bytes of the file. An older state counts as whole only while this stands still.
+    overwrites: u64 = 0
     /// Nanoseconds that somebody waited for the disk.
     waited: u64 = 0
 }
@@ -60,6 +62,7 @@ fn Output.flush(mut output: Output) needs { std.sys.Fs } fails { NotWritten } {
 fn Output.write_at(mut output: Output, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { NotWritten } {
     output.usable()?
     if output.was_cut { output.wait()? }
+    if at < output.written { output.overwrites += 1 }
     let done = try std.sys.Fs.write_at(output.fd, at, bytes)
     if done is .Err(error) { output.fail_with(error)? }
 }

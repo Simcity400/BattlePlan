@@ -57,10 +57,11 @@ priv fn Writer.move_in_steps(mut writer: Writer, first: record.file.Moving, mut 
     let (moving, laid) = (first, Laid { finals: first.from, pieces: first.from })
     for _ in 0..MOST_STEPS {
         if !go_on() { return false }
-        if writer.move_down(moving, laid, mut unpacker, step)? { return true }
+        if writer.move_down(moving, laid, mut unpacker, step, go_on)? { return true }
+        if !go_on() { return false }
         let hole = moving.dead - moving.from
         if hole < LEAST_HOLE || hole * LEAST_PART < writer.len() - moving.dead { return false }
-        let .Some(next) = writer.step_down(moving, mut laid, mut unpacker, step)? else { return false }
+        let .Some(next) = writer.step_down(moving, mut laid, mut unpacker, step, go_on)? else { return false }
         moving = next
     }
     false
@@ -71,7 +72,7 @@ priv struct Laid { finals: u64, pieces: u64 }
 
 /// Fills the hole in front of the image with what comes first behind it, and commits. What was written while the image was laid out lies between the two and goes behind everything first, so
 /// that the image can follow. Whatever names a section that moved is written anew at the end. Returns where things stand then.
-priv fn Writer.step_down(mut writer: Writer, moving: record.file.Moving, mut laid: Laid, mut unpacker: record.file.Unpacker, step: () -> bool) -> Option<record.file.Moving> needs { Writing } fails { NotWritten } {
+priv fn Writer.step_down(mut writer: Writer, moving: record.file.Moving, mut laid: Laid, mut unpacker: record.file.Unpacker, step: () -> bool, go_on: () -> bool) -> Option<record.file.Moving> needs { Writing } fails { NotWritten } {
     let found = writer.behind(moving.dead, mut unpacker)?
     let sorted: Vec<(u64, u64)> = []
     for at in 0..found.len() { sorted.push((found[at].extent.offset, at)) }
@@ -85,6 +86,10 @@ priv fn Writer.step_down(mut writer: Writer, moving: record.file.Moving, mut lai
     let end = writer.len()
     for i in 0..sorted.len() {
         if i > 0 && sorted[i - 1].0 == sorted[i].0 { continue }
+        if !go_on() {
+            writer.file.cut(end)?
+            return .None
+        }
         let _ = step()
         let held = found[sorted[i].1]
         let extent = held.extent
@@ -120,11 +125,22 @@ priv fn Writer.step_down(mut writer: Writer, moving: record.file.Moving, mut lai
     // remaining data forward also counts, even if no data had to be copied.
     if plan.end == moving.from && left == .Some(moving.dead) { return .None }
     writer.file.flush()?
-    writer.copy_down(plan.copies, step)?
+    if !writer.copy_down(plan.copies, step, go_on)? {
+        writer.file.cut(end)?
+        return .None
+    }
     for held in naming {
+        if !go_on() {
+            writer.file.cut(end)?
+            return .None
+        }
         let raw = writer.read(held.extent, mut unpacker)?
         let anew = renamed(raw, held.kind, plan) catch { why => fail .Held(why) }
         plan.places.insert(held.extent.offset, writer.put(.Live, anew)?)
+    }
+    if !go_on() {
+        writer.file.cut(end)?
+        return .None
     }
     let from = left ?? end
     let now = record.file.Moving { from: plan.end, dead: from, image: from, finals: std.num.max(moving.finals, from), pieces: std.num.max(moving.pieces, from) }
@@ -155,8 +171,8 @@ priv fn Writer.name_anew(mut writer: Writer, plan: Plan, now: record.file.Moving
     writer.publish(open)?
 }
 
-/// Moves all of it at once. False, and nothing is done, when it has no room.
-priv fn Writer.move_down(mut writer: Writer, moving: record.file.Moving, laid: Laid, mut unpacker: record.file.Unpacker, step: () -> bool) -> bool needs { Writing } fails { NotWritten } {
+/// Moves all of it at once. False, and nothing is done, when it has no room or when `go_on` says no.
+priv fn Writer.move_down(mut writer: Writer, moving: record.file.Moving, laid: Laid, mut unpacker: record.file.Unpacker, step: () -> bool, go_on: () -> bool) -> bool needs { Writing } fails { NotWritten } {
     writer.check_empty(Placed { extents: [], from: moving.from, dead: moving.dead })?
     let hours = writer.settled()?.hours
     let found = writer.behind(moving.dead, mut unpacker)?
@@ -170,6 +186,7 @@ priv fn Writer.move_down(mut writer: Writer, moving: record.file.Moving, laid: L
     let firsts: Map<(u8, u64), record.file.Extent> = Map.new()
     for i in 0..sorted.len() {
         if i > 0 && sorted[i - 1].1 == sorted[i].1 { continue }
+        if !go_on() { return false }
         let _ = step()
         let (part, _, at) = sorted[i]
         let extent = found[at].extent
@@ -187,7 +204,7 @@ priv fn Writer.move_down(mut writer: Writer, moving: record.file.Moving, laid: L
     }
     let lasting = if finals > 0 { moving.from + finals } else { laid.finals }
     let settled = record.file.SettledTo { settled: lasting, pieces: std.num.max(lasting, if pieces > 0 { moving.from + pieces } else { laid.pieces }), hours, revision: writer.newest.number + 1, moving: .None }
-    writer.finish_move(plan, settled, moving.dead, step)?
+    writer.finish_move(plan, settled, moving.dead, step, go_on)?
 }
 
 /// 0 for a lasting section of the image, 1 for a piece, 2 for everything else.
@@ -316,7 +333,8 @@ priv fn Writer.plan_write(mut writer: Writer, move raw: Vec<u8>, ends: bool, mut
 }
 
 /// Writes everything to its new place and then the root. Only then the writer takes the new places over.
-priv fn Writer.finish_move(mut writer: Writer, move plan: Plan, settled: record.file.SettledTo, dead: u64, step: () -> bool) -> bool needs { Writing } fails { NotWritten } {
+priv fn Writer.finish_move(mut writer: Writer, move plan: Plan, settled: record.file.SettledTo, dead: u64, step: () -> bool, go_on: () -> bool) -> bool needs { Writing } fails { NotWritten } {
+    if !go_on() { return false }
     let ends = writer.runs.is_empty()
     let facts = writer.facts.clone()
     for fact in mut facts { fact.extent = plan.place(fact.extent) }
@@ -342,9 +360,9 @@ priv fn Writer.finish_move(mut writer: Writer, move plan: Plan, settled: record.
     let list: Option<record.file.Extent> = if finished.is_empty() { .None } else { .Some(writer.plan_write(encode_run_list(finished), ends, mut plan)?) }
     let root = encode_root(record.file.Root { revision: writer.newest.number + 1, facts: facts.clone(), forms: writer.forms.clone(), finished: list, open: open.clone(), named: named.clone() })
     let end = plan.end + root.len() + record.file.FOOTER_BYTES
-    if end > dead { return false }
+    if end > dead || !go_on() { return false }
     writer.file.flush()?
-    writer.copy_down(plan.copies, step)?
+    if !writer.copy_down(plan.copies, step, go_on)? || !go_on() { return false }
     for (at, bytes) in plan.written { writer.file.write_at(at, bytes)? }
     writer.file.write_at(plan.end, root)?
     writer.file.sync()?
@@ -367,8 +385,8 @@ priv fn Writer.finish_move(mut writer: Writer, move plan: Plan, settled: record.
     true
 }
 
-/// Copies bytes to lower places. Neighbours that stay neighbours go together.
-priv fn Writer.copy_down(mut writer: Writer, copies: [Copying], step: () -> bool) needs { Writing } fails { NotWritten } {
+/// Copies bytes to lower places. Neighbours that stay neighbours go together. False when `go_on` says no.
+priv fn Writer.copy_down(mut writer: Writer, copies: [Copying], step: () -> bool, go_on: () -> bool) -> bool needs { Writing } fails { NotWritten } {
     let i: u64 = 0
     while i < copies.len() {
         let copy = copies[i]
@@ -379,6 +397,7 @@ priv fn Writer.copy_down(mut writer: Writer, copies: [Copying], step: () -> bool
         }
         let at: u64 = 0
         while at < copy.count {
+            if !go_on() { return false }
             let count = std.num.min(copy.count - at, COPIED)
             let bytes = writer.file.read(copy.from + at, count)?
             writer.file.write_at(copy.to + at, bytes)?
@@ -386,4 +405,116 @@ priv fn Writer.copy_down(mut writer: Writer, copies: [Copying], step: () -> bool
             let _ = step()
         }
     }
+    true
+}
+
+priv fn moved_rank(kind: MovedKind) -> u8 {
+    match kind { .Data => 0, .Link => 1, .Page => 2, .Directory => 3 }
+}
+
+/// Moves one newly packed stretch of runs from `[begins .. r1_end]` down into the dead hole `[from .. dead]`, commits the updated
+/// directories and `PACKED_NAME`, and immediately truncates the temporary tail via a tiny root at `begins`.
+/// Returns false (without committing) if the stretch does not fit in `[from .. dead]` or if `stop` is asked before committing.
+fn Writer.move_stretch(mut writer: Writer, runs: [u32], from: u64, dead: u64, begins: u64, r1_end: u64, packed_runs: [u32], stop: Stop) -> bool needs { Writing } fails { NotWritten } {
+    if from >= dead || stop.is_asked() { return false }
+    let unpacker = record.file.Unpacker.open()
+    let done = try writer.move_stretch_in(runs, from, dead, begins, r1_end, packed_runs, mut unpacker, stop)
+    unpacker.close()
+    writer.or_shut(move done)?
+}
+
+priv fn Writer.move_stretch_in(mut writer: Writer, runs: [u32], from: u64, dead: u64, begins: u64, r1_end: u64, packed_runs: [u32], mut unpacker: record.file.Unpacker, stop: Stop) -> bool needs { Writing } fails { NotWritten } {
+    let found = writer.behind_runs(runs, begins, mut unpacker)?
+    if found.is_empty() { return false }
+    let by_off: Vec<(u64, u64)> = [(found[at].extent.offset, at) for at in 0..found.len()]
+    by_off.sort()
+    let unique: Vec<(u8, u64, u64)> = []
+    for i in 0..by_off.len() {
+        if i > 0 && by_off[i - 1].0 == by_off[i].0 { continue }
+        let at = by_off[i].1
+        unique.push((moved_rank(found[at].kind), found[at].extent.offset, at))
+    }
+    unique.sort()
+    let plan = Plan { places: Map.new(), copies: [], written: [], end: from }
+    let firsts: Map<u64, record.file.Extent> = Map.new()
+    for i in 0..unique.len() {
+        if stop.is_asked() { return false }
+        let at = unique[i].2
+        let extent = found[at].extent
+        if found[at].kind == .Data {
+            if extent.codec == .ZstdOn {
+                let head = writer.file.read(extent.offset, BASE_NAME)?
+                let c = record.file.Cursor.over(head)
+                let base = record.file.Extent.read_link(mut c) catch { why => fail .Held(why) }
+                if plan.place(base).offset >= plan.end { return false }
+            }
+            let first = firsts.get_cloned(extent.check) ?? extent
+            if first.offset == extent.offset { firsts.insert(extent.check, extent) }
+            if first.offset != extent.offset && writer.are_equal(first, extent)? {
+                plan.places.insert(extent.offset, plan.place(first))
+                continue
+            }
+        }
+        writer.plan_section(found[at], mut plan, mut unpacker)?
+        if plan.end > dead { return false }
+    }
+    if plan.end > dead || stop.is_asked() { return false }
+    writer.file.flush()?
+    if !writer.copy_down(plan.copies, { => false }, { => !stop.is_asked() })? || stop.is_asked() { return false }
+    for (at, bytes) in plan.written { writer.file.write_at(at, bytes)? }
+    for run in mut writer.finished {
+        if has_run(runs, run.run) && run.directory is .Some(extent) {
+            run.directory = .Some(plan.place(extent))
+            run.page = .None
+        }
+    }
+    writer.is_list_old = true
+    let hours = writer.hours()
+    let next_rev = writer.newest.number + 1
+    writer.put_named(record.file.SETTLED_NAME, record.file.SettledTo { settled: plan.end, pieces: plan.end, hours, revision: next_rev, moving: .None }.encode())?
+    writer.put_named(PACKED_NAME, PackedTo { revision: next_rev, until: plan.end, goes_on: true, runs: packed_runs.to_vec() }.encode())?
+    writer.publish([])?
+    let r3 = Plan { places: Map.new(), copies: [], written: [], end: begins }
+    let rev3 = writer.newest.number + 1
+    let named3: Vec<record.file.NamedExtent> = []
+    for held in writer.named {
+        if held.name != record.file.SETTLED_NAME && held.name != PACKED_NAME { named3.push(held.clone()) }
+    }
+    let settled_raw = section(.Named)
+    settled_raw.push_bytes(record.file.SettledTo { settled: plan.end, pieces: plan.end, hours, revision: rev3, moving: .None }.encode())
+    named3.push(record.file.NamedExtent { name: record.file.SETTLED_NAME, extent: writer.plan_write(settled_raw.into_vec(), true, mut r3)? })
+    let packed_raw = section(.Named)
+    packed_raw.push_bytes(PackedTo { revision: rev3, until: plan.end, goes_on: true, runs: packed_runs.to_vec() }.encode())
+    named3.push(record.file.NamedExtent { name: PACKED_NAME, extent: writer.plan_write(packed_raw.into_vec(), true, mut r3)? })
+    let list3 = writer.plan_write(encode_run_list(writer.finished), true, mut r3)?
+    let root3 = encode_root(record.file.Root { revision: rev3, facts: writer.facts.clone(), forms: writer.forms.clone(), finished: .Some(list3), open: [], named: named3.clone() })
+    let end3 = r3.end + root3.len() + record.file.FOOTER_BYTES
+    if end3 <= r1_end {
+        writer.file.flush()?
+        for (at, bytes) in r3.written { writer.file.write_at(at, bytes)? }
+        writer.file.write_at(r3.end, root3)?
+        writer.file.sync()?
+        writer.file.write_at(r3.end + root3.len(), encode_footer(r3.end, root3))?
+        writer.file.sync()?
+        writer.file.cut_last(end3)?
+        writer.named = named3
+        writer.finished_list = .Some(list3)
+        writer.is_list_old = false
+        writer.newest = record.file.RevisionPlace { number: rev3, length: end3, digest: record.file.digest_of(root3) }
+    }
+    true
+}
+
+priv fn Writer.behind_runs(writer: Writer, runs: [u32], from: u64, mut unpacker: record.file.Unpacker) -> Vec<MovedSection> needs { Writing } fails { NotWritten } {
+    let found: Vec<MovedSection> = []
+    for run in writer.finished {
+        if !has_run(runs, run.run) { continue }
+        let .Some(extent) = run.directory else { continue }
+        if extent.offset < from { continue }
+        found.push(MovedSection { extent, kind: .Directory })
+        let raw = writer.read(extent, mut unpacker)?
+        let directory = record.file.RunDirectory.decode(raw, .Compact) catch { why => fail .Held(why) }
+        writer.walk(directory, from, mut found, mut unpacker)?
+    }
+    found
 }

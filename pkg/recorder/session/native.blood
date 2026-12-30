@@ -10,8 +10,6 @@ pub shareable extern service Native {
     @target(os = "windows") fn process_times(process: u64, mut created: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
     /// Six counts: three of calls, then the bytes read, written and otherwise moved.
     @target(os = "windows") fn process_traffic(process: u64, @ptr mut counts: [u64]) -> i32 = "GetProcessIoCounters"
-    /// How much of the disk below a folder this user may still fill, and two sums that nobody here asks for.
-    @target(os = "windows") fn free_space(@ptr folder: [u16], mut free: u64, mut all: u64, mut all_free: u64) -> i32 = "GetDiskFreeSpaceExW"
     /// The console's code page, 0 without a console.
     @target(os = "windows") fn console() -> u32 = "GetConsoleCP"
     @target(os = "windows") fn on_interrupt(handler: Option<std.ffi.CFn<fn(u32) -> i32>>, adds: i32) -> i32 = "SetConsoleCtrlHandler"
@@ -22,8 +20,6 @@ pub shareable extern service Native {
     @target(os = "linux") fn counter_ticks() -> u64 = "recorder_counter"
     /// How long all processors rested, and how long they rested and worked. 0 when the system doesn't say.
     @target(os = "linux") fn processors(@ptr mut times: [u64]) -> u32 = "recorder_processors"
-    /// The same, or all ones.
-    @target(os = "linux") fn space_left(folder: [u8]) -> u64 = "recorder_free_space"
     /// From now on a wish that this program end is only noted: Ctrl+C, and what a closed console or a sign-out sends. Writing to somebody who is gone
     /// fails from then on and doesn't end the program. The number of the refusal or 0.
     @target(os = "linux") fn listen() -> u32 = "recorder_listen"
@@ -91,17 +87,6 @@ fn busy_since(before: Option<Load>) -> Option<f64> needs { Native } {
     if now.total <= before.total || now.idle < before.idle { return .None }
     let (total, idle) = (now.total - before.total, now.idle - before.idle)
     .Some(100.0 * total.saturating_sub(idle).to_f64() / total.to_f64())
-}
-
-/// The bytes that are free on the disk of a folder.
-fn free_space(folder: str) -> Option<u64> needs { Native } {
-    if std.os.target() is .Linux {
-        let free = Native.space_left(std.bytes.of_str(folder))
-        return if free == std.u64.MAX { .None } else { .Some(free) }
-    }
-    if !(std.os.target() is .Windows) { return .None }
-    let (free, all, all_free): (u64, u64, u64) = (0, 0, 0)
-    if Native.free_space(std.sys.utf8_to_utf16_nul(folder), mut free, mut all, mut all_free) == 0 { .None } else { .Some(free) }
 }
 
 /// What a process has done so far: processor time, bytes read and bytes written. Only good for seeing that it is more than before.

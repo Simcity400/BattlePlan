@@ -43,7 +43,7 @@ fn Writer.read(writer: Writer, extent: record.file.Extent, mut unpacker: record.
 }
 
 /// The body of a named section.
-priv fn Writer.read_named(writer: Writer, name: str) -> Option<Vec<u8>> needs { Writing } fails { NotWritten } {
+fn Writer.read_named(writer: Writer, name: str) -> Option<Vec<u8>> needs { Writing } fails { NotWritten } {
     let .Some(extent) = writer.named_extent(name) else { return .None }
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()

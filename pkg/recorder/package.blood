@@ -5,7 +5,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]   // `Env` also for the fonts that `facts` measures texts with
     // Its tests open a recording and provide codec.zstd.Library.
     ffi: Ffi {
-        symbols: ["QueryPerformanceCounter", "QueryPerformanceFrequency", "GetSystemTimes", "GetProcessTimes", "GetProcessIoCounters", "GetConsoleCP", "GetDiskFreeSpaceExW", "SetConsoleCtrlHandler", "recorder_*"]
+        symbols: ["QueryPerformanceCounter", "QueryPerformanceFrequency", "GetSystemTimes", "GetProcessTimes", "GetProcessIoCounters", "GetConsoleCP", "SetConsoleCtrlHandler", "recorder_*"]
         linux: Link {
             include_dirs: ["native/glibc"]
             c_sources: ["native/linux/counters.c"]

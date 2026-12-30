@@ -10,10 +10,10 @@ struct Placed {
     dead: u64
 }
 
-priv fn Placed.find(placed: Placed, extent: record.file.Extent) -> record.file.Extent { if part_of(extent) is .Some(at) { placed.extents[at] } else { extent } }
+fn Placed.find(placed: Placed, extent: record.file.Extent) -> record.file.Extent { if part_of(extent) is .Some(at) { placed.extents[at] } else { extent } }
 
 /// Whether a section lies where nothing may lie any more.
-priv fn Placed.is_dead(placed: Placed, extent: record.file.Extent) -> bool { extent.offset >= placed.from && extent.offset < placed.dead }
+fn Placed.is_dead(placed: Placed, extent: record.file.Extent) -> bool { extent.offset >= placed.from && extent.offset < placed.dead }
 
 /// Begins a compaction: everything from the last lasting section on is to be laid out anew. Nothing when there is nothing to do.
 /// The bytes before `floor` never move.
@@ -131,7 +131,7 @@ priv fn Writer.put_in(mut writer: Writer, move image: Image, mut unpacker: recor
 }
 
 /// Writes one part of an image, whose names of earlier parts become places in the file.
-priv fn Writer.put_part(mut writer: Writer, move source: Source, placed: Placed) -> record.file.Extent needs { Writing } fails { NotWritten } {
+fn Writer.put_part(mut writer: Writer, move source: Source, placed: Placed) -> record.file.Extent needs { Writing } fails { NotWritten } {
     match source {
         .Pressed(pressed) => {
             if pressed.codec != .ZstdOn { return writer.file.store(pressed)? }
@@ -166,7 +166,7 @@ fn built_on(stored: [u8], base: record.file.Extent) -> Vec<u8> {
 }
 
 /// Hangs the links that were written since the image was begun behind the ones in it.
-priv fn Writer.relink_chain(mut writer: Writer, chain: record.file.NamedExtent, links: [(u64, record.file.Extent)], placed: Placed, mut unpacker: record.file.Unpacker) needs { Writing } fails { NotWritten } {
+fn Writer.relink_chain(mut writer: Writer, chain: record.file.NamedExtent, links: [(u64, record.file.Extent)], placed: Placed, mut unpacker: record.file.Unpacker) needs { Writing } fails { NotWritten } {
     let .Some(newest) = writer.named_extent(chain.name) else { return }
     if newest.offset < placed.dead { return writer.name(chain.name, placed.find(chain.extent)) }
     let later: Vec<Vec<u8>> = []

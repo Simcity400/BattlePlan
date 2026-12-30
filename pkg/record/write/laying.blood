@@ -94,6 +94,11 @@ fn Laying.work(mut laying: Laying, role: Role, move work: Work) -> record.file.E
 /// Takes a section over as it is. Several that name the same one share it.
 fn Laying.carry(mut laying: Laying, role: Role, extent: record.file.Extent) -> record.file.Extent {
     if extent.codec == .ZstdOn { return laying.take_linked(role, extent) }
+    laying.carry_raw(role, extent)
+}
+
+/// Takes a section over by raw bytes without unpacking `.ZstdOn` links, deduplicated by offset and role.
+fn Laying.carry_raw(mut laying: Laying, role: Role, extent: record.file.Extent) -> record.file.Extent {
     let key = extent.offset * 16 + role_number(role) * 2
     if laying.copied.get_cloned(key) is .Some(part) { return part_extent(part) }
     let placed = laying.add(role, .Copied(extent))

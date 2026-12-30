@@ -45,7 +45,7 @@ priv enum PairPart {
 }
 
 /// How much is compared side by side.
-priv const ROOM: u64 = 268_435_456
+priv const ROOM: u64 = 67_108_864
 /// What a change takes while its epoch is told, and a row.
 priv const CHANGE_COSTS: u64 = 100
 priv const ROW_COSTS: u64 = 64
@@ -82,8 +82,27 @@ priv fn tells(container: record.file.Container, treated: record.file.Container, 
                 to += 1
             }
             let round = pairs.view_of()[from..to]
-            let told = std.tasks.par_map_dynamic(round, 1) { pair => try same_pair(container, one.tables[pair.table], treated, other.tables[pair.other], pair.part, stop) }
-            for i in 0..round.len() { if !(told[i].clone()?) { fail differs("${table_text(container, one.tables[round[i].table].table)} of run $run") } }
+            let count = std.num.min(round.len(), MAX_BACKGROUND_SHARES)
+            let shares: Vec<Share> = [Share { from: part * round.len() / count, to: (part + 1) * round.len() / count } for part in 0..count]
+            let told = std.tasks.par_map_dynamic(shares, 1) { share =>
+                let one_unpacker = container.unpacker()
+                let two_unpacker = treated.unpacker()
+                defer one_unpacker.close()
+                defer two_unpacker.close()
+                let results: Vec<Result<bool, NotWritten>> = Vec.with_capacity(share.to - share.from)
+                for i in share.from..share.to {
+                    let pair = round[i]
+                    results.push(try same_pair_with(container, one.tables[pair.table], treated, other.tables[pair.other], pair.part, mut one_unpacker, mut two_unpacker, stop))
+                }
+                results
+            }
+            let at_round: u64 = 0
+            for group in move told {
+                for result in move group {
+                    if !(result?) { fail differs("${table_text(container, one.tables[round[at_round].table].table)} of run $run") }
+                    at_round += 1
+                }
+            }
             from = to
         }
     }
@@ -112,8 +131,20 @@ priv fn pairs_of(container: record.file.Container, one: record.file.RunDirectory
         if matched[place] || (finding_name(treated.root.forms, other.tables[place].table).is_some() && !is_twice(treated, other, place)) { continue }
         fail differs("${table_text(treated, other.tables[place].table)} of run ${one.run}")
     }
-    let costs = std.tasks.par_map(pairs) { pair => try pair_cost(container, one, treated, other, pair, stop) }
-    for at in 0..pairs.len() { pairs[at].bytes = costs[at].clone()? }
+    let count = std.num.min(pairs.len(), MAX_BACKGROUND_SHARES)
+    if count > 0 {
+        let shares: Vec<Share> = [Share { from: part * pairs.len() / count, to: (part + 1) * pairs.len() / count } for part in 0..count]
+        let costs = std.tasks.par_map_dynamic(shares, 1) { share =>
+            [try pair_cost(container, one, treated, other, pairs[i], stop) for i in share.from..share.to]
+        }
+        let at: u64 = 0
+        for group in move costs {
+            for cost in move group {
+                pairs[at].bytes = cost?
+                at += 1
+            }
+        }
+    }
     pairs
 }
 
@@ -253,16 +284,11 @@ priv fn encoded_start(start: record.file.RunStart) -> Vec<u8> {
     encode_run_directory(nothing)
 }
 
-priv fn same_pair(container: record.file.Container, table: record.file.TableDirectory, treated: record.file.Container, other: record.file.TableDirectory, part: PairPart, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
-    let unpacker = container.unpacker()
-    let second = treated.unpacker()
-    let told = match part {
-        .Rows => try same_rows(container, table, treated, other, mut unpacker, mut second, stop)
-        .Column { at, other: there } => try same_column(container, table.columns[at], treated, other.columns[there], mut unpacker, mut second, stop)
+priv fn same_pair_with(container: record.file.Container, table: record.file.TableDirectory, treated: record.file.Container, other: record.file.TableDirectory, part: PairPart, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
+    match part {
+        .Rows => same_rows(container, table, treated, other, mut unpacker, mut second, stop)?
+        .Column { at, other: there } => same_column(container, table.columns[at], treated, other.columns[there], mut unpacker, mut second, stop)?
     }
-    unpacker.close()
-    second.close()
-    (move told)?
 }
 
 /// What the directories say of a table, and its keys or its rows when it is a log.

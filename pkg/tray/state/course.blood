@@ -431,6 +431,23 @@ pub fn Course.not_added(mut course: Course, why: str) {
     course.shown.problem = .Some(notice)
     course.publish(before)
 }
+/// A recording could not be made smaller after play. Only a full disk is told, for only that is the player's to mend, and never over something that matters more.
+pub fn Course.not_packed(mut course: Course, why: str) {
+    if !is_disk_full(why) || course.sticky.is_some() || course.shown.problem.is_some() { return }
+    let before = course.shown.clone()
+    let notice = Notice { reason: .Some("Your recordings are complete. The recorder shrinks them once the disk has space."), details: worth_showing(why), fix: .Some(.ShowFolder), ..Notice.warning(NOT_PACKED) }
+    course.sticky = .Some(notice.clone())
+    course.shown.problem = .Some(notice)
+    course.publish(before)
+}
+/// One could be made smaller, so there is space again.
+pub fn Course.packed(mut course: Course) {
+    if !(course.sticky is .Some(held) && held.title == NOT_PACKED) { return }
+    let before = course.shown.clone()
+    course.sticky = .None
+    course.shown.problem = .None
+    course.publish(before)
+}
 priv fn Course.failed(mut course: Course, failed: recorder.session.Failed, has_started: bool, was_shown: Phase) {
     // Whoever quits the game in its main menu knows that nothing was recorded.
     let has_left = !course.is_trying && was_shown is .WaitingForCampaign && failed.is_game_left()

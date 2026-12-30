@@ -55,6 +55,15 @@ uint64_t sys_error_words(uint32_t code, uint8_t *to, size_t room) {
 struct sys_listed { uint32_t kind, name; uint64_t length, volume, identity, modified, changed; };
 enum { LISTED_FILE, LISTED_FOLDER, LISTED_LINK, LISTED_OTHER, LISTED_NO_TEXT, LISTED_DATED = 256 };
 
+uint64_t sys_free_space(const uint8_t *folder, size_t length) {
+    wchar_t *text = path_for_windows(folder, length);
+    ULARGE_INTEGER free, all, all_free;
+    if (!text) return UINT64_MAX;
+    BOOL is_told = GetDiskFreeSpaceExW(text, &free, &all, &all_free);
+    HeapFree(GetProcessHeap(), 0, text);
+    return is_told ? free.QuadPart : UINT64_MAX;
+}
+
 uint64_t sys_open_folder(const uint8_t *path, size_t length, uint64_t *told, size_t counted) {
     if (counted < 4) return 0;
     wchar_t *text = path_for_windows(path, length);

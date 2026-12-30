@@ -655,8 +655,345 @@ test "a packing that is stopped or broken off leaves the state before it" {
             assert false
             return
         }
-        assert writer.keep_packed(again)? && std.sys.Fs.stat(path)?.len < whole.len()
+        assert writer.keep_packed(again, never)? && std.sys.Fs.stat(path)?.len < whole.len()
     }
+}
+
+test "keep_packed stops cleanly when asked and note_packing skips already-packed runs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("keep-stop")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a")
+        write_recording(path, 3_000, .Saved, true)?
+        let whole = std.sys.Fs.read(path)?
+        {
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+            defer writer.close()
+            let never = record.write.Stop.new()
+            let .Some(packing) = writer.pack_behind(container, never)? else { assert false; return }
+            let asked = record.write.Stop.new()
+            asked.ask()
+            assert (try writer.keep_packed(packing, asked)) is .Err(.Stopped)
+            assert std.sys.Fs.read(path)? == whole && writer.newest() == container.revision()
+        }
+        // Pack run 0, then append run 1; note_packing must skip run 0's already-packed findings.
+        let never = record.write.Stop.new()
+        assert complete(path, no_game(), never) is .Completed(_)
+        let run0_finding_offset: Option<u64> = .None
+        {
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            let unpacker = container.unpacker()
+            defer unpacker.close()
+            let directory = container.run_directory(container.runs[0], mut unpacker)?
+            for table in directory.tables {
+                if table.table is .Form(_) && !table.key_blocks.is_empty() {
+                    run0_finding_offset = .Some(table.key_blocks[0].section.extent.offset)
+                    break
+                }
+            }
+        }
+        let .Some(watched) = run0_finding_offset else { assert false; return }
+        resume_after_stop(path)?
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+        defer writer.close()
+        // If note_packing tries to read run 0's finding at `watched`, PausedRead fails with .Held(.Unreadable).
+        assert provide { PausedRead(watched) } { writer.note_packing(container, never)? } == 0
+    }
+}
+
+test "packing stretches checkpoints completed runs so stopping mid-way keeps earlier stretches packed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("stretch-checkpoint")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, old) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "old"))
+        let never = record.write.Stop.new()
+        write_runs(path, 2, 1_500, .Saved, true)?
+        std.sys.Fs.write(old, std.sys.Fs.read(path)?)?
+        {
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+            defer writer.close()
+            assert writer.note_packing(container, never)? == 0
+            let noted = record.file.Container.open(path, .Today)?
+            defer noted.close()
+            let .Some(packing) = writer.pack_stretch_behind(noted, record.write.PackStretch { runs: [0], is_last: false }, false, never)? else { assert false; return }
+            {
+                let check = record.file.Container.open(path, .Today)?
+                defer check.close()
+                record.write.tells_the_same(noted, check, never)?
+            }
+            let (is_done, settled) = writer.keep_stretch(packing, never)?
+            assert !is_done && settled
+        }
+        {
+            let mid = record.file.Container.open(path, .Today)?
+            defer mid.close()
+            let unpacker = mid.unpacker()
+            defer unpacker.close()
+            assert !record.write.is_packed(mid, mut unpacker)
+            let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, mid, record.write.LIVE_RULES)?
+            defer writer.close()
+            let .Some(next) = writer.next_stretch(mid)? else { assert false; return }
+            assert next.runs == [1u32].to_vec() && next.is_last
+        }
+        assert complete(path, no_game(), never) is .Completed(_)
+        assert complete(path, no_game(), never) == .Already
+        let one = record.file.Container.open(old, .Today)?
+        defer one.close()
+        let two = record.file.Container.open(path, .Today)?
+        defer two.close()
+        record.write.tells_the_same(one, two, never)?
+    }
+}
+
+test "replacing a finding in a later run never repacks earlier packed runs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("keep-earlier-runs")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a")
+        let never = record.write.Stop.new()
+        write_runs(path, 2, 1_500, .Saved, true)?
+        assert complete(path, no_game(), never) is .Completed(_)
+        let run0_dir: Option<record.file.Extent> = .None
+        {
+            let packed = record.file.Container.open(path, .Today)?
+            defer packed.close()
+            run0_dir = packed.runs[0].directory
+        }
+        let f1 = a_finding(1, 100)?
+        f1.run = 1
+        {
+            let (claim, container) = publish.live.Claim.take(path)?
+            defer container.close()
+            assert claim.write_and_pack(container, publish.live.Added { found: [f1], ..publish.live.Added.nothing() }, never)?.unpacked.is_none()
+        }
+        let f2 = a_finding(2, 100)?
+        f2.run = 1
+        {
+            let (claim, container) = publish.live.Claim.take(path)?
+            defer container.close()
+            assert claim.write_and_pack(container, publish.live.Added { found: [f2], ..publish.live.Added.nothing() }, never)?.unpacked.is_none()
+        }
+        let after = record.file.Container.open(path, .Today)?
+        defer after.close()
+        assert after.runs[0].directory == run0_dir
+    }
+}
+
+test "a second session appended behind a packed recording packs only the new run without repacking earlier runs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("second-session")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, before_pack2, never) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "before2"), record.write.Stop.new())
+        write_runs(path, 2, 1_500, .Saved, true)?
+        assert complete(path, no_game(), never) is .Completed(_)
+        let (run0_dir, run1_dir): (Option<record.file.Extent>, Option<record.file.Extent>) = (.None, .None)
+        {
+            let packed = record.file.Container.open(path, .Today)?
+            defer packed.close()
+            assert packed.runs.len() == 2
+            run0_dir = packed.runs[0].directory
+            run1_dir = packed.runs[1].directory
+        }
+        resume_after_stop(path)?
+        std.sys.Fs.write(before_pack2, std.sys.Fs.read(path)?)?
+        assert complete(path, no_game(), never) is .Completed(_)
+        assert complete(path, no_game(), never) == .Already
+        let after = record.file.Container.open(path, .Today)?
+        defer after.close()
+        assert after.runs.len() == 3 && after.runs[0].directory == run0_dir && after.runs[1].directory == run1_dir
+        same_recording(before_pack2, path)?
+    }
+}
+
+test "interrupted at every stretch by stop, killed write, and full disk opens cleanly and finishes with identical cells" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("faults-every-stretch")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, original, never) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "orig"), record.write.Stop.new())
+        write_runs(path, 3, 1_500, .Saved, true)?
+        std.sys.Fs.write(original, std.sys.Fs.read(path)?)?
+        for step in 0..3u32 {
+            let torn = std.path.join(folder.path(), "torn_$step")
+            let base_len = std.sys.Fs.stat(path)?.len
+            let full_failed = false
+            {
+                let container = record.file.Container.open(path, .Today)?
+                defer container.close()
+                let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+                defer writer.close()
+                assert writer.note_packing(container, never)? == 0
+                let noted = record.file.Container.open(path, .Today)?
+                defer noted.close()
+                let limit = std.sys.Fs.stat(path)?.len + 200
+                let res = provide { FullDuringFindings(limit, path.clone(), torn.clone()) } {
+                    try writer.pack_stretch_behind(noted, record.write.PackStretch { runs: [step], is_last: step == 2 }, false, never)
+                }
+                full_failed = res is .Err(_)
+            }
+            assert full_failed && std.sys.Fs.stat(path)?.len >= base_len
+            let orig_c = record.file.Container.open(original, .Today)?
+            defer orig_c.close()
+            {
+                let after_full = record.file.Container.open(path, .Today)?
+                defer after_full.close()
+                assert after_full.runs.len() == 3
+                record.write.tells_the_same(orig_c, after_full, never)?
+            }
+            {
+                let killed = record.file.Container.open(torn, .Today)?
+                defer killed.close()
+                let unpacker = killed.unpacker()
+                defer unpacker.close()
+                assert killed.runs.len() == 3 && record.write.is_left_by_packing(killed, mut unpacker)
+                record.write.tells_the_same(orig_c, killed, never)?
+            }
+            assert complete(torn, no_game(), never) is .Completed(_)
+            assert complete(torn, no_game(), never) == .Already
+            {
+                let resumed = record.file.Container.open(torn, .Today)?
+                defer resumed.close()
+                record.write.tells_the_same(orig_c, resumed, never)?
+            }
+            if step < 2 {
+                let container = record.file.Container.open(path, .Today)?
+                defer container.close()
+                let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+                defer writer.close()
+                assert writer.note_packing(container, never)? == 0
+                let noted = record.file.Container.open(path, .Today)?
+                defer noted.close()
+                let .Some(packing) = writer.pack_stretch_behind(noted, record.write.PackStretch { runs: [step], is_last: false }, false, never)? else { assert false; return }
+                let (is_done, _) = writer.keep_stretch(packing, never)?
+                assert !is_done
+                let mid = record.file.Container.open(path, .Today)?
+                defer mid.close()
+                assert mid.runs.len() == 3
+                record.write.tells_the_same(orig_c, mid, never)?
+            }
+        }
+        assert complete(path, no_game(), never) is .Completed(_)
+        assert complete(path, no_game(), never) == .Already
+        let one = record.file.Container.open(original, .Today)?
+        defer one.close()
+        let two = record.file.Container.open(path, .Today)?
+        defer two.close()
+        record.write.tells_the_same(one, two, never)?
+    }
+}
+
+priv struct CapturedDisk {
+    snaps: Vec<Vec<u8>>
+}
+
+priv fn capture_disk(target: str, held: Shared<Mutex<CapturedDisk>>) needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(target) else { return }
+    Shared.with_mutex(held) { mut own =>
+        let count = own.snaps.len()
+        if count == 0 || own.snaps[count - 1] != bytes { own.snaps.push(move bytes) }
+    }
+}
+
+priv fn capture_half_write(target: str, place: u64, bytes: [u8], held: Shared<Mutex<CapturedDisk>>) needs { std.sys.Fs } {
+    if bytes.len() < 2 { return }
+    let .Ok(cur) = try std.sys.Fs.read(target) else { return }
+    let half = bytes.len() / 2
+    let need = place + half
+    while cur.len() < need { cur.push(0u8) }
+    for k in 0..half { cur[place + k] = bytes[k] }
+    Shared.with_mutex(held) { mut own =>
+        let count = own.snaps.len()
+        if count == 0 || own.snaps[count - 1] != cur { own.snaps.push(move cur) }
+    }
+}
+
+priv layer CaptureEveryStep(target: str, held: Shared<Mutex<CapturedDisk>>): std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, place: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if bytes.len() == record.file.FOOTER_BYTES { capture_half_write(target, place, bytes, held) }
+        let written = std.sys.Fs.write_at(fd, place, bytes)?
+        capture_disk(target, held)
+        written
+    }
+    fn read_at(fd: std.os.Fd, place: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        capture_disk(target, held)
+        std.sys.Fs.read_at(fd, place, count, mut into)?
+    }
+    fn truncate(fd: std.os.Fd, length: u64) fails { std.sys.IoError } {
+        std.sys.Fs.truncate(fd, length)?
+        capture_disk(target, held)
+    }
+    ..
+}
+
+priv fn append_short_session(path: str) needs { publish.Outside } fails { record.write.NotWritten, record.file.Refused, std.sys.IoError } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let writer = record.write.hours.HourWriter.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES, record.write.hours.RECORDING, [])?
+    defer writer.close()
+    write_run(mut writer, container.runs.len().to_u32(), 3, .Saved, true)?
+}
+
+/// So many tests share the states of one pass, each every sixth of them, so that none takes longer than a busy computer has time for.
+priv const PARTS: u64 = 6
+priv fn verify_captured_states(folder: str, original: str, with_session: str, snaps: [Vec<u8>], part: u64) needs { publish.Outside } fails { record.write.NotWritten, record.file.Refused, std.sys.IoError } {
+    let never = record.write.Stop.new()
+    let (way_read, way_pack, way_append) = (std.path.join(folder, "way_read"), std.path.join(folder, "way_pack"), std.path.join(folder, "way_append"))
+    let i = part
+    while i < snaps.len() {
+        std.sys.Fs.write(way_read, snaps[i].clone())?
+        same_recording(original, way_read)?
+        std.sys.Fs.write(way_pack, snaps[i].clone())?
+        let outcome = complete(way_pack, no_game(), never)
+        assert outcome is .Completed(_) || outcome == .Already
+        assert complete(way_pack, no_game(), never) == .Already
+        same_recording(original, way_pack)?
+        std.sys.Fs.write(way_append, snaps[i].clone())?
+        append_short_session(way_append)?
+        same_recording(with_session, way_append)?
+        let after_append = complete(way_append, no_game(), never)
+        assert after_append is .Completed(_) || after_append == .Already
+        assert complete(way_append, no_game(), never) == .Already
+        same_recording(with_session, way_append)?
+        i += PARTS
+    }
+}
+
+priv fn run_stretches_captured(path: str, stretches: [u32], held: Shared<Mutex<CapturedDisk>>) -> (u64, u64) needs { publish.Outside } fails { record.write.NotWritten, record.file.Refused, std.sys.IoError } {
+    let never = record.write.Stop.new()
+    let (b1_count, b2_count) = (0u64, 0u64)
+    provide { CaptureEveryStep(path.clone(), held) } {
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+        defer writer.close()
+        assert writer.note_packing(container, never)? == 0
+        for idx in 0..stretches.len() {
+            let is_last = idx + 1 == stretches.len()
+            let old = record.file.Container.open(path, .Today)?
+            defer old.close()
+            let .Some(packing) = writer.pack_stretch_behind(old, record.write.PackStretch { runs: [stretches[idx]], is_last }, false, never)? else {
+                assert false
+                return (b1_count, b2_count)
+            }
+            {
+                let check = record.file.Container.open(path, .Today)?
+                defer check.close()
+                record.write.tells_the_same(old, check, never)?
+            }
+            let (is_done, moved) = writer.keep_stretch(packing, never)?
+            if !is_last {
+                if moved { b1_count += 1 } else { b2_count += 1 }
+            }
+            if is_done { writer.note_packed(moved, old)? }
+        }
+    }
+    (b1_count, b2_count)
 }
 
 test "a compaction reads the file that is written and no other one of its name" {
