@@ -750,7 +750,7 @@ pub struct Beside {
     priv films: std.sync.Channel<FilmJob>
     priv reads: std.sync.Channel<ControlsRead>
     priv plays: std.sync.Channel<PlayTask>
-    priv lays: std.sync.Channel<(LayTask, glyph.Text)>
+    priv lays: sys.called.Called<(LayTask, glyph.Text)>
     priv saving: Atomic<u64>
     priv running: Atomic<u64>
     priv holds: Mutex<HeldBack>
@@ -768,7 +768,7 @@ pub struct Beside {
 }
 pub fn Beside.new() -> Beside {
     Beside {
-        jobs: std.sync.Channel.unbounded<Option<Work>>(), old: std.sync.Channel.unbounded<Old>(), films: std.sync.Channel.unbounded<FilmJob>(), reads: std.sync.Channel.unbounded<ControlsRead>(), plays: std.sync.Channel.unbounded<PlayTask>(), lays: std.sync.Channel.unbounded<(LayTask, glyph.Text)>(), saving: Atomic.new(0u64), running: Atomic.new(0u64), holds: Mutex.new<HeldBack>(HeldBack {})
+        jobs: std.sync.Channel.unbounded<Option<Work>>(), old: std.sync.Channel.unbounded<Old>(), films: std.sync.Channel.unbounded<FilmJob>(), reads: std.sync.Channel.unbounded<ControlsRead>(), plays: std.sync.Channel.unbounded<PlayTask>(), lays: sys.called.Called.new<(LayTask, glyph.Text)>(), saving: Atomic.new(0u64), running: Atomic.new(0u64), holds: Mutex.new<HeldBack>(HeldBack {})
         cancelled: Mutex.new<Vec<(str, settings.machine.Token)>>([]), is_shut: Atomic.new(false), campaigns: Mutex.new<Vec<CampaignStop>>(Vec.new_linear()), next_campaign: Atomic.new(0u64), findings: campaign.open.SessionFindings.nothing(), stop: record.write.Stop.new(), shut_stop: record.write.Stop.new()
     }
 }
@@ -787,7 +787,7 @@ pub fn Beside.close(move beside: Beside) needs { std.sys.Fs, wgpu.Gpu, glyph.sha
     films.close_drain { move one => one.drop() }
     reads.close_drain { move one => one.close() }
     plays.close_drain { move one => one.close() }
-    lays.close_drain { move pair => { let (one, text) = move pair; one.close(); text.close() } }
+    lays.drop({ move pair => { let (one, text) = move pair; one.close(); text.close() } })
 }
 /// Never waits. 0.3 us and the job's own box. After `shut` nothing is begun any more but what is saved.
 pub fn Beside.send(beside: Beside, move work: Work) {
@@ -807,7 +807,7 @@ pub fn Beside.read(beside: Beside, move part: ControlsRead) needs { wgpu.Gpu } {
 /// Never waits. Whoever makes a page's pictures is awake at once: he sleeps on this list alone.
 pub fn Beside.play(beside: Beside, move task: PlayTask) needs { std.sys.Fs } { match move beside.plays.send(move task) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
 /// The same for a widget that is laid out.
-pub fn Beside.lay(beside: Beside, move task: LayTask, move text: glyph.Text) needs { glyph.shape.HarfBuzz } { match move beside.lays.send((move task, move text)) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => { let (one, t) = move item; one.close(); t.close() } } }
+pub fn Beside.lay(beside: Beside, move task: LayTask, move text: glyph.Text) needs { glyph.shape.HarfBuzz } { if move beside.lays.send((move task, move text)) is .Some(left) { let (one, t) = move left; one.close(); t.close() } }
 /// How much it adds to what runs and to what is saved. The look at the shared folders comes every other second for as long as the app is there, and nobody waits for it: as in the Rust app (`run_apart`)
 /// an app at rest has nothing running.
 fn Work.counts(work: Work) -> (u64, u64) { (if work is .Campaign(_) | .DevFollow(_) | .ClearOldFiles | .ReadShared { .. } { 0 } else { 1 }, if work.is_saved() { 1 } else { 0 }) }
@@ -832,15 +832,13 @@ pub fn Beside.throw_away(beside: Beside, move old: Old) needs { std.sys.Fs, wgpu
 /// A job that hangs keeps this from returning. So the program doesn't wait for it: once `App.finish` has said that all is saved, `app.start.run` ends the process.
 pub fn Beside.run(beside: Beside, inbox: Inbox, given: WorkGiven) needs { Working } {
     let handing = app.base.Handing.new<Work>()
-    scope {
-        let clearing = fork { beside.clear() }
-        let playing = fork { make_pages(beside.plays, beside.lays, inbox) }
-        beside.hand_out(handing) { number => handing.take(number, { move own => beside.do_one(move own, inbox, given) }) }
-        beside.plays.close()
-        beside.lays.close()
-        std.tasks.Task.join_ok(move playing)
+    sys.called.beside({ => beside.clear() }) { =>
+        sys.called.beside({ => make_pages(beside.plays, beside.lays, inbox) }) { =>
+            beside.hand_out(handing) { number => handing.take(number, { move own => beside.do_one(move own, inbox, given) }) }
+            beside.plays.close()
+            beside.lays.close()
+        }
         beside.old.close()
-        std.tasks.Task.join_ok(move clearing)
     }
     handing.close()
 }

@@ -249,10 +249,8 @@ pub fn tend_campaign_with(ask: OpeningAsk, move stops: std.sync.Shared<Stops>, s
     let lists = LaneLists.new()
     ask.say_now(.Reachable(Reached.of(orders, lists, work, stops)), inbox)
     stops.with { own =>
-        scope {
-            let maker = fork { make_campaign(ask, own, findings, begun, work, inbox) }
+        sys.called.beside({ => make_campaign(ask, own, findings, begun, work, inbox) }) { =>
             if ask.follows is .None { keep_campaign(ask, own, begun, work, orders, lists, shades, simulator_host, inbox) }
-            std.tasks.Task.join_ok(move maker)
         }
     }
     begun.release()
@@ -407,14 +405,12 @@ priv fn go_on_making(ask: OpeningAsk, move opened: Opened, known: campaign.open.
         request.reading = .Some(current.revision)
         // Finish forwarding this hand's replies with its stamp, even when the next hand fails to open.
         let out = std.sync.Channel.unbounded<campaign.making.Told>()
-        scope {
-            let telling = fork { pass_on(request, out, inbox) }
+        sys.called.beside({ => pass_on(request, out, inbox) }) { =>
             state = if opened is .Hand(own) { campaign.making.make_all(own.recording, mut missing, mut names, work, setting, stops.recording, out) } else {
                 if opened is .Not(why) && why is .Recording(refused) && refused is .Run { why: at, .. } { let _ = out.send(.CouldNot(.Unreadable(at.clone()))) }
                 campaign.making.refuse_all(.Unreadable(.Inconsistent { why: NO_HAND }), mut missing, mut names, work, out)
             }
             out.close()
-            std.tasks.Task.join_ok(move telling)
         }
         out.release()
         if state is .Some(now) {
@@ -552,15 +548,13 @@ priv fn keep_campaign(ask: OpeningAsk, stops: Stops, states: std.sync.Channel<Be
     loop {
         request.reading = .Some(begun.known.revision)
         let scan = record.write.Stop.new()
-        scope {
-            let checking = fork { check_parts(ask, begun.known, sounds, scan, stops.recording, inbox) }
+        sys.called.beside({ => check_parts(ask, begun.known, sounds, scan, stops.recording, inbox) }) { =>
             let opened = keeping.open(request, begun.known, stops, orders, inbox)
             for own in move opened {
                 keep_with(request, begun, own.recording, mut held, mut keeping, stops, work, orders, lists, shades, simulator_host, inbox)
                 own.close()
             }
             scan.ask()
-            checking.join_ok()
         }
         if keeping.is_left { break }
         let next: Option<Begun> = (try keeping.next.pop()).ok()
@@ -678,11 +672,6 @@ fn pause(stops: Stops, rests: () -> bool) needs { std.tasks.Tasks } { for _ in 0
 /// Whether that is only because the drive of the recording did not answer. Then the same question is right later, and nobody else has to begin anew for it.
 fn is_unread(failure: content.Failure) -> bool { failure.cause is .Unread }
 priv const NO_RECORDS: str = "The recording was opened for questions alone, so names and definitions are not read from it"
-priv fn watch_mods(
-    checks: ((str, bool), Mutex<Set<str>>) -> (), folder: (str, bool), over: Mutex<sys.threads.Stop>, starting: std.sync.Atomic<u64>, pending: std.sync.Atomic<bool>, orders: std.sync.Channel<KeeperWork>, reported: Mutex<Set<str>>
-) needs { Outside, window.changes.Callbacks } {
-    watch_layer(folder, over, starting, pending, orders) { => checks(folder, reported) }
-}
 priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<Set<str>>) needs { Outside, window.changes.Callbacks } {
     let .Ok(mount) = try given.files.mount() else { return }
     for check in move mount.check_mods(folder, given.stops.files) {
@@ -705,27 +694,12 @@ priv fn keep_beside(
     let over = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
     let (starting, pending) = (std.sync.Atomic.new(folders.len()), std.sync.Atomic.new(false))
     let reported = Mutex.new<Set<str>>(Set.new())
-    scope {
-        let telling = fork { texts() }
-        let showing = fork { pictures() }
-        let looking = fork { feeds() }
-        let opening = fork { windows() }
-        let watching = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for at in 0..folders.len() {
-            watching.push_linear(fork { watch_mods(checks, folders[at], over, starting, pending, orders, reported) })
-        }
-        let comparing = fork { if compares { compare(compare_go) } }
+    sys.called.beside(texts) { => sys.called.beside(pictures) { => sys.called.beside(feeds) { => sys.called.beside(windows) { => sys.called.beside({ => if compares { compare(compare_go) } }) { => sys.called.beside({ => watch_layers(folders, over, starting, pending, orders) { folder => checks(folder, reported) } }) { =>
         done = try keep_round(given, records, mut own, mut line, mut keeping, work, pending, compares, .Some(compare_go))
         sys.threads.say(over)
         compare_go.close()
         given.lists.end()
-        for task in move watching { task.join_ok() }
-        telling.join_ok()
-        showing.join_ok()
-        looking.join_ok()
-        opening.join_ok()
-        comparing.join_ok()
-    }
+    } } } } } }
     let told = Mutex.into_inner(move reported)
     if !given.stops.files.requested() && given.files.have_changed() && (try given.files.mount()) is .Ok(mount) {
         for check in move mount.check_missed_mods(told, given.stops.files) {
@@ -736,25 +710,41 @@ priv fn keep_beside(
     let _ = Mutex.into_inner(move over)
     (move done)?
 }
+/// Watches all the folders from one task until `over` is said. `changed`: what is looked at in a folder in which something changed, by tasks of the pool, so that a slow drive holds up only those.
+///
 /// One check closes the gap between mounting and the last watch starting. Real changes wake the keeper even while another drive is still opening.
-fn watch_layer(folder: (str, bool), over: Mutex<sys.threads.Stop>, starting: std.sync.Atomic<u64>, pending: std.sync.Atomic<bool>, orders: std.sync.Channel<KeeperWork>, changed: () -> ()) needs { window.changes.Following, std.tasks.Tasks } {
-    let first = true
-    while !sys.threads.is_said(over) {
-        let watcher = window.changes.Watcher.after_listing(folder.0, folder.1)
-        while watcher.next(.Some(over)) is .Some(heard) {
-            let check = if first { starting.fetch_sub(1, .AcqRel) == 1 } else { heard is .Changed(_) }
-            if !first && check { changed() }
-            first = false
-            if check && !pending.swap(true, .AcqRel) { let _ = orders.send(.News) }
-            if !(heard is .Changed(.Listing)) { break }
+fn watch_layers(folders: [(str, bool)], over: Mutex<sys.threads.Stop>, starting: std.sync.Atomic<u64>, pending: std.sync.Atomic<bool>, orders: std.sync.Channel<KeeperWork>, changed: ((str, bool)) -> ()) needs { window.changes.Following, std.tasks.Tasks } {
+    let due = sys.called.Called.new<u64>()
+    sys.called.beside({ => sys.called.hand_out(due, std.tasks.Tasks.width(), { number => due.take_all(number, { move place =>
+        changed(folders[place])
+        if !pending.swap(true, .AcqRel) { let _ = orders.send(.News) }
+    }) }) }) { =>
+        let (watchers, has_begun, again) = (window.changes.Watchers.new(), Vec.filled(folders.len(), false), Vec.filled(folders.len(), Option<u64>.None))
+        for place in 0..folders.len() { watchers.watch(place, folders[place].0, folders[place].1) }
+        loop {
+            let now = std.perf.now_ns()
+            let next: Option<u64> = .None
+            for place in 0..folders.len() {
+                let .Some(at) = again[place] else { continue }
+                if at <= now {
+                    again[place] = .None
+                    watchers.watch(place, folders[place].0, folders[place].1)
+                } else { next = .Some(std.num.min(next ?? std.u64.MAX, at - now)) }
+            }
+            let (place, heard) = match watchers.next(.Some(over), next) { .Said(own) => own, .Quiet => continue, .Over => break }
+            if !has_begun[place] {
+                has_begun[place] = true
+                if starting.fetch_sub(1, .AcqRel) == 1 && !pending.swap(true, .AcqRel) { let _ = orders.send(.News) }
+            } else if heard is .Changed(_) { let _ = due.send(place) }
+            if heard is .Changed(.Listing) { continue }
+            // A drive or its watch was lost. Its parent cannot hear a write inside it. Recheck on rearming, even if the folder looks unchanged.
+            watchers.end(place)
+            again[place] = .Some(std.perf.now_ns() + (DRIVE_PAUSE * 1_000_000).to_u64())
         }
-        watcher.close()
-        // A drive or its watch was lost. Its parent cannot hear a write inside it. Recheck on rearming, even if the folder looks unchanged.
-        for _ in 0..DRIVE_PAUSE / PAUSE_PART {
-            if sys.threads.is_said(over) { return }
-            let _ = try std.tasks.sleep(std.time.millis(PAUSE_PART))
-        }
+        watchers.close()
+        due.close()
     }
+    due.drop({ move _ => })
 }
 priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, mut own: campaign.content.Content, mut line: Option<record.hour.Line>, mut keeping: Keeping, work: std.sync.Channel<campaign.making.Work>, pending: std.sync.Atomic<bool>, compares: bool, compare_go: Option<view std.sync.Channel<bool>> = .None) -> Round needs { Outside } fails { content.Failure } {
     let LaneGiven { ask, files, orders, stops, inbox, .. } = given

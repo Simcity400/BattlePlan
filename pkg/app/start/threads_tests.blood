@@ -1,0 +1,7 @@
+namespace app.start
+
+test "the app says why it can't begin where it may start too few threads, and begins with enough" {
+    let told = try needs_threads(38)
+    assert told is .Err(why) && why.why.contains("lets it start only 40") && why.exit == 1
+    assert (try needs_threads(46)).is_ok() && (try needs_threads(254)).is_ok()
+}

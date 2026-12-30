@@ -244,6 +244,7 @@ priv fn hand_over(args: Args, config: str, within: u64, pid: Option<u32>) -> app
 /// The window, from before the first task to after the last. Ends the process by itself when a job still hangs: whatever has to be saved is saved by then.
 priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: update.Made, owner: app.agent.instance.Owner) needs { Program } fails { app.base.NotBegun } {
     app.base.reached("it has the folder")
+    needs_threads(std.tasks.Tasks.carrier_limit())?
     // One or none, as the desk that it is played on.
     let scripts: Vec<app.agent.script.Script> = []
     if args.script is .Some(path) { scripts.push(load_script(path)?) }
@@ -274,17 +275,18 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
     app.turn.ask_for_window(asks, size)
     app.base.reached("what is shared")
     go_first()
+    let_own_threads()
     // Only the released desktop, while it owns instance.lock, may clear the Rust caches.
     let cleanup: Option<view sys.process.Folders> = if made.releases is .Some(_) { .Some(folders) } else { .None }
     let data = running.restart_data.clone()
     let preopen = std.sync.Channel.unbounded<app.turn.PreopenedCard>()
-    let ended: Result<Vec<str>, str> = provide { Updating(running.closing.link(), data, std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(made, places)) } { scope {
+    let ended: Result<Vec<str>, str> = provide { Updating(running.closing.link(), data, std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(made, places)), std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
         let tasks: view Awaited = running.tasks
-        let marks = tasks.one(fork { running.inbox.marks.follow(); tasks.ended() })
-        let hands_out = tasks.one(fork { running.beside.run(running.inbox, running.given(cleanup)); tasks.ended() })
-        let played = tasks.one(fork { app.turn.keep_installed(running.installed, running.inbox, app.base.Installed.new(places, made.version), running.shades(), running.simulator, running.ends); tasks.ended() })
-        let preopening = fork { app.turn.preopen_card(card_ask(), places.data, preopen, running.inbox.marks) }
-        let draws = fork { run_window(running, begins, asks, bells, door, desk, sdesk_view) }
+        let marks = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { running.inbox.marks.follow() }; tasks.ended() })
+        let hands_out = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { running.beside.run(running.inbox, running.given(cleanup)) }; tasks.ended() })
+        let played = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { app.turn.keep_installed(running.installed, running.inbox, app.base.Installed.new(places, made.version), running.shades(), running.simulator, running.ends) }; tasks.ended() })
+        let preopening = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { app.turn.preopen_card(card_ask(), places.data, preopen, running.inbox.marks) } }
+        let draws = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { run_window(running, begins, asks, bells, door, desk, sdesk_view) } }
         match move (try window.Desk.open(window.About { name: update.app_name(made), identifier: IDENTIFIER }, asks, running.inbox.told())) {
             .Err(refused) => {
                 bells.close()
@@ -301,7 +303,7 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
                 desktop.count_closings(app.turn.MAIN, desk.closings())
                 desktop.stop_when_gone(app.turn.MAIN, running.vanished.sink())
                 let _ = bells.send(desktop.bell)
-                let wrong = run_beside(running, made, owner, door, desk, desktop, script_view, wanted, sdesk_view, preopen, move draws, move hands_out, move played, move marks)
+                let wrong = provide { std.tasks.Tasks = std.tasks.PoolTasks } { run_beside(running, made, owner, door, desk, desktop, script_view, wanted, sdesk_view, preopen, move draws, move hands_out, move played, move marks) }
                 preopening.join_ok()
                 desktop.close()
                 .Ok(wrong)
@@ -324,38 +326,49 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
         .Err(why) => fail app.base.NotBegun { why: why.clone() }
     }
 }
+/// Some forty tasks live as long as the program or a campaign, and what they compute needs places as well. With fewer than this a start hung now and then (one in twenty with 40), so it says why it can't begin.
+priv const THREADS_NEEDED: u64 = 48
+/// `places`: of the pool, which keeps two threads of what the program may start for itself.
+fn needs_threads(places: u64) fails { app.base.NotBegun } {
+    let may = places + 2
+    if may >= THREADS_NEEDED { return }
+    fail app.base.NotBegun { why: "BattlePlan needs to start $THREADS_NEEDED threads, and this system lets it start only $may. Raise the limit on processes for your user or container to at least ${THREADS_NEEDED * 4}, then start BattlePlan again." }
+}
+/// As many threads of their own for those who live as long as the program (`sys.called.beside`) as the pool may have. By itself Blood allows 64 for any program, and whoever comes then waits behind others that never end. Both are paid out
+/// of what the system lets this program have. Before the first of them has begun.
+fn let_own_threads() needs { std.tasks.Tasks } { let _ = std.rt.blocking_set_cap(std.tasks.Tasks.carrier_limit()) }
 /// What the user does and sees goes before what nobody looks at yet, of this program and of all others: the desktop's thread and the one that draws work some ms in each beat of the screen, and whoever is kept from
 /// a processor for longer than that drops a picture or hears a click late. With every processor taken by other programs, a thread that worked 5 ms in each beat lost more than half of them at the usual level, up to
 /// one in sixty at `.High` and none at `.Highest` (27 December, six seconds each). For the thread that calls it. Refused, everything goes on as before, only less smoothly beside a full computer.
 fn go_first() needs { sys.process.Native } { let _ = try sys.process.set_level(.Highest) }
-/// The desktop's own loop on this thread and every task beside the one that draws, until all have ended. What went wrong, a sentence each.
+/// The desktop's own loop on this thread and every task beside the one that draws, until all have ended. Each of them has a thread of its own (`sys.called.beside` says why), and what it spreads over threads goes to the pool. What went wrong, a sentence each.
 priv fn run_beside(running: Running, made: update.Made, owner: app.agent.instance.Owner, door: app.agent.instance.Door, desk: app.agent.Desk, desktop: window.Desk, script: Option<view app.agent.script.Script>, wanted: app.agent.script.Wanted, script_desk: Option<view app.agent.Desk>, preopen: std.sync.Channel<app.turn.PreopenedCard>, move draws: std.tasks.Task<Vec<str>, std.tasks.NoError>, move hands_out: std.tasks.Task<(), std.tasks.NoError>, move played: std.tasks.Task<(), std.tasks.NoError>, move marks: std.tasks.Task<(), std.tasks.NoError>) -> Vec<str> needs { Program, update.Host, update.Updates } {
     let session = std.sync.Channel.unbounded<update.session.Told>()
     let script_wrong = std.sync.Channel.unbounded<str>()
     // The desktop's thread owns the window, so it hears of the end of the session while it runs.
     let listener = listen_to_windows(running.closing, session, update.app_name(made))
-    let all_wrong = scope {
+    let all_wrong = provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
         let tasks: view Awaited = running.tasks
-        let follows = tasks.one(fork { running.closing.follow_session(session, running.inbox); tasks.ended() })
-        let saves = tasks.one(fork { show_saving(running, update.app_name(made)); tasks.ended() })
-        let vanishes = tasks.one(fork { follow_vanish(running); tasks.ended() })
-        let cards = tasks.one(fork { app.turn.keep_cards_with(card_ask(), preopen, running.artwork, running.cards, running.inbox); tasks.ended() })
-        let watch = tasks.one(fork { app.turn.keep_watch(running.folders, running.inbox); tasks.ended() })
-        let sounds = tasks.one(fork { play_sound(running); tasks.ended() })
-        let closer = tasks.one(fork { running.closing.serve(running.inbox); tasks.ended() })
-        let rings = tasks.one(fork { running.inbox.pass_on(running.bell); tasks.ended() })
-        let works = tasks.one(fork { app.agent.work(desk, made.version); tasks.ended() })
-        let serves = tasks.one(fork { owner.serve(door, desk); tasks.ended() })
+        let follows = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { running.closing.follow_session(session, running.inbox) }; tasks.ended() })
+        let saves = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { show_saving(running, update.app_name(made)) }; tasks.ended() })
+        let vanishes = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { follow_vanish(running) }; tasks.ended() })
+        let cards = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { app.turn.keep_cards_with(card_ask(), preopen, running.artwork, running.cards, running.inbox) }; tasks.ended() })
+        let watch = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { app.turn.keep_watch(running.folders, running.inbox) }; tasks.ended() })
+        let sounds = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { play_sound(running) }; tasks.ended() })
+        let closer = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { running.closing.serve(running.inbox) }; tasks.ended() })
+        let rings = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { running.inbox.pass_on(running.bell) }; tasks.ended() })
+        let works = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { app.agent.work(desk, made.version) }; tasks.ended() })
+        let serves = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { owner.serve(door, desk) }; tasks.ended() })
         let scripts = tasks.one(fork {
             if script is .Some(own) && script_desk is .Some(sdesk) {
-                if drive(.Script { script: own, wanted }, running, sdesk) is .Err(refused) {
+                if provide { std.tasks.Tasks = std.tasks.PoolTasks } { drive(.Script { script: own, wanted }, running, sdesk) } is .Err(refused) {
                     let _ = script_wrong.send(refused.why.clone())
                     running.closing.leave_now(running.inbox)
                 }
             }
             tasks.ended()
         })
-        let ends = tasks.one(fork { end_in_time(running, listener); tasks.ended() })
+        let ends = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { end_in_time(running, listener) }; tasks.ended() })
         running.beside.send(.StartRecorder)
         // The main thread belongs to the desktop until the task that draws has ended.
         let ran = try desktop.run()
@@ -395,7 +408,7 @@ priv fn run_beside(running: Running, made: update.Made, owner: app.agent.instanc
         watch.join_ok()
         sounds.join_ok()
         wrong
-    }
+    } }
     script_wrong.release()
     session.release()
     all_wrong
@@ -502,6 +515,7 @@ priv fn drive(driver: Driver, running: Running, desk: app.agent.Desk) -> Result<
 /// The folders of a run without a window, and what was chosen for the driver. Before any task and before the card.
 priv struct Grounds { places: app.base.Places, aside: settings.choices.Folders, prepared: Prepared }
 priv fn begun_for(args: Args, folders: sys.process.Folders) -> Grounds needs { Program } fails { app.base.NotBegun } {
+    needs_threads(std.tasks.Tasks.carrier_limit())?
     let (places, aside) = app.base.Places.of(folders, args.session(), args.has_own_data())?
     let _ = keep_driver_shaders(places.driver_shaders())
     let prepared = prepare_driver(places.data)
@@ -521,29 +535,29 @@ priv fn without_window(args: Args, grounds: Grounds, move card: Option<wgpu.Card
         running.artwork.take_card(.Some(own.again()))
         running.inbox.put_card(app.turn.OpenedCard.alone(move own))
     } else { let _ = running.cards.send(.Open(.None)) }
-    let wrong = provide { Updating(running.closing.link(), args.data.clone(), std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(update.Made { releases: .None, ..made.clone() }, places)) } { scope {
+    let wrong = provide { Updating(running.closing.link(), args.data.clone(), std.sys.Env.snapshot()) } { provide { update.Updates.Live(setup_of(update.Made { releases: .None, ..made.clone() }, places)), std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
         let tasks: view Awaited = running.tasks
-        let cards = tasks.one(fork { app.turn.keep_cards(card_ask(), recalled_pipelines(places.data), running.artwork, running.cards, running.inbox); tasks.ended() })
-        let hands_out = tasks.one(fork { running.beside.run(running.inbox, running.given(.None)); tasks.ended() })
-        let played = tasks.one(fork { app.turn.keep_installed(running.installed, running.inbox, app.base.Installed.new(places, made.version), running.shades(), running.simulator, running.ends); tasks.ended() })
-        let watch = tasks.one(fork { app.turn.keep_watch(running.folders, running.inbox); tasks.ended() })
-        let sounds = tasks.one(fork { play_sound(running); tasks.ended() })
-        let closer = tasks.one(fork { running.closing.serve(running.inbox); tasks.ended() })
-        let marks = tasks.one(fork { running.inbox.marks.follow(); tasks.ended() })
+        let cards = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { app.turn.keep_cards(card_ask(), recalled_pipelines(places.data), running.artwork, running.cards, running.inbox) }; tasks.ended() })
+        let hands_out = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { running.beside.run(running.inbox, running.given(.None)) }; tasks.ended() })
+        let played = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { app.turn.keep_installed(running.installed, running.inbox, app.base.Installed.new(places, made.version), running.shades(), running.simulator, running.ends) }; tasks.ended() })
+        let watch = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { app.turn.keep_watch(running.folders, running.inbox) }; tasks.ended() })
+        let sounds = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { play_sound(running) }; tasks.ended() })
+        let closer = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { running.closing.serve(running.inbox) }; tasks.ended() })
+        let marks = tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { running.inbox.marks.follow() }; tasks.ended() })
         // Those of a session, which answer whoever calls until it is over.
         let serves = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         if driver is .Session(hosted) {
-            serves.push_linear(replies.one(fork { hosted.listen(); replies.ended() }))
-            serves.push_linear(replies.one(fork { app.agent.work(hosted.desk(), made.version); replies.ended() }))
+            serves.push_linear(replies.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { hosted.listen() }; replies.ended() }))
+            serves.push_linear(replies.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { app.agent.work(hosted.desk(), made.version) }; replies.ended() }))
             // The session can answer at its pipe before anybody asks for a turn.
             // A stop or idle expiry here needs no settings, fonts or first frame.
             if hosted.hears(running.bell) { running.inbox.ring() }
             else { is_done.store(true, std.sync.Ordering.Release) }
         } else {
-            serves.push_linear(tasks.one(fork { running.inbox.pass_on(running.bell); tasks.ended() }))
+            serves.push_linear(tasks.one(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { running.inbox.pass_on(running.bell) }; tasks.ended() }))
         }
-        let draws = fork { run_hidden(running, begins, desk, door, is_done) }
-        let done = drive(driver, running, desk)
+        let draws = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { run_hidden(running, begins, desk, door, is_done) } }
+        let done = provide { std.tasks.Tasks = std.tasks.PoolTasks } { drive(driver, running, desk) }
         app.base.reached("stop heard")
         is_done.store(true, std.sync.Ordering.Release)
         desk.shut()

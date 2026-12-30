@@ -1,4 +1,4 @@
-/// Who lays the widgets of a page out beside the turns (`dash.page.Page.take_lays`): as many tasks as the computer has threads, which sleep on one list, so each of them is awake at once and stands in nobody's line. A page of eight widgets is
+/// Who lays the widgets of a page out beside the turns (`dash.page.Page.take_lays`): as many tasks as the computer has threads, each there as long as a widget waits for it (`sys.called`). A page of eight widgets is
 /// laid out in the time of its dearest one, and the turns go on meanwhile.
 ///
 /// What they lay out with is theirs: another hand on the app's text, and all of them together (`LayKit`) a copy of what stood on the shelf of pictures and of the theme. That is made anew when one of the two is another, and goes with the last
@@ -22,26 +22,14 @@ struct LateInput { visit: u64, placement: settings.pages.PlacementId, what: Late
 enum LateDeed { Told(ui.route.Inner), Clicked(draw.marks.Key) }
 
 /// Everybody who works for the page beside the turns, until both lists are closed.
-fn make_pages(plays: std.sync.Channel<PlayTask>, lays: std.sync.Channel<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
-    scope {
-        let playing = fork { play_pages(plays, inbox) }
-        lay_widgets(lays, inbox)
-        std.tasks.Task.join_ok(move playing)
-    }
+fn make_pages(plays: std.sync.Channel<PlayTask>, lays: sys.called.Called<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
+    sys.called.beside({ => play_pages(plays, inbox) }) { => lay_widgets(lays, inbox) }
 }
-/// The tasks, until the list is closed: as many as there are threads.
-priv fn lay_widgets(lays: std.sync.Channel<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
-    scope {
-        let layers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..std.num.max(std.tasks.Tasks.width(), 1) { layers.push_linear(fork { lay_one_by_one(lays, inbox) }) }
-        for one in move layers { std.tasks.Task.join_ok(move one) }
-    }
-}
-priv fn lay_one_by_one(lays: std.sync.Channel<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
-    loop {
-        let .Some((task, text)) = move (try lays.recv()).ok() else { return }
+priv fn lay_widgets(lays: sys.called.Called<(LayTask, glyph.Text)>, inbox: Inbox) needs { Working } {
+    sys.called.hand_out(lays, std.tasks.Tasks.width(), { number => lays.take_all(number, { move own =>
+        let (task, text) = move own
         lay_widget(move task, move text, inbox)
-    }
+    }) })
 }
 fn lay_widget(move task: LayTask, move text: glyph.Text, inbox: Inbox) needs { Working } {
     let from = inbox.marks.begin()

@@ -4,7 +4,7 @@
 ///
 /// - **The leader** hears what is asked, gives out jobs, and puts together what several of them found, a piece at a time. Between two pieces he listens, so another page is heard
 ///   within one of them, and whatever is under way goes on.
-/// - **Those who fly** take the jobs: datasets out of the recording, sweeps, columns, orders. A job that may ask the game's files for a name has a share of its own of them. As many as the computer has threads, asleep as long as there is no job. As many again take what nobody waits for: they are held as long as the shown page needs
+/// - **Those who fly** take the jobs: datasets out of the recording, sweeps, columns, orders. A job that may ask the game's files for a name has a share of its own of them. As many as the computer has threads, each there as long as a job waits for it (`sys.called`). As many again take what nobody waits for: they are held as long as the shown page needs
 ///   something (`Missing.ahead`), and keep what they have made.
 /// - **One who draws** the charts of the shown page, beside everything else and with a share of his own of the game's files. **Another** draws what the next choice in its widgets needs (`Board.lines_ahead`), as long as
 ///   the first has nothing to do: what somebody waits for begins at once and not behind the threads that have to let go first.
@@ -86,7 +86,7 @@ pub layer NothingRead: facts.kit.Content {
 /// Makes everything on the list and whatever is asked for behind it, until somebody says `.Stop`: then the answer is nothing. When something is asked of another state of the file the answer is
 /// that state, `missing` is what it lacks, and whoever called opens it and calls again. `out`: where everything is told. `on`: an opened recording of the state that `missing` is of. `names`: none before the first.
 pub fn make_all(on: record.file.Recording, mut missing: campaign.open.Missing, mut names: Vec<Named>, work: std.sync.Channel<Work>, setting: Setting, stop: record.write.Stop, out: std.sync.Channel<Told>) -> Option<campaign.open.Known> needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.heap.Native, sys.process.Native } {
-    let (jobs, ahead_jobs, charts, ahead_charts) = (std.sync.Channel.unbounded<(campaign.open.Job, Vec<Named>)>(), std.sync.Channel.unbounded<(campaign.open.Job, Vec<Named>)>(), std.sync.Channel.unbounded<ChartWork>(), std.sync.Channel.unbounded<ChartWork>())
+    let (jobs, ahead_jobs, charts, ahead_charts) = (sys.called.Called.new<(campaign.open.Job, Vec<Named>)>(), sys.called.Called.new<(campaign.open.Job, Vec<Named>)>(), std.sync.Channel.unbounded<ChartWork>(), std.sync.Channel.unbounded<ChartWork>())
     // What a line leaves its runs with lies there for all who fly.
     let hours = record.hour.HoursShelf.new()
     let behind = Behind.new()
@@ -96,15 +96,14 @@ pub fn make_all(on: record.file.Recording, mut missing: campaign.open.Missing, m
         send_chart(ahead_charts, .Names(names[0].share()))
     }
     let (hurry, ahead) = (record.write.Stop.new(), record.write.Stop.new())
-    scope {
-        let flying = fork { fly_all(on, jobs, hours, work, setting, stop, out) }
-        let flying_ahead = fork { fly_all(on, ahead_jobs, hours, work, setting, ahead, out) }
-        let drawing = fork { draw_all(on, charts, ahead_charts, hurry, work, behind, false, setting, out) }
-        let drawing_ahead = fork { draw_all(on, ahead_charts, ahead_charts, behind.hurry, work, behind, true, setting, out) }
+    sys.called.beside({ => fly_all(on, jobs, hours, work, setting, stop, out) }) { =>
+    sys.called.beside({ => fly_all(on, ahead_jobs, hours, work, setting, ahead, out) }) { =>
+    sys.called.beside({ => draw_all(on, charts, ahead_charts, hurry, work, behind, false, setting, out) }) { =>
+    sys.called.beside({ => draw_all(on, ahead_charts, ahead_charts, behind.hurry, work, behind, true, setting, out) }) { =>
         later = lead(on, mut missing, mut names, work, jobs, ahead_jobs, hours, charts, ahead_charts, hurry, behind, setting, stop, ahead, out)
         // What nobody has begun is not begun any more.
-        while move jobs.try_recv() is .Ok(own) { discard_job(move own) }
-        while move ahead_jobs.try_recv() is .Ok(own) { discard_job(move own) }
+        while move jobs.take_back() is .Some(own) { discard_job(move own) }
+        while move ahead_jobs.take_back() is .Some(own) { discard_job(move own) }
         jobs.close()
         ahead_jobs.close()
         ahead.ask()
@@ -112,13 +111,9 @@ pub fn make_all(on: record.file.Recording, mut missing: campaign.open.Missing, m
         hurry.ask()
         send_chart(ahead_charts, .Stop)
         behind.hurry.ask()
-        std.tasks.Task.join_ok(move flying)
-        std.tasks.Task.join_ok(move flying_ahead)
-        std.tasks.Task.join_ok(move drawing)
-        std.tasks.Task.join_ok(move drawing_ahead)
-    }
-    jobs.close_drain { move left => discard_job(move left) }
-    ahead_jobs.close_drain { move left => discard_job(move left) }
+    } } } }
+    jobs.drop({ move left => discard_job(move left) })
+    ahead_jobs.drop({ move left => discard_job(move left) })
     charts.close_drain { move left => left.discard() }
     ahead_charts.close_drain { move left => left.discard() }
     hours.close()
@@ -135,7 +130,7 @@ priv fn discard_job(move given: (campaign.open.Job, Vec<Named>)) {
     let (_, names) = move given
     for one in move names { one.close() }
 }
-priv fn give(to: std.sync.Channel<(campaign.open.Job, Vec<Named>)>, move given: (campaign.open.Job, Vec<Named>)) { match move to.send(move given) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => discard_job(move item) } }
+priv fn give(to: sys.called.Called<(campaign.open.Job, Vec<Named>)>, move given: (campaign.open.Job, Vec<Named>)) { if move to.send(move given) is .Some(left) { discard_job(move left) } }
 priv fn Named.share(named: Named) -> Named { Named.of(named.own, named.countries, named.line) }
 /// The next thing that was asked. `waits`: sleeps until there is one, and says `.Stop` when there will be none any more.
 priv fn next_work(work: std.sync.Channel<Work>, waits: bool) -> Option<Work> {
@@ -143,7 +138,7 @@ priv fn next_work(work: std.sync.Channel<Work>, waits: bool) -> Option<Work> {
     if move (try work.recv()) is .Ok(own) { return .Some(move own) }
     .Some(.Stop)
 }
-fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names: Vec<Named>, work: std.sync.Channel<Work>, jobs: std.sync.Channel<(campaign.open.Job, Vec<Named>)>, ahead_jobs: std.sync.Channel<(campaign.open.Job, Vec<Named>)>, hours: record.hour.HoursShelf, charts: std.sync.Channel<ChartWork>, ahead_charts: std.sync.Channel<ChartWork>, hurry: record.write.Stop, behind: Behind, setting: Setting, stop: record.write.Stop, ahead: record.write.Stop, out: std.sync.Channel<Told>) -> Option<campaign.open.Known> needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.heap.Native, sys.process.Native } {
+fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names: Vec<Named>, work: std.sync.Channel<Work>, jobs: sys.called.Called<(campaign.open.Job, Vec<Named>)>, ahead_jobs: sys.called.Called<(campaign.open.Job, Vec<Named>)>, hours: record.hour.HoursShelf, charts: std.sync.Channel<ChartWork>, ahead_charts: std.sync.Channel<ChartWork>, hurry: record.write.Stop, behind: Behind, setting: Setting, stop: record.write.Stop, ahead: record.write.Stop, out: std.sync.Channel<Told>) -> Option<campaign.open.Known> needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.heap.Native, sys.process.Native } {
     // `rests`: there is nothing to be done before something comes. `is_halted`: something could not be made, and nobody has asked again since.
     // `lacked`: what those who fly asked for in vain and nobody was told yet.
     let (asked, rests, is_halted, is_told): (u64, bool, bool, bool) = (0, false, false, false)
@@ -225,7 +220,7 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
             let given = job_given(move job, names)
             if is_ahead { give(ahead_jobs, move given) } else { give(jobs, move given) }
         }
-        match missing.ahead(behind.is_held()) { .GoesOn => ahead.go_on(), .Waits => ahead.hold(HELD_FOR_EACH_THREAD * std.tasks.Tasks.width()), .Ends => ahead.ask() }
+        match missing.ahead(behind.is_held()) { .GoesOn => ahead.go_on(), .Waits => ahead.hold(most_held()), .Ends => ahead.ask() }
         let from = setting.now()
         let done = try next_here(on, mut missing, names, setting, stop)
         match move done {
@@ -292,33 +287,24 @@ priv fn tell_lacked(names: Vec<Named>, mut lacked: Vec<campaign.content.Lacked>,
 /// Whoever asked for the end isn't told that it came.
 priv fn tell_refused(why: campaign.open.NotMade, out: std.sync.Channel<Told>) { if !(why is .Stopped) { say(out, .CouldNot(why.clone())) } }
 
-/// So many of a held pass sleep for each thread of the computer. With those who fly, and as many who work, that is under half of the threads that the pool may start (16 for each, 256 at least).
-priv const HELD_FOR_EACH_THREAD: u64 = 4
-/// Those who fly. A function of its own, for the build refuses a loop of forks before what else a scope does.
-priv fn fly_all(on: record.file.Recording, jobs: std.sync.Channel<(campaign.open.Job, Vec<Named>)>, hours: record.hour.HoursShelf, work: std.sync.Channel<Work>, setting: Setting, stop: record.write.Stop, out: std.sync.Channel<Told>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
-    scope {
-        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..std.tasks.Tasks.width() { all.push_linear(fork { fly(on, jobs, hours, work, setting, stop, out) }) }
-        Vec.drain_with(move all) { move one => one.join_ok() }
-    }
+/// So many of a held pass sleep: four for each thread of the computer, and no more than a quarter of the places that the pool has here.
+priv fn most_held() -> u64 needs { std.tasks.Tasks } { std.num.min(4 * std.tasks.Tasks.width(), std.tasks.Tasks.carrier_limit() / 4) }
+/// Those who fly.
+priv fn fly_all(on: record.file.Recording, jobs: sys.called.Called<(campaign.open.Job, Vec<Named>)>, hours: record.hour.HoursShelf, work: std.sync.Channel<Work>, setting: Setting, stop: record.write.Stop, out: std.sync.Channel<Told>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
+    sys.called.hand_out(jobs, std.tasks.Tasks.width(), { number => jobs.take_all(number, { move given => fly(on, move given, hours, work, setting, stop, out) }) })
 }
-/// Does one job after the other, until the list of them is closed.
-priv fn fly(on: record.file.Recording, jobs: std.sync.Channel<(campaign.open.Job, Vec<Named>)>, hours: record.hour.HoursShelf, work: std.sync.Channel<Work>, setting: Setting, stop: record.write.Stop, out: std.sync.Channel<Told>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
-    loop {
-        let next = try jobs.recv()
-        let .Ok(given) = move next else { return }
-        let (job, names) = move given
-        let from = setting.now()
-        let told = if setting.watch is .Some(_) { job.told() } else { "" }
-        let landed = if names.is_empty() { provide { NothingRead } { job.fly_beside_owned(on, hours, stop) } } else {
-            provide { campaign.content.Recorded(names[0].own, names[0].countries, names[0].telling, on, names[0].line, setting.shows_hidden) } { job.fly_beside_owned(on, hours, stop) }
-        }
-        setting.note(out, "crew", told, from)
-        // Before the job itself, so that nobody says that all is made and leaves this out.
-        if lacked_of(names) is .Some(lacked) { send(work, .Lacked(lacked)) }
-        for one in move names { one.close() }
-        send(work, .Landed(move landed))
+priv fn fly(on: record.file.Recording, move given: (campaign.open.Job, Vec<Named>), hours: record.hour.HoursShelf, work: std.sync.Channel<Work>, setting: Setting, stop: record.write.Stop, out: std.sync.Channel<Told>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
+    let (job, names) = move given
+    let from = setting.now()
+    let told = if setting.watch is .Some(_) { job.told() } else { "" }
+    let landed = if names.is_empty() { provide { NothingRead } { job.fly_beside_owned(on, hours, stop) } } else {
+        provide { campaign.content.Recorded(names[0].own, names[0].countries, names[0].telling, on, names[0].line, setting.shows_hidden) } { job.fly_beside_owned(on, hours, stop) }
     }
+    setting.note(out, "crew", told, from)
+    // Before the job itself, so that nobody says that all is made and leaves this out.
+    if lacked_of(names) is .Some(lacked) { send(work, .Lacked(lacked)) }
+    for one in move names { one.close() }
+    send(work, .Landed(move landed))
 }
 
 /// What the one who draws is told.

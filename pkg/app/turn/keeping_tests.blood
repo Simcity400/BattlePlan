@@ -405,7 +405,7 @@ test "n140: a missing layer watch comes back and wakes the keeper on a nested wr
         let (starting, pending) = (std.sync.Atomic.new(1u64), std.sync.Atomic.new(false))
         let (missing, back, written) = (false, false, false)
         scope {
-            let watching = fork { watch_layer((root.clone(), true), over, starting, pending, orders, { => }) }
+            let watching = fork { watch_layers([(root.clone(), true)], over, starting, pending, orders, { _ => }) }
             missing = orders.recv_timeout(5_000_000_000) is .Ok(.News) && pending.swap(false, .AcqRel)
             let made = try std.sys.Fs.make_dir_all("$root/common")
             back = made.is_ok() && orders.recv_timeout(5_000_000_000) is .Ok(.News) && pending.swap(false, .AcqRel)
@@ -417,6 +417,40 @@ test "n140: a missing layer watch comes back and wakes the keeper on a nested wr
         let _ = Mutex.into_inner(move over)
         orders.release()
         assert missing && back && written
+    }
+}
+
+/// A player may have any number of mods, and each of their folders is watched as long as the campaign is open. A thread of the program for each took all that it may have beside the pool, and whoever came next never began.
+test "sixty folders of mods are watched by as few tasks as one, and each of them is heard" {
+    provide { std.sys.Host, std.tasks.PoolTasks, window.changes.Following } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-watch-many")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let folders: Vec<(str, bool)> = []
+        for at in 0..60 {
+            let one = folder.join("mod$at")?
+            std.sys.Fs.make_dir_all(one)?
+            folders.push((one, true))
+        }
+        let (orders, changed) = (std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<str>())
+        let over = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
+        let (starting, pending) = (std.sync.Atomic.new(folders.len()), std.sync.Atomic.new(false))
+        let before = std.rt.blocking_counts()
+        let (are_begun, beside_pool, heard): (bool, u64, Vec<str>) = (false, 0, [])
+        sys.called.beside({ => watch_layers(folders, over, starting, pending, orders) { own => let _ = changed.send(own.0.clone()) } }) { =>
+            are_begun = orders.recv_timeout(20_000_000_000) is .Ok(.News)
+            let now = std.rt.blocking_counts()
+            beside_pool = now.0 - before.0
+            for at in [0u64, 31, 59] {
+                let _ = try std.sys.Fs.write("${folders[at].0}/ideas.txt", b"ideas = { }")
+                if changed.recv_timeout(10_000_000_000) is .Ok(own) { heard.push(own) }
+                while changed.recv_timeout(300_000_000) is .Ok(_) {}
+            }
+            sys.threads.say(over)
+        }
+        let _ = Mutex.into_inner(move over)
+        orders.release()
+        changed.release()
+        assert are_begun && beside_pool <= 2 && heard == [folders[0].0.clone(), folders[31].0.clone(), folders[59].0.clone()]
     }
 }
 

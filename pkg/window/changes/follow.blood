@@ -29,28 +29,32 @@ priv fn lets_go(hold: Shared<Mutex<Hold>>) { Shared.with_mutex(hold) { mut held 
 
 /// What a watcher tells: a change, that there is no such folder, or why it can't be watched. Nothing comes behind `Missing`, `Failed` and `Changed(.Lost)`.
 pub enum Heard { Missing, Changed(Change), Failed(Failed) }
-priv linear struct Job { folder: str, below: bool, after_list: bool, hold: Shared<Mutex<Hold>>, teller: sys.threads.Teller<Heard> }
+priv linear struct Job { folder: str, below: bool, after_list: bool, hold: Shared<Mutex<Hold>>, ticket: u64, teller: sys.threads.Teller<Told> }
+/// `ticket`: of the watch that tells it.
+@derive(Copy)
+priv struct Told { ticket: u64, heard: Heard }
 priv fn Job.close(move job: Job) {
     let Job { hold, teller, .. } = move job
     Shared.release_mutex(move hold)
     teller.close()
 }
+priv fn Job.tell(job: Job, move heard: Heard) -> bool { job.teller.tell(Told { ticket: job.ticket, heard }) }
 /// A `Watch` belongs to one thread and waits in the system, so it has one of its own.
 @c_fn("window_changes")
 pub fn follows(key: u64) -> u32 {
     let own = std.hot.box_into_inner<Job>(key)
     provide { std.sys.SystemFs, Windows, Linux } {
-        if !(std.sys.Fs.exists(own.folder) ?? false) { let _ = own.teller.tell(.Missing) } else {
+        if !(std.sys.Fs.exists(own.folder) ?? false) { let _ = own.tell(.Missing) } else {
             match move (try Watch.open(own.folder, own.below)) {
                 .Ok(watch) => {
                     if begins(own.hold, watch.stopper()) {
-                        if own.after_list { let _ = own.teller.tell(.Changed(.Listing)) }
-                        while watch.next() is .Some(change) { if !own.teller.tell(.Changed(change)) || change is .Lost { break } }
+                        if own.after_list { let _ = own.tell(.Changed(.Listing)) }
+                        while watch.next() is .Some(change) { if !own.tell(.Changed(change)) || change is .Lost { break } }
                         lets_go(own.hold)
                     }
                     watch.close()
                 }
-                .Err(refused) => { let _ = own.teller.tell(.Failed(refused)) }
+                .Err(refused) => { let _ = own.tell(.Failed(refused)) }
             }
         }
     }
@@ -63,29 +67,81 @@ pub fn follows(key: u64) -> u32 {
 ///     let watcher = window.changes.Watcher.of(folder, true)
 ///     while watcher.next(.Some(stop)) is .Some(heard) { .. }
 ///     watcher.close()
-pub linear struct Watcher { priv hold: Shared<Mutex<Hold>>, priv heard: sys.threads.Heard<Heard> }
+pub linear struct Watcher { priv hold: Shared<Mutex<Hold>>, priv heard: sys.threads.Heard<Told> }
 /// `below`: also what happens in the folders in it. Waits for nothing.
 pub fn Watcher.of(folder: str, below: bool) -> Watcher needs { Callbacks, sys.threads.Native } { watched_by(Callbacks.follows(), folder, below, false) }
 /// A listing may already have missed a change. Ask for one more only once the system is watching.
 pub fn Watcher.after_listing(folder: str, below: bool = true) -> Watcher needs { Callbacks, sys.threads.Native } { watched_by(Callbacks.follows(), folder, below, true) }
 /// `entry`: what the thread runs, `follows` but in a test.
 priv fn watched_by(entry: std.ffi.CFn<fn(u64) -> u32>, folder: str, below: bool, after_list: bool) -> Watcher needs { sys.threads.Native } {
-    let (heard, teller) = sys.threads.line<Heard>(0)
-    let hold = Shared.new_mutex(Hold {})
-    if move sys.threads.alone(entry, Job { folder: folder.clone(), below, after_list, hold: hold.share(), teller }) is .Some(left) {
-        let _ = left.teller.tell(.Failed(Failed { why: "the system gives no thread" }))
-        left.close()
-    }
+    let (heard, teller) = sys.threads.line<Told>(0)
+    let hold = began(entry, folder, below, after_list, 0, teller)
+    teller.close()
     Watcher { hold, heard }
 }
+/// A thread that watches `folder` and tells `teller`.
+priv fn began(entry: std.ffi.CFn<fn(u64) -> u32>, folder: str, below: bool, after_list: bool, ticket: u64, teller: sys.threads.Teller<Told>) -> Shared<Mutex<Hold>> needs { sys.threads.Native } {
+    let hold = Shared.new_mutex(Hold {})
+    if move sys.threads.alone(entry, Job { folder: folder.clone(), below, after_list, hold: hold.share(), ticket, teller: teller.share() }) is .Some(left) {
+        let _ = left.tell(.Failed(Failed { why: "the system gives no thread" }))
+        left.close()
+    }
+    hold
+}
 /// Waits for what comes next. `.None` once nothing more comes, or when `stop` was said, also while the folder is still being opened.
-pub fn Watcher.next(watcher: Watcher, stop: Option<view Mutex<sys.threads.Stop>>) -> Option<Heard> { watcher.heard.next(stop) }
+pub fn Watcher.next(watcher: Watcher, stop: Option<view Mutex<sys.threads.Stop>>) -> Option<Heard> { if watcher.heard.next(stop) is .Some(told) { .Some(told.heard) } else { .None } }
 /// A slow watch must not hold up an independent first listing indefinitely.
-pub fn Watcher.first_within(watcher: Watcher, stop: Mutex<sys.threads.Stop>, within: u64) -> sys.threads.Word<Heard> { watcher.heard.next_within(.Some(stop), .Some(within)) }
+pub fn Watcher.first_within(watcher: Watcher, stop: Mutex<sys.threads.Stop>, within: u64) -> sys.threads.Word<Heard> { match watcher.heard.next_within(.Some(stop), .Some(within)) { .Said(told) => .Said(told.heard), .Quiet => .Quiet, .Over => .Over } }
 /// Ends the watch and waits for nobody.
 pub fn Watcher.close(move watcher: Watcher) needs { Windows, Linux } {
     let Watcher { hold, heard } = move watcher
     end_watch(hold)
     Shared.release_mutex(move hold)
+    heard.close()
+}
+
+/// Any number of folders that one task watches: all their threads tell one line. A task for each would keep a thread of the program for each, and the program may have only so many.
+///
+///     let folders = window.changes.Watchers.new()
+///     folders.watch(place, folder, true)
+///     while folders.next(.Some(stop), .None) is .Said((place, heard)) { .. }        // behind the last word of a watch: `folders.end(place)`
+///     folders.close()
+pub linear struct Watchers { priv heard: sys.threads.Heard<Told>, priv teller: sys.threads.Teller<Told>, priv open: Vec<OpenWatch>, priv last: u64 }
+priv linear struct OpenWatch { ticket: u64, place: u64, hold: Shared<Mutex<Hold>> }
+pub fn Watchers.new() -> Watchers {
+    let (heard, teller) = sys.threads.line<Told>(0)
+    Watchers { heard, teller, open: Vec.new_linear<OpenWatch>(), last: 0 }
+}
+/// As `Watcher.after_listing`. `place`: the caller's own number for the folder.
+pub fn Watchers.watch(mut own: Watchers, place: u64, folder: str, below: bool) needs { Callbacks, sys.threads.Native } {
+    own.last += 1
+    own.open.push_linear(OpenWatch { ticket: own.last, place, hold: began(Callbacks.follows(), folder, below, true, own.last, own.teller) })
+}
+/// The next word of any of them. What a watch still says that was ended is left out.
+pub fn Watchers.next(own: Watchers, stop: Option<view Mutex<sys.threads.Stop>>, within: Option<u64>) -> sys.threads.Word<(u64, Heard)> {
+    let until: Option<u64> = if within is .Some(time) { .Some(std.perf.now_ns() + time) } else { .None }
+    loop {
+        let left: Option<u64> = if until is .Some(end) { .Some(end.saturating_sub(std.perf.now_ns())) } else { .None }
+        match own.heard.next_within(stop, left) {
+            .Said(told) => { for one in own.open { if one.ticket == told.ticket { return .Said((one.place, told.heard)) } } }
+            .Quiet => return .Quiet
+            .Over => return .Over
+        }
+    }
+}
+/// Ends the watch of this place and waits for nobody.
+pub fn Watchers.end(mut own: Watchers, place: u64) needs { Windows, Linux } {
+    let before = std.mem.replace(mut own.open, Vec.new_linear<OpenWatch>())
+    for one in move before { if one.place == place { one.close() } else { own.open.push_linear(move one) } }
+}
+priv fn OpenWatch.close(move one: OpenWatch) needs { Windows, Linux } {
+    let OpenWatch { hold, .. } = move one
+    end_watch(hold)
+    Shared.release_mutex(move hold)
+}
+pub fn Watchers.close(move own: Watchers) needs { Windows, Linux } {
+    let Watchers { heard, teller, open, .. } = move own
+    for one in move open { one.close() }
+    teller.close()
     heard.close()
 }
