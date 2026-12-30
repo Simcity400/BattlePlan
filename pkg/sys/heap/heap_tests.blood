@@ -28,6 +28,41 @@ test "freed memory goes back to the system" {
     }
 }
 
+test "freed memory goes back after Windows LFH caches blocks across threads" {
+    provide { Native, std.sys.Host, std.tasks.PoolTasks } {
+        assert committed() != .Some(0)
+        if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) || std.os.target() is .Linux { return }
+        let _ = std.tasks.par_map([0u64, 1, 2, 3]) { it => let _ = std.mem.trim_heap(); it }
+        return_freed()
+        let .Some(baseline) = committed() else { return }
+        let _ = std.tasks.par_map([0u64, 1, 2, 3]) { tid =>
+            let held: Vec<Vec<u8>> = []
+            for _ in 0u64..4 {
+                for at in 0u64..4_000 { held.push(Vec.filled(500 + (at + tid) % 7 * 100, 1)) }
+                held.clear()
+            }
+            let _ = std.mem.trim_heap()
+            tid
+        }
+        for round in 0u64..8 {
+            burst(mut round + 1)
+            let _ = std.mem.trim_heap()
+            let .Some(held_now) = committed() else { assert false; return }
+            if held_now >= baseline + 8_000_000 { break }
+        }
+        let held: Vec<Vec<u8>> = []
+        for _ in 0u64..2 {
+            for at in 0u64..60_000 { held.push(Vec.filled(500 + at % 7 * 100, 1)) }
+            while held.try_pop() is .Some(_) {}
+        }
+        let .Some(freed) = committed() else { assert false; return }
+        return_freed()
+        let .Some(after) = committed() else { assert false; return }
+        assert after + 2_000_000 <= freed
+        assert after <= baseline + 4_000_000
+    }
+}
+
 test "the newer heap is recognised" { provide { Native } { assert !is_segmented() || std.os.target() is .Windows } }
 
 /// Makes and drops lists around the size where blocks begin to be kept, some of them held for a while, and looks whether each keeps what was put in.

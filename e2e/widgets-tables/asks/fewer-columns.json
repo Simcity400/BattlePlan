@@ -39,7 +39,7 @@
    "points": true,
    "so": [
     "withheld = lambda item: [[node.role, node.name, node.value, node.hour] for node in item.semantics if node.role == 'Status' or node.hour is not None] if item.body == 'picture' and not item.hidden and not item.excluded else None",
-    "at_widths = lambda seen, view: [table_cells(widget(seen, at)) or (withheld(widget(seen, at)) if view == 'political-power-spending/default' else None) for at in (1, 2, 3, 4)]",
+    "at_widths = lambda seen, view: [table_cells(widget(seen, at)) or (withheld(widget(seen, at)) if view in ('equipment-produced/country', 'ship-designs/default') else None) for at in (1, 2, 3, 4)]",
     "seen = {view: at_widths(read_json(f'{run}/{file_of(view)}.json'), view) for view in views}",
     "tables = {view: four for view, four in seen.items() if any(four)}"
    ]

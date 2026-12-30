@@ -1,10 +1,10 @@
 [[allowed]]
 where = "Power breakdown without the focus modifier, Political Power Spending for Ireland at 60760385, fixture8"
-ours = "The page names the missing game files that prevent the split. All four widths give that reason."
+ours = "The table lists 41 points of daily costs including upkeep and one direct payment for focus. The labels identify exactly what each group includes at all four widths."
 rust = "Splits 42 points into 41 for daily costs and 1 for national focus with the modifier unavailable."
 why = "The split needs gain_focus political_power_cost from the recorded stack. Rust uses zero for the daily focus price on a failed read (native-politics/src/power_spending.rs:2506). With the files installed both apps returned the same 790 rows at 60759709 on damaged-fixture8 (points-6, E613)."
 approved = true
-agreed = "The lead, 2026-12-28, 22:55, decisions.md:544. The 878 rows in that note were measured without the files."
+agreed = "The lead, 2026-12-30, 11:58. Checked by look-app-29 at 11:53 in notes/for/lead-astra.md."
 
 [[allowed]]
 where = "Air kills and losses without installed names, the two countries at 60760385 in fixture8"
@@ -125,3 +125,43 @@ rust = "Also offers a right click to find the assigned unit and a shift click to
 why = "Neither shortcut has an action in the viewer. The other words, figures and titles match. Command power and the ceiling are both 100 at this hour, above the cost of 25. Compare map/raids/raid_cards.blood with the two prompts in viewer-raids/src/map/raids/tooltips/rules.rs."
 approved = true
 agreed = "The lead, 2026-12-25 at 16:56 and 2026-12-30 at 08:41, notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Recorded factories in older recordings, six and damaged in data-states/every-dataset-of-old-ones"
+ours = "The recorded design flags identify the factory even when the installed files cannot identify a category."
+rust = "Withholds both factory and category when the definition is unavailable."
+why = "Only the factory label changed on 1030 and 206 rows respectively. Every production payload matches the previous reading."
+approved = true
+agreed = "The lead at 11:45 on 30 December 2026, checked by look-app-29 at 11:48 in notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Recorded stores in older recordings, six and damaged in data-states/every-dataset-of-old-ones"
+ours = "The stored quantities include the convoy pool identified by the recorded designs. Germany has 200 convoys at 60759371."
+rust = "Leaves the quantity unavailable when it cannot identify convoy types from the installed files."
+why = "Restored 1330 and 381 quantities respectively. The 1040 and 209 design rows agree with their parent sums. The 375 and 10 omitted rows contained only zeros and empty quantities."
+approved = true
+agreed = "The lead at 11:45 on 30 December 2026, checked by look-app-29 at 11:48 in notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Recorded political payments in older recordings, six and damaged in data-states/every-dataset-of-old-ones"
+ours = "The recorded focus payments and raw daily payments have their own keys when the price of daily focus upkeep is unavailable."
+rust = "Groups the payments as if the missing upkeep cost were zero."
+why = "All 879 renamed rows of six keep their amount, hour and depth. The 1500 restored rows in damaged explain 297 country totals without guessing the cost."
+approved = true
+agreed = "The lead at 11:45 on 30 December 2026, checked by look-app-29 at 11:48 in notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Recorded production at four widths in fixture8 at 60760385"
+ours = "Equipment Produced shows 25,496.18109 IC and Ships Produced 16,417.78563 IC. Ireland has 224 units for 111.87386 IC."
+rust = "Shows 0 and 3,231.36526 IC respectively, with no production for Ireland."
+why = "The recorded domain assigns 223 designs to military factories and 109 to dockyards, even when the installed game cannot supply a category. The totals and the top eight agree with the design payments at each width."
+approved = true
+agreed = "The lead, 2026-12-30, 11:58. Checked by look-app-29 at 11:53 in notes/for/lead-astra.md."
+
+[[allowed]]
+where = "Stock and ship tables without definitions at four widths in fixture8 at 60760385"
+ours = "Ireland has 10 convoys, zero infantry equipment in store and one train. Its current convoy design costs 70 IC with 80% reliability."
+rust = "Shows two equipment types with unknown stores and no ship designs."
+why = "Recorded classifier flags identify both the convoy type that owns the pool and the design that belongs to the navy. The missing production category no longer hides them."
+approved = true
+agreed = "The lead, 2026-12-30, 11:58. Checked by look-app-29 at 11:53 in notes/for/lead-astra.md."
