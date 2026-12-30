@@ -94,33 +94,9 @@ jobs:
           TESTED: ${{ steps.tier.outputs.tested && '--tested' || '' }}
         run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING $DRAFT $TESTED --github-output "$GITHUB_OUTPUT"
 
-  kit:
-    name: Check the draft compiler
-    if: github.repository == 'Simcity400/BattlePlan' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/blood-nightly' && github.base_ref == 'main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - name: Fetch and verify the pinned draft asset
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir "$RUNNER_TEMP/compilers"
-          cd "$RUNNER_TEMP/compilers"
-          archive=battleplan-compiler-ef4f592513aa-linux-x64-no-gcc.tar.xz
-          gh api -H 'Accept: application/octet-stream' repos/Simcity400/BattlePlan/releases/assets/967593091 > "$archive"
-          echo "5aad40e33b0910129003b3437b3d292134070e749e56d66efad006ed6bfad2cb  $archive" | sha256sum --check
-
-      - name: Share this compiler with this run
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/compilers/battleplan-compiler-ef4f592513aa-linux-x64-no-gcc.tar.xz
-          key: ci-5aad40e33b09-${{ github.run_id }}-${{ github.run_attempt }}
-
   run:
-    needs: [changes, kit]
-    if: always() && !cancelled() && needs.changes.result == 'success' && (needs.kit.result == 'success' || needs.kit.result == 'skipped') && needs.changes.outputs.run != '[]'
+    needs: changes
+    if: needs.changes.outputs.run != '[]'
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 15
@@ -147,12 +123,6 @@ jobs:
           REQUIREMENTS: ${{ matrix.requirements }}
         run: |
           for file in $REQUIREMENTS; do python -m pip install --only-binary=:all: -r "$file"; done
-      - if: matrix.target != '' && needs.kit.result == 'success'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/compilers/battleplan-compiler-ef4f592513aa-linux-x64-no-gcc.tar.xz
-          key: ci-5aad40e33b09-${{ github.run_id }}-${{ github.run_attempt }}
-          fail-on-cache-miss: true
       - if: matrix.target != ''
         uses: ./.github/actions/blood
         with:
@@ -174,15 +144,17 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: python tools/ci.py job --phase "$PHASE" --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" $EXACT $EVERYTHING ${SHARD:+--shard "$SHARD"}
       - if: matrix.stage
-        uses: actions/cache/save@v6
+        uses: actions/upload-artifact@v7
         with:
+          name: programs-${{ matrix.artifact }}
           path: build/release
-          key: ci-windows-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.artifact }}
-          enableCrossOsArchive: true
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
   stage:
-    needs: [changes, kit]
-    if: always() && !cancelled() && needs.changes.result == 'success' && (needs.kit.result == 'success' || needs.kit.result == 'skipped') && needs.changes.outputs.windows != '[]'
+    needs: changes
+    if: needs.changes.outputs.windows != '[]'
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 15
@@ -215,12 +187,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/cache/restore@v6
+      - uses: actions/download-artifact@v8
         with:
+          name: programs-${{ matrix.artifact }}
           path: build/release
-          key: ci-windows-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.artifact }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
       - uses: ./.github/actions/windows-vulkan
         with:
           program-folder: build/release
