@@ -45,7 +45,8 @@ Environment: GITHUB_REPOSITORY, whose releases carry the packages and feeds; GH_
 TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, the updater key (the secrets keep
 their old names) the signer reads from its environment, never its command line; AZURE_TENANT_ID, AZURE_CLIENT_ID,
 AZURE_CLIENT_SECRET, AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT and AZURE_SIGNING_PROFILE, all or
-none, for Authenticode; LEAK_GATE_TERMS; PAUSE_NIGHTLY; GROQ_API_KEY, for the notes' summary.
+none, for Authenticode; LEAK_GATE_TERMS; PAUSE_NIGHTLY; GROQ_API_KEY, for the notes' summary;
+BATTLEPLAN_RELEASE_HIGHLIGHTS, that summary in our own words, one "Label: sentence" a line.
 """
 import argparse
 import base64
@@ -82,7 +83,10 @@ SUMMARY_URL = "https://api.groq.com/openai/v1/chat/completions"
 SUMMARY_TIMEOUT = 180
 SUMMARY_TOKENS = 8192
 HIGHLIGHTS = 7
+WRITTEN_HIGHLIGHTS = 6
 PULL_BODY_SHOWN = 300
+LABEL_SHOWN = 64
+DETAIL_SHOWN = 270
 HISTORY = 10
 SUMMARY_INSTRUCTIONS = """Choose up to 7 highlights for the BattlePlan update popover. BattlePlan records strategy-game campaigns and replays them: the recorder, with its tray app, records a campaign, and the desktop app plays recordings back on a map and in a dashboard of charts, tables and a timeline.
 
@@ -263,6 +267,24 @@ def read_highlights(reply, numbers):
 
 
 
+def written_highlights(text):
+    """The highlights we wrote for this release, one "Label: sentence" a line, within what the
+    update card and the Discord post show whole."""
+    shown = []
+    for line in filter(None, map(str.strip, text.splitlines())):
+        label, colon, detail = (part.strip() for part in line.removeprefix("- ").partition(":"))
+        label = label.rstrip(".")
+        if not (label and colon and detail):
+            raise Refused(f"The highlight {line!r} is not written as \"Label: sentence\".")
+        if len(label) > LABEL_SHOWN or len(detail) > DETAIL_SHOWN:
+            raise Refused(f"The highlight {label[:LABEL_SHOWN]!r} is too long: {LABEL_SHOWN} characters for the label, "
+                          f"{DETAIL_SHOWN} for the sentence.")
+        shown.append({"label": label, "detail": detail, "pulls": []})
+    if len(shown) > WRITTEN_HIGHLIGHTS:
+        raise Refused(f"{len(shown)} highlights are given; the Discord post shows {WRITTEN_HIGHLIGHTS}.")
+    return shown
+
+
 def summarize(pulls):
     """The highlights a model chose among `pulls` and how many others change what users see, or None
     when no summary is written, which the notes then say by listing the pull requests alone."""
@@ -302,7 +324,8 @@ def release_notes(repository, version, previous, since, until, date):
     """What this release changed since `previous`, the channel's release built from `since`: the
     summary, None when none was written, and every pull request. Apps show it; the page lists it."""
     pulls, unmerged = merged_pulls(repository, since, until) if since else ([], 0)
-    summary = summarize(pulls)
+    written = written_highlights(os.environ.get("BATTLEPLAN_RELEASE_HIGHLIGHTS", ""))
+    summary = (written, 0) if written else summarize(pulls)
     return {
         "version": version, "since": previous, "date": date, "changes": len(pulls) + unmerged,
         "highlights": summary and summary[0], "more": summary and summary[1],

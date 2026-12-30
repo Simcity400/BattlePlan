@@ -17,6 +17,7 @@ permissions:
 
 env:
   PYTHONUTF8: '1'
+  NEW_MOST_GB: '13'
 
 jobs:
   changes:

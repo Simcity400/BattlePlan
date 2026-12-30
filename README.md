@@ -70,7 +70,7 @@ You need your own copy of Hearts of Iron IV to record and to see the map and gam
 
 ### Supported game builds
 
-This release is built and verified for **Hearts of Iron IV 1.20.2.1** on Windows and native Linux (`1.19.5.0` is also recognised on Windows, and `1.20.2.0` on native Linux). Check [GitHub Releases](https://github.com/Simcity400/BattlePlan/releases) after each HOI4 patch.
+This release is built and verified for **Hearts of Iron IV 1.20.2.1** on Windows (`1.19.5.0` is also recognised). On native Linux it recognises `1.20.2.1` and `1.20.2.0`; live recording there is still being verified. Check [GitHub Releases](https://github.com/Simcity400/BattlePlan/releases) after each HOI4 patch.
 
 If your game version has not been verified yet, the recorder warns you instead of refusing to attach. Each part checks itself on the running build; anything that cannot be verified is withheld rather than guessed.
 
