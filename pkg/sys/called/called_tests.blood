@@ -1,0 +1,102 @@
+namespace sys.called
+
+/// So many sent at once by two hands, each job counted; the most who were at work together; and how many tasks there were.
+priv fn count(jobs: u64, most: u64) -> (u64, u64, u64) needs { std.tasks.Tasks } {
+    let (called, sum, now, top, tasks) = (Called.new<u64>(), Atomic.new(0u64), Atomic.new(0u64), std.sync.Mutex.new(0u64), Atomic.new(0u64))
+    scope {
+        let handing = fork { hand_out(called, most, { number =>
+            let _ = tasks.fetch_add(1, .AcqRel)
+            called.take_all(number, { move own =>
+                let at = now.fetch_add(1, .AcqRel) + 1
+                top.with { mut most_yet => most_yet = std.num.max(most_yet, at) }
+                let _ = sum.fetch_add(own, .AcqRel)
+                let _ = now.fetch_sub(1, .AcqRel)
+            })
+        }) }
+        let other = fork { for job in 1..jobs + 1 { if job % 2 == 0 { let _ = called.send(job) } } }
+        for job in 1..jobs + 1 { if job % 2 == 1 { let _ = called.send(job) } }
+        other.join_ok()
+        called.close()
+        handing.join_ok()
+    }
+    let out = (sum.load(.Acquire), std.sync.Mutex.into_inner(move top), tasks.load(.Acquire))
+    called.drop({ move _ => })
+    out
+}
+test "every job is done once by no more than may work together, whoever sends it and whenever a task ends" {
+    provide { std.tasks.PoolTasks } {
+        for most in [1u64, 3, 16] {
+            for _ in 0..40 {
+                let (sum, top, tasks) = count(500, most)
+                assert sum == 125_250 && top <= most && tasks >= 1
+            }
+        }
+    }
+}
+test "nobody sleeps for a list on which nothing lies, and a job that comes later is done all the same" {
+    provide { std.tasks.PoolTasks } {
+        let (called, done, gone) = (Called.new<u64>(), std.sync.Channel.unbounded<u64>(), std.sync.Channel.unbounded<()>())
+        let (seen, ended): (Vec<u64>, u64) = ([], 0)
+        scope {
+            let handing = fork { hand_out(called, 4, { number =>
+                called.take_all(number, { move job => let _ = done.send(job) })
+                let _ = gone.send(())
+            }) }
+            for job in 1u64..6 {
+                let _ = called.send(job)
+                if done.recv_timeout(20_000_000_000) is .Ok(own) { seen.push(own) }
+                // The task that did it has left before the next one comes.
+                if gone.recv_timeout(20_000_000_000).is_ok() { ended += 1 }
+            }
+            called.close()
+            handing.join_ok()
+        }
+        assert seen == [1, 2, 3, 4, 5] && ended == 5 && gone.len() == 0
+        assert called.send(9) == .Some(9)
+        called.drop({ move _ => })
+        done.release()
+        gone.release()
+    }
+}
+/// Once the pool may start no more threads, a task that waits for its own helpers does any other job of the pool meanwhile. Here all places but three are held. One of two helpers stays until what never ends has begun, so that somebody
+/// waits for him while it lies in the queue. Whoever is kept by it can't end it any more: then it waits in vain.
+test "who waits for his own helpers in a full pool is not kept by work that never ends" {
+    provide { std.tasks.PoolTasks } {
+        let (asleep, over, in_vain) = (std.sync.Channel.unbounded<()>(), std.sync.Channel.unbounded<()>(), Atomic.new(0u64))
+        let (others, sleep) = (std.tasks.Tasks.carrier_limit().saturating_sub(3), 0u64)
+        scope {
+            let holding = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..others { holding.push_linear(fork {
+                let _ = asleep.send(())
+                let _ = over.recv_timeout(60_000_000_000)
+            }) }
+            for _ in 0..others { if asleep.recv_timeout(10_000_000_000).is_ok() { sleep += 1 } }
+            // Which of the two the waiting task does itself is chance, so each is the one who stays in turn.
+            for round in 0u64..6 {
+                let (both, begun, ends) = (std.sync.Latch.new(2), std.sync.Channel.unbounded<()>(), std.sync.Channel.unbounded<()>())
+                beside({ =>
+                    let _ = both.wait_timeout(std.time.seconds(3))
+                    beside({ =>
+                        let _ = begun.send(())
+                        if ends.recv_timeout(3_000_000_000) is .Err(.Timeout) { let _ = in_vain.fetch_add(1, .AcqRel) }
+                    }) { => let _ = ends.recv_timeout(6_000_000_000) }
+                }) { =>
+                    let _ = std.tasks.run_workers(2) { who =>
+                        both.count_down()
+                        // On two threads: neither does the work of the other as well.
+                        let _ = both.wait_timeout(std.time.seconds(3))
+                        if who == round % 2 { let _ = begun.recv_timeout(3_000_000_000) }
+                    }
+                    ends.close()
+                }
+                begun.release()
+                ends.release()
+            }
+            over.close()
+            for one in move holding { one.join_ok() }
+        }
+        asleep.release()
+        over.release()
+        assert sleep == others && in_vain.load(.Acquire) == 0
+    }
+}

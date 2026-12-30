@@ -50,11 +50,9 @@ pub fn keep_watch(folders: std.sync.Channel<WatchOrder>, inbox: Inbox) needs { s
             continue
         }
         let stop: Mutex<sys.threads.Stop> = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
-        order = scope {
-            let watching = fork { watch_folder(own, stop, inbox, .Some(ticket)) }
+        order = sys.called.beside({ => watch_folder(own, stop, inbox, .Some(ticket)) }) { =>
             let next = next_order(folders)
             sys.threads.say(stop)
-            watching.join_ok()
             next
         }
         let _ = Mutex.into_inner(move stop)

@@ -191,7 +191,7 @@ test "a folder that goes away leaves no hold on its closed watch, and one that w
         let was_open = is_open(watcher)
         let removed = try std.sys.Fs.remove_tree(folder)
         let is_lost = false
-        while move watcher.heard.next_within(.None, .Some(5_000_000_000)) is .Said(said) { if said is .Changed(.Lost) { is_lost = true } }
+        while move watcher.heard.next_within(.None, .Some(5_000_000_000)) is .Said(said) { if said.heard is .Changed(.Lost) { is_lost = true } }
         let is_free = !is_held(watcher)
         watcher.close()
         assert was_open && removed is .Ok(_) && is_lost && is_free
@@ -210,7 +210,7 @@ test "a file arriving after the list and before the watch is picked up without a
         let before = std.sys.Fs.list(room.path())?
         std.sys.write_text(room.join("late.battleplan")?, "late")?
         let watcher = Watcher.after_listing(room.path())
-        let refresh = watcher.heard.next_within(.None, .Some(2_000_000_000)) is .Said(.Changed(.Listing))
+        let refresh = match watcher.heard.next_within(.None, .Some(2_000_000_000)) { .Said(told) => told.heard is .Changed(.Listing), .Quiet | .Over => false }
         let armed = is_held(watcher)
         watcher.close()
         assert before.is_empty() && refresh && armed

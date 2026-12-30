@@ -1,0 +1,106 @@
+/// Tasks that are there while there is work and end behind it, for work that comes one piece at a time for as long as the program runs.
+///
+/// A task that sleeps keeps one of the pool's places, and the pool may have only a few of them: Linux lets a program in a small container start 64 threads. Two lists with a sleeper for each processor of 16 took so many that nobody
+/// was left for what they waited for, and the app hung at its start (30 December 2026). So one task sleeps for a whole list (`hand_out`), and starts others when something lies on it.
+///
+/// Whoever lives as long as the program or a campaign is no task of the pool at all (`beside`). Once the pool may start no more threads, a task that waits for its own helpers does any other job meanwhile, and one that never ends
+/// keeps it for good: the table that it was reading never came.
+///
+///     let called = sys.called.Called.new<Job>()
+///     fork { sys.called.hand_out(called, most, { number => called.take_all(number, { move job => .. }) }) }       // until `close`
+///     let _ = called.send(move job)                                                                              // anybody, never waits
+namespace sys.called
+
+/// Not for what has to be saved: a job that nobody has begun when the end comes is thrown away.
+///
+/// `jobs`: nobody has begun these. `calls`: one word for each job that was sent, for the one who sleeps. `at_work`: who takes jobs. `ended`: the numbers of the tasks that are done.
+pub struct Called<J: ?Discard> { priv jobs: std.sync.Channel<J>, priv calls: std.sync.Channel<()>, priv at_work: std.sync.Mutex<AtWork>, priv ended: std.sync.Channel<u64> }
+/// `count`: so many take jobs. `most`: so many may.
+priv struct AtWork { count: u64, most: u64 }
+pub fn Called.new<J: ?Discard + std.Portable>() -> Called<J> { Called { jobs: std.sync.Channel.unbounded<J>(), calls: std.sync.Channel.unbounded<()>(), at_work: std.sync.Mutex.new(AtWork { count: 0, most: 0 }), ended: std.sync.Channel.unbounded<u64>() } }
+/// Never waits. The job comes back where nobody takes jobs any more.
+pub fn Called.send<J: ?Discard + std.Portable>(called: Called<J>, move job: J) -> Option<J> {
+    match move called.jobs.send(move job) {
+        .Ok(_) => {
+            let _ = called.calls.send(())
+            .None
+        }
+        .Err(.Full { item }) | .Err(.Closed { item }) => .Some(move item)
+    }
+}
+/// A job that nobody has begun, for whoever throws them away.
+pub fn Called.take_back<J: ?Discard + std.Portable>(called: Called<J>) -> Option<J> { if move called.jobs.try_recv() is .Ok(job) { .Some(move job) } else { .None } }
+/// No job comes any more: `hand_out` returns once those that were sent are done.
+pub fn Called.close<J: ?Discard + std.Portable>(called: Called<J>) {
+    called.jobs.close()
+    called.calls.close()
+}
+/// After `hand_out` has returned. `discard`: for jobs that nobody has begun.
+pub fn Called.drop<J: ?Discard + std.Portable>(move called: Called<J>, discard: |move J| -> ()) {
+    let Called { jobs, calls, ended, at_work } = move called
+    jobs.close_drain { move job => discard(move job) }
+    calls.release()
+    ended.release()
+    let _ = std.sync.Mutex.into_inner(move at_work)
+}
+
+/// Whether one more may take jobs beside those who do.
+priv fn Called.begins<J: ?Discard + std.Portable>(called: Called<J>) -> bool {
+    called.at_work.with { mut own =>
+        let has_room = own.count < own.most
+        if has_room { own.count += 1 }
+        has_room
+    }
+}
+/// What a task of `hand_out` does: one job after the other until none is left. `number` is the task's own.
+///
+/// It looks once more after it has said that it stops. A job that was sent before that found all at work, so nobody else was started for it. Where it finds the house full again, one of those at work looks behind it.
+pub fn Called.take_all<J: ?Discard + std.Portable>(called: Called<J>, number: u64, run: |move J| -> ()) {
+    loop {
+        while move called.jobs.try_recv() is .Ok(job) { run(move job) }
+        called.at_work.with { mut own => own.count -= 1 }
+        if called.jobs.len() == 0 || !called.begins() { break }
+    }
+    let _ = called.ended.send(number)
+}
+
+/// `work` on a thread of its own while `go_on` runs here. `go_on` sees to it that `work` ends, for that is waited for. Both are callbacks, so what they spread over threads goes where it went before, to the pool.
+pub fn beside<T>(work: () -> (), go_on: () -> T) -> T {
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } {
+        scope {
+            let working = fork { work() }
+            let answer = go_on()
+            working.join_ok()
+            answer
+        }
+    }
+}
+
+priv linear struct Member { number: u64, task: std.tasks.Task<(), std.tasks.NoError> }
+/// Sleeps until there is a job, and starts a task for it as long as fewer than `most` are at work. Returns when `Called.close` was said and all are done.
+pub fn hand_out<J: ?Discard + std.Portable>(called: Called<J>, most: u64, take: u64 -> ()) needs { std.tasks.Tasks } {
+    called.at_work.with { mut own => own.most = std.num.max(most, 1) }
+    scope {
+        let (members, last) = (Vec.new_linear<Member>(), 0u64)
+        while (try called.calls.recv()) is .Ok(_) {
+            if called.jobs.len() == 0 || !called.begins() { continue }
+            last += 1
+            let number = last
+            members.push_linear(Member { number, task: fork { take(number) } })
+            members = without_ended(move members, called.ended)
+        }
+        for one in move members { one.join() }
+    }
+}
+priv fn Member.join(move member: Member) needs { std.tasks.Tasks } {
+    let Member { task, .. } = move member
+    std.tasks.Task.join_ok(move task)
+}
+/// Never waits for one that is still at work.
+priv fn without_ended(move members: Vec<Member>, ended: std.sync.Channel<u64>) -> Vec<Member> needs { std.tasks.Tasks } {
+    let done: Vec<u64> = []
+    while ended.try_recv() is .Ok(number) { done.push(number) }
+    let staying = Vec.new_linear<Member>()
+    for one in move members { if done.contains(one.number) { one.join() } else { staying.push_linear(move one) } }
+    staying
+}
